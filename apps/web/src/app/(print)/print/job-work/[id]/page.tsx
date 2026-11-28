@@ -121,13 +121,13 @@ const COLS: SheetColumn[] = [
 const ROLL_COLS: DocColumn[] = [
   { key: 'sn', head: 'S.N', width: '5%', align: 'center' },
   { key: 'barcode', head: 'Roll barcode', width: '16%' },
-  { key: 'lot', head: 'Lot / batch', width: '12%' },
-  { key: 'design', head: 'Design', width: '11%' },
+  { key: 'lot', head: 'Lot / batch', width: '10%' },
+  { key: 'design', head: 'Design', width: '9%' },
   { key: 'grade', head: 'Grade', width: '7%', align: 'center' },
   { key: 'bale', head: 'Bale No', width: '8%', align: 'center' },
   { key: 'qty', head: 'Quantity', width: '11%', align: 'right' },
-  { key: 'party', head: "Principal's challan", width: '17%' },
-  { key: 'receipt', head: 'Our receipt', width: '13%' },
+  { key: 'party', head: "Principal's challan", width: '18%' },
+  { key: 'receipt', head: 'Our receipt', width: '16%' },
 ]
 
 /*
@@ -265,7 +265,7 @@ export default function PrintJobWorkChallan() {
       bale: r.baleNo ?? <Dash />,
       qty: `${qty(r.qty)} ${r.uom}`.trim(),
       party: r.partyChallanNo ? `${r.partyChallanNo}${r.partyChallanDate ? ` · ${shortDate(r.partyChallanDate)}` : ''}` : <Dash />,
-      receipt: r.receiptNumber ? <span style={CODE}>{r.receiptNumber}</span> : <Dash />,
+      receipt: r.receiptNumber ? <span style={{ whiteSpace: 'nowrap', ...CODE }}>{r.receiptNumber}</span> : <Dash />,
     },
   }))
   const rollMetres = rolls.reduce((t, r) => t + Number(r.qty), 0)
@@ -397,6 +397,17 @@ export default function PrintJobWorkChallan() {
                   ) : null}
                 </div>
               )}
+              {inward.length > 0 && (
+                <div style={{ marginTop: '1px' }}>
+                  <strong>Received from the principal on:</strong>{' '}
+                  {inward
+                    .map(
+                      (r) =>
+                        `their challan ${r.partyChallanNo ?? '—'}${r.partyChallanDate ? ` dated ${shortDate(r.partyChallanDate)}` : ''}${r.receiptNumber ? ` · our receipt ${r.receiptNumber}` : ''}`,
+                    )
+                    .join('; ')}
+                </div>
+              )}
               <div style={{ marginTop: '1px' }}>
                 {owners.length
                   ? `Held by ${company.name} as job worker and sent on for processing. Not sold; ownership does not pass.`
@@ -405,21 +416,6 @@ export default function PrintJobWorkChallan() {
             </>
           ),
         },
-        inward.length
-          ? {
-              label: 'Received from the principal on',
-              body: (
-                <div>
-                  {inward
-                    .map(
-                      (r) =>
-                        `Their challan ${r.partyChallanNo ?? '—'}${r.partyChallanDate ? ` dated ${shortDate(r.partyChallanDate)}` : ''}${r.receiptNumber ? ` · our receipt ${r.receiptNumber}` : ''}`,
-                    )
-                    .join('; ')}
-                </div>
-              ),
-            }
-          : null,
       ]}
       columns={COLS}
       rows={rows}

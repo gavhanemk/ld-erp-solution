@@ -4881,8 +4881,10 @@ const round4 = (v: number) => Math.round(v * 10_000) / 10_000
 /**
  * A roll picked to go out, traced back to where it came in: the sticker, the
  * customer's receipt and their own challan, the roll as their receipt listed
- * it, and the value it gave. A sticker split off another is followed up to the
- * one that came in.
+ * it, the value it gave, and the day the principal first sent it (`since`). A
+ * sticker split off another is followed up to the one that came in; one that
+ * came back from a job worker takes all of that from the challan line it went
+ * out on — so sending it out again never restarts the section 143 clock.
  */
 async function traceRoll(tx: Prisma.TransactionClient, packageId: string) {
   const fields = {
@@ -4897,7 +4899,38 @@ async function traceRoll(tx: Prisma.TransactionClient, packageId: string) {
     if (!up) break
     origin = up
   }
-  if (origin.sourceType !== 'CUSTOMER_GRN' || !origin.sourceId) return { pkg, grn: null, roll: null, value: null as number | null }
+  type Receipt = { id: string; grnNumber: string; challanNumber: string | null; challanDate: Date | null; receiptDate: Date }
+  const none = { pkg, grn: null as Receipt | null, roll: null as { id: string; barcode: string; designNo: string | null; lotNo: string | null } | null, value: null as number | null, since: null as Date | null }
+  if (origin.sourceType === 'JOB_WORK_RETURN' && origin.sourceId) {
+    const back = await tx.jobWorkReturnLine.findFirst({
+      where: { returnId: origin.sourceId, itemId: pkg.itemId },
+      select: {
+        challanLine: {
+          select: {
+            itemId: true,
+            declaredUnitValue: true,
+            gstBaseDate: true,
+            rolls: {
+              where: { customerGrnId: { not: null } },
+              orderBy: { partyChallanDate: 'asc' },
+              take: 1,
+              select: { customerGrn: { select: { id: true, grnNumber: true, challanNumber: true, challanDate: true, receiptDate: true } } },
+            },
+          },
+        },
+      },
+    })
+    const cl = back?.challanLine
+    if (!cl) return none
+    return {
+      ...none,
+      grn: cl.rolls[0]?.customerGrn ?? null,
+      // The same material back: its value as declared when it went; made into something else, not known.
+      value: cl.itemId === pkg.itemId && cl.declaredUnitValue != null ? Number(cl.declaredUnitValue) : null,
+      since: cl.gstBaseDate,
+    }
+  }
+  if (origin.sourceType !== 'CUSTOMER_GRN' || !origin.sourceId) return none
   const grn = await tx.customerGRN.findUnique({
     where: { id: origin.sourceId },
     select: {
@@ -4908,11 +4941,17 @@ async function traceRoll(tx: Prisma.TransactionClient, packageId: string) {
       },
     },
   })
-  if (!grn) return { pkg, grn: null, roll: null, value: null as number | null }
+  if (!grn) return none
   const code = pkg.barcode ?? origin.barcode
   const line = grn.lines.find((l) => l.id === origin.sourceLineId) ?? grn.lines.find((l) => l.rolls.some((r) => r.barcode === code)) ?? grn.lines[0]
   const roll = grn.lines.flatMap((l) => l.rolls).find((r) => r.barcode === code) ?? null
-  return { pkg, grn, roll, value: line?.declaredUnitValue == null ? null : Number(line.declaredUnitValue) }
+  return {
+    pkg,
+    grn: { id: grn.id, grnNumber: grn.grnNumber, challanNumber: grn.challanNumber, challanDate: grn.challanDate, receiptDate: grn.receiptDate },
+    roll,
+    value: line?.declaredUnitValue == null ? null : Number(line.declaredUnitValue),
+    since: grn.challanDate ?? grn.receiptDate,
+  }
 }
 
 /**
@@ -5078,7 +5117,7 @@ export async function createJobWorkChallan(tx: Prisma.TransactionClient, data: z
         receiptNumber: traced.grn?.grnNumber ?? null,
         sortOrder: n,
       })
-      rollValues.push({ qty: r.qty, value: traced.value, since: traced.grn ? (traced.grn.challanDate ?? traced.grn.receiptDate) : null })
+      rollValues.push({ qty: r.qty, value: traced.value, since: traced.since })
     }
 
     // The value: ours at what it is carried at, a customer's at what their
@@ -5092,6 +5131,11 @@ export async function createJobWorkChallan(tx: Prisma.TransactionClient, data: z
           ? round4(rollValues.reduce((t, r) => t + (r.value as number) * r.qty, 0) / l.qty)
           : null
         const since = rollValues.map((r) => r.since?.getTime()).filter((t): t is number => t != null)
+        // A roll with no trace back counts from their oldest receipt: never from today.
+        if (since.length < rollValues.length) {
+          const first = await firstReceiptOf(tx, { customerId: w.ownerCustomerId!, itemId: l.itemId, soId: order?.id ?? null })
+          if (first) since.push(first.since.getTime())
+        }
         if (since.length) base = new Date(Math.min(...since))
       } else {
         const first = await firstReceiptOf(tx, { customerId: w.ownerCustomerId!, itemId: l.itemId, soId: order?.id ?? null })
