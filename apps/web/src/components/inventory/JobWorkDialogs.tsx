@@ -220,7 +220,7 @@ function RollPicker({
       </div>
       {note && <p className="mb-1.5 text-[11px] text-red-500">{note}</p>}
       <div className="max-h-64 overflow-auto">
-        <table className="w-full text-xs">
+        <table className="w-full text-xs [&_td]:px-2 [&_th]:px-2 [&_th]:font-medium">
           <thead className="text-muted-foreground text-left">
             <tr>
               <th className="w-7 py-1" />

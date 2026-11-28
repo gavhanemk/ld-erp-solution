@@ -4955,6 +4955,27 @@ async function traceRoll(tx: Prisma.TransactionClient, packageId: string) {
 }
 
 /**
+ * Rolls already on a job-work challan that is not cancelled while their
+ * sticker still shows in a store — sent, but the sticker not moved yet
+ * (first-in-first-out stopped it), or waiting for approval. Each is on that
+ * challan: it cannot go out on another.
+ */
+async function rollsOnChallans(db: Prisma.TransactionClient, pkgs: Array<{ id: string; warehouseId: string }>) {
+  if (!pkgs.length) return new Map<string, string>()
+  const rows = await db.jobWorkChallanRoll.findMany({
+    where: { packageId: { in: pkgs.map((p) => p.id) }, line: { challan: { status: { not: 'CANCELLED' } } } },
+    select: { packageId: true, line: { select: { challan: { select: { challanNumber: true, fromWarehouseId: true } } } } },
+  })
+  // Only while it is still in the store that challan sent it from.
+  const whereNow = new Map(pkgs.map((p) => [p.id, p.warehouseId]))
+  return new Map(
+    rows
+      .filter((r) => whereNow.get(r.packageId!) === r.line.challan.fromWarehouseId)
+      .map((r) => [r.packageId!, r.line.challan.challanNumber]),
+  )
+}
+
+/**
  * A customer's material sent without picking rolls: the receipt it is taken to
  * have come in on — the oldest of theirs for that item (for that order, when
  * one is named), as first-in-first-out would take it — so the deadline is
@@ -5102,6 +5123,14 @@ export async function createJobWorkChallan(tx: Prisma.TransactionClient, data: z
       if (pkg.status !== 'IN_STOCK') throw new AppError(`${pkg.code} is no longer in stock.`, 400, 'NOT_IN_STOCK')
       if (pkg.grade === 'R') throw new AppError(`${pkg.code} is on hold (rejected at receipt), so it cannot be sent.`, 409, 'HELD')
       if (r.qty > Number(pkg.qty) + 1e-9) throw new AppError(`${pkg.code} has only ${Number(pkg.qty)} in it.`, 400, 'OVER_PACKAGE')
+      const onOther = (await rollsOnChallans(tx, [pkg])).get(pkg.id)
+      if (onOther) {
+        throw new AppError(
+          `${pkg.barcode ?? pkg.code} is already on ${onOther}, and its sticker has not been moved yet. Scan it out on ${onOther} in the labels window first.`,
+          409,
+          'ROLL_ON_CHALLAN',
+        )
+      }
       rolls.push({
         packageId: pkg.id,
         ...(traced.roll ? { roll: { connect: { id: traced.roll.id } } } : {}),
@@ -5326,12 +5355,15 @@ router.get('/job-work/rolls', requirePermission(MODULE, 'view'), async (req, res
     })
     .parse(req.query)
   const spot = { itemId: q.itemId, warehouseId: q.warehouseId, ownership: q.ownership, ownerCustomerId: q.ownerCustomerId || null }
-  const pkgs = await prisma.stockPackage.findMany({
+  const found = await prisma.stockPackage.findMany({
     where: { ...spot, status: 'IN_STOCK', grade: { not: 'R' } },
     orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
     take: 500,
     select: { id: true, code: true, barcode: true, qty: true, lotNo: true, createdAt: true, sourceType: true, sourceId: true },
   })
+  // A roll already on a challan (its sticker not moved yet) is not offered again.
+  const taken = await rollsOnChallans(prisma, found.map((p) => ({ id: p.id, warehouseId: q.warehouseId })))
+  const pkgs = found.filter((p) => !taken.has(p.id))
 
   // Rolls straight off a customer's receipt, read together; one split off
   // another is followed back on its own.
