@@ -60,8 +60,10 @@ async function main() {
     async (tx) => {
       // The load bypasses triggers and foreign keys, so the order of tables does not matter; both are back at commit.
       await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = replica`)
-      // Emptied first: migrations seed some rows that the backup holds too.
-      await tx.$executeRawUnsafe(`TRUNCATE ${tables.map(ident).join(', ')}`)
+      // Emptied first: migrations seed some rows that the backup holds too. CASCADE empties as well the tables
+      // a newer schema added that point at these (a backup taken before a release, restored after it, 28 Nov
+      // 2026): they hold nothing the backup knew of, and this only ever runs on a scratch lderp_restore* copy.
+      await tx.$executeRawUnsafe(`TRUNCATE ${tables.map(ident).join(', ')} CASCADE`)
       for (const t of tables) {
         const rows = backup.tables[t]
         for (let i = 0; i < rows.length; i += 500) {
