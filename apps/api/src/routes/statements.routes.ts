@@ -117,7 +117,7 @@ router.get('/customer/:customerId', requirePermission(MODULE, 'view'), async (re
 
   // Material still with job workers, from the challans themselves.
   const withJobWorkers = await prisma.jobWorkChallanLine.findMany({
-    where: { ownerCustomerId: customer.id, challan: { status: { not: 'CANCELLED' } } },
+    where: { ownerCustomerId: customer.id, challan: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> } } },
     select: {
       itemId: true,
       qty: true,
@@ -272,7 +272,8 @@ router.get('/job-worker/:supplierId', requirePermission(MODULE, 'view'), async (
     prisma.jobWorkChallan.findMany({
       where: {
         jobWorkerId: worker.id,
-        status: { not: 'CANCELLED' },
+        // Waiting for approval, nothing has gone to them yet.
+        status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> },
         challanDate: { ...(from ? { gte: from } : {}), lte: to },
       },
       orderBy: { challanDate: 'asc' },

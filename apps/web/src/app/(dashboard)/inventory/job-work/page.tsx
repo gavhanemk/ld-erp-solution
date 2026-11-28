@@ -6,7 +6,7 @@ import Link from 'next/link'
 import {
   Printer, Plus, Search, RefreshCw, AlertCircle, Ban, X, Download, Loader2, CalendarDays, List,
   LayoutDashboard, PackageCheck, Truck, AlarmClock, ShieldAlert, Recycle, Timer, Send, Factory, Hourglass,
-  LineChart, Target, Users, PieChart as PieIcon, Layers, ArrowRight, FileMinus, FileText } from 'lucide-react'
+  LineChart, Target, Users, PieChart as PieIcon, Layers, ArrowRight, FileMinus, FileText, CheckCircle2 } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { SendJobWorkDialog, ReceiveJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
 import { JobWorkDebitNoteDialog } from '@/components/inventory/JobWorkDebitNoteDialog'
@@ -39,7 +39,7 @@ import type { OutwardRef } from '@/components/packages/packageTypes'
  * dashboard all agree.
  */
 
-type Status = 'SENT' | 'PARTLY_BACK' | 'CLOSED' | 'CANCELLED'
+type Status = 'PENDING_APPROVAL' | 'SENT' | 'PARTLY_BACK' | 'CLOSED' | 'CANCELLED'
 
 interface LineRow extends ShadeFields {
   id: string
@@ -85,6 +85,11 @@ interface LineRow extends ShadeFields {
   damagedQty?: number
   damagedUncharged?: number
   stillOutQty: number
+  /** Section 143's date, from the principal's own challan (29 Nov 2026). */
+  gstReturnBy: string
+  declaredUnitValue: number | null
+  rejectedQty: number
+  closeReason: string | null
   returnNumbers: string[]
   /** The receipts against this line, still standing. */
   returns?: Array<{ id: string; returnNumber: string }>
@@ -109,8 +114,15 @@ const daysBetween = (from: string, to: string) =>
  */
 const GST_DAYS = 365
 
-const STATUS_LABEL: Record<Status, string> = { SENT: 'Out', PARTLY_BACK: 'Part back', CLOSED: 'All back', CANCELLED: 'Cancelled' }
+const STATUS_LABEL: Record<Status, string> = {
+  PENDING_APPROVAL: 'Awaiting approval',
+  SENT: 'Out',
+  PARTLY_BACK: 'Part back',
+  CLOSED: 'All back',
+  CANCELLED: 'Cancelled',
+}
 const STATUS_CLASS: Record<Status, string> = {
+  PENDING_APPROVAL: 'badge-warning',
   SENT: 'badge-info',
   PARTLY_BACK: 'badge-warning',
   CLOSED: 'badge-success',
@@ -123,6 +135,7 @@ const DUE_LABEL: Record<string, string> = {
   nodate: 'No due date',
   back: 'All back',
   cancelled: 'Cancelled',
+  pending: 'Awaiting approval',
 }
 const GST_LABEL: Record<string, string> = {
   past: 'Past the one-year limit',
@@ -254,7 +267,9 @@ function JobWorkScreen() {
       const due =
         r.status === 'CANCELLED'
           ? 'cancelled'
-          : !out
+          : r.status === 'PENDING_APPROVAL'
+            ? 'pending'
+            : !out
             ? 'back'
             : !dueDay
               ? 'nodate'
@@ -263,7 +278,8 @@ function JobWorkScreen() {
                 : daysLate >= -7
                   ? 'soon'
                   : 'ontime'
-      const gstLeft = GST_DAYS - daysBetween(sentDay, today)
+      // Section 143, as stored when sent — from the principal's own challan, never reset.
+      const gstLeft = daysBetween(today, dayKey(r.gstReturnBy))
       const gst = !out ? 'na' : gstLeft < 0 ? 'past' : gstLeft <= 60 ? 'near' : 'ok'
       m.set(r.id, { due, gst, daysOut, daysLate, gstLeft, valueOut: r.stillOutQty * r.unitRate })
     }
@@ -431,6 +447,56 @@ function JobWorkScreen() {
       if (res.message) setMessage(res.message)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not cancel it.')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  /** A manager approving a value the sender typed: the goods leave now, their rolls' stickers with them. */
+  const approve = async (r: LineRow) => {
+    if (!confirm(`Approve the value on ${r.challanNumber}? The goods then leave for ${r.jobWorkerName}.`)) return
+    setBusy(r.challanId)
+    setError(null)
+    setMessage(null)
+    try {
+      const res = await api.post<{ message?: string; data: { id: string; lines: Array<{ rolls?: Array<{ packageId: string | null; qty: string }> }> } }>(
+        `/inventory/job-work/${r.challanId}/approve`,
+        {},
+      )
+      let note = res.message ?? `${r.challanNumber} approved.`
+      const takes = res.data.lines.flatMap((l) => l.rolls ?? []).filter((x) => x.packageId).map((x) => ({ packageId: x.packageId!, qty: Number(x.qty) }))
+      if (takes.length) {
+        try {
+          await api.post('/packages/outward/apply', { type: 'JOB_WORK', id: r.challanId, takes })
+          note += ` The rolls' stickers moved with them.`
+        } catch (err) {
+          note += ` The rolls' stickers did not move yet (${err instanceof ApiError ? err.message : 'try again'}) — scan them in the labels window.`
+        }
+      }
+      await load()
+      setMessage(note)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not approve it.')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  /** The job worker will not return the rest: written off as lost there, with the reason kept. */
+  const closeShort = async (r: LineRow) => {
+    const reason = prompt(
+      `Why is ${r.challanNumber} being closed with material still out?\n\nWhat is still at ${r.jobWorkerName} is written off as lost there, on a receipt of its own.`,
+    )
+    if (!reason || reason.trim().length < 5) return
+    setBusy(r.challanId)
+    setError(null)
+    setMessage(null)
+    try {
+      const res = await api.post<{ message?: string }>(`/inventory/job-work/${r.challanId}/close`, { reason: reason.trim() })
+      await load()
+      if (res.message) setMessage(res.message)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not close it.')
     } finally {
       setBusy(null)
     }
@@ -1015,7 +1081,7 @@ function JobWorkScreen() {
                       const f = fact(r)
                       const out = r.stillOutQty > 0
                       const open = r.status === 'SENT' || r.status === 'PARTLY_BACK'
-                      const untouched = r.status === 'SENT' && challanLines(r.challanId).every((l) => l.settledQty === 0)
+                      const untouched = (r.status === 'SENT' || r.status === 'PENDING_APPROVAL') && challanLines(r.challanId).every((l) => l.settledQty === 0)
                       // Print is always there; cancel only while nothing has come back.
                       const actions: RowAction[] = [
                         { key: 'print', label: 'View / print', icon: <Printer size={14} />, href: `/print/job-work/${r.challanId}`, newTab: true },
@@ -1035,10 +1101,28 @@ function JobWorkScreen() {
                             danger: true,
                             disabled: busy === ret.id,
                           })
+                      // A value the sender typed: a manager approves it, and the goods leave.
+                      if (r.status === 'PENDING_APPROVAL' && can('inventory', 'approve'))
+                        actions.push({
+                          key: 'approve',
+                          label: 'Approve value — send it',
+                          icon: busy === r.challanId ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />,
+                          onClick: () => void approve(r),
+                          disabled: busy === r.challanId,
+                        })
+                      // The rest will not come back: close it, written off as lost there.
+                      if (open && challanLines(r.challanId).some((l) => l.stillOutQty > 0) && can('inventory', 'approve'))
+                        actions.push({
+                          key: 'close',
+                          label: 'Close — the rest will not come back',
+                          icon: busy === r.challanId ? <Loader2 size={14} className="animate-spin" /> : <Ban size={14} />,
+                          onClick: () => void closeShort(r),
+                          disabled: busy === r.challanId,
+                        })
                       if (untouched)
                         actions.push({
                           key: 'cancel',
-                          label: 'Cancel challan',
+                          label: r.status === 'PENDING_APPROVAL' ? 'Cancel — do not send' : 'Cancel challan',
                           icon: busy === r.challanId ? <Loader2 size={14} className="animate-spin" /> : <Ban size={14} />,
                           onClick: () => void cancel(r),
                           danger: true,
@@ -1115,6 +1199,8 @@ function JobWorkScreen() {
                               </>
                             ) : r.status === 'CANCELLED' ? (
                               <span className="text-muted-foreground">—</span>
+                            ) : r.status === 'PENDING_APPROVAL' ? (
+                              <span className="badge-warning">not left yet</span>
                             ) : (
                               <span className="badge-success">all back</span>
                             )}
@@ -1134,7 +1220,9 @@ function JobWorkScreen() {
                                     : `out ${f.daysOut} ${f.daysOut === 1 ? 'day' : 'days'}`}
                               </div>
                             )}
-                            {!out && r.status !== 'CANCELLED' && <div className="text-[10px] text-muted-foreground">back in {f.daysOut} days</div>}
+                            {!out && r.status !== 'CANCELLED' && r.status !== 'PENDING_APPROVAL' && (
+                              <div className="text-[10px] text-muted-foreground">back in {f.daysOut} days</div>
+                            )}
                           </td>
                           <td className="whitespace-nowrap text-xs tabular-nums">
                             {out ? (
