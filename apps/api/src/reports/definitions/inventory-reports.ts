@@ -1,6 +1,7 @@
 import { withSections } from '../sections'
 import { stockSummary } from './stock-summary'
 import { inventoryMatrix } from './inventory-matrix'
+import { brandByCostCentre, stockByCostCentre } from './inventory-cost-centres'
 import { stockMovement } from './stock-movement'
 import { fifoExceptions } from './fifo-exceptions'
 import { itemStockLedger } from './item-stock-ledger'
@@ -28,8 +29,24 @@ import { itc04Received } from './itc04-received'
 /** Stock on hand, item by item and store by store. Fabric is its kind filter. */
 export const stockSummaryReport = stockSummary
 
-/** Company, brands and cost centres: stock by who owns it and who holds or used it. */
-export const inventoryMatrixReport = inventoryMatrix
+/**
+ * Company, brands and cost centres: a store is where stock is, a brand whose
+ * it is, a cost centre the department that holds it or used it.
+ */
+export const inventoryMatrixReport = withSections(
+  {
+    id: 'inventory-matrix',
+    module: 'inventory',
+    title: 'Inventory Matrix: Company, Brands & Cost Centres',
+    description:
+      'Our own stock as one company, by the brand that owns it and by the cost centre that holds it on its floor or consumed it — each brand’s share at its own average, adding up to the closing stock the books carry.',
+  },
+  [
+    { key: 'brand', label: 'By brand', report: inventoryMatrix },
+    { key: 'cost-centre', label: 'By cost centre', report: stockByCostCentre },
+    { key: 'brand-cost-centre', label: 'Brand × cost centre', report: brandByCostCentre },
+  ],
+)
 
 export const stockMovementReport = withSections(
   {

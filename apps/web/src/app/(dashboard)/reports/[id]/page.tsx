@@ -217,6 +217,9 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
     const keys = new Set(tab.filters.map((f) => f.key))
     const next: Record<string, string> = { section: key }
     for (const [k, v] of Object.entries(values)) if (v && keys.has(k)) next[k] = v
+    // A tab on one day and a tab over a period: the day is the period's last.
+    if (values.asOn && keys.has('to') && !keys.has('asOn')) next.to = values.asOn
+    if (values.to && keys.has('asOn') && !keys.has('to')) next.asOn = values.to
     setFilters(tab.filters)
     setValues(next)
     setResult(null)

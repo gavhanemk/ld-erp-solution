@@ -276,3 +276,126 @@ export const rupees = (n: number) => `₹${Math.round(n).toLocaleString('en-IN')
 /** A share as "42%", or a dash with nothing to divide by. */
 export const pctOf = (part: number, whole: number) =>
   whole ? `${Math.round((part / whole) * 100)}%` : '—'
+
+// ── Brand, cost centre and kind of item (30 Nov 2026) ───────────────────────
+
+/** Whose share: central stock (no brand yet) or one of our brands. */
+export const brandShareFilter: ReportFilter = {
+  key: 'brandId',
+  label: 'Brand',
+  type: 'select',
+  optionsFrom: 'brands',
+  options: [{ value: 'central', label: 'Central stock' }],
+  help: 'Central stock is the company’s, for no brand yet',
+}
+
+/** The brand share asked for: undefined for every share, null for central stock. */
+export function shareAsked(params: ReportParams): string | null | undefined {
+  if (!params.brandId) return undefined
+  return params.brandId === 'central' ? null : params.brandId
+}
+
+/** A department as a cost centre; choosing one takes in those that roll up into it. */
+export const costCentreFilter: ReportFilter = {
+  key: 'departmentId',
+  label: 'Cost centre',
+  type: 'select',
+  optionsFrom: 'departments',
+  wide: true,
+  help: 'A department, with the departments that roll up into it',
+}
+
+/**
+ * The departments as cost centres: each one's name and the one it rolls up
+ * into, every department under one, and the tree in reading order — a
+ * department, then those under it.
+ */
+export async function loadCostCentres(tx: Prisma.TransactionClient) {
+  const all = await tx.department.findMany({ select: { id: true, name: true, code: true, parentId: true, isActive: true }, orderBy: { name: 'asc' } })
+  const byId = new Map(all.map((d) => [d.id, d]))
+  const childrenOf = (id: string | null) => all.filter((d) => (d.parentId ?? null) === id && (id === null || byId.has(id)))
+  /** The department and every one under it. */
+  const under = (id: string): string[] => {
+    const out = [id]
+    for (let i = 0; i < out.length; i++) for (const c of all) if (c.parentId === out[i] && !out.includes(c.id)) out.push(c.id)
+    return out
+  }
+  /** Its parents, nearest first. */
+  const above = (id: string): string[] => {
+    const out: string[] = []
+    let at = byId.get(id)?.parentId ?? null
+    while (at && !out.includes(at) && out.length < 10) {
+      out.push(at)
+      at = byId.get(at)?.parentId ?? null
+    }
+    return out
+  }
+  // Reading order: each top department, then what is under it, depth-first.
+  const ordered: Array<{ id: string; depth: number }> = []
+  const walk = (id: string | null, depth: number) => {
+    for (const d of childrenOf(id)) {
+      if (ordered.some((o) => o.id === d.id)) continue
+      ordered.push({ id: d.id, depth })
+      walk(d.id, depth + 1)
+    }
+  }
+  walk(null, 0)
+  // A department whose parent is gone still has a place.
+  for (const d of all) if (!ordered.some((o) => o.id === d.id)) ordered.push({ id: d.id, depth: 0 })
+  return { byId, under, above, ordered, nameOf: (id: string) => byId.get(id)?.name ?? 'A department' }
+}
+
+/** What an item is, for the kind filter: fabric and thread are told apart from other raw material. */
+export const itemKindFilter: ReportFilter = {
+  key: 'kind',
+  label: 'What',
+  type: 'select',
+  options: [
+    { value: 'FABRIC', label: 'Fabric' },
+    { value: 'THREAD', label: 'Thread' },
+    { value: 'RAW', label: 'Raw materials (all)' },
+    { value: 'SEMI', label: 'Semi-finished' },
+    { value: 'FG', label: 'Finished goods' },
+  ],
+  emptyLabel: 'Everything',
+}
+
+export type ItemKind = 'FABRIC' | 'THREAD' | 'RAW' | 'SEMI' | 'FG'
+export const ITEM_KIND_WORDS: Record<ItemKind, string> = {
+  FABRIC: 'Fabric',
+  THREAD: 'Thread',
+  RAW: 'Raw material',
+  SEMI: 'Semi-finished',
+  FG: 'Finished goods',
+}
+
+/**
+ * What each item is, by its type and its category's whole line of parents —
+ * fabric filed under "Raw Materials › Fabric › Cotton" is fabric. One rule
+ * for every report, where each used to match one level up only.
+ */
+export async function loadItemKinds(tx: Prisma.TransactionClient) {
+  const cats = await tx.itemCategory.findMany({ select: { id: true, name: true, parentId: true } })
+  const byId = new Map(cats.map((c) => [c.id, c]))
+  const line = (id: string | null) => {
+    const names: string[] = []
+    let c = id ? byId.get(id) : undefined
+    for (let i = 0; c && i < 10; i++) {
+      names.push(c.name)
+      c = c.parentId ? byId.get(c.parentId) : undefined
+    }
+    return names
+  }
+  const kindOf = (type: string, categoryId: string | null): ItemKind => {
+    if (type === 'FINISHED_GOOD') return 'FG'
+    if (type === 'SEMI_FINISHED') return 'SEMI'
+    const names = line(categoryId)
+    if (names.some((n) => /fabric/i.test(n))) return 'FABRIC'
+    if (names.some((n) => /thread/i.test(n))) return 'THREAD'
+    return 'RAW'
+  }
+  /** Whether an item of this kind is wanted: RAW takes in fabric and thread. */
+  const wanted = (asked: string | undefined, kind: ItemKind) =>
+    !asked || asked === kind || (asked === 'RAW' && (kind === 'FABRIC' || kind === 'THREAD' || kind === 'RAW'))
+  return { kindOf, wanted }
+}

@@ -305,6 +305,8 @@ export interface ReportAnalysis {
   trend?: Trend
   panels: Panel[]
   matrix?: Matrix
+  /** More grids after the first, where one subject needs two: held, then consumed. */
+  matrices?: Matrix[]
   crosstab?: Crosstab
   /** What the figures show. Written by the report, not inferred. */
   insights: string[]

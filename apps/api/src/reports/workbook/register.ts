@@ -149,7 +149,9 @@ function buildSummarySheet(
   grids: SummaryGrid[]
 ) {
   const ws = wb.addWorksheet('Summary')
-  const width = Math.max(3, ...grids.map((g) => g.figures.length + 3))
+  // The report's own grids of figures (the Inventory Matrix's brands, its cost centres), as on screen.
+  const tables = [analysis?.matrix, ...(analysis?.matrices ?? [])].filter((m): m is NonNullable<typeof m> => !!m && m.rows.length > 0)
+  const width = Math.max(3, ...grids.map((g) => g.figures.length + 3), ...tables.map((m) => m.columns.length + 1))
   ws.columns = Array.from({ length: width }, (_, i) => ({ width: i === 0 ? 34 : i === 2 && !grids.length ? 44 : 17 }))
   writeHead(ws, head)
 
@@ -229,6 +231,23 @@ function buildSummarySheet(
     }
     for (const row of g.rows) write(row.name, row.documents, row.values, row.share, false)
     write('Total', g.total.documents, g.total.values, g.shared ? 1 : null, true)
+    ws.addRow([])
+  }
+
+  // ── The report's own grids ──────────────────────────────────────────────
+  for (const m of tables) {
+    section(m.title)
+    header([m.rowLabel, ...m.columns], 0)
+    const numFmt = m.format === 'money' ? FORMAT.money : m.format === 'qty' ? FORMAT.qty : m.format === 'percent' ? '0.0' : '#,##0'
+    for (const row of m.rows) {
+      const r = ws.addRow([row.label, ...row.values.map((v) => (v == null ? '—' : v))])
+      r.font = body
+      row.values.forEach((v, i) => {
+        const x = r.getCell(2 + i)
+        if (v != null) x.numFmt = numFmt
+        x.alignment = { horizontal: 'right' }
+      })
+    }
     ws.addRow([])
   }
 
