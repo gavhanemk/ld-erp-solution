@@ -4,34 +4,52 @@ import { byMonth, dateRangeFilters, periodLabel, round2, shadeColumns, sumByItem
 import {
   BUCKET_LABEL,
   BUCKET_TONE,
+  brandShareFilter,
   bucketOf,
   categoryFilter,
+  colourFilter,
   daysBetween,
+  designNoFilter,
+  itemKindFilter,
   loadCategories,
+  loadItemKinds,
   ownershipFilter,
   ownershipsOf,
+  partOf,
   rupees,
+  shareAsked,
   warehouseFilter,
   type Bucket,
 } from './inventory-shared'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
+/** The movements that go out of stock: shown as positive figures in their own columns. */
+const OUTWARD: Bucket[] = ['issue', 'sale']
+
 /**
  * Opening, what came in and went out, and closing — item by item.
  *
  * The stock statement for a period. Each movement is put under what it was
- * (bought, issued, sent for job work, counted) so the reader sees why a
+ * (bought, issued, made, sent for job work, counted) so the reader sees why a
  * balance moved, not just that it did. Turnover and days of cover are worked
  * out from the same figures.
+ *
+ * 30 Nov 2026 (the Movement by Item tab of the Stock Movement Register): each
+ * kind reads net — floor returns off Issued, sales returns off Despatched,
+ * cancelled GRNs off Bought — and every row adds up: opening + opening entries
+ * + bought + customer material + made + job work + transfers + reallocations
+ * + adjustments + stock in − issued − despatched = closing. Made in production
+ * and brand reallocations have their own columns (they were filed under job
+ * work and adjustments). Fixed assets are not stock and are left out.
  */
 export const stockMovement: ReportDefinition = {
   id: 'stock-movement',
   module: 'inventory',
   title: 'Stock Movement Summary',
   description:
-    'For each item and store: opening stock, what was bought, issued, sent for job work, moved and counted in the period, and closing stock — with values, turnover and days of cover.',
-  filters: [...dateRangeFilters, warehouseFilter, categoryFilter, ownershipFilter],
+    'For each item and store: opening stock, what was bought, made, issued, despatched, sent for job work, moved and counted in the period, and closing stock — with values, turnover and days of cover.',
+  filters: [...dateRangeFilters, warehouseFilter, categoryFilter, itemKindFilter, brandShareFilter, designNoFilter, colourFilter, ownershipFilter],
   columns: [
     { key: 'category', label: 'Category', type: 'text', width: 18 },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 16 },
@@ -41,11 +59,14 @@ export const stockMovement: ReportDefinition = {
     { key: 'uom', label: 'UOM', type: 'text', width: 8 },
     { key: 'opening', label: 'Opening', type: 'qty', total: 'sum' },
     { key: 'openingEntry', label: 'Opening Entry', type: 'qty', total: 'sum' },
-    { key: 'purchase', label: 'Bought (net)', type: 'qty', total: 'sum' },
+    { key: 'purchase', label: 'Bought (Net)', type: 'qty', total: 'sum' },
     { key: 'customer', label: 'Customer Material', type: 'qty', total: 'sum' },
-    { key: 'issue', label: 'Issued', type: 'qty', total: 'sum' },
-    { key: 'jobwork', label: 'Job Work (net)', type: 'qty', total: 'sum' },
-    { key: 'transfer', label: 'Transfers (net)', type: 'qty', total: 'sum' },
+    { key: 'production', label: 'Made in Production', type: 'qty', total: 'sum' },
+    { key: 'issue', label: 'Issued (Net)', type: 'qty', total: 'sum' },
+    { key: 'sale', label: 'Despatched (Net)', type: 'qty', total: 'sum' },
+    { key: 'jobwork', label: 'Job Work (Net)', type: 'qty', total: 'sum' },
+    { key: 'transfer', label: 'Transfers (Net)', type: 'qty', total: 'sum' },
+    { key: 'reallocation', label: 'Brand Reallocation', type: 'qty', total: 'sum' },
     { key: 'adjustment', label: 'Adjusted', type: 'qty', total: 'sum' },
     { key: 'stockin', label: 'Stock in (no PO)', type: 'qty', total: 'sum' },
     { key: 'closing', label: 'Closing', type: 'qty', total: 'sum' },
@@ -71,8 +92,21 @@ export const stockMovement: ReportDefinition = {
     const from = params.from ? new Date(`${params.from}T00:00:00`) : new Date(0)
     const to = params.to ? new Date(`${params.to}T23:59:59.999`) : new Date()
     const owners = ownershipsOf(params)
-    const cats = await loadCategories(tx)
+    const [cats, kinds] = await Promise.all([loadCategories(tx), loadItemKinds(tx)])
     const catIds = cats.under(params.categoryId)
+    // A brand share is our own stock: central is ours with no brand, never a customer's.
+    const share = shareAsked(params)
+    const design = partOf(params.designNo)
+    const colour = partOf(params.colour)
+    const shareSql = share === undefined ? Prisma.sql`TRUE` : Prisma.sql`s.ownership::text = 'OWNED' AND s."brandId" IS NOT DISTINCT FROM ${share}::text`
+    const filters = Prisma.sql`
+        s.ownership::text IN (${Prisma.join(owners)})
+        AND i.type::text <> 'FIXED_ASSET'
+        AND (${params.warehouseId ?? null}::text IS NULL OR s."warehouseId" = ${params.warehouseId ?? null})
+        AND (${catIds}::text[] IS NULL OR i."categoryId" = ANY(${catIds}::text[]))
+        AND (${design}::text IS NULL OR i."designNo" ILIKE ${design})
+        AND (${colour}::text IS NULL OR i.color ILIKE ${colour})
+        AND ${shareSql}`
 
     const found = await tx.$queryRaw<
       Array<{
@@ -80,6 +114,7 @@ export const stockMovement: ReportDefinition = {
         itemCode: string
         itemName: string
         categoryId: string
+        itemType: string
         designNo: string | null
         colour: string | null
         uom: string
@@ -94,7 +129,7 @@ export const stockMovement: ReportDefinition = {
         outValue: number
       }>
     >`
-      SELECT i.id AS "itemId", i.code AS "itemCode", i.name AS "itemName", i."categoryId",
+      SELECT i.id AS "itemId", i.code AS "itemCode", i.name AS "itemName", i."categoryId", i.type::text AS "itemType",
              i."designNo", CASE WHEN i."styleId" IS NULL THEN i.color END AS colour,
              u.symbol AS uom, w.id AS "warehouseId", w.name AS store,
              s."transactionType"::text AS type, s."referenceType" AS ref,
@@ -107,13 +142,10 @@ export const stockMovement: ReportDefinition = {
       JOIN ld_erp.items i ON i.id = s."itemId"
       JOIN ld_erp.uom u ON u.id = i."uomId"
       JOIN ld_erp.warehouses w ON w.id = s."warehouseId"
-      WHERE s."transactionDate" <= ${to}
-        AND s.ownership::text IN (${Prisma.join(owners)})
-        AND (${params.warehouseId ?? null}::text IS NULL OR s."warehouseId" = ${params.warehouseId ?? null})
-        AND (${catIds}::text[] IS NULL OR i."categoryId" = ANY(${catIds}::text[]))
+      WHERE s."transactionDate" <= ${to} AND ${filters}
       -- By position: the "before" column is a parameter, and Postgres will not
       -- match a second copy of it in GROUP BY to the one in SELECT.
-      GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+      GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
     `
 
     type Row = {
@@ -131,11 +163,13 @@ export const stockMovement: ReportDefinition = {
       closingValue: number
       inValue: number
       outValue: number
-    } & Record<Bucket, number>
+    } & Record<Exclude<Bucket, 'opening'>, number>
     const byKey = new Map<string, Row>()
-    // Value moved by kind across the period, for the panel.
+    // Value moved by kind across the period, for the KPIs and the panel.
     const valueByBucket = new Map<Bucket, number>()
     for (const f of found) {
+      // Fabric, thread and the rest by the item's category line.
+      if (!kinds.wanted(params.kind, kinds.kindOf(f.itemType, f.categoryId))) continue
       const key = `${f.itemId}|${f.warehouseId}`
       let r = byKey.get(key)
       if (!r) {
@@ -157,8 +191,10 @@ export const stockMovement: ReportDefinition = {
           purchase: 0,
           customer: 0,
           issue: 0,
+          production: 0,
           jobwork: 0,
           transfer: 0,
+          reallocation: 0,
           adjustment: 0,
           stockin: 0,
           sale: 0,
@@ -174,7 +210,8 @@ export const stockMovement: ReportDefinition = {
       }
       const b = bucketOf(f.type, f.ref)
       if (b === 'opening') r.openingEntry += f.qty
-      else if (b === 'issue' || b === 'sale') r.issue += -f.qty
+      // What went out reads as a positive figure, less what came back.
+      else if (OUTWARD.includes(b)) r[b as 'issue' | 'sale'] += -f.qty
       else r[b] += f.qty
       r.inValue += f.inValue
       r.outValue += f.outValue
@@ -184,15 +221,18 @@ export const stockMovement: ReportDefinition = {
     }
 
     const all = [...byKey.values()]
-      .map(({ sale: _sale, ...r }) => ({
+      .map((r) => ({
         ...r,
         opening: r3(r.opening),
         openingEntry: r3(r.openingEntry),
         purchase: r3(r.purchase),
         customer: r3(r.customer),
+        production: r3(r.production),
         issue: r3(r.issue),
+        sale: r3(r.sale),
         jobwork: r3(r.jobwork),
         transfer: r3(r.transfer),
+        reallocation: r3(r.reallocation),
         adjustment: r3(r.adjustment),
         stockin: r3(r.stockin),
         closing: r3(r.closing),
@@ -207,25 +247,30 @@ export const stockMovement: ReportDefinition = {
 
     const openingValue = round2(all.reduce((s, r) => s + r.openingValue, 0))
     const closingValue = round2(all.reduce((s, r) => s + r.closingValue, 0))
-    const issuedValue = round2(-(valueByBucket.get('issue') ?? 0) - (valueByBucket.get('sale') ?? 0))
+    const issuedValue = round2(-(valueByBucket.get('issue') ?? 0))
+    const despatchedValue = round2(-(valueByBucket.get('sale') ?? 0))
+    // What left stock for use: issued to production and despatched, each net of returns.
+    const usedValue = round2(issuedValue + despatchedValue)
     const boughtValue = round2(valueByBucket.get('purchase') ?? 0)
     const days = Math.max(1, daysBetween(params.from ? from : (await firstMovement(tx)) ?? to, to))
     const avgStock = (openingValue + closingValue) / 2
-    const turnover = avgStock > 0 ? issuedValue / avgStock : null
-    const cover = issuedValue > 0 ? Math.round(closingValue / (issuedValue / days)) : null
+    const turnover = avgStock > 0 ? usedValue / avgStock : null
+    const cover = usedValue > 0 ? Math.round(closingValue / (usedValue / days)) : null
 
-    // Issues by month, from the ledger itself so the trend has its own dates.
-    const issues = await tx.stockLedger.findMany({
-      where: {
-        transactionType: 'ISSUE',
-        transactionDate: { gte: from, lte: to },
-        ownership: { in: owners },
-        ...(params.warehouseId ? { warehouseId: params.warehouseId } : {}),
-        ...(catIds ? { item: { categoryId: { in: catIds } } } : {}),
-      },
-      select: { transactionDate: true, outQty: true, inQty: true, unitRate: true },
-    })
-    const monthly = byMonth(issues, (r) => r.transactionDate, (r) => (Number(r.outQty) - Number(r.inQty)) * Number(r.unitRate ?? 0))
+    // Issued to production by month, net of floor returns — the same figure as the Issued KPI.
+    const monthlyRows = await tx.$queryRaw<Array<{ day: Date; itemType: string; categoryId: string; value: number }>>`
+      SELECT s."transactionDate" AS day, i.type::text AS "itemType", i."categoryId",
+             ((s."outQty" - s."inQty") * COALESCE(s."unitRate", 0))::float8 AS value
+      FROM ld_erp.stock_ledger s
+      JOIN ld_erp.items i ON i.id = s."itemId"
+      WHERE s."transactionDate" BETWEEN ${from} AND ${to} AND ${filters}
+        AND (s."transactionType"::text = 'ISSUE'
+             OR (s."transactionType"::text = 'RETURN' AND s."referenceType" IN ('MR_RETURN', 'MR_RETURN_CANCELLED', 'SAMPLING')))`
+    const monthly = byMonth(
+      monthlyRows.filter((m) => kinds.wanted(params.kind, kinds.kindOf(m.itemType, m.categoryId))),
+      (m) => m.day,
+      (m) => Number(m.value),
+    )
 
     // By item code: one name in two designs is two items.
     const movers = sumByItem(all, (r) => r.outValue)
@@ -236,14 +281,14 @@ export const stockMovement: ReportDefinition = {
     if (turnover !== null)
       insights.push(
         turnover >= 0.1
-          ? `Stock turned ${turnover.toFixed(1)} times in ${days} days: ${rupees(issuedValue)} issued against ${rupees(avgStock)} held on average.`
-          : `Stock barely turned: ${rupees(issuedValue)} issued in ${days} days against ${rupees(avgStock)} held on average.`,
+          ? `Stock turned ${turnover.toFixed(1)} times in ${days} days: ${rupees(usedValue)} issued and despatched against ${rupees(avgStock)} held on average.`
+          : `Stock barely turned: ${rupees(usedValue)} issued and despatched in ${days} days against ${rupees(avgStock)} held on average.`,
       )
     if (cover !== null)
       insights.push(
         cover <= 730
-          ? `Closing stock covers about ${cover} days of issues at the rate of this period.`
-          : 'At the rate material was issued in this period, closing stock would last more than two years.',
+          ? `Closing stock covers about ${cover} days of use at the rate of this period.`
+          : 'At the rate material was used in this period, closing stock would last more than two years.',
       )
     if (idle.length) insights.push(`${idle.length} item-store lines worth ${rupees(idleValue)} did not move at all in the period.`)
     const adj = round2(valueByBucket.get('adjustment') ?? 0)
@@ -259,18 +304,19 @@ export const stockMovement: ReportDefinition = {
         kpis: [
           { label: 'Opening value', value: all.length ? openingValue : null, format: 'money', basis: 'at the start of the period' },
           { label: 'Bought (net of returns)', value: all.length ? boughtValue : null, format: 'money', basis: 'received on GRNs less returns' },
-          { label: 'Issued', value: all.length ? issuedValue : null, format: 'money', basis: 'to production and despatched' },
+          { label: 'Issued to production', value: all.length ? issuedValue : null, format: 'money', basis: 'against requisitions and samples, less floor returns' },
+          { label: 'Despatched', value: all.length ? despatchedValue : null, format: 'money', basis: 'on challans, less sales returns' },
           { label: 'Closing value', value: all.length ? closingValue : null, format: 'money', basis: 'at the end of the period' },
           {
             label: 'Days of cover',
             value: cover !== null && cover <= 730 ? cover : null,
             format: 'days',
-            basis: cover !== null && cover > 730 ? 'over two years at this rate of issue' : 'closing stock ÷ daily issues',
+            basis: cover !== null && cover > 730 ? 'over two years at this rate of use' : 'closing stock ÷ daily issues and despatches',
           },
         ],
         trend:
           monthly.length > 1
-            ? { title: 'Value issued, by month', valueLabel: 'Issued', format: 'money', points: monthly }
+            ? { title: 'Value issued to production, by month', valueLabel: 'Issued', format: 'money', points: monthly }
             : undefined,
         panels: (
           [
@@ -278,7 +324,7 @@ export const stockMovement: ReportDefinition = {
               title: 'Net value moved, by kind',
               question: 'comparison',
               format: 'money',
-              points: (['purchase', 'stockin', 'customer', 'issue', 'jobwork', 'transfer', 'adjustment', 'opening'] as Bucket[])
+              points: (['purchase', 'stockin', 'customer', 'production', 'issue', 'sale', 'jobwork', 'transfer', 'reallocation', 'adjustment', 'opening'] as Bucket[])
                 .map((b) => ({ label: BUCKET_LABEL[b], value: round2(Math.abs(valueByBucket.get(b) ?? 0)), tone: BUCKET_TONE[b] }))
                 .filter((p) => p.value > 0),
             },
@@ -294,10 +340,10 @@ export const stockMovement: ReportDefinition = {
         caveats: [
           params.ownership && params.ownership !== 'OWNED'
             ? "Customers' material has no value, so it only moves the quantity columns."
-            : "Our own stock only. Customers' material is in the Customer Material report.",
-          'Transfers and job work move stock between our own stores; across all stores they net to nought except material lost or converted at the job worker.',
-          'Bought is net of goods returned to suppliers. Issued includes anything despatched.',
-          'A cancelled document is reversed in the ledger, so it nets to nought here rather than being left out.',
+            : "Our own stock only. Customers' material is in Job Work & Customer Material.",
+          'Each kind reads net: Bought less goods returned to suppliers, Issued less what the floor returned, Despatched less what customers returned. Opening + everything that came in − Issued − Despatched = Closing.',
+          'Transfers, job work and brand reallocations move stock inside the mill; across all stores and brands they net to nought, except material lost or converted at the job worker.',
+          'A cancelled document is reversed in the ledger, so it nets to nought here rather than being left out. Fixed assets are not stock and are left out.',
         ],
       },
     }

@@ -61,6 +61,13 @@ export interface ReportColumn {
   total?: 'sum' | 'none'
   /** Column width in characters. The engine measures if this is absent. */
   width?: number
+  /**
+   * The row field holding where this cell's document opens — its printed
+   * copy, "/print/goods-receipt/<id>" — so a document number on screen opens
+   * the document, as Enter does on a list. The field is not a column: it
+   * prints nowhere and is never exported. A row without one shows plain text.
+   */
+  link?: string
 }
 
 export type FilterType = 'date' | 'select' | 'text' | 'boolean'

@@ -24,7 +24,8 @@ export async function floorFor(tx: Prisma.TransactionClient, departmentId: strin
   let code = `FLR-${dept.code}`
   for (let n = 2; await tx.warehouse.findUnique({ where: { code } }); n++) code = `FLR-${dept.code}-${n}`
   return tx.warehouse.create({
-    data: { companyId: dept.companyId, name: `${dept.name} Floor`, code, departmentId },
+    // A process floor holds work in progress: reports count it as WIP, never as stock in a store.
+    data: { companyId: dept.companyId, name: `${dept.name} Floor`, code, departmentId, kind: 'WIP' },
   })
 }
 

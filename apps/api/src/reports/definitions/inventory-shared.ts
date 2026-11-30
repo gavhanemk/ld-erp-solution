@@ -118,17 +118,22 @@ export async function loadCategories(tx: Prisma.TransactionClient) {
 /**
  * What kind of movement a ledger row is, in the words the stores use.
  *
- * Decided from the transaction type and the document it came from. A return
- * is either goods going back to a supplier or a customer's material going
- * home; a transfer is either between our stores or out to a job worker.
+ * Decided from the transaction type and the document it came from. Anything
+ * that undoes a movement is filed with it, so each kind reads net: a floor
+ * return is an issue undone, a sales return a despatch undone, a cancelled
+ * GRN a purchase undone. Cutting and finished-goods receipts are made here,
+ * not job work; moving stock between brand shares is its own kind, and nets
+ * to nothing across the company (30 Nov 2026: these four were filed wrong).
  */
 export type Bucket =
   | 'opening'
   | 'purchase'
   | 'customer'
   | 'issue'
+  | 'production'
   | 'jobwork'
   | 'transfer'
+  | 'reallocation'
   | 'adjustment'
   | 'stockin'
   | 'sale'
@@ -144,16 +149,26 @@ export function bucketOf(type: string, ref: string | null): Bucket {
     case 'ISSUE':
       return 'issue'
     case 'PRODUCTION':
-      return 'jobwork'
+      // Goods back from a job worker; everything else is made here: cut panels, finished goods.
+      return ref?.startsWith('JOB_WORK') ? 'jobwork' : 'production'
     case 'ADJUSTMENT':
-      return ref === 'STOCK_IN' ? 'stockin' : 'adjustment'
+      if (ref === 'STOCK_IN') return 'stockin'
+      if (ref === 'CREDIT_NOTE_CANCEL') return 'sale'
+      if (ref === 'FG_RECEIPT_CANCEL' || ref === 'CUTTING_CANCEL') return 'production'
+      return 'adjustment'
     case 'SALE':
       return 'sale'
     case 'TRANSFER':
       return ref?.startsWith('JOB_WORK') ? 'jobwork' : 'transfer'
+    case 'REALLOCATION':
+      return 'reallocation'
     case 'RETURN':
-      // A sample giving back what it was issued is the issue undone, not a purchase return.
-      return ref === 'SAMPLING' ? 'issue' : ref?.startsWith('CUSTOMER') ? 'customer' : 'purchase'
+      // A floor or a sample giving back what it was issued is the issue undone.
+      if (ref === 'SAMPLING' || ref === 'MR_RETURN' || ref === 'MR_RETURN_CANCELLED') return 'issue'
+      // A customer's goods coming back to us, or a challan cancelled, is the despatch undone.
+      if (ref === 'CREDIT_NOTE' || ref === 'DELIVERY_CHALLAN_CANCEL') return 'sale'
+      if (ref?.startsWith('CUSTOMER')) return 'customer'
+      return 'purchase'
     default:
       return 'adjustment'
   }
@@ -164,8 +179,10 @@ export const BUCKET_LABEL: Record<Bucket, string> = {
   purchase: 'Purchase / return',
   customer: 'Customer material',
   issue: 'Issued to production',
+  production: 'Made in production',
   jobwork: 'Job work',
   transfer: 'Store transfer',
+  reallocation: 'Brand reallocation',
   adjustment: 'Stock adjustment',
   stockin: 'Stock in (no PO)',
   sale: 'Despatched',
@@ -176,98 +193,13 @@ export const BUCKET_TONE: Record<Bucket, Tone> = {
   purchase: 'good',
   customer: 'info',
   issue: 'normal',
+  production: 'good',
   jobwork: 'info',
   transfer: 'neutral',
+  reallocation: 'neutral',
   adjustment: 'warn',
   stockin: 'info',
   sale: 'normal',
-}
-
-/**
- * The number of the document behind each ledger row: GRN-…, MR-…, JW-….
- *
- * A ledger row only carries the document's id. Printed raw it tells nobody
- * anything, so each kind is looked up in one query and the row shows the
- * number people quote.
- */
-export async function documentNumbers(
-  tx: Prisma.TransactionClient,
-  refs: Array<{ referenceType: string | null; referenceId: string | null }>,
-): Promise<Map<string, string>> {
-  const ids = (match: (t: string) => boolean) => [
-    ...new Set(
-      refs
-        .filter((r) => r.referenceId && r.referenceType && match(r.referenceType))
-        .map((r) => r.referenceId as string),
-    ),
-  ]
-  const out = new Map<string, string>()
-  const put = (rows: Array<{ id: string; n: string }>) => rows.forEach((r) => out.set(r.id, r.n))
-
-  const grn = ids((t) => t.startsWith('GRN') && !t.startsWith('GRN_QC'))
-  const adj = ids((t) => t === 'STOCK_ADJUSTMENT' || t === 'STOCK_IN')
-  const trf = ids((t) => t.startsWith('STOCK_TRANSFER'))
-  const mr = ids((t) => t === 'MATERIAL_REQUISITION')
-  const cgrn = ids((t) => t.startsWith('CUSTOMER_GRN'))
-  const cret = ids((t) => t.startsWith('CUSTOMER_RETURN'))
-  const jwc = ids((t) => t.startsWith('JOB_WORK_CHALLAN'))
-  const jwr = ids((t) => t === 'JOB_WORK_RETURN')
-  const pret = ids((t) => t === 'PurchaseReturn')
-  const note = ids((t) => t === 'PurchaseNote')
-  const sample = ids((t) => t === 'SAMPLING')
-
-  const [a, b, c, d, e, f, g, h, i, j, k] = await Promise.all([
-    grn.length ? tx.gRN.findMany({ where: { id: { in: grn } }, select: { id: true, grnNumber: true } }) : [],
-    adj.length
-      ? tx.stockAdjustment.findMany({ where: { id: { in: adj } }, select: { id: true, adjustmentNumber: true } })
-      : [],
-    trf.length
-      ? tx.stockTransfer.findMany({ where: { id: { in: trf } }, select: { id: true, transferNumber: true } })
-      : [],
-    mr.length
-      ? tx.materialRequisition.findMany({ where: { id: { in: mr } }, select: { id: true, mrNumber: true } })
-      : [],
-    cgrn.length
-      ? tx.customerGRN.findMany({ where: { id: { in: cgrn } }, select: { id: true, grnNumber: true } })
-      : [],
-    cret.length
-      ? tx.customerMaterialReturn.findMany({ where: { id: { in: cret } }, select: { id: true, returnNumber: true } })
-      : [],
-    jwc.length
-      ? tx.jobWorkChallan.findMany({ where: { id: { in: jwc } }, select: { id: true, challanNumber: true } })
-      : [],
-    jwr.length
-      ? tx.jobWorkReturn.findMany({ where: { id: { in: jwr } }, select: { id: true, returnNumber: true } })
-      : [],
-    pret.length
-      ? tx.purchaseReturn.findMany({ where: { id: { in: pret } }, select: { id: true, returnNumber: true } })
-      : [],
-    note.length
-      ? tx.purchaseNote.findMany({ where: { id: { in: note } }, select: { id: true, noteNumber: true } })
-      : [],
-    // A sample's movements carry its round: the request's number is what is quoted.
-    sample.length
-      ? tx.sampleRound.findMany({
-          where: { id: { in: sample } },
-          select: { id: true, request: { select: { number: true } } },
-        })
-      : [],
-  ])
-  put(a.map((r) => ({ id: r.id, n: r.grnNumber })))
-  put(b.map((r) => ({ id: r.id, n: r.adjustmentNumber })))
-  put(c.map((r) => ({ id: r.id, n: r.transferNumber })))
-  put(d.map((r) => ({ id: r.id, n: r.mrNumber })))
-  put(e.map((r) => ({ id: r.id, n: r.grnNumber })))
-  put(f.map((r) => ({ id: r.id, n: r.returnNumber })))
-  put(g.map((r) => ({ id: r.id, n: r.challanNumber })))
-  put(h.map((r) => ({ id: r.id, n: r.returnNumber })))
-  put(i.map((r) => ({ id: r.id, n: r.returnNumber })))
-  put(j.map((r) => ({ id: r.id, n: r.noteNumber })))
-  put(k.map((r) => ({ id: r.id, n: r.request.number })))
-  // Opening stock brought in from the sheet: its OPS number.
-  const ops = ids((t) => t === 'OPENING_IMPORT')
-  if (ops.length) put((await tx.openingStock.findMany({ where: { id: { in: ops } }, select: { id: true, number: true } })).map((r) => ({ id: r.id, n: r.number })))
-  return out
 }
 
 /** "₹12,34,567" for an insight sentence. */
@@ -344,6 +276,12 @@ export async function loadCostCentres(tx: Prisma.TransactionClient) {
   for (const d of all) if (!ordered.some((o) => o.id === d.id)) ordered.push({ id: d.id, depth: 0 })
   return { byId, under, above, ordered, nameOf: (id: string) => byId.get(id)?.name ?? 'A department' }
 }
+
+/** Part of the design number or colour typed on the item: fabric is asked for by both. */
+export const designNoFilter: ReportFilter = { key: 'designNo', label: 'Design No.', type: 'text', help: 'Part of a design number' }
+export const colourFilter: ReportFilter = { key: 'colour', label: 'Colour', type: 'text', help: 'Part of a colour' }
+/** The ILIKE pattern for a part typed into one of them, or null for none. */
+export const partOf = (typed: string | undefined) => (typed?.trim() ? `%${typed.trim()}%` : null)
 
 /** What an item is, for the kind filter: fabric and thread are told apart from other raw material. */
 export const itemKindFilter: ReportFilter = {

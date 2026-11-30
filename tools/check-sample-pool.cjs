@@ -27,8 +27,8 @@ const { prisma: db } = require('../packages/database/src/index.ts')
 const sampling = require('../apps/api/src/routes/sampling.routes.ts').default
 const purchase = require('../apps/api/src/routes/purchase.routes.ts').default
 const qc = require('../apps/api/src/routes/grn-qc.routes.ts').default
-const { MOVEMENT_DOC_JOIN } = require('../apps/api/src/services/movementDocs.service.ts')
-const { bucketOf, documentNumbers } = require('../apps/api/src/reports/definitions/inventory-shared.ts')
+const { MOVEMENT_DOC_JOIN, movementDocs } = require('../apps/api/src/services/movementDocs.service.ts')
+const { bucketOf } = require('../apps/api/src/reports/definitions/inventory-shared.ts')
 const { ZodError } = require('zod')
 
 let passed = 0,
@@ -292,13 +292,14 @@ async function main() {
   // ── The ledger names the sample ─────────────────────────────────────────────
   const roundId = doc.rounds[0].id
   const [row] = await db.$queryRaw`
-    SELECT p.doc, p."partyName" FROM ld_erp.stock_ledger s ${MOVEMENT_DOC_JOIN}
+    SELECT s.id, p.doc, p."partyName" FROM ld_erp.stock_ledger s ${MOVEMENT_DOC_JOIN}
     WHERE s."referenceType" = 'SAMPLING' AND s."referenceId" = ${roundId} LIMIT 1`
-  const numbers = await documentNumbers(db, [{ referenceType: 'SAMPLING', referenceId: roundId }])
+  // What the Item Stock Ledger report prints for the same row (30 Nov 2026: it reads movementDocs).
+  const numbers = await movementDocs([row.id], db)
   check('a sample’s stock movements name the request and its buyer', () => {
     assert.equal(row.doc, doc.number)
     assert.equal(row.partyName, 'Example Buyer')
-    assert.equal(numbers.get(roundId), doc.number)
+    assert.equal(numbers.get(row.id)?.doc, doc.number)
     assert.equal(bucketOf('RETURN', 'SAMPLING'), 'issue')
     assert.equal(bucketOf('RETURN', 'PurchaseReturn'), 'purchase')
   })

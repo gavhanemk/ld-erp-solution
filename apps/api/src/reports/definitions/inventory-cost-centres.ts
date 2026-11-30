@@ -293,7 +293,7 @@ export const stockByCostCentre: ReportDefinition = {
           { label: 'Stock value', value: f.lines.length ? f.heldAll : null, format: 'money', basis: f.filtered ? 'for these filters' : `the company’s, as on ${asOnWords(f.day)}` },
           { label: 'On departments’ floors', value: f.lines.length ? heldCentres : null, format: 'money', basis: `${centres.filter((l) => Math.abs(f.sumCells([l.key]).held) > 0.005).length} cost centres holding stock` },
           { label: 'No department’s', value: f.lines.length ? heldPlaces : null, format: 'money', basis: 'stores, finished goods, job workers, transit, rejected' },
-          { label: 'Consumed', value: f.lines.length ? consumed : null, format: 'money', basis: `${label(params, f.start).toLowerCase()}, less returns` },
+          { label: 'Consumed', value: f.lines.length ? consumed : null, format: 'money', basis: `${f.start ? periodLabel(params) : `everything up to ${asOnWords(f.day)}`}, less returns` },
           { label: 'Returned to stores', value: f.lines.length ? r2(used.returned) : null, format: 'money', basis: 'given back by departments' },
         ],
         exceptions: agrees ? [] : [{ label: 'Does not agree with the books', value: r2(f.heldAll - (f.books ?? 0)), format: 'money', basis: 'run Stock Audit & Reconciliation', tone: 'bad' }],

@@ -1,6 +1,8 @@
 'use client'
 
-import { Fragment } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { ColumnsButton } from '@/components/tables/ColumnsButton'
 import type { SummaryGrid } from './SummaryTable'
 
 /**
@@ -24,6 +26,8 @@ export interface RegisterColumnDef {
   unitKey?: string
   badges?: Record<string, string>
   total?: 'sum' | 'none'
+  /** The row field holding where this cell's document opens: its printed copy. */
+  link?: string
 }
 
 export interface RegisterPrintColumn {
@@ -63,7 +67,7 @@ export interface RegisterTotal {
 }
 
 export interface RegisterData {
-  report: { id: string; title: string; description: string }
+  report: { id: string; title: string; description: string; section?: { key: string } | null }
   periodLabel: string
   appliedFilters: Array<{ label: string; value: string }>
   rowCount: number
@@ -195,12 +199,73 @@ export function paperFor(columns: number): {
   return { landscape: true, size: '6.2pt', sub: '5.5pt', pad: '1.5pt 1.4pt' }
 }
 
+/*
+ * Which columns a person has put away, per report and tab, on this computer
+ * (30 Nov 2026) — as the Goods Receipts list keeps its own. The printed page
+ * reads the same choice, so the PDF is the register on the screen; the Excel
+ * workbook always carries every column.
+ */
+export const columnsKey = (report: RegisterData['report']) =>
+  `ld-report-columns:${report.id}${report.section?.key ? `:${report.section.key}` : ''}`
+
+export function readHiddenColumns(key: string): string[] {
+  try {
+    const saved = window.localStorage.getItem(key)
+    const list: unknown = saved ? JSON.parse(saved) : []
+    return Array.isArray(list) ? list.filter((k): k is string => typeof k === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/** The columns that print, less those put away; never none. */
+export function shownColumns(spec: RegisterSpec, hidden: string[]): RegisterPrintColumn[] {
+  const shown = spec.print.filter((p) => !hidden.includes(p.key))
+  return shown.length ? shown : spec.print
+}
+
+/** A screen of a long register: a hundred bills, never one cut in two. */
+const PAGE = 100
+
+type Doc = { start: number; rows: Array<Record<string, unknown>> }
+
 export function RegisterSheet({ data, mode }: { data: RegisterData; mode: 'screen' | 'print' }) {
   const { register, columns, rows } = data
   const { spec, totals, letterhead } = register
   const byKey = new Map(columns.map((c) => [c.key, c]))
   const lineKeys = new Set(spec.lineKeys)
-  const print = spec.print
+  const screen = mode === 'screen'
+
+  const storeKey = columnsKey(data.report)
+  const [hidden, setHidden] = useState<string[]>([])
+  // Read after the page is drawn, never during it: the server has no storage.
+  useEffect(() => setHidden(readHiddenColumns(storeKey)), [storeKey])
+  const keepHidden = (next: string[]) => {
+    setHidden(next)
+    try {
+      if (next.length) window.localStorage.setItem(storeKey, JSON.stringify(next))
+      else window.localStorage.removeItem(storeKey)
+    } catch {
+      // Storage refused (a private window): the choice lasts until the page closes.
+    }
+  }
+
+  /*
+   * Sorted by a heading, on screen. A bill's lines stay together and the
+   * bills are ordered by the bill's figure — its total for a line figure,
+   * its own for a bill's. Month totals only make sense in date order, so
+   * they wait until the sort is cleared; the grand total is the same either way.
+   */
+  const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null)
+  const [page, setPage] = useState(0)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    setPage(0)
+    setSort((s) => (s && byKey.has(s.key) ? s : null))
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new run is a new register
+  }, [rows])
+
+  const print = shownColumns(spec, hidden)
   // Every key that prints somewhere, so a figure knows whether its unit has
   // a column of its own.
   const printed = new Set(print.flatMap((p) => [p.key, p.under ?? '', ...(p.sub ?? [])]))
@@ -213,14 +278,71 @@ export function RegisterSheet({ data, mode }: { data: RegisterData; mode: 'scree
 
   // A bill's lines, kept together so the page never breaks inside one.
   // Without a document key every row stands alone.
-  const documents: Array<{ start: number; rows: Array<Record<string, unknown>> }> = []
-  rows.forEach((r, i) => {
-    const last = documents[documents.length - 1]
-    if (spec.documentKey && last && last.rows[0][spec.documentKey] === r[spec.documentKey]) {
-      last.rows.push(r)
-    } else documents.push({ start: i, rows: [r] })
-  })
-  const monthEnding = new Map(totals.months.map((m) => [m.lastRow, m]))
+  const documents = useMemo(() => {
+    const out: Doc[] = []
+    rows.forEach((r, i) => {
+      const last = out[out.length - 1]
+      if (spec.documentKey && last && last.rows[0][spec.documentKey] === r[spec.documentKey]) {
+        last.rows.push(r)
+      } else out.push({ start: i, rows: [r] })
+    })
+    return out
+  }, [rows, spec.documentKey])
+
+  const sortedBy = sort && byKey.has(sort.key) ? sort : null
+  const ordered = useMemo(() => {
+    if (!sortedBy) return documents
+    const c = byKey.get(sortedBy.key)
+    const perLine = !spec.documentKey || lineKeys.has(sortedBy.key)
+    const valueOf = (d: Doc): number | string | null => {
+      const vals = perLine ? d.rows.map((r) => r[sortedBy.key]) : [d.rows[0][sortedBy.key]]
+      if (NUMERIC.has(c?.type ?? '')) {
+        const nums = vals.filter((v) => v != null && v !== '').map(Number).filter(Number.isFinite)
+        return nums.length ? nums.reduce((t, n) => t + n, 0) : null
+      }
+      if (c?.type === 'date') {
+        const t = new Date(String(vals[0] ?? '')).getTime()
+        return Number.isNaN(t) ? null : t
+      }
+      const raw = String(vals[0] ?? '').trim()
+      return raw ? (c?.type === 'badge' ? (c.badges?.[raw] ?? raw) : raw).toLowerCase() : null
+    }
+    const keyed = documents.map((d) => ({ d, v: valueOf(d) }))
+    // Blanks always last, whichever way round.
+    keyed.sort((a, b) => {
+      if (a.v === null || b.v === null) return a.v === b.v ? a.d.start - b.d.start : a.v === null ? 1 : -1
+      const diff = typeof a.v === 'number' && typeof b.v === 'number' ? a.v - b.v : String(a.v).localeCompare(String(b.v), 'en-IN', { numeric: true })
+      return diff === 0 ? a.d.start - b.d.start : diff * sortedBy.dir
+    })
+    return keyed.map((k) => k.d)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- byKey and lineKeys follow `columns` and `spec`
+  }, [documents, sortedBy?.key, sortedBy?.dir, columns, spec])
+
+  const pages = screen ? Math.max(1, Math.ceil(ordered.length / PAGE)) : 1
+  const at = Math.min(page, pages - 1)
+  const shownDocs = screen ? ordered.slice(at * PAGE, at * PAGE + PAGE) : ordered
+  // Month totals follow date order; sorted another way they would total nothing in particular.
+  const monthEnding = new Map(sortedBy ? [] : totals.months.map((m) => [m.lastRow, m]))
+
+  /** Biggest first for a figure, A to Z for words and dates; a third press clears it. */
+  const sortBy = (key: string) => {
+    const numeric = NUMERIC.has(byKey.get(key)?.type ?? '')
+    const first: 1 | -1 = numeric ? -1 : 1
+    setSort((s) => (s?.key !== key ? { key, dir: first } : s.dir === first ? { key, dir: (first * -1) as 1 | -1 } : null))
+    setPage(0)
+  }
+  const turnTo = (p: number) => {
+    setPage(p)
+    // The new page from its first line, with its headings in sight.
+    scrollRef.current?.scrollTo({ top: 0 })
+    scrollRef.current?.closest('.reg')?.scrollIntoView({ block: 'nearest' })
+  }
+  /** Where a cell's document opens, on screen: its printed copy. */
+  const linkOf = (c: RegisterColumnDef | undefined, r: Record<string, unknown>) => {
+    if (!screen || !c?.link) return null
+    const href = r[c.link]
+    return typeof href === 'string' && href.startsWith('/') ? href : null
+  }
 
   const filters = data.appliedFilters
     .filter((f) => f.label !== 'From' && f.label !== 'To')
@@ -230,7 +352,7 @@ export function RegisterSheet({ data, mode }: { data: RegisterData; mode: 'scree
   const totalRow = (t: RegisterTotal, kind: 'month' | 'grand') => (
     <tr className={`reg-total reg-${kind}`}>
       <td colSpan={labelSpan}>
-        {kind === 'grand' ? 'Grand total' : `Total for ${t.label}`}
+        {kind === 'grand' ? (pages > 1 ? 'Grand total, every page' : 'Grand total') : `Total for ${t.label}`}
         <span className="reg-count"> · {t.count}</span>
       </td>
       {print.slice(labelSpan).map((p) => (
@@ -242,7 +364,21 @@ export function RegisterSheet({ data, mode }: { data: RegisterData; mode: 'scree
     </tr>
   )
 
-  return (
+  const pickable = spec.print.map((p) => ({ key: p.key, label: p.label ?? byKey.get(p.key)?.label ?? p.key }))
+  const sortType = sortedBy ? (byKey.get(sortedBy.key)?.type ?? '') : ''
+  const sortWords = sortedBy
+    ? `${pickable.find((p) => p.key === sortedBy.key)?.label ?? ''}, ${
+        NUMERIC.has(sortType)
+          ? sortedBy.dir === -1 ? 'biggest first' : 'smallest first'
+          : sortType === 'date'
+            ? sortedBy.dir === 1 ? 'oldest first' : 'newest first'
+            : sortedBy.dir === 1 ? 'A to Z' : 'Z to A'
+      }`
+    : ''
+  const count = ordered.length
+  const noun = count === 1 ? spec.noun.one : spec.noun.many
+
+  const sheet = (
     <div
       className={`reg reg-${mode}`}
       style={
@@ -282,15 +418,28 @@ export function RegisterSheet({ data, mode }: { data: RegisterData; mode: 'scree
         )}
       </header>
 
-      <div className="reg-scroll">
+      <div className="reg-scroll" ref={scrollRef}>
         <table className="reg-table">
           <thead>
             <tr>
               {print.map((p) => {
                 const c = byKey.get(p.key)
+                const label = p.label ?? c?.label ?? p.key
+                const on = sortedBy?.key === p.key
                 return (
-                  <th key={p.key} className={NUMERIC.has(c?.type ?? '') ? 'num' : undefined}>
-                    {p.label ?? c?.label ?? p.key}
+                  <th
+                    key={p.key}
+                    className={NUMERIC.has(c?.type ?? '') ? 'num' : undefined}
+                    aria-sort={on ? (sortedBy!.dir === 1 ? 'ascending' : 'descending') : undefined}
+                  >
+                    {screen ? (
+                      <button type="button" className={`reg-sort${on ? ' on' : ''}`} onClick={() => sortBy(p.key)} title={`Sort by ${label}`}>
+                        {label}
+                        {on && (sortedBy!.dir === 1 ? <ArrowUp size={11} aria-hidden /> : <ArrowDown size={11} aria-hidden />)}
+                      </button>
+                    ) : (
+                      label
+                    )}
                     {p.underLabel && <span className="reg-under">{p.underLabel}</span>}
                     {p.subLabel && <span className="reg-sub">{p.subLabel}</span>}
                   </th>
@@ -309,7 +458,7 @@ export function RegisterSheet({ data, mode }: { data: RegisterData; mode: 'scree
             </tbody>
           )}
 
-          {documents.map((d) => {
+          {shownDocs.map((d) => {
             const first = d.rows[0]
             const isVoid = spec.void != null && first[spec.void.key] === spec.void.value
             const note = spec.noteKey ? String(first[spec.noteKey] ?? '') : ''
@@ -333,9 +482,17 @@ export function RegisterSheet({ data, mode }: { data: RegisterData; mode: 'scree
                           : p.wrap
                             ? `wrap${p.wide ? ' wide' : ''}`
                             : undefined
+                        const shownText = text(c, r, r[p.key], printed)
+                        const href = shownText ? linkOf(c, r) : null
                         return (
                           <td key={p.key} className={cls}>
-                            {text(c, r, r[p.key], printed)}
+                            {href ? (
+                              <a href={href} target="_blank" rel="noopener noreferrer" className="reg-link" title={`Open ${shownText}`}>
+                                {shownText}
+                              </a>
+                            ) : (
+                              shownText
+                            )}
                             {p.under && (
                               <span className="reg-under">
                                 {text(byKey.get(p.under), r, r[p.under], printed)}
@@ -366,6 +523,70 @@ export function RegisterSheet({ data, mode }: { data: RegisterData; mode: 'scree
           {documents.length > 0 && <tbody className="reg-sum">{totalRow(totals.grand, 'grand')}</tbody>}
         </table>
       </div>
+    </div>
+  )
+
+  if (!screen) return sheet
+
+  const visible = new Set(print.map((p) => p.key))
+  return (
+    <div className="space-y-2">
+      {/* Above the sheet: how many, how it is sorted, and which columns show. */}
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="text-muted-foreground">
+          {count.toLocaleString('en-IN')} {noun}
+          {pages > 1 && ` · ${PAGE} a page`}
+        </span>
+        {sortedBy && (
+          <span className="border-border text-foreground inline-flex items-center gap-1 rounded-md border px-2 py-0.5">
+            Sorted by {sortWords}; month totals return with date order
+            <button type="button" className="text-muted-foreground hover:text-foreground ml-0.5" onClick={() => setSort(null)} aria-label="Clear the sort" title="Clear the sort">
+              <X size={12} />
+            </button>
+          </span>
+        )}
+        <span className="ml-auto">
+          <ColumnsButton
+            columns={pickable}
+            visible={visible}
+            onToggle={(key) => {
+              const on = visible.has(key)
+              // One column always stays: a register of nothing is no register.
+              if (on && visible.size === 1) return
+              keepHidden(on ? [...hidden, key] : hidden.filter((k) => k !== key))
+            }}
+            onReset={() => keepHidden([])}
+          />
+        </span>
+      </div>
+
+      {sheet}
+
+      {pages > 1 && (
+        <nav className="text-muted-foreground flex flex-wrap items-center justify-between gap-2 text-xs" aria-label="Pages of this register">
+          <span>
+            Showing {(at * PAGE + 1).toLocaleString('en-IN')}–{Math.min(count, at * PAGE + PAGE).toLocaleString('en-IN')} of{' '}
+            {count.toLocaleString('en-IN')} {spec.noun.many}. Print and Excel carry every one.
+          </span>
+          <span className="flex items-center gap-1">
+            <button type="button" className="btn-ghost h-8 px-2" disabled={at === 0} onClick={() => turnTo(0)}>
+              First
+            </button>
+            <button type="button" className="btn-ghost h-8 px-2" disabled={at === 0} onClick={() => turnTo(at - 1)} aria-label="Previous page">
+              <ChevronLeft size={14} />
+            </button>
+            <span className="text-foreground px-1 tabular-nums">
+              Page {at + 1} of {pages}
+            </span>
+            <button type="button" className="btn-ghost h-8 px-2" disabled={at >= pages - 1} onClick={() => turnTo(at + 1)} aria-label="Next page">
+              <ChevronRight size={14} />
+            </button>
+            <button type="button" className="btn-ghost h-8 px-2" disabled={at >= pages - 1} onClick={() => turnTo(pages - 1)}>
+              Last
+            </button>
+          </span>
+        </nav>
+      )}
     </div>
   )
 }
@@ -455,4 +676,15 @@ const SHEET_CSS = `
 .reg-empty { text-align: center !important; color: #666; padding: 24px !important; }
 
 .reg-total td:first-child { white-space: normal; }
+
+/* On screen a heading sorts and a document number opens the document. */
+.reg-sort {
+  all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;
+  text-transform: inherit; font: inherit; color: inherit;
+}
+.reg-table th.num .reg-sort { flex-direction: row-reverse; }
+.reg-sort:hover, .reg-sort.on { color: #0b5f56; }
+.reg-sort:focus-visible { outline: 2px solid #0b5f56; outline-offset: 2px; }
+.reg-link { color: #0b5f56; text-decoration: underline; text-decoration-color: #9cc9c3; text-underline-offset: 2px; }
+.reg-link:hover { text-decoration-color: currentColor; }
 `

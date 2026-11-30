@@ -196,7 +196,8 @@ function MatrixTable({ m }: { m: NonNullable<Analysis['matrix']> }) {
   return (
     <section>
       <SectionRule>{m.title}</SectionRule>
-      <div className="glass-card overflow-x-auto p-0">
+      {/* A narrow grid stays narrow: a name and its figures never sit at opposite edges of a wide screen. */}
+      <div className={`glass-card overflow-x-auto p-0 ${m.columns.length <= 3 ? 'max-w-3xl' : ''}`}>
         <table className={`data-table w-full ${m.columns.length > 3 ? 'min-w-[720px]' : ''}`}>
           <thead>
             <tr>

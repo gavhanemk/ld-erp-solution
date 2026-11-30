@@ -15,15 +15,19 @@ const BANDS = [
   { key: 'IDLE', label: '91–180 days', upTo: 180 },
   { key: 'DEAD', label: 'Over 180 days', upTo: Infinity },
 ] as const
-type Band = (typeof BANDS)[number]['key'] | 'NEVER'
+type Band = (typeof BANDS)[number]['key'] | 'NEW' | 'NEVER'
 
 const BAND_LABEL: Record<Band, string> = {
   MOVING: 'Moving',
   SLOW: 'Slow',
   IDLE: 'Non-moving',
   DEAD: 'Dead stock',
+  NEW: 'New, not used yet',
   NEVER: 'Never used',
 }
+
+/** Days in the mill before stock nobody has used counts as idle. */
+const NEW_FOR = 90
 
 /**
  * How long stock has sat, and what that is worth.
@@ -32,6 +36,12 @@ const BAND_LABEL: Record<Band, string> = {
  * the floor or despatched — and, for stock never used at all, since it first
  * came in. Money in a rack nobody has touched for six months is the first
  * place to look for cash, and the first thing to stop buying.
+ *
+ * 30 Nov 2026: stock never used is idle only once it has been in the mill
+ * ninety days — yesterday's delivery was counted as idle before. "First
+ * received" is the item's first receipt into the mill (bought, opening
+ * stock, made, stock in), not a transfer between stores; material sent to a
+ * job worker counts as used; fixed assets are not stock and are left out.
  */
 export const stockAgeing: ReportDefinition = {
   id: 'stock-ageing',
@@ -42,7 +52,7 @@ export const stockAgeing: ReportDefinition = {
   filters: [warehouseFilter, categoryFilter],
   columns: [
     { key: 'band', label: 'Ageing', type: 'badge', width: 14, badges: BAND_LABEL,
-      badgeTones: { MOVING: 'good', SLOW: 'normal', IDLE: 'warn', DEAD: 'bad', NEVER: 'bad' } },
+      badgeTones: { MOVING: 'good', SLOW: 'normal', IDLE: 'warn', DEAD: 'bad', NEW: 'info', NEVER: 'bad' } },
     { key: 'category', label: 'Category', type: 'text', width: 18 },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 16 },
     { key: 'item', label: 'Item', type: 'text', width: 30 },
@@ -95,16 +105,20 @@ export const stockAgeing: ReportDefinition = {
              i."categoryId", u.symbol AS uom, w.name AS store,
              SUM(s."inQty" - s."outQty")::float8 AS qty,
              SUM((s."inQty" - s."outQty") * COALESCE(s."unitRate", 0))::float8 AS value,
-             MIN(s."transactionDate") FILTER (WHERE s."inQty" > 0) AS "firstIn",
+             (SELECT MIN(x."transactionDate") FROM ld_erp.stock_ledger x
+               WHERE x."itemId" = i.id AND x.ownership = 'OWNED' AND x."inQty" > 0
+                 AND (x."transactionType" IN ('PURCHASE','OPENING','PRODUCTION')
+                      OR (x."transactionType" = 'ADJUSTMENT' AND x."referenceType" = 'STOCK_IN'))) AS "firstIn",
              MAX(s."transactionDate") FILTER (WHERE s."inQty" > 0 AND s."transactionType" IN ('PURCHASE','OPENING','PRODUCTION')) AS "lastIn",
              (SELECT MAX(x."transactionDate") FROM ld_erp.stock_ledger x
                WHERE x."itemId" = i.id AND x.ownership = 'OWNED' AND x."outQty" > 0
-                 AND x."transactionType" IN ('ISSUE','SALE')) AS "lastUsed"
+                 AND (x."transactionType" IN ('ISSUE','SALE')
+                      OR (x."transactionType" = 'TRANSFER' AND x."referenceType" = 'JOB_WORK_CHALLAN'))) AS "lastUsed"
       FROM ld_erp.stock_ledger s
       JOIN ld_erp.items i ON i.id = s."itemId"
       JOIN ld_erp.uom u ON u.id = i."uomId"
       JOIN ld_erp.warehouses w ON w.id = s."warehouseId"
-      WHERE s.ownership = 'OWNED'
+      WHERE s.ownership = 'OWNED' AND i.type::text <> 'FIXED_ASSET'
         AND (${params.warehouseId ?? null}::text IS NULL OR s."warehouseId" = ${params.warehouseId ?? null})
         AND (${catIds}::text[] IS NULL OR i."categoryId" = ANY(${catIds}::text[]))
       GROUP BY i.id, i.code, i.name, i."designNo", i.color, i."styleId", i."categoryId", u.symbol, w.id, w.name
@@ -117,7 +131,7 @@ export const stockAgeing: ReportDefinition = {
         // not dead because a second store holds some too.
         const since = f.lastUsed ?? f.firstIn ?? now
         const days = daysBetween(since, now)
-        const band: Band = f.lastUsed ? BANDS.find((b) => days <= b.upTo)!.key : 'NEVER'
+        const band: Band = f.lastUsed ? BANDS.find((b) => days <= b.upTo)!.key : days > NEW_FOR ? 'NEVER' : 'NEW'
         return {
           band,
           category: cats.names(f.categoryId).category,
@@ -145,13 +159,15 @@ export const stockAgeing: ReportDefinition = {
 
     // Value by category and band, for the grid.
     const catList = [...new Set(all.map((r) => r.category || 'No category'))].sort()
-    const bandOrder: Band[] = ['MOVING', 'SLOW', 'IDLE', 'DEAD', 'NEVER']
+    const bandOrder: Band[] = ['NEW', 'MOVING', 'SLOW', 'IDLE', 'DEAD', 'NEVER']
 
     const insights: string[] = []
     if (total) insights.push(`${pctOf(idleValue, total)} of stock value (${rupees(idleValue)}) has not been used for over 90 days, or ever.`)
     const worst = all.filter((r) => r.band !== 'MOVING').sort((a, b) => b.value - a.value)[0]
     if (worst) insights.push(`The biggest idle holding is ${rowItemLabel(worst)} in ${worst.store}: ${rupees(worst.value)}, ${worst.lastUsed ? `last used ${worst.days} days ago` : `never used in ${worst.days} days`}.`)
-    if (neverItems) insights.push(`${neverItems} items have been received but never issued — check whether they are still needed before buying more.`)
+    if (neverItems) insights.push(`${neverItems} items came in over ${NEW_FOR} days ago and have never been used — check whether they are still needed before buying more.`)
+    const fresh = valueOf('NEW')
+    if (fresh) insights.push(`${rupees(fresh)} is stock received in the last ${NEW_FOR} days and not used yet: not counted as idle.`)
 
     return {
       rows,
@@ -164,7 +180,7 @@ export const stockAgeing: ReportDefinition = {
           { label: 'Stock value', value: total || null, format: 'money', basis: `${all.length} item-store lines` },
           { label: 'Moving', value: valueOf('MOVING') || null, format: 'money', basis: 'used in the last 30 days' },
           { label: 'Idle over 90 days', value: idleValue || null, format: 'money', basis: `${pctOf(idleValue, total)} of stock value`, tone: idleValue > total * 0.3 ? 'bad' : 'warn' },
-          { label: 'Never used', value: neverItems || null, format: 'integer', basis: 'items received but never issued' },
+          { label: 'Never used', value: neverItems || null, format: 'integer', basis: `items in over ${NEW_FOR} days, never issued` },
         ],
         exceptions: valueOf('DEAD')
           ? [{ label: 'Dead stock', value: valueOf('DEAD'), format: 'money', basis: 'not used for over 180 days — sell, return or use up', tone: 'bad' }]
@@ -178,7 +194,7 @@ export const stockAgeing: ReportDefinition = {
               points: bandOrder.map((b) => ({
                 label: BAND_LABEL[b],
                 value: valueOf(b),
-                tone: b === 'MOVING' ? 'good' : b === 'SLOW' ? 'normal' : b === 'IDLE' ? 'warn' : 'bad',
+                tone: b === 'MOVING' ? 'good' : b === 'SLOW' ? 'normal' : b === 'NEW' ? 'info' : b === 'IDLE' ? 'warn' : 'bad',
               })),
             },
           ] as Panel[]
@@ -197,9 +213,9 @@ export const stockAgeing: ReportDefinition = {
           : undefined,
         insights,
         caveats: [
-          'Aged by the last day the item was issued or despatched anywhere in the mill; never-used stock is aged from when it first came in.',
-          'Our own stock only. Transfers between stores and stock counts do not count as use.',
-          'Stock with a job worker sits in the Job Work Godown and is aged there.',
+          `Aged by the last day the item was used anywhere in the mill — issued, despatched or sent to a job worker. Stock never used is aged from its first receipt into the mill, and counts as idle only after ${NEW_FOR} days.`,
+          'Our own stock only. Transfers between stores and stock counts do not count as use. Fixed assets are not stock and are left out.',
+          'Stock at a job worker’s is aged in the store it was sent to.',
         ],
       },
     }
