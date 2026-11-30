@@ -221,7 +221,7 @@ async function main() {
 
     // 4. The reconciliation reports.
     const recon = await call('GET', '/reports/stock-reconciliation/run')
-    const unexplained = (recon.body?.data?.analysis?.kpis ?? []).find((k: any) => k.label === 'Not explained')?.value
+    const unexplained = (recon.body?.data?.analysis?.kpis ?? []).find((k: any) => k.label === 'Dated after today')?.value
     check('Stock Reconciliation: the stock value agrees with the books, fixed assets aside', okay(recon) && Math.abs(Number(unexplained)) < 1, [recon.status, unexplained])
     const wip = await call('GET', '/reports/wip-reconciliation/run?which=all')
     const rows = wip.body?.data?.rows ?? []

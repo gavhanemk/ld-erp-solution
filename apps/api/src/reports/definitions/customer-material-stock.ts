@@ -27,8 +27,10 @@ export const customerMaterialStock: ReportDefinition = {
     ...shadeColumns,
     { key: 'uom', label: 'UOM', type: 'text', width: 8 },
     { key: 'received', label: 'Received', type: 'qty', total: 'sum' },
-    { key: 'rejected', label: 'Rejected at Gate', type: 'qty', total: 'sum' },
-    { key: 'used', label: 'Used', type: 'qty', total: 'sum' },
+    // Rejected at the gate and not released since: what is still held back.
+    { key: 'rejected', label: 'Rejected, Still Held', type: 'qty', total: 'sum' },
+    // Issued to the floor, less what the floor gave back (30 Nov 2026: returns were filed under Other).
+    { key: 'used', label: 'Used (Net)', type: 'qty', total: 'sum' },
     { key: 'returned', label: 'Returned', type: 'qty', total: 'sum' },
     { key: 'other', label: 'Other (+/−)', type: 'qty', total: 'sum' },
     { key: 'held', label: 'Held Now', type: 'qty', total: 'sum' },
@@ -76,12 +78,13 @@ export const customerMaterialStock: ReportDefinition = {
         grn: { status: 'POSTED', receiptDate: { lte: end }, ...(params.customerId ? { customerId: params.customerId } : {}) },
         rejectedQty: { gt: 0 },
       },
-      select: { itemId: true, rejectedQty: true, grn: { select: { customerId: true } } },
+      select: { itemId: true, rejectedQty: true, releasedQty: true, grn: { select: { customerId: true } } },
     })
+    // What an approver released for use after a second look is no longer held back.
     const rejected = new Map<string, number>()
     for (const r of rejectLines) {
       const k = `${r.grn.customerId}|${r.itemId}`
-      rejected.set(k, (rejected.get(k) ?? 0) + Number(r.rejectedQty))
+      rejected.set(k, (rejected.get(k) ?? 0) + Math.max(0, Number(r.rejectedQty) - Number(r.releasedQty)))
     }
 
     const now = new Date()
@@ -134,13 +137,13 @@ export const customerMaterialStock: ReportDefinition = {
     const holding = all.filter((r) => r.held > 0.0005)
     const customers = new Set(holding.map((r) => r.customer))
     const old = holding.filter((r) => r.daysHeld > 90)
-    const withRejects = all.filter((r) => r.rejected > 0)
+    const withRejects = all.filter((r) => r.rejected > 0.0005)
     const perCustomer = [...new Set(holding.map((r) => r.customer))].map((c) => ({ label: c, value: holding.filter((r) => r.customer === c).length }))
 
     const insights: string[] = []
     if (holding.length) insights.push(`We hold material for ${customers.size} customers across ${holding.length} item lines, as on ${asOnLabel(params)}.`)
     if (old.length) insights.push(`${old.length} lines have been with us over 90 days: ${old.slice(0, 3).map((r) => `${rowItemLabel(r)} for ${r.customer}`).join(', ')}${old.length > 3 ? '…' : ''}. Ask whether to use them or send them back.`)
-    if (withRejects.length) insights.push(`${withRejects.length} items arrived with some rejected at the gate; that quantity is in stock but flagged.`)
+    if (withRejects.length) insights.push(`${withRejects.length} items still have material rejected at the gate and not released: it is in stock but held.`)
     const unused = holding.filter((r) => r.used === 0)
     if (unused.length) insights.push(`${unused.length} lines have not been used at all since they arrived.`)
 
@@ -155,7 +158,7 @@ export const customerMaterialStock: ReportDefinition = {
           { label: 'Customers with material', value: customers.size || null, format: 'integer', basis: 'material still held' },
           { label: 'Item lines held', value: holding.length || null, format: 'integer', basis: `of ${all.length} ever received` },
           { label: 'Held over 90 days', value: holding.length ? old.length : null, format: 'integer', basis: 'lines to use up or return', tone: old.length ? 'warn' : undefined },
-          { label: 'Lines with rejections', value: withRejects.length || null, format: 'integer', basis: 'rejected at the gate' },
+          { label: 'Lines with rejections', value: withRejects.length || null, format: 'integer', basis: 'rejected at the gate, not released' },
         ],
         exceptions: old.length
           ? [{ label: 'Held over 90 days', value: old.length, format: 'integer', basis: "customers' material sitting with us", tone: 'warn' }]
@@ -178,7 +181,8 @@ export const customerMaterialStock: ReportDefinition = {
         insights,
         caveats: [
           "Quantities only. Customers' material is not the mill's and carries no value.",
-          'Rejected at gate is from the receipt; that quantity is in Received and Held, not taken out of them.',
+          'Rejected, Still Held is what was rejected on the receipt less what an approver has since released for use; that quantity is in Received and Held, not taken out of them. A release is counted whatever day it was made.',
+          'Used is what was issued to the floor less what the floor gave back. Material sent to a job worker is still the customer’s and still held. Other is everything else: garments made from it and despatched, and stock counts.',
           'Days held runs from the first receipt of the item for that customer.',
           'A cancelled receipt or return is reversed in the ledger and nets to nought.',
         ],

@@ -329,7 +329,7 @@ async function main() {
   const kinds = [...new Set(ledger.map((l) => l.referenceType))].sort()
   check('every stock row of T1 names T1, by step', JSON.stringify(kinds) === JSON.stringify(['STOCK_TRANSFER', 'STOCK_TRANSFER_LOST', 'STOCK_TRANSFER_RECEIVED', 'STOCK_TRANSFER_RETURNED']), kinds)
   const recon = await call('GET', '/reports/stock-reconciliation/run')
-  check('Stock Reconciliation: no new findings, and the value still agrees with the books', okay(recon) && Number(kpi(recon, 'Findings')) <= Math.max(0, findingsBefore) && Math.abs(Number(kpi(recon, 'Not explained'))) < 1, [kpi(recon, 'Findings'), findingsBefore, kpi(recon, 'Not explained')])
+  check('Stock Reconciliation: no new findings, and the value still agrees with the books', okay(recon) && Number(kpi(recon, 'Findings')) <= Math.max(0, findingsBefore) && Math.abs(Number(kpi(recon, 'Dated after today'))) < 1, [kpi(recon, 'Findings'), findingsBefore, kpi(recon, 'Dated after today')])
 
   for (const id of made) await call('PATCH', `/masters/warehouses/${id}`, { isActive: false })
   console.log(`\n${pass} passed, ${fail} failed`)

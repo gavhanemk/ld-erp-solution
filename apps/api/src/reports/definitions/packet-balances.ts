@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client'
 import type { Panel, ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
 import { shadeColumns, shadeOf } from './shared'
-import { categoryFilter, loadCategories, ownershipFilter, ownershipsOf, warehouseFilter } from './inventory-shared'
+import { brandShareFilter, categoryFilter, loadCategories, ownershipFilter, ownershipsOf, shareAsked, warehouseFilter } from './inventory-shared'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 const DAY = 24 * 60 * 60 * 1000
@@ -23,7 +23,7 @@ export const packetBalances: ReportDefinition = {
   title: 'Packet Balances',
   description:
     'Every stickered roll, box and packet still in stock — packed, issued and left on each — oldest first, the order first-in-first-out takes them.',
-  filters: [warehouseFilter, categoryFilter, ownershipFilter],
+  filters: [warehouseFilter, categoryFilter, brandShareFilter, ownershipFilter],
   columns: [
     { key: 'sticker', label: 'Sticker', type: 'text', width: 14 },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 16 },
@@ -31,6 +31,8 @@ export const packetBalances: ReportDefinition = {
     ...shadeColumns,
     { key: 'category', label: 'Category', type: 'text', width: 18 },
     { key: 'store', label: 'Store', type: 'text', width: 18 },
+    // Whose share of our stock the packet is (multi-brand phase 5): a brand's earmark, or Central.
+    { key: 'share', label: 'Brand Share', type: 'text', width: 14 },
     { key: 'rack', label: 'Rack', type: 'text', width: 10 },
     { key: 'pack', label: 'Package', type: 'text', width: 10 },
     { key: 'receivedOn', label: 'Received On', type: 'date', width: 14 },
@@ -55,12 +57,17 @@ export const packetBalances: ReportDefinition = {
   async run({ tx, params, rowCap }) {
     const cats = await loadCategories(tx)
     const catIds = cats.under(params.categoryId)
+    // A brand share is our own stock: central is ours with no brand, never a customer's.
+    const share = shareAsked(params)
     const where: Prisma.StockPackageWhereInput = {
       status: 'IN_STOCK',
-      ownership: { in: ownershipsOf(params) },
+      ownership: share === undefined ? { in: ownershipsOf(params) } : 'OWNED',
+      ...(share !== undefined ? { brandId: share } : {}),
       ...(params.warehouseId ? { warehouseId: params.warehouseId } : {}),
       ...(catIds ? { item: { categoryId: { in: catIds } } } : {}),
     }
+    // Counted first, so a register cut at the row limit says so (30 Nov 2026: it was cut silently).
+    const totalRows = await tx.stockPackage.count({ where })
     const packages = await tx.stockPackage.findMany({
       where,
       take: rowCap,
@@ -68,6 +75,8 @@ export const packetBalances: ReportDefinition = {
       orderBy: [{ item: { name: 'asc' } }, { item: { code: 'asc' } }, { warehouse: { name: 'asc' } }, { createdAt: 'asc' }, { code: 'asc' }],
       select: {
         code: true,
+        ownership: true,
+        brand: { select: { name: true } },
         packType: true,
         initialQty: true,
         qty: true,
@@ -92,6 +101,7 @@ export const packetBalances: ReportDefinition = {
         ...shadeOf(p.item),
         category: cats.names(p.item.categoryId).category,
         store: p.warehouse.name,
+        share: p.ownership === 'OWNED' ? (p.brand?.name ?? 'Central') : '',
         rack: p.rack ?? '',
         pack: PACK[p.packType] ?? p.packType,
         receivedOn: p.createdAt,
@@ -129,6 +139,7 @@ export const packetBalances: ReportDefinition = {
 
     return {
       rows,
+      totalRows: totalRows > rows.length ? totalRows : undefined,
       analysis: {
         headline: rows.length
           ? `${rows.length} packages on the racks; the oldest has been in store for ${oldest} ${oldest === 1 ? 'day' : 'days'}.`

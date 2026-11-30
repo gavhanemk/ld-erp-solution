@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client'
 import type { Panel, ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
 import { dateRangeFilters, periodLabel, round2, shadeColumns, shadeOf } from './shared'
-import { daysBetween, pctOf, warehouseFilter } from './inventory-shared'
+import { costCentreFilter, daysBetween, loadCostCentres, pctOf, warehouseFilter } from './inventory-shared'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -10,7 +10,9 @@ const STATE = {
   FULL: 'Fully issued',
   PART: 'Part issued',
   WAITING: 'Not issued yet',
+  APPROVAL: 'Waiting for approval',
   SHORT: 'Closed short',
+  CANCELLED: 'Cancelled',
   REJECTED: 'Rejected',
 } as const
 type State = keyof typeof STATE
@@ -23,6 +25,11 @@ type State = keyof typeof STATE
  * needed by. The question it answers is not "what is pending" — the
  * Requisitions screen shows that — but how reliably and how quickly the
  * stores deliver, department by department.
+ *
+ * 30 Nov 2026: a requisition not yet approved is not the stores' to serve, so
+ * it is shown as waiting for approval and counted nowhere else; one closed
+ * with nothing issued is cancelled, not "closed short"; and late is measured
+ * to the issue that completed the line, where it used to stop at the first.
  */
 export const requisitionFulfilment: ReportDefinition = {
   id: 'requisition-fulfilment',
@@ -32,12 +39,13 @@ export const requisitionFulfilment: ReportDefinition = {
     'Each item asked for on a requisition — asked, issued, still owed, days to first issue, late or on time — to measure how fully and how quickly the stores serve each department.',
   filters: [
     ...dateRangeFilters,
+    costCentreFilter,
     warehouseFilter,
     { key: 'open', label: 'Only lines still owed', type: 'boolean' },
   ],
   columns: [
     { key: 'state', label: 'Status', type: 'badge', width: 14, badges: STATE,
-      badgeTones: { FULL: 'good', PART: 'warn', WAITING: 'warn', SHORT: 'neutral', REJECTED: 'bad' } },
+      badgeTones: { FULL: 'good', PART: 'warn', WAITING: 'warn', APPROVAL: 'info', SHORT: 'neutral', CANCELLED: 'neutral', REJECTED: 'bad' } },
     { key: 'mrNumber', label: 'Requisition', type: 'text', width: 16 },
     { key: 'requestDate', label: 'Asked On', type: 'date', width: 14 },
     { key: 'neededBy', label: 'Needed By', type: 'date', width: 14 },
@@ -56,8 +64,8 @@ export const requisitionFulfilment: ReportDefinition = {
     { key: 'daysLate', label: 'Days Late', type: 'integer', total: 'none' },
   ],
   summary: {
-    title: 'Latest lines still owed',
-    columns: ['mrNumber', 'department', 'item', 'asked', 'owed', 'daysLate'],
+    title: 'Lines served latest, or still owed and late',
+    columns: ['state', 'mrNumber', 'department', 'item', 'asked', 'owed', 'daysLate'],
     by: 'daysLate',
     limit: 12,
   },
@@ -82,9 +90,14 @@ export const requisitionFulfilment: ReportDefinition = {
     const to = params.to ? new Date(`${params.to}T23:59:59.999`) : undefined
     const now = new Date()
 
+    // A cost centre is a department and every department under it.
+    const centres = params.departmentId ? (await loadCostCentres(tx)).under(params.departmentId) : null
     const where: Prisma.MaterialRequisitionLineWhereInput = {
       ...(params.warehouseId ? { warehouseId: params.warehouseId } : {}),
-      mr: from || to ? { requestDate: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {},
+      mr: {
+        ...(from || to ? { requestDate: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
+        ...(centres ? { departmentId: { in: centres } } : {}),
+      },
     }
     const lines = await tx.materialRequisitionLine.findMany({
       where,
@@ -110,13 +123,15 @@ export const requisitionFulfilment: ReportDefinition = {
       },
     })
 
-    // When each requisition's item was first issued.
+    // When each requisition's item was first issued, and last: the last issue is the one that completed it.
     const firsts = await tx.stockLedger.groupBy({
       by: ['referenceId', 'itemId'],
       where: { referenceType: 'MATERIAL_REQUISITION', referenceId: { in: [...new Set(lines.map((l) => l.mrId))] }, outQty: { gt: 0 } },
       _min: { transactionDate: true },
+      _max: { transactionDate: true },
     })
     const firstIssue = new Map(firsts.map((f) => [`${f.referenceId}|${f.itemId}`, f._min.transactionDate]))
+    const lastIssue = new Map(firsts.map((f) => [`${f.referenceId}|${f.itemId}`, f._max.transactionDate]))
 
     const all = lines.map((l) => {
       const asked = Number(l.requestedQty)
@@ -126,14 +141,15 @@ export const requisitionFulfilment: ReportDefinition = {
       let state: State
       if (l.mr.status === 'REJECTED') state = 'REJECTED'
       else if (owed <= 0.0005) state = 'FULL'
-      else if (closed) state = 'SHORT'
+      else if (closed) state = issued > 0.0005 ? 'SHORT' : 'CANCELLED'
+      else if (l.mr.status === 'PENDING') state = 'APPROVAL'
       else if (issued > 0) state = 'PART'
       else state = 'WAITING'
       const first = firstIssue.get(`${l.mrId}|${l.itemId}`) ?? null
       const stillOwed = state === 'PART' || state === 'WAITING'
-      // Late is measured to when it was fully served, or to today if it is still owed.
+      // Late is measured to the issue that completed the line, or to today if it is still owed.
       const due = l.mr.requiredDate
-      const doneBy = stillOwed ? now : first
+      const doneBy = stillOwed ? now : state === 'FULL' ? (lastIssue.get(`${l.mrId}|${l.itemId}`) ?? null) : null
       const daysLate = due && doneBy && doneBy > due ? daysBetween(due, doneBy) : 0
       return {
         state,
@@ -149,7 +165,7 @@ export const requisitionFulfilment: ReportDefinition = {
         uom: l.item.uom?.symbol ?? '',
         asked: r3(asked),
         issued: r3(issued),
-        owed: state === 'SHORT' || state === 'REJECTED' ? 0 : r3(owed),
+        owed: stillOwed ? r3(owed) : 0,
         filled: asked > 0 ? Math.min(1, issued / asked) : 0,
         daysToIssue: first ? daysBetween(l.mr.requestDate, first) : null,
         daysLate,
@@ -159,7 +175,8 @@ export const requisitionFulfilment: ReportDefinition = {
     const shown = all.filter((r) => !params.open || r.stillOwed)
     const rows = shown.slice(0, rowCap).map(({ stillOwed: _s, ...r }) => r)
 
-    const live = all.filter((r) => r.state !== 'REJECTED')
+    // What the stores were asked to serve: approved, and neither rejected nor cancelled.
+    const live = all.filter((r) => r.state !== 'REJECTED' && r.state !== 'APPROVAL' && r.state !== 'CANCELLED')
     const full = live.filter((r) => r.state === 'FULL').length
     const owedLines = all.filter((r) => r.stillOwed)
     const late = owedLines.filter((r) => r.daysLate > 0)
@@ -209,10 +226,10 @@ export const requisitionFulfilment: ReportDefinition = {
               title: 'Requisition lines by status',
               question: 'funnel',
               format: 'integer',
-              points: (['FULL', 'PART', 'WAITING', 'SHORT', 'REJECTED'] as State[]).map((s) => ({
+              points: (['FULL', 'PART', 'WAITING', 'APPROVAL', 'SHORT', 'CANCELLED', 'REJECTED'] as State[]).map((s) => ({
                 label: STATE[s],
                 value: all.filter((r) => r.state === s).length,
-                tone: s === 'FULL' ? 'good' : s === 'REJECTED' ? 'bad' : s === 'SHORT' ? 'neutral' : 'warn',
+                tone: s === 'FULL' ? 'good' : s === 'REJECTED' ? 'bad' : s === 'APPROVAL' ? 'info' : s === 'SHORT' || s === 'CANCELLED' ? 'neutral' : 'warn',
               })),
             },
             {
@@ -232,9 +249,9 @@ export const requisitionFulfilment: ReportDefinition = {
         insights,
         caveats: [
           'The period is the date the requisition was raised.',
-          'Rejected requisitions are counted in the status chart but left out of the fill rate.',
+          'Requisitions waiting for approval, rejected or cancelled are in the status chart only: none of them was the stores’ to serve, so they are left out of the fill rate, what is owed and what is late.',
           '"Closed short" lines were closed with something still owed, on purpose; they are not counted as owed.',
-          'Days late runs to the day the item was first issued, or to today if it is still owed.',
+          'Days late runs to the issue that completed the line, or to today if it is still owed. Days to first issue runs to the first.',
         ],
       },
     }
