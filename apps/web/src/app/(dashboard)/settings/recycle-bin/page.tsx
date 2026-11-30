@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { AlertCircle, Loader2, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
-import { api, ApiError } from '@/lib/api'
+import { api, ApiError, currentUser } from '@/lib/api'
+import { isAdminRole } from '@/lib/access'
 import { SettingsCard } from '@/components/settings/ui'
 
 /**
@@ -82,7 +83,9 @@ export default function RecycleBinPage() {
     const warning =
       `Delete ${row.poNumber} permanently? ` +
       'The order, its lines and anything attached to it are removed for good, and this cannot be undone. ' +
-      `Its number is freed: if it is the latest order, the next purchase or service order takes ${row.poNumber}.`
+      (row.wasSent
+        ? `Its number is not used again: the supplier has had ${row.poNumber}.`
+        : `Its number is freed: if it is the latest order, the next purchase or service order takes ${row.poNumber}.`)
     if (!confirm(warning)) return
     setBusy(row.id)
     setMessage(null)
@@ -212,8 +215,9 @@ export default function RecycleBinPage() {
                           )}
                         </button>
                         {/* An order the supplier had stays on record: restore and
-                          cancel it. Its number is never given out again. */}
-                        {row.wasSent ? (
+                          cancel it. Its number is never given out again. Once
+                          cancelled, an admin may delete it for good (30 Nov 2026). */}
+                        {row.wasSent && !(row.status === 'CANCELLED' && isAdminRole(currentUser()?.role)) ? (
                           <span
                             className="text-muted-foreground px-1.5 text-xs"
                             title="It was sent to the supplier, so it stays on record. Restore it and cancel it."
