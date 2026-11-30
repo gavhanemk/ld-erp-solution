@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, Calculator, Copy, FileText, Hash, Loader2, Lock, Package, Pencil, Plus, Save, Send, StickyNote, Tag, Trash2, User, X } from 'lucide-react'
-import { loadInHouseBrands, otherBrandLines, suggestedBrand, type OwnBrand } from '@/components/sales/brand'
+import { loadInHouseBrands, numberHint, otherBrandLines, suggestedBrand, type OwnBrand } from '@/components/sales/brand'
 import { api, ApiError, apiErrorMessage, can } from '@/lib/api'
 import { fetchEveryPage } from '@/lib/export'
 import { formatRupees } from '@/lib/utils'
@@ -738,7 +738,7 @@ export function QuotationDialog({
               <Section icon={FileText} title="Basic Details">
                 <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
                   <Field label="Quotation no." icon={Hash}>
-                    <div className="form-input text-muted-foreground pl-9 font-mono">{saved?.quoteNumber ?? 'Given when saved'}</div>
+                    <div className="form-input text-muted-foreground pl-9 font-mono">{saved?.quoteNumber ?? numberHint(brand)}</div>
                   </Field>
                   <Field label="Date" htmlFor="qt-date" required>
                     <input id="qt-date" type="date" className="form-input" value={quoteDate} onChange={(e) => setQuoteDate(e.target.value || today())} />

@@ -991,6 +991,9 @@ model Brand {
   name        String
   /// Short and unique: LD, ST, VH. New style codes of the brand start with it.
   code        String?   @unique
+  /// What its sales orders, quotations and MOs are numbered under (LDC-2627-0001),
+  /// on the one running count every brand shares. Up to 6 letters or digits.
+  docPrefix   String?   @unique
   type        BrandType
   description String?
   logoUrl     String?

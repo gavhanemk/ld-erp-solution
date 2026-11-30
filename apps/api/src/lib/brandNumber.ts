@@ -1,0 +1,119 @@
+import type { Prisma } from '@prisma/client'
+import { nextDocumentNumber } from './docNumber'
+import { numbersInUse } from './numberSeries'
+
+/**
+ * Brand-wise numbering (the owner's rules, 30 Nov 2026).
+ *
+ * Sales orders, quotations and manufacturing orders print the brand's own
+ * document prefix in place of the series' — LDC-2627-0001, VHA-2627-0002,
+ * STI-2627-0003 — while the running number stays the one count per document
+ * type and financial year, shared by every brand. So a number is never issued
+ * twice, whichever brand takes it.
+ *
+ * - The prefix is the brand's "Document prefix" (Brands master), else its
+ *   brand code. A document with no brand takes the default brand's.
+ * - While a sales order or quotation is a draft (an MO: not yet released), its
+ *   prefix follows a change of brand and the running number stays. After
+ *   that the number is fixed.
+ * - Numbers issued before this keep their SO- / QT- / MO- form.
+ */
+export const BRAND_NUMBERED = new Set(['SO', 'QT', 'MO'])
+
+/** A document prefix: letters and digits, short enough that the number stays within 16 characters. */
+export const DOC_PREFIX_PATTERN = /^[A-Z0-9]{1,6}$/
+
+/** The prefix a brand's documents carry; the default brand's when none is given. */
+export async function brandDocPrefix(tx: Prisma.TransactionClient, brandId: string | null | undefined): Promise<string | null> {
+  const select = { docPrefix: true, code: true } as const
+  const brand =
+    (brandId ? await tx.brand.findUnique({ where: { id: brandId }, select }) : null) ??
+    (await tx.brand.findFirst({ where: { isDefault: true }, select }))
+  if (!brand) return null
+  if (brand.docPrefix) return brand.docPrefix
+  const code = (brand.code ?? '').toUpperCase()
+  return DOC_PREFIX_PATTERN.test(code) ? code : null
+}
+
+/** The next number of a brand-numbered document: the brand's prefix on the shared count. */
+export async function nextBrandDocumentNumber(
+  tx: Prisma.TransactionClient,
+  docType: string,
+  brandId: string | null | undefined,
+  documentDate: Date = new Date(),
+): Promise<string> {
+  const prefix = await brandDocPrefix(tx, brandId)
+  return nextDocumentNumber(tx, docType, documentDate, prefix ? { prefix } : {})
+}
+
+/** The number with another prefix: everything before the first separator is swapped. */
+export const withPrefix = (number: string, prefix: string) => number.replace(/^[A-Za-z0-9]+(?=[-/])/, prefix)
+
+/** The number without its prefix — "2627-0042" from LDC-2627-0042 or MO-2627-0042. */
+export const runningPart = (number: string) => number.replace(/^[A-Za-z0-9]+[-/]/, '')
+
+/**
+ * A draft's number for its new brand: the same running number under the new
+ * brand's prefix. Kept as it is when nothing changes or (should it ever
+ * happen) another document already carries the new form.
+ */
+export async function rebrandedNumber(
+  tx: Prisma.TransactionClient,
+  docType: string,
+  number: string,
+  brandId: string | null | undefined,
+): Promise<string> {
+  const prefix = await brandDocPrefix(tx, brandId)
+  if (!prefix) return number
+  const next = withPrefix(number, prefix)
+  if (next === number) return number
+  return (await numbersInUse(tx, docType, [next])).length ? number : next
+}
+
+/**
+ * Manufacturing orders still in draft, moved to a brand (their own edit, or
+ * their sales order's), take its prefix. A released one keeps its number:
+ * its job cards, bundles and stickers may carry it by then.
+ */
+export async function rebrandDraftMos(
+  tx: Prisma.TransactionClient,
+  where: { id?: string; soId?: string },
+  brandId: string | null | undefined,
+): Promise<void> {
+  const mos = await tx.manufacturingOrder.findMany({ where: { ...where, status: 'DRAFT' }, select: { id: true, moNumber: true } })
+  for (const mo of mos) {
+    const moNumber = await rebrandedNumber(tx, 'MO', mo.moNumber, brandId)
+    if (moNumber !== mo.moNumber) await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { moNumber } })
+  }
+}
+
+/** The prefixes our own brands in use number under, the default brand's first. */
+export async function ownBrandPrefixes(tx: Prisma.TransactionClient): Promise<string[]> {
+  const brands = await tx.brand.findMany({
+    where: { type: { not: 'CUSTOM' }, isActive: true },
+    select: { docPrefix: true, code: true },
+    orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
+  })
+  const out: string[] = []
+  for (const b of brands) {
+    const p = b.docPrefix ?? ((b.code ?? '').toUpperCase() || null)
+    if (p && DOC_PREFIX_PATTERN.test(p) && !out.includes(p)) out.push(p)
+  }
+  return out
+}
+
+/**
+ * Every form a running number of a brand-numbered series can take — under
+ * each brand's prefix and the series' own — so Settings can check a number is
+ * not on any document before the count is moved back.
+ */
+export async function brandNumberForms(tx: Prisma.TransactionClient, seriesPrefix: string): Promise<string[]> {
+  const brands = await tx.brand.findMany({ where: { type: { not: 'CUSTOM' } }, select: { docPrefix: true, code: true } })
+  const prefixes = new Set([seriesPrefix])
+  for (const b of brands) {
+    if (b.docPrefix) prefixes.add(b.docPrefix)
+    const code = (b.code ?? '').toUpperCase()
+    if (DOC_PREFIX_PATTERN.test(code)) prefixes.add(code)
+  }
+  return [...prefixes]
+}

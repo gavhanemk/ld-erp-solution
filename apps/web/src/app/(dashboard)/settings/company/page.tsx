@@ -655,7 +655,7 @@ function DocumentNumbering() {
                 const preview = isEditing
                   ? seriesNumber(
                       {
-                        prefix: draft.prefix || s.prefix,
+                        prefix: s.brandPrefixes?.[0] ?? (draft.prefix || s.prefix),
                         separator: draft.separator,
                         financialYear: s.financialYear,
                         padding: Number(draft.padding) || s.padding,
@@ -672,7 +672,13 @@ function DocumentNumbering() {
                       <span className="text-xs text-muted-foreground ml-2 font-mono">{s.docType}</span>
                     </td>
                     <td>
-                      {isEditing ? (
+                      {s.brandPrefixes ? (
+                        // Each brand's own prefix on the one count (Masters → In House Brands).
+                        <span className="whitespace-nowrap text-xs" title="Set in Masters → In House Brands → Document prefix">
+                          <span className="font-mono font-semibold text-primary">{s.brandPrefixes.join(' · ') || s.prefix}</span>
+                          <span className="ml-1 text-muted-foreground">by brand</span>
+                        </span>
+                      ) : isEditing ? (
                         <input
                           className="form-input h-8 w-24 font-mono"
                           value={draft.prefix}
@@ -754,7 +760,7 @@ function DocumentNumbering() {
                           </div>
                           {Number.isInteger(typedNext) && typedNext >= 1 && (
                             <p className="text-muted-foreground">
-                              Next will be <span className="font-mono text-foreground">{seriesNumber(s, typedNext)}</span>
+                              Next will be <span className="font-mono text-foreground">{seriesNumber({ ...s, prefix: s.brandPrefixes?.[0] ?? s.prefix }, typedNext)}</span>
                             </p>
                           )}
                           {settingNext.error && <p className="max-w-xs text-red-500">{settingNext.error}</p>}
