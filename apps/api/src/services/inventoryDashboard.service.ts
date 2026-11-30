@@ -97,7 +97,13 @@ export async function inventoryDashboard(opts: { warehouseId?: string; days: num
         orderBy: { challanDate: 'asc' },
         include: {
           jobWorker: { select: { name: true } },
-          lines: { select: { id: true, qty: true, unitRate: true, returnLines: { where: { jobWorkReturn: { cancelledAt: null } }, select: { consumedQty: true } } } },
+          lines: {
+            select: {
+              id: true, qty: true, unitRate: true,
+              returnLines: { where: { jobWorkReturn: { cancelledAt: null } }, select: { consumedQty: true } },
+              sentOnward: { where: { line: { challan: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> } } } }, select: { qty: true } },
+            },
+          },
         },
       }),
     ])
@@ -322,7 +328,7 @@ export async function inventoryDashboard(opts: { warehouseId?: string; days: num
     let outValue = 0
     let outLines = 0
     for (const l of c.lines) {
-      const left = Number(l.qty) - l.returnLines.reduce((t, r) => t + Number(r.consumedQty), 0)
+      const left = Number(l.qty) - l.returnLines.reduce((t, r) => t + Number(r.consumedQty), 0) - l.sentOnward.reduce((t, x) => t + Number(x.qty), 0)
       if (left > 0.0005) {
         outLines += 1
         outValue += left * Number(l.unitRate ?? 0)

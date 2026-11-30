@@ -831,6 +831,8 @@ model User {
   customerReturnsCancelled CustomerMaterialReturn[] @relation("CustomerReturnCancelledBy")
   jobWorkSent          JobWorkChallan[] @relation("JobWorkSentBy")
   jobWorkCancelled     JobWorkChallan[] @relation("JobWorkChallanCancelledBy")
+  jobWorkValueApproved JobWorkChallan[] @relation("JobWorkValueApprovedBy")
+  jobWorkClosed        JobWorkChallan[] @relation("JobWorkClosedBy")
   jobWorkReturnsTaken  JobWorkReturn[]  @relation("JobWorkReturnReceivedBy")
   jobWorkReturnsCancelled JobWorkReturn[] @relation("JobWorkReturnCancelledBy")
   floorReturnsMade     FloorReturn[]    @relation("FloorReturnBy")
@@ -1779,6 +1781,8 @@ model Supplier {
   debitNotes      DebitNote[]
   workstations    Workstation[]
 
+  /// Job-work challans sent on from this unit to another.
+  jobWorkOnward JobWorkChallan[] @relation("JobWorkChallansOnward")
   @@index([code])
   @@map("suppliers")
   jobWorkChallans JobWorkChallan[] @relation("JobWorkChallans")
@@ -3289,6 +3293,10 @@ model PurchaseInvoice {
   /// input credit a second time, which is the mistake a GST notice is written
   /// about. Postgres treats NULLs as distinct, so bills with no supplier number
   /// yet are unaffected.
+  /// A job worker's bill for processing: the job-work challan it is for (29 Nov 2026).
+  jobWorkChallanId    String?
+  jobWorkChallan      JobWorkChallan? @relation("JobWorkProcessingBills", fields: [jobWorkChallanId], references: [id], onDelete: SetNull)
+
   @@unique([supplierId, supplierInvoiceNo])
   @@index([supplierId])
   @@index([status])
@@ -4000,6 +4008,9 @@ model StockCountScan {
 
 /// How far a job work consignment has got.
 enum JobWorkStatus {
+  /// A line's value missing, or typed by the sender: nothing has left yet, and
+  /// a manager approves the value before the goods go (29 Nov 2026).
+  PENDING_APPROVAL
   SENT
   PARTLY_BACK
   CLOSED
@@ -4094,6 +4105,9 @@ model CustomerGRN {
   @@index([customerId])
   @@index([receiptDate])
   @@index([status])
+  /// Rolls of it sent on to a job worker.
+  jobWorkRolls JobWorkChallanRoll[] @relation("JobWorkRollReceipt")
+
   @@map("customer_grn")
 }
 
@@ -4124,6 +4138,11 @@ model CustomerGRNLine {
   markings    String?
   /// Roll by roll, where the customer's rolls carry barcodes of their own.
   rolls       CustomerGRNRoll[]
+  /// The material's value per unit as the customer's own challan states it
+  /// (29 Nov 2026): approved with the receipt and carried onto every job-work
+  /// challan that sends it on. Empty when their challan gives none — never
+  /// taken as zero.
+  declaredUnitValue Decimal? @db.Decimal(14, 4)
 
   @@map("customer_grn_lines")
 }
@@ -4143,6 +4162,9 @@ model CustomerGRNRoll {
   designNo  String?
   lotNo     String?
   sortOrder Int             @default(0)
+
+  /// The job-work challans it went out on to another unit.
+  jobWorkRolls JobWorkChallanRoll[]
 
   @@index([lineId])
   @@index([barcode])
@@ -4252,6 +4274,30 @@ model JobWorkChallan {
   status          JobWorkStatus @default(SENT)
   sentById        String?
   sentBy          User?         @relation("JobWorkSentBy", fields: [sentById], references: [id])
+  /// Rule 138: needed for any job work going to another state, whatever its
+  /// value, and above the limit within one.
+  eWayBillNo      String?
+  eWayBillDate    DateTime?
+  lrDate          DateTime?
+  /// The manager who approved a value the sender typed or that was missing,
+  /// before the goods left (status PENDING_APPROVAL until then).
+  valueApprovedById String?
+  valueApprovedBy   User?       @relation("JobWorkValueApprovedBy", fields: [valueApprovedById], references: [id])
+  valueApprovedAt   DateTime?
+  /// Closed by hand with material still out: the rest is written off as lost
+  /// at the job worker, on a receipt of its own. Who, when and why.
+  closedById      String?
+  closedBy        User?         @relation("JobWorkClosedBy", fields: [closedById], references: [id])
+  closedAt        DateTime?
+  closeReason     String?
+  /// Sent on straight from another job worker's floor, not from our store
+  /// (section 143(1)(a), CBIC circular 38/12/2018): the unit it came from.
+  /// Each line then settles what was out at that unit (JobWorkChallanSource).
+  fromJobWorkerId String?
+  fromJobWorker   Supplier?     @relation("JobWorkChallansOnward", fields: [fromJobWorkerId], references: [id])
+  /// The job worker's bills for the work on this challan — processing charges,
+  /// an expense, kept apart from the material's value.
+  processingBills PurchaseInvoice[] @relation("JobWorkProcessingBills")
   cancelledAt     DateTime?
   cancelledById   String?
   cancelledBy     User?         @relation("JobWorkChallanCancelledBy", fields: [cancelledById], references: [id])
@@ -4287,8 +4333,26 @@ model JobWorkChallanLine {
   /// What the stock was carried at when it left, so the challan prints the same
   /// figure next year.
   unitRate  Decimal?       @db.Decimal(10, 2)
+  /// The material's value per unit on the challan (rule 55): our own goods at
+  /// what they are carried at, a customer's at the value on their receipt, or
+  /// as typed and approved. Never taken as zero when it is not known. Separate
+  /// from unitRate, which stays at our books' figure (nil for a customer's).
+  declaredUnitValue Decimal? @db.Decimal(14, 4)
+  /// Where that value came from: STOCK, RECEIPT or ENTERED.
+  valueSource String?
+  /// Section 143: the day the principal first sent the material out — the
+  /// customer's own challan date for their goods, this challan's for ours —
+  /// and the day it must be back by (one year for inputs, three for capital
+  /// goods). A later challan never moves it.
+  gstBaseDate DateTime?
+  gstReturnBy DateTime?
 
   returnLines JobWorkReturnLine[]
+  rolls       JobWorkChallanRoll[]
+  /// Sent on from another job worker: the earlier lines this one settles.
+  sources     JobWorkChallanSource[] @relation("JobWorkOnwardLine")
+  /// Sent on from here to another job worker, on later challans.
+  sentOnward  JobWorkChallanSource[] @relation("JobWorkOnwardFrom")
 
 
   /// Whose stock moved: ours, or a customer's (their fabric, or garments made
@@ -4319,6 +4383,9 @@ model JobWorkReturn {
   lrNumber       String?
   /// Their document, when they send one.
   theirChallanNo String?
+  /// Its date, for ITC-04 table 5A.
+  theirChallanDate DateTime?
+  eWayBillNo     String?
   notes          String?
   receivedById   String?
   receivedBy     User?          @relation("JobWorkReturnReceivedBy", fields: [receivedById], references: [id])
@@ -4365,7 +4432,61 @@ model JobWorkReturnLine {
   /// Pieces spoiled at the job worker: accounted for against what was sent,
   /// never booked into stock, and chargeable to the job worker.
   damagedQty    Decimal            @default(0) @db.Decimal(10, 3)
+  /// Came back, but not passed: booked into the store held (grade R), apart
+  /// from the good, until someone decides what becomes of it.
+  rejectedQty   Decimal            @default(0) @db.Decimal(10, 3)
   @@map("job_work_return_lines")
+}
+
+/// Material sent on from one job worker to another (29 Nov 2026): how much of
+/// an earlier challan line, still out at the first unit, an onward line takes
+/// — so the first challan counts it as settled, and the onward line keeps the
+/// first one's section 143 date and the principal's own challan.
+model JobWorkChallanSource {
+  id           String             @id @default(cuid())
+  lineId       String
+  line         JobWorkChallanLine @relation("JobWorkOnwardLine", fields: [lineId], references: [id], onDelete: Cascade)
+  parentLineId String
+  parentLine   JobWorkChallanLine @relation("JobWorkOnwardFrom", fields: [parentLineId], references: [id])
+  qty          Decimal            @db.Decimal(10, 3)
+
+  @@index([lineId])
+  @@index([parentLineId])
+  @@map("job_work_challan_sources")
+}
+
+/// A roll (a stickered package) that went out on a job-work challan line,
+/// picked when sending (the user's decision of 29 Nov 2026). What prints is
+/// copied when it is sent — barcode, lot, design, the customer's own challan —
+/// so a later correction elsewhere never changes a challan that has gone out.
+model JobWorkChallanRoll {
+  id               String             @id @default(cuid())
+  lineId           String
+  line             JobWorkChallanLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+  /// The sticker picked. Kept as text: packages belong to the stock side.
+  packageId        String?
+  /// The customer's roll, when their receipt listed it.
+  rollId           String?
+  roll             CustomerGRNRoll?   @relation(fields: [rollId], references: [id])
+  /// The receipt it came in on, when it was a customer's.
+  customerGrnId    String?
+  customerGrn      CustomerGRN?       @relation("JobWorkRollReceipt", fields: [customerGrnId], references: [id])
+  barcode          String
+  qty              Decimal            @db.Decimal(10, 3)
+  lotNo            String?
+  designNo         String?
+  grade            String             @default("A")
+  baleNo           String?
+  /// The principal's own challan the material came in on.
+  partyChallanNo   String?
+  partyChallanDate DateTime?
+  receiptNumber    String?
+  sortOrder        Int                @default(0)
+
+  @@index([lineId])
+  @@index([rollId])
+  @@index([packageId])
+  @@map("job_work_challan_rolls")
 }
 
 // ═══════════════════════════════════════════

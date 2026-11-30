@@ -12,7 +12,6 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000
  * on the day they left and the tax falls due. Capital goods get three years;
  * nothing sent out here is capital goods.
  */
-const GST_DAYS = 365
 const GST_WARN = 60
 
 /**
@@ -99,17 +98,21 @@ export const jobWorkPending: ReportDefinition = {
     const now = new Date()
     // Late from the day after it was due, on the Indian calendar.
     const day = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
-    const gstOf = (sentOn: Date, open: boolean) => {
+    // Section 143: the day it must be back by, as stored when it was sent
+    // (from the principal's own challan); a year from sending before that.
+    const gstOf = (dueBy: Date, open: boolean) => {
       if (!open) return { gst: null, gstDaysLeft: null }
-      const left = GST_DAYS - daysBetween(sentOn, now)
+      // Negative once it is late: daysBetween stops at nought.
+      const left = Math.floor((new Date(dueBy).getTime() - now.getTime()) / 86_400_000)
       return { gst: left < 0 ? 'PAST' : left <= GST_WARN ? 'NEAR' : 'OK', gstDaysLeft: left }
     }
+    const yearOn = (d: Date) => new Date(new Date(d).setFullYear(new Date(d).getFullYear() + 1))
     const liveNote = { status: { notIn: ['CANCELLED', 'REJECTED'] as Array<'CANCELLED' | 'REJECTED'> } }
 
     // ── The store's challans ──
     const where: Prisma.JobWorkChallanLineWhereInput = {
       challan: {
-        status: { not: 'CANCELLED' },
+        status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> },
         ...(params.jobWorkerId ? { jobWorkerId: params.jobWorkerId } : {}),
         ...(from || to ? { challanDate: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
       },
@@ -122,10 +125,12 @@ export const jobWorkPending: ReportDefinition = {
         unitRate: true,
         ownership: true,
         ownerCustomer: { select: { name: true } },
+        gstReturnBy: true,
         item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
         challan: {
           select: { challanNumber: true, challanDate: true, process: true, expectedBackOn: true, jobWorker: { select: { name: true } } },
         },
+        sentOnward: { where: { line: { challan: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> } } } }, select: { qty: true } },
         returnLines: {
           where: { jobWorkReturn: { cancelledAt: null } },
           select: {
@@ -140,7 +145,8 @@ export const jobWorkPending: ReportDefinition = {
 
     const fromStore = lines.map((l) => {
       const sent = Number(l.qty)
-      const settled = l.returnLines.reduce((s, r) => s + Number(r.consumedQty), 0)
+      // Sent on to another job worker is settled here.
+      const settled = l.returnLines.reduce((s, r) => s + Number(r.consumedQty), 0) + l.sentOnward.reduce((s, x) => s + Number(x.qty), 0)
       const wasted = l.returnLines.reduce((s, r) => s + Number(r.wastedQty), 0)
       const damaged = l.returnLines.reduce((s, r) => s + Number(r.damagedQty), 0)
       const damageNotCharged = l.returnLines.filter((r) => r.jobWorkReturn._count.debitNotes === 0).reduce((s, r) => s + Number(r.damagedQty), 0)
@@ -150,7 +156,7 @@ export const jobWorkPending: ReportDefinition = {
       const overdue = open && l.challan.expectedBackOn != null && day(l.challan.expectedBackOn) < day(now)
       return {
         status: overdue ? 'OVERDUE' : open ? 'OUT' : 'DONE',
-        ...gstOf(l.challan.challanDate, open),
+        ...gstOf(l.gstReturnBy ?? yearOn(l.challan.challanDate), open),
         source: 'Store',
         challanNumber: l.challan.challanNumber,
         challanDate: l.challan.challanDate,
@@ -222,7 +228,7 @@ export const jobWorkPending: ReportDefinition = {
       return [
         {
           status: overdue ? 'OVERDUE' : open ? 'OUT' : 'DONE',
-          ...gstOf(first.dispatchDate, open),
+          ...gstOf(yearOn(first.dispatchDate), open),
           source: 'Production',
           challanNumber: o.transfers.length > 1 ? `${first.transferNumber} +${o.transfers.length - 1}` : first.transferNumber,
           challanDate: first.dispatchDate,
@@ -340,7 +346,7 @@ export const jobWorkPending: ReportDefinition = {
           'Sent By: Store is a job-work challan from Inventory → Job Work; Production is an outside stage on Production Floor, in pieces, one row per order, stage and unit across its challans.',
           'Accounted for is what the unit settled on a return — back as itself, as a new item, wasted or damaged. For production, accepted, rejected and damaged pieces back.',
           'Damaged is spoiled at the unit and chargeable to it. Damage not charged is damage on a receipt with no debit note yet.',
-          `GST year: material sent for job work must come back within ${GST_DAYS} days of leaving, or tax falls due as if it was supplied that day. Production rows count from the first challan.`,
+          `GST year (section 143): material sent for job work must come back within a year of the principal first sending it (three for capital goods), or tax falls due as if it was supplied that day. A customer's material counts from their own challan; production rows from the first challan.`,
           'Wastage % is wasted ÷ accounted for on store challans, so a challan still out does not dilute it.',
           'Values are at the rate the material was carried at when it left. Pieces from production carry no value here. Cancelled challans are left out.',
           'The period is the date the challan was sent.',

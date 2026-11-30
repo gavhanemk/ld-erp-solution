@@ -54,6 +54,16 @@ export interface PrintHeader {
  * saved with its own: shown there to edit, and printed meanwhile. The tax
  * invoice's are the commercial terms of the mill's old invoice (28 Nov 2026).
  */
+/**
+ * A title saved as an earlier default reads as the default: ORDER CONFIRMATION
+ * on the sales order (28 Nov 2026), JOB WORK CHALLAN on the job-work challan
+ * (29 Nov 2026).
+ */
+export const staleTitle = (docType: string, title: string | null | undefined) => {
+  const t = title?.trim().toUpperCase()
+  return (docType === 'SO' && t === 'ORDER CONFIRMATION') || (docType === 'JW' && t === 'JOB WORK CHALLAN')
+}
+
 export const DEFAULT_TERMS: Record<string, string> = {
   INV: [
     'Interest will be charged @ 18% p.a. after the due date.',
@@ -83,7 +93,9 @@ const DEFAULT_TITLES: Record<string, string> = {
   // Our goods going out to a job worker (section 143, rule 55): a different
   // document from the delivery challan, and named so it is never taken for
   // one (the user, 28 Nov 2026). Tally calls it "Job Work Out".
-  JW: 'JOB WORK CHALLAN',
+  // Rule 55's name for it; "Job Work — Material Sent for Processing" prints under
+  // it, which keeps it apart from the sales challan (the user, 29 Nov 2026).
+  JW: 'DELIVERY CHALLAN',
   // Samples going to the buyer: not stock and not a sale, so not the sales challan.
   SDC: 'SAMPLE DELIVERY CHALLAN',
   // What a sample cost: the buyer's statement, and our own sheet line by line.
@@ -170,7 +182,7 @@ export async function getPrintHeader(docType: string): Promise<PrintHeader> {
       docType,
       // A sales order template saved with the old default heading takes the new one.
       title:
-        (docType === 'SO' && template?.title?.trim().toUpperCase() === 'ORDER CONFIRMATION' ? null : template?.title) ??
+        (staleTitle(docType, template?.title) ? null : template?.title) ??
         DEFAULT_TITLES[docType] ??
         docType,
       // Saved empty counts as not set: the default terms print until real ones are saved.

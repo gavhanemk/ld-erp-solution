@@ -13,7 +13,7 @@ import { MOVEMENT_DOC_JOIN, movementDocs } from '../services/movementDocs.servic
 import { decidePending } from '../services/requisition.service'
 import { approveAdjustment, rejectAdjustment, brandLosses } from '../services/stockAdjustment.service'
 import { qcByGrnLine } from '../services/grnQc.service'
-import { packageRule, packageRules, positionOf, stickerDefaultsFrom } from '../services/package.service'
+import { checkFifo, cutOffForMove, lockPackage, packageRule, packageRules, positionOf, recordPackageMove, stickerDefaultsFrom } from '../services/package.service'
 import { getPreference } from '../lib/preferences'
 import { createPurchaseNoteIn } from './purchase-notes.routes'
 import { assertNotCancelling, soOfMo } from '../services/orderCancel.service'
@@ -38,6 +38,7 @@ import {
   releaseCustomerGrnSchema,
   cancelCustomerReturnSchema,
   cancelJobWorkChallanSchema,
+  closeJobWorkChallanSchema,
   cancelTransferSchema,
   createCustomerGrnSchema,
   createCustomerReturnSchema,
@@ -3546,13 +3547,21 @@ const customerGrnInclude = {
 
 const jobWorkInclude = {
   jobWorker: partySelect,
+  fromJobWorker: { select: { id: true, name: true } },
+  processingBills: { select: { id: true, billNumber: true, totalAmount: true, status: true } },
   fromWarehouse: { select: { id: true, name: true } },
   toWarehouse: { select: { id: true, name: true } },
   sentBy: { select: { id: true, name: true } },
   cancelledBy: { select: { id: true, name: true } },
   so: { select: { id: true, soNumber: true } },
   mo: { select: { id: true, moNumber: true } },
-  lines: { include: { item: itemLineSelect, ...whoseInclude } },
+  lines: {
+    include: {
+      item: itemLineSelect,
+      ...whoseInclude,
+      rolls: { orderBy: { sortOrder: 'asc' as const }, select: { id: true, packageId: true, barcode: true, qty: true } },
+    },
+  },
   returns: {
     include: {
       receivedBy: { select: { id: true, name: true } },
@@ -3651,6 +3660,7 @@ function customerGrnLine(l: ReturnType<typeof createCustomerGrnSchema.parse>['li
     rejectReason: (l.rejectedQty ?? 0) > 0 ? l.rejectReason?.trim() || null : null,
     batchNumber: l.batchNumber ?? null,
     markings: l.markings ?? null,
+    declaredUnitValue: l.declaredUnitValue ?? null,
     rolls: l.rolls?.length
       ? {
           create: l.rolls.map((r, i) => ({
@@ -4861,8 +4871,265 @@ router.patch(
   },
 )
 
+/** A calendar year (or three) after a day: section 143's "within one year". */
+function yearsAfter(d: Date, n: number) {
+  const out = new Date(d)
+  out.setFullYear(out.getFullYear() + n)
+  return out
+}
+
+const round4 = (v: number) => Math.round(v * 10_000) / 10_000
+
+/**
+ * A roll picked to go out, traced back to where it came in: the sticker, the
+ * customer's receipt and their own challan, the roll as their receipt listed
+ * it, the value it gave, and the day the principal first sent it (`since`). A
+ * sticker split off another is followed up to the one that came in; one that
+ * came back from a job worker takes all of that from the challan line it went
+ * out on — so sending it out again never restarts the section 143 clock.
+ */
+async function traceRoll(tx: Prisma.TransactionClient, packageId: string) {
+  const fields = {
+    id: true, code: true, barcode: true, lotNo: true, grade: true, status: true, qty: true, itemId: true,
+    warehouseId: true, ownership: true, ownerCustomerId: true, sourceType: true, sourceId: true, sourceLineId: true, parentId: true,
+  } as const
+  const pkg = await tx.stockPackage.findUnique({ where: { id: packageId }, select: fields })
+  if (!pkg) throw new AppError('One of the rolls picked does not exist.', 404, 'NOT_FOUND')
+  let origin = pkg
+  for (let hop = 0; hop < 8 && origin.sourceType !== 'CUSTOMER_GRN' && origin.parentId; hop++) {
+    const up = await tx.stockPackage.findUnique({ where: { id: origin.parentId }, select: fields })
+    if (!up) break
+    origin = up
+  }
+  type Receipt = { id: string; grnNumber: string; challanNumber: string | null; challanDate: Date | null; receiptDate: Date }
+  const none = { pkg, grn: null as Receipt | null, roll: null as { id: string; barcode: string; designNo: string | null; lotNo: string | null } | null, value: null as number | null, since: null as Date | null }
+  if (origin.sourceType === 'JOB_WORK_RETURN' && origin.sourceId) {
+    const back = await tx.jobWorkReturnLine.findFirst({
+      where: { returnId: origin.sourceId, itemId: pkg.itemId },
+      select: {
+        challanLine: {
+          select: {
+            itemId: true,
+            declaredUnitValue: true,
+            gstBaseDate: true,
+            rolls: {
+              where: { customerGrnId: { not: null } },
+              orderBy: { partyChallanDate: 'asc' },
+              take: 1,
+              select: { customerGrn: { select: { id: true, grnNumber: true, challanNumber: true, challanDate: true, receiptDate: true } } },
+            },
+          },
+        },
+      },
+    })
+    const cl = back?.challanLine
+    if (!cl) return none
+    return {
+      ...none,
+      grn: cl.rolls[0]?.customerGrn ?? null,
+      // The same material back: its value as declared when it went; made into something else, not known.
+      value: cl.itemId === pkg.itemId && cl.declaredUnitValue != null ? Number(cl.declaredUnitValue) : null,
+      since: cl.gstBaseDate,
+    }
+  }
+  if (origin.sourceType !== 'CUSTOMER_GRN' || !origin.sourceId) return none
+  const grn = await tx.customerGRN.findUnique({
+    where: { id: origin.sourceId },
+    select: {
+      id: true, grnNumber: true, challanNumber: true, challanDate: true, receiptDate: true,
+      lines: {
+        where: { itemId: pkg.itemId },
+        select: { id: true, declaredUnitValue: true, rolls: { select: { id: true, barcode: true, designNo: true, lotNo: true } } },
+      },
+    },
+  })
+  if (!grn) return none
+  const code = pkg.barcode ?? origin.barcode
+  const line = grn.lines.find((l) => l.id === origin.sourceLineId) ?? grn.lines.find((l) => l.rolls.some((r) => r.barcode === code)) ?? grn.lines[0]
+  const roll = grn.lines.flatMap((l) => l.rolls).find((r) => r.barcode === code) ?? null
+  return {
+    pkg,
+    grn: { id: grn.id, grnNumber: grn.grnNumber, challanNumber: grn.challanNumber, challanDate: grn.challanDate, receiptDate: grn.receiptDate },
+    roll,
+    value: line?.declaredUnitValue == null ? null : Number(line.declaredUnitValue),
+    since: grn.challanDate ?? grn.receiptDate,
+  }
+}
+
+/**
+ * Rolls already on a job-work challan that is not cancelled while their
+ * sticker still shows in a store — sent, but the sticker not moved yet
+ * (first-in-first-out stopped it), or waiting for approval. Each is on that
+ * challan: it cannot go out on another.
+ */
+async function rollsOnChallans(db: Prisma.TransactionClient, pkgs: Array<{ id: string; warehouseId: string }>) {
+  if (!pkgs.length) return new Map<string, string>()
+  const rows = await db.jobWorkChallanRoll.findMany({
+    where: { packageId: { in: pkgs.map((p) => p.id) }, line: { challan: { status: { not: 'CANCELLED' } } } },
+    select: { packageId: true, line: { select: { challan: { select: { challanNumber: true, fromWarehouseId: true } } } } },
+  })
+  // Only while it is still in the store that challan sent it from.
+  const whereNow = new Map(pkgs.map((p) => [p.id, p.warehouseId]))
+  return new Map(
+    rows
+      .filter((r) => whereNow.get(r.packageId!) === r.line.challan.fromWarehouseId)
+      .map((r) => [r.packageId!, r.line.challan.challanNumber]),
+  )
+}
+
+/**
+ * A customer's material sent without picking rolls: the receipt it is taken to
+ * have come in on — the oldest of theirs for that item (for that order, when
+ * one is named), as first-in-first-out would take it — so the deadline is
+ * never later than it should be.
+ */
+async function firstReceiptOf(tx: Prisma.TransactionClient, k: { customerId: string; itemId: string; soId: string | null }) {
+  const find = (soId: string | null) =>
+    tx.customerGRN.findFirst({
+      where: { customerId: k.customerId, status: 'POSTED', ...(soId ? { soId } : {}), lines: { some: { itemId: k.itemId } } },
+      orderBy: [{ receiptDate: 'asc' }, { createdAt: 'asc' }],
+      select: { challanDate: true, receiptDate: true, lines: { where: { itemId: k.itemId }, select: { declaredUnitValue: true } } },
+    })
+  const grn = (k.soId ? await find(k.soId) : null) ?? (await find(null))
+  if (!grn) return null
+  const value = grn.lines.find((l) => l.declaredUnitValue != null)?.declaredUnitValue
+  return { since: grn.challanDate ?? grn.receiptDate, value: value == null ? null : Number(value) }
+}
+
+/**
+ * The stock half of sending: everything on the challan moves to the store
+ * standing for the job worker's floor. Straight after saving, or when a
+ * manager approves a value the sender typed.
+ */
+async function dispatchJobWorkChallan(
+  tx: Prisma.TransactionClient,
+  challanId: string,
+  when: Date,
+  by: { user: AuthRequest['user'] | undefined; fifoReason?: string | null },
+) {
+  const c = await tx.jobWorkChallan.findUniqueOrThrow({
+    where: { id: challanId },
+    include: {
+      lines: {
+        include: {
+          rolls: { where: { packageId: { not: null } } },
+          sources: { take: 1, select: { parentLine: { select: { challanId: true } } } },
+        },
+      },
+      jobWorker: { select: { name: true } },
+    },
+  })
+  // Multi-brand phase 5: our own goods go out on one share, and come back on
+  // it — the MO's brand when it holds them, else central. Another brand's
+  // earmark is never sent for this order.
+  const moBrand = c.moId ? await ownShare(tx, (await tx.manufacturingOrder.findUnique({ where: { id: c.moId }, select: { brandId: true } }))?.brandId) : null
+  for (const line of c.lines) {
+    const key = { ownership: line.ownership, ownerCustomerId: line.ownerCustomerId, sizeId: line.sizeId }
+    let share: string | null = null
+    if (line.ownership === 'OWNED' && line.sources[0]) {
+      // Sent on from a job worker: it stays on the share it went out on.
+      share = await jobWorkShare(tx, line.sources[0].parentLine.challanId, c.fromWarehouseId, line)
+    } else if (line.ownership === 'OWNED' && moBrand) {
+      const own = await balanceOf(tx, { itemId: line.itemId, warehouseId: c.fromWarehouseId, ...key, brandId: moBrand })
+      if (own.qty + 1e-9 >= Number(line.qty)) share = moBrand
+    }
+    const carried = await balanceOf(tx, {
+      itemId: line.itemId,
+      warehouseId: c.fromWarehouseId,
+      ...key,
+      brandId: share,
+    })
+
+    await transferStock(tx, {
+      brandId: share,
+      itemId: line.itemId,
+      fromWarehouseId: c.fromWarehouseId,
+      toWarehouseId: c.toWarehouseId,
+      qty: Number(line.qty),
+      ...key,
+      referenceType: 'JOB_WORK_CHALLAN',
+      referenceId: c.id,
+      transactionDate: when,
+      notes: `${c.challanNumber}: ${c.process} at ${c.jobWorker.name}`,
+      // Rolls picked: their stickers go with them, below. Otherwise the labels window.
+      stickers: line.rolls.length ? 'caller' : 'window',
+    })
+
+    await tx.jobWorkChallanLine.update({
+      where: { id: line.id },
+      data: { unitRate: carried.avgRate },
+    })
+
+    // The picked rolls' stickers move to the job worker's store with the
+    // stock — a whole roll keeps its sticker, part of one goes as a new one —
+    // whatever else of the same cloth sits on the rack without a sticker.
+    // First-in-first-out still holds: a newer roll needs the store manager.
+    const whole: string[] = []
+    for (const r of line.rolls) {
+      const p = await tx.stockPackage.findUnique({ where: { id: r.packageId! }, select: { qty: true } })
+      if (p && Number(r.qty) >= Number(p.qty) - 0.0005) whole.push(r.packageId!)
+    }
+    // Rolls held on another challan (waiting for approval) are spoken for:
+    // first-in-first-out does not ask these to wait for them.
+    const sameHere = await tx.stockPackage.findMany({
+      where: { itemId: line.itemId, warehouseId: c.fromWarehouseId, ownership: line.ownership, ownerCustomerId: line.ownerCustomerId, status: 'IN_STOCK', id: { notIn: line.rolls.map((r) => r.packageId!) } },
+      select: { id: true },
+    })
+    const spoken = await tx.jobWorkChallanRoll.findMany({
+      where: { packageId: { in: sameHere.map((x) => x.id) }, line: { challan: { id: { not: c.id }, status: { not: 'CANCELLED' }, fromWarehouseId: c.fromWarehouseId } } },
+      select: { packageId: true },
+    })
+    whole.push(...spoken.map((x) => x.packageId!))
+    for (const r of line.rolls) {
+      const pkg = await lockPackage(tx, r.packageId!)
+      const unit = pkg.item.uom?.symbol ?? ''
+      if (pkg.status !== 'IN_STOCK' || pkg.warehouseId !== c.fromWarehouseId) {
+        throw new AppError(`${pkg.barcode ?? pkg.code} is no longer in that store, so it cannot go on ${c.challanNumber}.`, 409, 'ROLL_GONE')
+      }
+      if (Number(r.qty) > Number(pkg.qty) + 1e-9) throw new AppError(`${pkg.barcode ?? pkg.code} has only ${Number(pkg.qty)} ${unit} in it now.`, 409, 'OVER_PACKAGE')
+      // First-in-first-out is the store's rule for its racks. Sent on from a
+      // job worker's floor, the next unit takes what the first has finished.
+      const fifo = c.fromJobWorkerId
+        ? { fifoSkippedId: null, fifoReason: null }
+        : await checkFifo(tx, pkg, by.user, by.fifoReason, unit, whole)
+      const ref = { referenceType: 'JOB_WORK_CHALLAN', referenceId: c.id, referenceNumber: c.challanNumber }
+      const cut = await cutOffForMove(tx, pkg, Number(r.qty), {
+        notes: `to ${c.jobWorker.name} on ${c.challanNumber}`,
+        userId: by.user?.id ?? null,
+        unit,
+        toWarehouseId: c.toWarehouseId,
+        ...ref,
+        ...fifo,
+      })
+      const part = cut ?? { id: pkg.id, code: pkg.code, qty: Number(pkg.qty) }
+      await tx.stockPackage.update({ where: { id: part.id }, data: { warehouseId: c.toWarehouseId, rack: null } })
+      await recordPackageMove(tx, {
+        packageId: part.id,
+        type: 'TRANSFERRED',
+        qty: part.qty,
+        balanceAfter: part.qty,
+        warehouseId: pkg.warehouseId,
+        toWarehouseId: c.toWarehouseId,
+        notes: `To ${c.jobWorker.name}`,
+        userId: by.user?.id ?? null,
+        ...ref,
+        ...(cut ? {} : fifo),
+      })
+      // The challan names the sticker that actually went.
+      if (cut) await tx.jobWorkChallanRoll.update({ where: { id: r.id }, data: { packageId: cut.id } })
+    }
+  }
+  // Sent on from another job worker: their challans count it as settled now.
+  for (const parent of await parentChallansOf(tx, c.id)) await settleStatus(tx, parent)
+}
+
 /** The database half of the route below, so it can run inside any transaction (and a rolled-back test). */
-export async function createJobWorkChallan(tx: Prisma.TransactionClient, data: z.infer<typeof createJobWorkChallanSchema>, userId: string | null) {
+export async function createJobWorkChallan(
+  tx: Prisma.TransactionClient,
+  data: z.infer<typeof createJobWorkChallanSchema>,
+  userId: string | null,
+  user?: AuthRequest['user'],
+) {
   const when = data.challanDate ?? new Date()
 
   const [worker, from, to] = await Promise.all([
@@ -4886,6 +5153,15 @@ export async function createJobWorkChallan(tx: Prisma.TransactionClient, data: z
   const whose: Array<Awaited<ReturnType<typeof whoseStock>>> = []
   for (const line of data.lines) whose.push(await whoseStock(tx, line))
 
+  // Sent on straight from another job worker's floor (section 143(1)(a)).
+  const fromWorker = data.fromJobWorkerId
+    ? await tx.supplier.findUnique({ where: { id: data.fromJobWorkerId }, select: { id: true, name: true } })
+    : null
+  if (data.fromJobWorkerId && !fromWorker) throw new AppError('The job worker it is coming from does not exist', 404, 'NOT_FOUND')
+  if (fromWorker && fromWorker.id === data.jobWorkerId) {
+    throw new AppError(`It is already with ${fromWorker.name}: pick the other unit it goes on to.`, 400, 'SAME_JOB_WORKER')
+  }
+
   // The order it is for: a customer's material goes out only for one of
   // their own job-work orders, which has to be named — never against none.
   const order = await assertOwnersFitOrder(
@@ -4901,12 +5177,211 @@ export async function createJobWorkChallan(tx: Prisma.TransactionClient, data: z
   // already sent out says.
   const items = await tx.item.findMany({
     where: { id: { in: data.lines.map((l) => l.itemId) } },
-    select: { id: true, hsnCode: true },
+    select: { id: true, name: true, hsnCode: true, type: true },
   })
   if (items.length !== new Set(data.lines.map((l) => l.itemId)).size) {
     throw new AppError('One of those items does not exist', 404, 'NOT_FOUND')
   }
   const hsnOf = new Map(items.map((i) => [i.id, i.hsnCode]))
+  const itemOf = new Map(items.map((i) => [i.id, i]))
+
+  // Each line's value, its section 143 deadline, and the rolls picked for it.
+  // A customer's material counts from the day they first sent it — their own
+  // challan — and keeps that day whoever sends it on; ours from today. Capital
+  // goods (fixed assets) have three years, everything else one.
+  const planned: Array<{
+    value: number
+    source: string
+    asks: boolean
+    base: Date
+    returnBy: Date
+    rolls: Prisma.JobWorkChallanRollCreateWithoutLineInput[]
+    sources: Array<{ parentLineId: string; qty: number }>
+  }> = []
+  for (const [i, l] of data.lines.entries()) {
+    const w = whose[i]
+    const it = itemOf.get(l.itemId)!
+    const theirs = w.ownership === 'CUSTOMER_OWNED'
+    const rolls: Prisma.JobWorkChallanRollCreateWithoutLineInput[] = []
+    const rollValues: Array<{ qty: number; value: number | null; since: Date | null }> = []
+    for (const [n, r] of (l.rolls ?? []).entries()) {
+      const traced = await traceRoll(tx, r.packageId)
+      const pkg = traced.pkg
+      if (
+        pkg.itemId !== l.itemId ||
+        pkg.warehouseId !== data.fromWarehouseId ||
+        pkg.ownership !== w.ownership ||
+        (pkg.ownerCustomerId ?? null) !== (w.ownerCustomerId ?? null)
+      ) {
+        throw new AppError(`${pkg.code} is not ${it.name} of that owner in ${from.name}, so it cannot go out on this line.`, 400, 'WRONG_ROLL')
+      }
+      if (pkg.status !== 'IN_STOCK') throw new AppError(`${pkg.code} is no longer in stock.`, 400, 'NOT_IN_STOCK')
+      if (pkg.grade === 'R') throw new AppError(`${pkg.code} is on hold (rejected at receipt), so it cannot be sent.`, 409, 'HELD')
+      if (r.qty > Number(pkg.qty) + 1e-9) throw new AppError(`${pkg.code} has only ${Number(pkg.qty)} in it.`, 400, 'OVER_PACKAGE')
+      const onOther = (await rollsOnChallans(tx, [pkg])).get(pkg.id)
+      if (onOther) {
+        throw new AppError(
+          `${pkg.barcode ?? pkg.code} is already on ${onOther}, and its sticker has not been moved yet. Scan it out on ${onOther} in the labels window first.`,
+          409,
+          'ROLL_ON_CHALLAN',
+        )
+      }
+      rolls.push({
+        packageId: pkg.id,
+        ...(traced.roll ? { roll: { connect: { id: traced.roll.id } } } : {}),
+        ...(traced.grn ? { customerGrn: { connect: { id: traced.grn.id } } } : {}),
+        barcode: pkg.barcode ?? traced.roll?.barcode ?? pkg.code,
+        qty: r.qty,
+        lotNo: traced.roll?.lotNo ?? pkg.lotNo ?? null,
+        designNo: traced.roll?.designNo ?? null,
+        grade: pkg.grade,
+        baleNo: r.baleNo?.trim() || null,
+        partyChallanNo: traced.grn?.challanNumber ?? null,
+        partyChallanDate: traced.grn?.challanDate ?? null,
+        receiptNumber: traced.grn?.grnNumber ?? null,
+        sortOrder: n,
+      })
+      rollValues.push({ qty: r.qty, value: traced.value, since: traced.since })
+    }
+
+    // Leaving a job worker's floor: it settles that unit's open challans,
+    // oldest first, and carries their value and their section 143 date —
+    // sending it on never restarts the clock.
+    const openHere = await tx.jobWorkChallanLine.findMany({
+      where: {
+        itemId: l.itemId,
+        ownership: w.ownership,
+        ownerCustomerId: w.ownerCustomerId ?? null,
+        sizeId: w.sizeId ?? null,
+        challan: { toWarehouseId: data.fromWarehouseId, status: { in: ['SENT', 'PARTLY_BACK'] }, ...(fromWorker ? { jobWorkerId: fromWorker.id } : {}) },
+      },
+      orderBy: [{ challan: { challanDate: 'asc' } }, { challan: { challanNumber: 'asc' } }],
+      select: {
+        id: true, challanId: true, qty: true, unitRate: true, declaredUnitValue: true, gstBaseDate: true, ownership: true,
+        challan: { select: { challanDate: true } },
+      },
+    })
+    const sources: Array<{ parentLineId: string; qty: number; base: Date; value: number | null }> = []
+    if (fromWorker && l.rolls?.length) {
+      // Rolls picked: the challans they went out on come first, whatever their age.
+      const carried = new Set(
+        (
+          await tx.jobWorkChallanRoll.findMany({
+            where: { packageId: { in: l.rolls.map((r) => r.packageId) }, lineId: { in: openHere.map((x) => x.id) } },
+            select: { lineId: true },
+          })
+        ).map((x) => x.lineId),
+      )
+      openHere.sort((a, b) => Number(carried.has(b.id)) - Number(carried.has(a.id)))
+    }
+    if (fromWorker) {
+      const left = new Map<string, number>()
+      for (const id of [...new Set(openHere.map((p) => p.challanId))]) {
+        for (const o of await stillOut(tx, id)) left.set(o.line.id, o.outstanding)
+      }
+      let need = l.qty
+      for (const p of openHere) {
+        if (need <= 1e-9) break
+        const out = left.get(p.id) ?? 0
+        if (out <= 1e-9) continue
+        const take = round3(Math.min(out, need))
+        sources.push({
+          parentLineId: p.id,
+          qty: take,
+          base: p.gstBaseDate ?? p.challan.challanDate,
+          value: p.declaredUnitValue != null ? Number(p.declaredUnitValue) : p.ownership === 'OWNED' && Number(p.unitRate ?? 0) > 0 ? Number(p.unitRate) : null,
+        })
+        need = round3(need - take)
+      }
+      if (need > 1e-9) {
+        throw new AppError(
+          `${it.name}: only ${round3(l.qty - need)} of it is still out at ${fromWorker.name} on open challans, and ${l.qty} is on this one.`,
+          400,
+          'NOT_AT_JOB_WORKER',
+        )
+      }
+    } else if (openHere.length) {
+      throw new AppError(
+        `${from.name} is where ${it.name} sent to a job worker sits. Say which job worker it is being sent on from, so their challan counts it as settled.`,
+        400,
+        'SAY_FROM_JOB_WORKER',
+      )
+    }
+
+    // The value: ours at what it is carried at, a customer's at what their
+    // receipt gave. Unknown stays unknown — never zero.
+    let value: number | null = null
+    let source = ''
+    let base = when
+    if (sources.length) {
+      value = sources.every((x) => x.value != null) ? round4(sources.reduce((t, x) => t + (x.value as number) * x.qty, 0) / l.qty) : null
+      if (value != null) source = 'ONWARD'
+      const since = [...sources.map((x) => new Date(x.base).getTime()), ...rollValues.map((r) => r.since?.getTime()).filter((t): t is number => t != null)]
+      base = new Date(Math.min(...since))
+    } else if (theirs) {
+      if (rollValues.length) {
+        value = rollValues.every((r) => r.value != null)
+          ? round4(rollValues.reduce((t, r) => t + (r.value as number) * r.qty, 0) / l.qty)
+          : null
+        const since = rollValues.map((r) => r.since?.getTime()).filter((t): t is number => t != null)
+        // A roll with no trace back counts from their oldest receipt: never from today.
+        if (since.length < rollValues.length) {
+          const first = await firstReceiptOf(tx, { customerId: w.ownerCustomerId!, itemId: l.itemId, soId: order?.id ?? null })
+          if (first) since.push(first.since.getTime())
+        }
+        if (since.length) base = new Date(Math.min(...since))
+      } else {
+        const first = await firstReceiptOf(tx, { customerId: w.ownerCustomerId!, itemId: l.itemId, soId: order?.id ?? null })
+        if (first) {
+          value = first.value
+          base = first.since
+        }
+      }
+      if (value != null) source = 'RECEIPT'
+    } else {
+      const carried = await balanceOf(tx, { itemId: l.itemId, warehouseId: data.fromWarehouseId, ...w })
+      if (carried.avgRate > 0) {
+        value = round4(carried.avgRate)
+        source = 'STOCK'
+      }
+    }
+    // Typed by the sender — none was known, or the known one changed: a
+    // manager approves it before anything leaves.
+    const typed = l.declaredUnitValue ?? null
+    let asks = false
+    if (typed != null && (value == null || Math.abs(typed - value) > 0.00005)) {
+      value = typed
+      source = 'ENTERED'
+      asks = true
+    }
+    if (value == null) {
+      throw new AppError(
+        `${it.name}: no value is known for it — ${theirs ? "the customer's receipt gives none" : 'our stock carries it at nothing'}. Type its material unit value; the challan will then wait for a manager to approve it before the goods leave.`,
+        400,
+        'VALUE_MISSING',
+      )
+    }
+    planned.push({
+      value,
+      source,
+      asks,
+      base,
+      returnBy: yearsAfter(base, it.type === 'FIXED_ASSET' ? 3 : 1),
+      rolls,
+      sources: sources.map((x) => ({ parentLineId: x.parentLineId, qty: x.qty })),
+    })
+  }
+  const waits = planned.some((p) => p.asks)
+
+  // Waiting for approval moves nothing yet, so check now that it is there.
+  if (waits) {
+    for (const [i, l] of data.lines.entries()) {
+      const have = await balanceOf(tx, { itemId: l.itemId, warehouseId: data.fromWarehouseId, ...whose[i] })
+      if (have.qty + 1e-9 < l.qty) {
+        throw new AppError(`${itemOf.get(l.itemId)!.name}: only ${have.qty} is in ${from.name}, and ${l.qty} is on the challan.`, 400, 'INSUFFICIENT_STOCK')
+      }
+    }
+  }
 
   const created = await tx.jobWorkChallan.create({
     data: {
@@ -4920,7 +5395,12 @@ export async function createJobWorkChallan(tx: Prisma.TransactionClient, data: z
       vehicleNo: data.vehicleNo ?? null,
       transporter: data.transporter ?? null,
       lrNumber: data.lrNumber ?? null,
+      lrDate: data.lrDate ?? null,
+      eWayBillNo: data.eWayBillNo?.trim() || null,
+      eWayBillDate: data.eWayBillDate ?? null,
       notes: data.notes ?? null,
+      status: waits ? 'PENDING_APPROVAL' : 'SENT',
+      fromJobWorkerId: fromWorker?.id ?? null,
       soId: order?.id ?? null,
       moId: data.moId || null,
       sentById: userId,
@@ -4930,49 +5410,20 @@ export async function createJobWorkChallan(tx: Prisma.TransactionClient, data: z
           qty: l.qty,
           hsnCode: hsnOf.get(l.itemId) ?? null,
           ...whose[i],
+          declaredUnitValue: planned[i].value,
+          valueSource: planned[i].source,
+          gstBaseDate: planned[i].base,
+          gstReturnBy: planned[i].returnBy,
+          ...(planned[i].rolls.length ? { rolls: { create: planned[i].rolls } } : {}),
+          ...(planned[i].sources.length
+            ? { sources: { create: planned[i].sources.map((x) => ({ qty: x.qty, parentLine: { connect: { id: x.parentLineId } } })) } }
+            : {}),
         })),
       },
     },
-    include: { lines: true },
   })
 
-  // Multi-brand phase 5: our own goods go out on one share, and come back on
-  // it — the MO's brand when it holds them, else central. Another brand's
-  // earmark is never sent for this order.
-  const moBrand = data.moId ? await ownShare(tx, (await tx.manufacturingOrder.findUnique({ where: { id: data.moId }, select: { brandId: true } }))?.brandId) : null
-  for (const line of created.lines) {
-    const key = { ownership: line.ownership, ownerCustomerId: line.ownerCustomerId, sizeId: line.sizeId }
-    let share: string | null = null
-    if (line.ownership === 'OWNED' && moBrand) {
-      const own = await balanceOf(tx, { itemId: line.itemId, warehouseId: data.fromWarehouseId, ...key, brandId: moBrand })
-      if (own.qty + 1e-9 >= Number(line.qty)) share = moBrand
-    }
-    const carried = await balanceOf(tx, {
-      itemId: line.itemId,
-      warehouseId: data.fromWarehouseId,
-      ...key,
-      brandId: share,
-    })
-
-    await transferStock(tx, {
-      brandId: share,
-      itemId: line.itemId,
-      fromWarehouseId: data.fromWarehouseId,
-      toWarehouseId: data.toWarehouseId,
-      qty: Number(line.qty),
-      ...key,
-      referenceType: 'JOB_WORK_CHALLAN',
-      referenceId: created.id,
-      transactionDate: when,
-      notes: `${challanNumber}: ${data.process} at ${worker.name}`,
-      stickers: 'window',
-    })
-
-    await tx.jobWorkChallanLine.update({
-      where: { id: line.id },
-      data: { unitRate: carried.avgRate },
-    })
-  }
+  if (!waits) await dispatchJobWorkChallan(tx, created.id, when, { user, fifoReason: data.fifoReason ?? null })
 
   return tx.jobWorkChallan.findUniqueOrThrow({
     where: { id: created.id },
@@ -5002,7 +5453,7 @@ router.post('/job-work', requirePermission(MODULE, 'create'), async (req: AuthRe
     requestId: requestIdOf(req.body),
     kind: 'JOB_WORK_CHALLAN',
     userId,
-    make: (tx) => createJobWorkChallan(tx, data, userId),
+    make: (tx) => createJobWorkChallan(tx, data, userId, req.user),
     load: (id) => prisma.jobWorkChallan.findUniqueOrThrow({ where: { id }, include: jobWorkInclude }),
   })
 
@@ -5018,7 +5469,10 @@ router.post('/job-work', requirePermission(MODULE, 'create'), async (req: AuthRe
 
   res.status(repeat ? 200 : 201).json({
     success: true,
-    message: `${challan.challanNumber} saved. ${challan.lines.length} ${challan.lines.length === 1 ? 'item is' : 'items are'} now at ${challan.jobWorker.name}, still ${challan.lines.some((l) => l.ownership === 'CUSTOMER_OWNED') ? "the customer's" : 'ours'}.${repeat ? ' (That was the same request again: nothing more was saved.)' : ''}`,
+    message:
+      challan.status === 'PENDING_APPROVAL'
+        ? `${challan.challanNumber} saved and waiting for a manager to approve its value. Nothing has left yet — the goods go when it is approved.${repeat ? ' (That was the same request again: nothing more was saved.)' : ''}`
+        : `${challan.challanNumber} saved. ${challan.lines.length} ${challan.lines.length === 1 ? 'item is' : 'items are'} now at ${challan.jobWorker.name}, still ${challan.lines.some((l) => l.ownership === 'CUSTOMER_OWNED') ? "the customer's" : 'ours'}.${repeat ? ' (That was the same request again: nothing more was saved.)' : ''}`,
     data: challan,
     repeat,
   })
@@ -5058,6 +5512,122 @@ router.get('/job-work', requirePermission(MODULE, 'view'), async (req, res) => {
 })
 
 /*
+ * The job workers with material out on open challans in one store — the
+ * store standing for their floor — for sending it on to another unit
+ * (section 143(1)(a)). Empty for an ordinary store. Ahead of /job-work/:id.
+ */
+router.get('/job-work/at-store', requirePermission(MODULE, 'view'), async (req, res) => {
+  const warehouseId = zod.string().min(1).parse(req.query.warehouseId)
+  const challans = await prisma.jobWorkChallan.findMany({
+    where: { toWarehouseId: warehouseId, status: { in: ['SENT', 'PARTLY_BACK'] } },
+    select: { jobWorker: { select: { id: true, name: true } } },
+  })
+  const workers = new Map<string, { id: string; name: string; challans: number }>()
+  for (const c of challans) {
+    const w = workers.get(c.jobWorker.id) ?? { ...c.jobWorker, challans: 0 }
+    w.challans += 1
+    workers.set(w.id, w)
+  }
+  res.json({ success: true, data: [...workers.values()].sort((a, b) => a.name.localeCompare(b.name)) })
+})
+
+/*
+ * The rolls a store holds of one item and owner, for picking on a job-work
+ * challan (the user's decision of 29 Nov 2026): each sticker with the
+ * customer's own barcode, lot and design, the receipt and their challan it
+ * came in on, and the value that receipt gave — oldest receipt first, as
+ * first-in-first-out takes them. With them, the value a line takes when none
+ * are picked. Held rolls are left out: they cannot go. Ahead of /job-work/:id.
+ */
+router.get('/job-work/rolls', requirePermission(MODULE, 'view'), async (req, res) => {
+  const q = zod
+    .object({
+      warehouseId: zod.string().min(1),
+      itemId: zod.string().min(1),
+      ownership: zod.enum(['OWNED', 'CUSTOMER_OWNED']).default('OWNED'),
+      ownerCustomerId: zod.string().optional().nullable(),
+      sizeId: zod.string().optional().nullable(),
+      soId: zod.string().optional().nullable(),
+    })
+    .parse(req.query)
+  const spot = { itemId: q.itemId, warehouseId: q.warehouseId, ownership: q.ownership, ownerCustomerId: q.ownerCustomerId || null }
+  const found = await prisma.stockPackage.findMany({
+    where: { ...spot, status: 'IN_STOCK', grade: { not: 'R' } },
+    orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
+    take: 500,
+    select: { id: true, code: true, barcode: true, qty: true, lotNo: true, createdAt: true, sourceType: true, sourceId: true },
+  })
+  // A roll already on a challan (its sticker not moved yet) is not offered again.
+  const taken = await rollsOnChallans(prisma, found.map((p) => ({ id: p.id, warehouseId: q.warehouseId })))
+  const pkgs = found.filter((p) => !taken.has(p.id))
+
+  // Rolls straight off a customer's receipt, read together; one split off
+  // another is followed back on its own.
+  const straight = (p: (typeof pkgs)[number]) => p.sourceType === 'CUSTOMER_GRN' && Boolean(p.sourceId)
+  const grnIds = [...new Set(pkgs.filter(straight).map((p) => p.sourceId!))]
+  const grns = grnIds.length
+    ? await prisma.customerGRN.findMany({
+        where: { id: { in: grnIds } },
+        select: {
+          id: true, grnNumber: true, challanNumber: true, challanDate: true, receiptDate: true,
+          lines: { where: { itemId: q.itemId }, select: { declaredUnitValue: true, rolls: { select: { barcode: true, designNo: true, lotNo: true } } } },
+        },
+      })
+    : []
+  const grnOf = new Map(grns.map((g) => [g.id, g]))
+  const traced = new Map(
+    await Promise.all(pkgs.filter((p) => !straight(p)).map(async (p) => [p.id, await traceRoll(prisma, p.id)] as const)),
+  )
+
+  const rolls = pkgs.map((p) => {
+    let grn: { id: string; grnNumber: string; challanNumber: string | null; challanDate: Date | null } | null = null
+    let roll: { barcode: string; designNo: string | null; lotNo: string | null } | null = null
+    let value: number | null = null
+    if (straight(p)) {
+      const g = grnOf.get(p.sourceId!)
+      if (g) {
+        grn = g
+        const line = g.lines.find((l) => l.rolls.some((r) => r.barcode === p.barcode)) ?? g.lines[0]
+        roll = g.lines.flatMap((l) => l.rolls).find((r) => r.barcode === p.barcode) ?? null
+        value = line?.declaredUnitValue == null ? null : Number(line.declaredUnitValue)
+      }
+    } else {
+      const t = traced.get(p.id)
+      grn = t?.grn ?? null
+      roll = t?.roll ?? null
+      value = t?.value ?? null
+    }
+    return {
+      id: p.id,
+      code: p.code,
+      barcode: p.barcode ?? roll?.barcode ?? p.code,
+      qty: round3(Number(p.qty)),
+      lotNo: roll?.lotNo ?? p.lotNo ?? null,
+      designNo: roll?.designNo ?? null,
+      receiptNumber: grn?.grnNumber ?? null,
+      partyChallanNo: grn?.challanNumber ?? null,
+      partyChallanDate: grn?.challanDate ?? null,
+      receivedOn: p.createdAt,
+      value,
+      // Rolls off the same receipt are the same age for first-in-first-out.
+      receipt: grn?.id ?? p.sourceId ?? p.id,
+    }
+  })
+
+  // The value a line takes when no rolls are picked.
+  let value: { value: number | null; source: 'STOCK' | 'RECEIPT' | null }
+  if (q.ownership === 'OWNED') {
+    const b = await balanceOf(prisma, { ...spot, ownerCustomerId: null, sizeId: q.sizeId || null })
+    value = b.avgRate > 0 ? { value: round4(b.avgRate), source: 'STOCK' } : { value: null, source: null }
+  } else {
+    const first = q.ownerCustomerId ? await firstReceiptOf(prisma, { customerId: q.ownerCustomerId, itemId: q.itemId, soId: q.soId || null }) : null
+    value = first?.value != null ? { value: first.value, source: 'RECEIPT' } : { value: null, source: null }
+  }
+
+  res.json({ success: true, data: { rolls, value } })
+})
+
+/*
  * Every line of every job-work challan, one row each: the challan's details,
  * what the item is, and how much of it has been settled by returns, wasted,
  * and is still out. The screen's table, filters, figures, export and dashboard
@@ -5069,11 +5639,18 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
     take: 2000,
     include: {
       jobWorker: { select: { id: true, name: true, code: true, city: true } },
+      fromJobWorker: { select: { id: true, name: true } },
+      processingBills: { where: { status: { not: 'CANCELLED' } }, select: { id: true, billNumber: true, totalAmount: true } },
       fromWarehouse: { select: { id: true, name: true } },
       toWarehouse: { select: { id: true, name: true } },
       sentBy: { select: { id: true, name: true } },
       lines: {
         include: {
+          // Sent on from here to another job worker, once it has left.
+          sentOnward: {
+            where: { line: { challan: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> } } } },
+            select: { qty: true, line: { select: { challan: { select: { challanNumber: true, jobWorker: { select: { name: true } } } } } } },
+          },
           item: {
             select: {
               id: true, code: true, name: true, type: true, ...ITEM_SHADE, uom: { select: { symbol: true } },
@@ -5098,7 +5675,8 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
     c.lines.map((l) => {
       const it = l.item
       const sent = Number(l.qty)
-      const settled = l.returnLines.reduce((t, r) => t + Number(r.consumedQty), 0)
+      const onwardQty = l.sentOnward.reduce((t, x) => t + Number(x.qty), 0)
+      const settled = l.returnLines.reduce((t, r) => t + Number(r.consumedQty), 0) + onwardQty
       const wasted = l.returnLines.reduce((t, r) => t + Number(r.wastedQty), 0)
       const damaged = l.returnLines.reduce((t, r) => t + Number(r.damagedQty), 0)
       // Damaged pieces not yet charged to the job worker on a debit note.
@@ -5149,14 +5727,29 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
         departmentName: it.department?.name ?? null,
         sentQty: sent,
         unitRate: Number(l.unitRate ?? 0),
+        declaredUnitValue: l.declaredUnitValue == null ? null : Number(l.declaredUnitValue),
+        valueSource: l.valueSource,
+        // Section 143, as stored when sent; a challan from before 29 Nov 2026 counts from its own date.
+        gstReturnBy: l.gstReturnBy ?? yearsAfter(c.challanDate, 1),
+        eWayBillNo: c.eWayBillNo,
+        sentById: c.sentById,
+        closeReason: c.closeReason,
+        rejectedQty: r3(l.returnLines.reduce((t, r) => t + Number(r.rejectedQty), 0)),
+        // Sent on to another job worker, and where this one came from.
+        onwardQty: r3(onwardQty),
+        onwardTo: l.sentOnward.map((x) => ({ challanNumber: x.line.challan.challanNumber, jobWorkerName: x.line.challan.jobWorker.name, qty: Number(x.qty) })),
+        fromJobWorkerName: c.fromJobWorker?.name ?? null,
+        // The job worker's processing bills for this challan.
+        bills: c.processingBills.map((b) => ({ id: b.id, billNumber: b.billNumber, totalAmount: Number(b.totalAmount) })),
         settledQty: r3(settled),
         backSameQty: r3(l.returnLines.filter((r) => r.itemId === l.itemId).reduce((t, r) => t + Number(r.receivedQty), 0)),
         madeInto: [...madeBy.values()].map((m) => ({ ...m, qty: r3(m.qty) })),
         wastedQty: r3(wasted),
         damagedQty: r3(damaged),
         damagedUncharged: r3(damagedUncharged),
-        // A cancelled challan brought everything back to the store it left.
-        stillOutQty: c.status === 'CANCELLED' ? 0 : Math.max(0, r3(sent - settled)),
+        // A cancelled challan brought everything back to the store it left;
+        // one waiting for approval has not left at all.
+        stillOutQty: c.status === 'CANCELLED' || c.status === 'PENDING_APPROVAL' ? 0 : Math.max(0, r3(sent - settled)),
         returnNumbers: [...new Set(l.returnLines.map((r) => r.jobWorkReturn.returnNumber))],
         // Each receipt once, for cancelling one entered by mistake.
         returns: [...new Map(l.returnLines.map((r) => [r.jobWorkReturn.id, { id: r.jobWorkReturn.id, returnNumber: r.jobWorkReturn.returnNumber }])).values()],
@@ -5192,7 +5785,30 @@ router.get('/job-work/:id/print', requirePermission(MODULE, 'view'), async (req,
       toWarehouse: { select: { id: true, name: true } },
       sentBy: { select: { id: true, name: true } },
       cancelledBy: { select: { id: true, name: true } },
-      lines: { include: { item: itemLineSelect, ...whoseInclude } },
+      valueApprovedBy: { select: { id: true, name: true } },
+      closedBy: { select: { id: true, name: true } },
+      fromJobWorker: {
+        select: { id: true, name: true, gstin: true, address: true, city: true, state: true, stateCode: true, pincode: true },
+      },
+      so: { select: { id: true, soNumber: true, customerPORef: true } },
+      mo: { select: { id: true, moNumber: true } },
+      lines: {
+        include: {
+          item: itemLineSelect,
+          ...whoseInclude,
+          // The material's owner — the principal — in full, for the challan.
+          ownerCustomer: {
+            select: {
+              id: true, name: true, gstin: true, pan: true, phone: true, billingAddress: true, billingCity: true,
+              billingState: true, billingStateCode: true, billingPincode: true,
+            },
+          },
+          rolls: { orderBy: { sortOrder: 'asc' } },
+          sources: {
+            select: { qty: true, parentLine: { select: { challan: { select: { challanNumber: true, challanDate: true } } } } },
+          },
+        },
+      },
     },
   })
   if (!challan) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
@@ -5229,13 +5845,43 @@ async function stillOut(tx: Prisma.TransactionClient, challanId: string) {
     where: { challanLineId: { in: challan.lines.map((l) => l.id) }, jobWorkReturn: { cancelledAt: null } },
     _sum: { consumedQty: true },
   })
+  // Sent on to another job worker counts as settled here — waiting or sent.
+  const onward = await tx.jobWorkChallanSource.groupBy({
+    by: ['parentLineId'],
+    where: { parentLineId: { in: challan.lines.map((l) => l.id) }, line: { challan: { status: { not: 'CANCELLED' } } } },
+    _sum: { qty: true },
+  })
   const consumed = new Map(sums.map((s) => [s.challanLineId, Number(s._sum.consumedQty ?? 0)]))
+  for (const o of onward) consumed.set(o.parentLineId, round3((consumed.get(o.parentLineId) ?? 0) + Number(o._sum.qty ?? 0)))
 
   return challan.lines.map((l) => ({
     line: l,
     consumed: consumed.get(l.id) ?? 0,
     outstanding: round3(Number(l.qty) - (consumed.get(l.id) ?? 0)),
   }))
+}
+
+/**
+ * A challan's status from what is still out: after material on it was sent on
+ * to another job worker, or that onward challan was cancelled. One closed by
+ * hand, cancelled or still waiting keeps its status.
+ */
+async function settleStatus(tx: Prisma.TransactionClient, challanId: string) {
+  const c = await tx.jobWorkChallan.findUnique({ where: { id: challanId }, select: { status: true, closedAt: true } })
+  if (!c || c.status === 'CANCELLED' || c.status === 'PENDING_APPROVAL' || c.closedAt) return
+  const after = await stillOut(tx, challanId)
+  const anyOut = after.some((o) => o.outstanding > 0)
+  const anyBack = after.some((o) => o.consumed > 0)
+  await tx.jobWorkChallan.update({ where: { id: challanId }, data: { status: anyOut ? (anyBack ? 'PARTLY_BACK' : 'SENT') : 'CLOSED' } })
+}
+
+/** The challans the lines of an onward challan were sent on from. */
+async function parentChallansOf(tx: Prisma.TransactionClient, challanId: string) {
+  const rows = await tx.jobWorkChallanSource.findMany({
+    where: { line: { challanId } },
+    select: { parentLine: { select: { challanId: true } } },
+  })
+  return [...new Set(rows.map((r) => r.parentLine.challanId))]
 }
 
 /** The database half of the route below, so it can run inside any transaction (and a rolled-back test). */
@@ -5257,6 +5903,9 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
       'CHALLAN_CANCELLED',
     )
   }
+  if (challan.status === 'PENDING_APPROVAL') {
+    throw new AppError(`${challan.challanNumber} is still waiting for approval — nothing has gone out on it yet.`, 400, 'NOT_SENT')
+  }
 
   const outstanding = new Map(
     (await stillOut(tx, challan.id)).map((o) => [o.line.id, o]),
@@ -5276,13 +5925,13 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
         'LINE_NOT_ON_CHALLAN',
       )
     }
-    // The same thing back: every piece settled is good, damaged or wasted.
-    // "600 sent, 597 back" must say where the other 3 went.
+    // The same thing back: every piece settled is good, rejected, damaged or
+    // wasted. "600 sent, 597 back" must say where the other 3 went.
     if (line.itemId === o.line.itemId) {
-      const accounted = round3(line.receivedQty + (line.damagedQty ?? 0) + (line.wastedQty ?? 0))
+      const accounted = round3(line.receivedQty + (line.rejectedQty ?? 0) + (line.damagedQty ?? 0) + (line.wastedQty ?? 0))
       if (accounted !== round3(line.consumedQty)) {
         throw new AppError(
-          `${nameWithShade(o.line.item)}: ${line.receivedQty} good + ${line.damagedQty ?? 0} damaged + ${line.wastedQty ?? 0} wasted is ${accounted}, but ${line.consumedQty} is being settled. They have to add up.`,
+          `${nameWithShade(o.line.item)}: ${line.receivedQty} good + ${line.rejectedQty ?? 0} rejected + ${line.damagedQty ?? 0} damaged + ${line.wastedQty ?? 0} wasted is ${accounted}, but ${line.consumedQty} is being settled. They have to add up.`,
           400,
           'RETURN_NOT_ACCOUNTED',
         )
@@ -5310,6 +5959,8 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
       vehicleNo: data.vehicleNo ?? null,
       lrNumber: data.lrNumber ?? null,
       theirChallanNo: data.theirChallanNo ?? null,
+      theirChallanDate: data.theirChallanDate ?? null,
+      eWayBillNo: data.eWayBillNo?.trim() || null,
       notes: data.notes ?? null,
       receivedById: userId,
       lines: {
@@ -5320,6 +5971,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
           receivedQty: l.receivedQty,
           wastedQty: l.wastedQty ?? 0,
           damagedQty: l.damagedQty ?? 0,
+          rejectedQty: l.rejectedQty ?? 0,
           warehouseId: l.warehouseId,
           notes: l.notes ?? null,
         })),
@@ -5357,7 +6009,8 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
       notes: `${returnNumber} against ${challan.challanNumber}`,
     })
 
-    if (received <= 0) continue
+    const rejected = Number(line.rejectedQty)
+    if (received <= 0 && rejected <= 0) continue
 
     // Whatever arrived comes into our store, carrying the value of the
     // material it was made from. Forty metres at ₹200 returning as three
@@ -5366,22 +6019,34 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
     // share of that value with them — it is what the job worker is charged
     // for — rather than loading it onto the good ones.
     const carriedValue = round2(consumed * out.unitRate)
-
-    await recordMovement(tx, {
+    const each = theirs ? 0 : round2(carriedValue / (received + rejected + damaged))
+    const back = {
       brandId: share,
       itemId: line.itemId,
       warehouseId: line.warehouseId,
       ...owner,
       sizeId: line.itemId === o.line.itemId ? o.line.sizeId : null,
-      transactionType: 'PRODUCTION',
-      direction: 'IN',
-      qty: received,
-      unitRate: theirs ? 0 : round2(carriedValue / (received + damaged)),
+      transactionType: 'PRODUCTION' as const,
+      direction: 'IN' as const,
+      unitRate: each,
       referenceType: 'JOB_WORK_RETURN',
       referenceId: created.id,
       transactionDate: when,
-      notes: `${returnNumber}: ${challan.process} at ${challan.jobWorker.name}`,
-    })
+    }
+
+    if (received > 0) {
+      await recordMovement(tx, { ...back, qty: received, notes: `${returnNumber}: ${challan.process} at ${challan.jobWorker.name}` })
+    }
+    // Came back but not passed: into the same store, held apart (grade R)
+    // until someone decides — rework, back to the job worker, or written off.
+    if (rejected > 0) {
+      await recordMovement(tx, {
+        ...back,
+        qty: rejected,
+        grade: 'R',
+        notes: `${returnNumber}: rejected on return from ${challan.jobWorker.name}`,
+      })
+    }
   }
 
   // Closed only when nothing is still out. Counted again after the writes
@@ -5941,7 +6606,7 @@ router.patch(
       await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challans WHERE id = ${req.params.id} FOR UPDATE`
       const before = await tx.jobWorkChallan.findUnique({
         where: { id: req.params.id },
-        include: { lines: true },
+        include: { lines: { include: { rolls: { where: { packageId: { not: null } } } } } },
       })
       if (!before) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
       if (before.cancelledAt) {
@@ -5957,7 +6622,28 @@ router.patch(
         )
       }
 
-      for (const line of before.lines) {
+      // Some of it went on to another job worker: that challan comes first.
+      const onward = await tx.jobWorkChallanSource.findFirst({
+        where: { parentLine: { challanId: before.id }, line: { challan: { status: { not: 'CANCELLED' } } } },
+        select: { line: { select: { challan: { select: { challanNumber: true } } } } },
+      })
+      if (onward) {
+        throw new AppError(
+          `Some of ${before.challanNumber} went on to another job worker on ${onward.line.challan.challanNumber}. Cancel that one first.`,
+          400,
+          'SENT_ONWARD',
+        )
+      }
+
+      // Waiting for approval, nothing left the store: nothing to bring back.
+      for (const line of before.status === 'PENDING_APPROVAL' ? [] : before.lines) {
+        // Rolls that went with it come back as themselves, stickers and all.
+        const rolls = []
+        for (const r of line.rolls) {
+          const pkg = await tx.stockPackage.findUnique({ where: { id: r.packageId! }, select: { id: true, code: true, qty: true, warehouseId: true, status: true } })
+          if (pkg && pkg.status === 'IN_STOCK' && pkg.warehouseId === before.toWarehouseId) rolls.push(pkg)
+        }
+        const asRolls = line.rolls.length > 0 && rolls.length === line.rolls.length
         await transferStock(tx, {
           brandId: await jobWorkShare(tx, before.id, before.toWarehouseId, line),
           itemId: line.itemId,
@@ -5972,10 +6658,29 @@ router.patch(
           transactionDate: new Date(),
           notes: `${before.challanNumber} cancelled: ${reason}`,
           earlierDate: 'move-up',
+          ...(asRolls ? { stickers: 'caller' as const } : {}),
         })
+        if (asRolls) {
+          for (const pkg of rolls) {
+            await tx.stockPackage.update({ where: { id: pkg.id }, data: { warehouseId: before.fromWarehouseId, rack: null } })
+            await recordPackageMove(tx, {
+              packageId: pkg.id,
+              type: 'TRANSFERRED',
+              qty: Number(pkg.qty),
+              balanceAfter: Number(pkg.qty),
+              warehouseId: before.toWarehouseId,
+              toWarehouseId: before.fromWarehouseId,
+              referenceType: 'JOB_WORK_CHALLAN_CANCELLED',
+              referenceId: before.id,
+              referenceNumber: before.challanNumber,
+              notes: `Back: ${before.challanNumber} cancelled`,
+              userId: req.user?.id ?? null,
+            })
+          }
+        }
       }
 
-      return tx.jobWorkChallan.update({
+      const updated = await tx.jobWorkChallan.update({
         where: { id: before.id },
         data: {
           status: 'CANCELLED',
@@ -5985,6 +6690,9 @@ router.patch(
         },
         include: jobWorkInclude,
       })
+      // Sent on from another job worker: it is back at that unit, out on their challans again.
+      for (const parent of await parentChallansOf(tx, before.id)) await settleStatus(tx, parent)
+      return { ...updated, neverLeft: before.status === 'PENDING_APPROVAL' }
     })
 
     await writeAuditLog(req, {
@@ -5997,11 +6705,114 @@ router.patch(
 
     res.json({
       success: true,
-      message: `${after.challanNumber} cancelled and the goods brought back to ${after.fromWarehouse.name}.`,
+      message: after.neverLeft
+        ? `${after.challanNumber} cancelled before anything left. Nothing moved.`
+        : `${after.challanNumber} cancelled and the goods brought back to ${after.fromWarehouse.name}.`,
       data: after,
     })
   },
 )
+
+/**
+ * A manager approving the value a sender typed (or that was missing): the
+ * goods leave now, and the challan is dated today. Never the person who typed
+ * it — the same rule as stock adjustments.
+ */
+router.post('/job-work/:id/approve', requirePermission(MODULE, 'approve'), async (req: AuthRequest, res) => {
+  const fifoReason = zod.object({ fifoReason: zod.string().trim().max(200).optional().nullable() }).parse(req.body ?? {}).fifoReason ?? null
+  const after = await prisma.$transaction(
+    async (tx) => {
+      await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challans WHERE id = ${req.params.id} FOR UPDATE`
+      const c = await tx.jobWorkChallan.findUnique({
+        where: { id: req.params.id },
+        select: { id: true, challanNumber: true, status: true, sentById: true, lines: { select: { id: true, ownership: true, item: { select: { type: true } } } } },
+      })
+      if (!c) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
+      if (c.status !== 'PENDING_APPROVAL') throw new AppError(`${c.challanNumber} is not waiting for approval.`, 400, 'NOT_PENDING')
+      if (c.sentById && c.sentById === req.user?.id) {
+        throw new AppError('Someone other than the person who made the challan has to approve its value.', 403, 'SAME_PERSON')
+      }
+      const now = new Date()
+      await tx.jobWorkChallan.update({
+        where: { id: c.id },
+        data: { status: 'SENT', challanDate: now, valueApprovedById: req.user?.id ?? null, valueApprovedAt: now },
+      })
+      // Our own goods count from the day they actually leave; a customer's keep their own day.
+      for (const l of c.lines.filter((x) => x.ownership === 'OWNED')) {
+        await tx.jobWorkChallanLine.update({
+          where: { id: l.id },
+          data: { gstBaseDate: now, gstReturnBy: yearsAfter(now, l.item.type === 'FIXED_ASSET' ? 3 : 1) },
+        })
+      }
+      await dispatchJobWorkChallan(tx, c.id, now, { user: req.user, fifoReason })
+      return tx.jobWorkChallan.findUniqueOrThrow({ where: { id: c.id }, include: jobWorkInclude })
+    },
+    { timeout: 60_000, maxWait: 20_000 },
+  )
+
+  await writeAuditLog(req, { module: MODULE, action: 'APPROVE', entityType: 'JobWorkChallan', entityId: after.id, after })
+  res.json({
+    success: true,
+    message: `${after.challanNumber} approved. The goods can leave for ${after.jobWorker.name} now — print the challan for the lorry.`,
+    data: after,
+  })
+})
+
+/**
+ * Closing a challan by hand with material still out — the job worker will not
+ * return the rest. What is left is written off as lost there, on a receipt of
+ * its own, so the books say where every metre went; the reason, the manager
+ * and the day stay on the challan.
+ */
+router.post('/job-work/:id/close', requirePermission(MODULE, 'approve'), async (req: AuthRequest, res) => {
+  const { reason } = closeJobWorkChallanSchema.parse(req.body ?? {})
+  const result = await prisma.$transaction(
+    async (tx) => {
+      const c = await tx.jobWorkChallan.findUnique({
+        where: { id: req.params.id },
+        select: { id: true, challanNumber: true, status: true, fromWarehouseId: true },
+      })
+      if (!c) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
+      if (c.status === 'PENDING_APPROVAL') throw new AppError(`${c.challanNumber} has not gone out yet. Cancel it instead.`, 400, 'NOT_SENT')
+      if (c.status === 'CANCELLED') throw new AppError(`${c.challanNumber} is cancelled.`, 400, 'CANCELLED')
+      const out = (await stillOut(tx, c.id)).filter((o) => o.outstanding > 0)
+      if (!out.length) throw new AppError(`Nothing is still out on ${c.challanNumber}.`, 400, 'NOTHING_OUT')
+      const written = await createJobWorkReturn(
+        tx,
+        {
+          challanId: c.id,
+          returnDate: new Date(),
+          notes: `Closed by hand: ${reason}`,
+          lines: out.map((o) => ({
+            challanLineId: o.line.id,
+            consumedQty: o.outstanding,
+            itemId: o.line.itemId,
+            receivedQty: 0,
+            wastedQty: o.outstanding,
+            damagedQty: 0,
+            rejectedQty: 0,
+            warehouseId: c.fromWarehouseId,
+          })),
+        },
+        req.user?.id ?? null,
+      )
+      const challan = await tx.jobWorkChallan.update({
+        where: { id: c.id },
+        data: { status: 'CLOSED', closedById: req.user?.id ?? null, closedAt: new Date(), closeReason: reason },
+        include: jobWorkInclude,
+      })
+      return { ...written, challan, written: out.map((o) => `${o.outstanding} ${nameWithShade(o.line.item)}`) }
+    },
+    { timeout: 60_000, maxWait: 20_000 },
+  )
+
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkChallan', entityId: result.challan.id, after: { closeReason: reason, returnNumber: result.returnNumber } })
+  res.json({
+    success: true,
+    message: `${result.challan.challanNumber} closed. ${result.written.join(', ')} written off as lost at ${result.challan.jobWorker.name} on ${result.returnNumber}.`,
+    data: result.challan,
+  })
+})
 
 /*
  * Opening stock from the mill's 19-column sheet: the template, then check and

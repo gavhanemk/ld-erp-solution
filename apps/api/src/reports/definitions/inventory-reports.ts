@@ -17,6 +17,7 @@ import { stockCountVariance } from './stock-count-variance'
 import { stockReconciliation } from './stock-reconciliation'
 import { itc04Sent } from './itc04-sent'
 import { itc04Received } from './itc04-received'
+import { itc04Onward } from './itc04-onward'
 
 /*
  * The inventory reports, nine (30 Nov 2026). There were eighteen, several
@@ -139,11 +140,12 @@ export const itc04Report = withSections(
     module: 'inventory',
     title: 'GST ITC-04',
     description:
-      "The job-work return, table by table, in the GST form's own column order: inputs sent to job workers, and received back.",
+      "The job-work return, table by table, in the GST form's own column order: inputs sent to job workers, received back, and sent on from one job worker to another.",
   },
   [
     { key: 'table-4', label: 'Table 4: Sent', report: itc04Sent },
     { key: 'table-5a', label: 'Table 5A: Received back', report: itc04Received },
+    { key: 'table-5b', label: 'Table 5B: Sent on', report: itc04Onward },
   ],
 )
 

@@ -69,6 +69,7 @@ const FOLDED_INTO: Record<string, { id: string; section?: string; params?: Repor
   'stock-reconciliation': { id: 'stock-audit', section: 'checks' },
   'itc04-sent': { id: 'itc04', section: 'table-4' },
   'itc04-received': { id: 'itc04', section: 'table-5a' },
+  'itc04-onward': { id: 'itc04', section: 'table-5b' },
 }
 
 /** Where an old report's link now lands, for the screen to move its address there. */

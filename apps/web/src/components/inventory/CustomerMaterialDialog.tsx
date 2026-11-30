@@ -55,6 +55,8 @@ interface Line {
   challanQty: string
   receivedQty: string
   markings: string
+  /** The value per unit their own challan gives: carried onto any job-work challan sending it on. */
+  declaredUnitValue: string
   /** The customer's rolls on this line, roll by roll, when they carry barcodes. */
   rolls: RollDraft[]
   rollsOpen: boolean
@@ -67,6 +69,7 @@ const emptyLine = (): Line => ({
   challanQty: '',
   receivedQty: '',
   markings: '',
+  declaredUnitValue: '',
   rolls: [],
   rollsOpen: false,
 })
@@ -97,6 +100,7 @@ interface Saved {
     challanQty: string | number
     receivedQty: string | number
     markings: string | null
+    declaredUnitValue?: string | number | null
     rolls?: Array<{ barcode: string; meters: string | number; designNo: string | null; lotNo: string | null }>
   }>
 }
@@ -235,6 +239,7 @@ export function CustomerMaterialDialog({
               challanQty: String(Number(l.challanQty)),
               receivedQty: String(Number(l.receivedQty)),
               markings: l.markings ?? '',
+              declaredUnitValue: l.declaredUnitValue == null ? '' : String(Number(l.declaredUnitValue)),
               rolls: (l.rolls ?? []).map((r) => ({
                 barcode: r.barcode,
                 meters: String(Number(r.meters)),
@@ -337,6 +342,8 @@ export function CustomerMaterialDialog({
             challanQty: num(l.challanQty),
             receivedQty: num(l.receivedQty),
             markings: l.markings || null,
+            // Empty when their challan gives no value — never sent as zero.
+            declaredUnitValue: num(l.declaredUnitValue) > 0 ? num(l.declaredUnitValue) : null,
             rolls: l.rolls.filter(isFilled).map((r) => ({
               barcode: r.barcode.trim(),
               meters: Number(r.meters),
@@ -609,6 +616,9 @@ export function CustomerMaterialDialog({
                     <th style={{ textAlign: 'right' }}>Challan qty</th>
                     <th style={{ textAlign: 'right' }}>Received qty</th>
                     <th style={{ textAlign: 'right' }}>Short / excess</th>
+                    <th style={{ textAlign: 'right' }} title="The value per unit their own challan gives — printed on any job-work challan that sends it on">
+                      Value / unit (their challan)
+                    </th>
                     <th>Markings / remarks</th>
                     <th style={{ width: 80 }} />
                   </tr>
@@ -721,6 +731,19 @@ export function CustomerMaterialDialog({
                             </span>
                           )}
                         </td>
+                        <td className="min-w-[120px]">
+                          <div className="relative">
+                            <span className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs">₹</span>
+                            <StepInput
+                              decimals
+                              className="form-input h-9 pl-6 text-right"
+                              value={line.declaredUnitValue}
+                              onValueChange={(v) => setLine(i, { declaredUnitValue: v })}
+                              placeholder="As on their challan"
+                              aria-label={`Value per unit on their challan, line ${i + 1}`}
+                            />
+                          </div>
+                        </td>
                         <td className="min-w-[150px]">
                           <input
                             className="form-input h-9 placeholder:text-muted-foreground/60"
@@ -776,7 +799,7 @@ export function CustomerMaterialDialog({
                       {line.rollsOpen && (
                         <tr>
                           <td />
-                          <td colSpan={6} className="pb-3">
+                          <td colSpan={7} className="pb-3">
                             <CustomerRollsEditor
                               rolls={line.rolls}
                               onChange={(rolls) => setLine(i, { rolls })}

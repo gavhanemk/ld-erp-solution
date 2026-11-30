@@ -1,8 +1,8 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { newRequestId } from '@/lib/utils'
-import { Loader2, Plus, Trash2, Copy, Send, Undo2, Factory, Truck, Boxes, FileText } from 'lucide-react'
+import { Loader2, Plus, Trash2, Copy, Send, Undo2, Factory, Truck, Boxes, FileText, ScanLine } from 'lucide-react'
 import { api, ApiError, masterResource } from '@/lib/api'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -88,6 +88,36 @@ const placeOf = (it: ItemOption) => {
   return c.parentId || c.parent ? { main: c.parent?.id ?? c.parentId ?? '', sub: c.id } : { main: c.id, sub: '' }
 }
 
+/** A roll (sticker) in the store it leaves, as the job-work picker lists it. */
+interface RollOption {
+  id: string
+  code: string
+  barcode: string
+  qty: number
+  lotNo: string | null
+  designNo: string | null
+  receiptNumber: string | null
+  partyChallanNo: string | null
+  partyChallanDate: string | null
+  receivedOn: string
+  /** Per unit, as the customer's receipt declared it. */
+  value: number | null
+  /** Rolls off the same receipt are the same age. */
+  receipt: string
+}
+
+interface RollsInfo {
+  rolls: RollOption[]
+  /** The value a line takes when no rolls are picked. */
+  value: { value: number | null; source: 'STOCK' | 'RECEIPT' | null }
+}
+
+interface PickedRoll {
+  packageId: string
+  qty: string
+  baleNo: string
+}
+
 interface OutLine {
   categoryId: string
   subCategoryId: string
@@ -95,9 +125,159 @@ interface OutLine {
   qty: string
   /** Whose stock and which size: "OWNED||" for our own, unsized. */
   whose: string
+  /** A customer's rolls going out, picked by sticker (29 Nov 2026). */
+  rolls: PickedRoll[]
+  /** The material unit value as typed: only when none is known, or to change it. */
+  value: string
+  changeValue: boolean
 }
 
-const emptyOut = (): OutLine => ({ categoryId: '', subCategoryId: '', itemId: '', qty: '', whose: OURS })
+const emptyOut = (): OutLine => ({ categoryId: '', subCategoryId: '', itemId: '', qty: '', whose: OURS, rolls: [], value: '', changeValue: false })
+const money = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const dmy = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-GB') : '')
+
+/**
+ * A customer's rolls in the store, to tick (or scan) the ones going out:
+ * barcode, metres, lot and design, and the receipt and their own challan each
+ * came in on — oldest receipt first, as first-in-first-out takes them.
+ */
+function RollPicker({
+  info,
+  picked,
+  onChange,
+  uom,
+}: {
+  info: RollsInfo
+  picked: PickedRoll[]
+  onChange: (next: PickedRoll[]) => void
+  uom: string
+}) {
+  const [scan, setScan] = useState('')
+  const [want, setWant] = useState('')
+  const [note, setNote] = useState<string | null>(null)
+  const pickedOf = new Map(picked.map((p) => [p.packageId, p]))
+  const add = (r: RollOption) => [...picked, { packageId: r.id, qty: String(r.qty), baleNo: '' }]
+  const toggle = (r: RollOption) => onChange(pickedOf.has(r.id) ? picked.filter((p) => p.packageId !== r.id) : add(r))
+  const total = picked.reduce((t, p) => t + num(p.qty), 0)
+
+  const onScan = () => {
+    const code = scan.trim()
+    if (!code) return
+    const r = info.rolls.find((x) => x.barcode === code || x.code === code)
+    if (!r) setNote(`${code} is not one of these rolls in this store.`)
+    else if (pickedOf.has(r.id)) setNote(`${r.barcode} is already picked.`)
+    else {
+      onChange(add(r))
+      setNote(null)
+    }
+    setScan('')
+  }
+  // Oldest receipt first, whole rolls, until the metres wanted are covered.
+  const pickOldest = () => {
+    const target = num(want)
+    if (target <= 0) return
+    const next: PickedRoll[] = []
+    let got = 0
+    for (const r of info.rolls) {
+      if (got >= target - 1e-9) break
+      next.push({ packageId: r.id, qty: String(r.qty), baleNo: pickedOf.get(r.id)?.baleNo ?? '' })
+      got += r.qty
+    }
+    onChange(next)
+  }
+
+  return (
+    <div className="rounded-md border border-border bg-muted/30 p-2.5">
+      <div className="mb-2 flex flex-wrap items-end gap-2">
+        <div className="text-xs font-medium text-foreground">
+          Rolls going out — {picked.length} of {info.rolls.length} picked · {fmt(total)} {uom}
+        </div>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <ScanLine size={14} className="text-muted-foreground pointer-events-none absolute left-2 top-1/2 -translate-y-1/2" />
+            <input
+              className="form-input h-8 w-48 pl-7 text-xs"
+              value={scan}
+              onChange={(e) => setScan(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  onScan()
+                }
+              }}
+              placeholder="Scan or type a barcode"
+              aria-label="Scan a roll"
+            />
+          </div>
+          <StepInput decimals className="form-input h-8 w-28 text-right text-xs" value={want} onValueChange={setWant} placeholder={`${uom || 'qty'} wanted`} aria-label="Quantity wanted" />
+          <button type="button" className="btn-secondary h-8 text-xs" onClick={pickOldest} disabled={num(want) <= 0}>
+            Pick oldest
+          </button>
+          <button type="button" className="btn-ghost h-8 text-xs" onClick={() => onChange([])} disabled={!picked.length}>
+            Clear
+          </button>
+        </div>
+      </div>
+      {note && <p className="mb-1.5 text-[11px] text-red-500">{note}</p>}
+      <div className="max-h-64 overflow-auto">
+        <table className="w-full text-xs [&_td]:px-2 [&_th]:px-2 [&_th]:font-medium">
+          <thead className="text-muted-foreground text-left">
+            <tr>
+              <th className="w-7 py-1" />
+              <th className="py-1">Barcode</th>
+              <th className="py-1 text-right">{uom || 'Qty'}</th>
+              <th className="py-1">Lot</th>
+              <th className="py-1">Design</th>
+              <th className="py-1">Their challan</th>
+              <th className="py-1">Receipt</th>
+              <th className="py-1">Bale No</th>
+              <th className="py-1 text-right">Sending</th>
+            </tr>
+          </thead>
+          <tbody>
+            {info.rolls.map((r) => {
+              const pick = pickedOf.get(r.id)
+              return (
+                <tr key={r.id} className={`border-t border-border/60 ${pick ? 'bg-primary/5' : ''}`}>
+                  <td className="py-1">
+                    <input type="checkbox" checked={Boolean(pick)} onChange={() => toggle(r)} aria-label={`Send roll ${r.barcode}`} />
+                  </td>
+                  <td className="py-1 font-mono">{r.barcode}</td>
+                  <td className="py-1 text-right tabular-nums">{fmt(r.qty)}</td>
+                  <td className="py-1">{r.lotNo ?? '—'}</td>
+                  <td className="py-1">{r.designNo ?? '—'}</td>
+                  <td className="py-1">{r.partyChallanNo ? `${r.partyChallanNo}${r.partyChallanDate ? ` · ${dmy(r.partyChallanDate)}` : ''}` : '—'}</td>
+                  <td className="py-1">{r.receiptNumber ?? '—'}</td>
+                  <td className="py-1">
+                    {pick && (
+                      <input
+                        className="form-input h-7 w-20 text-xs"
+                        value={pick.baleNo}
+                        onChange={(e) => onChange(picked.map((p) => (p.packageId === r.id ? { ...p, baleNo: e.target.value } : p)))}
+                        aria-label={`Bale for roll ${r.barcode}`}
+                      />
+                    )}
+                  </td>
+                  <td className="py-1 text-right">
+                    {pick && (
+                      <StepInput
+                        decimals
+                        className={`form-input h-7 w-24 text-right text-xs ${num(pick.qty) > r.qty + 1e-9 ? 'border-red-500/60' : ''}`}
+                        value={pick.qty}
+                        onValueChange={(v) => onChange(picked.map((p) => (p.packageId === r.id ? { ...p, qty: v } : p)))}
+                        aria-label={`Quantity sent from roll ${r.barcode}`}
+                      />
+                    )}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
 
 /** A required field's label, with the red star the other forms use. */
 const Req = ({ children }: { children: React.ReactNode }) => (
@@ -129,9 +309,19 @@ export function SendJobWorkDialog({
   const [toWarehouseId, setToWarehouseId] = useState('')
   const [expectedBackOn, setExpectedBackOn] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
+  const [transporter, setTransporter] = useState('')
   const [lrNumber, setLrNumber] = useState('')
+  const [lrDate, setLrDate] = useState('')
+  const [eWayBillNo, setEWayBillNo] = useState('')
+  const [eWayBillDate, setEWayBillDate] = useState('')
   const [notes, setNotes] = useState('')
   const [lines, setLines] = useState<OutLine[]>([emptyOut()])
+  // Each line's rolls and known value, by store, item, owner and order.
+  const [rollInfo, setRollInfo] = useState<Record<string, RollsInfo>>({})
+  const [fifoReason, setFifoReason] = useState('')
+  // A store standing for job workers' floors: the units with material out in it.
+  const [atStore, setAtStore] = useState<Array<{ id: string; name: string; challans: number }>>([])
+  const [fromJobWorkerId, setFromJobWorkerId] = useState('')
 
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -168,6 +358,29 @@ export function SendJobWorkDialog({
     }
   }, [])
 
+  // Leaving a job worker's floor: it is sent on from that unit (section 143(1)(a)).
+  useEffect(() => {
+    if (!fromWarehouseId) {
+      setAtStore([])
+      setFromJobWorkerId('')
+      return
+    }
+    let cancelled = false
+    api
+      .get<{ data: Array<{ id: string; name: string; challans: number }> }>(`/inventory/job-work/at-store?warehouseId=${fromWarehouseId}`)
+      .then((res) => {
+        if (cancelled) return
+        setAtStore(res.data)
+        setFromJobWorkerId((was) => (res.data.some((w) => w.id === was) ? was : res.data.length === 1 ? res.data[0].id : ''))
+      })
+      .catch(() => {
+        if (!cancelled) setAtStore([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [fromWarehouseId])
+
   // What the store it leaves from holds, by item, owner and size.
   useEffect(() => {
     if (!fromWarehouseId) {
@@ -196,13 +409,63 @@ export function SendJobWorkDialog({
     }
   }, [fromWarehouseId])
 
+  const infoKey = (l: OutLine) => (l.itemId && fromWarehouseId ? `${fromWarehouseId}|${l.itemId}|${l.whose}|${soId}` : '')
+  useEffect(() => {
+    const wanted = [...new Set(lines.map(infoKey).filter((k) => k && !(k in rollInfo)))]
+    if (!wanted.length) return
+    let cancelled = false
+    void Promise.all(
+      wanted.map(async (k) => {
+        const [warehouseId, itemId, ownership, ownerCustomerId, sizeId, order] = k.split('|')
+        const qs = new URLSearchParams({ warehouseId, itemId, ownership: ownership || 'OWNED', ...(ownerCustomerId ? { ownerCustomerId } : {}), ...(sizeId ? { sizeId } : {}), ...(order ? { soId: order } : {}) })
+        const res = await api.get<{ data: RollsInfo }>(`/inventory/job-work/rolls?${qs}`).catch(() => ({ data: { rolls: [], value: { value: null, source: null } } as RollsInfo }))
+        return [k, res.data] as const
+      }),
+    ).then((got) => {
+      if (!cancelled) setRollInfo((prev) => ({ ...prev, ...Object.fromEntries(got) }))
+    })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lines, fromWarehouseId, soId])
+
+  /** A customer's line with stickered rolls in the store: its rolls are picked, not typed. */
+  const rollsOf = (l: OutLine) => {
+    const info = rollInfo[infoKey(l)]
+    return parseWhose(l.whose).ownership === 'CUSTOMER_OWNED' && info?.rolls.length ? info : null
+  }
+  const qtyOf = (l: OutLine) => (l.rolls.length ? Math.round(l.rolls.reduce((t, r) => t + num(r.qty), 0) * 1000) / 1000 : num(l.qty))
+  /** The value per unit the line takes: from the rolls' receipts, the store's value, or none known. */
+  const knownValue = (l: OutLine): { value: number | null; from: string } => {
+    const info = rollInfo[infoKey(l)]
+    if (!info) return { value: null, from: '' }
+    if (l.rolls.length) {
+      const picked = l.rolls.map((p) => ({ p, r: info.rolls.find((x) => x.id === p.packageId) }))
+      if (picked.some((x) => x.r?.value == null)) return { value: null, from: "a roll's receipt gives no value" }
+      const q = qtyOf(l)
+      return { value: q > 0 ? Math.round((picked.reduce((t, x) => t + x.r!.value! * num(x.p.qty), 0) / q) * 10000) / 10000 : null, from: "the customer's receipt" }
+    }
+    return info.value.value != null
+      ? { value: info.value.value, from: info.value.source === 'STOCK' ? 'its stock value' : "the customer's receipt" }
+      : { value: null, from: '' }
+  }
+  /** Newer rolls picked while older ones stay on the rack: first-in-first-out needs a reason. */
+  const outOfOrder = lines.some((l) => {
+    const info = rollsOf(l)
+    if (!info || !l.rolls.length) return false
+    const picked = new Set(l.rolls.map((r) => r.packageId))
+    const lastPicked = Math.max(...info.rolls.map((r, i) => (picked.has(r.id) ? i : -1)))
+    return info.rolls.some((r, i) => i < lastPicked && !picked.has(r.id) && r.receipt !== info.rolls[lastPicked].receipt)
+  })
+
   const setLine = (index: number, patch: Partial<OutLine>) =>
     setLines((prev) => prev.map((l, i) => (i === index ? { ...l, ...patch } : l)))
   /** A copy of a line, put just under it. */
   const copyLine = (index: number) =>
     setLines((prev) => (prev[index] ? [...prev.slice(0, index + 1), { ...prev[index] }, ...prev.slice(index + 1)] : prev))
 
-  const filled = lines.filter((l) => l.itemId && num(l.qty) > 0)
+  const filled = lines.filter((l) => l.itemId && qtyOf(l) > 0)
 
   /** Main categories that have at least one item. */
   const mainCategories = useMemo(() => {
@@ -243,8 +506,10 @@ export function SendJobWorkDialog({
     if (!fromWarehouseId) return setError('Which store does it leave?')
     if (!toWarehouseId) return setError("Which store stands for the unit's floor?")
     if (fromWarehouseId === toWarehouseId) return setError('It has to go to a different store from the one it leaves.')
+    if (atStore.length && !fromJobWorkerId) return setError(`${fromName} is a job worker's floor. Say which job worker it is being sent on from.`)
+    if (fromJobWorkerId && fromJobWorkerId === jobWorkerId) return setError('It is already with that unit. Pick the unit it goes on to.')
     if (filled.length === 0) return setError('Add at least one item with a quantity.')
-    const over = filled.find((l) => num(l.qty) > onHand(l) + 1e-9)
+    const over = filled.find((l) => qtyOf(l) > onHand(l) + 1e-9)
     if (over) {
       const it = items.find((x) => x.id === over.itemId)
       return setError(`${fromName} has only ${fmt(onHand(over))} ${it?.uom?.symbol ?? ''} of ${it ? named(it) : 'that item'} for that owner.`)
@@ -253,23 +518,53 @@ export function SendJobWorkDialog({
     const order = orders.find((o) => o.id === soId)
     const wrong = order && filled.find((l) => parseWhose(l.whose).ownerCustomerId && parseWhose(l.whose).ownerCustomerId !== order.customerId)
     if (wrong) return setError(`${order!.soNumber} is ${order!.customer?.name ?? 'another customer'}'s order; another customer's material cannot go out against it.`)
+    // A customer's fabric in stickered rolls goes out roll by roll.
+    const unpicked = lines.find((l) => l.itemId && rollsOf(l) && !l.rolls.length && num(l.qty) > 0)
+    if (unpicked) {
+      const it = items.find((x) => x.id === unpicked.itemId)
+      return setError(`Pick the rolls of ${it ? named(it) : 'that item'} going out — tick them or scan their barcodes.`)
+    }
+    // Never sent without a value: type one where none is known.
+    const noValue = filled.find((l) => knownValue(l).value == null && num(l.value) <= 0)
+    if (noValue) {
+      const it = items.find((x) => x.id === noValue.itemId)
+      return setError(`No value is known for ${it ? named(it) : 'that item'}. Type its material unit value — a manager approves it before the goods leave.`)
+    }
 
     setSaving(true)
     try {
-      const res = await api.post<{ message?: string; data: { id: string; challanNumber: string } }>('/inventory/job-work', {
+      const res = await api.post<{ message?: string; data: { id: string; challanNumber: string; status: string } }>('/inventory/job-work', {
         jobWorkerId,
         process: process.trim(),
         fromWarehouseId,
         toWarehouseId,
+        fromJobWorkerId: atStore.length ? fromJobWorkerId || null : null,
+        fifoReason: fifoReason.trim() || null,
         expectedBackOn: expectedBackOn || null,
         vehicleNo: vehicleNo || null,
+        transporter: transporter.trim() || null,
         lrNumber: lrNumber || null,
+        lrDate: lrDate || null,
+        eWayBillNo: eWayBillNo.trim() || null,
+        eWayBillDate: eWayBillDate || null,
         notes: notes || null,
         soId: soId || null,
-        lines: filled.map((l) => ({ itemId: l.itemId, qty: num(l.qty), ...parseWhose(l.whose) })),
+        lines: filled.map((l) => {
+          const known = knownValue(l).value
+          const typed = num(l.value)
+          return {
+            itemId: l.itemId,
+            qty: qtyOf(l),
+            ...parseWhose(l.whose),
+            // Sent only when typed: where none is known, or to change it — a manager then approves.
+            ...((known == null || l.changeValue) && typed > 0 ? { declaredUnitValue: typed } : {}),
+            ...(l.rolls.length ? { rolls: l.rolls.map((r) => ({ packageId: r.packageId, qty: num(r.qty), baleNo: r.baleNo.trim() || null })) } : {}),
+          }
+        }),
         requestId: requestId.current,
       })
       requestId.current = newRequestId()
+      // The picked rolls' stickers moved with the goods on the server.
       onSaved(res.message ?? `${res.data.challanNumber} saved.`, { type: 'JOB_WORK', id: res.data.id })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not save. Try again.')
@@ -346,14 +641,33 @@ export function SendJobWorkDialog({
             {storeSelect(toWarehouseId, setToWarehouseId, fromWarehouseId, 'Goes to')}
             <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">The store that stands for the unit&apos;s floor.</span>
           </label>
+          {atStore.length > 0 && (
+            // Material at a job worker sent straight on to another (section 143(1)(a)):
+            // their challans count it as settled, and it keeps its GST date.
+            <label className="block min-w-0 sm:col-span-2">
+              <Req>Sent on from (the unit it is with now)</Req>
+              <SmartSelect className="form-input" value={fromJobWorkerId} onChange={(e) => setFromJobWorkerId(e.target.value)} aria-label="Sent on from">
+                <option value="">Choose the job worker…</option>
+                {atStore.map((w) => (
+                  <option key={w.id} value={w.id} data-sub={`${w.challans} open ${w.challans === 1 ? 'challan' : 'challans'}`}>
+                    {w.name}
+                  </option>
+                ))}
+              </SmartSelect>
+              <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
+                {fromName} is a job worker&apos;s floor: this sends it straight on to the next unit, settled on their challans, its GST date unchanged.
+              </span>
+            </label>
+          )}
         </div>
       </Section>
 
       <Section icon={Truck} title="Dispatch">
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="block min-w-0">
-            <span className="form-label">Due back</span>
+            <span className="form-label">Expected back</span>
             <input type="date" className="form-input" value={expectedBackOn} onChange={(e) => setExpectedBackOn(e.target.value)} />
+            <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">As agreed with the unit. The GST date is worked out by itself.</span>
           </label>
           <label className="block min-w-0">
             <span className="form-label">Vehicle number</span>
@@ -365,8 +679,25 @@ export function SendJobWorkDialog({
             />
           </label>
           <label className="block min-w-0">
+            <span className="form-label">Transporter</span>
+            <input className="form-input" value={transporter} onChange={(e) => setTransporter(e.target.value)} placeholder="Who carries it" />
+          </label>
+          <label className="block min-w-0">
             <span className="form-label">LR number</span>
             <input className="form-input" value={lrNumber} onChange={(e) => setLrNumber(e.target.value)} />
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">LR date</span>
+            <input type="date" className="form-input" value={lrDate} onChange={(e) => setLrDate(e.target.value)} />
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">E-way bill no.</span>
+            <input className="form-input" value={eWayBillNo} onChange={(e) => setEWayBillNo(e.target.value)} placeholder="12 digits" />
+            <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">Needed for any job work to another state, whatever the value.</span>
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">E-way bill date</span>
+            <input type="date" className="form-input" value={eWayBillDate} onChange={(e) => setEWayBillDate(e.target.value)} />
           </label>
           <label className="block min-w-0">
             <span className="form-label">For order</span>
@@ -416,6 +747,7 @@ export function SendJobWorkDialog({
                 <th>Whose stock</th>
                 <th style={{ textAlign: 'right' }}>{fromName ? `In ${fromName}` : 'In the store'}</th>
                 <th style={{ textAlign: 'right' }}>Quantity to send</th>
+                <th style={{ textAlign: 'right' }}>Material unit value</th>
                 <th style={{ width: 80 }} />
               </tr>
             </thead>
@@ -427,9 +759,13 @@ export function SendJobWorkDialog({
                 const choices = itemsFor(line)
                 const have = line.itemId && fromWarehouseId ? onHand(line) : null
                 const owners = held.filter((h) => h.itemId === line.itemId)
-                const over = have !== null && num(line.qty) > have + 1e-9
+                const over = have !== null && qtyOf(line) > have + 1e-9
+                const rollsHere = rollsOf(line)
+                const known = knownValue(line)
+                const typing = known.value == null || line.changeValue
                 return (
-                  <tr key={i} data-grid-row className="align-top">
+                  <Fragment key={i}>
+                  <tr data-grid-row className="align-top">
                     <td className="text-muted-foreground pt-4 text-xs tabular-nums">{i + 1}</td>
                     {/* Category and sub-category narrow the item list, as on the other forms. */}
                     <td className="min-w-[320px]">
@@ -481,6 +817,7 @@ export function SendJobWorkDialog({
                           const offered = held.filter((h) => h.itemId === e.target.value)
                           setLine(i, {
                             itemId: e.target.value,
+                            rolls: [],
                             whose: offered.length === 1 ? heldKey(offered[0]) : OURS,
                             ...(place ? { categoryId: place.main, subCategoryId: place.sub } : {}),
                           })
@@ -501,7 +838,7 @@ export function SendJobWorkDialog({
                       <SmartSelect
                         className="form-input h-9"
                         value={line.whose}
-                        onChange={(e) => setLine(i, { whose: e.target.value })}
+                        onChange={(e) => setLine(i, { whose: e.target.value, rolls: [] })}
                         disabled={!line.itemId}
                         aria-label={`Whose stock on line ${i + 1}`}
                       >
@@ -524,19 +861,66 @@ export function SendJobWorkDialog({
                       )}
                     </td>
                     <td className="min-w-[130px]">
-                      <div className="relative">
-                        <StepInput
-                          decimals
-                          className={`form-input h-9 pr-10 text-right ${over ? 'border-red-500/60' : ''}`}
-                          value={line.qty}
-                          onValueChange={(v) => setLine(i, { qty: v })}
-                          aria-label={`Quantity on line ${i + 1}`}
-                        />
-                        {uom && (
-                          <span className="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs">{uom}</span>
-                        )}
-                      </div>
+                      {rollsHere ? (
+                        // A customer's rolls: the quantity is what is picked below.
+                        <div className="pt-2.5 text-right text-sm tabular-nums">
+                          <span className="font-medium text-foreground">
+                            {fmt(qtyOf(line))} {uom}
+                          </span>
+                          <div className="text-muted-foreground text-[11px]">
+                            {line.rolls.length ? `from ${line.rolls.length} ${line.rolls.length === 1 ? 'roll' : 'rolls'}` : 'pick the rolls below'}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="relative">
+                          <StepInput
+                            decimals
+                            className={`form-input h-9 pr-10 text-right ${over ? 'border-red-500/60' : ''}`}
+                            value={line.qty}
+                            onValueChange={(v) => setLine(i, { qty: v })}
+                            aria-label={`Quantity on line ${i + 1}`}
+                          />
+                          {uom && (
+                            <span className="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs">{uom}</span>
+                          )}
+                        </div>
+                      )}
                       {over && <p className="mt-1 text-right text-[11px] text-red-500">More than the store has</p>}
+                    </td>
+                    {/* The value printed on the challan: never assumed zero. Typed, it waits for a manager. */}
+                    <td className="min-w-[150px]">
+                      {!line.itemId ? (
+                        <span className="text-muted-foreground block pt-2.5 text-right text-sm">—</span>
+                      ) : typing ? (
+                        <>
+                          <div className="relative">
+                            <span className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs">₹</span>
+                            <StepInput
+                              decimals
+                              className={`form-input h-9 pl-6 text-right ${known.value == null && num(line.value) <= 0 ? 'border-amber-500/60' : ''}`}
+                              value={line.value}
+                              onValueChange={(v) => setLine(i, { value: v })}
+                              aria-label={`Material unit value on line ${i + 1}`}
+                            />
+                          </div>
+                          <p className="mt-1 text-right text-[11px] leading-snug text-amber-600">
+                            {known.value == null ? `Not known${known.from ? ` (${known.from})` : ''} — ` : ''}a manager approves it before the goods leave
+                          </p>
+                          {line.changeValue && (
+                            <button type="button" className="btn-ghost h-6 w-full justify-end px-0 text-[11px]" onClick={() => setLine(i, { changeValue: false, value: '' })}>
+                              Keep ₹{money(known.value ?? 0)}
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <div className="pt-1.5 text-right">
+                          <div className="text-sm font-medium tabular-nums text-foreground">₹{money(known.value!)}</div>
+                          <div className="text-muted-foreground text-[11px]">from {known.from}</div>
+                          <button type="button" className="btn-ghost h-6 px-0 text-[11px]" onClick={() => setLine(i, { changeValue: true, value: String(known.value) })}>
+                            Change
+                          </button>
+                        </div>
+                      )}
                     </td>
                     <td className="pt-1.5 text-right">
                       <div className="flex items-center justify-end">
@@ -564,11 +948,31 @@ export function SendJobWorkDialog({
                       </div>
                     </td>
                   </tr>
+                  {rollsHere && (
+                    <tr>
+                      <td />
+                      <td colSpan={6} className="pb-3 pt-0">
+                        <RollPicker info={rollsHere} picked={line.rolls} onChange={(next) => setLine(i, { rolls: next })} uom={uom} />
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 )
               })}
             </tbody>
           </table>
         </div>
+        {outOfOrder && (
+          <label className="mt-4 block">
+            <span className="form-label">Why newer rolls first?</span>
+            <input
+              className="form-input placeholder:text-muted-foreground/60"
+              value={fifoReason}
+              onChange={(e) => setFifoReason(e.target.value)}
+              placeholder="Older rolls are still on the rack — matching lot or shade, the customer's choice… (store manager)"
+            />
+          </label>
+        )}
       </Section>
     </FormFrame>
   )
@@ -585,15 +989,17 @@ interface ReturnEntry {
   consumed: string
   itemId: string
   received: string
+  /** Came back but not passed: into the store held, apart from the good. */
+  rejected: string
   damaged: string
   wasted: string
   warehouseId: string
 }
 
-/** Good + damaged + wasted against what is being settled, when the same thing came back. */
+/** Good + rejected + damaged + wasted against what is being settled, when the same thing came back. */
 const balanceOf = (e: ReturnEntry | undefined, sentItemId: string) => {
   if (!e || e.itemId !== sentItemId || num(e.consumed) <= 0) return null
-  const accounted = Math.round((num(e.received) + num(e.damaged) + num(e.wasted)) * 1000) / 1000
+  const accounted = Math.round((num(e.received) + num(e.rejected) + num(e.damaged) + num(e.wasted)) * 1000) / 1000
   return { accounted, ok: Math.abs(accounted - num(e.consumed)) < 1e-9 }
 }
 
@@ -618,6 +1024,11 @@ export function ReceiveJobWorkDialog({
   const [warehouses, setWarehouses] = useState<Option[]>([])
   const [entries, setEntries] = useState<Record<string, ReturnEntry>>({})
   const [theirChallanNo, setTheirChallanNo] = useState('')
+  const [theirChallanDate, setTheirChallanDate] = useState('')
+  const [returnDate, setReturnDate] = useState('')
+  const [vehicleNo, setVehicleNo] = useState('')
+  const [lrNumber, setLrNumber] = useState('')
+  const [eWayBillNo, setEWayBillNo] = useState('')
   const [notes, setNotes] = useState('')
   const [loadingLists, setLoadingLists] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -644,6 +1055,7 @@ export function ReceiveJobWorkDialog({
                 consumed: l.outstanding > 0 ? String(l.outstanding) : '',
                 itemId: l.item.id,
                 received: l.outstanding > 0 ? String(l.outstanding) : '',
+                rejected: '',
                 damaged: '',
                 wasted: '',
                 warehouseId: challan.fromWarehouse.id,
@@ -678,7 +1090,7 @@ export function ReceiveJobWorkDialog({
     if (unbalanced) {
       const e = unbalanced.e
       return setError(
-        `${named(unbalanced.line.item)}: ${fmt(num(e.received))} good + ${fmt(num(e.damaged))} damaged + ${fmt(num(e.wasted))} wasted has to come to the ${fmt(num(e.consumed))} being settled.`,
+        `${named(unbalanced.line.item)}: ${fmt(num(e.received))} good + ${fmt(num(e.rejected))} rejected + ${fmt(num(e.damaged))} damaged + ${fmt(num(e.wasted))} wasted has to come to the ${fmt(num(e.consumed))} being settled.`,
       )
     }
 
@@ -686,12 +1098,18 @@ export function ReceiveJobWorkDialog({
     try {
       const res = await api.post<{ message?: string; data: { challanNumber: string }; returnId?: string }>(`/inventory/job-work/${challan.id}/returns`, {
         theirChallanNo: theirChallanNo || null,
+        theirChallanDate: theirChallanDate || null,
+        ...(returnDate ? { returnDate } : {}),
+        vehicleNo: vehicleNo.trim() || null,
+        lrNumber: lrNumber.trim() || null,
+        eWayBillNo: eWayBillNo.trim() || null,
         notes: notes || null,
         lines: lines.map(({ line, e }) => ({
           challanLineId: line.id,
           consumedQty: num(e.consumed),
           itemId: e.itemId,
           receivedQty: num(e.received),
+          rejectedQty: num(e.rejected),
           damagedQty: num(e.damaged),
           wastedQty: num(e.wasted),
           warehouseId: e.warehouseId,
@@ -731,7 +1149,7 @@ export function ReceiveJobWorkDialog({
     <FormFrame
       icon={Undo2}
       title={`Take back ${challan.challanNumber}`}
-      subtitle={`${challan.process} at ${challan.jobWorker.name}. Good + damaged + wasted must add up to what is being settled; damaged pieces can be charged to the unit on a debit note. If the unit made something of it, change the item that came back.`}
+      subtitle={`${challan.process} at ${challan.jobWorker.name}. Good + rejected + damaged + wasted must add up to what is being settled. Rejected comes into the store held, apart from the good; damaged pieces can be charged to the unit on a debit note. If the unit made something of it, change the item that came back.`}
       width="max-w-6xl"
       primary={takeButton}
       footer={
@@ -745,7 +1163,7 @@ export function ReceiveJobWorkDialog({
       busy={saving}
     >
       <Section icon={FileText} title="Their paperwork">
-        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3 lg:grid-cols-6">
           <label className="block min-w-0">
             <span className="form-label">Their challan no.</span>
             <input
@@ -756,7 +1174,27 @@ export function ReceiveJobWorkDialog({
               autoFocus
             />
           </label>
-          <label className="block min-w-0 sm:col-span-2">
+          <label className="block min-w-0">
+            <span className="form-label">Their challan date</span>
+            <input type="date" className="form-input" value={theirChallanDate} onChange={(e) => setTheirChallanDate(e.target.value)} />
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">Came back on</span>
+            <input type="date" className="form-input" value={returnDate} onChange={(e) => setReturnDate(e.target.value)} />
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">Vehicle number</span>
+            <input className="form-input" value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value)} />
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">LR number</span>
+            <input className="form-input" value={lrNumber} onChange={(e) => setLrNumber(e.target.value)} />
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">E-way bill no.</span>
+            <input className="form-input" value={eWayBillNo} onChange={(e) => setEWayBillNo(e.target.value)} />
+          </label>
+          <label className="block min-w-0 sm:col-span-3 lg:col-span-6">
             <span className="form-label">Note</span>
             <input
               className="form-input placeholder:text-muted-foreground/60"
@@ -779,6 +1217,7 @@ export function ReceiveJobWorkDialog({
                 <th style={{ textAlign: 'right' }}>Settling</th>
                 <th>Came back as</th>
                 <th style={{ textAlign: 'right' }}>Good back</th>
+                <th style={{ textAlign: 'right' }}>Rejected</th>
                 <th style={{ textAlign: 'right' }}>Damaged</th>
                 <th style={{ textAlign: 'right' }}>Wasted</th>
                 <th>Into store</th>
@@ -841,6 +1280,9 @@ export function ReceiveJobWorkDialog({
                           adds up to {fmt(balanceOf(e, l.item.id)!.accounted)}, not {fmt(num(e!.consumed))}
                         </p>
                       )}
+                    </td>
+                    <td className="min-w-[110px]">
+                      {qtyInput(e?.rejected ?? '', (v) => setEntry(l.id, { rejected: v }), `Came back rejected for ${l.item.name}`, backUom, done)}
                     </td>
                     <td className="min-w-[110px]">
                       {qtyInput(e?.damaged ?? '', (v) => setEntry(l.id, { damaged: v }), `Damaged at the unit for ${l.item.name}`, backUom, done)}

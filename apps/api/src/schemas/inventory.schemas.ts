@@ -449,6 +449,17 @@ export const createCustomerGrnSchema = z
           batchNumber: z.string().max(50).optional().nullable(),
           markings: z.string().max(200).optional().nullable(),
           /**
+           * The value per unit their own challan gives (29 Nov 2026), carried
+           * onto any job-work challan that sends it on. Left empty when their
+           * challan gives none — never zero.
+           */
+          declaredUnitValue: z
+            .number({ invalid_type_error: 'The value has to be a number' })
+            .positive('A value is more than zero. Leave it empty if their challan gives none.')
+            .max(99_999_999, 'That value looks like a typo')
+            .optional()
+            .nullable(),
+          /**
            * Roll by roll, where the customer's rolls carry barcodes of their
            * own: each roll's barcode, metres, design and lot. Optional; when
            * given, the rolls add up to what was received on the line, and each
@@ -660,17 +671,63 @@ export const createJobWorkChallanSchema = z
       .max(200),
     fromWarehouseId: id('the store it leaves'),
     toWarehouseId: id("the store standing for the unit's floor"),
+    /** Sent on straight from this job worker's floor to another (section 143(1)(a)). */
+    fromJobWorkerId: z.string().optional().nullable(),
+    /** The store manager's reason when newer rolls are picked before older ones still on the rack. */
+    fifoReason: z.string().trim().max(200).optional().nullable(),
     challanDate: z.coerce.date().optional(),
     expectedBackOn: z.coerce.date().optional().nullable(),
     vehicleNo: z.string().max(20).optional().nullable(),
     transporter: z.string().max(120).optional().nullable(),
     lrNumber: z.string().max(50).optional().nullable(),
+    lrDate: z.coerce.date().optional().nullable(),
+    /** Rule 138: any job work to another state, whatever its value; within one, above the limit. */
+    eWayBillNo: z.string().trim().max(20).optional().nullable(),
+    eWayBillDate: z.coerce.date().optional().nullable(),
     notes: z.string().max(1000).optional().nullable(),
     /** The order this outside work is for, when there is one. */
     soId: z.string().optional().nullable(),
     moId: z.string().optional().nullable(),
     lines: z
-      .array(z.object({ itemId: id('an item'), qty, ...stockOwnerFields }).refine(ownerNamed, ownerNamedMessage))
+      .array(
+        z
+          .object({
+            itemId: id('an item'),
+            qty,
+            ...stockOwnerFields,
+            /**
+             * The material's value per unit, typed by the sender: only when none
+             * is known, or to change the one that is — either way the challan
+             * then waits for a manager before the goods leave.
+             */
+            declaredUnitValue: z
+              .number({ invalid_type_error: 'The value has to be a number' })
+              .positive('A value is more than zero')
+              .max(99_999_999, 'That value looks like a typo')
+              .optional()
+              .nullable(),
+            /** The rolls going out, picked by sticker: they add up to the line. */
+            rolls: z
+              .array(
+                z.object({
+                  packageId: id('a roll'),
+                  qty: z.number().positive('A roll sends more than nothing').max(9_999_999),
+                  baleNo: z.string().trim().max(30).optional().nullable(),
+                }),
+              )
+              .max(500)
+              .optional(),
+          })
+          .refine(ownerNamed, ownerNamedMessage)
+          .refine(
+            (l) => !l.rolls?.length || Math.abs(l.rolls.reduce((t, r) => t + r.qty, 0) - l.qty) < 0.0005,
+            { message: 'The rolls picked do not add up to the quantity on the line.', path: ['rolls'] },
+          )
+          .refine((l) => !l.rolls?.length || new Set(l.rolls.map((r) => r.packageId)).size === l.rolls.length, {
+            message: 'The same roll is picked twice.',
+            path: ['rolls'],
+          }),
+      )
       .min(1, 'Add at least one item'),
   })
   .superRefine((data, ctx) => {
@@ -731,6 +788,15 @@ export const cancelJobWorkChallanSchema = z.object({
     .max(500),
 })
 
+/** Closing a challan by hand with material still out: what is left is written off as lost there. */
+export const closeJobWorkChallanSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(5, 'Say why it is being closed with material still out — one line is enough')
+    .max(500),
+})
+
 /**
  * Goods coming back from an outside unit.
  *
@@ -747,6 +813,8 @@ export const createJobWorkReturnSchema = z
     vehicleNo: z.string().max(20).optional().nullable(),
     lrNumber: z.string().max(50).optional().nullable(),
     theirChallanNo: z.string().max(50).optional().nullable(),
+    theirChallanDate: z.coerce.date().optional().nullable(),
+    eWayBillNo: z.string().trim().max(20).optional().nullable(),
     notes: z.string().max(1000).optional().nullable(),
     lines: z
       .array(
@@ -769,6 +837,12 @@ export const createJobWorkReturnSchema = z
           damagedQty: z
             .number({ invalid_type_error: 'Damaged has to be a number' })
             .min(0, 'Damaged cannot be negative')
+            .max(9_999_999, 'That quantity looks like a typo')
+            .optional(),
+          /** Came back but not passed: into the store held (grade R), apart from the good. */
+          rejectedQty: z
+            .number({ invalid_type_error: 'Rejected has to be a number' })
+            .min(0, 'Rejected cannot be negative')
             .max(9_999_999, 'That quantity looks like a typo')
             .optional(),
           warehouseId: id('the store it came back into'),

@@ -5537,6 +5537,14 @@ async function assertLineTagsInUse(
   if (depts.length !== deptIds.length) throw new AppError('A department picked on a line is no longer in use. Pick another.', 400, 'NO_DEPARTMENT')
 }
 
+/** A job worker's processing bill is for one of their own job-work challans, not a cancelled one. */
+async function assertJobWorkChallanOf(tx: Prisma.TransactionClient, challanId: string, supplierId: string) {
+  const c = await tx.jobWorkChallan.findUnique({ where: { id: challanId }, select: { challanNumber: true, jobWorkerId: true, status: true } })
+  if (!c) throw new AppError('That job-work challan does not exist', 404, 'NOT_FOUND')
+  if (c.jobWorkerId !== supplierId) throw new AppError(`${c.challanNumber} went to another job worker, not this supplier.`, 400, 'WRONG_JOB_WORKER')
+  if (c.status === 'CANCELLED') throw new AppError(`${c.challanNumber} is cancelled.`, 400, 'CANCELLED')
+}
+
 export async function bookBill(
   tx: Prisma.TransactionClient,
   data: z.infer<typeof createBillSchema>,
@@ -5615,12 +5623,16 @@ export async function bookBill(
     tdsAmount: tds.typed,
   })
 
+  // A job worker's processing bill names one of their own challans.
+  if (data.jobWorkChallanId) await assertJobWorkChallanOf(tx, data.jobWorkChallanId, data.supplierId)
+
   const created = await tx.purchaseInvoice.create({
     data: {
       billNumber,
       supplierId: data.supplierId,
       poId: data.poId || null,
       legacyImport: !!data.legacyImport,
+      jobWorkChallanId: data.jobWorkChallanId || null,
       supplierInvoiceNo: data.supplierInvoiceNo ?? null,
       supplierInvoiceDate: data.supplierInvoiceDate ?? null,
       billDate,
@@ -6015,11 +6027,15 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
     await tx.purchaseInvoiceLine.deleteMany({ where: { billId: before.id } })
     await tx.purchaseInvoiceCharge.deleteMany({ where: { billId: before.id } })
 
+    const jobWorkChallanId = data.jobWorkChallanId !== undefined ? data.jobWorkChallanId || null : before.jobWorkChallanId
+    if (jobWorkChallanId) await assertJobWorkChallanOf(tx, jobWorkChallanId, supplierId)
+
     return tx.purchaseInvoice.update({
       where: { id: before.id },
       data: {
         supplierId,
         poId: data.poId !== undefined ? data.poId || null : before.poId,
+        jobWorkChallanId,
         supplierInvoiceNo: supplierInvoiceNo ?? null,
         supplierInvoiceDate:
           data.supplierInvoiceDate !== undefined

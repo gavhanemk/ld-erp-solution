@@ -69,7 +69,7 @@ export const itc04Sent: ReportDefinition = {
     const hsnIndex = await loadHsnIndex(tx)
 
     const lines = await tx.jobWorkChallanLine.findMany({
-      where: { challan: { status: { not: 'CANCELLED' }, challanDate: { gte: period.from, lte: period.to } } },
+      where: { challan: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> }, challanDate: { gte: period.from, lte: period.to } } },
       orderBy: [{ challan: { challanDate: 'asc' } }, { challan: { challanNumber: 'asc' } }],
       select: {
         qty: true,

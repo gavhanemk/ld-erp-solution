@@ -64,10 +64,11 @@ export const itc04Received: ReportDefinition = {
       orderBy: [{ jobWorkReturn: { returnDate: 'asc' } }, { jobWorkReturn: { returnNumber: 'asc' } }],
       select: {
         receivedQty: true,
+        rejectedQty: true,
         wastedQty: true,
         damagedQty: true,
         item: { select: { name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
-        jobWorkReturn: { select: { returnNumber: true, returnDate: true, theirChallanNo: true } },
+        jobWorkReturn: { select: { returnNumber: true, returnDate: true, theirChallanNo: true, theirChallanDate: true } },
         challanLine: {
           select: {
             ownership: true,
@@ -91,13 +92,15 @@ export const itc04Received: ReportDefinition = {
           originalChallan: l.challanLine.challan.challanNumber,
           originalDate: l.challanLine.challan.challanDate,
           theirChallan: theirNo,
-          theirDate: l.jobWorkReturn.returnDate,
+          // Their challan's own date when it was entered; the day it came in otherwise.
+          theirDate: l.jobWorkReturn.theirChallanDate ?? l.jobWorkReturn.returnDate,
           nature: l.challanLine.challan.process,
           // A fabric's design and colour ride in the form's own column, not
           // in columns of their own that would break the form's order.
           description: itemLabel(l.item.name, l.item),
           uqc: uqcOf(l.item.uom?.symbol),
-          qty: r3(Number(l.receivedQty)),
+          // Back with us, passed or held as rejected.
+          qty: r3(Number(l.receivedQty) + Number(l.rejectedQty)),
           lossUqc: uqcOf(l.challanLine.item.uom?.symbol),
           lossQty: r3(Number(l.wastedQty) + Number(l.damagedQty)),
           ourReceipt: l.jobWorkReturn.returnNumber,
@@ -233,7 +236,7 @@ export const itc04Received: ReportDefinition = {
         caveats: [
           `Period ${period.label}${period.chosen ? '' : ' — the half-year we are in, as no period was picked'}: receipts dated in it, against challans from any earlier period.`,
           "Only our own inputs; a customer's material is theirs to declare as principal.",
-          "The job worker's challan date is the day we received the goods, as entered on our receipt.",
+          "The job worker's challan date is their challan's own date when it was entered on our receipt; the day we received the goods otherwise.",
           'Losses & wastes are what the unit wasted plus what it damaged, in the unit the goods went out in.',
           "A fabric's or thread's Design No. and Colour follow its name in the description of goods.",
           "Production's returns are matched to the challans their pieces went out on, oldest first.",
