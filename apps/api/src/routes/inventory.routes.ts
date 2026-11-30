@@ -5009,7 +5009,15 @@ async function dispatchJobWorkChallan(
 ) {
   const c = await tx.jobWorkChallan.findUniqueOrThrow({
     where: { id: challanId },
-    include: { lines: { include: { rolls: { where: { packageId: { not: null } } } } }, jobWorker: { select: { name: true } } },
+    include: {
+      lines: {
+        include: {
+          rolls: { where: { packageId: { not: null } } },
+          sources: { take: 1, select: { parentLine: { select: { challanId: true } } } },
+        },
+      },
+      jobWorker: { select: { name: true } },
+    },
   })
   // Multi-brand phase 5: our own goods go out on one share, and come back on
   // it — the MO's brand when it holds them, else central. Another brand's
@@ -5018,7 +5026,10 @@ async function dispatchJobWorkChallan(
   for (const line of c.lines) {
     const key = { ownership: line.ownership, ownerCustomerId: line.ownerCustomerId, sizeId: line.sizeId }
     let share: string | null = null
-    if (line.ownership === 'OWNED' && moBrand) {
+    if (line.ownership === 'OWNED' && line.sources[0]) {
+      // Sent on from a job worker: it stays on the share it went out on.
+      share = await jobWorkShare(tx, line.sources[0].parentLine.challanId, c.fromWarehouseId, line)
+    } else if (line.ownership === 'OWNED' && moBrand) {
       const own = await balanceOf(tx, { itemId: line.itemId, warehouseId: c.fromWarehouseId, ...key, brandId: moBrand })
       if (own.qty + 1e-9 >= Number(line.qty)) share = moBrand
     }
