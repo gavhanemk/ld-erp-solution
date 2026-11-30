@@ -1,7 +1,7 @@
 'use client'
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRightLeft, Plus, Trash2 } from 'lucide-react'
+import { ArrowRight, ArrowRightLeft, FileText, Lock, Package, Plus, Tag, Trash2, Undo2, type LucideIcon } from 'lucide-react'
 import { api, apiErrorMessage, masterResource } from '@/lib/api'
 import { newRequestId } from '@/lib/utils'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
@@ -9,6 +9,7 @@ import { loadInHouseBrands, type OwnBrand } from '@/components/sales/brand'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
+import { Section } from '@/components/purchase/Section'
 
 type Kind = 'EARMARK' | 'MOVE' | 'RELEASE'
 interface Store {
@@ -45,11 +46,22 @@ interface Line {
   tags: string
 }
 
-const KINDS: Array<{ kind: Kind; label: string; hint: string }> = [
-  { kind: 'EARMARK', label: 'Earmark for a brand', hint: 'Central stock set aside for one brand' },
-  { kind: 'MOVE', label: 'Move between brands', hint: 'One brand’s earmark handed to another' },
-  { kind: 'RELEASE', label: 'Release to central', hint: 'A brand’s earmark given back' },
+/** The three things it can do, each with the way the stock goes. */
+const KINDS: Array<{ kind: Kind; label: string; hint: string; from: string; to: string; icon: LucideIcon }> = [
+  { kind: 'EARMARK', label: 'Earmark for a brand', hint: 'Set central stock aside for one brand', from: 'Central stock', to: 'A brand', icon: Tag },
+  { kind: 'MOVE', label: 'Move between brands', hint: 'Hand one brand’s stock to another brand', from: 'A brand', to: 'Another brand', icon: ArrowRightLeft },
+  { kind: 'RELEASE', label: 'Release to central', hint: 'Give a brand’s stock back to central stock', from: 'A brand', to: 'Central stock', icon: Undo2 },
 ]
+
+/** A box that cannot change here: central stock on the side it is fixed to. */
+function Fixed({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="form-input text-muted-foreground flex cursor-not-allowed items-center gap-2 opacity-75" title="Fixed for this kind of reallocation">
+      <Lock size={13} className="shrink-0" />
+      {children}
+    </div>
+  )
+}
 
 const pickKey = (h: Pick<HeldRow, 'itemId' | 'sizeId' | 'grade'>) => `${h.itemId}|${h.sizeId ?? ''}|${h.grade ?? 'A'}`
 const parsePick = (k: string) => {
@@ -87,7 +99,8 @@ export function ReallocationDialog({ onClose, onSaved }: { onClose: () => void; 
         const [w, b, i] = await Promise.all([
           masterResource<Store>('warehouses').list({ limit: 100, active: true }),
           loadInHouseBrands(),
-          everyItem<Item>({ active: true, sort: 'name', order: 'asc' }),
+          // Every item, switched off or not: one switched off can still have stock to move, and needs its name.
+          everyItem<Item>({ sort: 'name', order: 'asc' }),
         ])
         const real = w.data.filter((x) => x.kind !== 'TRANSIT')
         setStores(real)
@@ -216,84 +229,124 @@ export function ReallocationDialog({ onClose, onSaved }: { onClose: () => void; 
           Cancel
         </button>
       }
-      footerNote={problem ? <span className="text-amber-600">{problem}</span> : 'Value moves at the giving share’s average: the company’s stock and value do not change.'}
+      footerNote={problem ? <span className="text-amber-600">{problem}</span> : 'Its value moves at the giving share’s average: the company’s stock and value do not change.'}
     >
-      <div className="border-border bg-secondary flex flex-wrap gap-1 rounded-lg border p-1" role="radiogroup" aria-label="What it does">
-        {KINDS.map((k) => (
-          <button
-            key={k.kind}
-            type="button"
-            role="radio"
-            aria-checked={kind === k.kind}
-            title={k.hint}
-            onClick={() => {
-              setKind(k.kind)
-              setLines([emptyLine()])
-            }}
-            className={kind === k.kind ? 'bg-primary text-primary-foreground rounded-lg px-3 py-1.5 text-xs font-semibold' : 'text-muted-foreground rounded-lg px-3 py-1.5 text-xs'}
-          >
-            {k.label}
-          </button>
-        ))}
-      </div>
+      <div className="space-y-4">
+        <Section icon={ArrowRightLeft} title="What do you want to do?">
+          <div className="grid gap-2.5 sm:grid-cols-3" role="radiogroup" aria-label="What it does">
+            {KINDS.map((k) => {
+              const on = kind === k.kind
+              return (
+                <button
+                  key={k.kind}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => {
+                    setKind(k.kind)
+                    setLines([emptyLine()])
+                  }}
+                  className={`rounded-xl border p-3 text-left transition-colors ${on ? 'border-primary bg-primary/5 ring-primary/30 ring-2' : 'border-border hover:border-primary/50'}`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${on ? 'border-primary/40 bg-primary/15' : 'border-border bg-secondary'}`}>
+                      <k.icon size={15} className={on ? 'text-primary' : 'text-muted-foreground'} />
+                    </span>
+                    <span className={`text-sm font-semibold ${on ? 'text-primary' : 'text-foreground'}`}>{k.label}</span>
+                  </span>
+                  <span className="text-muted-foreground mt-2 block text-xs">{k.hint}</span>
+                  <span className="text-muted-foreground mt-1.5 flex items-center gap-1.5 text-[11px]">
+                    <span className="text-foreground">{k.from}</span>
+                    <ArrowRight size={11} />
+                    <span className="text-foreground">{k.to}</span>
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </Section>
 
-      <div className="grid gap-4 sm:grid-cols-3">
-        <label className="block">
-          <span className="form-label">Store</span>
-          <SmartSelect className="form-input" value={warehouseId} onChange={(e) => (setWarehouseId(e.target.value), setLines([emptyLine()]))} aria-label="Store">
-            <option value="">Choose a store…</option>
-            {stores.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.name}
-              </option>
-            ))}
-          </SmartSelect>
-        </label>
-        {kind !== 'EARMARK' && (
-          <label className="block">
-            <span className="form-label">From brand</span>
-            <SmartSelect className="form-input" value={fromBrandId} onChange={(e) => (setFromBrandId(e.target.value), setLines([emptyLine()]))} aria-label="From brand">
-              <option value="">Choose a brand…</option>
-              {brands.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </SmartSelect>
-          </label>
-        )}
-        {kind !== 'RELEASE' && (
-          <label className="block">
-            <span className="form-label">To brand</span>
-            <SmartSelect className="form-input" value={toBrandId} onChange={(e) => setToBrandId(e.target.value)} aria-label="To brand">
-              <option value="">Choose a brand…</option>
-              {brands
-                .filter((b) => b.id !== fromBrandId)
-                .map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
+        <Section icon={FileText} title="Details">
+          <div className="grid gap-x-4 gap-y-3 sm:grid-cols-3">
+            <label className="block">
+              <span className="form-label">
+                Store <span className="text-red-400">*</span>
+              </span>
+              <SmartSelect className="form-input" value={warehouseId} onChange={(e) => (setWarehouseId(e.target.value), setLines([emptyLine()]))} aria-label="Store">
+                <option value="">Choose a store…</option>
+                {stores.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
                   </option>
                 ))}
-            </SmartSelect>
-          </label>
-        )}
-      </div>
-      <label className="block">
-        <span className="form-label">Why</span>
-        <input className="form-input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Fabric for the Stich Code summer range" maxLength={500} />
-      </label>
+              </SmartSelect>
+            </label>
+            <label className="block">
+              <span className="form-label">
+                From {kind !== 'EARMARK' && <span className="text-red-400">*</span>}
+              </span>
+              {kind === 'EARMARK' ? (
+                <Fixed>Central stock</Fixed>
+              ) : (
+                <SmartSelect className="form-input" value={fromBrandId} onChange={(e) => (setFromBrandId(e.target.value), setLines([emptyLine()]))} aria-label="From brand">
+                  <option value="">Choose the brand it comes from…</option>
+                  {brands.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </SmartSelect>
+              )}
+            </label>
+            <label className="block">
+              <span className="form-label">
+                To {kind !== 'RELEASE' && <span className="text-red-400">*</span>}
+              </span>
+              {kind === 'RELEASE' ? (
+                <Fixed>Central stock</Fixed>
+              ) : (
+                <SmartSelect className="form-input" value={toBrandId} onChange={(e) => setToBrandId(e.target.value)} aria-label="To brand">
+                  <option value="">Choose the brand it goes to…</option>
+                  {brands
+                    .filter((b) => b.id !== fromBrandId)
+                    .map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                </SmartSelect>
+              )}
+            </label>
+            <label className="block sm:col-span-3">
+              <span className="form-label">
+                Reason <span className="text-red-400">*</span>
+              </span>
+              <input className="form-input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Fabric for the Stich Code summer range" maxLength={500} />
+            </label>
+          </div>
+        </Section>
 
-      <div className="border-border overflow-x-auto rounded-lg border">
-        <table className="data-table table-compact w-full min-w-[760px]">
-          <thead>
-            <tr>
-              <th>Item, from {brandName(giving ?? null)}</th>
-              <th className="w-56">In that share</th>
-              <th className="w-36 text-right">Quantity</th>
-              <th className="w-10" />
-            </tr>
-          </thead>
-          <tbody>
+        <Section
+          icon={Package}
+          title="Items"
+          actions={
+            <button type="button" className="btn-secondary h-8 text-xs" onClick={() => setLines([...lines, emptyLine()])}>
+              <Plus size={13} /> Add item
+            </button>
+          }
+        >
+          <div className="border-border -mx-1 overflow-x-auto rounded-lg border">
+            <table className="data-table table-compact w-full min-w-[760px]">
+              <thead>
+                <tr className="bg-secondary">
+                  <th className="w-10">#</th>
+                  <th>Item from {giving === undefined ? 'the brand' : brandName(giving ?? null)}</th>
+                  <th className="w-56">Available</th>
+                  <th className="w-36 text-right">Quantity</th>
+                  <th className="w-10" />
+                </tr>
+              </thead>
+              <tbody>
             {lines.map((l, i) => {
               const s = shareOf(l)
               const p = l.pick ? parsePick(l.pick) : null
@@ -303,6 +356,7 @@ export function ReallocationDialog({ onClose, onSaved }: { onClose: () => void; 
               return (
                 <Fragment key={l.key}>
                   <tr>
+                    <td className="text-muted-foreground tabular-nums">{i + 1}</td>
                     <td>
                       <SmartSelect
                         className="form-input h-9"
@@ -311,7 +365,7 @@ export function ReallocationDialog({ onClose, onSaved }: { onClose: () => void; 
                         aria-label={`Item on line ${i + 1}`}
                         disabled={!warehouseId || giving === undefined}
                       >
-                        <option value="">{!warehouseId ? 'Pick the store first' : giving === undefined ? 'Pick the brand first' : offered.length ? 'Choose…' : 'Nothing in this share here'}</option>
+                        <option value="">{!warehouseId ? 'Pick the store above first' : giving === undefined ? 'Pick the brand it comes from, above' : offered.length ? 'Choose an item…' : `Nothing of ${brandName(giving ?? null)} in this store`}</option>
                         {offered.map((h) => {
                           const it = itemsById.get(h.itemId)
                           return (
@@ -328,11 +382,16 @@ export function ReallocationDialog({ onClose, onSaved }: { onClose: () => void; 
                     <td className="text-xs">
                       {s ? (
                         <>
-                          {s.qty} {unit} · {s.free} free{s.held > 0 ? ` (${s.held} held)` : ''}
-                          <span className="text-muted-foreground block">at ₹{s.avgRate.toLocaleString('en-IN')} each{!p?.sizeId ? ` · ${s.loose} loose` : ''}</span>
+                          <span className="text-foreground font-medium tabular-nums">
+                            {s.free.toLocaleString('en-IN')} {unit} free
+                          </span>
+                          <span className="text-muted-foreground block tabular-nums">
+                            of {s.qty.toLocaleString('en-IN')}
+                            {s.held > 0 ? ` (${s.held} held)` : ''} · ₹{s.avgRate.toLocaleString('en-IN')} each{!p?.sizeId ? ` · ${s.loose} loose` : ''}
+                          </span>
                         </>
                       ) : (
-                        ''
+                        <span className="text-muted-foreground">—</span>
                       )}
                     </td>
                     <td className="text-right">
@@ -348,7 +407,7 @@ export function ReallocationDialog({ onClose, onSaved }: { onClose: () => void; 
                   </tr>
                   {s && p && !p.sizeId && s.stickers.length > 0 && (
                     <tr>
-                      <td colSpan={4} className="pb-2 pt-0">
+                      <td colSpan={5} className="pb-2 pt-0">
                         <div className={`rounded-lg border p-2 ${need > 0 ? 'border-amber-500/60' : 'border-border'} bg-secondary/40`}>
                           <p className="text-xs font-medium">
                             Rolls · <span className="text-muted-foreground font-normal">{need > 0 ? `tick rolls for at least ${need} ${unit}; the last one ticked can go in part, riding on its roll as a sticker of its own` : 'loose stock covers it; tick rolls only if these are the ones'}</span>
@@ -372,7 +431,7 @@ export function ReallocationDialog({ onClose, onSaved }: { onClose: () => void; 
                   )}
                   {s && p?.sizeId && s.tags.length > 0 && (
                     <tr>
-                      <td colSpan={4} className="pb-2 pt-0">
+                      <td colSpan={5} className="pb-2 pt-0">
                         <textarea
                           className="form-input min-h-[38px] w-full font-mono text-xs"
                           placeholder={`Scan the tags of the pieces moving (${s.tags.length} of the ${s.qty} here are tagged)`}
@@ -386,12 +445,12 @@ export function ReallocationDialog({ onClose, onSaved }: { onClose: () => void; 
                 </Fragment>
               )
             })}
-          </tbody>
-        </table>
+              </tbody>
+            </table>
+          </div>
+          <p className="text-muted-foreground mt-2 text-[11px]">Only items this share holds in the store are offered. Stock on rolls asks which rolls; tagged pieces ask for their tags.</p>
+        </Section>
       </div>
-      <button type="button" className="btn-ghost h-8 text-xs" onClick={() => setLines([...lines, emptyLine()])}>
-        <Plus size={13} /> Another item
-      </button>
     </FormFrame>
   )
 }
