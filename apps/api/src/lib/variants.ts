@@ -89,6 +89,25 @@ export async function assertNotVariantParent(db: Db, itemId: string) {
   )
 }
 
+/**
+ * The same, for a document's lines before it is saved — a purchase order or a
+ * BOM leads to stock later, so a line on a parent would only be refused at the
+ * receipt or the issue. No line saved earlier can be on a parent: an item
+ * already on an order or a BOM can't take variants (makeVariants).
+ */
+export async function assertNoVariantParents(db: Db, itemIds: string[]) {
+  const ids = [...new Set(itemIds.filter(Boolean))]
+  if (!ids.length) return
+  const parents = await db.item.findMany({ where: { id: { in: ids }, variants: { some: {} } }, select: { code: true, name: true } })
+  if (!parents.length) return
+  const p = parents[0]
+  throw new AppError(
+    `${p.name} (${p.code}) is kept by its colours and sizes: pick one of its variants (${p.code}/…), not the item itself.`,
+    400,
+    'PICK_A_VARIANT',
+  )
+}
+
 /** What a parent's Variants window shows: what it may take, and what it has. */
 export async function variantsOf(db: Db, parentId: string) {
   const parent = await db.item.findUnique({

@@ -67,6 +67,7 @@ import {
 import { createPaymentSchema } from '../schemas/payment.schemas'
 import { autoStickers, packDefaults, repackGrnStickers, stickersNote, trimGrnStickers, withdrawStickers } from '../services/stickers.service'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits, packLines, packQtyOf, stockRateOf, toStock } from '../services/unitQuantity.service'
+import { assertNoVariantParents } from '../lib/variants'
 
 const router = Router()
 const MODULE = 'purchase'
@@ -1415,6 +1416,7 @@ router.post('/orders', requirePermission(MODULE, 'create'), async (req: AuthRequ
     if (items.length !== new Set(data.lines.map((l) => l.itemId)).size) {
       throw new AppError('One of those items no longer exists', 400, 'INVALID_ITEM')
     }
+    await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
 
     await assertIndentLines(tx, data.lines)
     const sampleReasons = await assertSampleLines(tx, data.lines, {
@@ -1712,6 +1714,7 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
       })), { saved: before.charges, canOverride: userCan(req.user, 'masters', 'edit') })
 
       await assertIndentLines(tx, data.lines, before.id)
+      await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
       // Each line keeps the sample it buys for, checked again against what
       // the sample still needs from orders other than this one.
       const sampleReasons = await assertSampleLines(tx, data.lines, {

@@ -145,7 +145,8 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
                * their design number (27 Nov 2026).
                */
               if (resource === 'items') {
-                const items = await everyItem<{ id: string; code: string; name: string } & ShadeFields>()
+                // Parents too: "Item & its variants" picks one to bring all its colours and sizes.
+                const items = await everyItem<{ id: string; code: string; name: string } & ShadeFields>({}, { parents: true })
                 loaded.items = items
                   .map((i) => {
                     const shade = itemShade(i)

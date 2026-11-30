@@ -8,6 +8,7 @@
  *     that is a variant, a parameter left out — each refused;
  *   - stock is refused on the parent and taken on a variant;
  *   - pickers that ask for stockable items get the variants, not the parent;
+ *   - a purchase order on the parent is refused, on a variant taken;
  *   - a parent renamed renames its variants; a value renamed shows on them;
  *   - a category's parameter its variants use cannot be taken away;
  *   - an item that already has stock cannot become a parent.
@@ -125,6 +126,18 @@ async function main() {
   check('a stockable picker lists the variants, not the parent', ids.length === 4 && !ids.includes(parent.id), ids.length)
   const folded = await call('GET', `/masters/items?variants=false&q=${encodeURIComponent(`ZZTEST Button ${run}`)}&limit=50`)
   check('the items list can fold variants under their parent', (folded.body?.data ?? []).length === 1 && folded.body.data[0]._count?.variants === 4, (folded.body?.data ?? []).length)
+
+  // ── Orders: bought by colour and size, never as the parent ──
+  const supplier = ((await call('GET', '/masters/suppliers?limit=50')).body?.data ?? []).find((s: any) => !/vhagar/i.test(s.name) && s.gstin)
+  const poParent = await call('POST', '/purchase/orders', { supplierId: supplier.id, lines: [{ itemId: parent.id, qty: 10, unitRate: 2.5, gstRate: 5 }] })
+  const poVariant = await call('POST', '/purchase/orders', { supplierId: supplier.id, lines: [{ itemId: teal18.id, qty: 10, unitRate: 2.5, gstRate: 5 }] })
+  check('a purchase order on the parent is refused', poParent.status === 400 && poParent.body?.code === 'PICK_A_VARIANT', [poParent.status, poParent.body?.message])
+  check('…and taken on a variant', poVariant.status === 201, poVariant.body?.message)
+  for (const id of [poParent.body?.data?.id, poVariant.body?.data?.id]) {
+    if (!id) continue
+    await call('DELETE', `/purchase/orders/${id}`)
+    await call('DELETE', `/purchase/recycle-bin/${id}`)
+  }
 
   // ── Names follow ──
   const renamed = await call('PATCH', `/masters/items/${parent.id}`, { name: `ZZTEST Button ${run} 4-hole` })

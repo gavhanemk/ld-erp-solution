@@ -98,7 +98,8 @@ export function MoExtraMaterial({
     let live = true
     const t = setTimeout(() => {
       api
-        .get<{ data: ItemHit[] }>(`/masters/items?q=${encodeURIComponent(term)}&limit=30&sort=name&order=asc&active=true`)
+        // Stockable only: an item with colour/size variants is issued as one of them.
+        .get<{ data: ItemHit[] }>(`/masters/items?q=${encodeURIComponent(term)}&limit=30&sort=name&order=asc&active=true&stockable=true`)
         .then((r) => live && setHits(r.data.filter((i) => i.type !== 'FINISHED_GOOD' && i.type !== 'FIXED_ASSET')))
         .catch(() => live && setHits([]))
     }, 250)

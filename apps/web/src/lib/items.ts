@@ -39,9 +39,19 @@ export function itemShadeCols(i: ShadeFields | null | undefined): { designNo: st
  * page. The list answers at most 200 rows a request, so a picker that asked
  * once for 500 quietly got the first 200 names — and with one item per design
  * and colour that limit is reached sooner.
+ *
+ * Items that can hold stock, unless `parents` is asked for: a parent with
+ * colour and size variants (30 Nov 2026) holds none of its own, so a PO,
+ * receipt, issue or requisition is made against one of its variants, and the
+ * server refuses stock booked to the parent. A report's item filter asks for
+ * parents too, so one can be picked with all its variants.
  */
-export async function everyItem<T>(filters: Record<string, string | number | boolean | undefined> = {}): Promise<T[]> {
+export async function everyItem<T>(
+  filters: Record<string, string | number | boolean | undefined> = {},
+  { parents = false }: { parents?: boolean } = {},
+): Promise<T[]> {
   const q = new URLSearchParams()
+  if (!parents) q.set('stockable', 'true')
   for (const [k, v] of Object.entries(filters)) if (v !== undefined && v !== '') q.set(k, String(v))
   const { rows } = await fetchEveryPage<T>((page) => {
     q.set('page', String(page))

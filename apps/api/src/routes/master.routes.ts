@@ -26,7 +26,7 @@ import { hsnUses } from '../lib/hsnUses'
 import { AppError } from '../middleware/errorHandler'
 import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS } from '../lib/itemMaster'
-import { ensureStandardParameters, followValueName, makeVariants, parametersOfCategory, variantsOf } from '../lib/variants'
+import { assertNoVariantParents, ensureStandardParameters, followValueName, makeVariants, parametersOfCategory, variantsOf } from '../lib/variants'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { styleInDevelopment } from '../lib/styleStage'
 import {
@@ -3200,6 +3200,8 @@ async function assertActiveForBom(
       'BOM_COMPONENT_INACTIVE',
     )
   }
+  // A component is issued from stock, so it is one colour and size, never their parent.
+  await assertNoVariantParents(prisma, added)
 }
 
 /**
