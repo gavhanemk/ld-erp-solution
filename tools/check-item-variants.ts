@@ -75,9 +75,11 @@ async function main() {
   const dup = await call('POST', `/masters/parameters/${colour.id}/values`, { name: `zztest teal ${run}`, code: 'NEW1' })
   check('a value with a name already there is refused', dup.status === 409, dup.status)
 
-  // ── A category of its own, with Colour and Size ──
-  const raw = await prisma.itemCategory.findFirst({ where: { parentId: null, itemGroup: 'RAW_MATERIALS' }, select: { id: true } })
-  const cat = await prisma.itemCategory.create({ data: { name: `ZZTEST Buttons ${run}`, parentId: raw!.id, itemGroup: 'RAW_MATERIALS' } })
+  // ── Buttons & Fasteners, in Colour and Size ──
+  // The demo's own sub-category, not one made here: a category with test items in it can never be
+  // deleted again, and an extra one would sit among the real ones on every list.
+  const cat = await prisma.itemCategory.findFirst({ where: { name: 'Buttons & Fasteners', isActive: true, parentId: { not: null } }, select: { id: true } })
+  if (!cat) throw new Error('No Buttons & Fasteners sub-category on the demo')
   const setParams = await call('PATCH', `/masters/item-categories/${cat.id}/parameters`, { parameterIds: [colour.id, size.id] })
   check('a category is given Colour and Size', okay(setParams) && setParams.body?.data?.effective?.length === 2, setParams.body)
   const uom = await prisma.uOM.findFirst({ where: { symbol: { in: ['pcs', 'PCS', 'Pcs'] } }, select: { id: true } })
@@ -145,9 +147,9 @@ async function main() {
   const late = await call('POST', `/masters/items/${plainRes.body?.data?.id}/variants`, { values: { [colour.id]: [c2.id], [size.id]: [s2.id] } })
   check('an item that already has stock cannot become a parent', late.status === 409, late.body?.message)
 
-  // Its values and category switched off, so the demo's lists stay readable; the variants keep their history.
+  // Its values and items switched off, so the demo's lists stay readable; the variants keep their history.
   for (const v of [c1, c2, s1, s2]) await call('PATCH', `/masters/parameter-values/${v.id}`, { isActive: false })
-  await call('PATCH', `/masters/item-categories/${cat.id}`, { isActive: false })
+  for (const id of [parent.id, plainRes.body?.data?.id, ...variants.map((v: any) => v.id)]) if (id) await call('PATCH', `/masters/items/${id}`, { isActive: false })
 
   console.log(`\n${pass} passed, ${fail} failed — ZZTEST data stays on the demo, switched off (run ${run})`)
   if (fail) process.exitCode = 1
