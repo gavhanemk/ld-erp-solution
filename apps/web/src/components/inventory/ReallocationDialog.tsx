@@ -200,8 +200,8 @@ export function ReallocationDialog({ onClose, onSaved }: { onClose: () => void; 
   return (
     <FormFrame
       icon={ArrowRightLeft}
-      title="Brand stock: earmark, move or release"
-      subtitle="Nothing moves on the rack. Someone other than you approves it."
+      title="New Reallocation"
+      subtitle="Earmark, move or release brand stock. Nothing moves on the rack; someone other than you approves it."
       width="max-w-5xl"
       busy={busy}
       error={error}

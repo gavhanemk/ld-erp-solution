@@ -181,7 +181,7 @@ export default function BrandStockPage() {
           </button>
           {mayRaise && (
             <button type="button" className="btn-primary" onClick={() => setRaising(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
-              <Plus size={15} /> <span className="hidden sm:inline">Earmark, move or release</span>
+              <Plus size={15} /> <span className="hidden sm:inline">New Reallocation</span>
               <span className="sm:hidden">New</span>
             </button>
           )}
@@ -283,7 +283,7 @@ export default function BrandStockPage() {
           <div className="px-4 py-12 text-center">
             <Tags size={28} className="text-muted-foreground mx-auto" />
             <p className="text-foreground mt-2 text-sm font-medium">
-              {narrowed || view !== 'MANUAL' ? 'Nothing matches these filters.' : 'No earmark, move or release yet.'}
+              {narrowed || view !== 'MANUAL' ? 'Nothing matches these filters.' : 'No reallocation yet.'}
             </p>
             <p className="text-muted-foreground mx-auto mt-1 max-w-lg text-sm">
               {narrowed || view !== 'MANUAL'
@@ -292,7 +292,7 @@ export default function BrandStockPage() {
             </p>
             {mayRaise && !narrowed && view === 'MANUAL' && (
               <button type="button" className="btn-primary mx-auto mt-4" onClick={() => setRaising(true)}>
-                <Plus size={15} /> Earmark, move or release
+                <Plus size={15} /> New Reallocation
               </button>
             )}
           </div>
