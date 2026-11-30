@@ -83,6 +83,16 @@ interface Payload {
       pincode: string | null
     }
     fromWarehouse: { name: string; address: string | null }
+    /** Sent on straight from another job worker's floor. */
+    fromJobWorker: {
+      name: string
+      gstin: string | null
+      address: string | null
+      city: string | null
+      state: string | null
+      stateCode: string | null
+      pincode: string | null
+    } | null
     sentBy: { name: string } | null
     cancelledBy: { name: string } | null
     valueApprovedBy: { name: string } | null
@@ -103,6 +113,8 @@ interface Payload {
       ownerCustomer?: Owner | null
       size?: { code: string } | null
       rolls: Roll[]
+      /** The earlier challans this line, sent on from another job worker, settles. */
+      sources?: Array<{ qty: string; parentLine: { challan: { challanNumber: string; challanDate: string } } }>
     }>
   }
 }
@@ -270,6 +282,17 @@ export default function PrintJobWorkChallan() {
   }))
   const rollMetres = rolls.reduce((t, r) => t + Number(r.qty), 0)
 
+  // Sent on from another job worker: the unit it left, and the challans it first went out on.
+  const prev = challan.fromJobWorker
+  const originals = [
+    ...new Map(
+      challan.lines
+        .flatMap((l) => l.sources ?? [])
+        .map((x) => [x.parentLine.challan.challanNumber, x.parentLine.challan]),
+    ).values(),
+  ]
+  const originalsText = originals.map((c) => `${c.challanNumber} of ${shortDate(c.challanDate)}`).join(', ')
+
   // The declaration, as the transaction is: our own goods sent as principal,
   // a customer's sent on by us as their job worker, or both.
   const due = longDate(firstDue)
@@ -278,6 +301,9 @@ export default function PrintJobWorkChallan() {
     template.declaration ??
     [
       `Goods sent for job work (${challan.process}) to ${w.name} under section 143 of the CGST Act, 2017, read with rules 45 and 55 of the CGST Rules, 2017. This is not a supply: no GST is charged and no sale is made.`,
+      prev
+        ? `They are sent on straight from ${prev.name}, where they were for job work, as section 143(1)(a) and CBIC circular 38/12/2018 allow${originalsText ? `, having first gone out on our challan ${originalsText}` : ''}${owners.length ? '.' : '; the time allowed is not extended by this challan.'}`
+        : '',
       owners.length
         ? `${ours ? 'Part of the goods are' : 'The goods are'} the property of ${theirs}, the principal, received by ${company.name} for job work${inward.length ? ` on their challan ${inward.map((r) => `${r.partyChallanNo ?? r.receiptNumber}${r.partyChallanDate ? ` of ${shortDate(r.partyChallanDate)}` : ''}`).join(', ')}` : ''} and sent on for processing as section 143(1)(a) allows; they remain the principal's. The time allowed runs from the principal's own challan${theirBase ? ` (${shortDate(theirBase)})` : ''} and is not extended by this challan.`
         : '',
@@ -360,16 +386,35 @@ export default function PrintJobWorkChallan() {
         ],
       }}
       bands={[
-        {
-          icon: 'truck',
-          label: 'Sent from',
-          body: (
-            <>
-              <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase' }}>{challan.fromWarehouse.name}</div>
-              {challan.fromWarehouse.address && <div style={{ marginTop: '1px' }}>{challan.fromWarehouse.address}</div>}
-            </>
-          ),
-        },
+        prev
+          ? {
+              icon: 'truck' as const,
+              label: 'Sent on from',
+              body: (
+                <>
+                  <div>
+                    <span style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase' }}>{prev.name}</span> — job worker · GSTIN{' '}
+                    <span style={CODE}>{prev.gstin ?? 'Unregistered'}</span>
+                    {prev.state ? ` · ${prev.state}${prev.stateCode ? ` (${prev.stateCode})` : ''}` : ''}
+                  </div>
+                  <div>
+                    {[[prev.address, prev.city, prev.state, prev.pincode].filter(Boolean).join(', '), 'straight on to the next unit, not back to us', originalsText && `first sent on our challan ${originalsText}`]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </div>
+                </>
+              ),
+            }
+          : {
+              icon: 'truck' as const,
+              label: 'Sent from',
+              body: (
+                <>
+                  <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase' }}>{challan.fromWarehouse.name}</div>
+                  {challan.fromWarehouse.address && <div style={{ marginTop: '1px' }}>{challan.fromWarehouse.address}</div>}
+                </>
+              ),
+            },
         // The material's owner, apart from both the sender and the job worker.
         {
           label: 'Material owner',
@@ -437,10 +482,6 @@ export default function PrintJobWorkChallan() {
                   { label: 'Items', value: String(challan.lines.length) },
                   ...(rolls.length ? [{ label: 'Rolls', value: String(rolls.length) }] : []),
                   { label: 'Quantity', value: quantities || <Dash /> },
-                  {
-                    label: 'Material owner',
-                    value: [...owners.map((o) => o.name), ...(ours ? [company.name ?? ''] : [])].filter(Boolean).join(' · '),
-                  },
                 ]}
                 totalLabel="Declared material value"
                 total={allValued ? `₹ ${money(total)}` : total > 0 ? `₹ ${money(total)} + not declared` : 'Not declared'}

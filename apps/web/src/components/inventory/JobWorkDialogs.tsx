@@ -319,6 +319,9 @@ export function SendJobWorkDialog({
   // Each line's rolls and known value, by store, item, owner and order.
   const [rollInfo, setRollInfo] = useState<Record<string, RollsInfo>>({})
   const [fifoReason, setFifoReason] = useState('')
+  // A store standing for job workers' floors: the units with material out in it.
+  const [atStore, setAtStore] = useState<Array<{ id: string; name: string; challans: number }>>([])
+  const [fromJobWorkerId, setFromJobWorkerId] = useState('')
 
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -354,6 +357,29 @@ export function SendJobWorkDialog({
       cancelled = true
     }
   }, [])
+
+  // Leaving a job worker's floor: it is sent on from that unit (section 143(1)(a)).
+  useEffect(() => {
+    if (!fromWarehouseId) {
+      setAtStore([])
+      setFromJobWorkerId('')
+      return
+    }
+    let cancelled = false
+    api
+      .get<{ data: Array<{ id: string; name: string; challans: number }> }>(`/inventory/job-work/at-store?warehouseId=${fromWarehouseId}`)
+      .then((res) => {
+        if (cancelled) return
+        setAtStore(res.data)
+        setFromJobWorkerId((was) => (res.data.some((w) => w.id === was) ? was : res.data.length === 1 ? res.data[0].id : ''))
+      })
+      .catch(() => {
+        if (!cancelled) setAtStore([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [fromWarehouseId])
 
   // What the store it leaves from holds, by item, owner and size.
   useEffect(() => {
@@ -480,6 +506,8 @@ export function SendJobWorkDialog({
     if (!fromWarehouseId) return setError('Which store does it leave?')
     if (!toWarehouseId) return setError("Which store stands for the unit's floor?")
     if (fromWarehouseId === toWarehouseId) return setError('It has to go to a different store from the one it leaves.')
+    if (atStore.length && !fromJobWorkerId) return setError(`${fromName} is a job worker's floor. Say which job worker it is being sent on from.`)
+    if (fromJobWorkerId && fromJobWorkerId === jobWorkerId) return setError('It is already with that unit. Pick the unit it goes on to.')
     if (filled.length === 0) return setError('Add at least one item with a quantity.')
     const over = filled.find((l) => qtyOf(l) > onHand(l) + 1e-9)
     if (over) {
@@ -510,6 +538,8 @@ export function SendJobWorkDialog({
         process: process.trim(),
         fromWarehouseId,
         toWarehouseId,
+        fromJobWorkerId: atStore.length ? fromJobWorkerId || null : null,
+        fifoReason: fifoReason.trim() || null,
         expectedBackOn: expectedBackOn || null,
         vehicleNo: vehicleNo || null,
         transporter: transporter.trim() || null,
@@ -534,18 +564,8 @@ export function SendJobWorkDialog({
         requestId: requestId.current,
       })
       requestId.current = newRequestId()
-      let message = res.message ?? `${res.data.challanNumber} saved.`
-      // The picked rolls' stickers go with them to the unit's store — once the goods have left.
-      const takes = filled.flatMap((l) => l.rolls.map((r) => ({ packageId: r.packageId, qty: num(r.qty) })))
-      if (takes.length && res.data.status !== 'PENDING_APPROVAL') {
-        try {
-          await api.post('/packages/outward/apply', { type: 'JOB_WORK', id: res.data.id, takes, ...(fifoReason.trim() ? { fifoReason: fifoReason.trim() } : {}) })
-          message += ` The ${takes.length === 1 ? "roll's sticker" : `${takes.length} rolls' stickers`} moved with them.`
-        } catch (err) {
-          message += ` The rolls' stickers did not move yet (${err instanceof ApiError ? err.message : 'try again'}) — scan them in the labels window.`
-        }
-      }
-      onSaved(message, { type: 'JOB_WORK', id: res.data.id })
+      // The picked rolls' stickers moved with the goods on the server.
+      onSaved(res.message ?? `${res.data.challanNumber} saved.`, { type: 'JOB_WORK', id: res.data.id })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not save. Try again.')
     } finally {
@@ -621,6 +641,24 @@ export function SendJobWorkDialog({
             {storeSelect(toWarehouseId, setToWarehouseId, fromWarehouseId, 'Goes to')}
             <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">The store that stands for the unit&apos;s floor.</span>
           </label>
+          {atStore.length > 0 && (
+            // Material at a job worker sent straight on to another (section 143(1)(a)):
+            // their challans count it as settled, and it keeps its GST date.
+            <label className="block min-w-0 sm:col-span-2">
+              <Req>Sent on from (the unit it is with now)</Req>
+              <SmartSelect className="form-input" value={fromJobWorkerId} onChange={(e) => setFromJobWorkerId(e.target.value)} aria-label="Sent on from">
+                <option value="">Choose the job worker…</option>
+                {atStore.map((w) => (
+                  <option key={w.id} value={w.id} data-sub={`${w.challans} open ${w.challans === 1 ? 'challan' : 'challans'}`}>
+                    {w.name}
+                  </option>
+                ))}
+              </SmartSelect>
+              <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
+                {fromName} is a job worker&apos;s floor: this sends it straight on to the next unit, settled on their challans, its GST date unchanged.
+              </span>
+            </label>
+          )}
         </div>
       </Section>
 

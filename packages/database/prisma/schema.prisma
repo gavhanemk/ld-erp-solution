@@ -1781,6 +1781,8 @@ model Supplier {
   debitNotes      DebitNote[]
   workstations    Workstation[]
 
+  /// Job-work challans sent on from this unit to another.
+  jobWorkOnward JobWorkChallan[] @relation("JobWorkChallansOnward")
   @@index([code])
   @@map("suppliers")
   jobWorkChallans JobWorkChallan[] @relation("JobWorkChallans")
@@ -3291,6 +3293,10 @@ model PurchaseInvoice {
   /// input credit a second time, which is the mistake a GST notice is written
   /// about. Postgres treats NULLs as distinct, so bills with no supplier number
   /// yet are unaffected.
+  /// A job worker's bill for processing: the job-work challan it is for (29 Nov 2026).
+  jobWorkChallanId    String?
+  jobWorkChallan      JobWorkChallan? @relation("JobWorkProcessingBills", fields: [jobWorkChallanId], references: [id], onDelete: SetNull)
+
   @@unique([supplierId, supplierInvoiceNo])
   @@index([supplierId])
   @@index([status])
@@ -4284,6 +4290,14 @@ model JobWorkChallan {
   closedBy        User?         @relation("JobWorkClosedBy", fields: [closedById], references: [id])
   closedAt        DateTime?
   closeReason     String?
+  /// Sent on straight from another job worker's floor, not from our store
+  /// (section 143(1)(a), CBIC circular 38/12/2018): the unit it came from.
+  /// Each line then settles what was out at that unit (JobWorkChallanSource).
+  fromJobWorkerId String?
+  fromJobWorker   Supplier?     @relation("JobWorkChallansOnward", fields: [fromJobWorkerId], references: [id])
+  /// The job worker's bills for the work on this challan — processing charges,
+  /// an expense, kept apart from the material's value.
+  processingBills PurchaseInvoice[] @relation("JobWorkProcessingBills")
   cancelledAt     DateTime?
   cancelledById   String?
   cancelledBy     User?         @relation("JobWorkChallanCancelledBy", fields: [cancelledById], references: [id])
@@ -4335,6 +4349,10 @@ model JobWorkChallanLine {
 
   returnLines JobWorkReturnLine[]
   rolls       JobWorkChallanRoll[]
+  /// Sent on from another job worker: the earlier lines this one settles.
+  sources     JobWorkChallanSource[] @relation("JobWorkOnwardLine")
+  /// Sent on from here to another job worker, on later challans.
+  sentOnward  JobWorkChallanSource[] @relation("JobWorkOnwardFrom")
 
 
   /// Whose stock moved: ours, or a customer's (their fabric, or garments made
@@ -4418,6 +4436,23 @@ model JobWorkReturnLine {
   /// from the good, until someone decides what becomes of it.
   rejectedQty   Decimal            @default(0) @db.Decimal(10, 3)
   @@map("job_work_return_lines")
+}
+
+/// Material sent on from one job worker to another (29 Nov 2026): how much of
+/// an earlier challan line, still out at the first unit, an onward line takes
+/// — so the first challan counts it as settled, and the onward line keeps the
+/// first one's section 143 date and the principal's own challan.
+model JobWorkChallanSource {
+  id           String             @id @default(cuid())
+  lineId       String
+  line         JobWorkChallanLine @relation("JobWorkOnwardLine", fields: [lineId], references: [id], onDelete: Cascade)
+  parentLineId String
+  parentLine   JobWorkChallanLine @relation("JobWorkOnwardFrom", fields: [parentLineId], references: [id])
+  qty          Decimal            @db.Decimal(10, 3)
+
+  @@index([lineId])
+  @@index([parentLineId])
+  @@map("job_work_challan_sources")
 }
 
 /// A roll (a stickered package) that went out on a job-work challan line,

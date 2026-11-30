@@ -130,6 +130,7 @@ export const jobWorkPending: ReportDefinition = {
         challan: {
           select: { challanNumber: true, challanDate: true, process: true, expectedBackOn: true, jobWorker: { select: { name: true } } },
         },
+        sentOnward: { where: { line: { challan: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> } } } }, select: { qty: true } },
         returnLines: {
           where: { jobWorkReturn: { cancelledAt: null } },
           select: {
@@ -144,7 +145,8 @@ export const jobWorkPending: ReportDefinition = {
 
     const fromStore = lines.map((l) => {
       const sent = Number(l.qty)
-      const settled = l.returnLines.reduce((s, r) => s + Number(r.consumedQty), 0)
+      // Sent on to another job worker is settled here.
+      const settled = l.returnLines.reduce((s, r) => s + Number(r.consumedQty), 0) + l.sentOnward.reduce((s, x) => s + Number(x.qty), 0)
       const wasted = l.returnLines.reduce((s, r) => s + Number(r.wastedQty), 0)
       const damaged = l.returnLines.reduce((s, r) => s + Number(r.damagedQty), 0)
       const damageNotCharged = l.returnLines.filter((r) => r.jobWorkReturn._count.debitNotes === 0).reduce((s, r) => s + Number(r.damagedQty), 0)

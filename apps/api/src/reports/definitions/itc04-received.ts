@@ -236,7 +236,7 @@ export const itc04Received: ReportDefinition = {
         caveats: [
           `Period ${period.label}${period.chosen ? '' : ' — the half-year we are in, as no period was picked'}: receipts dated in it, against challans from any earlier period.`,
           "Only our own inputs; a customer's material is theirs to declare as principal.",
-          "The job worker's challan date is the day we received the goods, as entered on our receipt.",
+          "The job worker's challan date is their challan's own date when it was entered on our receipt; the day we received the goods otherwise.",
           'Losses & wastes are what the unit wasted plus what it damaged, in the unit the goods went out in.',
           "A fabric's or thread's Design No. and Colour follow its name in the description of goods.",
           "Production's returns are matched to the challans their pieces went out on, oldest first.",

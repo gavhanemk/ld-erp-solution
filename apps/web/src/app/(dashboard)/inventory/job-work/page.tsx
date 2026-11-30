@@ -10,6 +10,7 @@ import {
 import { api, ApiError, can } from '@/lib/api'
 import { SendJobWorkDialog, ReceiveJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
 import { JobWorkDebitNoteDialog } from '@/components/inventory/JobWorkDebitNoteDialog'
+import { PurchaseBillDialog } from '@/components/purchase/PurchaseBillDialog'
 import { FilterMenu, type FilterChoice } from '@/components/masters/FilterMenu'
 import { DashCard, Highlights, KpiTile, TONE, inr, qtyFmt, qtyLine } from '@/components/dashboard/DashKit'
 import { Pagination } from '@/components/tables/Pagination'
@@ -90,6 +91,10 @@ interface LineRow extends ShadeFields {
   declaredUnitValue: number | null
   rejectedQty: number
   closeReason: string | null
+  onwardQty: number
+  onwardTo: Array<{ challanNumber: string; jobWorkerName: string; qty: number }>
+  fromJobWorkerName: string | null
+  bills: Array<{ id: string; billNumber: string; totalAmount: number }>
   returnNumbers: string[]
   /** The receipts against this line, still standing. */
   returns?: Array<{ id: string; returnNumber: string }>
@@ -214,6 +219,8 @@ function JobWorkScreen() {
   /** A return just saved: stickers for what came back, ready to print. */
   const [inward, setInward] = useState<InwardRef | null>(null)
   const [charging, setCharging] = useState<string | null>(null)
+  // The job worker's processing bill being booked for a challan.
+  const [billing, setBilling] = useState<{ challanId: string; challanNumber: string; jobWorkerId: string; process: string } | null>(null)
 
   const [search, setSearch] = useState('')
   const [picked, setPicked] = useState<Partial<Record<FilterKey, string[]>>>({})
@@ -459,22 +466,19 @@ function JobWorkScreen() {
     setError(null)
     setMessage(null)
     try {
-      const res = await api.post<{ message?: string; data: { id: string; lines: Array<{ rolls?: Array<{ packageId: string | null; qty: string }> }> } }>(
-        `/inventory/job-work/${r.challanId}/approve`,
-        {},
-      )
-      let note = res.message ?? `${r.challanNumber} approved.`
-      const takes = res.data.lines.flatMap((l) => l.rolls ?? []).filter((x) => x.packageId).map((x) => ({ packageId: x.packageId!, qty: Number(x.qty) }))
-      if (takes.length) {
-        try {
-          await api.post('/packages/outward/apply', { type: 'JOB_WORK', id: r.challanId, takes })
-          note += ` The rolls' stickers moved with them.`
-        } catch (err) {
-          note += ` The rolls' stickers did not move yet (${err instanceof ApiError ? err.message : 'try again'}) — scan them in the labels window.`
-        }
+      const send = (fifoReason?: string) => api.post<{ message?: string }>(`/inventory/job-work/${r.challanId}/approve`, fifoReason ? { fifoReason } : {})
+      let res: { message?: string }
+      try {
+        res = await send()
+      } catch (err) {
+        // Newer rolls picked before older ones on the rack: the manager says why.
+        if (!(err instanceof ApiError) || !/newer\. Take/.test(err.message)) throw err
+        const why = prompt(`${err.message}\n\nWhy should these rolls go first?`)
+        if (!why || !why.trim()) return
+        res = await send(why.trim())
       }
       await load()
-      setMessage(note)
+      setMessage(res.message ?? `${r.challanNumber} approved.`)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not approve it.')
     } finally {
@@ -1086,6 +1090,14 @@ function JobWorkScreen() {
                       const actions: RowAction[] = [
                         { key: 'print', label: 'View / print', icon: <Printer size={14} />, href: `/print/job-work/${r.challanId}`, newTab: true },
                       ]
+                      // The job worker's bill for their processing: an expense bill tied to this challan.
+                      if (r.status !== 'CANCELLED' && r.status !== 'PENDING_APPROVAL' && can('purchase', 'create'))
+                        actions.push({
+                          key: 'bill',
+                          label: r.bills.length ? "Book another bill from the job worker" : "Book the job worker's bill",
+                          icon: <FileText size={14} />,
+                          onClick: () => setBilling({ challanId: r.challanId, challanNumber: r.challanNumber, jobWorkerId: r.jobWorkerId, process: r.process }),
+                        })
                       // Pieces spoiled at the unit, not yet charged: a debit note to the job worker.
                       if (challanLines(r.challanId).some((l) => (l.damagedUncharged ?? 0) > 0) && can('purchase', 'create'))
                         actions.push({ key: 'charge', label: 'Charge damage to the job worker', icon: <FileMinus size={14} />, onClick: () => setCharging(r.challanId) })
@@ -1148,8 +1160,9 @@ function JobWorkScreen() {
                           <td className="whitespace-nowrap text-sm" title={`${r.fromWarehouseName} → ${r.toWarehouseName}`}>
                             {r.jobWorkerName}
                             <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
-                              {r.fromWarehouseName} <ArrowRight size={9} /> {r.jobWorkerCity ?? r.toWarehouseName}
+                              {r.fromJobWorkerName ?? r.fromWarehouseName} <ArrowRight size={9} /> {r.jobWorkerCity ?? r.toWarehouseName}
                             </div>
+                            {r.fromJobWorkerName && <div className="text-[10px] text-muted-foreground">sent on from {r.fromJobWorkerName}</div>}
                           </td>
                           <td className="whitespace-nowrap text-xs capitalize">{r.process}</td>
                           <td className="whitespace-nowrap font-mono text-xs text-teal-500">{r.itemCode}</td>
@@ -1235,6 +1248,19 @@ function JobWorkScreen() {
                           </td>
                           <td className="whitespace-nowrap">
                             <span className={STATUS_CLASS[r.status]}>{STATUS_LABEL[r.status]}</span>
+                            {r.onwardQty > 0 && (
+                              <div
+                                className="max-w-[180px] truncate text-[10px] text-muted-foreground"
+                                title={r.onwardTo.map((x) => `${qtyFmt(x.qty)} ${r.uom} to ${x.jobWorkerName} on ${x.challanNumber}`).join('\n')}
+                              >
+                                {qtyFmt(r.onwardQty)} {r.uom} sent on to {[...new Set(r.onwardTo.map((x) => x.jobWorkerName))].join(', ')}
+                              </div>
+                            )}
+                            {r.bills.length > 0 && (
+                              <div className="max-w-[180px] truncate text-[10px] text-muted-foreground" title="The job worker's processing bills">
+                                Billed: {r.bills.map((b) => `${b.billNumber} ${inr(b.totalAmount)}`).join(', ')}
+                              </div>
+                            )}
                             {r.cancelReason && (
                               <div className="max-w-[160px] truncate text-[10px] text-muted-foreground" title={r.cancelReason}>
                                 {r.cancelReason}
@@ -1455,6 +1481,19 @@ function JobWorkScreen() {
             )}
           </div>
         </>
+      )}
+
+      {billing && (
+        <PurchaseBillDialog
+          open
+          forJobWork={billing}
+          onClose={() => setBilling(null)}
+          onSaved={(msg) => {
+            setBilling(null)
+            setMessage(msg ?? `The job worker's bill for ${billing.challanNumber} is booked.`)
+            void load()
+          }}
+        />
       )}
 
       {charging && (

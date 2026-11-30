@@ -671,6 +671,10 @@ export const createJobWorkChallanSchema = z
       .max(200),
     fromWarehouseId: id('the store it leaves'),
     toWarehouseId: id("the store standing for the unit's floor"),
+    /** Sent on straight from this job worker's floor to another (section 143(1)(a)). */
+    fromJobWorkerId: z.string().optional().nullable(),
+    /** The store manager's reason when newer rolls are picked before older ones still on the rack. */
+    fifoReason: z.string().trim().max(200).optional().nullable(),
     challanDate: z.coerce.date().optional(),
     expectedBackOn: z.coerce.date().optional().nullable(),
     vehicleNo: z.string().max(20).optional().nullable(),

@@ -122,6 +122,8 @@ router.get('/customer/:customerId', requirePermission(MODULE, 'view'), async (re
       itemId: true,
       qty: true,
       returnLines: { where: { jobWorkReturn: { cancelledAt: null } }, select: { consumedQty: true, wastedQty: true } },
+      // Sent on to another job worker is no longer with this one.
+      sentOnward: { where: { line: { challan: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> } } } }, select: { qty: true } },
       challan: { select: { challanNumber: true, challanDate: true, process: true, expectedBackOn: true, jobWorker: { select: { name: true } } } },
       item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
     },
@@ -229,7 +231,7 @@ router.get('/customer/:customerId', requirePermission(MODULE, 'view'), async (re
       items: statement,
       withJobWorkers: withJobWorkers
         .map((l) => {
-          const accounted = l.returnLines.reduce((s, r) => s + Number(r.consumedQty), 0)
+          const accounted = l.returnLines.reduce((s, r) => s + Number(r.consumedQty), 0) + l.sentOnward.reduce((s, x) => s + Number(x.qty), 0)
           return {
             challanNumber: l.challan.challanNumber,
             challanDate: l.challan.challanDate,
@@ -296,6 +298,7 @@ router.get('/job-worker/:supplierId', requirePermission(MODULE, 'view'), async (
             ownerCustomer: { select: { name: true } },
             size: { select: { code: true } },
             item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
+            sentOnward: { where: { line: { challan: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> } } } }, select: { qty: true } },
             returnLines: {
               where: { jobWorkReturn: { cancelledAt: null } },
               select: {
@@ -321,7 +324,8 @@ router.get('/job-worker/:supplierId', requirePermission(MODULE, 'view'), async (
     .map((c) => {
       const lines = c.lines.map((l) => {
         const sent = Number(l.qty)
-        const accounted = l.returnLines.reduce((s, r) => s + Number(r.consumedQty), 0)
+        // Sent on to another job worker counts as accounted for here.
+        const accounted = l.returnLines.reduce((s, r) => s + Number(r.consumedQty), 0) + l.sentOnward.reduce((s, x) => s + Number(x.qty), 0)
         const pending = r3(Math.max(0, sent - accounted))
         const rate = l.unitRate === null ? null : Number(l.unitRate)
         return {
