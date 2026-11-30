@@ -1223,6 +1223,10 @@ model ItemCategory {
   itemGroup     ItemGroup @default(RAW_MATERIALS)
 
   items Item[]
+  /// The parameters its items come in (30 Nov 2026): Buttons & Fasteners in
+  /// Colour and Size, Fabric in Colour. A sub-category with none set takes its
+  /// main category's.
+  parameters ItemCategoryParameter[]
 
   @@index([departmentId])
   @@map("item_categories")
@@ -1316,6 +1320,22 @@ model Item {
   /// the Items master for an item filed under Fabric, one design and colour per
   /// item, and shown on every purchase order that picks it.
   designNo     String?
+  /// A variant's size (30 Nov 2026), as its Size value in the Parameter Master
+  /// names it ("24L"), beside its colour in `color` — kept on the item so every
+  /// screen, print and report that shows an item's colour shows its size too.
+  size         String?
+  /// The item this is a variant of (30 Nov 2026): one colour and size of it,
+  /// from the Parameter Master — BUT-005/BK-24L under BUT-005, as RM0186/BK was
+  /// under RM0186 in the old ERP. A variant is an item in every other way, so
+  /// every document, sticker and report keeps its stock apart; a parent that
+  /// has variants holds no stock of its own (stock.service refuses it).
+  parentItemId String?
+  parentItem   Item?        @relation("ItemVariants", fields: [parentItemId], references: [id], onDelete: Restrict)
+  variants     Item[]       @relation("ItemVariants")
+  /// Its parameter values as one key (their ids, sorted), so a parent never
+  /// has the same colour and size twice.
+  variantKey   String?
+  parameterValues ItemParameterValue[]
   imageUrl     String?
   /// Its stickers, remembered from the last time somebody ticked "remember":
   /// what one package is, and how much one sticker holds. Empty means the
@@ -1362,6 +1382,8 @@ model Item {
   cuttingsOfFabric CuttingOrder[] @relation("CuttingFabric")
   cuttingsAsPanels CuttingOrder[] @relation("CuttingPanels")
   @@unique([styleId, color])
+  @@unique([parentItemId, variantKey])
+  @@index([parentItemId])
   @@index([code])
   @@index([type])
   @@index([departmentId])
@@ -8016,4 +8038,72 @@ model MaterialExtra {
   @@index([moId, itemId])
   @@index([status])
   @@map("material_extras")
+}
+
+/// The Parameter Master (30 Nov 2026): the colours and sizes items come in,
+/// kept in one place and picked from, never typed item by item. A category
+/// says which parameters its items have; a variant item carries one value of
+/// each, and its values' codes make its SKU (BUT-005/BK-24L).
+model Parameter {
+  id        String   @id @default(cuid())
+  /// "Colour", "Size".
+  name      String   @unique
+  /// Short and fixed: COLOUR, SIZE.
+  code      String   @unique
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  values     ParameterValue[]
+  categories ItemCategoryParameter[]
+  itemValues ItemParameterValue[]
+
+  @@map("parameters")
+}
+
+/// One value of a parameter: Black (BK), 24L (24L). Switched off, it is no
+/// longer offered; the variants already made with it keep it.
+model ParameterValue {
+  id          String    @id @default(cuid())
+  parameterId String
+  parameter   Parameter @relation(fields: [parameterId], references: [id], onDelete: Restrict)
+  name        String
+  code        String
+  sortOrder   Int       @default(0)
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  items ItemParameterValue[]
+
+  @@unique([parameterId, name])
+  @@unique([parameterId, code])
+  @@map("parameter_values")
+}
+
+/// A parameter a category's items come in, in the order its boxes show.
+model ItemCategoryParameter {
+  categoryId  String
+  category    ItemCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  parameterId String
+  parameter   Parameter    @relation(fields: [parameterId], references: [id], onDelete: Restrict)
+  sortOrder   Int          @default(0)
+
+  @@id([categoryId, parameterId])
+  @@map("item_category_parameters")
+}
+
+/// A variant's value of one parameter: BUT-005/BK-24L's Colour is Black.
+model ItemParameterValue {
+  itemId      String
+  item        Item           @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  parameterId String
+  parameter   Parameter      @relation(fields: [parameterId], references: [id], onDelete: Restrict)
+  valueId     String
+  value       ParameterValue @relation(fields: [valueId], references: [id], onDelete: Restrict)
+
+  @@id([itemId, parameterId])
+  @@index([valueId])
+  @@map("item_parameter_values")
 }

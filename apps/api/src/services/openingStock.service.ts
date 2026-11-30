@@ -532,7 +532,7 @@ async function loadMasters() {
     prisma.item.findMany({
       where: { isActive: true },
       select: {
-        id: true, code: true, name: true, type: true, color: true, designNo: true, styleId: true, decimalPlaces: true,
+        id: true, code: true, name: true, type: true, color: true, designNo: true, size: true, styleId: true, decimalPlaces: true,
         categoryId: true, packType: true, packQty: true,
         category: { select: { name: true, itemGroup: true, isActive: true, parent: { select: { name: true, itemGroup: true } } } },
         uom: { select: { name: true, symbol: true, decimalPlaces: true } },

@@ -6,6 +6,7 @@ import { typeFitsGroup, type ItemGroup } from '@ld-erp/shared'
 import { assertUniqueFields } from './crud'
 import { assertItemStyleColorValid, rethrowItemStyleColorClash } from './itemStyleColor'
 import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory } from './fabric'
+import { followParentName } from './variants'
 import { isGeneratedCode, withGeneratedCode } from './masterCode'
 
 /**
@@ -36,6 +37,9 @@ export const itemInclude = {
   department: { select: { id: true, name: true, code: true } },
   style: { select: { id: true, code: true, name: true, colors: true } },
   tdsSection: { select: { id: true, section: true, label: true } },
+  // A variant's parent, and how many variants a parent has (lib/variants).
+  parentItem: { select: { id: true, code: true, name: true } },
+  _count: { select: { variants: true } },
   // The packs it is bought in (1 Box = 20 pcs), the usual one first.
   buyUnits: {
     select: { id: true, factor: true, isDefault: true, uom: { select: { id: true, name: true, symbol: true, decimalPlaces: true } } },
@@ -121,6 +125,23 @@ export async function itemBeforeSave(
   await assertItemFitsCategory(data, before)
 
   /*
+   * A variant (lib/variants): its colour, size and design come from its
+   * parent and its Parameter Master values, never typed here, and it stays in
+   * its parent's category. A parent with variants keeps its category too:
+   * its variants are filed with it.
+   */
+  const movedCategory = data.categoryId !== undefined && before && data.categoryId !== before.categoryId
+  if (before?.parentItemId) {
+    if (movedCategory) throw new AppError('A variant stays in its parent’s category.', 400, 'VARIANT_CATEGORY')
+    const { color: _c, size: _s, designNo: _d, styleId: _st, ...rest } = data
+    return { data: rest, onSaveError: () => undefined }
+  }
+  if (movedCategory) {
+    const variants = await prisma.item.count({ where: { parentItemId: String(before.id) } })
+    if (variants) throw new AppError(`${String(before.code)} has ${variants} variants filed with it: it stays in its category.`, 400, 'PARENT_CATEGORY')
+  }
+
+  /*
    * Fabric and thread are set up one colour per item (lib/fabric): filed
    * under Fabric, an item keeps the Design No. and Colour typed for it; under
    * Thread, its Colour. Anything else carries no design number, and only a
@@ -177,10 +198,18 @@ export function itemUniqueScope(data: Record<string, unknown>, before?: Record<s
   if (String(data.type ?? before?.type ?? '') === 'FINISHED_GOOD') return undefined
   const designNo = cleanDesignNo(data.designNo !== undefined ? data.designNo : before?.designNo)
   const color = cleanColour(data.color !== undefined ? data.color : before?.color)
+  // A variant's size, from its values: one parent's black 18L and black 24L share a name and a colour.
+  const size = cleanColour(data.size !== undefined ? data.size : before?.size)
   return {
     designNo: designNo ? { equals: designNo, mode: 'insensitive' } : null,
     color: color ? { equals: color, mode: 'insensitive' } : null,
+    size: size ? { equals: size, mode: 'insensitive' } : null,
   }
+}
+
+/** After an item is saved: a parent renamed passes its name to its variants. */
+export async function itemAfterSave(saved: Record<string, any>, _input: Record<string, unknown>, before?: Record<string, unknown>) {
+  if (before && saved.name !== before.name && !saved.parentItemId) await followParentName(prisma, String(saved.id), String(saved.name))
 }
 
 /**

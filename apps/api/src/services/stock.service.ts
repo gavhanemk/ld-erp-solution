@@ -5,6 +5,7 @@ import { SAMPLE_STORE_IDS, sampleStoreMayMove, sampleStoreRefused } from '../lib
 import { takeFromPackage } from './package.service'
 import { currentUserId } from '../lib/requestContext'
 import { OFFERING_STORE_IDS, storeOffers } from './availability.service'
+import { assertNotVariantParent } from '../lib/variants'
 
 /**
  * The only place in the system that is allowed to write a stock movement.
@@ -420,6 +421,9 @@ export async function recordMovement(
       'NO_STOCK_OWNER',
     )
   }
+
+  // A parent with variants holds no stock of its own: its colours and sizes do (lib/variants).
+  await assertNotVariantParent(tx, m.itemId)
 
   // The share it is on: the brand named, or central. A customer's material is never a brand's.
   const share = m.brandId ?? null

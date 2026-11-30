@@ -6980,6 +6980,15 @@ router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (_req
         packType: true,
         packQty: true,
         uom: { select: { symbol: true, name: true, decimalPlaces: true } },
+        // Variants (lib/variants): a parent's grid of colours and sizes, each cell a variant.
+        parentItemId: true,
+        _count: { select: { variants: { where: { isActive: true } } } },
+        parameterValues: {
+          select: {
+            parameter: { select: { id: true, code: true, name: true, sortOrder: true } },
+            value: { select: { id: true, name: true, sortOrder: true } },
+          },
+        },
       },
       orderBy: { name: 'asc' },
     }),
@@ -7025,7 +7034,14 @@ router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (_req
         name: i.name,
         type: i.type,
         ...shadeOf(i),
+        size: i.size,
         categoryId: i.categoryId,
+        // A parent's stock is its variants': picking it opens their grid.
+        parentItemId: i.parentItemId,
+        variants: i._count.variants,
+        values: i.parameterValues
+          .map((v) => ({ parameterId: v.parameter.id, parameter: v.parameter.name, parameterOrder: v.parameter.sortOrder, valueId: v.value.id, value: v.value.name, order: v.value.sortOrder }))
+          .sort((a, b) => a.parameterOrder - b.parameterOrder),
         unit: i.uom?.symbol ?? null,
         decimals: i.decimalPlaces ?? i.uom?.decimalPlaces ?? 0,
         // Its stickers as they come when nothing else is said.

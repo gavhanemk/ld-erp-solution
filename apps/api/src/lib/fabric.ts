@@ -26,6 +26,7 @@ export const isFabricCategory = (c: { name: string; parent?: { name: string } | 
 
 const THREAD = /thread/i
 
+
 /**
  * Whether a category (or the one above it) is a Thread category (27 Nov
  * 2026). Thread is set up one colour per item, like fabric, but has no
@@ -65,14 +66,17 @@ export async function assertInHouseBrand(tx: Tx, brandId: string | null | undefi
  * is left alone. Raw SQL selects the same:
  * `i."designNo", CASE WHEN i."styleId" IS NULL THEN i.color END AS colour`.
  */
-export const ITEM_SHADE = { designNo: true, color: true, styleId: true } as const
+export const ITEM_SHADE = { designNo: true, color: true, size: true, styleId: true } as const
 
 /**
- * "Design No: 120 · Colour: Navy"; a thread "Colour: White"; '' for anything
- * else. Exactly as typed in the Items master. The same words as the web's
- * itemShade (apps/web/src/lib/items.ts), for reports, exports and trace text.
+ * "Design No: 120 · Colour: Navy"; a thread "Colour: White"; a button
+ * "Colour: Black · Size: 24L"; '' for anything else. Exactly as typed in the
+ * Items master. The same words as the web's itemShade (apps/web/src/lib/items.ts),
+ * for reports, exports and trace text.
  */
-export function itemShadeText(i: { designNo?: string | null; color?: string | null; styleId?: string | null } | null | undefined): string {
+export function itemShadeText(i: { designNo?: string | null; color?: string | null; size?: string | null; styleId?: string | null } | null | undefined): string {
   if (!i || i.styleId) return ''
-  return [i.designNo ? `Design No: ${i.designNo}` : null, i.color ? `Colour: ${i.color}` : null].filter(Boolean).join(' · ')
+  return [i.designNo ? `Design No: ${i.designNo}` : null, i.color ? `Colour: ${i.color}` : null, i.size ? `Size: ${i.size}` : null]
+    .filter(Boolean)
+    .join(' · ')
 }
