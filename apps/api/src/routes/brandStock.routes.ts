@@ -70,8 +70,42 @@ const shape = (d: Doc) => ({
   value: Math.round(d.lines.reduce((t, l) => t + Number(l.qty) * Number(l.unitRate ?? 0), 0) * 100) / 100,
 })
 
+/** A query value as a list: "a,b" or repeated keys. */
+const listOf = (v: unknown): string[] =>
+  (Array.isArray(v) ? v : [v])
+    .flatMap((x) => String(x ?? '').split(','))
+    .map((x) => x.trim())
+    .filter(Boolean)
+
+/**
+ * GET /api/inventory/reallocations/summary
+ * Our own stock by whose it is — central stock and each brand's share — at its
+ * value, across every store, with how many changes wait for approval: the
+ * figures at the top of Brand Stock.
+ */
+router.get('/summary', requirePermission(MODULE, 'view'), async (_req, res) => {
+  const [rows, brands, pending] = await Promise.all([
+    prisma.$queryRaw<Array<{ brandId: string | null; qty: number; value: number; items: number }>>`
+      SELECT s."brandId", SUM(s."inQty" - s."outQty")::float8 AS qty,
+             SUM((s."inQty" - s."outQty") * COALESCE(s."unitRate", 0))::float8 AS value,
+             COUNT(DISTINCT s."itemId")::int AS items
+      FROM ld_erp.stock_ledger s
+      WHERE s.ownership::text = 'OWNED'
+      GROUP BY s."brandId"`,
+    prisma.brand.findMany({ where: { type: { not: 'CUSTOM' }, isActive: true }, select: { id: true, name: true, isDefault: true }, orderBy: [{ isDefault: 'desc' }, { name: 'asc' }] }),
+    prisma.stockReallocation.count({ where: { status: 'PENDING' } }),
+  ])
+  const of = (brandId: string | null) => rows.find((r) => r.brandId === brandId)
+  const figure = (brandId: string | null, name: string) => {
+    const r = of(brandId)
+    return { brandId, name, value: Math.round((r?.value ?? 0) * 100) / 100, items: r && Math.abs(r.qty) > 0.0005 ? r.items : 0 }
+  }
+  res.json({ success: true, data: { central: figure(null, 'Central stock'), brands: brands.map((b) => figure(b.id, b.name)), pending } })
+})
+
 /**
  * GET /api/inventory/reallocations?status=&kind=&warehouseId=&brandId=&q=&page=&limit=
+ * (warehouseId and brandId may each list several, comma-separated)
  *
  * status=CLOSED is refused, withdrawn or reversed; kind=MANUAL is what people
  * raised (earmarks, moves, releases), leaving out the automatic ones. q finds
@@ -86,8 +120,8 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
   const where: Prisma.StockReallocationWhereInput = {
     ...(status === 'CLOSED' ? { status: { in: ['REJECTED', 'CANCELLED', 'REVERSED'] } } : status ? { status: status as never } : {}),
     ...(kind === 'MANUAL' ? { kind: { in: ['EARMARK', 'MOVE', 'RELEASE'] } } : kind ? { kind: kind as never } : {}),
-    ...(req.query.warehouseId ? { warehouseId: String(req.query.warehouseId) } : {}),
-    ...(req.query.brandId ? { OR: [{ fromBrandId: String(req.query.brandId) }, { toBrandId: String(req.query.brandId) }] } : {}),
+    ...(listOf(req.query.warehouseId).length ? { warehouseId: { in: listOf(req.query.warehouseId) } } : {}),
+    ...(listOf(req.query.brandId).length ? { OR: [{ fromBrandId: { in: listOf(req.query.brandId) } }, { toBrandId: { in: listOf(req.query.brandId) } }] } : {}),
     ...(q
       ? {
           AND: [
