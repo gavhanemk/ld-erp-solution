@@ -155,7 +155,8 @@ async function main() {
     const worker = await prisma.supplier.findFirst({ where: { isActive: true }, select: { id: true } })
     if (worker) {
       const j1 = rid()
-      const jBody = { requestId: j1, jobWorkerId: worker.id, process: 'ZZTEST phase 0 stitching', fromWarehouseId: a, toWarehouseId: b, notes: 'ZZTEST phase 0', lines: [{ itemId, qty: 1 }] }
+      const jBody = { requestId: j1, jobWorkerId: worker.id, process: 'ZZTEST phase 0 stitching', fromWarehouseId: a, toWarehouseId: b, notes: 'ZZTEST phase 0', lines: [{ itemId, qty: 1, declaredUnitValue: 10 }] }
+      // Since #92 a challan needs a value; this stock carries none, so one is typed (the challan then waits for a manager).
       const jw1 = await call('POST', '/inventory/job-work', jBody)
       const jw2 = await call('POST', '/inventory/job-work', jBody)
       check('job-work challan: the repeat gets the same challan back', jw1.status === 201 && jw2.status === 200 && jw2.body?.repeat === true && jw2.body?.data?.id === jw1.body?.data?.id, [jw1.status, jw1.body?.message, jw2.status])
