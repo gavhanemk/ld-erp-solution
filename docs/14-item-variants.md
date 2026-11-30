@@ -24,6 +24,8 @@ From 30 Nov 2026, one item can come in many colours and sizes, each kept as its 
 ## The rules
 
 - **The parent item holds no stock.** Its stock is its variants'. Every receipt, issue, transfer, job-work challan, dispatch and count is made against a variant, and the system refuses stock booked to the parent.
+  - Item pickers on purchase, store, job-work, requisition, BOM and MO screens list the variants, not the parent.
+  - A purchase order or BOM line on the parent is refused with "pick one of its variants".
 - **No duplicates:**
   - a colour-and-size combination is made once;
   - a value already on variants stays ticked;
