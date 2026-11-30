@@ -30,6 +30,7 @@ import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ActiveBadge } from '@/components/masters/MasterTable'
 import { MasterFormDialog, type FormField } from '@/components/masters/MasterFormDialog'
+import { CategoryParametersDialog } from '@/components/masters/CategoryParametersDialog'
 import { DeleteDialog } from '@/components/masters/DeleteDialog'
 import { ImportCategoriesDialog } from '@/components/masters/ImportCategoriesDialog'
 import { ITEM_TYPE_LABEL, itemFormFields } from '@/components/masters/itemFormFields'
@@ -83,6 +84,8 @@ interface Category {
   isActive: boolean
   trackPackages?: boolean
   packType?: string | null
+  /** The colours and sizes its items' variants are made by (Masters → Parameters). */
+  parameters?: Array<{ parameter: { id: string; name: string; code: string } }>
 }
 
 interface ItemRow {
@@ -357,6 +360,8 @@ function ItemCategories() {
   const [categoryForm, setCategoryForm] = useState<{ record: Category | null; parentId?: string } | null>(null)
   const [itemForm, setItemForm] = useState<{ record: ItemRow | null; init?: Record<string, unknown> } | null>(null)
   const [deleting, setDeleting] = useState<Category | null>(null)
+  // The colours and sizes a subcategory's items come in, being set.
+  const [paramsOf, setParamsOf] = useState<Category | null>(null)
   const [importing, setImporting] = useState(false)
   const mayCreate = can('masters', 'create')
   const mayEdit = can('masters', 'edit')
@@ -582,6 +587,7 @@ function ItemCategories() {
                         <th className="w-10 px-2 py-2" />
                         <th className="px-2 py-2">Subcategory</th>
                         <th className="px-2 py-2">Process</th>
+                        <th className="px-2 py-2">Colours &amp; sizes</th>
                         <th className="px-2 py-2 text-right">Items</th>
                         <th className="px-2 py-2">Status</th>
                         <th className="px-4 py-2 text-right">Actions</th>
@@ -612,6 +618,25 @@ function ItemCategories() {
                                 </button>
                               </td>
                               <td className="text-foreground px-2 py-2">{sub.department?.name ?? <span className="text-muted-foreground">—</span>}</td>
+                              <td className="px-2 py-2">
+                                <button
+                                  type="button"
+                                  className="flex flex-wrap items-center gap-1 text-left disabled:cursor-default"
+                                  disabled={!mayEdit}
+                                  onClick={() => setParamsOf(sub)}
+                                  title={mayEdit ? 'Choose the colours and sizes its items come in' : undefined}
+                                >
+                                  {sub.parameters?.length ? (
+                                    sub.parameters.map((p) => (
+                                      <span key={p.parameter.id} className="bg-secondary border-border rounded border px-1.5 py-0.5 text-[11px]">
+                                        {p.parameter.name}
+                                      </span>
+                                    ))
+                                  ) : (
+                                    <span className={mayEdit ? 'text-primary text-xs hover:underline' : 'text-muted-foreground'}>{mayEdit ? 'Set' : '—'}</span>
+                                  )}
+                                </button>
+                              </td>
                               <td className="px-2 py-2 text-right tabular-nums">
                                 {found ? (
                                   <span title={`${found.length} matching`}>
@@ -658,7 +683,7 @@ function ItemCategories() {
                             {subOpen && (
                               <tr>
                                 <td />
-                                <td colSpan={5} className="pb-3 pr-4">
+                                <td colSpan={6} className="pb-3 pr-4">
                                   <ItemList
                                     loaded={found ? { rows: found, total: found.length } : itemsOf[sub.id]}
                                     filtered={Boolean(found)}
@@ -687,7 +712,7 @@ function ItemCategories() {
                                 {openSubs.has(main.id) || (searching && directMatches > 0) ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                               </button>
                             </td>
-                            <td className="px-2 py-2 text-amber-500" colSpan={2}>
+                            <td className="px-2 py-2 text-amber-500" colSpan={3}>
                               Not in a subcategory — edit each to put it in one
                             </td>
                             <td className="px-2 py-2 text-right tabular-nums">{searching ? directMatches : direct}</td>
@@ -696,7 +721,7 @@ function ItemCategories() {
                           {(openSubs.has(main.id) || (searching && directMatches > 0)) && (
                             <tr>
                               <td />
-                              <td colSpan={5} className="pb-3 pr-4">
+                              <td colSpan={6} className="pb-3 pr-4">
                                 <ItemList
                                   loaded={searching ? { rows: matches?.get(main.id) ?? [], total: directMatches } : itemsOf[main.id]}
                                   filtered={searching}
@@ -736,6 +761,17 @@ function ItemCategories() {
         </div>
       )}
 
+      {paramsOf && (
+        <CategoryParametersDialog
+          category={paramsOf}
+          onClose={() => setParamsOf(null)}
+          onSaved={(m) => {
+            setParamsOf(null)
+            setNotice(m)
+            void reload()
+          }}
+        />
+      )}
       {categoryForm && (
         <MasterFormDialog<Category>
           open

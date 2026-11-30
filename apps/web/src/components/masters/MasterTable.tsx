@@ -87,6 +87,8 @@ interface MasterTableProps<T> {
   actions?: React.ReactNode
   /** Called after a record is saved here, for a page that shows figures worked out from the list. */
   onChanged?: () => void
+  /** Called with the record a "New" form has just made: a page can open what comes next (an item's variants). */
+  onCreated?: (row: T) => void
   /** Extra query parameters merged into every list request. */
   filters?: ListParams
   emptyMessage?: string
@@ -145,6 +147,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
   defaultSort,
   actions,
   onChanged,
+  onCreated,
   filters,
   emptyMessage = 'Nothing here yet.',
   formFields,
@@ -806,6 +809,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
             void load()
             onChanged?.()
           }}
+          onCreated={onCreated}
           resource={resource}
           fields={formFields}
           record={editing}

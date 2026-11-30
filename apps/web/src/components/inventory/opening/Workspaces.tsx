@@ -37,6 +37,8 @@ export interface Material {
   key: string
   itemId: string
   lots: Lot[]
+  /** A variant entered in its parent's grid (30 Nov 2026): the parent's id. */
+  group?: string
 }
 export interface Lot {
   key: string
@@ -388,10 +390,20 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
   const [categoryId, setCategoryId] = useState('')
   const [itemId, setItemId] = useState('')
   const taken = new Set(materials.map((m) => m.itemId))
-  const inCategory = useMemo(() => options.items.filter((i) => i.categoryId === categoryId && !taken.has(i.id)), [options.items, categoryId, taken])
+  const grouped = new Set(materials.map((m) => m.group).filter(Boolean) as string[])
+  // A variant is entered in its parent's grid, so the picker offers the parent, not each variant.
+  const inCategory = useMemo(
+    () => options.items.filter((i) => i.categoryId === categoryId && !i.parentItemId && !taken.has(i.id) && !grouped.has(i.id)),
+    [options.items, categoryId, taken, grouped],
+  )
+  const variantsOf = (parentId: string) => options.items.filter((i) => i.parentItemId === parentId)
   const add = () => {
     if (!itemId) return
-    onChange([...materials, { key: newKey(), itemId, lots: [newLot()] }])
+    const picked = options.items.find((i) => i.id === itemId)
+    if (picked?.variants) {
+      // A parent: one row of the grid for each of its variants, each its own stock.
+      onChange([...materials, ...variantsOf(itemId).filter((v) => !taken.has(v.id)).map((v) => ({ key: newKey(), itemId: v.id, lots: [newLot()], group: itemId }))])
+    } else onChange([...materials, { key: newKey(), itemId, lots: [newLot()] }])
     setItemId('')
   }
   const categoryName = (id: string) => categories.find((c) => c.id === id)?.name ?? ''
@@ -421,7 +433,11 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
         <SmartSelect className="form-input h-9 w-full" value={itemId} onChange={(e) => setItemId(e.target.value)} disabled={!categoryId} aria-label="Item">
           <option value="">{categoryId ? (inCategory.length ? '2. The item…' : 'Every item here is already added') : '2. Pick a category first'}</option>
           {inCategory.map((i) => (
-            <option key={i.id} value={i.id} data-sub={`${i.code}${i.unit ? ` · in ${i.unit}` : ''}${itemShade(i) ? ` · ${itemShade(i)}` : ''}`}>
+            <option
+              key={i.id}
+              value={i.id}
+              data-sub={`${i.code}${i.unit ? ` · in ${i.unit}` : ''}${i.variants ? ` · ${i.variants} ${i.variants === 1 ? 'variant' : 'variants'}: a grid of its colours and sizes` : itemShade(i) ? ` · ${itemShade(i)}` : ''}`}
+            >
               {i.name}
             </option>
           ))}
@@ -437,7 +453,24 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
         ) : (
           <Empty icon={Package} title="No materials yet" text="Pick a category, then its item: a row for each lot or roll, in the item's own unit." />
         ))}
-      {materials.map((m) => {
+      {materials.map((m, at) => {
+        // A parent's variants: one grid, drawn where its first variant is.
+        if (m.group) {
+          if (materials.findIndex((x) => x.group === m.group) !== at) return null
+          const parent = options.items.find((x) => x.id === m.group)
+          const rows = materials.filter((x) => x.group === m.group)
+          return (
+            <VariantGrid
+              key={m.group}
+              parent={parent}
+              entries={rows}
+              items={options.items}
+              problems={shared.problems}
+              onChange={(changed) => onChange(materials.map((x) => changed.find((c) => c.key === x.key) ?? x))}
+              onRemove={() => onChange(materials.filter((x) => x.group !== m.group))}
+            />
+          )
+        }
         const it = options.items.find((x) => x.id === m.itemId)
         if (!it) return null
         const qty = m.lots.reduce((n, l) => n + Number(l.qty || 0), 0)
@@ -728,6 +761,155 @@ function Toolbar({ icon: Icon, title, hint, footer, children }: { icon: LucideIc
 }
 
 /** A card's own totals, at its top right: pieces, and what they are worth. */
+/**
+ * A parent's variants as one grid (30 Nov 2026): its first parameter down
+ * (colour), its second across (size), a quantity in each cell, and a rate
+ * for each row — every cell still its own variant, its own stock and its own
+ * line. A cell left empty is simply not entered. With one parameter, a list.
+ */
+function VariantGrid({
+  parent,
+  entries,
+  items,
+  problems,
+  onChange,
+  onRemove,
+}: {
+  parent: MaterialOption | undefined
+  entries: Material[]
+  items: MaterialOption[]
+  problems: Map<string, string[]>
+  onChange: (changed: Material[]) => void
+  onRemove: () => void
+}) {
+  const cells = entries.map((m) => ({ m, it: items.find((x) => x.id === m.itemId) })).filter((c): c is { m: Material; it: MaterialOption } => !!c.it)
+  // The parameters, in their order, and each one's values as the variants have them.
+  const params: Array<{ id: string; name: string; values: Array<{ id: string; name: string; order: number }> }> = []
+  for (const { it } of cells) {
+    for (const v of it.values ?? []) {
+      let p = params.find((x) => x.id === v.parameterId)
+      if (!p) params.push((p = { id: v.parameterId, name: v.parameter, values: [] }))
+      if (!p.values.some((x) => x.id === v.valueId)) p.values.push({ id: v.valueId, name: v.value, order: v.order })
+    }
+  }
+  for (const p of params) p.values.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+  const [down, across] = params
+  const valueOf = (it: MaterialOption, pid: string | undefined) => it.values?.find((v) => v.parameterId === pid)?.valueId
+  const cellOf = (rowId: string, colId?: string) => cells.find(({ it }) => valueOf(it, down?.id) === rowId && (!across || valueOf(it, across.id) === colId))
+  const unit = parent?.unit ?? cells[0]?.it.unit ?? ''
+  const decimals = (parent?.decimals ?? cells[0]?.it.decimals ?? 0) > 0
+  const setLot = (m: Material, change: Partial<Lot>) => onChange([{ ...m, lots: [{ ...m.lots[0], ...change }, ...m.lots.slice(1)] }])
+  // A row's rate is every cell's in it.
+  const rowCells = (rowId: string) => cells.filter(({ it }) => valueOf(it, down?.id) === rowId)
+  const setRowRate = (rowId: string, rate: string) => onChange(rowCells(rowId).map(({ m }) => ({ ...m, lots: [{ ...m.lots[0], rate }, ...m.lots.slice(1)] })))
+  const qtyOf = (m: Material) => Number(m.lots[0]?.qty || 0)
+  const pieces = cells.reduce((n, { m }) => n + qtyOf(m), 0)
+  const value = cells.reduce((n, { m }) => n + qtyOf(m) * Number(m.lots[0]?.rate || 0), 0)
+  const filled = cells.filter(({ m }) => qtyOf(m) > 0).length
+  const gridProblems = cells.flatMap(({ m }) => m.lots.flatMap((l) => problems.get(l.key) ?? []))
+
+  const qtyBox = (m: Material, label: string) => (
+    <StepInput
+      className="form-input h-9 w-full min-w-20 text-right"
+      value={m.lots[0]?.qty ?? ''}
+      decimals={decimals}
+      onValueChange={(v) => setLot(m, { qty: v })}
+      placeholder="—"
+      aria-label={label}
+    />
+  )
+  const rateBox = (rowId: string, label: string) => {
+    const first = rowCells(rowId)[0]?.m.lots[0]?.rate ?? ''
+    return (
+      <div className="relative">
+        <span className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs">₹</span>
+        <StepInput className="form-input h-9 w-full min-w-24 pl-6 text-right" value={first} decimals onValueChange={(v) => setRowRate(rowId, v)} placeholder="Rate" aria-label={label} />
+      </div>
+    )
+  }
+
+  return (
+    <Block
+      label={`Item ${parent?.code ?? ''}`}
+      title={
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="text-foreground text-base font-semibold leading-tight">{parent?.name ?? cells[0]?.it.name}</span>
+            <span className="bg-primary/10 rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold text-teal-400">{parent?.code}</span>
+            <span className="badge-info">{cells.length} variants</span>
+          </div>
+          <div className="text-muted-foreground mt-0.5 text-xs">
+            {params.map((p) => p.name).join(' × ')} · counted in {unit || '—'} · {filled} of {cells.length} entered · each cell is its own variant and stock
+          </div>
+        </div>
+      }
+      totals={<BlockTotals pieces={pieces} value={value} unit={unit} />}
+      problems={gridProblems.length ? gridProblems : undefined}
+      onRemove={onRemove}
+    >
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-muted-foreground text-xs">
+              <th className="px-2 py-1.5 text-left font-medium">{down?.name ?? 'Variant'}</th>
+              {across ? (
+                across.values.map((c) => (
+                  <th key={c.id} className="px-2 py-1.5 text-right font-medium">
+                    {c.name}
+                  </th>
+                ))
+              ) : (
+                <th className="px-2 py-1.5 text-right font-medium">Quantity ({unit})</th>
+              )}
+              <th className="px-2 py-1.5 text-right font-medium">Rate per {unit || 'unit'}</th>
+              <th className="px-2 py-1.5 text-right font-medium">Value</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(down?.values ?? []).map((r) => {
+              const row = rowCells(r.id)
+              const rowValue = row.reduce((n, { m }) => n + qtyOf(m) * Number(m.lots[0]?.rate || 0), 0)
+              return (
+                <tr key={r.id} className="border-border border-t">
+                  <td className="text-foreground px-2 py-1.5 font-medium whitespace-nowrap">{r.name}</td>
+                  {across ? (
+                    across.values.map((c) => {
+                      const cell = cellOf(r.id, c.id)
+                      return (
+                        <td key={c.id} className="px-1.5 py-1.5" title={cell?.it.code}>
+                          {cell ? qtyBox(cell.m, `${r.name} ${c.name}: quantity`) : <span className="text-muted-foreground block text-center text-xs" title="No variant in this colour and size">·</span>}
+                        </td>
+                      )
+                    })
+                  ) : (
+                    <td className="px-1.5 py-1.5">{row[0] ? qtyBox(row[0].m, `${r.name}: quantity`) : null}</td>
+                  )}
+                  <td className="px-1.5 py-1.5">{rateBox(r.id, `${r.name}: rate`)}</td>
+                  <td className="text-foreground px-2 py-1.5 text-right font-semibold tabular-nums">{rowValue ? money(rowValue) : <span className="text-muted-foreground font-normal">—</span>}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+          {across && (
+            <tfoot>
+              <tr className="border-border text-muted-foreground border-t text-xs">
+                <td className="px-2 py-1.5">Total</td>
+                {across.values.map((c) => (
+                  <td key={c.id} className="px-2 py-1.5 text-right tabular-nums">
+                    {num(cells.filter(({ it }) => valueOf(it, across.id) === c.id).reduce((n, { m }) => n + qtyOf(m), 0)) || '—'}
+                  </td>
+                ))}
+                <td />
+                <td className="text-foreground px-2 py-1.5 text-right font-semibold tabular-nums">{money(value)}</td>
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </Block>
+  )
+}
+
 function BlockTotals({ pieces, value, unit = 'pcs' }: { pieces: number; value: number; unit?: string }) {
   if (!pieces) return <span className="text-muted-foreground text-xs">Nothing entered</span>
   return (

@@ -943,7 +943,7 @@ router.get('/item-categories/:id/parameters', requirePermission(MODULE, 'view'),
  * parameter its items' variants already vary by stays: removing it would
  * leave them with a colour or size nobody can pick again.
  */
-router.put('/item-categories/:id/parameters', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+router.patch('/item-categories/:id/parameters', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const body = z.object({ parameterIds: z.array(z.string().min(1)).max(10) }).parse(req.body ?? {})
   const cat = await prisma.itemCategory.findUnique({ where: { id: req.params.id }, include: { parameters: true } })
   if (!cat) throw new AppError('That category does not exist.', 404, 'NOT_FOUND')
@@ -2122,6 +2122,8 @@ router.use(
       parent: true,
       department: { select: { id: true, name: true } },
       children: { include: { department: { select: { id: true, name: true } } } },
+      // The colours and sizes its items come in (lib/variants), shown beside it.
+      parameters: { orderBy: { sortOrder: 'asc' }, select: { parameter: { select: { id: true, name: true, code: true } } } },
     },
   }),
 )

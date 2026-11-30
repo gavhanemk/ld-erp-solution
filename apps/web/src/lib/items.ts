@@ -14,14 +14,16 @@ import { fetchEveryPage } from '@/lib/export'
 export interface ShadeFields {
   designNo?: string | null
   color?: string | null
+  /** A variant's size, from the Parameter Master (30 Nov 2026). */
+  size?: string | null
   /** Set on a finished good, whose colour is already in its name. */
   styleId?: string | null
 }
 
-/** "Design No: 120 · Colour: Navy"; a thread "Colour: White"; '' for anything else. */
+/** "Design No: 120 · Colour: Navy"; a thread "Colour: White"; a variant "Colour: Black · Size: 24L"; '' for anything else. */
 export function itemShade(i: ShadeFields | null | undefined): string {
   if (!i || i.styleId) return ''
-  return [i.designNo ? `Design No: ${i.designNo}` : null, i.color ? `Colour: ${i.color}` : null]
+  return [i.designNo ? `Design No: ${i.designNo}` : null, i.color ? `Colour: ${i.color}` : null, i.size ? `Size: ${i.size}` : null]
     .filter(Boolean)
     .join(' · ')
 }

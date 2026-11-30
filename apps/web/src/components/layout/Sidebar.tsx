@@ -64,6 +64,7 @@ export const navItems: NavItem[] = [
     children: [
       { label: 'Items & Products', href: '/masters/items' },
       { label: 'Item Categories', href: '/masters/item-categories' },
+      { label: 'Parameters', href: '/masters/parameters' },
       { label: 'HSN / SAC Codes', href: '/masters/hsn-codes' },
       { label: 'Units of Measure', href: '/masters/units' },
       { label: 'Expense Heads', href: '/masters/expense-heads' },

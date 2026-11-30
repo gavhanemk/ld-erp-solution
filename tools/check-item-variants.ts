@@ -78,7 +78,7 @@ async function main() {
   // ── A category of its own, with Colour and Size ──
   const raw = await prisma.itemCategory.findFirst({ where: { parentId: null, itemGroup: 'RAW_MATERIALS' }, select: { id: true } })
   const cat = await prisma.itemCategory.create({ data: { name: `ZZTEST Buttons ${run}`, parentId: raw!.id, itemGroup: 'RAW_MATERIALS' } })
-  const setParams = await call('PUT', `/masters/item-categories/${cat.id}/parameters`, { parameterIds: [colour.id, size.id] })
+  const setParams = await call('PATCH', `/masters/item-categories/${cat.id}/parameters`, { parameterIds: [colour.id, size.id] })
   check('a category is given Colour and Size', okay(setParams) && setParams.body?.data?.effective?.length === 2, setParams.body)
   const uom = await prisma.uOM.findFirst({ where: { symbol: { in: ['pcs', 'PCS', 'Pcs'] } }, select: { id: true } })
   const parentRes = await call('POST', '/masters/items', { name: `ZZTEST Button ${run}`, uomId: uom!.id, categoryId: cat.id, standardRate: 2.5 })
@@ -136,7 +136,7 @@ async function main() {
   check('editing a variant keeps its colour and size', okay(variantEdit) && tealAfterEdit?.color === `ZZTEST Teal Blue ${run}` && tealAfterEdit?.size === s1.name, [variantEdit.body?.message, tealAfterEdit])
 
   // ── Protections ──
-  const strip = await call('PUT', `/masters/item-categories/${cat.id}/parameters`, { parameterIds: [colour.id] })
+  const strip = await call('PATCH', `/masters/item-categories/${cat.id}/parameters`, { parameterIds: [colour.id] })
   check("a category's parameter its variants use cannot be taken away", strip.status === 409, strip.body?.message)
   const usedValue = await call('DELETE', `/masters/parameter-values/${c1.id}`)
   check('a value on variants is kept (switch it off instead)', usedValue.status === 409, usedValue.body?.message)
@@ -145,7 +145,11 @@ async function main() {
   const late = await call('POST', `/masters/items/${plainRes.body?.data?.id}/variants`, { values: { [colour.id]: [c2.id], [size.id]: [s2.id] } })
   check('an item that already has stock cannot become a parent', late.status === 409, late.body?.message)
 
-  console.log(`\n${pass} passed, ${fail} failed — ZZTEST data stays on the demo (run ${run})`)
+  // Its values and category switched off, so the demo's lists stay readable; the variants keep their history.
+  for (const v of [c1, c2, s1, s2]) await call('PATCH', `/masters/parameter-values/${v.id}`, { isActive: false })
+  await call('PATCH', `/masters/item-categories/${cat.id}`, { isActive: false })
+
+  console.log(`\n${pass} passed, ${fail} failed — ZZTEST data stays on the demo, switched off (run ${run})`)
   if (fail) process.exitCode = 1
 }
 

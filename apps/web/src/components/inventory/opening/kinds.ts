@@ -88,6 +88,11 @@ export interface MaterialOption extends ShadeFields {
   /** Its usual package, and what one holds, when the item says. */
   packType?: string | null
   perPack?: number | null
+  /** A variant's parent (30 Nov 2026); on a parent, how many variants it has: its stock is theirs. */
+  parentItemId?: string | null
+  variants?: number
+  /** A variant's colour, size… from the Parameter Master, in the parameters' order. */
+  values?: Array<{ parameterId: string; parameter: string; parameterOrder: number; valueId: string; value: string; order: number }>
 }
 export interface FormOptions {
   processes: Array<{ id: string; name: string; floor: string | null }>

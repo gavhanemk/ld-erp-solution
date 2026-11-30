@@ -547,7 +547,11 @@ function AddOpeningStock() {
                 </p>
                 {built.lines.length > 0 && (
                   <dl className="flex items-center gap-5 text-sm" aria-label="Entry summary">
-                    <Stat label={kind === 'RM' ? 'Materials' : kind === 'FA' ? 'Assets' : 'Styles'} value={String(kind === 'RM' || kind === 'FA' ? draft.materials.length : draft.garments.length)} />
+                    <Stat
+                      label={kind === 'RM' ? 'Materials' : kind === 'FA' ? 'Assets' : 'Styles'}
+                      // A parent's grid of variants is one material.
+                      value={String(kind === 'RM' || kind === 'FA' ? new Set(draft.materials.map((m) => m.group ?? m.key)).size : draft.garments.length)}
+                    />
                     <Stat label="Lines" value={String(built.lines.length)} />
                     {kind !== 'RM' && <Stat label="Pieces" value={num(built.pieces)} />}
                     <Stat label="Stock value" value={money(built.value)} />

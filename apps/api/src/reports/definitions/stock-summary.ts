@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client'
-import type { Panel, ReportDefinition } from '../types'
+import type { Panel, ReportDefinition, ReportFilter } from '../types'
 import { itemShadeText } from '../../lib/fabric'
 import { round2, sumByItem, topWithRest } from './shared'
 import {
@@ -40,6 +40,11 @@ import {
  * for, not only the rows that fit on the register.
  */
 
+/** A variant's size (30 Nov 2026), as the Parameter Master names it. */
+const sizeFilter: ReportFilter = { key: 'size', label: 'Size', type: 'text', help: 'Part of a size' }
+/** An item, or a parent with every one of its colours and sizes. */
+const variantsFilter: ReportFilter = { key: 'parentItemId', label: 'Item & its variants', type: 'select', optionsFrom: 'items', wide: true, help: 'Pick an item; a parent brings all its variants' }
+
 /** Stores whose stock is never free to use: nothing is issued from them, or it is already in work. */
 const NOT_FREE = ['QC_HOLD', 'REJECTED', 'SCRAP', 'TRANSIT', 'SAMPLE', 'WIP', 'JOB_WORK']
 
@@ -63,7 +68,7 @@ export const stockSummary: ReportDefinition = {
   title: 'Stock Summary',
   description:
     'Stock on hand item by item and store by store, on any date — good, B-grade and rejected apart, what is reserved, what is free, average rate and value.',
-  filters: [asOnFilter, warehouseFilter, categoryFilter, itemKindFilter, brandShareFilter, designNoFilter, colourFilter, costCentreFilter, ownershipFilter],
+  filters: [asOnFilter, warehouseFilter, categoryFilter, itemKindFilter, variantsFilter, brandShareFilter, designNoFilter, colourFilter, sizeFilter, costCentreFilter, ownershipFilter],
   columns: [
     { key: 'category', label: 'Category', type: 'text', width: 18 },
     { key: 'subCategory', label: 'Sub-category', type: 'text', width: 18 },
@@ -72,6 +77,8 @@ export const stockSummary: ReportDefinition = {
     // A fabric's design and colour, or a finished good's colour, from the item.
     { key: 'designNo', label: 'Design No.', type: 'text', width: 12 },
     { key: 'colour', label: 'Colour', type: 'text', width: 12 },
+    // A variant's size (Parameter Master); its code is the variant's own, parent/colour-size.
+    { key: 'size', label: 'Size', type: 'text', width: 8 },
     { key: 'store', label: 'Store', type: 'text', width: 18 },
     // Whose share (multi-brand phase 5): a brand's earmark, or Central. The rows of one item and store add up to its stock.
     { key: 'brand', label: 'Brand Share', type: 'text', width: 14 },
@@ -111,6 +118,8 @@ export const stockSummary: ReportDefinition = {
     const share = shareAsked(params)
     const design = partOf(params.designNo)
     const colour = partOf(params.colour)
+    const size = partOf(params.size)
+    const parent = params.parentItemId || null
     // A cost centre's stock is what is on its floor and on the floors of the departments under it.
     const centreIds = params.departmentId ? centres.under(params.departmentId) : null
 
@@ -121,6 +130,7 @@ export const stockSummary: ReportDefinition = {
         itemName: string
         designNo: string | null
         colour: string | null
+        size: string | null
         styleId: string | null
         categoryId: string
         type: string
@@ -142,7 +152,7 @@ export const stockSummary: ReportDefinition = {
       }>
     >`
       SELECT i.id AS "itemId", i.code AS "itemCode", i.name AS "itemName", i."categoryId", i.type::text AS type,
-             i."designNo", i.color AS colour, i."styleId",
+             i."designNo", i.color AS colour, i.size, i."styleId",
              u.symbol AS uom, w.id AS "warehouseId", w.name AS store,
              s.ownership::text AS ownership, cust.name AS owner, s."brandId", b.name AS brand,
              SUM(s."inQty" - s."outQty")::float8 AS qty,
@@ -166,8 +176,10 @@ export const stockSummary: ReportDefinition = {
         AND (${share === undefined} OR s."brandId" IS NOT DISTINCT FROM ${share ?? null}::text)
         AND (${design}::text IS NULL OR i."designNo" ILIKE ${design})
         AND (${colour}::text IS NULL OR i.color ILIKE ${colour})
+        AND (${size}::text IS NULL OR i.size ILIKE ${size})
+        AND (${parent}::text IS NULL OR i.id = ${parent} OR i."parentItemId" = ${parent})
         AND (${centreIds}::text[] IS NULL OR w."departmentId" = ANY(${centreIds}::text[]))
-      GROUP BY i.id, i.code, i.name, i."categoryId", i.type, i."designNo", i.color, i."styleId", u.symbol, w.id, w.name, w.kind, w.purpose, w."departmentId", s.ownership, cust.name, s."brandId", b.name
+      GROUP BY i.id, i.code, i.name, i."categoryId", i.type, i."designNo", i.color, i.size, i."styleId", u.symbol, w.id, w.name, w.kind, w.purpose, w."departmentId", s.ownership, cust.name, s."brandId", b.name
       HAVING ABS(SUM(s."inQty" - s."outQty")) > 0.0005
       ORDER BY i.name, i.code, w.name, b.name NULLS FIRST
     `
@@ -197,9 +209,10 @@ export const stockSummary: ReportDefinition = {
         item: r.itemName,
         designNo: r.designNo ?? '',
         colour: r.colour ?? '',
+        size: r.size ?? '',
         // The words a chart or summary line names the item with. A finished
         // good's colour is in its name already, so it is left out here.
-        itemShade: itemShadeText({ designNo: r.designNo, color: r.colour, styleId: r.styleId }),
+        itemShade: itemShadeText({ designNo: r.designNo, color: r.colour, size: r.size, styleId: r.styleId }),
         store: r.store,
         brand: own ? (r.brand ?? 'Central') : '',
         owner: own ? 'Ours' : (r.owner ?? 'Customer'),
