@@ -1,4 +1,5 @@
-import type { ReportDefinition } from './types'
+import type { ReportDefinition, ReportParams } from './types'
+import { resolveSection, type ResolvedReport } from './sections'
 import { purchaseRegister } from './definitions/purchase-register'
 import { supplierOutstanding } from './definitions/supplier-outstanding'
 import { goodsReceiptRegister } from './definitions/goods-receipt-register'
@@ -9,26 +10,9 @@ import { purchasesByItem } from './definitions/purchases-by-item'
 import { grnQcRegister } from './definitions/grn-qc'
 import { tdsRegister } from './definitions/tds-register'
 import { SALES_REPORTS } from './definitions/sales'
-import { stockSummary } from './definitions/stock-summary'
-import { fabricStock } from './definitions/fabric-stock'
-import { inventoryMatrix } from './definitions/inventory-matrix'
-import { stockMovement } from './definitions/stock-movement'
-import { itemStockLedger } from './definitions/item-stock-ledger'
-import { reorderStatus } from './definitions/reorder-status'
-import { stockAgeing } from './definitions/stock-ageing'
-import { materialConsumption } from './definitions/material-consumption'
-import { requisitionFulfilment } from './definitions/requisition-fulfilment'
-import { jobWorkPending } from './definitions/job-work-pending'
-import { jobWorkOrders } from './definitions/job-work-orders'
-import { itc04Sent } from './definitions/itc04-sent'
-import { itc04Received } from './definitions/itc04-received'
-import { customerMaterialStock } from './definitions/customer-material-stock'
-import { stockCountVariance } from './definitions/stock-count-variance'
-import { stockReconciliation } from './definitions/stock-reconciliation'
+import { INVENTORY_REPORTS } from './definitions/inventory-reports'
 import { wipReconciliation } from './definitions/wip-reconciliation'
 import { costCentreExpenses, expenseAllocationRegister, unallocatedEntries } from './definitions/accounts-dimensions'
-import { packetBalances } from './definitions/packet-balances'
-import { fifoExceptions } from './definitions/fifo-exceptions'
 
 /**
  * Every report the ERP knows about.
@@ -52,41 +36,59 @@ export const REPORTS: ReportDefinition[] = [
   supplierOutstanding,
   noteRegister,
   tdsRegister,
-  // Inventory
-  stockSummary,
-  inventoryMatrix,
-  fabricStock,
-  stockMovement,
-  itemStockLedger,
-  reorderStatus,
-  stockAgeing,
-  materialConsumption,
-  requisitionFulfilment,
-  jobWorkPending,
-  jobWorkOrders,
-  itc04Sent,
-  itc04Received,
-  customerMaterialStock,
-  stockCountVariance,
-  stockReconciliation,
+  // Inventory — nine (30 Nov 2026), from eighteen: a subject answered from
+  // two sides is one report with a tab for each (definitions/inventory-reports.ts).
+  ...INVENTORY_REPORTS,
   wipReconciliation,
   unallocatedEntries,
   costCentreExpenses,
   expenseAllocationRegister,
-  packetBalances,
-  fifoExceptions,
   ...SALES_REPORTS,
 ]
 
-/** Reports folded into another, so a saved link or bookmark still opens. */
-const FOLDED_INTO: Record<string, string> = {
-  'grn-against-bill': 'goods-receipt-register',
-  'qc-rejections': 'grn-qc-register',
-  'pending-po-items': 'purchase-order-status',
-  'expense-register': 'purchases-by-item',
+/**
+ * Reports folded into another, so a saved link, a bookmark or a check that
+ * calls one by its old name still opens it: on its tab, with what it always
+ * showed asked for (Fabric Stock is Stock Summary's fabric).
+ */
+const FOLDED_INTO: Record<string, { id: string; section?: string; params?: ReportParams }> = {
+  'grn-against-bill': { id: 'goods-receipt-register' },
+  'qc-rejections': { id: 'grn-qc-register' },
+  'pending-po-items': { id: 'purchase-order-status' },
+  'expense-register': { id: 'purchases-by-item' },
+  'fabric-stock': { id: 'stock-summary', params: { kind: 'FABRIC' } },
+  'fifo-exceptions': { id: 'stock-movement', section: 'fifo' },
+  'packet-balances': { id: 'item-stock-ledger', section: 'packets' },
+  'stock-ageing': { id: 'stock-ageing-reorder', section: 'ageing' },
+  'reorder-status': { id: 'stock-ageing-reorder', section: 'reorder' },
+  'requisition-fulfilment': { id: 'material-consumption', section: 'fulfilment' },
+  'job-work-pending': { id: 'job-work-reconciliation', section: 'job-workers' },
+  'customer-material-stock': { id: 'job-work-reconciliation', section: 'customer-material' },
+  'job-work-orders': { id: 'job-work-reconciliation', section: 'customer-orders' },
+  'stock-count-variance': { id: 'stock-audit', section: 'count' },
+  'stock-reconciliation': { id: 'stock-audit', section: 'checks' },
+  'itc04-sent': { id: 'itc04', section: 'table-4' },
+  'itc04-received': { id: 'itc04', section: 'table-5a' },
 }
 
+/** Where an old report's link now lands, for the screen to move its address there. */
+export const FOLDED_LINKS = FOLDED_INTO
+
+/** The report a link names — its own, or the one it was folded into. */
 export function findReport(id: string): ReportDefinition | undefined {
-  const wanted = FOLDED_INTO[id] ?? id
+  const wanted = FOLDED_INTO[id]?.id ?? id
   return REPORTS.find((r) => r.id === wanted)
+}
+
+/**
+ * The report a link names, on the tab it asks for: an old report's name
+ * opens its tab, with the filters it always had, unless the link says
+ * otherwise.
+ */
+export function openReport(id: string, params: ReportParams): ResolvedReport | undefined {
+  const folded = FOLDED_INTO[id]
+  const top = REPORTS.find((r) => r.id === (folded?.id ?? id))
+  if (!top) return undefined
+  const asked = folded ? { ...folded.params, ...params, section: params.section ?? folded.section } : params
+  return resolveSection(top, asked)
 }

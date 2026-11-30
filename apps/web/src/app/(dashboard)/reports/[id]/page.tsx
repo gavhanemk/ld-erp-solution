@@ -24,8 +24,24 @@ interface Column {
   badgeTones?: Record<string, Tone>
 }
 
+/** One tab of a report that has several, with its own filters. */
+interface Section {
+  key: string
+  label: string
+  description: string
+  filters: Filter[]
+}
+
 interface RunResult {
-  report: { id: string; title: string; description: string }
+  report: {
+    id: string
+    /** What prints: the report's name and, for a tab, the tab's. */
+    title: string
+    /** The report's own name, heading the page above its tabs. */
+    reportTitle?: string
+    description: string
+    section?: { key: string; label: string; description: string } | null
+  }
   periodLabel: string
   appliedFilters: RegisterData['appliedFilters']
   /** The KPI Summary tab. Absent on a report that has none. */
@@ -44,6 +60,8 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
   const search = useSearchParams()
 
   const [filters, setFilters] = useState<Filter[]>([])
+  /** The report's tabs, for one made of several (30 Nov 2026); empty for the rest. */
+  const [sections, setSections] = useState<Section[]>([])
   /*
    * Seeded from the address, so a link to a filtered report — the way back
    * from its printed page, or a refresh — opens on the same question rather
@@ -93,13 +111,28 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
             id: string
             module: string
             filters: Filter[]
+            sections?: Section[]
           }>
+          folded?: Record<string, { id: string; section?: string; params?: Record<string, string> }>
         }>('/reports')
+        // An old report's link: on to the report and tab it became, with what it always showed.
+        const moved = res.folded?.[id]
+        if (moved) {
+          const q = new URLSearchParams({ ...moved.params, ...Object.fromEntries(search.entries()) })
+          if (moved.section && !q.get('section')) q.set('section', moved.section)
+          // A fresh load, so the tab's filters start from the address and not from the old report's.
+          window.location.replace(`/reports/${moved.id}?${q}`)
+          return
+        }
         const mine = res.data.find((r) => r.id === id)
         setModule(mine?.module ?? null)
-        setFilters(mine?.filters ?? [])
+        const tabs = mine?.sections ?? []
+        setSections(tabs)
+        const tab = tabs.find((s) => s.key === search.get('section')) ?? tabs[0]
+        setFilters(tab?.filters ?? mine?.filters ?? [])
 
-        const needed = [...new Set((mine?.filters ?? []).map((f) => f.optionsFrom).filter(Boolean))]
+        const every = tabs.length ? tabs.flatMap((s) => s.filters) : (mine?.filters ?? [])
+        const needed = [...new Set(every.map((f) => f.optionsFrom).filter(Boolean))]
         const loaded: Record<string, FilterOption[]> = {}
         await Promise.all(
           needed.map(async (resource) => {
@@ -121,9 +154,10 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
                   .sort((a, b) => a.name.localeCompare(b.name) || a.sub.localeCompare(b.sub))
                 return
               }
+              // Brands are our own (a customer's brand holds no share of our stock).
               const list = await masterResource<{ id: string; name: string }>(
                 resource as string
-              ).list({ limit: 500 })
+              ).list({ limit: 500, ...(resource === 'brands' ? { own: 'true' } : {}) })
               loaded[resource as string] = [...list.data].sort((a, b) =>
                 a.name.localeCompare(b.name)
               )
@@ -139,11 +173,11 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
     })()
   }, [id])
 
-  const run = useCallback(async () => {
+  const run = useCallback(async (with_?: Record<string, string>) => {
     setLoading(true)
     setError(null)
     const asked = Object.fromEntries(
-      Object.entries(values).filter(([, v]) => v)
+      Object.entries(with_ ?? values).filter(([, v]) => v)
     ) as Record<string, string>
     try {
       const res = await api.get<{ data: RunResult }>(
@@ -169,6 +203,24 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
   const showTab = (tab: 'summary' | 'report') => {
     setView(tab)
     keepAddress(ranWith, tab)
+  }
+
+  /*
+   * Another tab of the same report: its own filters, keeping the choices the
+   * two tabs share — the store, the category, the period — and run at once,
+   * so the figures on screen are always the tab's.
+   */
+  const currentSection = values.section ?? sections[0]?.key
+  const openSection = (key: string) => {
+    const tab = sections.find((s) => s.key === key)
+    if (!tab || key === currentSection) return
+    const keys = new Set(tab.filters.map((f) => f.key))
+    const next: Record<string, string> = { section: key }
+    for (const [k, v] of Object.entries(values)) if (v && keys.has(k)) next[k] = v
+    setFilters(tab.filters)
+    setValues(next)
+    setResult(null)
+    void run(next)
   }
 
   // Runs once on arrival with no filters, so the screen is never empty.
@@ -206,8 +258,8 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
           >
             <ArrowLeft size={13} /> {module ? `${MODULE_WORDS[module] ?? module} reports` : 'All reports'}
           </Link>
-          <h1 className="page-title mt-1">{result?.report.title ?? 'Report'}</h1>
-          {result && <p className="page-subtitle hidden sm:block">{result.report.description}</p>}
+          <h1 className="page-title mt-1">{result?.report.reportTitle ?? result?.report.title ?? 'Report'}</h1>
+          {result && !sections.length && <p className="page-subtitle hidden sm:block">{result.report.description}</p>}
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <button className="btn-ghost" onClick={() => void run()} disabled={loading}>
@@ -239,6 +291,39 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
       {message && (
         <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3">
           <p className="text-sm text-emerald-400">{message}</p>
+        </div>
+      )}
+
+      {/* A report made of tabs: one per side of its subject, each its own register. */}
+      {sections.length > 1 && (
+        <div className="space-y-2">
+          <div className="border-border overflow-x-auto border-b" role="tablist" aria-label="Parts of this report">
+            <div className="flex min-w-max gap-1">
+              {sections.map((s) => {
+                const on = s.key === currentSection
+                return (
+                  <button
+                    key={s.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={on}
+                    disabled={loading && !on}
+                    onClick={() => openSection(s.key)}
+                    className={`-mb-px border-b-2 px-3 py-2 text-sm whitespace-nowrap transition-colors ${
+                      on
+                        ? 'border-primary text-foreground font-medium'
+                        : 'text-muted-foreground hover:text-foreground border-transparent'
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+          <p className="text-muted-foreground text-sm">
+            {sections.find((s) => s.key === currentSection)?.description}
+          </p>
         </div>
       )}
 

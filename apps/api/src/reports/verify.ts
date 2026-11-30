@@ -36,6 +36,7 @@
 import { writeFileSync } from 'node:fs'
 import { prisma } from '@ld-erp/database'
 import { REPORTS } from './registry'
+import { everyTab } from './sections'
 import { ROW_CAP, type ReportDefinition, type ReportResult } from './types'
 import { periodLabel } from './definitions/shared'
 import { buildWorkbook } from './workbook'
@@ -307,7 +308,7 @@ async function main() {
     process.exit(1)
   }
 
-  for (const def of REPORTS) {
+  for (const def of everyTab(REPORTS)) {
     const params = {}
     const result = await prisma.$transaction(
       async (tx) => def.run({ prisma, tx, params, rowCap: ROW_CAP }),
