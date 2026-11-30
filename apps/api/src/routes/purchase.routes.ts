@@ -7,7 +7,7 @@ import type { PackType, Prisma } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
 import { fitsPlaces, placesMessage, priceDocument, qtyPlaces, type ChargeGstMode, type GstSplit, type TaxByRate } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
-import { requirePermission, type AuthRequest } from '../middleware/auth'
+import { isAdmin, requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { expenseLinesWithoutDepartment, postWithin } from '../services/accounts/posting.service'
 import { nextDocumentNumber, seriesFor } from '../lib/docNumber'
@@ -2166,6 +2166,12 @@ router.patch(
  * 27 Nov 2026): it has been with the supplier — sent, even if put back to
  * Draft since — so it is cancelled instead, stays on record and keeps its
  * number for good; or a document points at it, which deleting would cut loose.
+ *
+ * One exception (the owner's decision of 30 Nov 2026): an admin may delete an
+ * order the supplier has had once it is cancelled — a mistaken order called
+ * off at once — as long as nothing was received, billed or noted against it.
+ * Its number is still never given back (see deleteOrderForGood). Returns
+ * whether it was sent, for that.
  */
 async function refuseIfUndeletable(
   order: {
@@ -2177,13 +2183,17 @@ async function refuseIfUndeletable(
     _count: { grns: number; invoices: number; purchaseNotes: number }
   },
   from: 'list' | 'bin',
+  admin: boolean,
 ) {
   const number = shownNumber(order.poNumber)
-  if (!neverSent(order) || (await sentInHistory(prisma, [order.id])).has(order.id)) {
+  const sent = !neverSent(order) || (await sentInHistory(prisma, [order.id])).has(order.id)
+  if (sent && !(admin && order.status === 'CANCELLED')) {
     throw new AppError(
-      from === 'list'
-        ? `${number} was sent to the supplier, so it cannot be deleted. Cancel it instead — it stays on record and its number is never used again.`
-        : `${number} was sent to the supplier, so it stays on record and cannot be deleted permanently. Restore it and cancel it instead.`,
+      order.status === 'CANCELLED'
+        ? `${number} went to the supplier before it was cancelled, so only an admin can delete it.`
+        : from === 'list'
+          ? `${number} was sent to the supplier, so it cannot be deleted. Cancel it instead — it stays on record and its number is never used again.`
+          : `${number} was sent to the supplier, so it stays on record and cannot be deleted permanently. Restore it and cancel it instead.`,
       409,
       'PO_SENT',
     )
@@ -2210,6 +2220,7 @@ async function refuseIfUndeletable(
       'PO_HAS_DOCUMENTS',
     )
   }
+  return { sent }
 }
 
 /**
@@ -2218,16 +2229,19 @@ async function refuseIfUndeletable(
  * (they cascade); the files after, best effort, because a file with no row is
  * merely wasted space while a row pointing at a missing file is a broken
  * download. When it carried the last number, the count steps back and the
- * next order takes that number (lib/numberSeries).
+ * next order takes that number (lib/numberSeries) — unless the supplier has
+ * had it (`wasSent`): then the number is never used again, or two different
+ * orders would carry it in two people's records.
  */
 async function deleteOrderForGood(
   req: AuthRequest,
   order: { id: string; poNumber: string; enquiryId: string | null; attachments: Array<{ storagePath: string }> },
+  wasSent = false,
 ) {
   await prisma.$transaction(async (tx) => {
     await tx.purchaseOrder.delete({ where: { id: order.id } })
     // A bin row re-labelled under the earlier rule gave its number back then.
-    if (order.poNumber === shownNumber(order.poNumber)) await stepBackPurchaseOrderNumber(tx, order.poNumber)
+    if (!wasSent && order.poNumber === shownNumber(order.poNumber)) await stepBackPurchaseOrderNumber(tx, order.poNumber)
   })
   // Its enquiry has no order standing on it any more.
   if (order.enquiryId) await syncEnquiryStatus(prisma, order.enquiryId)
@@ -2244,7 +2258,8 @@ async function deleteOrderForGood(
 }
 
 /** What to say once an order is gone for good: who gets its number. */
-async function deletedForGoodMessage(number: string, poDate: Date) {
+async function deletedForGoodMessage(number: string, poDate: Date, wasSent = false) {
+  if (wasSent) return `${number} deleted permanently. Its number is not used again: the supplier has had it.`
   let next: string | null = null
   try {
     next = await peekNextNumber(prisma, await seriesFor(prisma, 'PO', poDate))
@@ -2274,11 +2289,11 @@ router.delete('/orders/:id', requirePermission(MODULE, 'delete'), async (req: Au
     },
   })
   if (!order || order.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
-  await refuseIfUndeletable(order, 'list')
+  const { sent } = await refuseIfUndeletable(order, 'list', isAdmin(req.user))
 
   if (permanent) {
-    await deleteOrderForGood(req, order)
-    res.json({ success: true, message: await deletedForGoodMessage(order.poNumber, order.poDate) })
+    await deleteOrderForGood(req, order, sent)
+    res.json({ success: true, message: await deletedForGoodMessage(order.poNumber, order.poDate, sent) })
     return
   }
 
@@ -2459,9 +2474,9 @@ router.delete(
     if (!order || !order.deletedAt) {
       throw new AppError('That order is not in the recycle bin', 404, 'NOT_IN_BIN')
     }
-    await refuseIfUndeletable(order, 'bin')
-    await deleteOrderForGood(req, order)
-    res.json({ success: true, message: await deletedForGoodMessage(shownNumber(order.poNumber), order.poDate) })
+    const { sent } = await refuseIfUndeletable(order, 'bin', isAdmin(req.user))
+    await deleteOrderForGood(req, order, sent)
+    res.json({ success: true, message: await deletedForGoodMessage(shownNumber(order.poNumber), order.poDate, sent) })
   }
 )
 
