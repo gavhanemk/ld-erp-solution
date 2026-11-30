@@ -166,7 +166,7 @@ export default function BrandStockPage() {
   const card = (active: boolean) => `glass-card p-4 text-left transition-colors hover:border-primary/50 ${active ? 'border-primary ring-2 ring-primary/30' : ''}`
   const onlyBrand = (id: string) => brandIds.length === 1 && brandIds[0] === id
   const pill = (active: boolean) =>
-    `whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${active ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground'}`
+    `whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-medium transition-colors ${active ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground'}`
 
   return (
     <div className="space-y-5">
@@ -234,40 +234,23 @@ export default function BrandStockPage() {
       </div>
 
       <div className="glass-card overflow-hidden p-0">
-        {/* Search, what to show, and the filters, in one bar over the register. */}
-        <div className="border-border space-y-3 border-b px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="bg-field border-field-edge flex min-w-[200px] flex-1 items-center gap-2 rounded-lg border px-3 py-1.5 sm:max-w-sm">
-              <Search size={14} className="text-muted-foreground shrink-0" />
-              <input
-                className="text-foreground placeholder:text-muted-foreground w-full border-0 bg-transparent text-sm outline-none"
-                placeholder="Number, item, MO or challan…"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                aria-label="Search brand stock"
-                data-hotkey="search"
-              />
-            </div>
-            <MultiFilter label="Brand" options={brands.map((b) => ({ value: b.id, label: b.name }))} selected={brandIds} onChange={setBrandIds} />
-            <MultiFilter label="Store" options={stores.map((w) => ({ value: w.id, label: w.name }))} selected={storeIds} onChange={setStoreIds} />
-            {narrowed && (
-              <button
-                type="button"
-                className="text-primary text-xs hover:underline"
-                onClick={() => {
-                  setBrandIds([])
-                  setStoreIds([])
-                  setQ('')
-                }}
-              >
-                Clear filters
-              </button>
-            )}
-            <span className="text-muted-foreground ml-auto text-xs tabular-nums">
-              {total} {total === 1 ? 'record' : 'records'}
-            </span>
+        {/* Search, the filters and what to show, in one row over the register (the owner, 30 Nov 2026). */}
+        <div className="border-border flex flex-wrap items-center gap-2 border-b px-4 py-3">
+          <div className="bg-field border-field-edge flex w-full items-center gap-2 rounded-lg border px-3 py-1.5 sm:w-52">
+            <Search size={14} className="text-muted-foreground shrink-0" />
+            <input
+              className="text-foreground placeholder:text-muted-foreground w-full border-0 bg-transparent text-sm outline-none"
+              placeholder="Number, item, MO…"
+              title="Search by number, item, MO or challan"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              aria-label="Search brand stock"
+              data-hotkey="search"
+            />
           </div>
-          <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5" role="radiogroup" aria-label="Show">
+          <MultiFilter label="Brand" options={brands.map((b) => ({ value: b.id, label: b.name }))} selected={brandIds} onChange={setBrandIds} />
+          <MultiFilter label="Store" options={stores.map((w) => ({ value: w.id, label: w.name }))} selected={storeIds} onChange={setStoreIds} />
+          <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="Show">
             {VIEWS.map((f) => (
               <button key={f.key} type="button" role="radio" aria-checked={view === f.key} className={pill(view === f.key)} onClick={() => setView(f.key)}>
                 {f.label}
@@ -275,6 +258,19 @@ export default function BrandStockPage() {
               </button>
             ))}
           </div>
+          {narrowed && (
+            <button
+              type="button"
+              className="text-primary whitespace-nowrap text-xs hover:underline"
+              onClick={() => {
+                setBrandIds([])
+                setStoreIds([])
+                setQ('')
+              }}
+            >
+              Clear filters
+            </button>
+          )}
         </div>
 
         {loading && !rows.length ? (
@@ -385,11 +381,9 @@ export default function BrandStockPage() {
             <span className="badge-info">Brand</span> set aside for that brand
           </span>
           <span>Only whose stock it is changes, never where it is; each share keeps its own average cost.</span>
-          {total > rows.length && (
-            <span className="ml-auto">
-              Showing the latest {rows.length} of {total}: pick a brand or search to narrow it.
-            </span>
-          )}
+          <span className="ml-auto whitespace-nowrap tabular-nums">
+            {total > rows.length ? `Showing the latest ${rows.length} of ${total}: pick a brand or search to narrow it` : `${total} ${total === 1 ? 'record' : 'records'}`}
+          </span>
         </div>
       </div>
 
