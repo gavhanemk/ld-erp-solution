@@ -22,6 +22,7 @@ import { jobWorkPending } from './definitions/job-work-pending'
 import { jobWorkOrders } from './definitions/job-work-orders'
 import { itc04Sent } from './definitions/itc04-sent'
 import { itc04Received } from './definitions/itc04-received'
+import { itc04Onward } from './definitions/itc04-onward'
 import { customerMaterialStock } from './definitions/customer-material-stock'
 import { stockCountVariance } from './definitions/stock-count-variance'
 import { stockReconciliation } from './definitions/stock-reconciliation'
@@ -66,6 +67,7 @@ export const REPORTS: ReportDefinition[] = [
   jobWorkOrders,
   itc04Sent,
   itc04Received,
+  itc04Onward,
   customerMaterialStock,
   stockCountVariance,
   stockReconciliation,

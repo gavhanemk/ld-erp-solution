@@ -104,6 +104,8 @@ export const billChargeSchema = z.object({
 const billBase = z.object({
   supplierId: id('a supplier'),
   poId: z.string().optional().nullable(),
+  /** A job worker's processing bill: the job-work challan it is for (29 Nov 2026). */
+  jobWorkChallanId: z.string().optional().nullable(),
   /*
    * The number and date printed on the supplier's own invoice.
    *

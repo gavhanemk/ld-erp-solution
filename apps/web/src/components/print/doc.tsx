@@ -925,6 +925,7 @@ export function DocumentSheet({
   footerNote,
   tagline,
   extraContact,
+  subtitle,
   pageMargin,
   bare = false,
   children,
@@ -938,6 +939,8 @@ export function DocumentSheet({
   extraMeta?: Array<[string, React.ReactNode] | null | false>
   /** Which copy this is — "Original for recipient". */
   copyLabel?: string | null
+  /** A line under the title, in large type: what the document is for ("Job Work — Material Sent for Processing"). */
+  subtitle?: React.ReactNode
   /** A cancelled or closed document says so across the sheet. */
   banner?: React.ReactNode
   /** The number and date are in the document's own party block instead (the purchase order's "To," block). */
@@ -1036,6 +1039,7 @@ export function DocumentSheet({
             <div style={{ fontSize: '21px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '-.01em', lineHeight: 1.1, marginTop: '1px' }}>
               {title}
             </div>
+            {subtitle && <div style={{ fontSize: '13px', fontWeight: 700, lineHeight: 1.25, marginTop: '2px' }}>{subtitle}</div>}
           </div>
           <div style={{ flexShrink: 0, textAlign: 'right' }}>
             {copyLabel && (

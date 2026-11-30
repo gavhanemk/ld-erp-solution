@@ -113,6 +113,7 @@ export function StoreSheet({
   footerNote,
   options,
   copyLabel,
+  subtitle,
   tagline,
   extraContact,
 }: {
@@ -157,6 +158,8 @@ export function StoreSheet({
   options?: React.ReactNode
   /** Which copy this is — "Original for the job worker" — printed over the number. */
   copyLabel?: string | null
+  /** A line under the title, in large type: what the document is for. */
+  subtitle?: React.ReactNode
   /** Letterhead extras, for the tax invoice: a line under the name, more contact rows. */
   tagline?: string | null
   extraContact?: Array<[string, string | null | undefined]>
@@ -171,6 +174,7 @@ export function StoreSheet({
       dateLabel={dateLabel}
       date={date}
       copyLabel={copyLabel}
+      subtitle={subtitle}
       banner={banner}
       hideNumber={Boolean(party)}
       backHref={backHref}

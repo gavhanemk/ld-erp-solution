@@ -65,7 +65,8 @@ const SERIES_TABLES: Record<string, Array<[delegate: string, field: string, wher
   SC: [['stockCount', 'countNumber']],
   CGRN: [['customerGRN', 'grnNumber']],
   CMR: [['customerMaterialReturn', 'returnNumber']],
-  JW: [['jobWorkChallan', 'challanNumber']],
+  // One run shared by the store's challans, the floor's to a vendor and sampling's.
+  JW: [['jobWorkChallan', 'challanNumber'], ['processTransfer', 'transferNumber'], ['sampleJobWork', 'number']],
   JWR: [['jobWorkReturn', 'returnNumber']],
   MO: [['manufacturingOrder', 'moNumber']],
   FGR: [['finishedGoodsReceipt', 'fgrNumber']],

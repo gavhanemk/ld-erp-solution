@@ -139,6 +139,8 @@ export interface PurchaseBill {
   billNumber: string
   supplierId: string
   poId: string | null
+  /** A job worker's processing bill: the job-work challan it is for. */
+  jobWorkChallanId?: string | null
   supplierInvoiceNo: string | null
   supplierInvoiceDate: string | null
   billDate: string
@@ -457,6 +459,7 @@ export function PurchaseBillDialog({
   expense,
   cash,
   fromServiceOrder,
+  forJobWork,
 }: {
   open: boolean
   onClose: () => void
@@ -495,6 +498,12 @@ export function PurchaseBillDialog({
    * to its order line so the order counts the work as done.
    */
   fromServiceOrder?: string | null
+  /**
+   * A job worker's bill for the processing on one job-work challan (29 Nov
+   * 2026): an expense bill from that job worker, tied to the challan — the
+   * job charge, kept apart from the value of the material sent.
+   */
+  forJobWork?: { challanId: string; challanNumber: string; jobWorkerId: string; process: string } | null
 }) {
   const isEdit = Boolean(record)
   // An existing bill with no receipt on any line was booked as an expense,
@@ -503,6 +512,8 @@ export function PurchaseBillDialog({
     Boolean(expense) ||
     Boolean(cash) ||
     Boolean(fromServiceOrder) ||
+    Boolean(forJobWork) ||
+    Boolean(isEdit && record?.jobWorkChallanId) ||
     Boolean(isEdit && record?.lines?.length && record.lines.every((l) => !l.grnLineId))
 
   const [suppliers, setSuppliers] = useState<Option[]>([])
@@ -1179,6 +1190,12 @@ export function PurchaseBillDialog({
    * order line so the order counts the work as done. Once per opening.
    */
   const pulledOrder = useRef<string | null>(null)
+  // A job worker's bill for a challan: the job worker, and a note naming the challan.
+  useEffect(() => {
+    if (!open || record || !forJobWork) return
+    setSupplierId(forJobWork.jobWorkerId)
+    setNotes((n) => n || `Processing (${forJobWork.process}) on ${forJobWork.challanNumber}`)
+  }, [open, record, forJobWork])
   /** Each order's number by its id, for the note when its charges are carried over. */
   const poNumbers = useRef<Map<string, string>>(new Map())
   useEffect(() => {
@@ -1996,6 +2013,7 @@ export function PurchaseBillDialog({
     const payload = {
       supplierId,
       poId: poId || null,
+      jobWorkChallanId: forJobWork?.challanId ?? record?.jobWorkChallanId ?? null,
       supplierInvoiceNo: supplierInvoiceNo.trim(),
       supplierInvoiceDate,
       billDate,
@@ -2241,6 +2259,8 @@ export function PurchaseBillDialog({
               >
                 {isEdit
                   ? `Edit ${record?.billNumber}`
+                  : forJobWork
+                    ? `Job worker's bill for ${forJobWork.challanNumber}`
                   : fromServiceOrder
                       ? `Bill ${serviceOrderNo ?? 'a Service Order'}`
                       : expenseMode
@@ -2250,6 +2270,8 @@ export function PurchaseBillDialog({
               <p className="text-muted-foreground mt-0.5 truncate text-[13px]">
                 {isEdit
                   ? 'A bill can be changed until a payment is made against it'
+                  : forJobWork
+                    ? 'Their processing charges — a service with its own GST, kept apart from the value of the material.'
                   : fromServiceOrder
                       ? 'The order’s open lines are filled in. Bill what the supplier has charged for.'
                       : expenseMode
