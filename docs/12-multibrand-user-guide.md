@@ -114,16 +114,17 @@ An MO gets only the material its plan allows. More than that, or a material the 
 
 ## 4. Inventory Matrix
 
-Reports → Inventory → **Inventory Matrix — Company & Brands**. Like every report, it opens on its **Full Report**: one row for each item and share, where the **Share** column reads "Central" or the brand's name.
+Reports → Inventory → **Inventory Matrix: Company, Brands & Cost Centres**. A store is where stock is, a brand is whose it is, and a cost centre is the department that holds it or used it. Moving stock never changes whose it is. Like every report, it opens on its **Full Report**, and it has three tabs.
 
-- **Filters:** As on (any date), Store, Brand, and What: Everything, Fabric, Thread, Raw materials (all), Semi-finished, Finished goods.
-- **The Summary tab:**
-  - **Headline figures:** Physical stock value, Central stock, Earmarked for brands, Free to use, WIP on floors, In transit.
-  - **Stock value by brand:** the brands run across (Central stock, each brand, Company), and the kinds of stock run down: physical, raw and semi-finished, finished goods, WIP, rejected and held, in transit, reserved, free to use, and issued to open MOs. Central plus the brands always equals the company.
-  - **Each item by brand:** every item, with its design and colour, showing how much is central stock and how much each brand's, then the total. Switch between **Quantity** (in the item's own unit) and **Value ₹**, and search for an item, design or colour.
-- **Export:** PDF / Print, Excel or CSV.
+- **By brand:** one row for each item and share, where the **Share** column reads "Central" or the brand's name.
+  - **Filters:** As on (any date), Brand (with Central stock), Store, Cost centre, Category, and What: Everything, Fabric, Thread, Raw materials (all), Semi-finished, Finished goods.
+  - **The Summary tab:** headline figures (physical stock value, central stock, earmarked for brands, free to use, WIP on floors, in transit); **Stock value by brand**, with Central stock, each brand and Company across; and **Each item by brand**, in quantity or value.
+  - **Free and Reserved** are today's figures, so they are blank for a past date. Free never counts stock on a process floor, at a job worker's or in a sample store.
+- **By cost centre:** what each department **holds** on its own process floor at the end of the period, and what it **consumed** in the period (issued against its requisitions, less what it returned). Stock in stores, finished goods, at job workers, in transit or rejected belongs to no department until it is issued; it has its own lines. A department with others under it (Production over Cutting and Stitching) also shows them rolled up. Every line together is the company's stock, and the tab checks this against the books' closing stock.
+- **Brand × cost centre:** the same figures split by share. The Summary tab has two grids: **Held, by brand** and **Consumed, by brand**.
+- **Export:** PDF / Print, Excel or CSV, tab by tab.
 
-Customers' own material is left out, because it is not ours. A "Shares below nothing" warning means a share went below zero: run Stock Reconciliation (section 8).
+Customers' own material is left out, because it is not ours. A "Shares below nothing" warning means a share went below zero: run Stock Audit & Reconciliation → Ledger checks (section 8).
 
 ## 5. Profit centres and cost centres
 
@@ -182,7 +183,7 @@ The sidebar item "VHAGAR Brand → Brand P&L" is a placeholder for a later scree
 
 ## 8. Checks and controls
 
-- **Stock Reconciliation:** Reports → Inventory → **Stock Reconciliation**.
+- **Ledger checks:** Reports → Inventory → **Stock Audit & Reconciliation** → **Ledger checks** (it was Stock Reconciliation).
   - An empty report means stock, stickers, tags, cartons and holds all agree, share by share.
   - Each finding (Below zero, Value on nothing, Stickers over, Tags over, Cartons over, Holds over) has a **What to do** column.
 - **A voucher's history:** open the voucher (Accounts → Day Book). Its window shows Details, Entries, Narration and **History**.

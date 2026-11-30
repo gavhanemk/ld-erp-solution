@@ -19,6 +19,7 @@ Read them in this order. The first two are compulsory before you write any code.
 | 10 | [Sampling handover](10-sampling-handover.md) | Before you touch sampling. Why it was rebuilt, the decisions it was built to, the flow from tech pack to handover, every action and rule, what it changed in Purchase, Inventory and Masters, how to run and test it, what is left. |
 | 11 | [Multi-brand go-live checklist](11-multibrand-go-live-checklist.md) | Before the multi-brand release goes live, and if it ever has to be rolled back. Test data kept off live, the backup and its proven restore, the migrations in order (with the two branches released alongside), masters, opening stock, re-posting, the rollback build plain `main` cannot replace, and the proven repair for rolling forward again. |
 | 12 | [Multi-brand user guide](12-multibrand-user-guide.md) | For the people using the ERP. Picking the brand, moving stock between brands, extra material for an MO, the Inventory Matrix, cost and profit centres, sharing expenses, the P&L by brand, and the checks and controls. |
+| 13 | [Inventory reports](13-inventory-reports.md) | The nine inventory reports and their tabs, where each old report went, brand vs store vs cost centre, and the sort, columns, pages and document links on every report screen. |
 
 ## The short version
 
