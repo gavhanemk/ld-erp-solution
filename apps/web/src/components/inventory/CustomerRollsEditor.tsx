@@ -63,7 +63,8 @@ export function CustomerRollsEditor({
   /** What the line says was received, for the rolls to add up to. */
   received: number
   unit: string
-  lineNo: number
+  /** The line's number as the receipt shows it: 3, or 3.2 for a colour row under an item. */
+  lineNo: number | string
   /** Puts the rolls' total in the line's received box. */
   onUseTotal: (total: number) => void
 }) {
