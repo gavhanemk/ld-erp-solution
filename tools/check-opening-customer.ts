@@ -233,7 +233,7 @@ async function main() {
   else check('…the same through the Sampling API', okay(viaApi) && (viaApi.body?.data ?? []).length === 2 && !(viaApi.body?.data ?? []).some((i: any) => i.id === parent.id), viaApi.body?.data?.map((i: any) => i.code))
 
   // ── Existing records: every line there before the owner was added is still ours ──
-  const [migrated] = await prisma.$queryRaw<Array<{ at: Date }>>`SELECT finished_at AS at FROM ld_erp._prisma_migrations WHERE migration_name = '20261201100000_opening_stock_owner'`
+  const [migrated] = await prisma.$queryRaw<Array<{ at: Date }>>`SELECT finished_at AS at FROM ld_erp._prisma_migrations WHERE migration_name = '20261201130000_opening_stock_owner'`
   const before = await prisma.openingStockLine.findMany({ where: { openingStock: { createdAt: { lt: migrated?.at ?? startedAt } } }, select: { ownership: true, ownerCustomerId: true } })
   check(`every opening line made before the owner was added (${before.length}) is still our own stock`, before.length > 0 && before.length <= oldLines && before.every((l) => l.ownership === 'OWNED' && !l.ownerCustomerId), before.length)
 
