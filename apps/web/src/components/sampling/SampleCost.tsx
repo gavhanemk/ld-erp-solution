@@ -479,7 +479,7 @@ function ChargeWindow({
       }
       width="max-w-2xl"
     >
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
         <Field label="What it is" required>
           <SmartSelect className="form-input" value={kind} autoFocus onChange={(e) => setKind(e.target.value as SampleChargeKind)}>
             {SAMPLE_CHARGE_KINDS.map((k) => (
@@ -507,7 +507,7 @@ function ChargeWindow({
         <Field label="Amount, ₹" required>
           <StepInput className="form-input" decimals value={amount} onValueChange={setAmount} />
         </Field>
-        <Field label="Bill or receipt (optional)">
+        <Field label="Bill or receipt">
           <input className="form-input" maxLength={100} value={bill} onChange={(e) => setBill(e.target.value)} />
         </Field>
         <DateField label="Date" value={on} onChange={setOn} />
@@ -549,7 +549,7 @@ function CourierWindow({
       <Field label="Courier charge, ₹" required>
         <StepInput className="form-input" decimals autoFocus value={amount} onValueChange={setAmount} />
       </Field>
-      <Field label="Why it changed (optional)" hint="The courier’s bill came…">
+      <Field label="Why it changed" hint="The courier’s bill came…">
         <input className="form-input" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} />
       </Field>
     </MakingWindow>
@@ -581,7 +581,7 @@ function FinaliseWindow({
       onSubmit={() => void s.run('', () => save(notes.trim()))}
       width="max-w-xl"
     >
-      <Field label="Note (optional)" hint="Sent with the samples, agreed with the buyer…">
+      <Field label="Note" hint="Sent with the samples, agreed with the buyer…">
         <textarea className="form-input" maxLength={1000} autoFocus value={notes} onChange={(e) => setNotes(e.target.value)} />
       </Field>
     </MakingWindow>

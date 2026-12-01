@@ -14,6 +14,7 @@ import { formatDate, formatRupees } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
+import { Section } from '@/components/purchase/Section'
 import { Field } from './SampleSpecEditor'
 import {
   makingBlocker,
@@ -689,7 +690,12 @@ const undoWord = (o: Open) => (o.kind === 'UNDO' && o.undo === 'JOB_SEND' ? 'Can
 
 // ── Windows ───────────────────────────────────────────────────────────────────
 
-/** A making window: fields first, the main button in its footer, Ctrl+S to save. */
+/**
+ * A Sampling window, drawn as the Masters forms are: the main button in the
+ * title bar and the footer, Ctrl+S to save, and what is filled in on a white
+ * panel under a heading. One panel titled `section` by default; a window
+ * that brings its own panels (one a colour) says `sections`.
+ */
 export function MakingWindow({
   id,
   title,
@@ -703,6 +709,8 @@ export function MakingWindow({
   width = 'max-w-3xl',
   icon = Factory,
   closeLabel = 'Cancel',
+  section = 'Details',
+  sections = false,
   children,
 }: {
   id: string
@@ -718,6 +726,10 @@ export function MakingWindow({
   icon?: LucideIcon
   /** The footer's close button; 'Keep it' where Cancel would be the window's own action. */
   closeLabel?: string
+  /** The heading of the one panel the window's boxes sit on. */
+  section?: string
+  /** The children are panels already (`Section`s): no panel round them. */
+  sections?: boolean
   children: React.ReactNode
 }) {
   return (
@@ -726,7 +738,6 @@ export function MakingWindow({
       title={title}
       subtitle={subtitle}
       width={width}
-      primaryInHeader={false}
       busy={busy}
       error={error}
       onClose={onClose}
@@ -750,8 +761,14 @@ export function MakingWindow({
           onSubmit()
         }}
       >
-        <fieldset disabled={busy} className="space-y-4 p-2">
-          {children}
+        <fieldset disabled={busy} className="space-y-3">
+          {sections ? (
+            children
+          ) : (
+            <Section icon={icon} title={section}>
+              <div className="space-y-3">{children}</div>
+            </Section>
+          )}
         </fieldset>
       </form>
     </FormFrame>
@@ -919,7 +936,7 @@ function WorkWindow({
       onClose={onClose}
       onSubmit={() => void submit()}
     >
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
         <Field label="Done by" required hint="The tailor, cutter or contractor’s man.">
           <input className="form-input" maxLength={100} value={doneBy} autoFocus onChange={(e) => setDoneBy(e.target.value)} />
         </Field>
@@ -934,7 +951,7 @@ function WorkWindow({
         values={grid.values}
         onChange={grid.set}
       />
-      <Field label={rejected > 0 ? 'What was wrong with the rejected pieces' : 'Note (optional)'} required={rejected > 0}>
+      <Field label={rejected > 0 ? 'What was wrong with the rejected pieces' : 'Note'} required={rejected > 0}>
         <textarea className="form-input" maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />
       </Field>
     </MakingWindow>
@@ -1002,7 +1019,7 @@ function SendWindow({
       onClose={onClose}
       onSubmit={() => void submit()}
     >
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
         <Field label="Handed on by" required>
           <input className="form-input" maxLength={100} value={by} autoFocus onChange={(e) => setBy(e.target.value)} />
         </Field>
@@ -1014,7 +1031,7 @@ function SendWindow({
         values={grid.values}
         onChange={grid.set}
       />
-      <Field label="Note (optional)">
+      <Field label="Note">
         <input className="form-input" maxLength={500} value={notes} onChange={(e) => setNotes(e.target.value)} />
       </Field>
     </MakingWindow>
@@ -1075,7 +1092,7 @@ function ReceiveWindow({
       onClose={onClose}
       onSubmit={() => void submit()}
     >
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
         <Field label="Counted in by" required>
           <input className="form-input" maxLength={100} value={by} autoFocus onChange={(e) => setBy(e.target.value)} />
         </Field>
@@ -1170,7 +1187,7 @@ function JobSendWindow({
       onSubmit={() => void submit()}
       width="max-w-4xl"
     >
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
         <Field label="Outside unit" required>
           <SmartSelect className="form-input" value={vendorId} autoFocus onChange={(e) => setVendorId(e.target.value)}>
             <option value="">Pick the unit</option>
@@ -1185,13 +1202,13 @@ function JobSendWindow({
           <input className="form-input" maxLength={100} value={by} onChange={(e) => setBy(e.target.value)} />
         </Field>
         <DateField label="Date sent" value={on} onChange={setOn} />
-        <Field label="Due back (optional)">
+        <Field label="Due back">
           <input className="form-input" type="date" min={on} value={due} onChange={(e) => setDue(e.target.value)} />
         </Field>
-        <Field label="Vehicle no. (optional)">
+        <Field label="Vehicle no.">
           <input className="form-input" maxLength={30} value={vehicle} onChange={(e) => setVehicle(e.target.value)} />
         </Field>
-        <Field label="Declared value, ₹ (optional)" hint="Left empty, the challan says the pieces have no commercial value.">
+        <Field label="Declared value, ₹" hint="Left empty, the challan says the pieces have no commercial value.">
           <StepInput className="form-input" decimals value={value} onValueChange={setValue} />
         </Field>
       </div>
@@ -1201,7 +1218,7 @@ function JobSendWindow({
         values={grid.values}
         onChange={grid.set}
       />
-      <Field label="Note (optional)">
+      <Field label="Note">
         <input className="form-input" maxLength={500} value={notes} onChange={(e) => setNotes(e.target.value)} />
       </Field>
     </MakingWindow>
@@ -1281,16 +1298,16 @@ function JobReturnWindow({
       onClose={onClose}
       onSubmit={() => void submit()}
     >
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
         <Field label="Received by" required>
           <input className="form-input" maxLength={100} value={by} autoFocus onChange={(e) => setBy(e.target.value)} />
         </Field>
         <DateField label="Date" value={on} onChange={setOn} />
-        <Field label="Their challan no. (optional)">
+        <Field label="Their challan no.">
           <input className="form-input" maxLength={50} value={theirs} onChange={(e) => setTheirs(e.target.value)} />
         </Field>
         {showCharge && (
-          <Field label="Their charge, ₹ (optional)" hint="For the pieces back on this receipt.">
+          <Field label="Their charge, ₹" hint="For the pieces back on this receipt.">
             <StepInput className="form-input" decimals value={charge} onValueChange={setCharge} />
           </Field>
         )}
@@ -1304,7 +1321,7 @@ function JobReturnWindow({
         values={grid.values}
         onChange={grid.set}
       />
-      <Field label={rejected > 0 ? 'What was wrong with the rejected pieces' : 'Note (optional)'} required={rejected > 0}>
+      <Field label={rejected > 0 ? 'What was wrong with the rejected pieces' : 'Note'} required={rejected > 0}>
         <textarea className="form-input" maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />
       </Field>
     </MakingWindow>
@@ -1347,7 +1364,7 @@ function ChargeWindow({
       <Field label="Their charge, ₹" required>
         <StepInput className="form-input" decimals autoFocus value={amount} onValueChange={setAmount} />
       </Field>
-      <Field label="Why it changed (optional)" hint="Their bill came, a rate was agreed…">
+      <Field label="Why it changed" hint="Their bill came, a rate was agreed…">
         <input className="form-input" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} />
       </Field>
     </MakingWindow>
@@ -1390,7 +1407,7 @@ function LabourWindow({
       <Field label="Labour, ₹" required>
         <StepInput className="form-input" decimals autoFocus value={amount} onValueChange={setAmount} />
       </Field>
-      <Field label="Note (optional)" hint="Who was paid.">
+      <Field label="Note" hint="Who was paid.">
         <input className="form-input" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} />
       </Field>
     </MakingWindow>

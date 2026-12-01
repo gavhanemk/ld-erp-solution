@@ -1,6 +1,6 @@
 'use client'
 import { useState } from 'react'
-import { Link2, LockKeyhole, Pencil, Plus, Shirt, X } from 'lucide-react'
+import { Link2, LockKeyhole, Palette, Pencil, Plus, Shirt, X } from 'lucide-react'
 import { STYLE_STAGE_LABEL, type StyleStage } from '@ld-erp/shared'
 import { focusNextBox } from '@/lib/keys'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -8,7 +8,9 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { SuggestInput } from '@/components/ui/SuggestInput'
 import { NextStyleCode } from '@/components/masters/NextStyleCode'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
+import { Section } from '@/components/purchase/Section'
 import { Field } from './SampleSpecEditor'
+import { FORM_GRID_3 } from './spec/parts'
 import { addColours, distinctValues, draftLoss, refitText, styleRules } from './samplingFlow'
 import type { Lookups, SampleRequest } from './types'
 
@@ -421,8 +423,7 @@ function StyleWindow({
           ? `${style.code} · ${style.name}`
           : `${request.brand.name} · for ${request.number} ${request.title}`
       }
-      width="max-w-3xl"
-      primaryInHeader={false}
+      width={mode === 'colour' ? 'max-w-3xl' : 'max-w-5xl'}
       busy={busy}
       error={problem || error}
       onClose={onClose}
@@ -457,9 +458,10 @@ function StyleWindow({
           submit()
         }}
       >
-        <fieldset disabled={busy} className="grid gap-5 p-2 md:grid-cols-2">
+        <fieldset disabled={busy} className="space-y-3">
           {mode !== 'colour' && (
-            <>
+            <Section icon={Shirt} title="Style">
+            <div className={FORM_GRID_3}>
               <Field
                 label="Style name"
                 required
@@ -546,15 +548,16 @@ function StyleWindow({
                     category={category}
                     season={season}
                   />
-                  <span className="text-muted-foreground mt-1.5 block text-xs">
+                  <span className="text-muted-foreground mt-1.5 block text-xs leading-snug">
                     From the brand, garment category and season, the way Masters → Styles codes a
                     style. It cannot be changed once the style is saved.
                   </span>
                 </div>
               )}
-            </>
+            </div>
+            </Section>
           )}
-          <div className="md:col-span-2">
+          <Section icon={Palette} title="Colours">
             <ColourChips
               value={colours}
               onChange={setColours}
@@ -564,7 +567,7 @@ function StyleWindow({
               keptNote={keptNote}
               onProblem={setProblem}
             />
-          </div>
+          </Section>
         </fieldset>
       </form>
       {pending && (
@@ -732,7 +735,6 @@ function LinkWindow({
       title={current ? 'Change the style' : 'Use an existing style'}
       subtitle={`${request.brand.name} styles, in sampling or in production`}
       width="max-w-2xl"
-      primaryInHeader={false}
       busy={busy}
       error={problem || error}
       onClose={onClose}
@@ -777,9 +779,11 @@ function LinkWindow({
           link(styleId)
         }}
       >
-        <fieldset disabled={busy} className="space-y-4 p-2">
+        <fieldset disabled={busy} className="space-y-3">
+          <Section icon={Link2} title="Style">
+          <div className="space-y-3">
           {current && (
-            <p className="bg-muted/40 rounded-lg p-3 text-sm">
+            <p className="text-muted-foreground text-xs">
               Now sampling <span className="font-mono">{current.code}</span> · {current.name}. Take
               it off to move this request to another brand.
             </p>
@@ -840,6 +844,8 @@ function LinkWindow({
               )}
             </div>
           )}
+          </div>
+          </Section>
         </fieldset>
       </form>
       {pending && (

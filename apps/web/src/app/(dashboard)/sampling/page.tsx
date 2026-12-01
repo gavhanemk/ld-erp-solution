@@ -11,12 +11,17 @@ import {
   Scissors,
   MessageSquare,
   PackageCheck,
+  Building2,
+  FileText,
+  UserCheck,
 } from 'lucide-react'
 import { api, apiErrorMessage, can, type Paginated } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
+import { Section } from '@/components/purchase/Section'
 import { Field } from '@/components/sampling/SampleSpecEditor'
+import { FORM_GRID_3 } from '@/components/sampling/spec/parts'
 import { SampleWorkspace } from '@/components/sampling/SampleWorkspace'
 import { TechPackFields } from '@/components/sampling/SampleRequestEditor'
 import { mergeItems } from '@/components/sampling/specRules'
@@ -470,9 +475,7 @@ function CreateRequest({
       icon={FlaskConical}
       title="New sample request"
       subtitle="Start with the buyer brief. The tech pack is attached in the next step."
-      width="max-w-3xl"
-      primaryInHeader={false}
-      footerNote="Creates the request and opens Request & tech pack, to attach the tech pack and set up the style."
+      footerNote="Creates the request and opens it, to attach the tech pack and set up the style."
       busy={busy}
       error={error}
       onClose={close}
@@ -498,112 +501,99 @@ function CreateRequest({
           void save()
         }}
       >
-        <fieldset disabled={busy} className="grid gap-5 p-2 md:grid-cols-2">
-          <div className="md:col-span-2">
-            <h3 className="font-semibold">Buyer & sample request</h3>
-            <p className="text-muted-foreground mt-1 text-sm">
-              Fields marked * are required. One request can contain several sampling rounds.
-            </p>
-          </div>
-          <Field
-            label="Request title"
-            required
-            hint="A short name you will recognise in the register."
-          >
-            <input
-              className="form-input"
-              required
-              maxLength={150}
-              placeholder="e.g. Cotton shirt – autumn fit sample"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          </Field>
-          <Field label="Brand" required>
-            <SmartSelect
-              className="form-input"
-              value={brandId}
-              onChange={(e) => setBrand(e.target.value)}
-            >
-              <option value="">Pick brand</option>
-              {lookups.brands.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.name}
-                </option>
-              ))}
-            </SmartSelect>
-          </Field>
-          <Field label="Buyer">
-            <SmartSelect
-              className="form-input"
-              value={customerId}
-              onChange={(e) => setCustomer(e.target.value)}
-            >
-              <option value="">Internal development</option>
-              {lookups.customers.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.name}
-                </option>
-              ))}
-            </SmartSelect>
-          </Field>
-          <Field label="Buyer reference (optional)">
-            <input
-              className="form-input"
-              value={buyerRef}
-              onChange={(e) => setBuyerRef(e.target.value)}
-            />
-          </Field>
-          <div className="border-border border-t pt-4 md:col-span-2">
-            <h3 className="font-semibold">From the tech pack</h3>
-            <p className="text-muted-foreground mt-1 text-sm">
-              Optional. The tech pack file itself is attached once the request has been created, on
-              the next screen.
-            </p>
-          </div>
-          <TechPackFields
-            lookups={lookups}
-            value={techPack}
-            onChange={(key, text) => setTechPack((t) => ({ ...t, [key]: text }))}
-          />
-          <div className="border-border border-t pt-4 md:col-span-2">
-            <h3 className="font-semibold">Responsibility & requirements</h3>
-          </div>
-          <Field label="Sampling owner" required hint="Person coordinating this request.">
-            <input
-              className="form-input"
-              required
-              maxLength={100}
-              placeholder="Owner's name"
-              value={owner}
-              onChange={(e) => setOwner(e.target.value)}
-            />
-          </Field>
-          <Field label="Required by (optional)">
-            <input
-              className="form-input"
-              type="date"
-              value={requiredAt}
-              onChange={(e) => setRequired(e.target.value)}
-            />
-          </Field>
-          <div className="md:col-span-2">
-            <Field
-              label="Buyer brief & design references"
-              required
-              hint="Describe the garment, intended sample, key requirements and any reference documents."
-            >
-              <textarea
-                className="form-input"
-                rows={4}
-                required
-                maxLength={4000}
-                placeholder="What does the buyer need? Include design references and specific instructions."
-                value={brief}
-                onChange={(e) => setBrief(e.target.value)}
+        <fieldset disabled={busy} className="space-y-3">
+          <Section icon={Building2} title="Buyer & request">
+            <div className={FORM_GRID_3}>
+              <div className="md:col-span-2">
+                <Field label="Request title" required hint="A short name you will recognise in the register.">
+                  <input
+                    className="form-input"
+                    required
+                    maxLength={150}
+                    placeholder="e.g. Cotton shirt – autumn fit sample"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                  />
+                </Field>
+              </div>
+              <Field label="Brand" required>
+                <SmartSelect className="form-input" value={brandId} onChange={(e) => setBrand(e.target.value)}>
+                  <option value="">Pick brand</option>
+                  {lookups.brands.map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
+                </SmartSelect>
+              </Field>
+              <Field label="Buyer">
+                <SmartSelect className="form-input" value={customerId} onChange={(e) => setCustomer(e.target.value)}>
+                  <option value="">Internal development</option>
+                  {lookups.customers.map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
+                </SmartSelect>
+              </Field>
+              <Field label="Buyer reference">
+                <input
+                  className="form-input"
+                  placeholder="e.g. PO or mail reference"
+                  value={buyerRef}
+                  onChange={(e) => setBuyerRef(e.target.value)}
+                />
+              </Field>
+            </div>
+          </Section>
+          <Section icon={FileText} title="From the tech pack">
+            <div className={FORM_GRID_3}>
+              <TechPackFields
+                lookups={lookups}
+                value={techPack}
+                onChange={(key, text) => setTechPack((t) => ({ ...t, [key]: text }))}
               />
-            </Field>
-          </div>
+            </div>
+          </Section>
+          <Section icon={UserCheck} title="Owner & brief">
+            <div className={FORM_GRID_3}>
+              <Field label="Sampling owner" required hint="Person coordinating this request.">
+                <input
+                  className="form-input"
+                  required
+                  maxLength={100}
+                  placeholder="e.g. Priya"
+                  value={owner}
+                  onChange={(e) => setOwner(e.target.value)}
+                />
+              </Field>
+              <Field label="Required by">
+                <input
+                  className="form-input"
+                  type="date"
+                  value={requiredAt}
+                  onChange={(e) => setRequired(e.target.value)}
+                />
+              </Field>
+              <div className="col-span-full">
+                <Field
+                  label="Buyer brief & design references"
+                  required
+                  hint="Describe the garment, intended sample, key requirements and any reference documents."
+                >
+                  <textarea
+                    className="form-input"
+                    rows={4}
+                    required
+                    maxLength={4000}
+                    placeholder="e.g. What does the buyer need? Design references and specific instructions."
+                    value={brief}
+                    onChange={(e) => setBrief(e.target.value)}
+                  />
+                </Field>
+              </div>
+            </div>
+          </Section>
         </fieldset>
       </form>
     </FormFrame>

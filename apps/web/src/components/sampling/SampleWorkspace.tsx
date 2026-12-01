@@ -27,6 +27,7 @@ import {
 import { FormFrame } from '@/components/ui/FormFrame'
 import { StepInput } from '@/components/ui/StepInput'
 import { Field, SampleSpecEditor } from './SampleSpecEditor'
+import { Section } from '@/components/purchase/Section'
 import type { SampleRequest, Lookups, SampleMaterial, SampleRound, SampleDispatch } from './types'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import {
@@ -555,7 +556,7 @@ export function SampleWorkspace({
                     )}
                   </div>
                 )}
-                <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
                   {[
                     ['Buyer', request.customer?.name ?? 'Internal development'],
                     ['Brand', request.brand.name],
@@ -1884,7 +1885,6 @@ function MaterialWindow({
       title={kind === 'ISSUE' ? 'Issue material' : 'Record material'}
       subtitle={`${line.item?.name ?? 'Material'}${itemShade(line.item) ? ` (${itemShade(line.item)})` : ''} · ${line.component || 'No part named'} · ${lineColour(line.colour)}`}
       width="max-w-2xl"
-      primaryInHeader={false}
       busy={busy}
       error={error}
       onClose={onClose}
@@ -1914,7 +1914,9 @@ function MaterialWindow({
           void submit()
         }}
       >
-        <fieldset disabled={busy} className="space-y-4 p-2">
+        <fieldset disabled={busy} className="space-y-3">
+          <Section icon={PackageOpen} title="Material">
+          <div className="space-y-3">
           <dl className="bg-muted/40 grid grid-cols-3 gap-3 rounded-lg p-3">
             {[
               ['Required', +line.plannedQty],
@@ -1942,7 +1944,7 @@ function MaterialWindow({
               same store.
             </p>
           )}
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
             <Field label="Action" required>
               <SmartSelect
                 className="form-input"
@@ -2041,6 +2043,8 @@ function MaterialWindow({
               />
             </Field>
           </div>
+          </div>
+          </Section>
         </fieldset>
       </form>
     </FormFrame>
@@ -2121,7 +2125,6 @@ function WaiveWindow({
       title={undo ? 'Needed after all' : 'Not needed'}
       subtitle={`${line.item?.name ?? 'Material'}${itemShade(line.item) ? ` (${itemShade(line.item)})` : ''} · ${line.component || 'No part named'} · ${lineColour(line.colour)}`}
       width="max-w-xl"
-      primaryInHeader={false}
       busy={busy}
       error={error}
       onClose={onClose}
@@ -2149,7 +2152,9 @@ function WaiveWindow({
           void submit()
         }}
       >
-        <fieldset disabled={busy} className="space-y-4 p-2">
+        <fieldset disabled={busy} className="space-y-3">
+          <Section icon={PackageOpen} title="Why">
+          <div className="space-y-3">
           {undo ? (
             <p className="text-sm">
               Marked not needed: {line.waivedReason}
@@ -2166,6 +2171,8 @@ function WaiveWindow({
               />
             </Field>
           )}
+          </div>
+          </Section>
         </fieldset>
       </form>
     </FormFrame>
@@ -2227,7 +2234,6 @@ function CloseOutWindow({
       title="Close out leftover material"
       subtitle={`${item?.name ?? 'Material'}${itemShade(item) ? ` (${itemShade(item)})` : ''} · ${available} ${unit} left in ${storeName}`}
       width="max-w-2xl"
-      primaryInHeader={false}
       busy={busy}
       error={error}
       onClose={onClose}
@@ -2251,8 +2257,10 @@ function CloseOutWindow({
           void submit()
         }}
       >
-        <fieldset disabled={busy} className="space-y-4 p-2">
-          <div className="grid gap-4 sm:grid-cols-2">
+        <fieldset disabled={busy} className="space-y-3">
+          <Section icon={PackageOpen} title="Leftover">
+          <div className="space-y-3">
+          <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
             <Field label="What happens to it" required>
               <SmartSelect
                 className="form-input"
@@ -2299,6 +2307,8 @@ function CloseOutWindow({
               onChange={(e) => setReason(e.target.value)}
             />
           </Field>
+          </div>
+          </Section>
         </fieldset>
       </form>
     </FormFrame>

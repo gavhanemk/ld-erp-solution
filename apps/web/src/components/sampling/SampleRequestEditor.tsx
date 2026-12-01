@@ -1,10 +1,12 @@
 'use client'
 import { useState } from 'react'
-import { Pencil } from 'lucide-react'
+import { Building2, FileText, MessageSquareText, Pencil, UserCheck } from 'lucide-react'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { SuggestInput } from '@/components/ui/SuggestInput'
+import { Section } from '@/components/purchase/Section'
 import { Field } from './SampleSpecEditor'
+import { FORM_GRID_3 } from './spec/parts'
 import { distinctValues } from './samplingFlow'
 import type { Lookups, SampleRequest } from './types'
 
@@ -40,10 +42,7 @@ export function TechPackFields({
 }) {
   return (
     <>
-      <Field
-        label="Buyer style reference (optional)"
-        hint="The buyer’s own style name or number, as on their tech pack."
-      >
+      <Field label="Buyer style reference" hint="The buyer’s own style name or number, as on their tech pack.">
         <input
           className="form-input"
           maxLength={100}
@@ -52,7 +51,7 @@ export function TechPackFields({
           onChange={(e) => onChange('buyerStyleRef', e.target.value)}
         />
       </Field>
-      <Field label="Season (optional)">
+      <Field label="Season">
         <SuggestInput
           className="form-input"
           maxLength={50}
@@ -64,7 +63,7 @@ export function TechPackFields({
           }))}
         />
       </Field>
-      <Field label="Garment category (optional)" hint="Shirt, trouser, kurta…">
+      <Field label="Garment category">
         <SuggestInput
           className="form-input"
           maxLength={100}
@@ -126,9 +125,7 @@ export function SampleRequestEditor({
     <FormFrame
       icon={Pencil}
       title="Edit request details"
-      subtitle={request.number}
-      width="max-w-3xl"
-      primaryInHeader={false}
+      subtitle={`${request.number} · the changes and your reason are kept in the history`}
       busy={busy}
       error={error}
       onClose={close}
@@ -142,7 +139,6 @@ export function SampleRequestEditor({
           Cancel
         </button>
       }
-      footerNote="The changes and your reason will be retained in the activity history."
     >
       <form
         id="edit-sample-request"
@@ -152,107 +148,117 @@ export function SampleRequestEditor({
           if (saved) close()
         }}
       >
-        <fieldset disabled={busy} className="grid gap-5 p-2 md:grid-cols-2">
-          <div className="bg-muted/40 text-muted-foreground rounded-lg p-3 text-sm md:col-span-2">
-            {identityLocked
-              ? 'Buyer and brand are locked because sampling has been released. Other request details can be updated until handover; released technical specifications stay frozen.'
-              : styleSelected
-                ? 'Buyer and brand may be corrected before the first release. The brand stays while the request has a style: take the style off in Style for this sample first.'
-                : 'Buyer and brand may be corrected before the first release.'}
-          </div>
-          <Field label="Request title" required>
-            <input
-              className="form-input"
-              required
-              maxLength={150}
-              value={draft.title}
-              onChange={(e) => set('title', e.target.value)}
-            />
-          </Field>
-          <Field label="Brand" required>
-            <SmartSelect
-              className="form-input"
-              disabled={identityLocked || styleSelected}
-              value={draft.brandId}
-              onChange={(e) => set('brandId', e.target.value)}
-            >
-              {brands.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </SmartSelect>
-          </Field>
-          <Field label="Buyer">
-            <SmartSelect
-              className="form-input"
-              disabled={identityLocked}
-              value={draft.customerId ?? ''}
-              onChange={(e) => set('customerId', e.target.value || null)}
-            >
-              <option value="">Internal development</option>
-              {buyers.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </SmartSelect>
-          </Field>
-          <Field label="Buyer reference (optional)">
-            <input
-              className="form-input"
-              maxLength={150}
-              value={draft.buyerRef}
-              onChange={(e) => set('buyerRef', e.target.value)}
-            />
-          </Field>
-          <TechPackFields
-            lookups={lookups}
-            value={draft}
-            onChange={(key, text) => set(key, text)}
-          />
-          <Field label="Sampling owner" required>
-            <input
-              className="form-input"
-              required
-              maxLength={100}
-              value={draft.owner}
-              onChange={(e) => set('owner', e.target.value)}
-            />
-          </Field>
-          <Field label="Required by (optional)">
-            <input
-              className="form-input"
-              type="date"
-              value={draft.requiredAt ?? ''}
-              onChange={(e) => set('requiredAt', e.target.value || null)}
-            />
-          </Field>
-          <div className="md:col-span-2">
-            <Field label="Buyer brief & design references" required>
-              <textarea
-                className="form-input"
-                required
-                maxLength={4000}
-                rows={4}
-                value={draft.brief}
-                onChange={(e) => set('brief', e.target.value)}
-              />
-            </Field>
-          </div>
-          <div className="md:col-span-2">
+        <fieldset disabled={busy} className="space-y-3">
+          <Section icon={Building2} title="Buyer & request">
+            <p className="text-muted-foreground mb-3 text-xs">
+              {identityLocked
+                ? 'Buyer and brand are locked because sampling has been released. Other request details can be updated until handover; released technical specifications stay frozen.'
+                : styleSelected
+                  ? 'Buyer and brand may be corrected before the first release. The brand stays while the request has a style: take the style off in Style for this sample first.'
+                  : 'Buyer and brand may be corrected before the first release.'}
+            </p>
+            <div className={FORM_GRID_3}>
+              <div className="md:col-span-2">
+                <Field label="Request title" required>
+                  <input
+                    className="form-input"
+                    required
+                    maxLength={150}
+                    value={draft.title}
+                    onChange={(e) => set('title', e.target.value)}
+                  />
+                </Field>
+              </div>
+              <Field label="Brand" required>
+                <SmartSelect
+                  className="form-input"
+                  disabled={identityLocked || styleSelected}
+                  value={draft.brandId}
+                  onChange={(e) => set('brandId', e.target.value)}
+                >
+                  {brands.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </SmartSelect>
+              </Field>
+              <Field label="Buyer">
+                <SmartSelect
+                  className="form-input"
+                  disabled={identityLocked}
+                  value={draft.customerId ?? ''}
+                  onChange={(e) => set('customerId', e.target.value || null)}
+                >
+                  <option value="">Internal development</option>
+                  {buyers.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </SmartSelect>
+              </Field>
+              <Field label="Buyer reference">
+                <input
+                  className="form-input"
+                  maxLength={150}
+                  value={draft.buyerRef}
+                  onChange={(e) => set('buyerRef', e.target.value)}
+                />
+              </Field>
+            </div>
+          </Section>
+          <Section icon={FileText} title="From the tech pack">
+            <div className={FORM_GRID_3}>
+              <TechPackFields lookups={lookups} value={draft} onChange={(key, text) => set(key, text)} />
+            </div>
+          </Section>
+          <Section icon={UserCheck} title="Owner & brief">
+            <div className={FORM_GRID_3}>
+              <Field label="Sampling owner" required>
+                <input
+                  className="form-input"
+                  required
+                  maxLength={100}
+                  value={draft.owner}
+                  onChange={(e) => set('owner', e.target.value)}
+                />
+              </Field>
+              <Field label="Required by">
+                <input
+                  className="form-input"
+                  type="date"
+                  value={draft.requiredAt ?? ''}
+                  onChange={(e) => set('requiredAt', e.target.value || null)}
+                />
+              </Field>
+              <div className="col-span-full">
+                <Field label="Buyer brief & design references" required>
+                  <textarea
+                    className="form-input"
+                    required
+                    maxLength={4000}
+                    rows={4}
+                    value={draft.brief}
+                    onChange={(e) => set('brief', e.target.value)}
+                  />
+                </Field>
+              </div>
+            </div>
+          </Section>
+          <Section icon={MessageSquareText} title="Why it changes">
             <Field label="Reason for this change" required>
               <textarea
                 className="form-input"
                 required
                 maxLength={500}
                 rows={2}
-                placeholder="Explain the correction or updated instruction."
+                placeholder="e.g. Buyer sent a corrected brief on 1 Dec"
                 value={draft.reason}
                 onChange={(e) => set('reason', e.target.value)}
               />
             </Field>
-          </div>
+          </Section>
         </fieldset>
       </form>
     </FormFrame>

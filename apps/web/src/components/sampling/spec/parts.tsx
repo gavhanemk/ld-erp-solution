@@ -12,7 +12,17 @@ import { ReasonDialog } from '@/components/ui/ReasonDialog'
  * thrown away, and the list of what a tab still lacks.
  */
 
-/** A labelled box, with a star when it must be filled before release and a hint under it. */
+/**
+ * The boxes of a window, laid out as Masters → Items lays out its form: one
+ * column on a phone, two from a tablet, three on a wide window.
+ */
+export const FORM_GRID = 'grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2'
+export const FORM_GRID_3 = 'grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2 xl:grid-cols-3'
+
+/**
+ * A labelled box, with a star when it must be filled and a hint under it,
+ * drawn as the Masters forms draw theirs.
+ */
 export function Field({
   label,
   children,
@@ -29,15 +39,13 @@ export function Field({
       <span className="form-label">
         {label}
         {required && (
-          <span className="text-primary ml-1" aria-label="required">
+          <span className="ml-0.5 text-red-400" aria-label="required">
             *
           </span>
         )}
       </span>
       {children}
-      {hint && (
-        <span className="text-muted-foreground mt-1.5 block text-xs leading-relaxed">{hint}</span>
-      )}
+      {hint && <span className="text-muted-foreground mt-1.5 block text-xs leading-snug">{hint}</span>}
     </label>
   )
 }

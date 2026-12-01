@@ -182,7 +182,7 @@ export function StyleColoursTab({
               onChange={(e) => text('construction', e.target.value)}
             />
           </Field>
-          <Field label="Technical review notes (optional)">
+          <Field label="Technical review notes">
             <textarea
               rows={2}
               className="form-input"

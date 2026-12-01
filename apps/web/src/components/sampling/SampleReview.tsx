@@ -1,6 +1,6 @@
 'use client'
 import { useState } from 'react'
-import { ClipboardCheck, Printer, Send, ThumbsUp } from 'lucide-react'
+import { ClipboardCheck, Palette, Printer, Send, ThumbsUp } from 'lucide-react'
 import {
   cellKey,
   colourKey,
@@ -24,7 +24,9 @@ import {
 import { formatDate, formatRupees } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
+import { Section } from '@/components/purchase/Section'
 import { Field } from './SampleSpecEditor'
+import { FORM_GRID_3 } from './spec/parts'
 import { CellInputs, DateField, MakingWindow, num, today, useGrid, useSave, whole } from './SampleMaking'
 import { makingOf } from './samplingFlow'
 import { limitDecimals, plural } from './specRules'
@@ -369,20 +371,25 @@ export function QcWindow({
       onClose={onClose}
       onSubmit={() => void submit()}
       width="max-w-4xl"
+      sections
     >
       {!plan.length && (
-        <p className="bg-muted/40 rounded-lg p-3 text-sm">
-          Every piece was rejected in making, so nothing finished to inspect. Saving records the
-          inspection as failed; then start a new round to make it again, or cancel the request.
-        </p>
+        <Section icon={ClipboardCheck} title="Nothing finished">
+          <p className="text-sm">
+            Every piece was rejected in making, so nothing finished to inspect. Saving records the
+            inspection as failed; then start a new round to make it again, or cancel the request.
+          </p>
+        </Section>
       )}
       {plan.map((p, k) => {
         const v = verdict(p)
         return (
-          <section key={p.colour} className="border-border space-y-3 rounded-lg border p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-semibold">{p.colour}</h3>
-              <span className="flex items-center gap-2">
+          <Section
+            key={p.colour}
+            icon={Palette}
+            title={p.colour}
+            actions={
+              <>
                 {k > 0 && (
                   <button type="button" className="btn-ghost text-xs" onClick={() => sameAs(p.colour, plan[k - 1].colour)}>
                     Same readings as {plan[k - 1].colour}
@@ -391,9 +398,11 @@ export function QcWindow({
                 {v !== null && (
                   <span className={v ? 'badge-success' : 'badge-danger'}>{v ? 'Passes' : 'Fails'}</span>
                 )}
-              </span>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              </>
+            }
+          >
+          <div className="space-y-3">
+            <div className={FORM_GRID_3}>
               {p.points.map((m, i) => {
                 const typed = readings[p.colour][i]
                 return (
@@ -428,7 +437,7 @@ export function QcWindow({
               values={passGrid.values}
               onChange={passGrid.set}
             />
-            <Field label={`Findings on ${p.colour} (optional)`}>
+            <Field label={`Findings on ${p.colour}`}>
               <input
                 className="form-input"
                 maxLength={1000}
@@ -436,12 +445,15 @@ export function QcWindow({
                 onChange={(e) => setColourNotes((was) => ({ ...was, [p.colour]: e.target.value }))}
               />
             </Field>
-          </section>
+          </div>
+          </Section>
         )
       })}
-      <Field label="What the inspection found" required hint="And what happens to pieces that did not pass.">
-        <textarea className="form-input" maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} />
-      </Field>
+      <Section icon={ClipboardCheck} title="The inspection">
+        <Field label="What the inspection found" required hint="And what happens to pieces that did not pass.">
+          <textarea className="form-input" maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} />
+        </Field>
+      </Section>
     </MakingWindow>
   )
 }
@@ -533,13 +545,13 @@ export function DispatchWindow({
       onSubmit={() => void submit()}
       width="max-w-4xl"
     >
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
         <Field label="Recipient" required>
           <input className="form-input" maxLength={150} autoFocus value={recipient} onChange={(e) => setRecipient(e.target.value)} />
         </Field>
         <DateField label="Date sent" value={on} onChange={setOn} />
         <div className="sm:col-span-2">
-          <Field label="Address (optional)">
+          <Field label="Address">
             <textarea className="form-input" rows={2} maxLength={500} value={address} onChange={(e) => setAddress(e.target.value)} />
           </Field>
         </div>
@@ -552,17 +564,17 @@ export function DispatchWindow({
             ))}
           </SmartSelect>
         </Field>
-        <Field label={mode === 'COURIER' ? 'Courier' : 'Carried by (optional)'} required={mode === 'COURIER'}>
+        <Field label={mode === 'COURIER' ? 'Courier' : 'Carried by'} required={mode === 'COURIER'}>
           <input className="form-input" maxLength={100} value={courier} onChange={(e) => setCourier(e.target.value)} />
         </Field>
-        <Field label={mode === 'COURIER' ? 'AWB / docket no. (optional)' : 'Reference (optional)'}>
+        <Field label={mode === 'COURIER' ? 'AWB / docket no.' : 'Reference'}>
           <input className="form-input" maxLength={60} value={awb} onChange={(e) => setAwb(e.target.value)} />
         </Field>
-        <Field label="Declared value, ₹ (optional)" hint="Left empty, the challan says the samples have no commercial value.">
+        <Field label="Declared value, ₹" hint="Left empty, the challan says the samples have no commercial value.">
           <StepInput className="form-input" decimals value={value} onValueChange={setValue} />
         </Field>
         {showCharge && (
-          <Field label="Courier charge, ₹ (optional)" hint="What sending them cost the sample.">
+          <Field label="Courier charge, ₹" hint="What sending them cost the sample.">
             <StepInput className="form-input" decimals value={charge} onValueChange={setCharge} />
           </Field>
         )}
@@ -571,7 +583,7 @@ export function DispatchWindow({
           The buyer sends the samples back
         </label>
         {returnable && (
-          <Field label="Due back (optional)">
+          <Field label="Due back">
             <input className="form-input" type="date" min={on} value={back} onChange={(e) => setBack(e.target.value)} />
           </Field>
         )}
@@ -582,7 +594,7 @@ export function DispatchWindow({
         values={grid.values}
         onChange={grid.set}
       />
-      <Field label="Note (optional)" hint="Pieces kept back in the sample room, say so here.">
+      <Field label="Note" hint="Pieces kept back in the sample room, say so here.">
         <input className="form-input" maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />
       </Field>
     </MakingWindow>
@@ -650,7 +662,7 @@ export function DecisionWindow({
       onSubmit={() => void submit()}
       width="max-w-4xl"
     >
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
         <Field label="Who at the buyer decided" required>
           <input className="form-input" maxLength={150} autoFocus value={buyer} onChange={(e) => setBuyer(e.target.value)} />
         </Field>

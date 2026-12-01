@@ -586,6 +586,8 @@ function RoutingPicker({
         </button>
       }
     >
+      <Section icon={Route} title="Routings">
+      <div className="space-y-3">
       {list === null && !error && <LoadingRow label="Reading the routings…" />}
       {list === null && error && (
         <Notice kind="error">
@@ -637,6 +639,8 @@ function RoutingPicker({
           ))}
         </div>
       )}
+      </div>
+      </Section>
     </FormFrame>
   )
 }
