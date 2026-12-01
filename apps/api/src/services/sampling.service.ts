@@ -8,6 +8,8 @@ import { pickAVariantText, variantParentsAmong, type VariantParent } from '../li
 import { CODE_ATTEMPTS, nextStyleCode } from '../lib/masterCode'
 import { MAX_FILE_BYTES, MAX_FILES_PER_DOCUMENT, removeObject, statObject } from '../lib/storage'
 import { lockedBalanceOf, recordMovement, transferStock } from './stock.service'
+import { packageRule, positionOf } from './package.service'
+import { getPreference } from '../lib/preferences'
 import { availableIn, requestPool } from './samplePool.service'
 import { checkRouteSteps } from './route.service'
 import { assertContractorsFit } from './routing.service'
@@ -1322,8 +1324,9 @@ export async function actOnSample(
               : `This material is planned from ${store}. Issue it from there.`,
           'OTHER_STORE'
         )
-      // Ours when we buy it; the buyer's when they send it.
+      // Ours when we buy it or take it from our store; the buyer's when they send it.
       const ownership = material.source === 'BUYER_SUPPLIED' ? 'CUSTOMER_OWNED' : 'OWNED'
+      const fromOurStore = material.source === 'STORE'
       const key = {
         itemId: material.itemId!,
         warehouseId: material.warehouseId ?? '',
@@ -1331,8 +1334,9 @@ export async function actOnSample(
         ownerCustomerId: ownership === 'CUSTOMER_OWNED' ? request.customerId : null,
       } as const
       // Stock put back into a general store is an inventory act (a line issued
-      // from one before sample stores); a sample store is Sampling's own.
-      if (d.kind === 'RETURN' && material.warehouse && material.warehouse.purpose !== 'SAMPLING')
+      // from one before sample stores); a sample store is Sampling's own, and so
+      // is what a line "From our store" took: it goes back where it came from.
+      if (d.kind === 'RETURN' && material.warehouse && material.warehouse.purpose !== 'SAMPLING' && !fromOurStore)
         grant(actor, 'inventory', 'edit')
       if (d.kind === 'ISSUE') {
         if (round.state !== 'RELEASED' || round.stages.some((x) => x.completedAt))
@@ -1351,7 +1355,14 @@ export async function actOnSample(
           select: { name: true, isActive: true, purpose: true },
         })
         if (!from || (picking && !from.isActive)) fail('Pick an active store.')
-        if (from!.purpose !== 'SAMPLING')
+        // Material from our store is taken from a main store's own stock, never
+        // from what a sample store holds for other samples.
+        if (fromOurStore && from!.purpose === 'SAMPLING')
+          fail(
+            `${from!.name} is a sample store. Material from our store is issued from a main store.`,
+            'NOT_GENERAL_STORE'
+          )
+        if (!fromOurStore && from!.purpose !== 'SAMPLING')
           fail(
             picking
               ? `${from!.name} is a general store. A sample's material is issued from the sample store it was received into.`
@@ -1389,6 +1400,30 @@ export async function actOnSample(
                     : ' yet. Receive it against its purchase order first.'),
               'POOL_SHORT'
             )
+          }
+        } else if (fromOurStore) {
+          // Our own stock, taken for this sample: no more than the line plans,
+          // so the rack keeps the rest for production. Extra needs a new round.
+          const left = round3(Math.max(0, n(material.plannedQty) - out))
+          if (round3(out + d.qty) > n(material.plannedQty) + 1e-9)
+            fail(
+              left > 0
+                ? `This line plans ${n(material.plannedQty)} ${unit} of ${material.item?.name ?? 'this material'} from our store: issue no more than the ${left} ${unit} it still needs. More needs a new round.`
+                : `This line has all the ${material.item?.name ?? 'material'} from our store it plans for. More needs a new round.`,
+              'STORE_PLAN'
+            )
+          // Settings → Preferences: stickered stock is handed over by scanning its
+          // packages. A typed issue, as this is, then takes only what is loose.
+          if (await getPreference<boolean>('issueByScanOnly', false)) {
+            const item = await tx.item.findUnique({ where: { id: material.itemId! }, select: { categoryId: true } })
+            if (item?.categoryId && (await packageRule(tx, item.categoryId)).tracked) {
+              const { loose } = await positionOf(tx, { ...key, warehouseId: storeId, brandId: null })
+              if (round3(d.qty) > loose + 1e-9)
+                fail(
+                  `Only ${Math.max(0, loose)} ${unit} of ${material.item?.name ?? 'this material'} in ${from!.name} is not on a stickered roll or packet, and Settings ask for stickered stock to be scanned out. Have the store keeper take it off its sticker first, or issue ${Math.max(0, loose)} or less.`,
+                  'NOT_ENOUGH_LOOSE'
+                )
+            }
           }
         } else if (round3(out + d.qty) > n(material.plannedQty) + 1e-9) {
           // The buyer's material is theirs, sent for their samples: no more of
