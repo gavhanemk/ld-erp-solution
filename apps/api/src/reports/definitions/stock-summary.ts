@@ -47,7 +47,7 @@ import {
 /** A variant's size (30 Nov 2026), as the Parameter Master names it, or a finished good's garment size. */
 const sizeFilter: ReportFilter = { key: 'size', label: 'Size', type: 'text', help: 'Part of a size' }
 /** An item, or a parent with every one of its colours and sizes. */
-const variantsFilter: ReportFilter = { key: 'parentItemId', label: 'Item & its variants', type: 'select', optionsFrom: 'items', wide: true, help: 'Pick an item; a parent brings all its variants' }
+const variantsFilter: ReportFilter = { key: 'parentItemId', label: 'Item & its variants', emptyLabel: 'Every item', type: 'select', optionsFrom: 'items', wide: true, help: 'Pick an item; a parent brings all its variants' }
 /** One customer's own material (1 Dec 2026): picking one shows their material only, whatever Whose stock says. */
 const customerFilter: ReportFilter = { key: 'customerId', label: 'Customer', type: 'select', optionsFrom: 'customers', help: "Only this customer's own material" }
 
