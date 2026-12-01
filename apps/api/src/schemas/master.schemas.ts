@@ -333,6 +333,9 @@ export const createItemSchema = z
     designNo: z.string().trim().max(40).optional().nullable(),
     // On an expense head: the TDS section a bill for it usually falls under.
     tdsSectionId: z.string().min(1).optional().nullable(),
+    // The colours and sizes ticked on the form, by parameter: made into its
+    // variants once it is saved (lib/variants). Never a field of the item.
+    variantValues: z.record(z.array(z.string().min(1)).max(200)).optional().nullable(),
     isActive,
   })
   // One superRefine, not several chained refines: each .refine() wraps the

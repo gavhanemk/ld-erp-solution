@@ -74,6 +74,34 @@ export async function parametersOfCategory(db: Db, categoryId: string): Promise<
 /** The values of a variant as one key, so a parent never has one combination twice. */
 export const variantKeyOf = (valueIds: string[]) => [...valueIds].sort().join('+')
 
+/** What the item form sent as its colours and sizes, with the empty ones left out. */
+export function tickedOf(sent: unknown): Record<string, string[]> {
+  if (!sent || typeof sent !== 'object') return {}
+  return Object.fromEntries(
+    Object.entries(sent as Record<string, unknown>)
+      .map(([k, ids]) => [k, Array.isArray(ids) ? [...new Set(ids.filter((x): x is string => typeof x === 'string' && x.length > 0))] : []] as const)
+      .filter(([, ids]) => ids.length > 0),
+  )
+}
+
+/**
+ * The colours and sizes ticked on a new item's form (1 Dec 2026), checked
+ * before the item is saved, so the item and its variants are made together or
+ * not at all: each parameter its category's, each value its parameter's and
+ * switched on. Returns the parameters ticked.
+ */
+export async function assertTickable(db: Db, categoryId: string, ticked: Record<string, string[]>) {
+  const parameters = await parametersOfCategory(db, categoryId)
+  for (const [parameterId, ids] of Object.entries(ticked)) {
+    const p = parameters.find((x) => x.id === parameterId)
+    if (!p) throw new AppError("This category doesn't come in one of the parameters ticked. Set its colours and sizes in Masters → Item Categories.", 400, 'PARAMETER_NOT_ON_CATEGORY')
+    if (ids.some((id) => !p.values.some((v) => v.id === id))) {
+      throw new AppError(`One of the ${p.name.toLowerCase()}s ticked is not in the Parameter Master, or is switched off.`, 400, 'BAD_VALUE')
+    }
+  }
+  return parameters.filter((p) => ticked[p.id]?.length)
+}
+
 /**
  * Refuses stock on a parent that has variants: its stock is its variants',
  * and a quantity booked to the parent would belong to no colour or size.

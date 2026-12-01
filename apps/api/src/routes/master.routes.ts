@@ -13,7 +13,7 @@ import { routingsByStyle } from '../services/routingOverview.service'
 import { deletedRoutings, restoreRouting } from '../services/routingRestore.service'
 import { buildTemplate, planImport, readSheet, runImport } from '../services/itemImport.service'
 import * as categoryImport from '../services/categoryImport.service'
-import { categoryGroupOnSave, itemGroupTree } from '../services/itemGroups.service'
+import { categoryGroupOnSave, groupOfCategory, itemGroupTree } from '../services/itemGroups.service'
 import * as styleImport from '../services/styleImport.service'
 import * as customerImport from '../services/customerImport.service'
 import * as supplierImport from '../services/supplierImport.service'
@@ -948,12 +948,19 @@ router.patch('/item-categories/:id/parameters', requirePermission(MODULE, 'edit'
   const cat = await prisma.itemCategory.findUnique({ where: { id: req.params.id }, include: { parameters: true } })
   if (!cat) throw new AppError('That category does not exist.', 404, 'NOT_FOUND')
   const ids = [...new Set(body.parameterIds)]
+  // Bought materials only: a finished good's colours and sizes come from its style, and a
+  // fixed asset or semi-finished piece is never bought by colour and size.
+  if (ids.length && (await groupOfCategory(cat.id))?.group !== 'RAW_MATERIALS') {
+    throw new AppError('Colours and sizes are set on Raw Materials categories only.', 400, 'PARAMETERS_RAW_ONLY')
+  }
   const known = await prisma.parameter.count({ where: { id: { in: ids } } })
   if (known !== ids.length) throw new AppError('One of those parameters no longer exists.', 400, 'BAD_PARAMETER')
   const dropped = cat.parameters.map((p) => p.parameterId).filter((id) => !ids.includes(id))
   if (dropped.length) {
+    // Its own items, and a main category's subcategories that take its colours and sizes,
+    // having none of their own; one with its own keeps them whatever its main has.
     const inUse = await prisma.itemParameterValue.findFirst({
-      where: { parameterId: { in: dropped }, item: { OR: [{ categoryId: cat.id }, { category: { parentId: cat.id } }] } },
+      where: { parameterId: { in: dropped }, item: { OR: [{ categoryId: cat.id }, { category: { parentId: cat.id, parameters: { none: {} } } }] } },
       select: { parameter: { select: { name: true } } },
     })
     if (inUse) throw new AppError(`Items in ${cat.name} already have variants by ${inUse.parameter.name.toLowerCase()}, so it stays.`, 409, 'PARAMETER_IN_USE')

@@ -11,7 +11,10 @@
  *   - a purchase order on the parent is refused, on a variant taken;
  *   - a parent renamed renames its variants; a value renamed shows on them;
  *   - a category's parameter its variants use cannot be taken away;
- *   - an item that already has stock cannot become a parent.
+ *   - an item that already has stock cannot become a parent;
+ *   - the item form's colours and sizes make the variants as it saves, a bad
+ *     tick leaving nothing behind; Raw Materials only, a subcategory taking
+ *     its group's; fabric set up one colour per item works as before.
  *
  * From apps/api, with the demo API running:
  *   DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… npx tsx ../../tools/check-item-variants.ts
@@ -160,9 +163,58 @@ async function main() {
   const late = await call('POST', `/masters/items/${plainRes.body?.data?.id}/variants`, { values: { [colour.id]: [c2.id], [size.id]: [s2.id] } })
   check('an item that already has stock cannot become a parent', late.status === 409, late.body?.message)
 
+  // ── The item form (1 Dec 2026): colours and sizes ticked as the item is saved ──
+  const formMade = await call('POST', '/masters/items', { name: `ZZTEST Zip ${run}`, uomId: uom!.id, categoryId: cat.id, variantValues: { [colour.id]: [c2.id], [size.id]: [s1.id, s2.id] } })
+  const formParent = formMade.body?.data
+  const formVariants: any[] = formParent?.id ? ((await call('GET', `/masters/items/${formParent.id}/variants`)).body?.data?.variants ?? []) : []
+  check('an item saved with colours and sizes ticked comes with its variants', formMade.status === 201 && formVariants.length === 2, [formMade.status, formMade.body?.message, formVariants.length])
+  check('…and holds no colour or size of its own', formParent?.color == null && formParent?.size == null, [formParent?.color, formParent?.size])
+  const audited = await prisma.auditLog.count({ where: { entityType: 'Item', action: 'CREATE', entityId: { in: formVariants.map((v) => v.id) } } })
+  check('…each variant with its own audit row', audited === 2, audited)
+  const badTick = await call('POST', '/masters/items', { name: `ZZTEST Bad Zip ${run}`, uomId: uom!.id, categoryId: cat.id, variantValues: { [colour.id]: [s1.id] } })
+  const leftBehind = await prisma.item.count({ where: { name: `ZZTEST Bad Zip ${run}` } })
+  check('a size ticked as a colour is refused, and no item is left behind', badTick.status === 400 && leftBehind === 0, [badTick.status, leftBehind])
+
+  // ── Which categories: Raw Materials only, a subcategory taking its group's ──
+  const fgSub = await prisma.itemCategory.findFirst({ where: { isActive: true, parent: { itemGroup: 'FINISHED_GOODS' } }, select: { id: true } })
+  const fgParams = await call('PATCH', `/masters/item-categories/${fgSub!.id}/parameters`, { parameterIds: [colour.id] })
+  check('colours and sizes are refused on a finished-goods category', fgParams.status === 400 && fgParams.body?.code === 'PARAMETERS_RAW_ONLY', fgParams.body?.message)
+  const rawMain = await prisma.itemCategory.findFirst({ where: { parentId: null, itemGroup: 'RAW_MATERIALS' }, select: { id: true } })
+  const bare = await prisma.itemCategory.findFirst({ where: { parentId: rawMain!.id, isActive: true, parameters: { none: {} } }, select: { id: true, name: true } })
+  const mainHad: string[] = (await call('GET', `/masters/item-categories/${rawMain!.id}/parameters`)).body?.data?.own ?? []
+  try {
+    const setMain = await call('PATCH', `/masters/item-categories/${rawMain!.id}/parameters`, { parameterIds: [size.id] })
+    const taken = (await call('GET', `/masters/item-categories/${bare!.id}/parameters`)).body?.data
+    check(`a subcategory with none of its own (${bare!.name}) takes Raw Materials'`, okay(setMain) && taken?.own?.length === 0 && taken?.effective?.map((p: any) => p.id).join() === size.id, taken)
+    const kept = (await call('GET', `/masters/item-categories/${cat.id}/parameters`)).body?.data
+    check('…while one with its own keeps them', kept?.effective?.length === 2, kept?.effective?.length)
+  } finally {
+    // Taken off again: Buttons & Fasteners' variants vary by size, but by its own setting, not the group's.
+    const undo = await call('PATCH', `/masters/item-categories/${rawMain!.id}/parameters`, { parameterIds: mainHad })
+    check("Raw Materials' setting comes off again; subcategories with their own keep theirs", okay(undo), undo.body?.message)
+  }
+
+  // ── Fabric set up one colour per item, as before, beside Fabric given Colour ──
+  const fabricSub = await prisma.itemCategory.findFirst({ where: { isActive: true, name: 'Fabric', parent: { itemGroup: 'RAW_MATERIALS' } }, select: { id: true } })
+  const mtr = await prisma.uOM.findFirst({ where: { symbol: { in: ['mtr', 'MTR', 'm', 'Mtr'] } }, select: { id: true } })
+  const fabricHad: string[] = (await call('GET', `/masters/item-categories/${fabricSub!.id}/parameters`)).body?.data?.own ?? []
+  let oneColour: any = null
+  try {
+    await call('PATCH', `/masters/item-categories/${fabricSub!.id}/parameters`, { parameterIds: [colour.id] })
+    const typed = await call('POST', '/masters/items', { name: `ZZTEST Poplin ${run}`, uomId: mtr?.id ?? uom!.id, categoryId: fabricSub!.id, designNo: '77', color: 'Sea Green' })
+    oneColour = typed.body?.data
+    check('a fabric item with its colour typed still saves, one colour per item', typed.status === 201 && oneColour?.color === 'Sea Green' && oneColour?.designNo === '77', typed.body?.message)
+    const edited = await call('PATCH', `/masters/items/${oneColour?.id}`, { standardRate: 120 })
+    const its = (await call('GET', `/masters/items/${oneColour?.id}/variants`)).body?.data?.variants ?? []
+    check('…edits keep its colour, and it stays a plain item with no variants', okay(edited) && edited.body?.data?.color === 'Sea Green' && its.length === 0, [edited.body?.message, its.length])
+  } finally {
+    await call('PATCH', `/masters/item-categories/${fabricSub!.id}/parameters`, { parameterIds: fabricHad })
+  }
+
   // Its values and items switched off, so the demo's lists stay readable; the variants keep their history.
   for (const v of [c1, c2, s1, s2]) await call('PATCH', `/masters/parameter-values/${v.id}`, { isActive: false })
-  for (const id of [parent.id, plainRes.body?.data?.id, ...variants.map((v: any) => v.id)]) if (id) await call('PATCH', `/masters/items/${id}`, { isActive: false })
+  const switchOff = [parent.id, plainRes.body?.data?.id, ...variants.map((v: any) => v.id), formParent?.id, ...formVariants.map((v) => v.id), oneColour?.id]
+  for (const id of switchOff) if (id) await call('PATCH', `/masters/items/${id}`, { isActive: false })
 
   console.log(`\n${pass} passed, ${fail} failed — ZZTEST data stays on the demo, switched off (run ${run})`)
   if (fail) process.exitCode = 1

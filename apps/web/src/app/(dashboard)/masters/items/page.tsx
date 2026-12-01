@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils'
 import { ActiveBadge, MasterTable, type Column, type FilterDef } from '@/components/masters/MasterTable'
 import type { FormField } from '@/components/masters/MasterFormDialog'
 import { ITEM_TYPE_LABEL as TYPE_LABEL, itemFormFields } from '@/components/masters/itemFormFields'
+import { withVariantPicker } from '@/components/masters/variantField'
 import { itemShade } from '@/lib/items'
 import { ItemVariantsDialog } from '@/components/masters/ItemVariantsDialog'
 import { isProcessDepartment } from '@/components/masters/processDepartments'
@@ -380,7 +381,7 @@ function filtersFor(tab: Tab): FilterDef[] {
 function formFor(tab: Tab, mainId: string, subId: string, mains: MainCategory[]): FormField[] {
   const types = ITEM_GROUP_TYPES[tab] ?? []
   const main = mainId || (mains.length === 1 ? mains[0].id : '')
-  return itemFormFields.map((f) => {
+  return withVariantPicker(itemFormFields).map((f) => {
     // The tab decides what the item is; the type follows from its category on the server.
     if (f.name === 'group') return { ...f, valueForNew: types.length ? tab : undefined }
     if (f.name === 'mainCategoryId') return { ...f, valueForNew: main || undefined }

@@ -16,7 +16,7 @@ export function CategoryParametersDialog({
   onClose,
   onSaved,
 }: {
-  category: { id: string; name: string }
+  category: { id: string; name: string; parentId?: string | null }
   onClose: () => void
   onSaved: (message: string) => void
 }) {
@@ -80,6 +80,7 @@ export function CategoryParametersDialog({
       <div className="space-y-3 p-5">
         <p className="text-muted-foreground text-sm">
           Tick what items in {category.name} come in. Each item then gets its variants from these, one per combination: 2 colours × 3 sizes make 6.
+          {!category.parentId && <> Every subcategory under it takes these too, unless it has its own.</>}
         </p>
         {all.map((p) => {
           const on = picked.includes(p.id)

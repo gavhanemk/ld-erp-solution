@@ -34,6 +34,7 @@ import { CategoryParametersDialog } from '@/components/masters/CategoryParameter
 import { DeleteDialog } from '@/components/masters/DeleteDialog'
 import { ImportCategoriesDialog } from '@/components/masters/ImportCategoriesDialog'
 import { ITEM_TYPE_LABEL, itemFormFields } from '@/components/masters/itemFormFields'
+import { withVariantPicker } from '@/components/masters/variantField'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { processOrChosen } from '@/components/masters/processDepartments'
 import { createHsnFrom } from '@/components/masters/hsnFormFields'
@@ -538,6 +539,29 @@ function ItemCategories() {
             <span className="text-foreground font-semibold tabular-nums">{group?.count ?? 0}</span> items
           </span>
         )
+        // Colours and sizes (Masters → Parameters) are for bought materials only (1 Dec 2026).
+        const withParams = section.key === 'RAW_MATERIALS'
+        const spanAll = withParams ? 6 : 5
+        const mainParams = withParams && main && (
+          <button
+            type="button"
+            className="flex flex-wrap items-center gap-1 text-xs disabled:cursor-default"
+            disabled={!mayEdit}
+            onClick={() => setParamsOf(main)}
+            title={mayEdit ? `The colours and sizes every ${section.label} subcategory takes, unless it has its own` : undefined}
+          >
+            <span className="text-muted-foreground">Colours &amp; sizes for all:</span>
+            {main.parameters?.length ? (
+              main.parameters.map((p) => (
+                <span key={p.parameter.id} className="bg-secondary border-border rounded border px-1.5 py-0.5 text-[11px]">
+                  {p.parameter.name}
+                </span>
+              ))
+            ) : (
+              <span className={mayEdit ? 'text-primary hover:underline' : 'text-muted-foreground'}>{mayEdit ? 'Set' : 'none'}</span>
+            )}
+          </button>
+        )
         const addSub = mayCreate && main && (
           <button
             type="button"
@@ -561,6 +585,7 @@ function ItemCategories() {
                   <span className="text-muted-foreground block truncate text-xs">{section.hint}</span>
                 </span>
                 <span className="hidden sm:inline">{counts}</span>
+                {mainParams}
                 {addSub}
               </div>
             ) : (
@@ -568,6 +593,7 @@ function ItemCategories() {
               <div className="border-border flex items-center gap-3 border-b px-4 py-2">
                 <span className="text-foreground flex-1 text-sm font-semibold">{section.label}</span>
                 {counts}
+                {mainParams}
                 {addSub}
               </div>
             )}
@@ -587,7 +613,7 @@ function ItemCategories() {
                         <th className="w-10 px-2 py-2" />
                         <th className="px-2 py-2">Subcategory</th>
                         <th className="px-2 py-2">Process</th>
-                        <th className="px-2 py-2">Colours &amp; sizes</th>
+                        {withParams && <th className="px-2 py-2">Colours &amp; sizes</th>}
                         <th className="px-2 py-2 text-right">Items</th>
                         <th className="px-2 py-2">Status</th>
                         <th className="px-4 py-2 text-right">Actions</th>
@@ -618,25 +644,32 @@ function ItemCategories() {
                                 </button>
                               </td>
                               <td className="text-foreground px-2 py-2">{sub.department?.name ?? <span className="text-muted-foreground">—</span>}</td>
-                              <td className="px-2 py-2">
-                                <button
-                                  type="button"
-                                  className="flex flex-wrap items-center gap-1 text-left disabled:cursor-default"
-                                  disabled={!mayEdit}
-                                  onClick={() => setParamsOf(sub)}
-                                  title={mayEdit ? 'Choose the colours and sizes its items come in' : undefined}
-                                >
-                                  {sub.parameters?.length ? (
-                                    sub.parameters.map((p) => (
-                                      <span key={p.parameter.id} className="bg-secondary border-border rounded border px-1.5 py-0.5 text-[11px]">
-                                        {p.parameter.name}
+                              {withParams && (
+                                <td className="px-2 py-2">
+                                  <button
+                                    type="button"
+                                    className="flex flex-wrap items-center gap-1 text-left disabled:cursor-default"
+                                    disabled={!mayEdit}
+                                    onClick={() => setParamsOf(sub)}
+                                    title={mayEdit ? 'Choose the colours and sizes its items come in' : undefined}
+                                  >
+                                    {sub.parameters?.length ? (
+                                      sub.parameters.map((p) => (
+                                        <span key={p.parameter.id} className="bg-secondary border-border rounded border px-1.5 py-0.5 text-[11px]">
+                                          {p.parameter.name}
+                                        </span>
+                                      ))
+                                    ) : main.parameters?.length ? (
+                                      // None of its own: it takes the whole group's, said as such.
+                                      <span className="text-muted-foreground text-xs" title={`From ${section.label}: set its own to change it`}>
+                                        {main.parameters.map((p) => p.parameter.name).join(', ')} (all)
                                       </span>
-                                    ))
-                                  ) : (
-                                    <span className={mayEdit ? 'text-primary text-xs hover:underline' : 'text-muted-foreground'}>{mayEdit ? 'Set' : '—'}</span>
-                                  )}
-                                </button>
-                              </td>
+                                    ) : (
+                                      <span className={mayEdit ? 'text-primary text-xs hover:underline' : 'text-muted-foreground'}>{mayEdit ? 'Set' : '—'}</span>
+                                    )}
+                                  </button>
+                                </td>
+                              )}
                               <td className="px-2 py-2 text-right tabular-nums">
                                 {found ? (
                                   <span title={`${found.length} matching`}>
@@ -683,7 +716,7 @@ function ItemCategories() {
                             {subOpen && (
                               <tr>
                                 <td />
-                                <td colSpan={6} className="pb-3 pr-4">
+                                <td colSpan={spanAll} className="pb-3 pr-4">
                                   <ItemList
                                     loaded={found ? { rows: found, total: found.length } : itemsOf[sub.id]}
                                     filtered={Boolean(found)}
@@ -712,7 +745,7 @@ function ItemCategories() {
                                 {openSubs.has(main.id) || (searching && directMatches > 0) ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                               </button>
                             </td>
-                            <td className="px-2 py-2 text-amber-500" colSpan={3}>
+                            <td className="px-2 py-2 text-amber-500" colSpan={withParams ? 3 : 2}>
                               Not in a subcategory — edit each to put it in one
                             </td>
                             <td className="px-2 py-2 text-right tabular-nums">{searching ? directMatches : direct}</td>
@@ -721,7 +754,7 @@ function ItemCategories() {
                           {(openSubs.has(main.id) || (searching && directMatches > 0)) && (
                             <tr>
                               <td />
-                              <td colSpan={6} className="pb-3 pr-4">
+                              <td colSpan={spanAll} className="pb-3 pr-4">
                                 <ItemList
                                   loaded={searching ? { rows: matches?.get(main.id) ?? [], total: directMatches } : itemsOf[main.id]}
                                   filtered={searching}
@@ -796,7 +829,7 @@ function ItemCategories() {
             reload()
           }}
           resource="items"
-          fields={itemFormFields}
+          fields={withVariantPicker(itemFormFields)}
           record={itemForm.record}
           initialValues={itemForm.init}
           title="Item"

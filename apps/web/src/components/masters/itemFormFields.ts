@@ -33,6 +33,8 @@ function filedUnder(re: RegExp, v: Record<string, unknown>, rows: Record<string,
 }
 const isFabric = (v: Record<string, unknown>, rows: Record<string, Record<string, unknown>[]>) => filedUnder(/fabric/i, v, rows)
 const isThread = (v: Record<string, unknown>, rows: Record<string, Record<string, unknown>[]>) => filedUnder(/thread/i, v, rows)
+/** Whether any colour or size is ticked on the form (variantField). */
+const hasTicks = (t: unknown) => Boolean(t && typeof t === 'object' && Object.values(t as Record<string, unknown[]>).some((ids) => Array.isArray(ids) && ids.length > 0))
 
 /*
  * Four to a row, in two panels, so the whole item fits on one screen:
@@ -102,7 +104,8 @@ export const itemFormFields: FormField[] = [
     section: 'Identity',
     sendAs: 'categoryId',
     // The category decides what the item is: its tab (group) is filled from it.
-    resets: ['subCategoryId', 'group'],
+    // Colours and sizes ticked belong to the category they were ticked for.
+    resets: ['subCategoryId', 'group', 'variantValues'],
     fills: { field: 'group', from: (row) => row.itemGroup },
     // Every main category of Items & Products; the expense heads have a master of their own.
     optionsFrom: {
@@ -122,6 +125,7 @@ export const itemFormFields: FormField[] = [
     sendAs: 'categoryId',
     emptyLabel: 'None under this category',
     mustFill: 'ifOptions',
+    resets: ['variantValues'],
     optionsFrom: {
       resource: 'item-categories',
       filter: (row, values) => Boolean(values.mainCategoryId) && row.parentId === values.mainCategoryId,
@@ -191,7 +195,8 @@ export const itemFormFields: FormField[] = [
     section: 'Identity',
     sendAs: 'color',
     placeholder: 'Navy',
-    showIf: (v, rows) => isFabric(v, rows) || isThread(v, rows),
+    // Not while colours are ticked as variants (variantField): then its colours are theirs.
+    showIf: (v, rows) => (isFabric(v, rows) || isThread(v, rows)) && !hasTicks(v.variantValues),
     initial: (r) => (r.type === 'FINISHED_GOOD' ? '' : ((r.color as string | null) ?? '')),
     help: 'One colour per item — set up another item for another colour',
   },
