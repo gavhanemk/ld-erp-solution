@@ -1,9 +1,9 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { CheckCircle2, XCircle, RefreshCw, ChevronLeft, ChevronRight, Loader2, Plug, Lock, History } from 'lucide-react'
+import { CheckCircle2, XCircle, RefreshCw, ChevronLeft, ChevronRight, Loader2, Plug, Lock, History, Paperclip } from 'lucide-react'
 import { ApiError } from '@/lib/api'
-import { settingsApi, type ActivityEntry, type SystemStatus } from '@/lib/settingsApi'
+import { settingsApi, type ActivityEntry, type StorageSettings, type SystemStatus } from '@/lib/settingsApi'
 import { Field, FieldGrid, LoadingRow, Notice, SettingsCard } from '@/components/settings/ui'
 import { formatDate } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -12,6 +12,7 @@ export default function SystemSettingsPage() {
   return (
     <div className="space-y-6">
       <Connections />
+      <FileStorage />
       <ChangeOwnPassword />
       <ActivityTrail />
     </div>
@@ -120,6 +121,131 @@ function formatUptime(seconds: number): string {
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return `${hours}h ${minutes % 60}m`
   return `${Math.floor(hours / 24)}d ${hours % 24}h`
+}
+
+// ── File storage ─────────────────────────────────────────────────────────────
+
+function FileStorage() {
+  const [current, setCurrent] = useState<StorageSettings | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [url, setUrl] = useState('')
+  const [key, setKey] = useState('')
+  const [tried, setTried] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
+
+  useEffect(() => {
+    settingsApi.storage
+      .get()
+      .then((res) => {
+        setCurrent(res.data)
+        setUrl(res.data.url ?? '')
+      })
+      .catch((err) =>
+        setLoadError(err instanceof ApiError ? err.message : 'Could not read the file storage setting.'),
+      )
+  }, [])
+
+  const urlMissing = tried && !url.trim()
+  const keyMissing = tried && !key.trim()
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setTried(true)
+    setMessage(null)
+    if (!url.trim() || !key.trim()) return
+    setSaving(true)
+    try {
+      const res = await settingsApi.storage.save(url.trim(), key.trim())
+      setCurrent(res.data)
+      setKey('')
+      setTried(false)
+      setMessage({ kind: 'success', text: `Saved. ${res.message}` })
+    } catch (err) {
+      setMessage({ kind: 'error', text: err instanceof ApiError ? err.message : 'Could not save the file storage setting.' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <SettingsCard
+      icon={Paperclip}
+      title="File storage"
+      description="Where attachments are kept: tech packs, supplier quotations, signed copies. Without it no file can be attached anywhere in the ERP."
+    >
+      {loadError && <Notice kind="error">{loadError}</Notice>}
+      {!current && !loadError && <LoadingRow label="Reading..." />}
+      {current && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className={current.configured ? 'badge-success' : 'badge-neutral'}>
+              {current.configured ? 'Set up' : 'Not set up'}
+            </span>
+            {current.configured && (
+              <p className="text-sm text-muted-foreground">
+                Project <span className="text-foreground font-medium">{current.url}</span>, key {current.keyHint}, set in{' '}
+                {current.source === 'settings' ? 'Settings' : 'the server file'}.
+              </p>
+            )}
+          </div>
+
+          {current.source === 'environment' ? (
+            <Notice kind="info">
+              The server&apos;s own settings say where files go, and they come first. To change it, change them there.
+            </Notice>
+          ) : !current.canChange ? (
+            <Notice kind="info">Only a Super Admin can change this.</Notice>
+          ) : (
+            <form onSubmit={submit} className="space-y-4" noValidate>
+              {message && <Notice kind={message.kind}>{message.text}</Notice>}
+              <FieldGrid>
+                <Field
+                  label="Supabase project address"
+                  htmlFor="storage-url"
+                  required
+                  help="Like https://abcd.supabase.co"
+                  error={urlMissing ? 'Paste the project address' : undefined}
+                >
+                  <input
+                    id="storage-url"
+                    type="url"
+                    autoComplete="off"
+                    className="form-input"
+                    placeholder="https://abcd.supabase.co"
+                    value={url}
+                    onChange={(e) => setUrl(e.target.value)}
+                  />
+                </Field>
+                <Field
+                  label={current.configured ? 'New service key' : 'Service key'}
+                  htmlFor="storage-key"
+                  required
+                  help="Supabase → Project settings → API keys → the secret key. Checked against the file store before saving, and never shown again."
+                  error={keyMissing ? 'Paste the service key' : undefined}
+                >
+                  <input
+                    id="storage-key"
+                    type="password"
+                    autoComplete="off"
+                    className="form-input"
+                    value={key}
+                    onChange={(e) => setKey(e.target.value)}
+                  />
+                </Field>
+              </FieldGrid>
+              <div className="border-border/70 flex justify-end border-t pt-4">
+                <button type="submit" className="btn-primary" disabled={saving}>
+                  {saving && <Loader2 size={15} className="animate-spin" />}
+                  Check and save
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
+    </SettingsCard>
+  )
 }
 
 // ── Your password ────────────────────────────────────────────────────────────

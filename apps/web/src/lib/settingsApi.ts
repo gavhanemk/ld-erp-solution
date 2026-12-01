@@ -184,6 +184,16 @@ export interface AiSettings {
   permissionScoped: boolean
 }
 
+/** Where attachments are kept. The key itself never comes back, only its last four characters. */
+export interface StorageSettings {
+  configured: boolean
+  source: 'settings' | 'environment' | 'none'
+  url: string | null
+  keyHint: string | null
+  /** Super Admin only, and only while the server's own settings do not set it. */
+  canChange: boolean
+}
+
 export interface SystemStatus {
   company: string | null
   financialYear: string | null
@@ -307,6 +317,13 @@ export const settingsApi = {
     // box would report on a configuration the server is not using.
     test: () =>
       api.post<{ success: boolean; message: string; model?: string }>('/settings/ai/test', {}),
+  },
+
+  storage: {
+    get: () => api.get<Single<StorageSettings>>('/settings/storage'),
+    // The server asks the bucket before saving, so a wrong key is refused here.
+    save: (url: string, serviceKey: string) =>
+      api.patch<Single<StorageSettings> & { message: string }>('/settings/storage', { url, serviceKey }),
   },
 
   changeOwnPassword: (currentPassword: string, newPassword: string) =>

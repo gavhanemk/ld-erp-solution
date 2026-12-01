@@ -34,6 +34,8 @@ import {
 } from '../schemas/settings.schemas'
 import { getPreferences, invalidatePreferences } from '../lib/preferences'
 import { AI_MODELS, PROVIDER_LABEL, getAiConfig, maskKey, saveAiConfig } from '../lib/aiConfig'
+import { checkStorageAccess } from '../lib/storage'
+import { getStorageConfig, saveStorageConfig, type StorageConfig } from '../lib/storageConfig'
 import { testAssistant } from '../services/ai.service'
 import { forgetAccess, expandGrants } from '../lib/access'
 import { ACCESS_CATALOG, ACTIONS, ACTION_LABELS as CATALOG_ACTION_LABELS, CATALOG_PERMISSIONS, SUPER_ROLE } from '../lib/accessCatalog'
@@ -1646,6 +1648,75 @@ router.post('/ai/test', requirePermission(SETTINGS, 'edit'), async (_req, res) =
 })
 
 // ═══════════════════════════════════════════
+// FILE STORAGE
+// ═══════════════════════════════════════════
+
+const storageSettingsSchema = z.object({
+  url: z
+    .string()
+    .trim()
+    .max(200)
+    .url('Paste the project address, like https://abcd.supabase.co'),
+  serviceKey: z.string().trim().min(20, 'That is too short to be a service key').max(400),
+})
+
+/** What the File storage card shows. Never the key: only its last four characters. */
+function storagePayload(config: StorageConfig, req: AuthRequest) {
+  return {
+    configured: Boolean(config.url && config.key),
+    source: config.source,
+    url: config.url,
+    keyHint: maskKey(config.key),
+    // The service key opens the whole file store, so only Super Admin sets it;
+    // and the server's own settings win, so there is nothing to change here then.
+    canChange: Boolean(req.user?.superAdmin) && config.source !== 'environment',
+  }
+}
+
+router.get('/storage', requirePermission(SETTINGS, 'view'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: storagePayload(await getStorageConfig(true), req) })
+})
+
+router.patch('/storage', requirePermission(SETTINGS, 'edit'), async (req: AuthRequest, res) => {
+  if (!req.user?.superAdmin) {
+    throw new AppError('Only a Super Admin can change where files are stored.', 403, 'FORBIDDEN')
+  }
+  if ((await getStorageConfig(true)).source === 'environment') {
+    throw new AppError(
+      'The server’s own settings already say where files go, and they come first. Change them there.',
+      409,
+      'STORAGE_FROM_ENVIRONMENT',
+    )
+  }
+  const data = storageSettingsSchema.parse(req.body)
+  const url = data.url.replace(/\/+$/, '')
+  const host = new URL(url)
+  // Only a Supabase project over https: the key is sent to this address, and
+  // the server asks it a question before anything is saved.
+  if (host.protocol !== 'https:' || !host.hostname.endsWith('.supabase.co') || host.pathname !== '/') {
+    throw new AppError('Use the project address from Supabase, like https://abcd.supabase.co', 400, 'BAD_STORAGE_URL')
+  }
+  const check = await checkStorageAccess(url, data.serviceKey)
+  if (!check.ok) throw new AppError(check.message, 400, 'STORAGE_CHECK_FAILED')
+
+  const before = await getStorageConfig(true)
+  await saveStorageConfig(await companyId(), { url, key: data.serviceKey })
+  const after = await getStorageConfig(true)
+
+  // The key must never reach the audit trail: only that it changed.
+  await writeAuditLog(req, {
+    module: SETTINGS,
+    action: 'UPDATE',
+    entityType: 'FileStorageSettings',
+    entityId: 'file-storage',
+    before: { url: before.url, configured: before.source !== 'none' },
+    after: { url: after.url, serviceKeyChanged: true },
+  })
+
+  res.json({ success: true, message: check.message, data: storagePayload(after, req) })
+})
+
+// ═══════════════════════════════════════════
 // ACTIVITY TRAIL
 // ═══════════════════════════════════════════
 
@@ -1744,6 +1815,8 @@ router.get('/system', requirePermission(SETTINGS, 'view'), async (_req, res) => 
   // the config rather than the environment. Reading only .env made the screen
   // report "not connected" for a key that was working perfectly.
   const ai = await getAiConfig()
+  // File storage can be set in Settings too, so this asks its config as well.
+  const files = await getStorageConfig().catch(() => ({ url: null, key: null, source: 'none' as const }))
   const emailConfigured = configured('SMTP_HOST', 'SMTP_USER', 'SMTP_PASS')
   const whatsappConfigured = configured('WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID')
 
@@ -1772,6 +1845,15 @@ router.get('/system', requirePermission(SETTINGS, 'view'), async (_req, res) => 
             : !ai.enabled
               ? 'A key is saved but the assistant is switched off'
               : `Model ${ai.model}, key from ${ai.source === 'settings' ? 'Settings' : 'the server file'}`,
+        },
+        {
+          key: 'files',
+          name: 'File storage (attachments)',
+          connected: files.source !== 'none',
+          detail:
+            files.source === 'none'
+              ? 'Not set up, so no file can be attached'
+              : `Set in ${files.source === 'settings' ? 'Settings' : 'the server file'}`,
         },
         {
           key: 'whatsapp',
