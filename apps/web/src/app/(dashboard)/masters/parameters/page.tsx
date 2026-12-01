@@ -112,13 +112,8 @@ function columnsFor(open: Parameter): Column<Value>[] {
       render: (v) => <span className="bg-secondary border-border rounded border px-1.5 py-0.5 font-mono text-xs">{v.code}</span>,
     },
     { key: 'sortOrder', header: 'Order', sortable: true, align: 'right', render: (v) => <span className="text-muted-foreground tabular-nums">{v.sortOrder}</span> },
-    // Before a value is switched off, how many variants carry it.
-    {
-      key: 'items',
-      header: 'Variants',
-      align: 'right',
-      render: (v) => (v._count?.items ? <span className="tabular-nums">{v._count.items}</span> : <span className="text-muted-foreground">—</span>),
-    },
+    // No count of the variants carrying it (the owner, 1 Dec 2026): the form has nothing to set it,
+    // so it only confused. Deleting one still says how many variants keep it.
     { key: 'isActive', header: 'Status', render: (v) => <ActiveBadge isActive={v.isActive} /> },
   ]
 }
@@ -131,9 +126,10 @@ export default function ParametersPage() {
 
   const load = useCallback(async () => {
     try {
-      const r = await api.get<{ data: Parameter[] }>('/masters/parameters')
-      setParameters(r.data)
-      setOpenId((id) => (id && r.data.some((p) => p.id === id) ? id : (r.data[0]?.id ?? null)))
+      // A switched-off parameter is no longer offered on items, so it has no tile either.
+      const on = (await api.get<{ data: Parameter[] }>('/masters/parameters')).data.filter((p) => p.isActive)
+      setParameters(on)
+      setOpenId((id) => (id && on.some((p) => p.id === id) ? id : (on[0]?.id ?? null)))
       setError(null)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not load the parameters. Is the API running?')

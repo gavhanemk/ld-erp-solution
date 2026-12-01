@@ -859,7 +859,9 @@ router.post('/parameters', requirePermission(MODULE, 'create'), async (req: Auth
   const code = body.code.toUpperCase()
   const clash = await prisma.parameter.findFirst({ where: { OR: [{ name: { equals: body.name, mode: 'insensitive' } }, { code }] } })
   if (clash) throw new AppError(`There is a parameter called ${clash.name} (${clash.code}) already.`, 409, 'DUPLICATE')
-  const made = await prisma.parameter.create({ data: { name: body.name, code } })
+  // After the ones already there (Colour, Size…), never ahead of them.
+  const last = await prisma.parameter.aggregate({ _max: { sortOrder: true } })
+  const made = await prisma.parameter.create({ data: { name: body.name, code, sortOrder: (last._max.sortOrder ?? 0) + 1 } })
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'Parameter', entityId: made.id, after: made })
   res.status(201).json({ success: true, message: `${made.name} added.`, data: made })
 })
