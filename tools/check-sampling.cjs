@@ -53,7 +53,9 @@ async function main() {
     req.user = {
       id: 'sample-user',
       name: 'Test manager',
-      role: 'Admin',
+      role: 'Super Admin',
+
+      superAdmin: true,
       roleId: 'local',
       email: 'sampler@example.com',
     }
@@ -61,6 +63,8 @@ async function main() {
       req.user = {
         ...req.user,
         role: 'Test operator',
+
+        superAdmin: false,
         permissions: String(req.headers['x-permissions']).split(','),
       }
     next()
@@ -1988,7 +1992,8 @@ async function main() {
     .$transaction((tx) =>
       prepareOrder(tx, {
         customerId: 'sample-buyer',
-        brandId: 'sample-brand',
+        // An order is made under an own brand; the style guard is what is checked.
+        brandId: 'sample-own-brand',
         orderDate: new Date(),
         lines: [
           {
@@ -2657,7 +2662,17 @@ async function main() {
     standardRate: 2.5,
   }
   const quickViewOnly = await call('POST', '/items', quick, viewOnly)
-  const quickPart = await call('POST', '/items', { ...quick, type: 'SEMI_FINISHED' }, merch)
+  // The category decides an item's type, so a part is one whose category is semi-finished.
+  const partCategory = await db.itemCategory.findFirst({
+    where: { parent: { name: 'Semi-Finished Goods' } },
+    select: { id: true },
+  })
+  const quickPart = await call(
+    'POST',
+    '/items',
+    { ...quick, type: 'SEMI_FINISHED', categoryId: partCategory.id },
+    merch
+  )
   // A code typed by hand, or the item sent switched off, is ignored here.
   const quickMade = await call('POST', '/items', { ...quick, code: 'MY-OWN-1', isActive: false }, merch)
   const quickRow = await db.item.findUnique({

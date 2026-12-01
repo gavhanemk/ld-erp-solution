@@ -17,8 +17,9 @@ branch `feat/sampling-local`, which branched from `main` at `2a47e65`. On
 25 November `main` (then `3c8cb6b`) was merged in, the sampling migrations were
 renamed to sort after `main`'s, and the branch went up as a pull request to
 `main`. It has run only against the isolated local pilot database, never the
-shared one. Merging it switches nothing on: Sampling stays off on a server
-until `SAMPLING_ENABLED` is set. What is left, and how to switch it on, is in
+shared one. Since 1 December 2026 the API runs Sampling unless
+`SAMPLING_ENABLED=false`, so switching it on needs no access to the hosting
+account. What is left, and how to set it up, is in
 [section 13](#13-what-is-left-before-switching-it-on).
 
 | Phase | Commit | Date | What it built |
@@ -175,10 +176,11 @@ The rebuild turns it into one connected flow:
 - Two gates in [`lib/pilot.ts`](../apps/api/src/lib/pilot.ts). While the
   module was built, both were one strict pilot gate; they were split when it
   went up for merging, so the live server can run it:
-  - `samplingEnabled()` — the module's switch, `SAMPLING_ENABLED=true`. The
-    sampling routes, Sample Stores, sample needs in Purchase, the PO-line link
-    and the `SAMPLE`/`SDC` series in Settings ask it. Off unless set. The
-    screens ask `NEXT_PUBLIC_SAMPLING_ENABLED`, set beside it.
+  - `samplingEnabled()` — the module's switch. The sampling routes, Sample
+    Stores, sample needs in Purchase, the PO-line link and the `SAMPLE`/`SDC`
+    series in Settings ask it. On unless `SAMPLING_ENABLED=false` (it was off
+    unless set until 1 December 2026). The screens ask
+    `NEXT_PUBLIC_SAMPLING_ENABLED`, set on Vercel.
   - `samplingPilotEnabled()` — files on local disk only. The switch must be on,
     the server must not be in production mode, and **both** database URLs must
     point at loopback `lderp_sampling` with no `?host=` or `?hostaddr=`
@@ -931,10 +933,14 @@ nothing changes for anyone until Sampling is switched on.
 
 **Switching it on in live**, when the business is ready:
 
-1. API server (Render): `SAMPLING_ENABLED=true`. Web (Vercel):
-   `NEXT_PUBLIC_SAMPLING_ENABLED=true`, then redeploy — the screens read it at
-   build time. Leave `STORAGE_DRIVER` alone; files go to the bucket as
-   everyone else's do.
+1. API server (Render): nothing to set, Sampling runs unless
+   `SAMPLING_ENABLED=false`. Web (Vercel): `NEXT_PUBLIC_SAMPLING_ENABLED=true`,
+   then redeploy — the screens read it at build time (set since 25 November).
+   Leave `STORAGE_DRIVER` alone; files go to the bucket as everyone else's do.
+   For tech packs to upload, file storage must be set up: a Super Admin
+   enters the Supabase project address and service key in Settings → System →
+   File storage (or the server sets `SUPABASE_URL` and
+   `SUPABASE_SERVICE_ROLE_KEY`, which come first).
 2. Masters → Warehouses: a Sample Store, purpose Sampling.
 3. Settings: a Merchandiser role with the rights `seed-core.ts` gives it (the
    seed is never run against the shared database, so it is made by hand), and

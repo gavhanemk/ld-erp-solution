@@ -287,7 +287,7 @@ app.get('/health', async (_, res) => {
     // false, never the keys — and without it a deployment missing its storage
     // credentials looks perfectly healthy while every attachment in the mill
     // fails with nothing to point at.
-    fileStorage: storageConfigured() ? 'ok' : 'not configured',
+    fileStorage: (await storageConfigured().catch(() => false)) ? 'ok' : 'not configured',
     timestamp: new Date().toISOString(),
     uptime: `${Math.floor(process.uptime())}s`,
   })

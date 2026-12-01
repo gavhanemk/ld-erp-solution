@@ -29,10 +29,9 @@ routing. No MO, no stock for sample pieces.
 tables, all defaulted or empty: `styles.stage`, `warehouses.purpose`,
 `purchase_order_lines.sampleMaterialId` and `sampleOverReason`.
 
-**Off until switched on.** Merged and migrated, nothing changes for anyone.
-A server runs Sampling only with `SAMPLING_ENABLED=true` (API) and
-`NEXT_PUBLIC_SAMPLING_ENABLED=true` (web); the steps to switch it on are in
-section 13 of the handover.
+**On since 1 December 2026.** The API runs Sampling unless
+`SAMPLING_ENABLED=false`; the screens need `NEXT_PUBLIC_SAMPLING_ENABLED=true`
+(web, set on Vercel). The setup steps are in section 13 of the handover.
 
 **Checks:** nine scripts, 706 checks, pass on the isolated pilot
 (`tools/sampling-local.ps1 -Action Prepare`, database `lderp_sampling` on
@@ -1518,7 +1517,9 @@ identical, but its `ai.service.ts` has 4 extra AI tools worth porting
   no confirmation prompt. It wipes the ERP. It has no guard on it yet.
 - **File attachments need a bucket, and no migration creates it.** A private
   Supabase bucket named `ld-erp-documents` with a 50MB limit, plus `SUPABASE_URL`
-  and `SUPABASE_SERVICE_ROLE_KEY` in `apps/api/.env`. It already exists on our
+  and `SUPABASE_SERVICE_ROLE_KEY` in `apps/api/.env` — or, without access to the
+  server, entered by a Super Admin in Settings → System → File storage (the
+  server's own values come first). It already exists on our
   project; a fresh project would need it made by hand. The API returns a plain
   501 explaining itself if the variables are missing. Keep the bucket
   **private** — a purchase order carries prices and terms.
