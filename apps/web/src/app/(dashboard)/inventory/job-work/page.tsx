@@ -546,6 +546,7 @@ function JobWorkScreen() {
             'Item Name': r.itemName,
             'Design No.': itemShadeCols(r).designNo,
             Colour: itemShadeCols(r).colour,
+            Size: itemShadeCols(r).size,
             Category: r.mainCategoryName,
             'Sub Category': r.subCategoryName ?? '',
             Department: r.departmentName ?? '',
@@ -574,12 +575,12 @@ function JobWorkScreen() {
           }
         }),
       )
-      sheet['!cols'] = [14, 11, 24, 12, 18, 18, 18, 14, 30, 12, 14, 16, 16, 14, 10, 6, 10, 9, 12, 10, 10, 26, 9, 10, 12, 11, 16, 8, 10, 10, 18, 12, 12, 16, 22, 26].map((wch) => ({ wch }))
+      sheet['!cols'] = [14, 11, 24, 12, 18, 18, 18, 14, 30, 12, 14, 8, 16, 16, 14, 10, 6, 10, 9, 12, 10, 10, 26, 9, 10, 12, 11, 16, 8, 10, 10, 18, 12, 12, 16, 22, 26].map((wch) => ({ wch }))
       const book = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(book, sheet, 'Job Work')
 
       // What each job worker still holds, item by item.
-      const held = new Map<string, { worker: string; code: string; item: string; designNo: string; colour: string; uom: string; qty: number; value: number; oldest: number }>()
+      const held = new Map<string, { worker: string; code: string; item: string; designNo: string; colour: string; size: string; uom: string; qty: number; value: number; oldest: number }>()
       for (const r of outRows) {
         const k = `${r.jobWorkerId}|${r.itemId}`
         const cur = held.get(k) ?? { worker: r.jobWorkerName, code: r.itemCode, item: r.itemName, ...itemShadeCols(r), uom: r.uom, qty: 0, value: 0, oldest: 0 }
@@ -600,6 +601,7 @@ function JobWorkScreen() {
                 'Item Name': h.item,
                 'Design No.': h.designNo,
                 Colour: h.colour,
+                Size: h.size,
                 'Still Out': Math.round(h.qty * 1000) / 1000,
                 Unit: h.uom,
                 Value: Math.round(h.value * 100) / 100,

@@ -12,6 +12,7 @@ import { highestCodeNumber, itemPrefix, withGeneratedCode } from '../lib/masterC
 import { findHsn, loadHsnIndex } from '../lib/hsn'
 import { trackedRoutings } from './styleTrack.service'
 import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory, itemShadeText } from '../lib/fabric'
+import { parametersOfCategory } from '../lib/variants'
 
 /*
  * Opening stock from the mill's own 19-column sheet, process by process.
@@ -586,6 +587,35 @@ async function loadCategories() {
   return all.map((c) => ({ ...c, group: (c.itemGroup ?? c.parent?.itemGroup ?? null) as ItemGroup | null }))
 }
 
+/**
+ * The finished-goods sub-categories (Shirts, Trousers…): the active children
+ * of the Finished Goods main category — and, for any category, the one of
+ * them it is filed under, however deep.
+ */
+export async function finishedSubCategories() {
+  const all = await prisma.itemCategory.findMany({ select: { id: true, name: true, parentId: true, isActive: true, itemGroup: true } })
+  const byId = new Map(all.map((c) => [c.id, c]))
+  const roots = new Set(all.filter((c) => !c.parentId && c.itemGroup === 'FINISHED_GOODS').map((c) => c.id))
+  const subs = all.filter((c) => c.isActive && c.parentId && roots.has(c.parentId)).sort((a, b) => a.name.localeCompare(b.name))
+  const subIds = new Set(subs.map((c) => c.id))
+  const subOf = (categoryId: string | null | undefined) => {
+    let at = categoryId ? byId.get(categoryId) : undefined
+    for (let depth = 0; at && depth < 8; depth++) {
+      if (subIds.has(at.id)) return at.id
+      at = at.parentId ? byId.get(at.parentId) : undefined
+    }
+    return null
+  }
+  return { list: subs.map((c) => ({ id: c.id, name: c.name })), subOf }
+}
+
+/** Each category's parameters (lib/variants) in the order it gives them: a variants grid's rows and columns. */
+export async function parameterOrder(categoryIds: string[]) {
+  const ids = [...new Set(categoryIds)]
+  const lists = await Promise.all(ids.map((id) => parametersOfCategory(prisma, id)))
+  return new Map(ids.map((id, i) => [id, lists[i].map((p) => p.id)]))
+}
+
 const HOW_TO: Record<OsKind, string[]> = {
   FG: [
     'One row per style, colour and size. Style / Article No. and Colour find the finished item; Item Code may be left empty.',
@@ -798,6 +828,13 @@ export async function planImport(
   const m = await loadMasters()
   // Items with colour and size variants (lib/variants): they hold no stock themselves.
   const parentIds = new Set(m.items.filter((i) => i.parentItemId).map((i) => i.parentItemId as string))
+  // Whether a category's items come in colours (Parameter Master): only then may an item with
+  // no colour of its own carry one on its line. Each category asked once.
+  const colourSet = new Map<string, Promise<boolean>>()
+  const keptByColour = (categoryId: string) => {
+    if (!colourSet.has(categoryId)) colourSet.set(categoryId, parametersOfCategory(prisma, categoryId).then((ps) => ps.some((p) => p.code === 'COLOUR')))
+    return colourSet.get(categoryId)!
+  }
   const L = (k: OsKey) => opts.labels?.[k] ?? plainHead(OS_COLUMNS.find((c) => c.key === k)?.head ?? k)
   const ruleOf = await packageRules(prisma)
   // Only the 19-column sheet has an Opening Value column.
@@ -1244,10 +1281,25 @@ export async function planImport(
       const parentNamed = named.find((i) => parentIds.has(i.id))
       if (garment) item = garment
       else if (parentNamed && pool.filter((i) => !parentIds.has(i.id)).length !== 1) {
+        // Several variants still fit (1 Dec 2026): what was given leaves a colour or a size open,
+        // so the row says which is missing and what it may be, not that there is no such variant.
+        const left = pool.filter((i) => !parentIds.has(i.id))
+        const given = [colourText, variantSize].filter(Boolean).join(' ')
+        const open = (of: (i: MasterItem) => string | null) =>
+          [...new Set(left.map(of).filter((v): v is string => !!v))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+        const colours = colourText ? [] : open((i) => i.color)
+        const sizes = variantSize ? [] : open((i) => i.size)
+        const missing = [colours.length > 1 && { box: L('colour'), list: `${colours.length} colours (${colours.join(', ')})` }, sizes.length > 1 && { box: L('size'), list: `${sizes.length} sizes (${sizes.join(', ')})` }].filter(
+          (x): x is { box: string; list: string } => !!x,
+        )
         problems.push(
-          colourText || variantSize
-            ? `${parentNamed.code} "${nameText}" has no variant in ${[colourText, variantSize].filter(Boolean).join(' ')}: make it in its Variants window (Items & Products), or give the variant's ${L('code')}.`
-            : `${parentNamed.code} "${nameText}" comes in colours and sizes: give its ${L('colour')} and ${L('size')}, or the variant's ${L('code')}.`,
+          !given
+            ? `${parentNamed.code} "${nameText}" comes in colours and sizes: give its ${L('colour')} and ${L('size')}, or the variant's ${L('code')}.`
+            : left.length > 1 && missing.length
+              ? `${parentNamed.code} "${nameText}" in ${given} comes in ${missing.map((x) => x.list).join(' and ')}: give its ${missing.map((x) => x.box).join(' and ')} too, or the variant's ${L('code')}.`
+              : left.length > 1
+                ? `${parentNamed.code} "${nameText}" has ${left.length} variants in ${given} (${left.map((i) => i.code).join(', ')}): give the variant's ${L('code')}.`
+                : `${parentNamed.code} "${nameText}" has no variant in ${given}: make it in its Variants window (Items & Products), or give the variant's ${L('code')}.`,
         )
       } else if (parentNamed) item = pool.find((i) => !parentIds.has(i.id)) ?? null
       else if (pool.length === 1) item = pool[0]
@@ -1357,11 +1409,34 @@ export async function planImport(
         if ((raw.colour ?? '').trim() && item.color && squash(raw.colour) !== squash(item.color)) problems.push(`${item.code} is ${item.color}, not ${raw.colour}.`)
       }
 
-      // Size: garments and parts by size; raw materials have none.
+      // Any other item's colour (1 Dec 2026), found by its code or its name: the row's Colour
+      // must be its own. With none of its own, a raw material or fixed asset carries a colour on
+      // its line only where its category is kept by colour — fabric, thread, or a category with
+      // Colour in the Parameter Master; a variant's colour is its own, or it has none.
+      const colourGiven = (raw.colour ?? '').trim()
+      if (colourGiven && !item.styleId) {
+        const what = newItem ? `"${item.name}"` : item.code
+        if (item.color) {
+          if (!sameShade(item.color, colourGiven)) problems.push(`${what} is ${item.color}, not ${colourGiven}.`)
+        } else if (item.parentItemId) {
+          problems.push(`${what} is a variant with no colour. Leave ${L('colour')} empty.`)
+        } else if (
+          (group === 'RAW_MATERIALS' || group === 'FIXED_ASSETS') &&
+          !isFabricCategory(item.category) &&
+          !isThreadCategory(item.category) &&
+          !(await keptByColour(item.categoryId))
+        ) {
+          problems.push(
+            `${what} is ${group === 'FIXED_ASSETS' ? 'a fixed asset' : `filed under ${item.category?.name ?? 'its category'}`}, which is kept without colours. Leave ${L('colour')} empty, or put it in ${L('remarks')}.`,
+          )
+        }
+      }
+
+      // Size: garments and parts by size; raw materials have none — a variant's, or an item's own, is checked.
       const sizeText = squash(raw.size)
       const run = item.style?.sizeGroupId ?? (style?.sizeGroupId ?? null)
       if (group === 'RAW_MATERIALS' || group === 'FIXED_ASSETS') {
-        if (sizeText && item.parentItemId) {
+        if (sizeText && (item.parentItemId || item.size)) {
           if (!sameShade(item.size, raw.size ?? '')) problems.push(`${item.code} is size ${item.size ?? 'none'}, not ${raw.size}.`)
         } else if (sizeText) problems.push(`${item.code} is ${group === 'FIXED_ASSETS' ? 'a fixed asset' : 'a raw material'}, which is kept without sizes. Leave Size empty, or put it in Remarks.`)
       } else if (sizeText) {

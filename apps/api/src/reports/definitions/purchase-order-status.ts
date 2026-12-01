@@ -4,6 +4,7 @@ import { ITEM_SHADE } from '../../lib/fabric'
 import {
   dateRangeFilters,
   dayRange,
+  itemAndVariants,
   itemFilter,
   round2,
   rowItemLabel,
@@ -155,9 +156,11 @@ export const purchaseOrderStatus: ReportDefinition = {
         : dueOnly
           ? [...OPEN]
           : Object.keys(STATUS_WORDS)
+    // A parent picked brings every one of its variants.
+    const itemIds = await itemAndVariants(tx, params.itemId)
 
     const where: Prisma.PurchaseOrderLineWhereInput = {
-      ...(params.itemId ? { itemId: params.itemId } : {}),
+      ...(itemIds ? { itemId: { in: itemIds } } : {}),
       po: {
         deletedAt: null,
         // Goods orders: a service order is billed, not received.

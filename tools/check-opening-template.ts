@@ -16,6 +16,8 @@ const ALL_HEADS = [
   'Colour', 'Size', 'Lot / Batch / Roll No.', 'Bundle / Barcode No.', 'UOM', 'Opening Qty', 'Unit Rate', 'Opening Value', 'Stock Status', 'Remarks', 'HSN Code', 'GST %', 'Design No.',
   // Multi-brand phase 5 (28 Nov 2026).
   'Brand',
+  // Whose material it is (1 Dec 2026): empty is our own.
+  'Customer',
 ]
 const REQUIRED = { ALL: ['Opening Date', 'Item Description', 'Opening Qty'], FG: ['Style / Article No.', 'Colour', 'Size', 'Opening Quantity'], RM: ['Item Name', 'Opening Quantity'] }
 const SHEET = { ALL: 'Opening Stock', FG: 'Finished Goods', SFG: 'Semi Finished Goods', RM: 'Raw Materials' } as const

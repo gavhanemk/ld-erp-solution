@@ -618,6 +618,7 @@ function CustomerMaterialScreen() {
             'Item Name': r.itemName,
             'Design No.': itemShadeCols(r).designNo,
             Colour: itemShadeCols(r).colour,
+            Size: itemShadeCols(r).size,
             Category: r.mainCategoryName,
             'Sub Category': r.subCategoryName ?? '',
             HSN: r.hsnCode ?? '',
@@ -632,7 +633,7 @@ function CustomerMaterialScreen() {
             Note: [r.notes, r.lineNotes].filter(Boolean).join(' · '),
           })),
         )
-        sheet['!cols'] = [14, 12, 26, 15, 26, 20, 14, 30, 12, 14, 18, 18, 10, 10, 7, 13, 16, 12, 10, 26, 18, 30].map((wch) => ({ wch }))
+        sheet['!cols'] = [14, 12, 26, 15, 26, 20, 14, 30, 12, 14, 8, 18, 18, 10, 10, 7, 13, 16, 12, 10, 26, 18, 30].map((wch) => ({ wch }))
         XLSX.utils.book_append_sheet(book, sheet, 'Returned To Customers')
         XLSX.writeFile(book, `customer-returns-${dayKey(new Date())}.xlsx`)
         return
@@ -656,6 +657,7 @@ function CustomerMaterialScreen() {
           'Item Name': r.itemName,
           'Design No.': itemShadeCols(r).designNo,
           Colour: itemShadeCols(r).colour,
+          Size: itemShadeCols(r).size,
           Category: r.mainCategoryName,
           'Sub Category': r.subCategoryName ?? '',
           Department: r.departmentName ?? '',
@@ -672,7 +674,7 @@ function CustomerMaterialScreen() {
           Note: r.notes ?? '',
         })),
       )
-      sheet['!cols'] = [15, 12, 26, 16, 14, 14, 20, 13, 13, 13, 13, 13, 16, 14, 30, 12, 14, 18, 18, 14, 12, 12, 12, 11, 11, 7, 18, 10, 26, 18, 30].map((wch) => ({ wch }))
+      sheet['!cols'] = [15, 12, 26, 16, 14, 14, 20, 13, 13, 13, 13, 13, 16, 14, 30, 12, 14, 8, 18, 18, 14, 12, 12, 12, 11, 11, 7, 18, 10, 26, 18, 30].map((wch) => ({ wch }))
       const book = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(book, sheet, 'Customer Material')
       if (heldShown.length) {
@@ -685,6 +687,7 @@ function CustomerMaterialScreen() {
               'Item Name': h.itemName,
               'Design No.': itemShadeCols(h).designNo,
               Colour: itemShadeCols(h).colour,
+              Size: itemShadeCols(h).size,
               Category: h.mainCategoryName,
               Store: h.warehouseName,
               'Still Here': h.qty,

@@ -11,7 +11,7 @@ import { similarRoutings } from '../services/routingSimilarity.service'
 import { styleOrderStages } from '../services/styleOrders.service'
 import { routingsByStyle } from '../services/routingOverview.service'
 import { deletedRoutings, restoreRouting } from '../services/routingRestore.service'
-import { buildTemplate, planImport, readSheet, runImport } from '../services/itemImport.service'
+import { buildTemplate, itemWorkbook, newCounts, planImport, readSheet, runImport } from '../services/itemImport.service'
 import * as categoryImport from '../services/categoryImport.service'
 import { categoryGroupOnSave, groupOfCategory, itemGroupTree } from '../services/itemGroups.service'
 import * as styleImport from '../services/styleImport.service'
@@ -769,9 +769,12 @@ router.post('/items/import', requirePermission(MODULE, 'create'), async (req: Au
     )
   }
 
+  // A new parent is one new item however many of its colours and sizes the sheet has; they are its variants.
+  const counts = newCounts(plans)
   const summary = {
     rows: plans.length,
-    newItems: new Set(plans.filter((p) => p.plan.item === 'new').map((p) => p.itemKey)).size,
+    newItems: counts.items,
+    newVariants: counts.variants,
     existingItems: new Set(plans.filter((p) => p.plan.item === 'existing' && !p.plan.skipped).map((p) => p.itemKey)).size,
     skipped: plans.filter((p) => p.plan.skipped).length,
     stockLines: plans.filter((p) => p.stock).length,
@@ -789,14 +792,17 @@ router.post('/items/import', requirePermission(MODULE, 'create'), async (req: Au
     action: 'CREATE',
     entityType: 'ItemImport',
     entityId: done.reference,
-    after: { fileName, created: done.created, stockLines: done.stockLines, packsSet: done.packsSet },
+    after: { fileName, created: done.created, variants: done.variants, stockLines: done.stockLines, packsSet: done.packsSet },
   })
+  const items = done.created.length - done.variants
   res.status(201).json({
     success: true,
-    message: `Imported ${done.created.length} new ${done.created.length === 1 ? 'item' : 'items'}${
-      done.stockLines ? ` and ${done.stockLines} ${done.stockLines === 1 ? 'line' : 'lines'} of opening stock` : ''
-    }${done.packsSet ? `. How ${done.packsSet} ${done.packsSet === 1 ? 'item comes' : 'items come'} packed is set` : ''}.`,
-    data: { summary, created: done.created, stockLines: done.stockLines, packsSet: done.packsSet },
+    message: `Imported ${items} new ${items === 1 ? 'item' : 'items'}${
+      done.variants ? `, ${done.variants} new ${done.variants === 1 ? 'variant' : 'variants'} (colours and sizes)` : ''
+    }${done.stockLines ? ` and ${done.stockLines} ${done.stockLines === 1 ? 'line' : 'lines'} of opening stock` : ''}${
+      done.packsSet ? `. How ${done.packsSet} ${done.packsSet === 1 ? 'item comes' : 'items come'} packed is set` : ''
+    }.`,
+    data: { summary, created: done.created, variants: done.variants, stockLines: done.stockLines, packsSet: done.packsSet },
   })
 })
 
@@ -1080,6 +1086,11 @@ router.use(
     beforeSave: itemBeforeSave,
     // A parent renamed passes its name to its variants.
     afterSave: itemAfterSave,
+    // The list as a sheet: a variant with its parent's code, colour and size (itemImport).
+    exportSheet: {
+      fileName: 'items',
+      build: (rows) => itemWorkbook(rows),
+    },
   }),
 )
 

@@ -1,4 +1,4 @@
-import type { Prisma, StockOwnership, TransactionType } from '@prisma/client'
+import { Prisma, type StockOwnership, type TransactionType } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { SAMPLE_STORE_IDS, sampleStoreMayMove, sampleStoreRefused } from '../lib/sampleStore'
 // package.service imports this file too; each only calls the other from inside a function.
@@ -971,6 +971,8 @@ export async function reorderStatus(
     /** The fabric's design no. and colour: same-name items told apart (27 Nov 2026). */
     designNo: string | null
     color: string | null
+    /** A variant's size (30 Nov 2026). */
+    size: string | null
     styleId: string | null
     uom: string
     categoryId: string
@@ -987,6 +989,7 @@ export async function reorderStatus(
       itemName: string
       designNo: string | null
       color: string | null
+      size: string | null
       styleId: string | null
       uom: string
       categoryId: string
@@ -1001,6 +1004,7 @@ export async function reorderStatus(
       i.name                                 AS "itemName",
       i."designNo"                           AS "designNo",
       i.color                                AS "color",
+      i.size                                 AS "size",
       i."styleId"                            AS "styleId",
       u.symbol                               AS "uom",
       i."categoryId"                         AS "categoryId",
@@ -1017,7 +1021,7 @@ export async function reorderStatus(
     WHERE i."isActive" = true
       AND i."reorderLevel" > 0
       AND (${filters.itemId ?? null}::text IS NULL OR i.id = ${filters.itemId ?? null})
-    GROUP BY i.id, i.code, i.name, i."designNo", i.color, i."styleId", u.symbol, i."categoryId", c.name, i."reorderLevel"
+    GROUP BY i.id, i.code, i.name, i."designNo", i.color, i.size, i."styleId", u.symbol, i."categoryId", c.name, i."reorderLevel"
     ORDER BY i.name ASC
   `
   return rows.map((r) => {
@@ -1027,7 +1031,8 @@ export async function reorderStatus(
 }
 
 /**
- * Everything on hand, one row per item and warehouse.
+ * Everything on hand, one row per item and warehouse (and per garment size,
+ * when asked for `bySize`).
  *
  * Grouped in SQL rather than by reading every movement into memory: a mill runs
  * hundreds of movements a day and this screen is opened dozens of times.
@@ -1058,6 +1063,13 @@ export async function onHand(
      * confident "we don't have any".
      */
     searchWords?: string[]
+    /**
+     * A finished good size by size (1 Dec 2026): one row per item, store,
+     * owner and garment size, for the Stock screen. Off, the row is the whole
+     * item in the store, as every other caller reads it. A hold is not by
+     * size, so it is set against one size row after the next, never twice.
+     */
+    bySize?: boolean
   } = {},
 ): Promise<
   Array<{
@@ -1067,7 +1079,12 @@ export async function onHand(
     /** The fabric's design no. and colour: same-name items told apart (27 Nov 2026). */
     designNo: string | null
     color: string | null
+    /** A variant's size (30 Nov 2026). */
+    size: string | null
     styleId: string | null
+    /** The garment size of a finished good's row, when asked for `bySize`; null otherwise. */
+    sizeId: string | null
+    sizeLabel: string | null
     uom: string
     categoryName: string
     reorderLevel: number | null
@@ -1096,6 +1113,16 @@ export async function onHand(
     lastMovedAt: Date | null
   }>
 > {
+  // A garment's size, only when asked for: as written in, not as a parameter,
+  // so GROUP BY can name the same expression the SELECT does.
+  const bySize = filters.bySize
+    ? {
+        id: Prisma.sql`s."sizeId"`,
+        label: Prisma.sql`COALESCE(z.label, z.code)`,
+        group: Prisma.sql`, s."sizeId", z.label, z.code, z.sequence`,
+        order: Prisma.sql`, z.sequence ASC NULLS FIRST, z.code ASC`,
+      }
+    : { id: Prisma.sql`NULL::text`, label: Prisma.sql`NULL::text`, group: Prisma.empty, order: Prisma.empty }
   const rows = await tx.$queryRaw<
     Array<{
       itemId: string
@@ -1103,7 +1130,10 @@ export async function onHand(
       itemName: string
       designNo: string | null
       color: string | null
+      size: string | null
       styleId: string | null
+      sizeId: string | null
+      sizeLabel: string | null
       uom: string
       categoryName: string
       reorderLevel: number | null
@@ -1128,7 +1158,10 @@ export async function onHand(
       i.name                                 AS "itemName",
       i."designNo"                           AS "designNo",
       i.color                                AS "color",
+      i.size                                 AS "size",
       i."styleId"                            AS "styleId",
+      ${bySize.id}                           AS "sizeId",
+      ${bySize.label}                        AS "sizeLabel",
       u.symbol                               AS "uom",
       c.name                                 AS "categoryName",
       i."reorderLevel"::float8               AS "reorderLevel",
@@ -1152,6 +1185,7 @@ export async function onHand(
     JOIN ld_erp.item_categories c ON c.id = i."categoryId"
     JOIN ld_erp.warehouses  w    ON w.id = s."warehouseId"
     LEFT JOIN ld_erp.customers cust ON cust.id = s."ownerCustomerId"
+    LEFT JOIN ld_erp.sizes  z    ON z.id = s."sizeId"
     WHERE (${filters.itemId ?? null}::text      IS NULL OR s."itemId" = ${filters.itemId ?? null})
       AND (${filters.warehouseId ?? null}::text IS NULL OR s."warehouseId" = ${filters.warehouseId ?? null})
       AND (${filters.categoryId ?? null}::text  IS NULL OR i."categoryId" = ${filters.categoryId ?? null})
@@ -1167,11 +1201,11 @@ export async function onHand(
       AND (${filters.searchWords ?? null}::text[] IS NULL
            OR (SELECT bool_and(i.name || ' ' || i.code || ' ' || COALESCE(i."designNo", '') || ' ' || COALESCE(i.color, '') ILIKE '%' || w || '%')
                FROM unnest(${filters.searchWords ?? null}::text[]) AS w))
-    GROUP BY i.id, i.code, i.name, i."designNo", i.color, i."styleId", u.symbol, c.name, i."reorderLevel",
-             w.id, w.name, w.kind, w.purpose, s."ownership", s."ownerCustomerId", cust.name
+    GROUP BY i.id, i.code, i.name, i."designNo", i.color, i.size, i."styleId", u.symbol, c.name, i."reorderLevel",
+             w.id, w.name, w.kind, w.purpose, s."ownership", s."ownerCustomerId", cust.name${bySize.group}
     HAVING SUM(s."inQty" - s."outQty") <> 0
-    -- Same-name fabric design by design, then store by store.
-    ORDER BY i.name ASC, i."designNo" ASC NULLS FIRST, i.color ASC NULLS FIRST, w.name ASC
+    -- Same-name fabric design by design, then store by store (and size by size).
+    ORDER BY i.name ASC, i."designNo" ASC NULLS FIRST, i.color ASC NULLS FIRST, w.name ASC${bySize.order}
   `
 
   const status = new Map((await reorderStatus(tx, { itemId: filters.itemId })).map((r) => [r.itemId, r]))
@@ -1190,7 +1224,10 @@ export async function onHand(
       const item = status.get(r.itemId)
       const good = round3(r.good)
       const offers = storeOffers({ purpose: storePurpose, kind: r.storeKind })
-      const reserved = r.ownership === 'OWNED' ? round3(Math.min(Math.max(good, 0), holds.get(`${r.itemId}|${r.warehouseId}`) ?? 0)) : 0
+      const holdKey = `${r.itemId}|${r.warehouseId}`
+      const reserved = r.ownership === 'OWNED' ? round3(Math.min(Math.max(good, 0), holds.get(holdKey) ?? 0)) : 0
+      // Split by size, what one size row took is not there for the next.
+      if (filters.bySize && reserved) holds.set(holdKey, (holds.get(holdKey) ?? 0) - reserved)
       return {
         ...row,
         qty,
@@ -1227,7 +1264,10 @@ export async function onHand(
         itemName: item.itemName,
         designNo: item.designNo,
         color: item.color,
+        size: item.size,
         styleId: item.styleId,
+        sizeId: null,
+        sizeLabel: null,
         uom: item.uom,
         categoryName: item.categoryName,
         reorderLevel: item.reorderLevel,

@@ -117,23 +117,51 @@ export async function assertNotVariantParent(db: Db, itemId: string) {
   )
 }
 
+/** A parent among a document's items, with the first few of its variants' codes to name. */
+export interface VariantParent {
+  id: string
+  code: string
+  name: string
+  variantCodes: string[]
+  variants: number
+}
+
+/** Which of these items are parents. One query, whatever the number of lines. */
+export async function variantParentsAmong(db: Db, itemIds: string[]): Promise<Map<string, VariantParent>> {
+  const ids = [...new Set(itemIds.filter(Boolean))]
+  if (!ids.length) return new Map()
+  const parents = await db.item.findMany({
+    where: { id: { in: ids }, variants: { some: {} } },
+    select: {
+      id: true,
+      code: true,
+      name: true,
+      variants: { where: { isActive: true }, orderBy: { code: 'asc' }, take: 4, select: { code: true } },
+      _count: { select: { variants: true } },
+    },
+  })
+  return new Map(parents.map((p) => [p.id, { id: p.id, code: p.code, name: p.name, variantCodes: p.variants.map((v) => v.code), variants: p._count.variants }]))
+}
+
+/** "BUT-005/BK-18L, BUT-005/BK-24L, …" */
+export const variantsNamed = (p: VariantParent) =>
+  p.variantCodes.length ? `${p.variantCodes.join(', ')}${p.variants > p.variantCodes.length ? ', …' : ''}` : `${p.code}/…`
+
+/** What a document is told when a line is on a parent. */
+export const pickAVariantText = (p: VariantParent) =>
+  `${p.name} (${p.code}) is kept by its colours and sizes: pick one of its variants (${variantsNamed(p)}), not the item itself.`
+
 /**
- * The same, for a document's lines before it is saved — a purchase order or a
- * BOM leads to stock later, so a line on a parent would only be refused at the
- * receipt or the issue. No line saved earlier can be on a parent: an item
- * already on an order or a BOM can't take variants (makeVariants).
+ * The same, for a document's lines before it is saved — an order, a BOM, a
+ * requisition, a count, a receipt or a challan leads to stock later, so a
+ * line on a parent would only be refused at the receipt or the issue. No open
+ * document saved earlier can be on a parent: an item already on one can't
+ * take variants (makeVariants).
  */
 export async function assertNoVariantParents(db: Db, itemIds: string[]) {
-  const ids = [...new Set(itemIds.filter(Boolean))]
-  if (!ids.length) return
-  const parents = await db.item.findMany({ where: { id: { in: ids }, variants: { some: {} } }, select: { code: true, name: true } })
-  if (!parents.length) return
-  const p = parents[0]
-  throw new AppError(
-    `${p.name} (${p.code}) is kept by its colours and sizes: pick one of its variants (${p.code}/…), not the item itself.`,
-    400,
-    'PICK_A_VARIANT',
-  )
+  const [p] = [...(await variantParentsAmong(db, itemIds)).values()]
+  if (!p) return
+  throw new AppError(pickAVariantText(p), 400, 'PICK_A_VARIANT')
 }
 
 /** What a parent's Variants window shows: what it may take, and what it has. */
@@ -177,6 +205,51 @@ export async function variantsOf(db: Db, parentId: string) {
       onHand: Math.round((onHand.get(v.id) ?? 0) * 1000) / 1000,
     })),
   }
+}
+
+/**
+ * The documents not finished yet that name an item, by number: what would be
+ * left on no colour or size if it became a parent. Each leads to stock later
+ * (or holds room for it), so each is refused on a parent once it has
+ * variants — one saved before would only fail at its issue or approval.
+ * One query per kind of document.
+ */
+export async function openDocumentsOn(db: Db, itemId: string): Promise<string[]> {
+  const [requisitions, adjustments, challans, receipts, enquiries, samples, extras] = await Promise.all([
+    // Raised and still owed something: not refused, not closed or cancelled, not issued in full.
+    db.materialRequisitionLine.findMany({
+      where: { itemId, mr: { status: { not: 'REJECTED' }, closedAt: null } },
+      select: { requestedQty: true, issuedQty: true, mr: { select: { mrNumber: true } } },
+    }),
+    // Counts and stock-ins waiting for a store manager.
+    db.stockAdjustmentLine.findMany({ where: { itemId, adjustment: { status: 'PENDING' } }, select: { adjustment: { select: { adjustmentNumber: true } } } }),
+    // Waiting for its value to be approved: nothing has gone out yet.
+    db.jobWorkChallanLine.findMany({ where: { itemId, challan: { status: 'PENDING_APPROVAL' } }, select: { challan: { select: { challanNumber: true } } } }),
+    // A customer's material received but not approved into stock.
+    db.customerGRNLine.findMany({ where: { itemId, grn: { status: { in: ['DRAFT', 'SUBMITTED', 'INSPECTED'] } } }, select: { grn: { select: { grnNumber: true } } } }),
+    db.purchaseEnquiryLine.findMany({ where: { itemId, enquiry: { status: { not: 'CLOSED' }, deletedAt: null } }, select: { enquiry: { select: { enquiryNumber: true } } } }),
+    // A sample round's material, until the buyer has decided on the round or the request is cancelled.
+    db.sampleMaterial.findMany({
+      where: { itemId, round: { state: { notIn: ['APPROVED', 'REJECTED'] }, request: { cancelledAt: null } } },
+      select: { round: { select: { request: { select: { number: true } } } } },
+    }),
+    // Extra material asked for, or approved for an MO still being made.
+    db.materialExtra.findMany({
+      where: { itemId, OR: [{ status: 'PENDING' }, { status: 'APPROVED', mo: { status: { notIn: ['COMPLETED', 'CLOSED'] } } }] },
+      select: { number: true },
+    }),
+  ])
+  return [
+    ...new Set([
+      ...requisitions.filter((l) => Number(l.issuedQty) < Number(l.requestedQty)).map((l) => l.mr.mrNumber),
+      ...adjustments.map((l) => l.adjustment.adjustmentNumber),
+      ...challans.map((l) => l.challan.challanNumber),
+      ...receipts.map((l) => l.grn.grnNumber),
+      ...enquiries.map((l) => l.enquiry.enquiryNumber),
+      ...samples.map((m) => `sample ${m.round.request.number}`),
+      ...extras.map((e) => e.number),
+    ]),
+  ]
 }
 
 /**
@@ -242,6 +315,15 @@ export async function makeVariants(parentId: string, ticked: Record<string, stri
             `${parent.code} already has ${why} of its own, so it can't become a parent: they would belong to no colour or size. Set up a new item for its colours and sizes.`,
             409,
             'PARENT_IN_USE',
+          )
+        }
+        const open = await openDocumentsOn(tx, parentId)
+        if (open.length) {
+          const named = open.slice(0, 6).join(', ') + (open.length > 6 ? ` and ${open.length - 6} more` : '')
+          throw new AppError(
+            `${parent.code} is on ${open.length === 1 ? 'a document' : 'documents'} not finished yet: ${named}. ${open.length === 1 ? 'It' : 'They'} would be left on no colour or size. Finish, cancel or close ${open.length === 1 ? 'it' : 'them'} first, or set up a new item for its colours and sizes.`,
+            409,
+            'PARENT_ON_OPEN_DOCUMENTS',
           )
         }
       }

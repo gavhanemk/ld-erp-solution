@@ -76,14 +76,17 @@ import { orderBrand } from '../lib/orderBrand'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { assertAutoAllowed, assertOwnBrand, autoForIssue, ownShare, returnShares, shareFree, shareName } from '../services/brandStock.service'
 import { assertWithinPermitted } from '../services/materialExtra.service'
+import { assertNoVariantParents } from '../lib/variants'
 
 /**
  * An item's design no. and colour, flat on a row the screens read (27 Nov
- * 2026): three "Cotton Twill" items differ only by these.
+ * 2026): three "Cotton Twill" items differ only by these. A variant's size
+ * too (1 Dec 2026), for the screens' Size column.
  */
-const shadeOf = (i: { designNo: string | null; color: string | null; styleId: string | null }) => ({
+const shadeOf = (i: { designNo: string | null; color: string | null; size?: string | null; styleId: string | null }) => ({
   designNo: i.designNo,
   color: i.color,
+  size: i.size ?? null,
   styleId: i.styleId,
 })
 
@@ -155,6 +158,8 @@ router.get('/stock', requirePermission(MODULE, 'view'), async (req, res) => {
     ownership: str(req.query.ownership) as never,
     lowOnly: req.query.low === 'true',
     search: str(req.query.q),
+    // The Stock screen asks for a finished good size by size; every other caller gets one row per item and store.
+    bySize: req.query.bySize === '1',
   }), reorderStatus(prisma)])
 
   // What each item is, for the screen's filters: its type, its main category
@@ -487,10 +492,10 @@ async function ledgerAnalysis(all: Prisma.Sql) {
   const [byStore, byCategory, byDepartment, byDocument, topItems] = await Promise.all([
     by('store'), by('category'), by('department'), by('document'),
     prisma.$queryRaw<
-      Array<LedgerGroup & { code: string; uom: string; inQty: number; outQty: number; designNo: string | null; color: string | null; styleId: string | null }>
+      Array<LedgerGroup & { code: string; uom: string; inQty: number; outQty: number; designNo: string | null; color: string | null; size: string | null; styleId: string | null }>
     >`
       SELECT s."itemId" AS value, MAX(i.name) AS label, MAX(i.code) AS code, MAX(u.symbol) AS uom,
-        MAX(i."designNo") AS "designNo", MAX(i.color) AS color, MAX(i."styleId") AS "styleId",
+        MAX(i."designNo") AS "designNo", MAX(i.color) AS color, MAX(i.size) AS size, MAX(i."styleId") AS "styleId",
         COALESCE(SUM(s."inQty"), 0)::float8 AS "inQty", COALESCE(SUM(s."outQty"), 0)::float8 AS "outQty", ${sums}
       ${LEDGER_FROM}
       JOIN ld_erp.uom u ON u.id = i."uomId"
@@ -520,6 +525,8 @@ async function ledgerRows(ids: string[]) {
       ownerCustomer: { select: { id: true, name: true } },
       // Who made the movement; empty on rows from before this was kept.
       createdBy: { select: { id: true, name: true } },
+      // A finished good's garment size on this movement (1 Dec 2026).
+      size: { select: { code: true, label: true } },
     },
   })
   const byId = new Map(rows.map((r) => [r.id, r]))
@@ -752,6 +759,8 @@ export async function createAdjustment(tx: Prisma.TransactionClient, data: z.inf
   const warehouse = await tx.warehouse.findUnique({ where: { id: data.warehouseId } })
   if (!warehouse) throw new AppError('That warehouse does not exist', 404, 'NOT_FOUND')
   refuseTransitStore(warehouse, 'counted')
+  // A parent's stock is its colours' and sizes': each is counted as itself.
+  await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
 
   const whose: Array<Awaited<ReturnType<typeof whoseStock>>> = []
   for (const line of data.lines) whose.push(await whoseStock(tx, line))
@@ -828,6 +837,8 @@ export async function createStockIn(tx: Prisma.TransactionClient, data: z.infer<
   if (!warehouse) throw new AppError('That store does not exist', 404, 'NOT_FOUND')
   if (!warehouse.isActive) throw new AppError(`${warehouse.name} is switched off`, 400, 'INACTIVE')
   refuseTransitStore(warehouse, 'taken into stock')
+  // Taken in by colour and size, never as the parent: it would only be refused at approval.
+  await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
 
   const lines = []
   for (const l of data.lines) {
@@ -1991,6 +2002,8 @@ export async function createRequisition(
   await assertGeneralStores(tx, storeIds, 'Ask for material from a general store; Sampling issues what it bought itself.')
   // No 2.5 cartons asked for, whichever screen (or the assistant) sent it.
   await assertQtyFitsUnits(tx, data.lines.map((l) => ({ itemId: l.itemId, qty: l.requestedQty, what: 'Asked for' })))
+  // Asked for by colour and size: a parent holds no stock to issue.
+  await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
 
   const owners = [...new Set(data.lines.filter((l) => l.ownership === 'CUSTOMER_OWNED').map((l) => l.ownerCustomerId!))]
   if (owners.length) {
@@ -3258,7 +3271,7 @@ router.get('/indents', requirePermission(MODULE, 'view'), async (_req, res) => {
       ownership: string; ownerCustomerId: string | null; fulfilment: string; reserved: number
       departmentId: string; departmentName: string; soNumber: string | null; customerId: string | null; customerName: string | null
       itemId: string; itemCode: string; itemName: string; uom: string | null; purpose: string | null; styleNo: string | null
-      designNo: string | null; color: string | null; styleId: string | null
+      designNo: string | null; color: string | null; size: string | null; styleId: string | null
       asked: number; issued: number; purchaseQty: number | null
       ordered: number; received: number; poNumbers: string | null
     }>
@@ -3268,7 +3281,7 @@ router.get('/indents', requirePermission(MODULE, 'view'), async (_req, res) => {
            COALESCE((SELECT SUM(r.qty) FROM ld_erp.stock_reservations r WHERE r."mrLineId" = l.id AND r.status::text = 'ACTIVE'), 0)::float8 AS "reserved",
            d.id AS "departmentId", d.name AS "departmentName", so."soNumber", cu.id AS "customerId", cu.name AS "customerName",
            i.id AS "itemId", i.code AS "itemCode", i.name AS "itemName", u.symbol AS "uom", l.purpose, l."styleNo",
-           i."designNo", i.color, i."styleId",
+           i."designNo", i.color, i.size, i."styleId",
            l."requestedQty"::float8 AS "asked", l."issuedQty"::float8 AS "issued", l."purchaseQty"::float8 AS "purchaseQty",
            COALESCE(o.ordered, 0)::float8 AS "ordered", COALESCE(g.received, 0)::float8 AS "received", o."poNumbers"
     FROM ld_erp.material_requisition_lines l
@@ -3317,7 +3330,7 @@ router.get('/reservations', requirePermission(MODULE, 'view'), async (req, res) 
     Array<{
       id: string; status: string; qty: number; reservedQty: number
       itemId: string; itemCode: string; itemName: string; uom: string | null
-      designNo: string | null; color: string | null; styleId: string | null
+      designNo: string | null; color: string | null; size: string | null; styleId: string | null
       catName: string | null; parentName: string | null
       warehouseId: string; warehouseName: string
       mrId: string; mrNumber: string; neededBy: Date | null; departmentId: string; departmentName: string
@@ -3329,7 +3342,7 @@ router.get('/reservations', requirePermission(MODULE, 'view'), async (req, res) 
   >`
     SELECT r.id, r.status::text AS "status", r.qty::float8 AS "qty", r."reservedQty"::float8 AS "reservedQty",
            i.id AS "itemId", i.code AS "itemCode", i.name AS "itemName", u.symbol AS "uom",
-           i."designNo", i.color, i."styleId",
+           i."designNo", i.color, i.size, i."styleId",
            c.name AS "catName", cp.name AS "parentName",
            w.id AS "warehouseId", w.name AS "warehouseName",
            m.id AS "mrId", m."mrNumber", m."requiredDate" AS "neededBy", d.id AS "departmentId", d.name AS "departmentName",
@@ -3611,6 +3624,8 @@ export async function createCustomerGrn(
   const when = data.receiptDate ?? new Date()
   const { customer } = await checkCustomerGrnParties(tx, data)
   await checkRollBarcodes(tx, data, null)
+  // Received by colour and size, so it can go into stock as that variant.
+  await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
 
   const grnNumber = await nextDocumentNumber(tx, 'CGRN', when)
   const now = new Date()
@@ -3897,6 +3912,7 @@ router.patch('/customer-grn/:id', requirePermission(MODULE, 'create'), async (re
     }
     await checkCustomerGrnParties(tx, data)
     await checkRollBarcodes(tx, data, was.id)
+    await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
     await tx.customerGRNLine.deleteMany({ where: { grnId: was.id } })
     await tx.customerGRN.update({
       where: { id: was.id },
@@ -5158,6 +5174,8 @@ export async function createJobWorkChallan(
   if (!to.isActive) {
     throw new AppError(`${to.name} is no longer in use.`, 400, 'WAREHOUSE_INACTIVE')
   }
+  // Sent by colour and size: a parent has no stock of its own to send.
+  await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
 
   const whose: Array<Awaited<ReturnType<typeof whoseStock>>> = []
   for (const line of data.lines) whose.push(await whoseStock(tx, line))
@@ -5919,6 +5937,8 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
   const outstanding = new Map(
     (await stillOut(tx, challan.id)).map((o) => [o.line.id, o]),
   )
+  // Something other than what was sent came back: it comes into stock as a colour and size, not a parent.
+  await assertNoVariantParents(tx, data.lines.filter((l) => l.itemId !== outstanding.get(l.challanLineId)?.line.itemId).map((l) => l.itemId))
 
   // Check every line before writing anything, so a return does not book
   // three lines in and then refuse the fourth. Two rows against the same
@@ -6946,9 +6966,11 @@ router.post('/opening-stock/import/report', requirePermission(MODULE, 'create'),
  * its size run and the processes on its route (its own, its category's, or
  * any style's — as an order's stages are offered); the size runs, to give a
  * style one; the stores; and the raw-material categories with their items
- * and units.
+ * and units. Each style says the finished-goods sub-categories (Shirts,
+ * Trousers…) its items are filed under, so the screens can narrow the styles
+ * to one; ?subCategory=<id> gives only that sub-category's styles.
  */
-router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (_req, res) => {
+router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (req, res) => {
   const [processes, stores, styles, sizeGroups, categories, items] = await Promise.all([
     processLadder(),
     prisma.warehouse.findMany({ where: { isActive: true, departmentId: null }, select: { id: true, name: true, code: true }, orderBy: { name: 'asc' } }),
@@ -6961,7 +6983,7 @@ router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (_req
         category: true,
         colors: true,
         sizeGroupId: true,
-        items: { where: { isActive: true, type: 'FINISHED_GOOD' }, select: { id: true, code: true, name: true, description: true, color: true }, orderBy: { code: 'asc' } },
+        items: { where: { isActive: true, type: 'FINISHED_GOOD' }, select: { id: true, code: true, name: true, description: true, color: true, categoryId: true }, orderBy: { code: 'asc' } },
       },
       orderBy: { code: 'asc' },
     }),
@@ -7012,30 +7034,40 @@ router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (_req
     // Whose material a line may be (1 Dec 2026): empty is our own stock.
     prisma.customer.findMany({ where: { isActive: true }, select: { id: true, name: true, code: true }, orderBy: { name: 'asc' } }),
   ])
+  // Finished goods by their sub-category (Shirts, Trousers…); a variants grid by its category's parameters, in order.
+  const [fg, paramOrder] = await Promise.all([
+    openingStock.finishedSubCategories(),
+    openingStock.parameterOrder(items.filter((i) => i.parameterValues.length).map((i) => i.categoryId)),
+  ])
+  const styleList = styles.map((st) => {
+    const r = routes.get(st.id)
+    const route = new Map<string, string>()
+    for (const step of r?.routing.steps ?? []) if (!route.has(step.departmentId)) route.set(step.departmentId, step.department.name)
+    // Every finished item linked to the style, to pick by code, name or
+    // description; each of its colours with the item made for it.
+    const items = st.items.map((i) => ({ id: i.id, code: i.code, name: i.name, description: i.description, colour: i.color }))
+    return {
+      id: st.id,
+      code: st.code,
+      name: st.name,
+      items,
+      colours: st.colors.map((c) => ({ colour: c, item: items.find((i) => (i.colour ?? '').toLowerCase() === c.toLowerCase()) ?? null })),
+      sizes: (st.sizeGroupId && sizesOf.get(st.sizeGroupId)) || [],
+      route: r ? [...route.entries()].map(([id, name]) => ({ id, name })) : null,
+      routeFrom: r ? { applies: r.applies, code: r.routing.code } : null,
+      // The finished-goods sub-categories its items are filed under: a style with none shows under All only.
+      subCategories: [...new Set(st.items.map((i) => fg.subOf(i.categoryId)).filter((id): id is string => !!id))],
+    }
+  })
+  const subCategory = typeof req.query.subCategory === 'string' ? req.query.subCategory : ''
   res.json({
     success: true,
     data: {
       processes: processes.map((p) => ({ id: p.id, name: p.name, floor: p.floor?.name ?? null })),
       stores,
       sizeRuns: sizeGroups.map((g) => ({ id: g.id, name: g.name, sizes: g.sizes.map((z) => z.code) })),
-      styles: styles.map((st) => {
-        const r = routes.get(st.id)
-        const route = new Map<string, string>()
-        for (const step of r?.routing.steps ?? []) if (!route.has(step.departmentId)) route.set(step.departmentId, step.department.name)
-        // Every finished item linked to the style, to pick by code, name or
-        // description; each of its colours with the item made for it.
-        const items = st.items.map((i) => ({ id: i.id, code: i.code, name: i.name, description: i.description, colour: i.color }))
-        return {
-          id: st.id,
-          code: st.code,
-          name: st.name,
-          items,
-          colours: st.colors.map((c) => ({ colour: c, item: items.find((i) => (i.colour ?? '').toLowerCase() === c.toLowerCase()) ?? null })),
-          sizes: (st.sizeGroupId && sizesOf.get(st.sizeGroupId)) || [],
-          route: r ? [...route.entries()].map(([id, name]) => ({ id, name })) : null,
-          routeFrom: r ? { applies: r.applies, code: r.routing.code } : null,
-        }
-      }),
+      styles: subCategory ? styleList.filter((st) => st.subCategories.includes(subCategory)) : styleList,
+      fgCategories: fg.list.map((c) => ({ ...c, styles: styleList.filter((st) => st.subCategories.includes(c.id)).length })),
       categories: categories.map((c) => ({ id: c.id, name: c.name, items: items.filter((i) => i.categoryId === c.id).length })),
       assetCategories: assetCategories.map((c) => ({ id: c.id, name: c.name, items: items.filter((i) => i.categoryId === c.id).length })),
       departments,
@@ -7051,8 +7083,21 @@ router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (_req
         // A parent's stock is its variants': picking it opens their grid.
         parentItemId: i.parentItemId,
         variants: i._count.variants,
+        // Every one of a variant's values (a third parameter too), in its category's order, each
+        // with its parameter's code, so the grid puts Size across and the rest down.
         values: i.parameterValues
-          .map((v) => ({ parameterId: v.parameter.id, parameter: v.parameter.name, parameterOrder: v.parameter.sortOrder, valueId: v.value.id, value: v.value.name, order: v.value.sortOrder }))
+          .map((v) => {
+            const at = (paramOrder.get(i.categoryId) ?? []).indexOf(v.parameter.id)
+            return {
+              parameterId: v.parameter.id,
+              parameterCode: v.parameter.code,
+              parameter: v.parameter.name,
+              parameterOrder: at >= 0 ? at : 1000 + v.parameter.sortOrder,
+              valueId: v.value.id,
+              value: v.value.name,
+              order: v.value.sortOrder,
+            }
+          })
           .sort((a, b) => a.parameterOrder - b.parameterOrder),
         unit: i.uom?.symbol ?? null,
         decimals: i.decimalPlaces ?? i.uom?.decimalPlaces ?? 0,
@@ -7234,8 +7279,15 @@ function openingLinesWhere(query: Record<string, unknown>): Prisma.OpeningStockL
   if (styles.length) and.push({ OR: [{ styleText: { in: styles } }, { styleText: null, item: { style: { code: { in: styles } } } }] })
   const colours = list(query.colour)
   if (colours.length) and.push({ OR: [{ colour: { in: colours } }, { colour: null, item: { color: { in: colours } } }] })
+  // A garment's size from its run (by id), or a variant's own size ("i:24L", 1 Dec 2026).
   const sizes = list(query.size)
-  if (sizes.length) and.push({ sizeId: { in: sizes } })
+  if (sizes.length) {
+    const runSizes = sizes.filter((s) => !s.startsWith('i:'))
+    const itemSizes = sizes.filter((s) => s.startsWith('i:')).map((s) => s.slice(2))
+    and.push({
+      OR: [...(runSizes.length ? [{ sizeId: { in: runSizes } }] : []), ...(itemSizes.length ? [{ sizeId: null, item: { size: { in: itemSizes } } }] : [])],
+    })
+  }
   const processes = list(query.process)
   if (processes.length) {
     const departments = processes.filter((p) => p.startsWith('d:')).map((p) => p.slice(2))
@@ -7296,7 +7348,7 @@ function openingLinesWhere(query: Record<string, unknown>): Prisma.OpeningStockL
  */
 router.get('/opening-stock/filters', requirePermission(MODULE, 'view'), async (_req, res) => {
   type Opt = { value: string; label: string; sub?: string | null; lines: number }
-  const [items, categories, styles, colours, sizes, processes, locations, orders, lots, owners] = await Promise.all([
+  const [items, categories, styles, colours, sizes, processes, locations, orders, lots, owners, itemSizes] = await Promise.all([
     prisma.$queryRaw<Array<{ id: string; code: string; name: string; designNo: string | null; color: string | null; styleId: string | null; lines: number }>>`
       SELECT i.id, i.code, i.name, i."designNo", i.color, i."styleId", COUNT(*)::int AS lines
       FROM ld_erp.opening_stock_lines l JOIN ld_erp.items i ON i.id = l."itemId"
@@ -7332,6 +7384,10 @@ router.get('/opening-stock/filters', requirePermission(MODULE, 'view'), async (_
       SELECT COALESCE(l."ownerCustomerId", 'OWN') AS value, COALESCE(c.name, 'Our own stock') AS label, COUNT(*)::int AS lines
       FROM ld_erp.opening_stock_lines l LEFT JOIN ld_erp.customers c ON c.id = l."ownerCustomerId"
       GROUP BY 1, 2 ORDER BY (COALESCE(l."ownerCustomerId", 'OWN') <> 'OWN'), 2`,
+    // A variant's own size (1 Dec 2026): raw materials in colours and sizes have no size run.
+    prisma.$queryRaw<Array<{ value: string; lines: number }>>`
+      SELECT i.size AS value, COUNT(*)::int AS lines FROM ld_erp.opening_stock_lines l JOIN ld_erp.items i ON i.id = l."itemId"
+      WHERE l."sizeId" IS NULL AND i.size IS NOT NULL GROUP BY 1 ORDER BY 1`,
   ])
   const plain = (rows: Array<{ value: string; lines: number }>): Opt[] => rows.map((r) => ({ value: r.value, label: r.value, lines: r.lines }))
   res.json({
@@ -7345,7 +7401,10 @@ router.get('/opening-stock/filters', requirePermission(MODULE, 'view'), async (_
       category: categories.map((c) => ({ value: c.id, label: c.name, lines: c.lines })),
       style: plain(styles),
       colour: plain(colours),
-      size: sizes.map((z) => ({ value: z.id, label: z.code, sub: z.run, lines: z.lines })),
+      size: [
+        ...sizes.map((z) => ({ value: z.id, label: z.code, sub: z.run, lines: z.lines })),
+        ...itemSizes.map((z) => ({ value: `i:${z.value}`, label: z.value, sub: 'Item size', lines: z.lines })),
+      ],
       process: processes.map((p) => ({ value: p.value, label: p.label, lines: p.lines })),
       place: locations.map((w) => ({ value: w.id, label: w.name, lines: w.lines })),
       order: plain(orders),
@@ -7421,7 +7480,8 @@ router.get('/opening-stock/lines', requirePermission(MODULE, 'view'), async (req
           packQty: true,
           uom: { select: { symbol: true, name: true } },
           style: { select: { code: true } },
-          category: { select: { name: true } },
+          // Its category and, above it, the main category (Raw Materials, Finished Goods…).
+          category: { select: { name: true, parent: { select: { name: true } } } },
         },
       },
       warehouse: { select: { id: true, name: true } },

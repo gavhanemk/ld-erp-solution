@@ -142,7 +142,8 @@ export async function buildTemplate(withCurrent: boolean): Promise<Buffer> {
   const [customers, stores, items] = await Promise.all([
     prisma.customer.findMany({ where: { isActive: true }, select: { name: true }, orderBy: { name: 'asc' } }),
     prisma.warehouse.findMany({ where: { isActive: true }, select: { name: true }, orderBy: { name: 'asc' } }),
-    prisma.item.findMany({ where: { isActive: true }, select: { code: true }, orderBy: { code: 'asc' } }),
+    // A parent is received as one of its colours and sizes, so the dropdown offers those, not it.
+    prisma.item.findMany({ where: { isActive: true, variants: { none: {} } }, select: { code: true }, orderBy: { code: 'asc' } }),
   ])
   addDropdowns(
     wb,
@@ -196,7 +197,7 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>) {
   const [customers, stores, items, booked] = await Promise.all([
     prisma.customer.findMany({ select: { id: true, name: true, code: true } }),
     prisma.warehouse.findMany({ select: { id: true, name: true, code: true, isActive: true } }),
-    prisma.item.findMany({ select: { id: true, code: true, name: true, ...ITEM_SHADE, isActive: true, uom: { select: { symbol: true } } } }),
+    prisma.item.findMany({ select: { id: true, code: true, name: true, ...ITEM_SHADE, isActive: true, parentItemId: true, uom: { select: { symbol: true } } } }),
     prisma.customerGRN.findMany({
       where: { cancelledAt: null, challanNumber: { not: null } },
       select: { grnNumber: true, customerId: true, challanNumber: true },
@@ -213,10 +214,14 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>) {
     if (w.code) storeBy.set(key(w.code), w)
   }
   const itemByCode = new Map(items.map((i) => [key(i.code), i]))
+  // A parent's variants (BUT-005/BK-18L…): the parent holds no stock, so a row
+  // is received as one of them, never as the parent.
+  const variantsOf = new Map<string, typeof items>()
+  for (const i of items) if (i.parentItemId) variantsOf.set(i.parentItemId, [...(variantsOf.get(i.parentItemId) ?? []), i])
   // Several items can share a name (Cotton Twill in 1164 Navy and 1165 Black):
   // a row naming one without its code is asked which, never given one of them.
   const itemsByName = new Map<string, typeof items>()
-  for (const i of items) itemsByName.set(key(i.name), [...(itemsByName.get(key(i.name)) ?? []), i])
+  for (const i of items) if (!variantsOf.has(i.id)) itemsByName.set(key(i.name), [...(itemsByName.get(key(i.name)) ?? []), i])
   const bookedAs = new Map(booked.map((b) => [`${b.customerId}|${key(b.challanNumber)}`, b.grnNumber]))
 
   type Group = {
@@ -253,6 +258,10 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>) {
       const which = named.map((i) => [i.code, itemShadeText(i)].filter(Boolean).join(' '))
       problems.push(`${named.length} items are called ${raw.itemName} (${which.slice(0, 4).join('; ')}${which.length > 4 ? '; …' : ''}). Put the Item Code to say which one.`)
     } else if (!item) problems.push(`No item with code "${raw.itemCode ?? raw.itemName}".`)
+    else if (variantsOf.has(item.id)) {
+      const which = (variantsOf.get(item.id) ?? []).filter((v) => v.isActive).map((v) => [v.code, itemShadeText(v)].filter(Boolean).join(' '))
+      problems.push(`${item.code} comes in colours and sizes: put the Item Code of the one that arrived${which.length ? ` (${which.slice(0, 4).join('; ')}${which.length > 4 ? '; …' : ''})` : ''}.`)
+    }
     if (receivedOn === 'bad') problems.push(`Received On "${raw.receivedOn}" is not a date. Write it as 2026-09-29.`)
     if (challanDate === 'bad') problems.push(`Their Challan Date "${raw.challanDate}" is not a date.`)
     if (gateEntryDate === 'bad') problems.push(`Gate Entry Date "${raw.gateEntryDate}" is not a date.`)

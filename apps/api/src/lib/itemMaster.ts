@@ -5,7 +5,7 @@ import { assertItemFitsCategory, groupOfCategory } from '../services/itemGroups.
 import { typeFitsGroup, type ItemGroup } from '@ld-erp/shared'
 import { assertUniqueFields } from './crud'
 import { assertItemStyleColorValid, rethrowItemStyleColorClash } from './itemStyleColor'
-import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory } from './fabric'
+import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory, ITEM_SHADE } from './fabric'
 import { assertTickable, followParentName, makeVariants, tickedOf } from './variants'
 import { writeAuditLog } from './audit'
 import type { AuthRequest } from '../middleware/auth'
@@ -42,6 +42,8 @@ export const itemInclude = {
   // A variant's parent, and how many variants a parent has (lib/variants).
   parentItem: { select: { id: true, code: true, name: true } },
   _count: { select: { variants: true } },
+  // A variant's parameters other than Colour and Size (a fabric's Width), for its shade.
+  parameterValues: ITEM_SHADE.parameterValues,
   // The packs it is bought in (1 Box = 20 pcs), the usual one first.
   buyUnits: {
     select: { id: true, factor: true, isDefault: true, uom: { select: { id: true, name: true, symbol: true, decimalPlaces: true } } },

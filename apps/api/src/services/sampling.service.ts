@@ -4,6 +4,7 @@ import { AppError } from '../middleware/errorHandler'
 import { userCan, type AuthRequest } from '../middleware/auth'
 import { nextDocumentNumber } from '../lib/docNumber'
 import { ITEM_SHADE } from '../lib/fabric'
+import { pickAVariantText, variantParentsAmong, type VariantParent } from '../lib/variants'
 import { CODE_ATTEMPTS, nextStyleCode } from '../lib/masterCode'
 import { MAX_FILE_BYTES, MAX_FILES_PER_DOCUMENT, removeObject, statObject } from '../lib/storage'
 import { lockedBalanceOf, recordMovement, transferStock } from './stock.service'
@@ -439,6 +440,8 @@ async function syncBomRows(
       : []
     ).map((i) => [i.id, i])
   )
+  // A parent holds no stock: the round is issued one of its colours and sizes.
+  const parents = opts.copy ? new Map<string, VariantParent>() : await variantParentsAmong(tx, itemIds)
   const deptIds = [
     ...new Set(
       [
@@ -469,6 +472,8 @@ async function syncBomRows(
         `${at} ${l.component.trim() ? `the material for ${l.component.trim()}` : 'its material'} is no longer in use, or is not a material, trim, packing or consumable. Pick another.`,
         'ITEM_NOT_IN_USE'
       )
+    const parent = itemId ? parents.get(itemId) : undefined
+    if (parent) fail(`${at} ${pickAVariantText(parent)}`, 'PICK_A_VARIANT')
     const asked = l.colour?.trim() || null
     const colour = asked ? colours.get(asked.toLowerCase()) : null
     if (asked && !colour)

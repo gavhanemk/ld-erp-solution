@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import type { Panel, ReportDefinition } from '../types'
-import { itemShadeText } from '../../lib/fabric'
-import { byMonth, dateRangeFilters, itemFilter, periodLabel, round2, sumByItem, topWithRest } from './shared'
+import { ITEM_SHADE, itemShadeText } from '../../lib/fabric'
+import { byMonth, dateRangeFilters, itemAndVariants, itemFilter, periodLabel, round2, sumByItem, topWithRest } from './shared'
 import {
   brandShareFilter,
   categoryFilter,
@@ -67,6 +67,8 @@ export const materialConsumption: ReportDefinition = {
     // of — so material cost can be read brand by brand and fabric by fabric.
     { key: 'designNo', label: 'Design No.', type: 'text', width: 12 },
     { key: 'colour', label: 'Colour', type: 'text', width: 12 },
+    // A variant's size, or a garment's where one size of it moved.
+    { key: 'size', label: 'Size', type: 'text', width: 8 },
     { key: 'brand', label: 'Brand Share', type: 'text', width: 16 },
     { key: 'moNumber', label: 'MO', type: 'text', width: 16 },
     { key: 'store', label: 'Store', type: 'text', width: 18 },
@@ -106,6 +108,8 @@ export const materialConsumption: ReportDefinition = {
     const cats = await loadCategories(tx)
     const catIds = cats.under(params.categoryId)
     const share = shareAsked(params)
+    // A parent picked brings every one of its variants.
+    const itemIds = await itemAndVariants(tx, params.itemId)
 
     // A cost centre is a department and every department under it. Links saved
     // before the cost centre filter carry a department name typed in part
@@ -140,7 +144,7 @@ export const materialConsumption: ReportDefinition = {
       ],
       ...(from || to ? { transactionDate: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
       ...(params.warehouseId ? { warehouseId: params.warehouseId } : {}),
-      ...(params.itemId ? { itemId: params.itemId } : {}),
+      ...(itemIds ? { itemId: { in: itemIds } } : {}),
       ...(catIds ? { item: { categoryId: { in: catIds } } } : {}),
       // A share is ours: central stock or a brand's. A customer's material is in neither.
       ...(share !== undefined ? { brandId: share, ownership: 'OWNED' as const } : {}),
@@ -162,14 +166,14 @@ export const materialConsumption: ReportDefinition = {
         brandId: true,
         brand: { select: { name: true } },
         transactionDate: true,
+        // A garment's size, where what moved was one size of it.
+        size: { select: { label: true } },
         item: {
           select: {
             code: true,
             name: true,
             categoryId: true,
-            designNo: true,
-            color: true,
-            styleId: true,
+            ...ITEM_SHADE,
             uom: { select: { symbol: true } },
           },
         },
@@ -236,6 +240,7 @@ export const materialConsumption: ReportDefinition = {
         item: m.item.name,
         designNo: m.item.designNo ?? '',
         colour: m.item.color ?? '',
+        size: m.size?.label ?? m.item.size ?? '',
         // The words a chart or summary line names the item with; a finished
         // good's colour is in its name already.
         itemShade: itemShadeText(m.item),

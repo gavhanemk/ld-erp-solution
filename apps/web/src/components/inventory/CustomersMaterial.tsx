@@ -1,8 +1,9 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { AlertCircle, Users } from 'lucide-react'
-import { api, apiErrorMessage } from '@/lib/api'
+import { AlertCircle, Download, Loader2, Users } from 'lucide-react'
+import { api, apiErrorMessage, masterResource } from '@/lib/api'
+import { asDate, downloadRows, type ExportColumn } from '@/lib/export'
 import { itemShade } from '@/lib/items'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 
@@ -49,13 +50,45 @@ const GRADE: Record<string, { label: string; cls: string }> = {
 const when = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
 const qtyOf = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 
+/**
+ * What is on screen, as a spreadsheet (1 Dec 2026): one line per row shown,
+ * its quantity with its own unit beside it — no total, units differ.
+ */
+const EXPORT_COLUMNS: ExportColumn<Holding>[] = [
+  { header: 'Customer', value: (r) => r.customer },
+  { header: 'Customer Code', value: (r) => r.customerCode },
+  { header: 'Item Code', value: (r) => r.itemCode },
+  { header: 'Item', value: (r) => r.itemName },
+  { header: 'Design No.', value: (r) => r.designNo ?? '' },
+  { header: 'Colour', value: (r) => r.color ?? '' },
+  // A garment's size on the row, else a variant's own.
+  { header: 'Size', value: (r) => r.sizeCode ?? r.size ?? '' },
+  { header: 'Store', value: (r) => r.warehouse },
+  { header: 'Status', value: (r) => GRADE[r.grade]?.label ?? r.grade },
+  { header: 'Quantity', value: (r) => r.qty },
+  { header: 'Unit', value: (r) => r.unit ?? '' },
+  { header: 'Held since', value: (r) => asDate(r.since) },
+  { header: 'Last moved', value: (r) => asDate(r.lastMoved) },
+]
+
 export function CustomersMaterial() {
   const [customerId, setCustomerId] = useState('')
+  const [warehouseId, setWarehouseId] = useState('')
   const [q, setQ] = useState('')
   const [rows, setRows] = useState<Holding[]>([])
   const [customers, setCustomers] = useState<CustomerChoice[]>([])
+  const [stores, setStores] = useState<Array<{ id: string; name: string }>>([])
   const [loading, setLoading] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  // Every store, for the Store filter, as the Stock screen lists them.
+  useEffect(() => {
+    void masterResource<{ id: string; name: string }>('warehouses')
+      .list({ limit: 100, active: true })
+      .then((r) => setStores(r.data))
+      .catch(() => undefined)
+  }, [])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -63,6 +96,7 @@ export function CustomersMaterial() {
     try {
       const qs = new URLSearchParams()
       if (customerId) qs.set('customerId', customerId)
+      if (warehouseId) qs.set('warehouseId', warehouseId)
       if (q.trim()) qs.set('q', q.trim())
       const res = await api.get<{ data: Holding[]; customers: CustomerChoice[] }>(`/inventory/reallocations/customer-material?${qs}`)
       setRows(res.data)
@@ -72,12 +106,23 @@ export function CustomersMaterial() {
     } finally {
       setLoading(false)
     }
-  }, [customerId, q])
+  }, [customerId, warehouseId, q])
 
   useEffect(() => {
     const t = setTimeout(() => void load(), q ? 300 : 0)
     return () => clearTimeout(t)
   }, [load, q])
+
+  const exportRows = async () => {
+    setExporting(true)
+    try {
+      await downloadRows({ rows, columns: EXPORT_COLUMNS, name: 'customers-material', sheet: "Customers' material", format: 'xlsx' })
+    } catch {
+      setError('The export could not be made.')
+    } finally {
+      setExporting(false)
+    }
+  }
 
   // Customer by customer, each customer's rows together.
   const groups = rows.reduce<Array<{ id: string; name: string; code: string; rows: Holding[] }>>((out, r) => {
@@ -106,7 +151,25 @@ export function CustomersMaterial() {
             </option>
           ))}
         </SmartSelect>
+        <span className="text-muted-foreground text-xs font-medium">Store</span>
+        <SmartSelect className="form-input h-8 w-52 text-xs" value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} aria-label="Store">
+          <option value="">Every store</option>
+          {stores.map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name}
+            </option>
+          ))}
+        </SmartSelect>
         <input className="form-input ml-auto h-8 w-60 text-xs" placeholder="Item, code or customer…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search customers' material" />
+        <button
+          type="button"
+          className="btn-secondary h-8 text-xs"
+          onClick={() => void exportRows()}
+          disabled={exporting || rows.length === 0}
+          title="Export the rows shown"
+        >
+          {exporting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />} Export
+        </button>
       </div>
 
       {error && (
@@ -118,7 +181,7 @@ export function CustomersMaterial() {
 
       <div className="glass-card overflow-hidden p-0">
         {rows.length === 0 ? (
-          <p className="text-muted-foreground px-4 py-3 text-sm">{loading ? 'Loading…' : customerId || q ? 'Nothing matches.' : "No customer's material is in our stores now."}</p>
+          <p className="text-muted-foreground px-4 py-3 text-sm">{loading ? 'Loading…' : customerId || warehouseId || q ? 'Nothing matches.' : "No customer's material is in our stores now."}</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="data-table table-compact w-full min-w-[860px]" aria-label="Customers' material">

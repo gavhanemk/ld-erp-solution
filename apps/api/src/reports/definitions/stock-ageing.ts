@@ -90,6 +90,7 @@ export const stockAgeing: ReportDefinition = {
         itemName: string
         designNo: string | null
         colour: string | null
+        size: string | null
         categoryId: string
         uom: string
         store: string
@@ -101,7 +102,7 @@ export const stockAgeing: ReportDefinition = {
       }>
     >`
       SELECT i.code AS "itemCode", i.name AS "itemName",
-             i."designNo", CASE WHEN i."styleId" IS NULL THEN i.color END AS colour,
+             i."designNo", CASE WHEN i."styleId" IS NULL THEN i.color END AS colour, i.size,
              i."categoryId", u.symbol AS uom, w.name AS store,
              SUM(s."inQty" - s."outQty")::float8 AS qty,
              SUM((s."inQty" - s."outQty") * COALESCE(s."unitRate", 0))::float8 AS value,
@@ -121,7 +122,7 @@ export const stockAgeing: ReportDefinition = {
       WHERE s.ownership = 'OWNED' AND i.type::text <> 'FIXED_ASSET'
         AND (${params.warehouseId ?? null}::text IS NULL OR s."warehouseId" = ${params.warehouseId ?? null})
         AND (${catIds}::text[] IS NULL OR i."categoryId" = ANY(${catIds}::text[]))
-      GROUP BY i.id, i.code, i.name, i."designNo", i.color, i."styleId", i."categoryId", u.symbol, w.id, w.name
+      GROUP BY i.id, i.code, i.name, i."designNo", i.color, i.size, i."styleId", i."categoryId", u.symbol, w.id, w.name
       HAVING SUM(s."inQty" - s."outQty") > 0.0005
     `
 
@@ -139,6 +140,7 @@ export const stockAgeing: ReportDefinition = {
           item: f.itemName,
           designNo: f.designNo ?? '',
           colour: f.colour ?? '',
+          size: f.size ?? '',
           store: f.store,
           uom: f.uom,
           qty: Math.round(f.qty * 1000) / 1000,

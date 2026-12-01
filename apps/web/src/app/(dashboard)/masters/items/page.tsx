@@ -622,6 +622,8 @@ function Items() {
         }}
         onActiveOnlyChange={setActiveOnly}
         subHeader={tabs}
+        // The list as a sheet: a variant with its parent's code, colour and size.
+        exportable
         actions={
           <button type="button" className="btn-secondary" onClick={() => setImporting(true)}>
             <FileSpreadsheet size={16} /> Import

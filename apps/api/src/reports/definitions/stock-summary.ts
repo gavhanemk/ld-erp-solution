@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client'
 import type { Panel, ReportDefinition, ReportFilter } from '../types'
 import { itemShadeText } from '../../lib/fabric'
-import { round2, sumByItem, topWithRest } from './shared'
+import { itemAndVariants, round2, sumByItem, topWithRest } from './shared'
 import {
   asOnEnd,
   asOnFilter,
@@ -38,12 +38,18 @@ import {
  * today's figures, blank for a past day; free is never on a floor, at a job
  * worker's or in a sample store. The headline figures cover every row asked
  * for, not only the rows that fit on the register.
+ *
+ * 1 Dec 2026: a finished good is one row per garment size, in the Size column
+ * a variant's size uses; a Customer filter beside Whose stock. The figures
+ * are still our own stock only.
  */
 
-/** A variant's size (30 Nov 2026), as the Parameter Master names it. */
+/** A variant's size (30 Nov 2026), as the Parameter Master names it, or a finished good's garment size. */
 const sizeFilter: ReportFilter = { key: 'size', label: 'Size', type: 'text', help: 'Part of a size' }
 /** An item, or a parent with every one of its colours and sizes. */
 const variantsFilter: ReportFilter = { key: 'parentItemId', label: 'Item & its variants', type: 'select', optionsFrom: 'items', wide: true, help: 'Pick an item; a parent brings all its variants' }
+/** One customer's own material (1 Dec 2026): picking one shows their material only, whatever Whose stock says. */
+const customerFilter: ReportFilter = { key: 'customerId', label: 'Customer', type: 'select', optionsFrom: 'customers', help: "Only this customer's own material" }
 
 /** Stores whose stock is never free to use: nothing is issued from them, or it is already in work. */
 const NOT_FREE = ['QC_HOLD', 'REJECTED', 'SCRAP', 'TRANSIT', 'SAMPLE', 'WIP', 'JOB_WORK']
@@ -68,7 +74,7 @@ export const stockSummary: ReportDefinition = {
   title: 'Stock Summary',
   description:
     'Stock on hand item by item and store by store, on any date — good, B-grade and rejected apart, what is reserved, what is free, average rate and value.',
-  filters: [asOnFilter, warehouseFilter, categoryFilter, itemKindFilter, variantsFilter, brandShareFilter, designNoFilter, colourFilter, sizeFilter, costCentreFilter, ownershipFilter],
+  filters: [asOnFilter, warehouseFilter, categoryFilter, itemKindFilter, variantsFilter, brandShareFilter, designNoFilter, colourFilter, sizeFilter, costCentreFilter, ownershipFilter, customerFilter],
   columns: [
     { key: 'category', label: 'Category', type: 'text', width: 18 },
     { key: 'subCategory', label: 'Sub-category', type: 'text', width: 18 },
@@ -78,6 +84,7 @@ export const stockSummary: ReportDefinition = {
     { key: 'designNo', label: 'Design No.', type: 'text', width: 12 },
     { key: 'colour', label: 'Colour', type: 'text', width: 12 },
     // A variant's size (Parameter Master); its code is the variant's own, parent/colour-size.
+    // A finished good's garment size (1 Dec 2026): one row per size it is stocked in.
     { key: 'size', label: 'Size', type: 'text', width: 8 },
     { key: 'store', label: 'Store', type: 'text', width: 18 },
     // Whose share (multi-brand phase 5): a brand's earmark, or Central. The rows of one item and store add up to its stock.
@@ -110,7 +117,9 @@ export const stockSummary: ReportDefinition = {
 
   async run({ tx, params, rowCap }) {
     const end = asOnEnd(params)
-    const owners = ownershipsOf(params)
+    // A customer picked is their material alone, never ours beside it.
+    const customer = params.customerId || null
+    const owners = customer ? (['CUSTOMER_OWNED'] as const) : ownershipsOf(params)
     const [cats, kinds, centres] = await Promise.all([loadCategories(tx), loadItemKinds(tx), loadCostCentres(tx)])
     const catIds = cats.under(params.categoryId)
     // Free and reserved are today's: what was held on a past day is not kept.
@@ -119,7 +128,8 @@ export const stockSummary: ReportDefinition = {
     const design = partOf(params.designNo)
     const colour = partOf(params.colour)
     const size = partOf(params.size)
-    const parent = params.parentItemId || null
+    // The item picked, and every variant when it is a parent (the one rule every item filter keeps).
+    const itemIds = await itemAndVariants(tx, params.parentItemId)
     // A cost centre's stock is what is on its floor and on the floors of the departments under it.
     const centreIds = params.departmentId ? centres.under(params.departmentId) : null
 
@@ -141,6 +151,7 @@ export const stockSummary: ReportDefinition = {
         owner: string | null
         brandId: string | null
         brand: string | null
+        garmentSize: string | null
         qty: number
         good: number
         bGrade: number
@@ -155,6 +166,8 @@ export const stockSummary: ReportDefinition = {
              i."designNo", i.color AS colour, i.size, i."styleId",
              u.symbol AS uom, w.id AS "warehouseId", w.name AS store,
              s.ownership::text AS ownership, cust.name AS owner, s."brandId", b.name AS brand,
+             -- A finished good is stocked size by size: one row for each.
+             COALESCE(z.label, z.code) AS "garmentSize",
              SUM(s."inQty" - s."outQty")::float8 AS qty,
              COALESCE(SUM(s."inQty" - s."outQty") FILTER (WHERE s.grade = 'A'), 0)::float8 AS good,
              COALESCE(SUM(s."inQty" - s."outQty") FILTER (WHERE s.grade = 'B'), 0)::float8 AS "bGrade",
@@ -168,20 +181,23 @@ export const stockSummary: ReportDefinition = {
       JOIN ld_erp.warehouses w ON w.id = s."warehouseId"
       LEFT JOIN ld_erp.customers cust ON cust.id = s."ownerCustomerId"
       LEFT JOIN ld_erp.brands b ON b.id = s."brandId"
+      LEFT JOIN ld_erp.sizes z ON z.id = s."sizeId"
       WHERE s."transactionDate" <= ${end}
-        AND s.ownership::text IN (${Prisma.join(owners)})
+        AND s.ownership::text IN (${Prisma.join([...owners])})
+        AND (${customer}::text IS NULL OR s."ownerCustomerId" = ${customer})
         AND i.type::text <> 'FIXED_ASSET'
         AND (${params.warehouseId ?? null}::text IS NULL OR s."warehouseId" = ${params.warehouseId ?? null})
         AND (${catIds}::text[] IS NULL OR i."categoryId" = ANY(${catIds}::text[]))
         AND (${share === undefined} OR s."brandId" IS NOT DISTINCT FROM ${share ?? null}::text)
         AND (${design}::text IS NULL OR i."designNo" ILIKE ${design})
         AND (${colour}::text IS NULL OR i.color ILIKE ${colour})
-        AND (${size}::text IS NULL OR i.size ILIKE ${size})
-        AND (${parent}::text IS NULL OR i.id = ${parent} OR i."parentItemId" = ${parent})
+        AND (${size}::text IS NULL OR i.size ILIKE ${size} OR COALESCE(z.label, z.code) ILIKE ${size})
+        AND (${itemIds}::text[] IS NULL OR i.id = ANY(${itemIds}::text[]))
         AND (${centreIds}::text[] IS NULL OR w."departmentId" = ANY(${centreIds}::text[]))
-      GROUP BY i.id, i.code, i.name, i."categoryId", i.type, i."designNo", i.color, i.size, i."styleId", u.symbol, w.id, w.name, w.kind, w.purpose, w."departmentId", s.ownership, cust.name, s."brandId", b.name
+      GROUP BY i.id, i.code, i.name, i."categoryId", i.type, i."designNo", i.color, i.size, i."styleId", u.symbol, w.id, w.name, w.kind, w.purpose, w."departmentId", s.ownership, cust.name, s."brandId", b.name,
+               s."sizeId", z.label, z.code, z.sequence
       HAVING ABS(SUM(s."inQty" - s."outQty")) > 0.0005
-      ORDER BY i.name, i.code, w.name, b.name NULLS FIRST
+      ORDER BY i.name, i.code, w.name, cust.name NULLS FIRST, b.name NULLS FIRST, z.sequence NULLS FIRST, z.code
     `
 
     // Held for orders now. Only meaningful for today, and only on our stock.
@@ -191,6 +207,8 @@ export const stockSummary: ReportDefinition = {
       where: { status: 'ACTIVE' },
       _sum: { qty: true },
     })
+    // What is still to be set against a row: a hold is not by garment size, so
+    // it is taken from one size row after the next and never counted twice.
     const held = new Map(reservations.map((r) => [`${r.itemId}|${r.warehouseId}|${r.brandId ?? ''}`, Number(r._sum.qty ?? 0)]))
 
     // Fabric, thread and the rest by the item's category line, before anything is counted.
@@ -200,7 +218,9 @@ export const stockSummary: ReportDefinition = {
       // Free: good stock in a store goods are issued from, less what is held — today only.
       const good = Math.round(r.good * 1000) / 1000
       const offers = r.storePurpose !== 'SAMPLING' && !NOT_FREE.includes(r.storeKind)
-      const reserved = own && today ? Math.min(Math.max(good, 0), held.get(`${r.itemId}|${r.warehouseId}|${r.brandId ?? ''}`) ?? 0) : 0
+      const holdKey = `${r.itemId}|${r.warehouseId}|${r.brandId ?? ''}`
+      const reserved = own && today ? Math.min(Math.max(good, 0), held.get(holdKey) ?? 0) : 0
+      if (reserved) held.set(holdKey, (held.get(holdKey) ?? 0) - reserved)
       const { category, subCategory } = cats.names(r.categoryId)
       return {
         category,
@@ -209,7 +229,8 @@ export const stockSummary: ReportDefinition = {
         item: r.itemName,
         designNo: r.designNo ?? '',
         colour: r.colour ?? '',
-        size: r.size ?? '',
+        // The stock row's garment size, else the variant's own.
+        size: r.garmentSize ?? r.size ?? '',
         // The words a chart or summary line names the item with. A finished
         // good's colour is in its name already, so it is left out here.
         itemShade: itemShadeText({ designNo: r.designNo, color: r.colour, size: r.size, styleId: r.styleId }),
@@ -295,9 +316,10 @@ export const stockSummary: ReportDefinition = {
         ).filter((p) => p.points.some((x) => x.value > 0)),
         insights,
         caveats: [
-          params.ownership === 'CUSTOMER_OWNED' || params.ownership === 'ALL'
+          customer || params.ownership === 'CUSTOMER_OWNED' || params.ownership === 'ALL'
             ? "Customers' material is listed by quantity; it is not the mill's and is left out of every value."
             : "Our own stock only. Customers' material is in the Customer Material report.",
+          'A finished good is listed size by size; its sizes together are its stock in that store.',
           'Value is at the average rate each item was received at, the same figure the Inventory dashboard shows.',
           today
             ? 'Reserved is what is held for open requisitions right now. Free is good stock in a store goods are issued from, less what is held: never stock on a process floor, at a job worker’s or in a sample store.'

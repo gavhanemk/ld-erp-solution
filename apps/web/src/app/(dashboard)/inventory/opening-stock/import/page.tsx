@@ -124,24 +124,27 @@ interface Done {
 const STEPS = ['Upload Excel', 'Validate data', 'Resolve new items', 'Review stock & packaging', 'Confirm import', 'Import completed']
 const ALL = { key: 'ALL' as const, label: 'All in one sheet', short: '19 columns', text: "Your standard 19-column opening stock sheet, Opening Date to Remarks: finished goods, semi-finished goods and raw materials together.", icon: Rows3 }
 
-/** Each template's columns as the sheet has them, those that must be filled marked. */
+/** Each template's columns as the sheet has them (the API's templates, 1 Dec 2026), those that must be filled marked. */
 const COLUMNS: Record<Choice, Array<[string, boolean]>> = {
   ALL: [
     ['Opening Date', true], ['Process', false], ['Department / Location', false], ['Order No.', false], ['Style / Article No.', false], ['Item Code', false],
     ['Item Description', true], ['Item Category', false], ['Fabric / Material', false], ['Colour', false], ['Size', false], ['Lot / Batch / Roll No.', false],
     ['Bundle / Barcode No.', false], ['UOM', false], ['Opening Qty', true], ['Unit Rate', false], ['Opening Value', false], ['Stock Status', false], ['Remarks', false],
-    ['HSN Code', false], ['GST %', false], ['Design No.', false],
+    ['HSN Code', false], ['GST %', false], ['Design No.', false], ['Brand', false], ['Customer', false],
   ],
-  FG: [['Style / Article No.', true], ['Item Code', false], ['Colour', true], ['Size', true], ['Opening Quantity', true], ['Rate Per Piece', false], ['Location', false], ['Stock Status', false], ['Remarks', false]],
+  FG: [
+    ['Style / Article No.', true], ['Item Code', false], ['Colour', true], ['Size', true], ['Opening Quantity', true], ['Rate Per Piece', false], ['Location', false],
+    ['Stock Status', false], ['Remarks', false], ['Brand', false], ['Customer', false],
+  ],
   SFG: [
     ['Style / Article No.', true], ['Process', true], ['Colour', true], ['Size', true], ['Opening Quantity', true], ['Rate / Valuation', false], ['Department', false],
-    ['Location', false], ['Order Reference', false], ['Batch / Bundle Reference', false], ['Stock Status', false], ['Remarks', false],
+    ['Location', false], ['Order Reference', false], ['Batch / Bundle Reference', false], ['Stock Status', false], ['Remarks', false], ['Brand', false], ['Customer', false],
   ],
   RM: [
     ['Material Category', false], ['Item Code', false], ['Item Name', true], ['Lot / Batch / Roll Number', false], ['Bundle / Barcode Number', false], ['UOM', false],
     ['Opening Quantity', true], ['Unit Rate', false], ['Location', false], ['Package Type', false], ['Package Count', false], ['Qty per Package', false],
     ['Package Quantities', false], ['Package References', false], ['Stock Status', false], ['Remarks', false], ['HSN Code', false], ['GST %', false],
-    ['Design No.', false], ['Colour', false],
+    ['Design No.', false], ['Colour', false], ['Brand', false], ['Size', false], ['Customer', false],
   ],
   FA: [
     ['Asset Category', false], ['Item Code', false], ['Item Name', true], ['Serial Numbers', false], ['Quantity', true], ['Cost Each', false], ['Location', false],

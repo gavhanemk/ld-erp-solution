@@ -69,12 +69,31 @@ const piecesOf = (g: Garment) => Object.values(g.qty).reduce((n, v) => n + Numbe
 const valueOf = (g: Garment, st: StyleOption | undefined) =>
   (st ? styleRows(st) : []).reduce((n, r) => n + (st?.sizes ?? []).reduce((m, s) => m + Number(g.qty[cellKey(r.key, s.id)] || 0) * Number(g.rates[s.id] || 0), 0), 0)
 
-/** The style box: every style, the one picked kept in view so its items can be picked beside it. */
-function StyleSearch({ options, value, taken, onPick }: { options: FormOptions; value: string; taken: Set<string>; onPick: (styleId: string) => void }) {
+/** The styles a sub-category holds: those with finished items filed under it; every style for All. */
+const stylesIn = (options: FormOptions, sub: string) => (sub ? options.styles.filter((st) => (st.subCategories ?? []).includes(sub)) : options.styles)
+
+/** The sub-category box before the style (1 Dec 2026): All, or Shirts, Trousers… to narrow the styles to. */
+function SubCategoryPick({ options, value, onPick }: { options: FormOptions; value: string; onPick: (id: string) => void }) {
+  return (
+    <SmartSelect className="form-input h-9 w-full" value={value} onChange={(e) => onPick(e.target.value)} aria-label="Sub-category">
+      <option value="" data-sub={`${options.styles.length} ${options.styles.length === 1 ? 'style' : 'styles'}`}>
+        All
+      </option>
+      {(options.fgCategories ?? []).map((c) => (
+        <option key={c.id} value={c.id} data-sub={`${c.styles} ${c.styles === 1 ? 'style' : 'styles'}`}>
+          {c.name}
+        </option>
+      ))}
+    </SmartSelect>
+  )
+}
+
+/** The style box: every style (or the sub-category's), the one picked kept in view so its items can be picked beside it. */
+function StyleSearch({ styles, value, taken, onPick }: { styles: StyleOption[]; value: string; taken: Set<string>; onPick: (styleId: string) => void }) {
   return (
     <SmartSelect className="form-input h-9 w-full" value={value} onChange={(e) => onPick(e.target.value)} aria-label="Add a style">
       <option value="">Search a style…</option>
-      {options.styles.map((st) => (
+      {styles.map((st) => (
         <option
           key={st.id}
           value={st.id}
@@ -144,14 +163,22 @@ function StyleTitle({ st, extra }: { st: StyleOption; extra?: ReactNode }) {
 export function FinishedGoods({ garments, onChange, ...shared }: Shared & { garments: Garment[]; onChange: (g: Garment[]) => void }) {
   const { options } = shared
   const taken = new Set(garments.map((g) => g.styleId))
+  // The sub-category first (All, Shirts, Trousers…): the styles, and their items, narrowed to it.
+  const [sub, setSub] = useState('')
+  const styles = useMemo(() => stylesIn(options, sub), [options, sub])
   // The style picked in the bar: its items are offered beside it.
   const [styleId, setStyleId] = useState('')
   const barStyle = options.styles.find((x) => x.id === styleId)
   const items = useMemo(
     () =>
-      (barStyle ? [barStyle] : options.styles).flatMap((st) => (st.items ?? []).map((i) => ({ ...i, style: barStyle ? '' : `Style ${st.code}` }))),
-    [barStyle, options.styles],
+      (barStyle ? [barStyle] : styles).flatMap((st) => (st.items ?? []).map((i) => ({ ...i, style: barStyle ? '' : `Style ${st.code}` }))),
+    [barStyle, styles],
   )
+  const pickSub = (id: string) => {
+    setSub(id)
+    // A style the sub-category does not hold leaves the bar; its card, if added, stays.
+    if (id && barStyle && !(barStyle.subCategories ?? []).includes(id)) setStyleId('')
+  }
   const shownItem = garments.find((g) => g.styleId === styleId)?.item ?? ''
   /** A style, and one of its items or all: its card added, or the card already there showing it. */
   const add = (sid: string, item = '') => {
@@ -174,9 +201,12 @@ export function FinishedGoods({ garments, onChange, ...shared }: Shared & { garm
   return (
     <section className="space-y-3" aria-label="Finished goods by style">
       <Toolbar icon={Search} title="Add finished goods" hint="A style, then one of its items if you like">
-        <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)_minmax(0,1.2fr)_minmax(0,1.2fr)]">
+        <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,0.9fr)_minmax(0,1.2fr)_minmax(0,1.2fr)]">
+          <MiniField label="Sub-category">
+            <SubCategoryPick options={options} value={sub} onPick={pickSub} />
+          </MiniField>
           <MiniField label="Style">
-            <StyleSearch options={options} value={styleId} taken={taken} onPick={(sid) => (sid ? add(sid, taken.has(sid) ? (garments.find((g) => g.styleId === sid)?.item ?? '') : '') : setStyleId(''))} />
+            <StyleSearch styles={styles} value={styleId} taken={taken} onPick={(sid) => (sid ? add(sid, taken.has(sid) ? (garments.find((g) => g.styleId === sid)?.item ?? '') : '') : setStyleId(''))} />
           </MiniField>
           <MiniField label="Item Code">
             <ItemPick label="Item Code" field="code" items={items} value={shownItem} onPick={pickItem} />
@@ -233,6 +263,9 @@ export function FinishedGoods({ garments, onChange, ...shared }: Shared & { garm
 
 export function SemiFinished({ garments, onChange, ...shared }: Shared & { garments: Garment[]; onChange: (g: Garment[]) => void }) {
   const { options } = shared
+  // The finished-goods sub-category first (All, Shirts, Trousers…): the styles narrowed to it.
+  const [sub, setSub] = useState('')
+  const styles = useMemo(() => stylesIn(options, sub), [options, sub])
   const [styleId, setStyleId] = useState('')
   const [itemId, setItemId] = useState('')
   const [processId, setProcessId] = useState('')
@@ -283,6 +316,21 @@ export function SemiFinished({ garments, onChange, ...shared }: Shared & { garme
           </>
         }
       >
+          <MiniField label="Sub-category" className="w-48">
+          <SubCategoryPick
+            options={options}
+            value={sub}
+            onPick={(id) => {
+              setSub(id)
+              // A style the sub-category does not hold goes, with its item and process.
+              if (id && style && !(style.subCategories ?? []).includes(id)) {
+                setStyleId('')
+                setItemId('')
+                setProcessId('')
+              }
+            }}
+          />
+          </MiniField>
           <MiniField label="Style" className="w-64">
           <SmartSelect
             className="form-input h-9 w-full"
@@ -296,7 +344,7 @@ export function SemiFinished({ garments, onChange, ...shared }: Shared & { garme
             aria-label="Style"
           >
             <option value="">1. Pick the style…</option>
-            {options.styles.map((st) => (
+            {styles.map((st) => (
               <option key={st.id} value={st.id} data-sub={st.route ? `${st.name} · ${st.route.map((p) => p.name).join(' → ')}` : `${st.name} · no route yet`}>
                 {st.code}
               </option>
@@ -338,7 +386,7 @@ export function SemiFinished({ garments, onChange, ...shared }: Shared & { garme
             key={g.key}
             label={`Style ${st.code} at ${p.name}`}
             title={<StyleTitle st={st} extra={<span className="badge-info">at {p.name}</span>} />}
-            totals={<BlockTotals pieces={piecesOf(g)} value={valueOf(g, st)} />}
+            totals={<BlockTotals pieces={piecesOf(g)} value={shared.noRates ? null : valueOf(g, st)} />}
             problems={shared.problems.get(g.key)}
             onRemove={() => onChange(garments.filter((x) => x.key !== g.key))}
           >
@@ -782,10 +830,12 @@ function Toolbar({ icon: Icon, title, hint, footer, children }: { icon: LucideIc
 
 /** A card's own totals, at its top right: pieces, and what they are worth. */
 /**
- * A parent's variants as one grid (30 Nov 2026): its first parameter down
- * (colour), its second across (size), a quantity in each cell, and a rate
- * for each row — every cell still its own variant, its own stock and its own
- * line. A cell left empty is simply not entered. With one parameter, a list.
+ * A parent's variants as one grid (30 Nov 2026): its size across (else its
+ * last parameter), every other parameter down — one row for each of their
+ * combinations the variants have, "Navy · 58 inch" with a third parameter
+ * (1 Dec 2026) — a quantity in each cell, and a rate for each row. Every
+ * variant is exactly one cell, its own stock and its own line. A cell left
+ * empty is simply not entered. With one parameter, a list.
  */
 function VariantGrid({
   parent,
@@ -806,25 +856,38 @@ function VariantGrid({
   noRates?: boolean
 }) {
   const cells = entries.map((m) => ({ m, it: items.find((x) => x.id === m.itemId) })).filter((c): c is { m: Material; it: MaterialOption } => !!c.it)
-  // The parameters, in their order, and each one's values as the variants have them.
-  const params: Array<{ id: string; name: string; values: Array<{ id: string; name: string; order: number }> }> = []
+  // The parameters, in their category's order, and each one's values as the variants have them.
+  const params: Array<{ id: string; code: string; name: string; order: number; values: Array<{ id: string; name: string; order: number }> }> = []
   for (const { it } of cells) {
     for (const v of it.values ?? []) {
       let p = params.find((x) => x.id === v.parameterId)
-      if (!p) params.push((p = { id: v.parameterId, name: v.parameter, values: [] }))
+      if (!p) params.push((p = { id: v.parameterId, code: v.parameterCode ?? '', name: v.parameter, order: v.parameterOrder, values: [] }))
       if (!p.values.some((x) => x.id === v.valueId)) p.values.push({ id: v.valueId, name: v.value, order: v.order })
     }
   }
+  params.sort((a, b) => a.order - b.order)
   for (const p of params) p.values.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
-  const [down, across] = params
+  // Size across (else the last parameter); every other parameter down, together.
+  const across = params.length > 1 ? (params.find((p) => p.code === 'SIZE') ?? params[params.length - 1]) : undefined
+  const down = params.filter((p) => p !== across)
   const valueOf = (it: MaterialOption, pid: string | undefined) => it.values?.find((v) => v.parameterId === pid)?.valueId
-  const cellOf = (rowId: string, colId?: string) => cells.find(({ it }) => valueOf(it, down?.id) === rowId && (!across || valueOf(it, across.id) === colId))
+  // A row: one combination of the parameters down (Navy · 58 inch); a variant with no values is a row of its own.
+  const rowKeyOf = (it: MaterialOption) => (down.length ? down.map((p) => valueOf(it, p.id) ?? '').join('|') : it.id)
+  const rows: Array<{ key: string; label: string; rank: number[] }> = []
+  for (const { it } of cells) {
+    const key = rowKeyOf(it)
+    if (rows.some((r) => r.key === key)) continue
+    const vals = down.map((p) => p.values.find((x) => x.id === valueOf(it, p.id)))
+    rows.push({ key, label: vals.map((v) => v?.name).filter(Boolean).join(' · ') || it.code, rank: down.map((p, i) => (vals[i] ? p.values.indexOf(vals[i]!) : 999)) })
+  }
+  rows.sort((a, b) => a.rank.reduce((n, x, i) => n || x - (b.rank[i] ?? 0), 0) || a.label.localeCompare(b.label))
+  const cellOf = (rowKey: string, colId?: string) => cells.find(({ it }) => rowKeyOf(it) === rowKey && (!across || valueOf(it, across.id) === colId))
   const unit = parent?.unit ?? cells[0]?.it.unit ?? ''
   const decimals = (parent?.decimals ?? cells[0]?.it.decimals ?? 0) > 0
   const setLot = (m: Material, change: Partial<Lot>) => onChange([{ ...m, lots: [{ ...m.lots[0], ...change }, ...m.lots.slice(1)] }])
   // A row's rate is every cell's in it.
-  const rowCells = (rowId: string) => cells.filter(({ it }) => valueOf(it, down?.id) === rowId)
-  const setRowRate = (rowId: string, rate: string) => onChange(rowCells(rowId).map(({ m }) => ({ ...m, lots: [{ ...m.lots[0], rate }, ...m.lots.slice(1)] })))
+  const rowCells = (rowKey: string) => cells.filter(({ it }) => rowKeyOf(it) === rowKey)
+  const setRowRate = (rowKey: string, rate: string) => onChange(rowCells(rowKey).map(({ m }) => ({ ...m, lots: [{ ...m.lots[0], rate }, ...m.lots.slice(1)] })))
   const qtyOf = (m: Material) => Number(m.lots[0]?.qty || 0)
   const pieces = cells.reduce((n, { m }) => n + qtyOf(m), 0)
   const value = cells.reduce((n, { m }) => n + qtyOf(m) * Number(m.lots[0]?.rate || 0), 0)
@@ -874,7 +937,7 @@ function VariantGrid({
         <table className="w-full text-sm">
           <thead>
             <tr className="text-muted-foreground text-xs">
-              <th className="px-2 py-1.5 text-left font-medium">{down?.name ?? 'Variant'}</th>
+              <th className="px-2 py-1.5 text-left font-medium">{down.map((p) => p.name).join(' · ') || 'Variant'}</th>
               {across ? (
                 across.values.map((c) => (
                   <th key={c.id} className="px-2 py-1.5 text-right font-medium">
@@ -889,25 +952,25 @@ function VariantGrid({
             </tr>
           </thead>
           <tbody>
-            {(down?.values ?? []).map((r) => {
-              const row = rowCells(r.id)
+            {rows.map((r) => {
+              const row = rowCells(r.key)
               const rowValue = row.reduce((n, { m }) => n + qtyOf(m) * Number(m.lots[0]?.rate || 0), 0)
               return (
-                <tr key={r.id} className="border-border border-t">
-                  <td className="text-foreground px-2 py-1.5 font-medium whitespace-nowrap">{r.name}</td>
+                <tr key={r.key} className="border-border border-t">
+                  <td className="text-foreground px-2 py-1.5 font-medium whitespace-nowrap">{r.label}</td>
                   {across ? (
                     across.values.map((c) => {
-                      const cell = cellOf(r.id, c.id)
+                      const cell = cellOf(r.key, c.id)
                       return (
                         <td key={c.id} className="px-1.5 py-1.5" title={cell?.it.code}>
-                          {cell ? qtyBox(cell.m, `${r.name} ${c.name}: quantity`) : <span className="text-muted-foreground block text-center text-xs" title="No variant in this colour and size">·</span>}
+                          {cell ? qtyBox(cell.m, `${r.label} ${c.name}: quantity`) : <span className="text-muted-foreground block text-center text-xs" title={`No variant in ${r.label} ${c.name}`}>·</span>}
                         </td>
                       )
                     })
                   ) : (
-                    <td className="px-1.5 py-1.5">{row[0] ? qtyBox(row[0].m, `${r.name}: quantity`) : null}</td>
+                    <td className="px-1.5 py-1.5">{row[0] ? qtyBox(row[0].m, `${r.label}: quantity`) : null}</td>
                   )}
-                  {!noRates && <td className="px-1.5 py-1.5">{rateBox(r.id, `${r.name}: rate`)}</td>}
+                  {!noRates && <td className="px-1.5 py-1.5">{rateBox(r.key, `${r.label}: rate`)}</td>}
                   {!noRates && (
                     <td className="text-foreground px-2 py-1.5 text-right font-semibold tabular-nums">{rowValue ? money(rowValue) : <span className="text-muted-foreground font-normal">—</span>}</td>
                   )}

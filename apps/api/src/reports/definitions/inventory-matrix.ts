@@ -70,6 +70,8 @@ export const inventoryMatrix: ReportDefinition = {
     { key: 'item', label: 'Item', type: 'text', width: 30 },
     { key: 'designNo', label: 'Design No.', type: 'text', width: 12 },
     { key: 'colour', label: 'Colour', type: 'text', width: 12 },
+    // A variant's size (1 Dec 2026).
+    { key: 'size', label: 'Size', type: 'text', width: 8 },
     { key: 'kind', label: 'Kind', type: 'text', width: 14 },
     { key: 'share', label: 'Share', type: 'text', width: 16 },
     { key: 'uom', label: 'UOM', type: 'text', width: 8 },
@@ -121,6 +123,7 @@ export const inventoryMatrix: ReportDefinition = {
         item: string
         designNo: string | null
         colour: string | null
+        size: string | null
         type: string
         category: string | null
         parent: string | null
@@ -137,7 +140,7 @@ export const inventoryMatrix: ReportDefinition = {
         value: number
       }>
     >`
-      SELECT s."itemId", i.code AS "itemCode", i.name AS item, i."designNo", i.color AS colour, i.type::text AS type,
+      SELECT s."itemId", i.code AS "itemCode", i.name AS item, i."designNo", i.color AS colour, i.size, i.type::text AS type,
              c.name AS category, pc.name AS parent, u.symbol AS uom,
              s."brandId", b.name AS brand, w.id AS "storeId", s.grade, w.purpose::text AS purpose, i."categoryId",
              CASE WHEN w."departmentId" IS NOT NULL THEN 'WIP' ELSE w.kind::text END AS "storeKind",
@@ -156,7 +159,7 @@ export const inventoryMatrix: ReportDefinition = {
         AND i.type::text <> 'FIXED_ASSET'
         AND (${store}::text IS NULL OR s."warehouseId" = ${store})
         AND (${brand}::text IS NULL OR s."brandId" IS NOT DISTINCT FROM (CASE WHEN ${brand}::text = 'central' THEN NULL ELSE ${brand}::text END))
-      GROUP BY s."itemId", i.code, i.name, i."designNo", i.color, i.type, i."categoryId", c.name, pc.name, u.symbol, s."brandId", b.name, w.kind, w.id, w.purpose, w."departmentId", s.grade, (s."sizeId" IS NOT NULL)
+      GROUP BY s."itemId", i.code, i.name, i."designNo", i.color, i.size, i.type, i."categoryId", c.name, pc.name, u.symbol, s."brandId", b.name, w.kind, w.id, w.purpose, w."departmentId", s.grade, (s."sizeId" IS NOT NULL)
       HAVING ABS(SUM(s."inQty" - s."outQty")) > 0.0005 OR ABS(SUM((s."inQty" - s."outQty") * COALESCE(s."unitRate", 0))) > 0.005
     `
     // Holds today, by item, store and share: what is reserved inside the shares above.
@@ -199,6 +202,7 @@ export const inventoryMatrix: ReportDefinition = {
       item: string
       designNo: string
       colour: string
+      size: string
       kind: string
       share: string
       brandId: string | null
@@ -226,6 +230,7 @@ export const inventoryMatrix: ReportDefinition = {
           item: r.item,
           designNo: r.designNo ?? '',
           colour: r.colour ?? '',
+          size: r.size ?? '',
           kind: kindOf(r),
           share: r.brand ?? 'Central',
           brandId: r.brandId,
@@ -327,7 +332,7 @@ export const inventoryMatrix: ReportDefinition = {
     for (const r of all) {
       const e = byItem.get(r.itemCode) ?? {
         label: r.item,
-        detail: [r.designNo ? `Design No: ${r.designNo}` : '', r.colour ? `Colour: ${r.colour}` : ''].filter(Boolean).join(' · '),
+        detail: [r.designNo ? `Design No: ${r.designNo}` : '', r.colour ? `Colour: ${r.colour}` : '', r.size ? `Size: ${r.size}` : ''].filter(Boolean).join(' · '),
         code: r.itemCode,
         unit: r.uom,
         cells: new Map<string, { qty: number; value: number }>(),

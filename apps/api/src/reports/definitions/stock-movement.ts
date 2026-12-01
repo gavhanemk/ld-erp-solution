@@ -42,6 +42,9 @@ const OUTWARD: Bucket[] = ['issue', 'sale']
  * + adjustments + stock in − issued − despatched = closing. Made in production
  * and brand reallocations have their own columns (they were filed under job
  * work and adjustments). Fixed assets are not stock and are left out.
+ *
+ * 1 Dec 2026: an Owner column. With Both asked for, our stock and each
+ * customer's material are rows of their own, never added into one.
  */
 export const stockMovement: ReportDefinition = {
   id: 'stock-movement',
@@ -56,6 +59,8 @@ export const stockMovement: ReportDefinition = {
     { key: 'item', label: 'Item', type: 'text', width: 30 },
     ...shadeColumns,
     { key: 'store', label: 'Store', type: 'text', width: 18 },
+    // Whose stock (1 Dec 2026): ours, or the customer's own material, never one row of both.
+    { key: 'owner', label: 'Owner', type: 'text', width: 20 },
     { key: 'uom', label: 'UOM', type: 'text', width: 8 },
     { key: 'opening', label: 'Opening', type: 'qty', total: 'sum' },
     { key: 'openingEntry', label: 'Opening Entry', type: 'qty', total: 'sum' },
@@ -84,7 +89,7 @@ export const stockMovement: ReportDefinition = {
   pivot: {
     rows: ['category', 'item'],
     values: ['openingValue', 'inValue', 'outValue', 'closingValue'],
-    slicers: ['store'],
+    slicers: ['store', 'owner'],
     note: 'Values add up across items; quantities only within one item.',
   },
 
@@ -117,9 +122,13 @@ export const stockMovement: ReportDefinition = {
         itemType: string
         designNo: string | null
         colour: string | null
+        size: string | null
         uom: string
         warehouseId: string
         store: string
+        ownership: string
+        ownerCustomerId: string | null
+        owner: string | null
         type: string
         ref: string | null
         before: boolean
@@ -130,8 +139,9 @@ export const stockMovement: ReportDefinition = {
       }>
     >`
       SELECT i.id AS "itemId", i.code AS "itemCode", i.name AS "itemName", i."categoryId", i.type::text AS "itemType",
-             i."designNo", CASE WHEN i."styleId" IS NULL THEN i.color END AS colour,
+             i."designNo", CASE WHEN i."styleId" IS NULL THEN i.color END AS colour, i.size,
              u.symbol AS uom, w.id AS "warehouseId", w.name AS store,
+             s.ownership::text AS ownership, s."ownerCustomerId", cust.name AS owner,
              s."transactionType"::text AS type, s."referenceType" AS ref,
              (s."transactionDate" < ${from}) AS before,
              SUM(s."inQty" - s."outQty")::float8 AS qty,
@@ -142,10 +152,11 @@ export const stockMovement: ReportDefinition = {
       JOIN ld_erp.items i ON i.id = s."itemId"
       JOIN ld_erp.uom u ON u.id = i."uomId"
       JOIN ld_erp.warehouses w ON w.id = s."warehouseId"
+      LEFT JOIN ld_erp.customers cust ON cust.id = s."ownerCustomerId"
       WHERE s."transactionDate" <= ${to} AND ${filters}
       -- By position: the "before" column is a parameter, and Postgres will not
       -- match a second copy of it in GROUP BY to the one in SELECT.
-      GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
+      GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
     `
 
     type Row = {
@@ -154,7 +165,9 @@ export const stockMovement: ReportDefinition = {
       item: string
       designNo: string
       colour: string
+      size: string
       store: string
+      owner: string
       uom: string
       opening: number
       openingEntry: number
@@ -170,7 +183,8 @@ export const stockMovement: ReportDefinition = {
     for (const f of found) {
       // Fabric, thread and the rest by the item's category line.
       if (!kinds.wanted(params.kind, kinds.kindOf(f.itemType, f.categoryId))) continue
-      const key = `${f.itemId}|${f.warehouseId}`
+      // Ours and each customer's apart: a customer's material is never added into our row.
+      const key = `${f.itemId}|${f.warehouseId}|${f.ownership}|${f.ownerCustomerId ?? ''}`
       let r = byKey.get(key)
       if (!r) {
         r = {
@@ -179,7 +193,9 @@ export const stockMovement: ReportDefinition = {
           item: f.itemName,
           designNo: f.designNo ?? '',
           colour: f.colour ?? '',
+          size: f.size ?? '',
           store: f.store,
+          owner: f.ownership === 'OWNED' ? 'Ours' : (f.owner ?? 'Customer'),
           uom: f.uom,
           opening: 0,
           openingValue: 0,
@@ -242,7 +258,15 @@ export const stockMovement: ReportDefinition = {
         outValue: round2(r.outValue),
       }))
       .filter((r) => r.opening || r.closing || r.inValue || r.outValue)
-      .sort((a, b) => a.item.localeCompare(b.item) || a.itemCode.localeCompare(b.itemCode) || a.store.localeCompare(b.store))
+      .sort(
+        (a, b) =>
+          a.item.localeCompare(b.item) ||
+          a.itemCode.localeCompare(b.itemCode) ||
+          a.store.localeCompare(b.store) ||
+          // Ours first, then each customer's.
+          Number(a.owner !== 'Ours') - Number(b.owner !== 'Ours') ||
+          a.owner.localeCompare(b.owner),
+      )
     const rows = all.slice(0, rowCap)
 
     const openingValue = round2(all.reduce((s, r) => s + r.openingValue, 0))
@@ -339,7 +363,7 @@ export const stockMovement: ReportDefinition = {
         insights,
         caveats: [
           params.ownership && params.ownership !== 'OWNED'
-            ? "Customers' material has no value, so it only moves the quantity columns."
+            ? "Customers' material has no value, so it only moves the quantity columns. Each customer's material is a row of its own, apart from ours — read quantities owner by owner."
             : "Our own stock only. Customers' material is in Job Work & Customer Material.",
           'Each kind reads net: Bought less goods returned to suppliers, Issued less what the floor returned, Despatched less what customers returned. Opening + everything that came in − Issued − Despatched = Closing.',
           'Transfers, job work and brand reallocations move stock inside the mill; across all stores and brands they net to nought, except material lost or converted at the job worker.',

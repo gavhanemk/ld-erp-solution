@@ -10,10 +10,12 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Download,
   Factory,
   FileSpreadsheet,
   LayoutGrid,
   ListChecks,
+  Loader2,
   Package,
   PackagePlus,
   Printer,
@@ -33,6 +35,7 @@ import { ChangeStickers, type StickerLine } from '@/components/packages/ChangeSt
 import { openPrintTab, printLabels, qtyText } from '@/components/packages/packageTypes'
 import { EntryControls, RateCell } from '@/components/inventory/opening/EntryControls'
 import { itemShadeCols, type ShadeFields } from '@/lib/items'
+import { asDate, asNumber, downloadRows, type Cell, type ExportColumn } from '@/lib/export'
 
 /*
  * Inventory → Stock → Opening Stock: what the mill had on the day it started
@@ -86,7 +89,8 @@ interface Line {
     packQty: string | number | null
     uom: { symbol: string } | null
     style: { code: string } | null
-    category: { name: string } | null
+    /** Its sub-category, and the main category above it. */
+    category: { name: string; parent?: { name: string } | null } | null
   }
   /** Its stickers: none for stock not labelled by package. */
   stickers: { tracked: boolean; made: number; qty: number; waiting: number } | null
@@ -170,9 +174,25 @@ const how = (fileName: string | null) => (fileName ? `Excel · ${fileName}` : 'E
  * style, colour, size, where, how many — comes next, then the rest.
  */
 const styleKey = (l: Line) => l.styleText ?? l.item.style?.code ?? ''
-const COLUMNS: Array<{ head: string; right?: boolean; pin?: 'style' | 'code' | 'name'; cell: (l: Line) => ReactNode }> = [
-  { head: 'Style / Article No.', pin: 'style', cell: (l) => <span className="text-foreground">{styleKey(l) || muted}</span> },
-  { head: 'Item Code', pin: 'code', cell: (l) => <span className="font-mono text-teal-400">{l.item.code}</span> },
+/** An item's main category (Raw Materials, Finished Goods…) and the sub-category it is filed under. */
+const mainCategory = (l: Line) => l.item.category?.parent?.name ?? l.item.category?.name ?? null
+const subCategory = (l: Line) => (l.item.category?.parent ? l.item.category.name : null)
+const entryText = (l: Line) => `${l.openingStock.number} · ${l.openingStock.fileName ? `Excel row ${l.rowNo}` : `by hand, line ${l.rowNo}`}`
+/** A line's stickers in words, for the export. */
+const stickersText = (l: Line) => {
+  const s = l.stickers
+  if (!s?.tracked) return ''
+  const unit = l.item.uom?.symbol ?? l.uomText ?? ''
+  return [s.made > 0 && `${s.made} ${s.made === 1 ? 'sticker' : 'stickers'}`, s.waiting > 0 && `Packaging pending · ${qtyText(s.waiting)} ${unit}`].filter(Boolean).join('; ')
+}
+/**
+ * Each column on screen, and what it puts in the Excel export (1 Dec 2026):
+ * the same columns in the same order, numbers as numbers — a customer's
+ * line with no rate or value, as on screen.
+ */
+const COLUMNS: Array<{ head: string; right?: boolean; pin?: 'style' | 'code' | 'name'; cell: (l: Line) => ReactNode; out: (l: Line) => Cell; also?: ExportColumn<Line>[] }> = [
+  { head: 'Style / Article No.', pin: 'style', cell: (l) => <span className="text-foreground">{styleKey(l) || muted}</span>, out: styleKey },
+  { head: 'Item Code', pin: 'code', cell: (l) => <span className="font-mono text-teal-400">{l.item.code}</span>, out: (l) => l.item.code },
   {
     head: 'Item Description',
     pin: 'name',
@@ -181,33 +201,47 @@ const COLUMNS: Array<{ head: string; right?: boolean; pin?: 'style' | 'code' | '
         {l.description ?? l.item.name}
       </span>
     ),
+    out: (l) => l.description ?? l.item.name,
   },
   // A fabric's own design number, exactly as in Items, beside its colour.
-  { head: 'Design No.', cell: (l) => itemShadeCols(l.item).designNo || muted },
-  { head: 'Colour', cell: (l) => l.colour ?? l.item.color ?? muted },
-  { head: 'Size', cell: (l) => <span className="font-semibold">{l.size?.code ?? l.sizeText ?? muted}</span> },
-  { head: 'Process', cell: (l) => l.department?.name ?? l.processText ?? 'Store' },
-  { head: 'Department / Location', cell: (l) => l.warehouse.name },
+  { head: 'Design No.', cell: (l) => itemShadeCols(l.item).designNo || muted, out: (l) => itemShadeCols(l.item).designNo },
+  { head: 'Colour', cell: (l) => l.colour ?? l.item.color ?? muted, out: (l) => l.colour ?? l.item.color },
+  // A garment's size from its run, else what the line said, else a variant's own size.
+  { head: 'Size', cell: (l) => <span className="font-semibold">{l.size?.code ?? l.sizeText ?? l.item.size ?? muted}</span>, out: (l) => l.size?.code ?? l.sizeText ?? l.item.size },
+  { head: 'Process', cell: (l) => l.department?.name ?? l.processText ?? 'Store', out: (l) => l.department?.name ?? l.processText ?? 'Store' },
+  { head: 'Department / Location', cell: (l) => l.warehouse.name, out: (l) => l.warehouse.name },
   // Whose: a customer's material, kept apart from ours and never valued.
-  { head: 'Whose', cell: (l) => (l.ownerCustomer ? <span className="badge-info whitespace-nowrap">{l.ownerCustomer.name}</span> : <span className="text-muted-foreground">Ours</span>) },
-  { head: 'Opening Qty', right: true, cell: (l) => <span className="text-foreground font-semibold">{num(Number(l.qty))}</span> },
-  { head: 'UOM', cell: (l) => l.item.uom?.symbol ?? l.uomText ?? muted },
-  { head: 'Unit Rate', right: true, cell: (l) => (l.ownerCustomer ? <span className="text-muted-foreground text-xs">Not valued</span> : <LineRate line={l} />) },
-  { head: 'Opening Value', right: true, cell: (l) => (l.ownerCustomer ? muted : <span className="text-foreground font-semibold">{money(Number(l.value))}</span>) },
+  {
+    head: 'Whose',
+    cell: (l) => (l.ownerCustomer ? <span className="badge-info whitespace-nowrap">{l.ownerCustomer.name}</span> : <span className="text-muted-foreground">Ours</span>),
+    out: (l) => (l.ownerCustomer ? 'Customer' : 'Ours'),
+    also: [{ header: 'Customer', value: (l) => l.ownerCustomer?.name ?? '' }],
+  },
+  { head: 'Opening Qty', right: true, cell: (l) => <span className="text-foreground font-semibold">{num(Number(l.qty))}</span>, out: (l) => asNumber(l.qty) },
+  { head: 'UOM', cell: (l) => l.item.uom?.symbol ?? l.uomText ?? muted, out: (l) => l.item.uom?.symbol ?? l.uomText },
+  { head: 'Unit Rate', right: true, cell: (l) => (l.ownerCustomer ? <span className="text-muted-foreground text-xs">Not valued</span> : <LineRate line={l} />), out: (l) => (l.ownerCustomer ? null : asNumber(l.unitRate)) },
+  {
+    head: 'Opening Value',
+    right: true,
+    cell: (l) => (l.ownerCustomer ? muted : <span className="text-foreground font-semibold">{money(Number(l.value))}</span>),
+    out: (l) => (l.ownerCustomer ? null : asNumber(l.value)),
+  },
   {
     head: 'Stock Status',
     cell: (l) => {
       const s = STATUS[l.status] ?? { label: l.status, cls: 'badge-neutral' }
       return <span className={s.cls}>{s.label}</span>
     },
+    out: (l) => STATUS[l.status]?.label ?? l.status,
   },
-  { head: 'Stickers', cell: (l) => <StickersCell line={l} /> },
-  { head: 'Order No.', cell: (l) => l.orderNo ?? muted },
-  { head: 'Item Category', cell: (l) => l.categoryText ?? l.item.category?.name ?? muted },
-  { head: 'Fabric / Material', cell: (l) => l.fabricText ?? muted },
-  { head: 'Lot / Batch / Roll No.', cell: (l) => l.lotNo ?? muted },
-  { head: 'Bundle / Barcode No.', cell: (l) => l.bundleNo ?? muted },
-  { head: 'Opening Date', cell: (l) => day(l.openingDate) },
+  { head: 'Stickers', cell: (l) => <StickersCell line={l} />, out: stickersText },
+  { head: 'Order No.', cell: (l) => l.orderNo ?? muted, out: (l) => l.orderNo },
+  { head: 'Category', cell: (l) => mainCategory(l) ?? muted, out: mainCategory },
+  { head: 'Sub-category', cell: (l) => subCategory(l) ?? muted, out: subCategory },
+  { head: 'Fabric / Material', cell: (l) => l.fabricText ?? muted, out: (l) => l.fabricText },
+  { head: 'Lot / Batch / Roll No.', cell: (l) => l.lotNo ?? muted, out: (l) => l.lotNo },
+  { head: 'Bundle / Barcode No.', cell: (l) => l.bundleNo ?? muted, out: (l) => l.bundleNo },
+  { head: 'Opening Date', cell: (l) => day(l.openingDate), out: (l) => asDate(l.openingDate) },
   {
     head: 'Entry',
     cell: (l) => (
@@ -216,9 +250,12 @@ const COLUMNS: Array<{ head: string; right?: boolean; pin?: 'style' | 'code' | '
         <span className="text-muted-foreground"> · {l.openingStock.fileName ? `Excel row ${l.rowNo}` : `by hand, line ${l.rowNo}`}</span>
       </span>
     ),
+    out: entryText,
   },
-  { head: 'Remarks', cell: (l) => <span className="text-muted-foreground">{l.remarks ?? ''}</span> },
+  { head: 'Remarks', cell: (l) => <span className="text-muted-foreground">{l.remarks ?? ''}</span>, out: (l) => l.remarks },
 ]
+/** The export's columns: the table's, and the customer's name beside Whose. */
+const EXPORT_COLUMNS: ExportColumn<Line>[] = COLUMNS.flatMap((c) => [{ header: c.head, value: c.out }, ...(c.also ?? [])])
 // The three frozen columns: each starts where the widths before it end (9rem, then 9 + 7 = 16rem).
 const PIN = {
   style: 'sticky left-0 w-36 min-w-36 max-w-36 pl-3',
@@ -463,6 +500,28 @@ function OpeningStock() {
     void loadLists()
   }
 
+  // Every line the filters leave — every page, not only the one in view — as a spreadsheet.
+  const [exporting, setExporting] = useState(false)
+  const exportLines = async () => {
+    setExporting(true)
+    try {
+      const rows: Line[] = []
+      for (let p = 1; p <= 100; p++) {
+        const qs = new URLSearchParams(query)
+        qs.set('page', String(p))
+        qs.set('limit', '200')
+        const got = (await api.get<{ data: LinesData }>(`/inventory/opening-stock/lines?${qs}`)).data
+        rows.push(...got.lines)
+        if (!got.lines.length || rows.length >= got.total) break
+      }
+      await downloadRows({ rows, columns: EXPORT_COLUMNS, name: `opening-stock${kind ? `-${kind.toLowerCase()}` : ''}`, sheet: 'Opening Stock', format: 'xlsx' })
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'The export could not be made.')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   // The table fills the screen below the filters; the page itself does not scroll.
   const tableBox = useRef<HTMLDivElement>(null)
   const [tableHeight, setTableHeight] = useState<number>()
@@ -512,6 +571,15 @@ function OpeningStock() {
         <div className="flex shrink-0 items-center gap-2">
           <button onClick={refresh} className="btn-secondary" title="Refresh" aria-label="Refresh">
             <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => void exportLines()}
+            disabled={exporting || !data?.total}
+            title={chipCount > 0 || kind ? 'Export the lines the filters leave, every page' : 'Export every line'}
+          >
+            {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} Export
           </button>
           {mayAdd && (
             <>

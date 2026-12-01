@@ -73,6 +73,8 @@ export interface StyleOption {
   /** The processes on its route, in order; null when it has none. */
   route: Array<{ id: string; name: string }> | null
   routeFrom: { applies: 'STYLE' | 'CATEGORY' | 'ANY'; code: string } | null
+  /** The finished-goods sub-categories (Shirts, Trousers…) its items are filed under. */
+  subCategories?: string[]
 }
 /** With a fabric's design no. and colour: same-name items told apart. */
 export interface MaterialOption extends ShadeFields {
@@ -91,14 +93,16 @@ export interface MaterialOption extends ShadeFields {
   /** A variant's parent (30 Nov 2026); on a parent, how many variants it has: its stock is theirs. */
   parentItemId?: string | null
   variants?: number
-  /** A variant's colour, size… from the Parameter Master, in the parameters' order. */
-  values?: Array<{ parameterId: string; parameter: string; parameterOrder: number; valueId: string; value: string; order: number }>
+  /** A variant's colour, size… from the Parameter Master, in its category's order (COLOUR, SIZE… as parameterCode). */
+  values?: Array<{ parameterId: string; parameterCode?: string; parameter: string; parameterOrder: number; valueId: string; value: string; order: number }>
 }
 export interface FormOptions {
   processes: Array<{ id: string; name: string; floor: string | null }>
   stores: Array<{ id: string; name: string; code: string }>
   sizeRuns: Array<{ id: string; name: string; sizes: string[] }>
   styles: StyleOption[]
+  /** The finished-goods sub-categories, with how many styles have items in each: narrows the style lists. */
+  fgCategories?: Array<{ id: string; name: string; styles: number }>
   categories: Array<{ id: string; name: string; items: number }>
   items: MaterialOption[]
   /** Fixed assets by their subcategory (Machines, Computers…). */

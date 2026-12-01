@@ -5557,6 +5557,8 @@ export async function bookBill(
   const billDate = data.billDate ?? new Date()
   await assertLineTagsInUse(tx, data.lines)
   await assertExpenseDepartments(tx, data.lines, !!data.legacyImport)
+  // Billed by colour and size, as it was ordered and received.
+  await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
 
   // The same supplier bill booked twice claims the input credit twice. The
   // unique index is the real guard; this is the message the clerk should see
@@ -5952,6 +5954,8 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
       }))
     await assertLineTagsInUse(tx, lines)
     await assertExpenseDepartments(tx, lines, before.legacyImport)
+    // A line added on a parent is refused; one the bill already had stays editable.
+    await assertNoVariantParents(tx, lines.map((l) => l.itemId).filter((id) => !before.lines.some((b) => b.itemId === id)))
     const { packed, stockLines } = await packBillLines(tx, lines)
 
     const supplierInvoiceNo =

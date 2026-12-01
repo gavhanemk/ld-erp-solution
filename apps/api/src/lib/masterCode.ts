@@ -226,10 +226,12 @@ export async function nextMasterCode(
 /**
  * The highest number among codes of one prefix. Only the tail after the last
  * dash counts, so an imported FAB-COT-001 still reads as 1 rather than as
- * nothing.
+ * nothing. A variant's code counts as its parent's: BUT-005/BK-200 is 5, not
+ * 200 (lib/variants).
  */
 export function highestCodeNumber(codes: string[]): number {
-  return codes.reduce((max, code) => {
+  return codes.reduce((max, full) => {
+    const code = full.split('/')[0]
     const n = Number.parseInt(code.slice(code.lastIndexOf('-') + 1), 10)
     return Number.isFinite(n) && n > max ? n : max
   }, 0)

@@ -90,7 +90,7 @@ export const customerMaterialStock: ReportDefinition = {
     const now = new Date()
     const byKey = new Map<
       string,
-      { customer: string; itemCode: string; item: string; designNo: string; colour: string; uom: string; received: number; used: number; returned: number; other: number; held: number; firstIn: Date | null; lastMoved: Date }
+      { customer: string; itemCode: string; item: string; designNo: string; colour: string; size: string; uom: string; received: number; used: number; returned: number; other: number; held: number; firstIn: Date | null; lastMoved: Date }
     >()
     for (const e of entries) {
       const key = `${e.ownerCustomerId}|${e.itemId}`
@@ -118,6 +118,7 @@ export const customerMaterialStock: ReportDefinition = {
         item: r.item,
         designNo: r.designNo,
         colour: r.colour,
+        size: r.size,
         uom: r.uom,
         received: r3(r.received),
         rejected: r3(rejected.get(key) ?? 0),

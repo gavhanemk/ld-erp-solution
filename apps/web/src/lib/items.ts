@@ -16,22 +16,41 @@ export interface ShadeFields {
   color?: string | null
   /** A variant's size, from the Parameter Master (30 Nov 2026). */
   size?: string | null
+  /**
+   * A variant's other parameters (1 Dec 2026), the ones with no column of
+   * their own — a fabric's Width. Colour and Size are not in it.
+   */
+  parameterValues?: Array<{ parameter: { name: string }; value: { name: string } }> | null
   /** Set on a finished good, whose colour is already in its name. */
   styleId?: string | null
 }
 
-/** "Design No: 120 · Colour: Navy"; a thread "Colour: White"; a variant "Colour: Black · Size: 24L"; '' for anything else. */
+/**
+ * "Design No: 120 · Colour: Navy"; a thread "Colour: White"; a variant
+ * "Colour: Black · Size: 24L" or "Colour: Navy · Width: 58 inch"; '' for
+ * anything else.
+ */
 export function itemShade(i: ShadeFields | null | undefined): string {
   if (!i || i.styleId) return ''
-  return [i.designNo ? `Design No: ${i.designNo}` : null, i.color ? `Colour: ${i.color}` : null, i.size ? `Size: ${i.size}` : null]
+  return [
+    i.designNo ? `Design No: ${i.designNo}` : null,
+    i.color ? `Colour: ${i.color}` : null,
+    i.size ? `Size: ${i.size}` : null,
+    ...(i.parameterValues ?? []).map((p) => `${p.parameter.name}: ${p.value.name}`),
+  ]
     .filter(Boolean)
     .join(' · ')
 }
 
-/** The two values on their own, for a table with Design No. and Colour columns ('' when none). */
-export function itemShadeCols(i: ShadeFields | null | undefined): { designNo: string; colour: string } {
-  if (!i || i.styleId) return { designNo: '', colour: '' }
-  return { designNo: i.designNo ?? '', colour: i.color ?? '' }
+/**
+ * The values on their own, for a table with Design No., Colour and Size
+ * columns ('' when none). Size is a variant's (1 Dec 2026); a finished
+ * good's garment size is on its stock row, not the item, so a screen that
+ * has the row's size shows that instead.
+ */
+export function itemShadeCols(i: ShadeFields | null | undefined): { designNo: string; colour: string; size: string } {
+  if (!i || i.styleId) return { designNo: '', colour: '', size: '' }
+  return { designNo: i.designNo ?? '', colour: i.color ?? '', size: i.size ?? '' }
 }
 
 /**

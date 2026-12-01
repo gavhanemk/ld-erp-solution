@@ -46,11 +46,12 @@ export function indexRequisitions<T extends SearchableRequisition>(
         row.so?.customer?.name, row.status, statusLabel(row),
         row.raisedBy?.name, row.approvedBy?.name, row.issuedBy?.name, row.closedBy?.name, row.notes,
         ...row.lines.flatMap((line) => {
-          // A fabric's name with its design no. and colour as one field, so
-          // "twill 1164" or "1164 navy" finds the line — never two items mixed.
+          // A fabric's name with its design no. and colour (and a variant's
+          // size) as one field, so "twill 1164" or "1164 navy" finds the line —
+          // never two items mixed.
           const shade = itemShadeCols(line.item)
           return [
-            line.item.code, line.item.name, [line.item.name, shade.designNo, shade.colour].filter(Boolean).join(' '),
+            line.item.code, line.item.name, [line.item.name, shade.designNo, shade.colour, shade.size].filter(Boolean).join(' '),
             line.item.category?.name, line.item.category?.parent?.name,
             line.warehouse?.name, line.purpose, line.styleNo, line.ownerCustomer?.name,
           ]

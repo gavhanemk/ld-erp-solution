@@ -9,6 +9,7 @@ import {
   round2,
   supplierFilter,
   searchFilter,
+  itemAndVariants,
   itemFilter,
   shadeColumns,
   shadeOf,
@@ -211,6 +212,8 @@ export const purchaseRegister: ReportDefinition = {
   },
 
   async run({ tx, params, rowCap }) {
+    // A parent picked brings every one of its variants.
+    const itemIds = await itemAndVariants(tx, params.itemId)
     const where: Prisma.PurchaseInvoiceWhereInput = {
       ...(params.supplierId ? { supplierId: params.supplierId } : {}),
       ...(params.status
@@ -224,7 +227,7 @@ export const purchaseRegister: ReportDefinition = {
       // that screen reports on exactly the rows it is showing. A bill with a
       // line for the item is listed whole: its totals are the bill's, and
       // printing only the one line beside them would not add up.
-      ...(params.itemId ? { lines: { some: { itemId: params.itemId } } } : {}),
+      ...(itemIds ? { lines: { some: { itemId: { in: itemIds } } } } : {}),
       // An AND rather than two more top-level keys: `status` is already set
       // above when the picker chose one, and a second `status` in the same
       // object silently replaces the first. Under AND, asking for PAID and

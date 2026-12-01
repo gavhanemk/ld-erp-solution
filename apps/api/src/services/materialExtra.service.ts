@@ -2,6 +2,7 @@ import type { Prisma, StockOwnership } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { financialYearOf, nextDocumentNumber } from '../lib/docNumber'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
+import { assertNoVariantParents } from '../lib/variants'
 import { assertQtyFitsUnits } from './unitQuantity.service'
 
 /*
@@ -75,6 +76,8 @@ export async function raiseExtra(tx: Tx, moId: string, input: RaiseExtra, userId
   if (input.reason.trim().length < 5) throw new AppError('Say why the extra is needed.', 400, 'REASON_REQUIRED')
   const item = await tx.item.findUnique({ where: { id: input.itemId }, select: { id: true, isActive: true, name: true, ...ITEM_SHADE } })
   if (!item) throw new AppError('That material does not exist', 404, 'NOT_FOUND')
+  // Issued by colour and size: room on the parent would match no issue.
+  await assertNoVariantParents(tx, [input.itemId])
   await assertQtyFitsUnits(tx, [{ itemId: input.itemId, qty: input.qty, what: 'Extra' }])
   const ownership = input.ownership ?? 'OWNED'
   if (ownership === 'CUSTOMER_OWNED' && !mo.so?.isJobWork) throw new AppError("A customer's material is asked for only on their job-work order.", 400, 'WRONG_OWNER')

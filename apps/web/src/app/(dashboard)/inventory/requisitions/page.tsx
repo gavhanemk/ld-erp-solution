@@ -635,6 +635,7 @@ function RequisitionsScreen() {
               'Item Name': l.item.name,
               'Design No.': itemShadeCols(l.item).designNo,
               Colour: itemShadeCols(l.item).colour,
+              Size: itemShadeCols(l.item).size,
               Category: l.item.category?.parent?.name ?? l.item.category?.name ?? '',
               'Sub Category': l.item.category?.parent ? l.item.category.name : '',
               Whose: l.ownership === 'CUSTOMER_OWNED' ? (l.ownerCustomer?.name ?? 'Customer') : 'Our own',
@@ -651,7 +652,7 @@ function RequisitionsScreen() {
           })
         }),
       )
-      sheet['!cols'] = [16, 11, 16, 18, 18, 14, 24, 11, 20, 10, 14, 30, 12, 12, 16, 16, 16, 22, 6, 9, 9, 10, 9, 22, 24, 26].map((wch) => ({ wch }))
+      sheet['!cols'] = [16, 11, 16, 18, 18, 14, 24, 11, 20, 10, 14, 30, 12, 12, 8, 16, 16, 16, 22, 6, 9, 9, 10, 9, 22, 24, 26].map((wch) => ({ wch }))
       const book = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(book, sheet, 'Requisitions')
       XLSX.writeFile(book, `material-requisitions-${today}.xlsx`)
