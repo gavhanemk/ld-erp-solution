@@ -2142,14 +2142,17 @@ export async function searchSampleItems(tx: Tx, q: string, limit: number) {
     where: {
       isActive: true,
       type: { in: [...SAMPLE_MATERIAL_TYPES] },
+      // A material is picked as one colour and size: an item with variants holds no stock itself (lib/variants).
+      variants: { none: {} },
       ...(q
         ? {
             OR: [
               { name: { contains: q, mode: 'insensitive' as const } },
               { code: { contains: q, mode: 'insensitive' as const } },
-              // A fabric is one design and colour: "1164" or "Navy" finds it too.
+              // A fabric is one design and colour: "1164" or "Navy" finds it too; a variant's size, "24L".
               { designNo: { contains: q, mode: 'insensitive' as const } },
               { color: { contains: q, mode: 'insensitive' as const } },
+              { size: { contains: q, mode: 'insensitive' as const } },
             ],
           }
         : {}),

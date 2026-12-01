@@ -62,6 +62,7 @@ interface StockRow extends ItemAbout {
   warehouseId: string
   warehouseName: string
   ownership: 'OWNED' | 'CUSTOMER_OWNED'
+  ownerCustomerId?: string | null
   ownerName: string | null
   qty: number
   /** Of qty: good stock (grade A), B-grade, and held or rejected. */
@@ -111,7 +112,7 @@ const TYPE_LABEL: Record<string, string> = {
   FIXED_ASSET: 'Fixed Asset',
 }
 
-type FilterKey = 'store' | 'category' | 'sub' | 'department' | 'type' | 'owner' | 'status'
+type FilterKey = 'store' | 'category' | 'sub' | 'department' | 'type' | 'owner' | 'customer' | 'status'
 
 /** What a row is, for each filter. 'none' stands for "not set". */
 const valueOf: Record<FilterKey, (r: StockRow) => string> = {
@@ -121,6 +122,8 @@ const valueOf: Record<FilterKey, (r: StockRow) => string> = {
   department: (r) => r.departmentId ?? 'none',
   type: (r) => r.itemType,
   owner: (r) => r.ownership,
+  // Customer by customer (1 Dec 2026); our own stock is one choice of its own.
+  customer: (r) => (r.ownership === 'CUSTOMER_OWNED' ? (r.ownerCustomerId ?? 'none') : 'own'),
   status: (r) => (r.isLow ? 'low' : r.reorderLevel && r.reorderLevel > 0 ? 'ok' : 'unset'),
 }
 
@@ -134,6 +137,12 @@ const FILTERS: Array<{ key: FilterKey; label: string; labelOf: (r: StockRow) => 
     key: 'owner',
     label: 'Whose',
     labelOf: (r) => (r.ownership === 'OWNED' ? 'Our own stock' : "Customers' material"),
+  },
+  {
+    key: 'customer',
+    label: 'Customer',
+    labelOf: (r) => (r.ownership === 'OWNED' ? 'Our own stock' : (r.ownerName ?? 'Customer')),
+    noneLabel: 'Customer not named',
   },
   {
     key: 'status',

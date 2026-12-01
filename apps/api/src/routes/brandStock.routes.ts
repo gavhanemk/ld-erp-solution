@@ -164,6 +164,76 @@ router.get('/shares', requirePermission(MODULE, 'view'), async (req, res) => {
   res.json({ success: true, data: shares })
 })
 
+/**
+ * GET /api/inventory/reallocations/customer-material?customerId=&warehouseId=&q=
+ *
+ * Brand Stock's "Customers' material" (1 Dec 2026): what customers' material
+ * is in our stores now, customer by customer — shown apart from our own
+ * stock, never valued, and never any brand's (a customer's stock can't be
+ * earmarked: stock.service and stock_ledger_brand_only_owned refuse it). Read
+ * from the stock ledger's own owner, so nothing is kept twice. Quantities
+ * only: there is no rate or value to show.
+ */
+router.get('/customer-material', requirePermission(MODULE, 'view'), async (req, res) => {
+  const customerId = String(req.query.customerId ?? '').trim()
+  const warehouseId = String(req.query.warehouseId ?? '').trim()
+  const q = String(req.query.q ?? '').trim()
+  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
+  const rows = await prisma.$queryRaw<
+    Array<{
+      customerId: string
+      customer: string
+      customerCode: string
+      itemId: string
+      itemCode: string
+      itemName: string
+      designNo: string | null
+      color: string | null
+      size: string | null
+      unit: string | null
+      warehouseId: string
+      warehouse: string
+      sizeCode: string | null
+      grade: string
+      qty: number
+      since: Date
+      lastMoved: Date
+    }>
+  >`
+    SELECT s."ownerCustomerId" AS "customerId", c.name AS customer, c.code AS "customerCode",
+           i.id AS "itemId", i.code AS "itemCode", i.name AS "itemName", i."designNo", i.color, i.size, u.symbol AS unit,
+           w.id AS "warehouseId", w.name AS warehouse, z.code AS "sizeCode", s.grade,
+           SUM(s."inQty" - s."outQty")::float8 AS qty, MIN(s."transactionDate") AS since, MAX(s."transactionDate") AS "lastMoved"
+      FROM ld_erp.stock_ledger s
+      JOIN ld_erp.customers c ON c.id = s."ownerCustomerId"
+      JOIN ld_erp.items i ON i.id = s."itemId"
+      LEFT JOIN ld_erp.uom u ON u.id = i."uomId"
+      JOIN ld_erp.warehouses w ON w.id = s."warehouseId"
+      LEFT JOIN ld_erp.sizes z ON z.id = s."sizeId"
+     WHERE s.ownership::text = 'CUSTOMER_OWNED'
+       AND (${customerId}::text = '' OR s."ownerCustomerId" = ${customerId})
+       AND (${warehouseId}::text = '' OR s."warehouseId" = ${warehouseId})
+       AND (${q}::text = '' OR i.name ILIKE ${like} OR i.code ILIKE ${like} OR c.name ILIKE ${like})
+     GROUP BY s."ownerCustomerId", c.name, c.code, i.id, i.code, i.name, i."designNo", i.color, i.size, u.symbol, w.id, w.name, z.code, z.sequence, s.grade
+    HAVING ABS(SUM(s."inQty" - s."outQty")) > 0.0005
+     ORDER BY c.name, i.name, i.code, w.name, z.sequence NULLS FIRST, s.grade`
+  // The filter's customers: every customer with material here now, whatever else is picked.
+  const customers = await prisma.$queryRaw<Array<{ id: string; name: string; code: string; lines: number }>>`
+    SELECT c.id, c.name, c.code, COUNT(*)::int AS lines FROM (
+      SELECT s."ownerCustomerId", s."itemId", s."warehouseId", s."sizeId", s.grade
+        FROM ld_erp.stock_ledger s
+       WHERE s.ownership::text = 'CUSTOMER_OWNED'
+       GROUP BY 1, 2, 3, 4, 5
+      HAVING ABS(SUM(s."inQty" - s."outQty")) > 0.0005
+    ) h JOIN ld_erp.customers c ON c.id = h."ownerCustomerId"
+    GROUP BY c.id, c.name, c.code ORDER BY c.name`
+  res.json({
+    success: true,
+    data: rows.map((r) => ({ ...r, qty: Math.round(r.qty * 1000) / 1000 })),
+    customers,
+  })
+})
+
 router.get('/:id', requirePermission(MODULE, 'view'), async (req, res) => {
   const doc = await prisma.stockReallocation.findUnique({ where: { id: req.params.id }, include })
   if (!doc) throw new AppError('That reallocation does not exist', 404, 'NOT_FOUND')

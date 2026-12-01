@@ -31,8 +31,11 @@ export function StyleGrid({
   onReload,
   only = '',
   onOnly,
+  noRates = false,
 }: {
   style: StyleOption
+  /** A customer's material (1 Dec 2026): pieces only, no rate row. */
+  noRates?: boolean
   rates: Record<string, string>
   qty: Record<string, string>
   onRates: (rates: Record<string, string>) => void
@@ -296,7 +299,8 @@ export function StyleGrid({
             </tr>
           </thead>
           <tbody>
-            {/* One rate for every size, then any size changed on its own. */}
+            {/* One rate for every size, then any size changed on its own. None for a customer's material. */}
+            {!noRates && (
             <tr className="bg-primary/5" data-grid-row>
               <td className="bg-card border-border sticky left-0 z-10 border-b px-3 py-2">
                 <div className="flex items-center gap-2">
@@ -332,6 +336,7 @@ export function StyleGrid({
                 size-wise rates
               </td>
             </tr>
+            )}
             {shown.map((r) => {
               const er = entryRows.indexOf(r)
               const tint = swatchOf(r.colour)

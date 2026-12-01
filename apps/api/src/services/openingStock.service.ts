@@ -44,6 +44,8 @@ export type OsKey =
   | 'department'
   /** Raw Materials template, optional: how the row's stock is packed. */
   | 'packType' | 'packCount' | 'packEach' | 'packQtys' | 'packRefs'
+  /** Optional (1 Dec 2026): the customer whose material it is; empty is our own stock. */
+  | 'customer'
 
 /**
  * The three kinds opening stock is entered as, each with its own screen and
@@ -66,6 +68,17 @@ export const KIND_LABEL: Record<OsKind, string> = { FG: 'Finished Goods', SFG: '
  */
 const BRAND_NOTE =
   'Optional. One of our own brands (Masters → In House Brands), when this stock is already that brand’s: it comes in earmarked for it. Empty: central stock, for any brand to use.'
+
+/*
+ * A customer's material kept in our store for job work (1 Dec 2026): theirs,
+ * not ours. It comes in at nought, is never valued and never a brand's, and
+ * its balance is kept apart from ours, customer by customer, as every other
+ * stock document keeps it.
+ */
+const CUSTOMER_NOTE =
+  'Optional. Empty: our own stock. A customer (name or code, Masters → Customers) when it is their material kept in our store: it comes in at nought, is never valued and is kept apart from our stock. Leave the rate empty.'
+const VARIANT_SIZE_NOTE =
+  "Optional. For an item that comes in colours and sizes: its size (24L), with its Colour, finds the variant. Or give the variant's Item Code."
 
 const DESIGN_NOTE =
   'Optional. Fabric only: its design number, exactly as on the roll. With the item name and Colour it finds the fabric item — or makes it, one item per design and colour.'
@@ -103,6 +116,8 @@ export const OS_COLUMNS: SheetColumn<OsKey>[] = [
   { key: 'designNo', head: 'Design No.', width: 12, note: DESIGN_NOTE },
   // And after it (28 Nov 2026), for the same reason.
   { key: 'brand', head: 'Brand', width: 16, list: 'brands', note: BRAND_NOTE },
+  // And after that (1 Dec 2026).
+  { key: 'customer', head: 'Customer', width: 22, list: 'customers', note: CUSTOMER_NOTE },
 ]
 
 /** Each kind's template: only its own columns, in this order. */
@@ -118,6 +133,7 @@ export const TYPE_COLUMNS: Record<OsKind, SheetColumn<OsKey>[]> = {
     { key: 'status', head: 'Stock Status', width: 12, list: 'statuses', note: 'Optional. OK, Hold, Rejected or B-Grade. Empty is OK.' },
     { key: 'remarks', head: 'Remarks', width: 24, note: 'Optional.' },
     { key: 'brand', head: 'Brand', width: 16, list: 'brands', note: BRAND_NOTE },
+    { key: 'customer', head: 'Customer', width: 22, list: 'customers', note: CUSTOMER_NOTE },
   ],
   SFG: [
     { key: 'style', head: 'Style / Article No. *', width: 18, list: 'styles', note: 'Required. The style, as in Masters → Styles.' },
@@ -133,6 +149,7 @@ export const TYPE_COLUMNS: Record<OsKind, SheetColumn<OsKey>[]> = {
     { key: 'status', head: 'Stock Status', width: 12, list: 'statuses', note: 'Optional. OK, Hold, Rejected or B-Grade. Empty is OK.' },
     { key: 'remarks', head: 'Remarks', width: 24, note: 'Optional.' },
     { key: 'brand', head: 'Brand', width: 16, list: 'brands', note: BRAND_NOTE },
+    { key: 'customer', head: 'Customer', width: 22, list: 'customers', note: CUSTOMER_NOTE },
   ],
   RM: [
     { key: 'category', head: 'Material Category', width: 18, list: 'materials', note: "Needed for a new item: its subcategory (Fabric, Thread…). For an item already there it is checked against the item's category." },
@@ -158,6 +175,9 @@ export const TYPE_COLUMNS: Record<OsKind, SheetColumn<OsKey>[]> = {
     { key: 'colour', head: 'Colour', width: 12, note: COLOUR_NOTE },
     // And after them (28 Nov 2026).
     { key: 'brand', head: 'Brand', width: 16, list: 'brands', note: BRAND_NOTE },
+    // And after that (1 Dec 2026): a variant's size, and whose material it is.
+    { key: 'size', head: 'Size', width: 8, note: VARIANT_SIZE_NOTE },
+    { key: 'customer', head: 'Customer', width: 22, list: 'customers', note: CUSTOMER_NOTE },
   ],
   FA: [
     { key: 'category', head: 'Asset Category', width: 18, list: 'assetCategories', note: "Needed for a new item: its subcategory under Fixed Assets (Machines, Computers…). For an item already there it is checked against the item's category." },
@@ -479,6 +499,8 @@ export interface OsRowPlan {
   valuationPending?: boolean
   /** The own brand it comes in earmarked for; null is central stock. */
   brand?: string | null
+  /** The customer whose material it is (1 Dec 2026); null is our own stock. */
+  customer?: string | null
 }
 
 /** What posting needs for a row the check passed. */
@@ -500,6 +522,8 @@ interface Ready {
   bundleNo: string | null
   /** The share it comes in on (multi-brand phase 5): an own brand, or null for central. */
   brandId: string | null
+  /** Whose it is (1 Dec 2026): a customer's material, or null for our own stock. */
+  ownerCustomerId: string | null
   sticker: boolean
   /** Its stickers: null for stock not labelled by package (garments by size, untracked categories). */
   pack: PackPlan | null
@@ -528,11 +552,11 @@ interface NewItem {
 const NEW = 'new:'
 
 async function loadMasters() {
-  const [items, warehouses, departments, styles, sizes, units, brands] = await Promise.all([
+  const [items, warehouses, departments, styles, sizes, units, brands, customers] = await Promise.all([
     prisma.item.findMany({
       where: { isActive: true },
       select: {
-        id: true, code: true, name: true, type: true, color: true, designNo: true, size: true, styleId: true, decimalPlaces: true,
+        id: true, code: true, name: true, type: true, color: true, designNo: true, size: true, styleId: true, decimalPlaces: true, parentItemId: true,
         categoryId: true, packType: true, packQty: true,
         category: { select: { name: true, itemGroup: true, isActive: true, parent: { select: { name: true, itemGroup: true } } } },
         uom: { select: { name: true, symbol: true, decimalPlaces: true } },
@@ -548,8 +572,9 @@ async function loadMasters() {
     prisma.size.findMany({ select: { id: true, code: true, label: true, sizeGroupId: true } }),
     prisma.uOM.findMany({ where: { isActive: true }, select: { id: true, symbol: true, name: true, decimalPlaces: true } }),
     prisma.brand.findMany({ select: { id: true, name: true, code: true, type: true, isActive: true } }),
+    prisma.customer.findMany({ where: { isActive: true }, select: { id: true, name: true, code: true } }),
   ])
-  return { items, warehouses, departments, styles, sizes, units, brands }
+  return { items, warehouses, departments, styles, sizes, units, brands, customers }
 }
 
 /** The active item categories, each with its group (its own, else its main category's). */
@@ -569,6 +594,7 @@ const HOW_TO: Record<OsKind, string[]> = {
     'Opening Quantity is in pieces; Rate Per Piece is what one piece is valued at.',
     'Location may be left empty: the finished goods store. Otherwise a store in Masters → Warehouses. Pieces still at a process are semi-finished: use the Semi Finished Goods template.',
     'Stock Status: OK, Hold, Rejected or B-Grade (second quality). Empty is OK.',
+    "Customer: empty for our own stock; a customer's name or code for their material kept here, which comes in at nought and is never valued.",
   ],
   SFG: [
     'One row per style, process, colour and size.',
@@ -578,6 +604,7 @@ const HOW_TO: Record<OsKind, string[]> = {
     'Order Reference and Batch / Bundle Reference are optional and kept on every line.',
     'Pieces of an order already on the Production Floor are counted there, so they are not opening stock.',
     'Stock Status: OK, Hold, Rejected or B-Grade. Empty is OK.',
+    "Customer: empty for our own stock; a customer's name or code for their material kept here, which comes in at nought and is never valued.",
   ],
   RM: [
     'One row per item and lot or roll: the same item may come in many rows.',
@@ -594,6 +621,8 @@ const HOW_TO: Record<OsKind, string[]> = {
     'Package Count alone: the stock comes in and its stickers wait until the sizes are known (Stickers → Make stickers on the line). Equal sizes are never assumed.',
     "Nothing given: a row with its own Bundle / Barcode Number is one package; otherwise the item's usual package size, if it has one; else the stickers wait.",
     'Stock Status: OK, Hold or Rejected. Empty is OK.',
+    "An item that comes in colours and sizes: give its Colour and Size (the variant's), or the variant's own Item Code (BUT-048/BK-18L).",
+    "Customer: empty for our own stock; a customer's name or code for their material kept here, which comes in at nought and is never valued.",
   ],
   FA: [
     'One row per item and place: 3 machines of one kind in Stitching are one row of quantity 3.',
@@ -633,6 +662,7 @@ async function buildKindTemplate(kind: OsKind): Promise<Buffer> {
     statuses: kind === 'RM' || kind === 'FA' ? ['OK', 'Hold', 'Rejected'] : Object.values(STATUS_LABEL),
     packTypes: ['Roll', 'Box', 'Carton', 'Bag', 'Bundle', 'Packet', 'Other'],
     brands: m.brands.filter((b) => b.type !== 'CUSTOM' && b.isActive).map((b) => b.name).sort(),
+    customers: m.customers.map((c) => c.name).sort(),
   }
   const used = new Set(columns.map((c) => c.list).filter(Boolean) as string[])
   addDropdowns(wb, sheet, columns, Object.fromEntries(Object.entries(all).filter(([k]) => used.has(k))), MAX_ROWS)
@@ -665,6 +695,7 @@ export async function buildTemplate(kind?: OsKind): Promise<Buffer> {
       units: m.units.map((u) => u.symbol).sort(),
       statuses: Object.values(STATUS_LABEL),
       brands: m.brands.filter((b) => b.type !== 'CUSTOM' && b.isActive).map((b) => b.name).sort(),
+      customers: m.customers.map((c) => c.name).sort(),
     },
     MAX_ROWS,
   )
@@ -684,6 +715,7 @@ export async function buildTemplate(kind?: OsKind): Promise<Buffer> {
     'Unit Rate and Opening Value are optional: give either, or both (they must agree, Qty × Rate); with neither the stock comes in at nought.',
     'Stock Status may be left empty (OK). Otherwise OK (usable), Hold (held until released), Rejected (held as rejected) or B-Grade (second-quality finished goods).',
     'Opening Date: the day of the count, not later than today.',
+    "Customer (last column): empty for our own stock. A customer's name or code when the row is their material kept in our store: it comes in at nought, is never valued, and is kept apart from our stock. Leave its rate and value empty.",
     'Nothing is brought in twice: a row matching an earlier upload, or stock already moving in the ERP at that location, is refused. Correct those with a stock count.',
     `Up to ${MAX_ROWS} rows per upload; a bigger stock can go in several uploads.`,
   ])
@@ -764,6 +796,8 @@ export async function planImport(
   } = {},
 ): Promise<Resolved[]> {
   const m = await loadMasters()
+  // Items with colour and size variants (lib/variants): they hold no stock themselves.
+  const parentIds = new Set(m.items.filter((i) => i.parentItemId).map((i) => i.parentItemId as string))
   const L = (k: OsKey) => opts.labels?.[k] ?? plainHead(OS_COLUMNS.find((c) => c.key === k)?.head ?? k)
   const ruleOf = await packageRules(prisma)
   // Only the 19-column sheet has an Opening Value column.
@@ -1191,18 +1225,31 @@ export async function planImport(
     } else {
       const garment = style && colourText ? (fgByStyleColour.get(`${style.id}|${squash(colourText)}`) ?? null) : null
       const named = nameText ? (itemsByName.get(low(nameText)) ?? []) : []
+      // A name of an item with colour and size variants: the Size column is a variant's size
+      // (Parameter Master), never a garment size run, which goes with a style.
+      const variantSize = named.some((i) => i.parentItemId || parentIds.has(i.id)) ? (raw.size ?? '').trim() : ''
       /*
        * Several items may share a name, one per design and colour (fabric) or
        * colour (thread). A Design No. says which; a Colour alone picks between
        * several of a name, or — against a fabric or thread of another colour —
        * makes the row a new item. Without either, the name finds it as before.
        */
-      const fits = (i: MasterItem) => !i.styleId && (!designText || sameShade(i.designNo, designText)) && (!colourText || sameShade(i.color, colourText))
+      const fits = (i: MasterItem) =>
+        !i.styleId && (!designText || sameShade(i.designNo, designText)) && (!colourText || sameShade(i.color, colourText)) && (!variantSize || sameShade(i.size, variantSize))
       const otherColour = (i: MasterItem) =>
         !i.styleId && !!i.color && !sameShade(i.color, colourText) && (isFabricCategory(i.category) || isThreadCategory(i.category))
       const pool =
-        designText || (colourText && named.length > 1) ? named.filter(fits) : colourText && named.length === 1 && otherColour(named[0]) ? [] : named
+        designText || variantSize || (colourText && named.length > 1) ? named.filter(fits) : colourText && named.length === 1 && otherColour(named[0]) ? [] : named
+      // A name that is an item with colour and size variants (lib/variants): its colour and size say which variant.
+      const parentNamed = named.find((i) => parentIds.has(i.id))
       if (garment) item = garment
+      else if (parentNamed && pool.filter((i) => !parentIds.has(i.id)).length !== 1) {
+        problems.push(
+          colourText || variantSize
+            ? `${parentNamed.code} "${nameText}" has no variant in ${[colourText, variantSize].filter(Boolean).join(' ')}: make it in its Variants window (Items & Products), or give the variant's ${L('code')}.`
+            : `${parentNamed.code} "${nameText}" comes in colours and sizes: give its ${L('colour')} and ${L('size')}, or the variant's ${L('code')}.`,
+        )
+      } else if (parentNamed) item = pool.find((i) => !parentIds.has(i.id)) ?? null
       else if (pool.length === 1) item = pool[0]
       else if (pool.length > 1) problems.push(`"${nameText}" is the name of ${pool.length} items${designText || colourText ? ' in that design and colour' : ''}: give the Item Code.`)
       else if (named.length > 1 && !designText) problems.push(`"${nameText}" is the name of ${named.length} items: give the Item Code.`)
@@ -1249,6 +1296,10 @@ export async function planImport(
       }
     }
     if (opts.kind === 'SFG' && !style && !item?.styleId) problems.push(`Give the ${L('style')}: semi-finished pieces are entered style by style.`)
+    if (item && parentIds.has(item.id)) {
+      problems.push(`${item.code} comes in colours and sizes and holds no stock itself: give the variant's ${L('code')}, or its ${L('colour')} and ${L('size')}.`)
+      item = null
+    }
 
     let sizeId: string | null = null
     if (item) {
@@ -1310,7 +1361,9 @@ export async function planImport(
       const sizeText = squash(raw.size)
       const run = item.style?.sizeGroupId ?? (style?.sizeGroupId ?? null)
       if (group === 'RAW_MATERIALS' || group === 'FIXED_ASSETS') {
-        if (sizeText) problems.push(`${item.code} is ${group === 'FIXED_ASSETS' ? 'a fixed asset' : 'a raw material'}, which is kept without sizes. Leave Size empty, or put it in Remarks.`)
+        if (sizeText && item.parentItemId) {
+          if (!sameShade(item.size, raw.size ?? '')) problems.push(`${item.code} is size ${item.size ?? 'none'}, not ${raw.size}.`)
+        } else if (sizeText) problems.push(`${item.code} is ${group === 'FIXED_ASSETS' ? 'a fixed asset' : 'a raw material'}, which is kept without sizes. Leave Size empty, or put it in Remarks.`)
       } else if (sizeText) {
         if (run) {
           const s = sizesOfGroup.get(run)?.get(sizeText)
@@ -1391,6 +1444,26 @@ export async function planImport(
       }
     }
 
+    // Whose it is (1 Dec 2026): empty is our own stock; a customer's material comes in at
+    // nought, never valued, never a brand's, its balance kept apart from ours.
+    let ownerCustomerId: string | null = null
+    const customerText = (raw.customer ?? '').trim()
+    if (customerText) {
+      const c = m.customers.find((x) => x.id === customerText || squash(x.name) === squash(customerText) || squash(x.code) === squash(customerText))
+      if (!c) problems.push(`${L('customer')} "${customerText}" is not in Masters → Customers (or is switched off).`)
+      else if (plan.group === 'FIXED_ASSETS' || opts.kind === 'FA') problems.push(`A fixed asset is ours: leave ${L('customer')} empty.`)
+      else if (brandId) problems.push(`${c.name}'s material is never a brand's stock: leave ${L('brand')} empty.`)
+      else if ((rate !== null && !Number.isNaN(rate) && rate > 0) || (value !== null && !Number.isNaN(value) && value > 0)) {
+        problems.push(`${c.name}'s material is not ours to value: leave ${L('rate')} empty. It comes in at nought.`)
+      } else {
+        ownerCustomerId = c.id
+        plan.customer = c.name
+        plan.rate = plan.qty !== null ? 0 : plan.rate
+        plan.value = plan.qty !== null ? 0 : plan.value
+        plan.valuationPending = false
+      }
+    }
+
     // Its stickers: raw materials of a category labelled by package, kept without sizes.
     let pack: PackPlan | null = null
     const packInput = packGiven ?? packFromRow(raw, problems, L)
@@ -1461,6 +1534,7 @@ export async function planImport(
             lotNo: plan.lot,
             bundleNo: plan.bundle,
             brandId,
+            ownerCustomerId,
             sticker: false,
             pack,
             newItem,
@@ -1476,8 +1550,9 @@ export async function planImport(
 
 /** Where a row's stock sits, for telling one row from another: a floor not made yet goes by its process. */
 const placeOf = (r: Ready) => r.warehouseId ?? `floor:${r.floorOf}`
+// A customer's line carries its owner, so ours and theirs of one item are two lines; ours keep the key they always had.
 const dedupeKey = (r: Ready, warehouseId: string) =>
-  [r.itemId, warehouseId, r.sizeId ?? '', r.grade, squash(r.orderNo), squash(r.lotNo), squash(r.bundleNo), ...(r.brandId ? [r.brandId] : [])].join('|')
+  [r.itemId, warehouseId, r.sizeId ?? '', r.grade, squash(r.orderNo), squash(r.lotNo), squash(r.bundleNo), ...(r.brandId ? [r.brandId] : []), ...(r.ownerCustomerId ? [`customer:${r.ownerCustomerId}`] : [])].join('|')
 
 /**
  * Nothing in twice: the same item, place, size, status, order, lot and bundle
@@ -1491,7 +1566,7 @@ async function checkDuplicates(resolved: Resolved[], rowWord: 'row' | 'line', bu
     const key = dedupeKey(r.ready, placeOf(r.ready))
     const earlier = seen.get(key)
     if (earlier) {
-      r.plan.problems.push(`Same as ${rowWord} ${earlier}: item, location, size, status, order, lot and bundle all match. Put them on one ${rowWord} with the total.`)
+      r.plan.problems.push(`Same as ${rowWord} ${earlier}: item, location, size, status, order, lot, bundle and owner all match. Put them on one ${rowWord} with the total.`)
       r.ready = undefined
     } else seen.set(key, r.plan.row)
   }
@@ -1509,18 +1584,20 @@ async function checkDuplicates(resolved: Resolved[], rowWord: 'row' | 'line', bu
   const warehouseIds = [...new Set(ready.map((r) => r.ready!.warehouseId!))]
   const [trading, openings, floors] = await Promise.all([
     prisma.stockLedger.groupBy({
-      by: ['itemId', 'warehouseId', 'sizeId', 'grade', 'orderNo'],
+      by: ['itemId', 'warehouseId', 'sizeId', 'grade', 'orderNo', 'ownerCustomerId'],
       where: { itemId: { in: itemIds }, warehouseId: { in: warehouseIds }, referenceType: { notIn: [REFERENCE, 'OPENING_CORRECTION', 'OPENING_REVERSAL'] } },
       _min: { transactionDate: true },
     }),
     prisma.stockLedger.groupBy({
-      by: ['itemId', 'warehouseId', 'sizeId', 'grade'],
+      by: ['itemId', 'warehouseId', 'sizeId', 'grade', 'ownerCustomerId'],
       where: { itemId: { in: itemIds }, warehouseId: { in: warehouseIds }, referenceType: REFERENCE },
       _max: { transactionDate: true },
     }),
     prisma.warehouse.findMany({ where: { id: { in: warehouseIds }, departmentId: { not: null } }, select: { id: true } }),
   ])
-  const spot = (x: { itemId: string; warehouseId: string; sizeId: string | null; grade: string }) => `${x.itemId}|${x.warehouseId}|${x.sizeId ?? ''}|${x.grade}`
+  // Owner by owner: our own stock moving at a spot never holds back a customer's opening there, nor theirs ours.
+  const spot = (x: { itemId: string; warehouseId: string; sizeId: string | null; grade: string; ownerCustomerId: string | null }) =>
+    `${x.itemId}|${x.warehouseId}|${x.sizeId ?? ''}|${x.grade}|${x.ownerCustomerId ?? ''}`
   // Movement since, at each spot and for each order there. On a process floor
   // every piece carries its order, so a row for an order is held back only by
   // that order's movement: another order's pieces found later can still come
@@ -1546,7 +1623,7 @@ async function checkDuplicates(resolved: Resolved[], rowWord: 'row' | 'line', bu
       r.ready = undefined
       continue
     }
-    const s = spot({ itemId: d.itemId, warehouseId: d.warehouseId!, sizeId: d.sizeId, grade: d.grade })
+    const s = spot({ itemId: d.itemId, warehouseId: d.warehouseId!, sizeId: d.sizeId, grade: d.grade, ownerCustomerId: d.ownerCustomerId })
     const byOrder = Boolean(d.orderNo) && onFloor.has(d.warehouseId!)
     const since = tradingSince.get(byOrder ? `${s}|${squash(d.orderNo)}` : s)
     if (since) {
@@ -1632,6 +1709,9 @@ export function summarise(resolved: Resolved[]) {
     noHsn: [...new Set(resolved.filter((r) => r.plan.newItem && !r.plan.newItem.hsn).map((r) => r.plan.newItem!.key))].length,
     /** Lines coming in without a rate: valuation pending until it is set. */
     valuationPending: lines.filter((r) => r.plan.valuationPending).length,
+    /** Customers' material on the entry (1 Dec 2026): at nought, kept apart from our stock. */
+    customers: [...new Set(lines.map((r) => r.plan.customer).filter((c): c is string => Boolean(c)))],
+    customerLines: lines.filter((r) => r.plan.customer).length,
     /** New items still to be approved or matched: nothing is brought in until there are none. */
     undecided: [...new Set(resolved.filter((r) => r.plan.newItem && !r.plan.newItem.approved).map((r) => r.plan.newItem!.key))].length,
     /** Stickers to print; packages keeping their own barcode; rows whose packaging is pending. */
@@ -1760,8 +1840,10 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
       for (const r of ordered) {
         const d = r.ready!
         const note = [`${number} ${byHand ? 'line' : 'row'} ${r.plan.row}`, d.bundleNo ? `bundle ${d.bundleNo}` : null, (d.raw.remarks ?? '').trim() || null].filter(Boolean).join(' · ')
+        const owner = d.ownerCustomerId ? ({ ownership: 'CUSTOMER_OWNED', ownerCustomerId: d.ownerCustomerId } as const) : ({ ownership: 'OWNED', ownerCustomerId: null } as const)
         const posted = await recordMovement(tx, {
           brandId: d.brandId,
+          ...owner,
           itemId: d.itemId,
           warehouseId: d.warehouseId!,
           transactionType: 'OPENING',
@@ -1812,10 +1894,11 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
             packType: d.pack?.packType ?? null,
             packCount: d.pack?.count ?? null,
             dedupeKey: dedupeKey(d, d.warehouseId!),
-            // In without a rate: valued at nought until its rate is set.
-            valuationPending: d.rate === 0,
+            // In without a rate: valued at nought until its rate is set. A customer's is never valued.
+            valuationPending: d.rate === 0 && !d.ownerCustomerId,
             ledgerId: posted.ledgerId,
             brandId: d.brandId,
+            ...owner,
           },
         })
 
@@ -1823,7 +1906,7 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
         // line waiting for its sizes has none yet and its stock stays loose.
         if (d.pack && d.pack.qtys.length) {
           const pkgs = await createPackages(tx, {
-            spot: { itemId: d.itemId, warehouseId: d.warehouseId!, ownership: 'OWNED', ownerCustomerId: null, brandId: d.brandId },
+            spot: { itemId: d.itemId, warehouseId: d.warehouseId!, ...owner, brandId: d.brandId },
             packType: d.pack.packType,
             qtys: d.pack.qtys,
             notesEach: d.pack.refs.map((ref) => (ref ? `${item.type === 'FIXED_ASSET' ? 'S/N' : 'Ref'} ${ref}`.slice(0, 120) : null)),
@@ -2060,7 +2143,7 @@ export async function packLine(lineId: string, input: PackInput, userId: string 
     if (problems.length) throw new AppError(problems.join(' '), 400, 'BAD_PACKAGES')
     if (!plan.qtys.length) throw new AppError(`Give the packages for the ${left} ${unit} not yet on stickers.`, 400, 'NO_PACKAGES')
     const pkgs = await createPackages(tx, {
-      spot: { itemId: line.itemId, warehouseId: line.warehouseId, ownership: 'OWNED', ownerCustomerId: null, brandId: line.brandId },
+      spot: { itemId: line.itemId, warehouseId: line.warehouseId, ownership: line.ownership, ownerCustomerId: line.ownerCustomerId, brandId: line.brandId },
       packType: plan.packType,
       qtys: plan.qtys,
       notesEach: plan.refs.map((ref) => (ref ? `${line.item.type === 'FIXED_ASSET' ? 'S/N' : 'Ref'} ${ref}`.slice(0, 120) : null)),
@@ -2088,11 +2171,20 @@ export async function packLine(lineId: string, input: PackInput, userId: string 
  * issued meanwhile, no longer waits.
  */
 export async function linesPacking(
-  lines: Array<{ id: string; qty: unknown; sizeId: string | null; itemId: string; warehouseId: string; item: { categoryId: string; packType: PackType | null; packQty: unknown; uom: { symbol: string; name?: string | null } | null } }>,
+  lines: Array<{
+    id: string
+    qty: unknown
+    sizeId: string | null
+    itemId: string
+    warehouseId: string
+    ownership?: 'OWNED' | 'CUSTOMER_OWNED'
+    ownerCustomerId?: string | null
+    item: { categoryId: string; packType: PackType | null; packQty: unknown; uom: { symbol: string; name?: string | null } | null }
+  }>,
 ) {
   if (!lines.length) return new Map<string, { tracked: boolean; made: number; qty: number; waiting: number }>()
   const ids = lines.map((l) => l.id)
-  const spotOf = (l: (typeof lines)[number]) => ({ itemId: l.itemId, warehouseId: l.warehouseId, ownership: 'OWNED' as const, ownerCustomerId: null })
+  const spotOf = (l: (typeof lines)[number]) => ({ itemId: l.itemId, warehouseId: l.warehouseId, ownership: l.ownership ?? ('OWNED' as const), ownerCustomerId: l.ownerCustomerId ?? null })
   const [packed, inUse, ruleOf, positionOf] = await Promise.all([
     prisma.stockPackage.groupBy({ by: ['sourceLineId'], where: stickeredFrom(ids), _sum: { initialQty: true } }),
     prisma.stockPackage.groupBy({ by: ['sourceLineId'], where: { sourceLineId: { in: ids }, parentId: null, status: { notIn: ['VOID', 'MERGED'] } }, _count: { _all: true } }),

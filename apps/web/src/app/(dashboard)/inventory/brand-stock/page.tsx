@@ -7,6 +7,7 @@ import { itemShade } from '@/lib/items'
 import { loadInHouseBrands, type OwnBrand } from '@/components/sales/brand'
 import { ReallocationDialog } from '@/components/inventory/ReallocationDialog'
 import { REALLOCATION_STATUS, ReallocationView, type Reallocation } from '@/components/inventory/ReallocationView'
+import { CustomersMaterial } from '@/components/inventory/CustomersMaterial'
 
 type View = 'MANUAL' | 'PENDING' | 'AUTO' | 'CLOSED' | 'ALL'
 const VIEWS: Array<{ key: View; label: string }> = [
@@ -55,6 +56,8 @@ function what(r: Reallocation): string {
  * else, and what MOs and challans took from central stock by themselves.
  */
 export default function BrandStockPage() {
+  // Our brands' stock, or customers' material shown apart (1 Dec 2026).
+  const [section, setSection] = useState<'BRANDS' | 'CUSTOMERS'>('BRANDS')
   const [view, setView] = useState<View>('MANUAL')
   const [brandId, setBrandId] = useState('')
   const [brands, setBrands] = useState<OwnBrand[]>([])
@@ -96,8 +99,10 @@ export default function BrandStockPage() {
 
   useEffect(() => {
     void load()
-    const id = new URLSearchParams(window.location.search).get('open')
+    const params = new URLSearchParams(window.location.search)
+    const id = params.get('open')
     if (id) setOpen(id)
+    if (params.get('tab') === 'customers') setSection('CUSTOMERS')
   }, [load])
 
   const chip = (active: boolean) => `btn-ghost h-8 px-2 text-xs ${active ? 'bg-primary/10 text-primary font-semibold' : ''}`
@@ -113,7 +118,7 @@ export default function BrandStockPage() {
           <button className="btn-ghost" onClick={() => void load()} disabled={loading} aria-label="Refresh">
             <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </button>
-          {can('inventory.brand-stock', 'create') && (
+          {section === 'BRANDS' && can('inventory.brand-stock', 'create') && (
             <button type="button" className="btn-primary" onClick={() => setRaising(true)}>
               <Plus size={15} /> <span className="hidden sm:inline">Earmark, move or release</span>
             </button>
@@ -133,6 +138,31 @@ export default function BrandStockPage() {
         </div>
       )}
 
+      {/* Two kinds of stock, never mixed: our own brands' shares, and customers' material. */}
+      <div className="border-border flex gap-1 border-b" role="tablist" aria-label="Whose stock">
+        {(
+          [
+            { key: 'BRANDS', label: 'Our brands’ stock' },
+            { key: 'CUSTOMERS', label: 'Customers’ material' },
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={section === t.key}
+            className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${section === t.key ? 'border-primary text-primary' : 'text-muted-foreground hover:text-foreground border-transparent'}`}
+            onClick={() => setSection(t.key)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {section === 'CUSTOMERS' && <CustomersMaterial />}
+
+      {section === 'BRANDS' && (
+      <>
       <div className="glass-card space-y-2 p-3">
         <div className="flex flex-wrap items-center gap-1" role="radiogroup" aria-label="Brand">
           <span className="text-muted-foreground mr-1 text-xs font-medium">Brand</span>
@@ -240,6 +270,8 @@ export default function BrandStockPage() {
       <p className="text-muted-foreground text-xs">
         Grey is central stock, the company’s, kept for no brand; blue is a brand’s share. An earmark, a move or a release changes whose stock it is, never where it is, and each share keeps its own average cost. MOs and challans take what their brand is short of from central stock by themselves: those are under “Automatic”.
       </p>
+      </>
+      )}
 
       {raising && (
         <ReallocationDialog

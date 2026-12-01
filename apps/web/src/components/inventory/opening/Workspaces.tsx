@@ -61,6 +61,8 @@ interface Shared {
   maySetSizeRun: boolean
   onReload: () => Promise<void>
   onColourMade: (styleId: string, colour: string, item: { id: string; code: string; name?: string }) => void
+  /** A customer's material (1 Dec 2026): it comes in at nought, so no rate is asked. */
+  noRates?: boolean
 }
 
 const piecesOf = (g: Garment) => Object.values(g.qty).reduce((n, v) => n + Number(v || 0), 0)
@@ -201,13 +203,14 @@ export function FinishedGoods({ garments, onChange, ...shared }: Shared & { garm
             key={g.key}
             label={`Style ${st.code}`}
             title={<StyleTitle st={st} />}
-            totals={<BlockTotals pieces={piecesOf(g)} value={valueOf(g, st)} />}
+            totals={<BlockTotals pieces={piecesOf(g)} value={shared.noRates ? null : valueOf(g, st)} />}
             problems={shared.problems.get(g.key)}
             onRemove={() => onChange(garments.filter((x) => x.key !== g.key))}
           >
             <StyleGrid
               style={st}
-              rates={g.rates}
+              rates={shared.noRates ? {} : g.rates}
+              noRates={shared.noRates}
               qty={g.qty}
               onRates={(rates) => onChange(garments.map((x) => (x.key === g.key ? { ...x, rates } : x)))}
               onQty={(qty) => onChange(garments.map((x) => (x.key === g.key ? { ...x, qty } : x)))}
@@ -362,7 +365,8 @@ export function SemiFinished({ garments, onChange, ...shared }: Shared & { garme
             </div>
             <StyleGrid
               style={st}
-              rates={g.rates}
+              rates={shared.noRates ? {} : g.rates}
+              noRates={shared.noRates}
               qty={g.qty}
               onRates={(rates) => set({ rates })}
               onQty={(qty) => set({ qty })}
@@ -466,6 +470,7 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
               entries={rows}
               items={options.items}
               problems={shared.problems}
+              noRates={shared.noRates}
               onChange={(changed) => onChange(materials.map((x) => changed.find((c) => c.key === x.key) ?? x))}
               onRemove={() => onChange(materials.filter((x) => x.group !== m.group))}
             />
@@ -498,11 +503,11 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
                 </div>
               </div>
             }
-            totals={<BlockTotals pieces={qty} value={value} unit={it.unit ?? ''} />}
+            totals={<BlockTotals pieces={qty} value={shared.noRates ? null : value} unit={it.unit ?? ''} />}
             problems={lotProblems.length ? lotProblems : undefined}
             onRemove={() => onChange(materials.filter((x) => x.key !== m.key))}
           >
-            <LotRows item={it} lots={m.lots} problems={shared.problems} onChange={setLots} qty={qty} value={value} asset={asset} />
+            <LotRows item={it} lots={m.lots} problems={shared.problems} onChange={setLots} qty={qty} value={value} asset={asset} noRates={shared.noRates} />
           </Block>
         )
       })}
@@ -518,6 +523,7 @@ function LotRows({
   qty,
   value,
   asset = false,
+  noRates = false,
 }: {
   item: MaterialOption
   lots: Lot[]
@@ -527,6 +533,8 @@ function LotRows({
   value: number
   /** Fixed assets: serial numbers in place of lot and bundle, one tag each. */
   asset?: boolean
+  /** A customer's material: no rate and no value. */
+  noRates?: boolean
 }) {
   const set = (key: string, change: Partial<Lot>) => onChange(lots.map((l) => (l.key === key ? { ...l, ...change } : l)))
   const unit = item.unit ?? ''
@@ -545,8 +553,12 @@ function LotRows({
               </>
             )}
             <th className="w-44 px-2 py-2 text-right">{asset ? 'Quantity' : 'Opening Qty'}</th>
-            <th className="w-36 px-2 py-2 text-right">{asset ? 'Cost each' : 'Unit Rate'}</th>
-            <th className="w-32 px-3 py-2 text-right">Value</th>
+            {!noRates && (
+              <>
+                <th className="w-36 px-2 py-2 text-right">{asset ? 'Cost each' : 'Unit Rate'}</th>
+                <th className="w-32 px-3 py-2 text-right">Value</th>
+              </>
+            )}
             {asset ? <th className="w-32 px-2 py-2">Asset tags</th> : item.tracked && <th className="w-52 px-2 py-2">Packed as</th>}
             <th className="w-10" />
           </tr>
@@ -587,20 +599,24 @@ function LotRows({
                   <span className="text-muted-foreground pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs">{unit}</span>
                 </div>
               </td>
-              <td className="px-2 py-1.5">
-                <div className="relative">
-                  <span className="text-muted-foreground pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs">₹</span>
-                  <StepInput
-                    className="form-input h-9 pl-7 text-right"
-                    value={l.rate}
-                    decimals
-                    onValueChange={(v) => set(l.key, { rate: v })}
-                    placeholder="Optional"
-                    aria-label={`Rate of ${item.code}, row ${i + 1}`}
-                  />
-                </div>
-              </td>
-              <td className="text-foreground px-3 py-1.5 text-right font-semibold tabular-nums">{money(Number(l.qty || 0) * Number(l.rate || 0))}</td>
+              {!noRates && (
+                <>
+                  <td className="px-2 py-1.5">
+                    <div className="relative">
+                      <span className="text-muted-foreground pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs">₹</span>
+                      <StepInput
+                        className="form-input h-9 pl-7 text-right"
+                        value={l.rate}
+                        decimals
+                        onValueChange={(v) => set(l.key, { rate: v })}
+                        placeholder="Optional"
+                        aria-label={`Rate of ${item.code}, row ${i + 1}`}
+                      />
+                    </div>
+                  </td>
+                  <td className="text-foreground px-3 py-1.5 text-right font-semibold tabular-nums">{money(Number(l.qty || 0) * Number(l.rate || 0))}</td>
+                </>
+              )}
               {asset ? (
                 <td className="text-muted-foreground px-2 py-1.5 text-xs">
                   {Number(l.qty || 0) > 0 ? `${num(Number(l.qty))} ${Number(l.qty) === 1 ? 'tag' : 'tags'}` : '—'}
@@ -642,8 +658,12 @@ function LotRows({
                 '—'
               )}
             </td>
-            <td />
-            <td className="text-foreground px-3 py-2 text-right text-sm font-semibold tabular-nums">{value ? money(value) : '—'}</td>
+            {!noRates && (
+              <>
+                <td />
+                <td className="text-foreground px-3 py-2 text-right text-sm font-semibold tabular-nums">{value ? money(value) : '—'}</td>
+              </>
+            )}
             {(asset || item.tracked) && <td />}
             <td />
           </tr>
@@ -774,6 +794,7 @@ function VariantGrid({
   problems,
   onChange,
   onRemove,
+  noRates = false,
 }: {
   parent: MaterialOption | undefined
   entries: Material[]
@@ -781,6 +802,8 @@ function VariantGrid({
   problems: Map<string, string[]>
   onChange: (changed: Material[]) => void
   onRemove: () => void
+  /** A customer's material: quantities only. */
+  noRates?: boolean
 }) {
   const cells = entries.map((m) => ({ m, it: items.find((x) => x.id === m.itemId) })).filter((c): c is { m: Material; it: MaterialOption } => !!c.it)
   // The parameters, in their order, and each one's values as the variants have them.
@@ -843,7 +866,7 @@ function VariantGrid({
           </div>
         </div>
       }
-      totals={<BlockTotals pieces={pieces} value={value} unit={unit} />}
+      totals={<BlockTotals pieces={pieces} value={noRates ? null : value} unit={unit} />}
       problems={gridProblems.length ? gridProblems : undefined}
       onRemove={onRemove}
     >
@@ -861,8 +884,8 @@ function VariantGrid({
               ) : (
                 <th className="px-2 py-1.5 text-right font-medium">Quantity ({unit})</th>
               )}
-              <th className="px-2 py-1.5 text-right font-medium">Rate per {unit || 'unit'}</th>
-              <th className="px-2 py-1.5 text-right font-medium">Value</th>
+              {!noRates && <th className="px-2 py-1.5 text-right font-medium">Rate per {unit || 'unit'}</th>}
+              {!noRates && <th className="px-2 py-1.5 text-right font-medium">Value</th>}
             </tr>
           </thead>
           <tbody>
@@ -884,8 +907,10 @@ function VariantGrid({
                   ) : (
                     <td className="px-1.5 py-1.5">{row[0] ? qtyBox(row[0].m, `${r.name}: quantity`) : null}</td>
                   )}
-                  <td className="px-1.5 py-1.5">{rateBox(r.id, `${r.name}: rate`)}</td>
-                  <td className="text-foreground px-2 py-1.5 text-right font-semibold tabular-nums">{rowValue ? money(rowValue) : <span className="text-muted-foreground font-normal">—</span>}</td>
+                  {!noRates && <td className="px-1.5 py-1.5">{rateBox(r.id, `${r.name}: rate`)}</td>}
+                  {!noRates && (
+                    <td className="text-foreground px-2 py-1.5 text-right font-semibold tabular-nums">{rowValue ? money(rowValue) : <span className="text-muted-foreground font-normal">—</span>}</td>
+                  )}
                 </tr>
               )
             })}
@@ -899,8 +924,8 @@ function VariantGrid({
                     {num(cells.filter(({ it }) => valueOf(it, across.id) === c.id).reduce((n, { m }) => n + qtyOf(m), 0)) || '—'}
                   </td>
                 ))}
-                <td />
-                <td className="text-foreground px-2 py-1.5 text-right font-semibold tabular-nums">{money(value)}</td>
+                {!noRates && <td />}
+                {!noRates && <td className="text-foreground px-2 py-1.5 text-right font-semibold tabular-nums">{money(value)}</td>}
               </tr>
             </tfoot>
           )}
@@ -910,14 +935,15 @@ function VariantGrid({
   )
 }
 
-function BlockTotals({ pieces, value, unit = 'pcs' }: { pieces: number; value: number; unit?: string }) {
+/** A customer's material (value null) shows its quantity only: it is theirs, never valued by us. */
+function BlockTotals({ pieces, value, unit = 'pcs' }: { pieces: number; value: number | null; unit?: string }) {
   if (!pieces) return <span className="text-muted-foreground text-xs">Nothing entered</span>
   return (
     <div className="flex items-baseline gap-3 text-right tabular-nums">
       <span>
         <span className="text-foreground text-base font-semibold">{num(pieces)}</span> <span className="text-muted-foreground text-xs">{unit}</span>
       </span>
-      <span className="text-foreground text-sm font-semibold">{money(value)}</span>
+      {value === null ? <span className="text-muted-foreground text-xs">Not valued</span> : <span className="text-foreground text-sm font-semibold">{money(value)}</span>}
     </div>
   )
 }

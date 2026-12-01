@@ -31,6 +31,8 @@ interface Draft {
   status: string
   orderNo: string
   notes: string
+  /** A customer's material kept in our store (1 Dec 2026); empty is our own stock. */
+  customerId?: string
   garments: Garment[]
   materials: Material[]
   savedAt: number
@@ -57,6 +59,8 @@ type EntryLine = Record<string, string | number | ReturnType<typeof packInputOf>
 interface Saved {
   id: string
   number: string
+  /** Whose it is, when a customer's: named on the saved card. */
+  customer?: string | null
   lines: number
   stickers: number
   /** Packages keeping a lot's own barcode: nothing to print for them. */
@@ -77,6 +81,7 @@ const fresh = (kind: Kind): Draft => ({
   status: 'OK',
   orderNo: '',
   notes: '',
+  customerId: '',
   garments: [],
   materials: [],
   savedAt: 0,
@@ -238,7 +243,10 @@ function AddOpeningStock() {
     const storeName = draft.storeId.startsWith('dept:')
       ? (options.departments?.find((d) => `dept:${d.id}` === draft.storeId)?.name ?? '')
       : (options.stores.find((s) => s.id === draft.storeId)?.name ?? '')
-    const base = { date: draft.date, status: draft.status }
+    // A customer's material (1 Dec 2026): every line says whose, and carries no rate.
+    const customer = draft.kind === 'FA' ? '' : (draft.customerId ?? '')
+    const base = { date: draft.date, status: draft.status, ...(customer ? { customer } : {}) }
+    const rateOf = (r: string) => (customer ? '' : r)
     let pieces = 0
     for (const g of draft.kind === 'RM' ? [] : draft.garments) {
       const st = options.styles.find((x) => x.id === g.styleId)
@@ -250,7 +258,7 @@ function AddOpeningStock() {
         for (const s of st.sizes) {
           const q = Number(g.qty[cellKey(c.key, s.id)] || 0)
           if (!(q > 0)) continue
-          const rate = g.rates[s.id] ?? ''
+          const rate = rateOf(g.rates[s.id] ?? '')
           value += q * Number(rate || 0)
           pieces += q
           lines.push({
@@ -278,7 +286,7 @@ function AddOpeningStock() {
       for (const l of m.lots) {
         const q = Number(l.qty || 0)
         if (!(q > 0)) continue
-        value += q * Number(l.rate || 0)
+        value += q * Number(rateOf(l.rate) || 0)
         // A fixed asset: one tag each, with its serial numbers.
         const serials = asset ? l.lot.split(/[,;\n]+/).map((t) => t.trim()).filter(Boolean) : []
         lines.push({
@@ -289,7 +297,7 @@ function AddOpeningStock() {
           code: it.code,
           uom: it.unit ?? '',
           qty: q,
-          rate: l.rate,
+          rate: rateOf(l.rate),
           lot: asset ? '' : l.lot.trim(),
           bundle: asset ? '' : l.bundle.trim(),
           // Its packing, when one was chosen; else the save goes by the item's usual.
@@ -347,7 +355,7 @@ function AddOpeningStock() {
         requestKey: draft.requestKey,
       })
       dropDraft(draft.kind)
-      setSaved({ ...res.data, message: res.message, value: built.value })
+      setSaved({ ...res.data, message: res.message, value: built.value, customer: customerName })
       setStep('saved')
       // Stickers made as it came in: here they are to print.
       if (res.data.stickers > 0) setPrinting(true)
@@ -375,6 +383,8 @@ function AddOpeningStock() {
 
   const k = kindOf(kind)
   const stepIndex = !kind ? 0 : step === 'enter' ? 1 : step === 'review' ? 2 : 3
+  // Whose stock the entry is: a customer's name, or null for our own.
+  const customerName = (draft?.kind !== 'FA' && draft?.customerId && options?.customers?.find((c) => c.id === draft.customerId)?.name) || null
   const bad = (plan ?? []).filter((r) => r.problems.length).length
 
   return (
@@ -446,7 +456,7 @@ function AddOpeningStock() {
           )}
 
           {step === 'review' && plan && (
-            <ReviewPanel kind={kind} plan={plan} lines={built.lines} bad={bad} problems={problems} value={built.value} pieces={built.pieces} />
+            <ReviewPanel kind={kind} plan={plan} lines={built.lines} bad={bad} problems={problems} value={built.value} pieces={built.pieces} customer={customerName} />
           )}
 
           <fieldset disabled={step === 'review' || busy} className={cn('space-y-3', step === 'review' && 'opacity-60')}>
@@ -492,6 +502,24 @@ function AddOpeningStock() {
                     ))}
                   </SmartSelect>
                 </MiniField>
+                {kind !== 'FA' && (
+                  <MiniField label="Customer" className="w-56">
+                    <SmartSelect
+                      className="form-input h-9"
+                      value={draft.customerId ?? ''}
+                      onChange={(e) => set({ customerId: e.target.value })}
+                      aria-label="Customer"
+                      title="Empty: our own stock. A customer: their material kept in our store, at nought and never valued"
+                    >
+                      <option value="">Our own stock</option>
+                      {(options.customers ?? []).map((c) => (
+                        <option key={c.id} value={c.id} data-sub={`${c.code} · their material, not valued`}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </SmartSelect>
+                  </MiniField>
+                )}
                 {kind === 'FG' && (
                   <MiniField label="Order No." className="w-40">
                     <input className="form-input h-9" value={draft.orderNo} onChange={(e) => set({ orderNo: e.target.value })} placeholder="Optional" aria-label="Order No." />
@@ -501,6 +529,11 @@ function AddOpeningStock() {
                   <input className="form-input h-9" value={draft.notes} onChange={(e) => set({ notes: e.target.value })} placeholder="Optional: who counted it" aria-label="Remarks" />
                 </MiniField>
               </div>
+              {customerName && (
+                <p className="text-muted-foreground mt-2 text-xs sm:pl-12">
+                  <span className="text-foreground font-medium">{customerName}&rsquo;s material</span>, kept in our store: it comes in at nought, is never valued and stays apart from our own stock. No rate is asked.
+                </p>
+              )}
             </section>
 
             {(() => {
@@ -509,6 +542,7 @@ function AddOpeningStock() {
                 problems,
                 mayMakeItems: can('masters', 'create'),
                 maySetSizeRun: can('masters', 'edit'),
+                noRates: Boolean(customerName),
                 onReload: loadOptions,
                 onColourMade: (styleId: string, colour: string, item: { id: string; code: string; name?: string }) =>
                   setOptions(
@@ -554,7 +588,7 @@ function AddOpeningStock() {
                     />
                     <Stat label="Lines" value={String(built.lines.length)} />
                     {kind !== 'RM' && <Stat label="Pieces" value={num(built.pieces)} />}
-                    <Stat label="Stock value" value={money(built.value)} />
+                    <Stat label="Stock value" value={customerName ? 'Not valued' : money(built.value)} />
                   </dl>
                 )}
               </div>
@@ -615,7 +649,9 @@ function AddOpeningStock() {
             <>
               {saved.message}{' '}
               <span className="text-foreground">
-                {saved.lines} {saved.lines === 1 ? 'line' : 'lines'} of {k?.label.toLowerCase()} · {money(saved.value)} — in stock now, by item, size and place.
+                {saved.lines} {saved.lines === 1 ? 'line' : 'lines'} of {k?.label.toLowerCase()} ·{' '}
+                {saved.customer ? `${saved.customer}'s material, at nought` : money(saved.value)} — in stock now, by item, size and place
+                {saved.customer ? ', kept apart from our own stock' : ''}.
                 {(saved.kept ?? 0) > 0 && ` ${saved.kept} ${saved.kept === 1 ? 'package keeps its' : 'packages keep their'} own barcode: nothing to print for ${saved.kept === 1 ? 'it' : 'them'}.`}
               </span>
             </>
@@ -623,7 +659,11 @@ function AddOpeningStock() {
           stats={
             <Stats label="Saved">
               <StatTile label="Lines" value={num(saved.lines)} />
-              <StatTile label="Stock value" value={money(saved.value)} />
+              {saved.customer ? (
+                <StatTile label="Customer" value={<span className="text-base">{saved.customer}</span>} />
+              ) : (
+                <StatTile label="Stock value" value={money(saved.value)} />
+              )}
               <StatTile label="Stickers to print" value={num(saved.stickers)} />
               <StatTile label="Kind" value={<span className="text-base">{k?.label}</span>} />
             </Stats>
@@ -663,6 +703,7 @@ function ReviewPanel({
   problems,
   value,
   pieces,
+  customer = null,
 }: {
   kind: Kind
   plan: PlanRow[]
@@ -671,6 +712,8 @@ function ReviewPanel({
   problems: Map<string, string[]>
   value: number
   pieces: number
+  /** The customer whose material the entry is; null for our own stock. */
+  customer?: string | null
 }) {
   if (bad) {
     return (
@@ -717,6 +760,12 @@ function ReviewPanel({
           ))}
           {!garments && stickers > 0 && ` · ${stickers} stickers to print`}
           {plan.some((r) => r.valuationPending) && ` · ${plan.filter((r) => r.valuationPending).length} without a rate: valuation pending, set later in Opening Stock`}
+          {customer && (
+            <>
+              {' · '}
+              <span className="text-foreground font-medium">Customer: {customer}</span> — their material, at nought, kept apart from our stock
+            </>
+          )}
         </>
       }
       label="Review"
@@ -725,7 +774,7 @@ function ReviewPanel({
       <Stats label="Review figures">
         <StatTile label="Lines" value={num(plan.length)} tone="good" />
         <StatTile label={garments ? 'Pieces' : 'Places'} value={garments ? num(pieces) : num(places.length)} />
-        <StatTile label="Stock value" value={money(value)} />
+        {customer ? <StatTile label="Customer" value={<span className="text-base">{customer}</span>} /> : <StatTile label="Stock value" value={money(value)} />}
         <StatTile label="Stickers to print" value={garments ? '—' : num(stickers)} />
       </Stats>
       <div className="border-border max-h-80 overflow-auto rounded-lg border">
@@ -749,8 +798,8 @@ function ReviewPanel({
               )}
               <th className="px-3 py-2">Location</th>
               <th className="px-3 py-2 text-right">Qty</th>
-              <th className="px-3 py-2 text-right">Rate</th>
-              <th className="px-3 py-2 text-right">Value</th>
+              {!customer && <th className="px-3 py-2 text-right">Rate</th>}
+              {!customer && <th className="px-3 py-2 text-right">Value</th>}
               {!garments && <th className="px-3 py-2">Stickers</th>}
             </tr>
           </thead>
@@ -782,11 +831,13 @@ function ReviewPanel({
                   <td className="px-3 py-1.5 text-right tabular-nums">
                     {num(r.qty ?? 0)} {r.unit}
                   </td>
-                  <td className="px-3 py-1.5 text-right tabular-nums">
-                    {money(r.rate ?? 0)}
-                    {r.valuationPending && <div className="text-[10px] font-semibold text-amber-600">Valuation pending</div>}
-                  </td>
-                  <td className="text-foreground px-3 py-1.5 text-right font-semibold tabular-nums">{money(r.value ?? 0)}</td>
+                  {!customer && (
+                    <td className="px-3 py-1.5 text-right tabular-nums">
+                      {money(r.rate ?? 0)}
+                      {r.valuationPending && <div className="text-[10px] font-semibold text-amber-600">Valuation pending</div>}
+                    </td>
+                  )}
+                  {!customer && <td className="text-foreground px-3 py-1.5 text-right font-semibold tabular-nums">{money(r.value ?? 0)}</td>}
                   {!garments && <td className="text-muted-foreground px-3 py-1.5">{r.packing ?? '—'}</td>}
                 </tr>
               )

@@ -18,7 +18,8 @@ import {
   PackageCheck,
   Undo2,
 } from 'lucide-react'
-import { api, ApiError, can, currentUser, type Paginated } from '@/lib/api'
+import { api, ApiError, can, currentUser, masterResource, type Paginated } from '@/lib/api'
+import { SmartSelect } from '@/components/ui/SmartSelect'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { RowPanel } from '@/components/tables/RowPanel'
 import { ScrollableTable } from '@/components/tables/ScrollableTable'
@@ -217,6 +218,15 @@ export default function StockDocumentsPage() {
   }, [approving])
   /** Only transfers with something still on the road. */
   const [onlyOpen, setOnlyOpen] = useState(false)
+  // Whose (1 Dec 2026): documents moving one customer's material, or any customer's ('ANY').
+  const [customer, setCustomer] = useState('')
+  const [customers, setCustomers] = useState<Array<{ id: string; name: string; code: string }>>([])
+  useEffect(() => {
+    masterResource<{ id: string; name: string; code: string }>('customers')
+      .list({ limit: 300, active: true, sort: 'name', order: 'asc' })
+      .then((r) => setCustomers(r.data))
+      .catch(() => setCustomers([]))
+  }, [])
   /** A step on a transfer in transit: receive, send back, write off. */
   const [stepping, setStepping] = useState<{ t: Transfer; step: TransitStep } | null>(null)
   /** A transfer's labels window: which rolls went, and the labels for them. */
@@ -250,6 +260,7 @@ export default function StockDocumentsPage() {
       const qs = new URLSearchParams({ limit: '50' })
       if (debounced) qs.set('q', debounced)
       if (kind === 'transfers' && onlyOpen) qs.set('open', '1')
+      if (customer) qs.set('customer', customer)
 
       // Whichever tab is open, the Adjustments tab says how many are waiting.
       void api
@@ -282,7 +293,7 @@ export default function StockDocumentsPage() {
     } finally {
       if (current()) setLoading(false)
     }
-  }, [debounced, kind, onlyOpen])
+  }, [debounced, kind, onlyOpen, customer])
 
   useEffect(() => {
     void load()
@@ -411,6 +422,15 @@ export default function StockDocumentsPage() {
               data-hotkey="search"
             />
           </div>
+          <SmartSelect className="form-input h-9 w-56 text-sm" value={customer} onChange={(e) => setCustomer(e.target.value)} aria-label="Whose material">
+            <option value="">Every document</option>
+            <option value="ANY" data-sub="Any customer's material">Customers&rsquo; material</option>
+            {customers.map((c) => (
+              <option key={c.id} value={c.id} data-sub={`${c.code} · their material`}>
+                {c.name}
+              </option>
+            ))}
+          </SmartSelect>
           {kind === 'transfers' && (
             <label className="text-muted-foreground flex items-center gap-2 text-xs">
               <input type="checkbox" checked={onlyOpen} onChange={(e) => setOnlyOpen(e.target.checked)} />

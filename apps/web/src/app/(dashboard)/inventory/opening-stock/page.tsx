@@ -74,6 +74,9 @@ interface Line {
   openingStock: { id: string; number: string; fileName: string | null; reversedAt?: string | null }
   /** Came in without a rate: valued at nought until its rate is set. */
   valuationPending?: boolean
+  /** Whose (1 Dec 2026): a customer's material is named; ours has none. */
+  ownership?: 'OWNED' | 'CUSTOMER_OWNED'
+  ownerCustomer?: { id: string; name: string } | null
   item: ShadeFields & {
     code: string
     name: string
@@ -115,7 +118,7 @@ interface Entry {
 }
 
 type Kind = 'FG' | 'SFG' | 'RM' | 'FA'
-type FilterKey = 'item' | 'code' | 'category' | 'style' | 'colour' | 'size' | 'process' | 'place' | 'order' | 'lot'
+type FilterKey = 'item' | 'code' | 'category' | 'style' | 'colour' | 'size' | 'process' | 'place' | 'order' | 'lot' | 'customer'
 type Options = Record<FilterKey, FilterOption[]>
 interface Dates {
   of: 'opening' | 'entered'
@@ -141,8 +144,10 @@ const FILTERS: Array<{ key: FilterKey; label: string }> = [
   { key: 'place', label: 'Department / Location' },
   { key: 'order', label: 'Order No.' },
   { key: 'lot', label: 'Lot / Batch / Roll No.' },
+  // Our own stock, or a customer's material kept in our store (1 Dec 2026).
+  { key: 'customer', label: 'Whose: ours or a customer' },
 ]
-const NO_FILTERS: Record<FilterKey, string[]> = { item: [], code: [], category: [], style: [], colour: [], size: [], process: [], place: [], order: [], lot: [] }
+const NO_FILTERS: Record<FilterKey, string[]> = { item: [], code: [], category: [], style: [], colour: [], size: [], process: [], place: [], order: [], lot: [], customer: [] }
 const NO_DATES: Dates = { of: 'opening', from: '', to: '' }
 
 const money = (v: number) => `₹${v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -183,10 +188,12 @@ const COLUMNS: Array<{ head: string; right?: boolean; pin?: 'style' | 'code' | '
   { head: 'Size', cell: (l) => <span className="font-semibold">{l.size?.code ?? l.sizeText ?? muted}</span> },
   { head: 'Process', cell: (l) => l.department?.name ?? l.processText ?? 'Store' },
   { head: 'Department / Location', cell: (l) => l.warehouse.name },
+  // Whose: a customer's material, kept apart from ours and never valued.
+  { head: 'Whose', cell: (l) => (l.ownerCustomer ? <span className="badge-info whitespace-nowrap">{l.ownerCustomer.name}</span> : <span className="text-muted-foreground">Ours</span>) },
   { head: 'Opening Qty', right: true, cell: (l) => <span className="text-foreground font-semibold">{num(Number(l.qty))}</span> },
   { head: 'UOM', cell: (l) => l.item.uom?.symbol ?? l.uomText ?? muted },
-  { head: 'Unit Rate', right: true, cell: (l) => <LineRate line={l} /> },
-  { head: 'Opening Value', right: true, cell: (l) => <span className="text-foreground font-semibold">{money(Number(l.value))}</span> },
+  { head: 'Unit Rate', right: true, cell: (l) => (l.ownerCustomer ? <span className="text-muted-foreground text-xs">Not valued</span> : <LineRate line={l} />) },
+  { head: 'Opening Value', right: true, cell: (l) => (l.ownerCustomer ? muted : <span className="text-foreground font-semibold">{money(Number(l.value))}</span>) },
   {
     head: 'Stock Status',
     cell: (l) => {

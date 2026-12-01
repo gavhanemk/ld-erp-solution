@@ -53,6 +53,8 @@ interface RowPlan {
   matched?: { key: string; name: string } | null
   /** No rate: in at nought, its value to be set later. */
   valuationPending?: boolean
+  /** A customer's material (1 Dec 2026): at nought, never valued, kept apart from ours. */
+  customer?: string | null
   size: string | null
   order: string | null
   lot: string | null
@@ -83,6 +85,9 @@ interface Summary {
   undecided?: number
   /** Lines coming in without a rate. */
   valuationPending?: number
+  /** Customers' material on the sheet, and how many rows. */
+  customers?: string[]
+  customerLines?: number
   /** New items made without an HSN code. */
   noHsn?: number
   byGroup: Array<{ group: string; label: string; lines: number; value: number }>
@@ -566,6 +571,11 @@ function ImportOpeningStock() {
                     {summary.valuationPending} {summary.valuationPending === 1 ? 'row' : 'rows'}: valuation pending
                   </span>
                 )}
+                {(summary.customerLines ?? 0) > 0 && (
+                  <span className="badge-info" title="Customers' material kept in our store: at nought, never valued, kept apart from our own stock">
+                    {summary.customerLines} {summary.customerLines === 1 ? 'row' : 'rows'} of customers&rsquo; material ({(summary.customers ?? []).join(', ')})
+                  </span>
+                )}
                 {(summary.noHsn ?? 0) > 0 && (
                   <span className="badge-warning" title="Made without an HSN code: add it in Items & Products before the item is bought or sold">
                     {summary.noHsn} new {summary.noHsn === 1 ? 'item' : 'items'}: no HSN code yet
@@ -799,7 +809,7 @@ function CheckRow({ r, changed, onPacking }: { r: RowPlan; changed: boolean; onP
           )}
           {r.matched && <div className="text-muted-foreground">The sheet says “{r.matched.name}”: brought in on this item instead.</div>}
           <div className="text-muted-foreground">
-            {[r.item?.code && <span key="c" className="font-mono text-teal-400">{r.item.code}</span>, r.order && `Order ${r.order}`, r.lot && `Lot ${r.lot}`, r.bundle && `Bundle ${r.bundle}`]
+            {[r.item?.code && <span key="c" className="font-mono text-teal-400">{r.item.code}</span>, r.customer && `${r.customer}'s material`, r.order && `Order ${r.order}`, r.lot && `Lot ${r.lot}`, r.bundle && `Bundle ${r.bundle}`]
               .filter(Boolean)
               .map((x, i) => (
                 <span key={i}>
@@ -819,10 +829,10 @@ function CheckRow({ r, changed, onPacking }: { r: RowPlan; changed: boolean; onP
         <td className="text-foreground px-3 py-2 font-semibold">{r.size ?? ''}</td>
         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{r.qty !== null ? `${num(r.qty)} ${r.unit ?? ''}` : '—'}</td>
         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
-          {r.rate !== null ? money(r.rate) : '—'}
+          {r.customer ? <span className="text-muted-foreground text-xs">Not valued</span> : r.rate !== null ? money(r.rate) : '—'}
           {r.valuationPending && !bad && <div className="text-[10px] font-semibold text-amber-600">Valuation pending</div>}
         </td>
-        <td className="text-foreground whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums">{r.value !== null ? money(r.value) : '—'}</td>
+        <td className="text-foreground whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums">{r.customer ? '—' : r.value !== null ? money(r.value) : '—'}</td>
         <td className="px-3 py-2">{r.status}</td>
         <td className="text-muted-foreground px-3 py-2">
           {r.packing ?? '—'}

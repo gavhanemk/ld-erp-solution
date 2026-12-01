@@ -980,11 +980,20 @@ router.post('/adjustments/:id/reject', requirePermission(MODULE, 'approve'), asy
   res.json({ success: true, message: `${after.adjustmentNumber} refused. Stock was not changed.`, data: after })
 })
 
+/**
+ * Stock Documents' customer filter (1 Dec 2026): documents with a line of one
+ * customer's material (?customer=<id>), or of any customer's (?customer=ANY).
+ */
+function customerLinesWhere(customer: string | undefined) {
+  if (!customer) return null
+  return { lines: { some: customer === 'ANY' ? { ownership: 'CUSTOMER_OWNED' as const } : { ownerCustomerId: customer } } }
+}
+
 router.get('/adjustments', requirePermission(MODULE, 'view'), async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1)
   const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25))
 
-  const where: Record<string, unknown> = {}
+  const where: Record<string, unknown> = { ...customerLinesWhere(str(req.query.customer)) }
   if (str(req.query.warehouseId)) where.warehouseId = str(req.query.warehouseId)
   const status = str(req.query.status)
   if (status && ['PENDING', 'APPROVED', 'REJECTED'].includes(status)) where.status = status
@@ -1243,7 +1252,7 @@ router.get('/transfers', requirePermission(MODULE, 'view'), async (req, res) => 
   const page = Math.max(1, Number(req.query.page) || 1)
   const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25))
 
-  const where: Record<string, unknown> = {}
+  const where: Record<string, unknown> = { ...customerLinesWhere(str(req.query.customer)) }
   if (str(req.query.warehouseId)) {
     where.OR = [
       { fromWarehouseId: str(req.query.warehouseId) },
@@ -6997,9 +7006,11 @@ router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (_req
   const routes = await trackedRoutings(prisma, styles.map((st) => ({ id: st.id, category: st.category })))
   const sizesOf = new Map(sizeGroups.map((g) => [g.id, g.sizes]))
   // Fixed assets by their subcategory (Machines, Computers…), and the departments one may be installed at.
-  const [assetCategories, departments] = await Promise.all([
+  const [assetCategories, departments, customers] = await Promise.all([
     prisma.itemCategory.findMany({ where: { isActive: true, itemGroup: 'FIXED_ASSETS', parentId: { not: null } }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     prisma.department.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    // Whose material a line may be (1 Dec 2026): empty is our own stock.
+    prisma.customer.findMany({ where: { isActive: true }, select: { id: true, name: true, code: true }, orderBy: { name: 'asc' } }),
   ])
   res.json({
     success: true,
@@ -7028,6 +7039,7 @@ router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (_req
       categories: categories.map((c) => ({ id: c.id, name: c.name, items: items.filter((i) => i.categoryId === c.id).length })),
       assetCategories: assetCategories.map((c) => ({ id: c.id, name: c.name, items: items.filter((i) => i.categoryId === c.id).length })),
       departments,
+      customers,
       items: items.map((i) => ({
         id: i.id,
         code: i.code,
@@ -7242,6 +7254,12 @@ function openingLinesWhere(query: Record<string, unknown>): Prisma.OpeningStockL
   if (orders.length) and.push({ orderNo: { in: orders } })
   const lots = list(query.lot)
   if (lots.length) and.push({ lotNo: { in: lots } })
+  // Whose (1 Dec 2026): OWN is our own stock; anything else a customer's id.
+  const owners = list(query.customer)
+  if (owners.length) {
+    const theirs = owners.filter((o) => o !== 'OWN')
+    and.push({ OR: [...(owners.includes('OWN') ? [{ ownership: 'OWNED' as const }] : []), ...(theirs.length ? [{ ownerCustomerId: { in: theirs } }] : [])] })
+  }
   // Dates: the opening date, or the day the entry was saved (India's day).
   const from = text(query.from)
   const to = text(query.to)
@@ -7278,7 +7296,7 @@ function openingLinesWhere(query: Record<string, unknown>): Prisma.OpeningStockL
  */
 router.get('/opening-stock/filters', requirePermission(MODULE, 'view'), async (_req, res) => {
   type Opt = { value: string; label: string; sub?: string | null; lines: number }
-  const [items, categories, styles, colours, sizes, processes, locations, orders, lots] = await Promise.all([
+  const [items, categories, styles, colours, sizes, processes, locations, orders, lots, owners] = await Promise.all([
     prisma.$queryRaw<Array<{ id: string; code: string; name: string; designNo: string | null; color: string | null; styleId: string | null; lines: number }>>`
       SELECT i.id, i.code, i.name, i."designNo", i.color, i."styleId", COUNT(*)::int AS lines
       FROM ld_erp.opening_stock_lines l JOIN ld_erp.items i ON i.id = l."itemId"
@@ -7309,6 +7327,11 @@ router.get('/opening-stock/filters', requirePermission(MODULE, 'view'), async (_
       SELECT l."orderNo" AS value, COUNT(*)::int AS lines FROM ld_erp.opening_stock_lines l WHERE l."orderNo" IS NOT NULL GROUP BY 1 ORDER BY 1`,
     prisma.$queryRaw<Array<{ value: string; lines: number }>>`
       SELECT l."lotNo" AS value, COUNT(*)::int AS lines FROM ld_erp.opening_stock_lines l WHERE l."lotNo" IS NOT NULL GROUP BY 1 ORDER BY 1`,
+    // Whose: our own stock, and each customer with material on the lines.
+    prisma.$queryRaw<Array<{ value: string; label: string; lines: number }>>`
+      SELECT COALESCE(l."ownerCustomerId", 'OWN') AS value, COALESCE(c.name, 'Our own stock') AS label, COUNT(*)::int AS lines
+      FROM ld_erp.opening_stock_lines l LEFT JOIN ld_erp.customers c ON c.id = l."ownerCustomerId"
+      GROUP BY 1, 2 ORDER BY (COALESCE(l."ownerCustomerId", 'OWN') <> 'OWN'), 2`,
   ])
   const plain = (rows: Array<{ value: string; lines: number }>): Opt[] => rows.map((r) => ({ value: r.value, label: r.value, lines: r.lines }))
   res.json({
@@ -7327,6 +7350,7 @@ router.get('/opening-stock/filters', requirePermission(MODULE, 'view'), async (_
       place: locations.map((w) => ({ value: w.id, label: w.name, lines: w.lines })),
       order: plain(orders),
       lot: plain(lots),
+      customer: owners.map((o) => ({ value: o.value, label: o.label, lines: o.lines })),
     },
   })
 })
@@ -7403,6 +7427,8 @@ router.get('/opening-stock/lines', requirePermission(MODULE, 'view'), async (req
       warehouse: { select: { id: true, name: true } },
       department: { select: { name: true } },
       size: { select: { code: true } },
+      // Whose (1 Dec 2026): a customer's material is named on its line.
+      ownerCustomer: { select: { id: true, name: true } },
     },
   })
   const packing = await openingStock.linesPacking(full)

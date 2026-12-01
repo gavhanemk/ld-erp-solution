@@ -1706,6 +1706,7 @@ model Customer {
   transferLinesOwned   StockTransferLine[]   @relation("TransferLineOwner")
   adjustmentLinesOwned StockAdjustmentLine[] @relation("AdjustmentLineOwner")
   jobWorkLinesOwned    JobWorkChallanLine[]  @relation("JobWorkLineOwner")
+  openingLinesOwned    OpeningStockLine[]    @relation("OpeningLineOwner")
   @@index([code])
   stockReservations StockReservation[] @relation("ReservedForCustomer")
   @@map("customers")
@@ -3757,10 +3758,17 @@ model OpeningStockLine {
   /// The own brand the stock is earmarked for (multi-brand phase 5); blank is central.
   brandId        String?
   brand          Brand?     @relation("OpeningLineBrand", fields: [brandId], references: [id], onDelete: Restrict)
+  /// Whose stock it is (1 Dec 2026): ours, or a customer's material kept in
+  /// our store for job work, as on every other stock document's lines. A
+  /// customer's comes in at nought and is never valued or put in a brand.
+  ownership       StockOwnership @default(OWNED)
+  ownerCustomerId String?
+  ownerCustomer   Customer?      @relation("OpeningLineOwner", fields: [ownerCustomerId], references: [id])
 
   @@index([openingStockId])
   @@index([itemId, warehouseId])
   @@index([orderNo])
+  @@index([ownerCustomerId])
   @@map("opening_stock_lines")
 }
 

@@ -105,6 +105,8 @@ export interface FormOptions {
   assetCategories?: Array<{ id: string; name: string; items: number }>
   /** Every department: where a fixed asset may be installed. */
   departments?: Array<{ id: string; name: string }>
+  /** Whose material a line may be (1 Dec 2026): empty is our own stock. */
+  customers?: Array<{ id: string; name: string; code: string }>
 }
 
 /** One row of a style's grid: a colour of the style with its item (or none yet), or another item linked to the style. */
