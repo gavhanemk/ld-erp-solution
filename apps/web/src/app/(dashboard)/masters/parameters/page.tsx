@@ -155,7 +155,7 @@ export default function ParametersPage() {
 
   if (!open) {
     return (
-      <div className="space-y-5">
+      <div className="mx-auto w-full max-w-5xl space-y-5">
         <div className="page-header">
           <h1 className="page-title">Parameters</h1>
         </div>
@@ -174,7 +174,7 @@ export default function ParametersPage() {
   const tiles = (
     <div className="glass-card space-y-4 p-4">
       {/* One tile per parameter: Colour, Size, and any added. */}
-      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4" role="tablist" aria-label="Parameters">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3" role="tablist" aria-label="Parameters">
         {parameters.map((p) => {
           const Icon = ICON[p.code] ?? SlidersHorizontal
           const on = p.id === openId
@@ -232,8 +232,9 @@ export default function ParametersPage() {
     </div>
   )
 
+  // A short list of a few columns: centred at a set width, not stretched across a wide screen (the owner, 1 Dec 2026).
   return (
-    <>
+    <div className="mx-auto w-full max-w-5xl">
       <MasterTable<Value>
         title="Parameters"
         entityName={open.name}
@@ -263,6 +264,6 @@ export default function ParametersPage() {
         fields={parameterFields}
         title="Parameter"
       />
-    </>
+    </div>
   )
 }
