@@ -406,11 +406,14 @@ that the server checks against and the screen reads.
   (a cancelled request is costed as it stopped) and no material held on any
   round. Since 1 Dec 2026 a **leftover in the Sample Store does not stop it**:
   the costs can be final as soon as the sample is made, before sending, and the
-  leftover is listed as not costed. "What to do now" suggests it once QC has
-  passed; sending is never blocked. While final, nothing that changes cost can
-  be recorded (`COST_FINAL`) — counting a leftover as used included (move it to
-  a main store, or reopen); **Reopen** (`REOPEN_COST`, approver, with a reason)
-  clears it.
+  leftover is listed as not costed. The order that works is: the Sample
+  Delivery Challan with its courier charge, then finalise, then print the
+  Sample charges statement to go with the samples. "What to do now" suggests
+  finalising once the challan is made and nothing is decided; sending is never
+  blocked. While final, nothing that changes cost can be recorded
+  (`COST_FINAL`) — a courier charge on a later challan and counting a leftover
+  as used included, each refused with what to do instead; **Reopen**
+  (`REOPEN_COST`, approver, with a reason) clears it, and a new round needs it.
 - **Two prints**: the internal **cost sheet** (`print/sample-cost`, line detail)
   and the buyer's **Sample charges** statement (`print/sample-charges`): buyer,
   their style ref, colours and pieces, material / labour / other, total and a

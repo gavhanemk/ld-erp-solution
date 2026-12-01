@@ -375,13 +375,6 @@ export function sampleFlow(
       title = 'Close out what is left in the sample store'
       description = leftoverText(request)
     }
-  } else if (round.state === 'QC_PASSED' && !request.costFinalisedAt && !finaliseBlocker(request)) {
-    // Costed before sending, so the buyer's statement goes with the samples.
-    // A suggestion only: sending is never held up for it.
-    section = 'Costing'
-    title = 'Finalise the costs, then send the samples'
-    description =
-      'The samples passed QC. Finalise the costs now so the Sample charges statement goes with them as final, not provisional; then send them on a Sample Delivery Challan.'
   } else if (round.state === 'QC_PASSED' || round.state === 'SUBMITTED') {
     const outcomes = colourOutcomes(round)
     const toSend = outcomes.filter((o) => !o.decision && o.toSend.length)
@@ -402,6 +395,16 @@ export function sampleFlow(
       round.state === 'SUBMITTED' && waiting.length
         ? `The buyer’s word is awaited on ${joinAnd(waiting.map((o) => o.colour))}; record it colour by colour as it comes.`
         : '',
+      // The challan, with its courier charge, comes first; then the costs can
+      // be final before the samples leave, so the buyer's statement goes with
+      // them. A suggestion only, for whoever finalises; sending is never held up.
+      round.state === 'SUBMITTED' &&
+      waiting.length &&
+      !outcomes.some((o) => o.decision) &&
+      !request.costFinalisedAt &&
+      !finaliseBlocker(request)
+        ? 'Before the samples leave, finalise the costs under Costing so the Sample charges statement goes with them as final, not provisional.'
+        : '',
       failed.length
         ? `${joinAnd(failed.map((o) => o.colour))} ${failed.every((o) => o.status === 'NOT_FINISHED') ? 'finished nothing' : 'failed QC'} and ${failed.length === 1 ? 'is' : 'are'} made again in the next round, unless dropped.`
         : '',
@@ -412,7 +415,10 @@ export function sampleFlow(
     const carry = coloursToCarry(colourOutcomes(round))
     section = 'Buyer review'
     title = 'Review feedback and start a new round'
-    description = `Keep this round as the record of the buyer’s decision. A new round makes ${joinAnd(carry)} again, from this round’s specification.`
+    description = `Keep this round as the record of the buyer’s decision. A new round makes ${joinAnd(carry)} again, from this round’s specification.${
+      // Finalised before sending: the next round costs more, so they are reopened first.
+      request.costFinalisedAt ? ' The costs are finalised: Reopen the costs under Costing first.' : ''
+    }`
   } else if (round.state === 'APPROVED') {
     const unreconciled = request.rounds.find((r) => r.materials.some((m) => materialHeld(m) > 0))
     section = 'Handover'

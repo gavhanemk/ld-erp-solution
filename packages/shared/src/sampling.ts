@@ -54,6 +54,9 @@ export const SAMPLE_MATERIAL_SOURCE_LABEL: Record<SampleMaterialSource, string> 
   BUYER_SUPPLIED: 'Buyer sends it',
   STORE: 'From our store',
 }
+/** A stored or sent source as one of the three; anything else (an old round's) is bought. */
+export const asMaterialSource = (raw: unknown): SampleMaterialSource =>
+  (SAMPLE_MATERIAL_SOURCES as readonly unknown[]).includes(raw) ? (raw as SampleMaterialSource) : 'PURCHASE'
 /** The item types a sample material can be: never a garment or a part-made one. */
 export const SAMPLE_MATERIAL_TYPES = [
   'RAW_MATERIAL',
@@ -524,7 +527,7 @@ export function normaliseSpec(raw: unknown): SampleSpecification {
           requiredQty: num(m.requiredQty),
           requiredOverride: m.requiredOverride === true,
           overrideReason: text(m.overrideReason),
-          source: m.source === 'BUYER_SUPPLIED' || m.source === 'STORE' ? m.source : 'PURCHASE',
+          source: asMaterialSource(m.source),
           estRate:
             m.estRate === null || m.estRate === undefined || m.estRate === ''
               ? null

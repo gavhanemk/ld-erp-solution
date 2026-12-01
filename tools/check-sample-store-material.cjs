@@ -68,6 +68,8 @@ async function main() {
       type: 'TRIM',
       categoryId: 'sample-category-trims',
       uomId: 'sample-uom-pcs',
+      // Counted whole, as pieces are.
+      decimalPlaces: 0,
     },
   })
   const opOf = Object.fromEntries(
@@ -243,6 +245,97 @@ async function main() {
     assert.equal(costed.basis, 'STORE')
     assert.equal(costed.rate, 80)
     assert.equal(costed.amount, 120)
+  })
+
+  // Pieces are whole: a main store's buttons are never left at 18.5.
+  await rack(brandButton.id, 5, 2, null)
+  const halfOut = await act('MATERIAL', { materialId: buttons.id, kind: 'ISSUE', qty: 1.5, reason: 'Half', warehouseId: GENERAL_STORE }, 400, MERCH)
+  await act('MATERIAL', { materialId: buttons.id, kind: 'ISSUE', qty: 2, reason: 'Two', warehouseId: GENERAL_STORE }, 200, MERCH)
+  const halfBack = await act('MATERIAL', { materialId: buttons.id, kind: 'RETURN', qty: 0.5, reason: 'Half back' }, 400, MERCH)
+  check('pieces from our store are whole', () => {
+    assert.equal(halfOut.body.code, 'QTY_NOT_IN_UNIT')
+    assert.equal(halfBack.body.code, 'QTY_NOT_IN_UNIT')
+  })
+
+  // ── The two-person path: a draft saved, then released as the screen shows it ──
+  // The same fabric twice: bought for the body, a similar length from our store for the facing.
+  let two = (
+    await call('POST', '/sampling', {
+      clientKey: crypto.randomUUID(),
+      title: `Store material draft ${stamp}`,
+      customerId: 'sample-buyer',
+      brandId: 'sample-brand',
+      owner: 'Test manager',
+      brief: 'Saved as a draft first.',
+      buyerRef: 'EXAMPLE-REF',
+      requiredAt: null,
+    })
+  ).body.data
+  const act2 = async (action, data = {}, status = 200, perms) => {
+    const r = await call('POST', `/sampling/${two.id}/actions`, { version: two.version, roundId: two.rounds[0].id, action, data }, perms)
+    assert.equal(r.status, status, JSON.stringify(r.body))
+    if (status === 200) two = r.body.data
+    return r
+  }
+  await act2('LINK_STYLE', { styleId: 'sample-style' })
+  await act2('SAVE_DRAFT', {
+    ...spec,
+    materials: [line('Body', 'sample-fabric', 2.5, 'PURCHASE'), line('Facing', 'sample-fabric', 1, 'STORE')],
+  })
+  const drafted = two.rounds[0].specification.materials.map((m) => [m.component, m.source])
+  // The approver opens the draft as saved and releases it.
+  await act2('RELEASE', two.rounds[0].specification)
+  const released = await db.sampleMaterial.findMany({
+    where: { roundId: two.rounds[0].id },
+    orderBy: { sequence: 'asc' },
+    select: { component: true, source: true },
+  })
+  check('a store line stays From our store through a saved draft and its release', () => {
+    assert.deepEqual(drafted, [
+      ['Body', 'PURCHASE'],
+      ['Facing', 'STORE'],
+    ])
+    assert.deepEqual(
+      released.map((m) => [m.component, m.source]),
+      [
+        ['Body', 'PURCHASE'],
+        ['Facing', 'STORE'],
+      ]
+    )
+    assert.deepEqual(
+      two.rounds[0].specification.materials.map((m) => m.source),
+      ['PURCHASE', 'STORE']
+    )
+  })
+
+  const facing = two.rounds[0].materials.find((m) => m.component === 'Facing')
+  const body = two.rounds[0].materials.find((m) => m.component === 'Body')
+  check('a store line takes nothing of the purchase cover', () => {
+    assert.deepEqual(two.pool.lines[facing.id], { remaining: 2, fromPool: 0, awaited: 0, toBuy: 0 })
+    assert.equal(two.pool.lines[body.id].toBuy, 5)
+  })
+
+  // ── Only a main store: never QC hold, rejects, scrap, transit, a floor or an outside unit ──
+  const shutStore = async (kind) => {
+    const w = await db.warehouse.create({
+      data: { code: `EX-${kind}-${stamp}`.slice(0, 30), name: `Example ${kind} ${stamp}`, companyId: 'sample-company', kind },
+    })
+    await db.stockLedger.create({
+      data: { itemId: 'sample-fabric', warehouseId: w.id, transactionType: 'OPENING', referenceType: 'STORE_MATERIAL_CHECK', referenceId: 'shut-' + stamp, inQty: 10, outQty: 0, closingStock: 10, unitRate: 70 },
+    })
+    return w
+  }
+  const qcHold = await shutStore('QC_HOLD')
+  const floor = await shutStore('WIP')
+  const offered = (await call('GET', `/sampling/${two.id}/store-stock?itemId=sample-fabric`)).body.data.map((s) => s.id)
+  const fromQc = await act2('MATERIAL', { materialId: facing.id, kind: 'ISSUE', qty: 1, reason: 'Facing', warehouseId: qcHold.id }, 409, MERCH)
+  const fromFloor = await act2('MATERIAL', { materialId: facing.id, kind: 'ISSUE', qty: 1, reason: 'Facing', warehouseId: floor.id }, 409, MERCH)
+  check('only a main store gives material from our store', () => {
+    assert.ok(offered.includes(GENERAL_STORE), 'the main store is offered')
+    assert.ok(!offered.includes(qcHold.id) && !offered.includes(floor.id), 'QC hold and floors are not offered')
+    assert.equal(fromQc.body.code, 'STORE_NOT_OFFERED')
+    assert.equal(fromFloor.body.code, 'NOT_GENERAL_STORE')
+    assert.match(fromFloor.body.message, /production/)
   })
 
   server.close()

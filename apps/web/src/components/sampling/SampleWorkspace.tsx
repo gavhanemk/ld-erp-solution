@@ -1790,14 +1790,33 @@ function MaterialWindow({
   // A line "From our store" is taken from a main store; the others from a sample store.
   const fromOurStore = line.source === 'STORE'
   const kindOfStore = fromOurStore ? 'main' : 'sample'
+  // What each main store has free of it, for a line from our store: central
+  // stock less what is kept aside, as the server counts it at the issue. The
+  // stores themselves come from the server too, by its rule of which stores a
+  // sample may take from (never QC hold, rejects, transit, a floor or an outside unit).
+  const [mainStores, setMainStores] = useState<Array<{ id: string; name: string; free: number }> | null>(null)
+  useEffect(() => {
+    if (!fromOurStore || !line.itemId) return
+    let live = true
+    api
+      .get<{ data: Array<{ id: string; name: string; free: number }> }>(
+        `/sampling/${request.id}/store-stock?itemId=${encodeURIComponent(line.itemId)}`
+      )
+      .then((res) => live && setMainStores(res.data))
+      .catch(() => live && setMainStores([]))
+    return () => {
+      live = false
+    }
+  }, [fromOurStore, line.itemId, request.id])
+  const free = mainStores ? Object.fromEntries(mainStores.map((s) => [s.id, s.free])) : null
   // Only stores of that kind are offered. A sample store starts on the one
   // holding this material for the request, else the one the round's other
   // lines use, else the only sample store there is; a main store on the line's own.
-  const sampleStores = lookups.warehouses.filter((w) =>
-    fromOurStore ? w.purpose !== 'SAMPLING' : w.purpose === 'SAMPLING'
-  )
+  const sampleStores = fromOurStore
+    ? (mainStores ?? [])
+    : lookups.warehouses.filter((w) => w.purpose === 'SAMPLING')
   const usedStore = fromOurStore
-    ? (line.warehouseId ?? (sampleStores.length === 1 ? sampleStores[0].id : ''))
+    ? (line.warehouseId ?? '')
     : ((line.warehouseId && sampleStores.some((w) => w.id === line.warehouseId) && issueCap(request, line, line.warehouseId) > 0
         ? line.warehouseId
         : undefined) ??
@@ -1807,22 +1826,10 @@ function MaterialWindow({
   const [warehouseId, setWarehouseId] = useState(usedStore)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  // What each main store has free of it, for a line from our store: central
-  // stock less what is kept aside, as the server counts it at the issue.
-  const [free, setFree] = useState<Record<string, number> | null>(null)
+  // The only main store there is, once the server has named them.
   useEffect(() => {
-    if (!fromOurStore || !line.itemId) return
-    let live = true
-    api
-      .get<{ data: Array<{ id: string; free: number }> }>(
-        `/sampling/${request.id}/store-stock?itemId=${encodeURIComponent(line.itemId)}`
-      )
-      .then((res) => live && setFree(Object.fromEntries(res.data.map((s) => [s.id, s.free]))))
-      .catch(() => live && setFree({}))
-    return () => {
-      live = false
-    }
-  }, [fromOurStore, line.itemId, request.id])
+    if (fromOurStore && !warehouseId && mainStores?.length === 1) setWarehouseId(mainStores[0].id)
+  }, [fromOurStore, warehouseId, mainStores])
   const unit = line.item?.uom?.symbol ?? ''
   const storeId = allowed.needsStore ? warehouseId : (line.warehouseId ?? warehouseId)
   // An issue is as much as the request holds in that sample store (what is

@@ -233,6 +233,12 @@ async function main() {
     { itemId: 'sample-fabric', warehouseId: SAMPLE_STORE, qty: 1, kind: 'MOVED', toWarehouseId: GENERAL_STORE, reason: 'Good for bulk' },
     409
   )
+  // A challan made after the costs are final cannot carry a courier charge: it says what to do.
+  const courierWhileFinal = await act(
+    'DISPATCH',
+    { cells: [{ colour: 'White', sizeId: M, qty: 1 }], recipient: 'Example Buyer', mode: 'COURIER', courier: 'Example Courier', awb: 'AWB-C2', courierCharge: 80 },
+    409
+  )
   await act('REOPEN_COST', { reason: 'Recording the buyer’s word first' })
   const sheet = await call('GET', `/sampling/${doc.id}/cost`)
   const notApprover = await call('GET', `/sampling/${doc.id}/cost`, undefined, 'sampling:view,sampling:edit')
@@ -281,6 +287,9 @@ async function main() {
     assert.equal(usedWhileFinal.body.code, 'COST_FINAL')
     assert.match(usedWhileFinal.body.message, /Reopen the costs/)
     assert.equal(notSettled.body.code, 'NOT_SETTLED')
+    assert.equal(courierWhileFinal.body.code, 'COST_FINAL')
+    assert.match(courierWhileFinal.body.message, /courier charge/)
+    assert.match(courierWhileFinal.body.message, /Reopen the costs/)
   })
 
   // ── Finalised: nothing that costs changes until reopened ────────────────────

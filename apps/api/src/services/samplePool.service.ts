@@ -277,7 +277,9 @@ export async function requestPools(
           ? r3(Math.max(0, n(m.plannedQty) - (n(m.issuedQty) - n(m.returnedQty))))
           : 0
       const cover: SampleLineCover = { remaining, fromPool: 0, awaited: 0, toBuy: 0 }
-      if (remaining > 0 && m.itemId) {
+      // Material from our store is taken from a main store: it draws nothing
+      // from the request's pool or its orders, and is never bought.
+      if (remaining > 0 && m.itemId && m.source !== 'STORE') {
         // A line tied to a general store (issued before sample stores) draws
         // nothing from the pool: it is issued no more from there.
         const tied = m.warehouseId && sampleStores.has(m.warehouseId) ? m.warehouseId : null

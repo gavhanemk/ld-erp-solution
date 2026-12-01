@@ -181,14 +181,29 @@ check('passed QC guides sending samples to the buyer', () =>
   const m0 = round.materials[0]
   const saved = m0.usedQty
   m0.usedQty = String(+m0.issuedQty - +m0.returnedQty - +m0.wasteQty)
-  check('after QC the next step suggests finalising the costs', () => {
+  check('after QC the challan comes first, with its courier charge', () => {
     const f = sampleFlow(request)
-    assert.deepEqual([f.section, f.title], ['Costing', 'Finalise the costs, then send the samples'])
+    assert.deepEqual([f.section, f.title], ['Buyer review', 'Send the samples to the buyer'])
+    assert.doesNotMatch(f.description, /finalise/i)
+  })
+  round.state = 'SUBMITTED'
+  check('once the challan is made, the next step suggests finalising the costs before they leave', () => {
+    const f = sampleFlow(request)
+    assert.equal(f.section, 'Buyer review')
+    assert.match(f.description, /finalise the costs/i)
     assert.match(f.description, /final, not provisional/)
     request.costFinalisedAt = '2026-12-01'
-    assert.equal(sampleFlow(request).title, 'Send the samples to the buyer')
+    assert.doesNotMatch(sampleFlow(request).description, /finalise the costs/i)
     request.costFinalisedAt = null
   })
+  round.state = 'CHANGES_REQUIRED'
+  check('a new round after finalised costs says to reopen them first', () => {
+    request.costFinalisedAt = '2026-12-01'
+    assert.match(sampleFlow(request).description, /Reopen the costs/)
+    request.costFinalisedAt = null
+    assert.doesNotMatch(sampleFlow(request).description, /Reopen the costs/)
+  })
+  round.state = 'QC_PASSED'
   m0.usedQty = saved
 }
 round.state = 'SUBMITTED'

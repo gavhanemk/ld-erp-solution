@@ -35,6 +35,7 @@ import {
   sampleItemOption,
   sampleLookups,
   searchSampleItems,
+  storeLineStores,
   type SampleAfterCommit,
 } from '../services/sampling.service'
 import { costSheetOf } from '../services/sampleCost.service'
@@ -380,7 +381,7 @@ router.get('/:id/store-stock', async (req: AuthRequest, res) => {
   const { itemId } = z.object({ itemId: z.string().trim().min(1).max(100) }).parse(req.query)
   const data = await prisma.$transaction(async (tx) => {
     const stores = await tx.warehouse.findMany({
-      where: { isActive: true, purpose: { not: 'SAMPLING' } },
+      where: storeLineStores,
       select: { id: true, name: true },
       orderBy: { name: 'asc' },
     })
