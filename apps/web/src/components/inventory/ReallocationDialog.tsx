@@ -48,9 +48,9 @@ interface Line {
 
 /** The three things it can do, each with the way the stock goes. */
 const KINDS: Array<{ kind: Kind; label: string; hint: string; from: string; to: string; icon: LucideIcon }> = [
-  { kind: 'EARMARK', label: 'Earmark for a brand', hint: 'Set central stock aside for one brand', from: 'Central stock', to: 'A brand', icon: Tag },
+  { kind: 'EARMARK', label: 'Assign to a brand', hint: 'Give central stock to one brand', from: 'Central stock', to: 'A brand', icon: Tag },
   { kind: 'MOVE', label: 'Move between brands', hint: 'Hand one brand’s stock to another brand', from: 'A brand', to: 'Another brand', icon: ArrowRightLeft },
-  { kind: 'RELEASE', label: 'Release to central', hint: 'Give a brand’s stock back to central stock', from: 'A brand', to: 'Central stock', icon: Undo2 },
+  { kind: 'RELEASE', label: 'Return to central stock', hint: 'Give a brand’s stock back to central stock', from: 'A brand', to: 'Central stock', icon: Undo2 },
 ]
 
 /** A box that cannot change here: central stock on the side it is fixed to. */
@@ -214,7 +214,7 @@ export function ReallocationDialog({ onClose, onSaved }: { onClose: () => void; 
     <FormFrame
       icon={ArrowRightLeft}
       title="New Reallocation"
-      subtitle="Earmark, move or release brand stock. Nothing moves on the rack; someone other than you approves it."
+      subtitle="Nothing moves on the rack; someone other than you approves it."
       width="max-w-5xl"
       busy={busy}
       error={error}

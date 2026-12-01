@@ -114,7 +114,7 @@ export async function billLineShare(tx: Tx, a: { grnLineId?: string | null; bill
 export async function assertOwnBrand(tx: Tx, brandId: string): Promise<{ id: string; name: string }> {
   const b = await tx.brand.findUnique({ where: { id: brandId }, select: { id: true, name: true, type: true, isActive: true } })
   if (!b) throw new AppError('That brand does not exist', 404, 'NOT_FOUND')
-  if (b.type === 'CUSTOM') throw new AppError(`${b.name} is a customer’s brand: stock is earmarked only for our own brands.`, 400, 'NOT_OWN_BRAND')
+  if (b.type === 'CUSTOM') throw new AppError(`${b.name} is a customer’s brand: stock is assigned only to our own brands.`, 400, 'NOT_OWN_BRAND')
   if (!b.isActive) throw new AppError(`${b.name} is not in use.`, 400, 'BRAND_NOT_IN_USE')
   return { id: b.id, name: b.name }
 }
@@ -409,9 +409,9 @@ async function nextNumber(tx: Tx, date: Date) {
 }
 
 const KIND_WORDS: Record<ReallocationKind, string> = {
-  EARMARK: 'Earmark',
+  EARMARK: 'Assign to a brand',
   MOVE: 'Move between brands',
-  RELEASE: 'Release to central',
+  RELEASE: 'Return to central stock',
   AUTO: 'Automatic for an MO',
 }
 
@@ -620,7 +620,7 @@ export async function assertAutoAllowed(
   },
 ) {
   const brand = await shareName(tx, a.mo.brandId)
-  const instead = `Earmark it for ${brand} first (Inventory → Brand Stock, approved by someone else), then issue.`
+  const instead = `Assign it to ${brand} first (Inventory → Brand Stock, approved by someone else), then issue.`
   const extraInstead = 'Ask for extra material on the MO (Production → Manufacturing Orders → Extra material), approved by a production manager.'
   if (!(AUTHORISED_MO_STATUSES as readonly string[]).includes(a.mo.status)) {
     throw new AppError(
@@ -813,7 +813,7 @@ export async function dispatchShare(
   )
   if (foreign) {
     throw new AppError(
-      `${foreign.code} on ${a.dc.dcNumber} is earmarked for ${await shareName(tx, foreign.brandId)}, not ${brand ? brandName : 'central stock'}: it is not ${a.so.soNumber}'s to send. Take it off, or move it between the brands first (Inventory → Brand Stock, approved).`,
+      `${foreign.code} on ${a.dc.dcNumber} is assigned to ${await shareName(tx, foreign.brandId)}, not ${brand ? brandName : 'central stock'}: it is not ${a.so.soNumber}'s to send. Take it off, or move it between the brands first (Inventory → Brand Stock, approved).`,
       409,
       'OTHER_BRANDS_STOCK',
     )
@@ -870,7 +870,7 @@ export async function dispatchShare(
         throw new AppError(`Only ${round3(own.qty + central.qty)} pcs of ${what} in this store. You are trying to send ${a.qty}.`, 400, 'INSUFFICIENT_STOCK')
       }
       throw new AppError(
-        `${a.so.soNumber}: ${what} in this store — ${brandName} has ${ownFree} free and central stock ${centralFree} free, short of the ${a.qty} on ${a.dc.dcNumber}.${shares.length ? ` ${shares.map((x) => `${x.qty} is earmarked for ${x.brand}`).join(', ')}: not this order's to send without moving it between the brands first (Inventory → Brand Stock, approved).` : ''}`,
+        `${a.so.soNumber}: ${what} in this store — ${brandName} has ${ownFree} free and central stock ${centralFree} free, short of the ${a.qty} on ${a.dc.dcNumber}.${shares.length ? ` ${shares.map((x) => `${x.qty} is assigned to ${x.brand}`).join(', ')}: not this order's to send without moving it between the brands first (Inventory → Brand Stock, approved).` : ''}`,
         409,
         'OTHER_BRANDS_STOCK',
       )

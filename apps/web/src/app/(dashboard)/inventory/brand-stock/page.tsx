@@ -56,9 +56,9 @@ function BrandCell({ r }: { r: Reallocation }) {
 
 /** What happened, in a few words a store keeper would say; the Brand column already names the brand. */
 function what(r: Reallocation): string {
-  if (r.kind === 'EARMARK') return 'Set aside out of central stock'
+  if (r.kind === 'EARMARK') return 'Assigned from central stock'
   if (r.kind === 'MOVE') return 'Handed from one brand to the other'
-  if (r.kind === 'RELEASE') return 'Given back to central stock'
+  if (r.kind === 'RELEASE') return 'Returned to central stock'
   if (r.dc) return `From central stock, for challan ${r.dc.dcNumber}`
   if (r.mo) return `From central stock, for ${r.mo.moNumber}`
   return 'From central stock'
@@ -288,7 +288,7 @@ export default function BrandStockPage() {
             <p className="text-muted-foreground mx-auto mt-1 max-w-lg text-sm">
               {narrowed || view !== 'MANUAL'
                 ? 'Try another brand, store or view, or clear the filters.'
-                : 'Stock stays central until someone earmarks it for a brand. MOs and challans take what they need from central stock by themselves: see “Automatic”.'}
+                : 'Stock stays central until someone assigns it to a brand. MOs and challans take what they need from central stock by themselves: see “Automatic”.'}
             </p>
             {mayRaise && !narrowed && view === 'MANUAL' && (
               <button type="button" className="btn-primary mx-auto mt-4" onClick={() => setRaising(true)}>

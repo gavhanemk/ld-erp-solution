@@ -65,7 +65,7 @@ export const KIND_LABEL: Record<OsKind, string> = { FG: 'Finished Goods', SFG: '
  * stock, the company's for no brand, which is what every row was before.
  */
 const BRAND_NOTE =
-  'Optional. One of our own brands (Masters → In House Brands), when this stock is already that brand’s: it comes in earmarked for it. Empty: central stock, for any brand to use.'
+  'Optional. One of our own brands (Masters → In House Brands), when this stock is already that brand’s: it comes in assigned to it. Empty: central stock, for any brand to use.'
 
 const DESIGN_NOTE =
   'Optional. Fabric only: its design number, exactly as on the roll. With the item name and Colour it finds the fabric item — or makes it, one item per design and colour.'
@@ -1383,7 +1383,7 @@ export async function planImport(
     if (brandText) {
       const b = m.brands.find((x) => squash(x.name) === brandText || (x.code && squash(x.code) === brandText))
       if (!b) problems.push(`${L('brand')} "${(raw.brand ?? '').trim()}" is not one of our brands: pick one from Masters → In House Brands, or leave it empty for central stock.`)
-      else if (b.type === 'CUSTOM') problems.push(`${b.name} is a customer’s brand: stock is earmarked only for our own brands. Leave ${L('brand')} empty for central stock.`)
+      else if (b.type === 'CUSTOM') problems.push(`${b.name} is a customer’s brand: stock is assigned only to our own brands. Leave ${L('brand')} empty for central stock.`)
       else if (plan.group === 'FIXED_ASSETS') problems.push(`A fixed asset is not a brand’s stock: leave ${L('brand')} empty.`)
       else {
         brandId = b.id

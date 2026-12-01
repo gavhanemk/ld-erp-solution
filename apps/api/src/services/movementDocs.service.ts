@@ -162,7 +162,7 @@ export const DOCUMENT_LABEL: Record<string, string> = {
   CREDIT_NOTE: 'Returned by customer',
   CREDIT_NOTE_CANCEL: 'Customer return cancelled',
   SAMPLING: 'Sampling',
-  STOCK_REALLOCATION: 'Brand stock: earmark, move or release',
+  STOCK_REALLOCATION: 'Brand stock: assign, move or return',
 }
 
 export const documentLabel = (t: string | null) =>

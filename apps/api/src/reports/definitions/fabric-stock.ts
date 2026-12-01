@@ -135,7 +135,7 @@ export const fabricStock: ReportDefinition = {
           { label: 'Fabric items', value: rows.length ? lines : null, format: 'integer', basis: 'one design and colour each' },
           { label: 'Fabrics', value: rows.length ? byFabric.length : null, format: 'integer', basis: 'distinct fabrics' },
           { label: 'Stores', value: rows.length ? byStore.length : null, format: 'integer', basis: 'holding fabric' },
-          { label: 'Earmarked for brands', value: rows.length ? earmarked : null, format: 'money', basis: 'the rest is central stock' },
+          { label: 'Assigned to brands', value: rows.length ? earmarked : null, format: 'money', basis: 'the rest is central stock' },
         ],
         exceptions: [],
         panels: (
@@ -150,7 +150,7 @@ export const fabricStock: ReportDefinition = {
           'Fabric is any item filed under a Fabric category, each with the Design No. and Colour set for it in the Items master.',
           "Our own fabric only; a customer's fabric is in the Customer Material report.",
           'Value is at the average rate each line was received at; each brand’s share keeps its own average.',
-          'Brand is the share: earmarked for a brand, or Central for the company’s stock no brand has yet. The brands and Central together are the fabric’s value.',
+          'Brand is the share: assigned to a brand, or Central for the company’s stock no brand has yet. The brands and Central together are the fabric’s value.',
         ],
       },
     }

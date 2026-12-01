@@ -709,7 +709,7 @@ export function StockMoveDialog({
                           {choices.map((h) => (
                             <option key={heldKey(h)} value={heldKey(h)}>
                               {h.ownership === 'CUSTOMER_OWNED' ? `${h.ownerName ?? 'Customer'}'s` : 'Ours'}
-                              {h.brandId ? ` · ${h.brandName ?? 'a brand'}’s earmark` : choices.some((x) => x.brandId) && h.ownership === 'OWNED' ? ' · central' : ''}
+                              {h.brandId ? ` · assigned to ${h.brandName ?? 'a brand'}` : choices.some((x) => x.brandId) && h.ownership === 'OWNED' ? ' · central' : ''}
                               {h.sizeCode ? ` · size ${h.sizeCode}` : ''}
                               {h.grade && GRADE_WORDS[h.grade] ? ` · ${GRADE_WORDS[h.grade]}` : ''} · {h.qty.toLocaleString('en-IN')} {item?.uom?.symbol ?? ''}
                             </option>
