@@ -148,12 +148,15 @@ function FileStorage() {
 
   const urlMissing = tried && !url.trim()
   const keyMissing = tried && !key.trim()
+  // An email here is the browser's sign-in autofill, not a project address.
+  const urlWrong = tried && Boolean(url.trim()) && !/^https:\/\/[^\s/@]+\.supabase\.co\/?$/i.test(url.trim())
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     setTried(true)
     setMessage(null)
     if (!url.trim() || !key.trim()) return
+    if (!/^https:\/\/[^\s/@]+\.supabase\.co\/?$/i.test(url.trim())) return
     setSaving(true)
     try {
       const res = await settingsApi.storage.save(url.trim(), key.trim())
@@ -205,7 +208,13 @@ function FileStorage() {
                   htmlFor="storage-url"
                   required
                   help="Like https://abcd.supabase.co"
-                  error={urlMissing ? 'Paste the project address' : undefined}
+                  error={
+                    urlMissing
+                      ? 'Paste the project address'
+                      : urlWrong
+                        ? 'This is the project address, like https://abcd.supabase.co, not an email'
+                        : undefined
+                  }
                 >
                   {/* Browsers ignore "off" next to a password box and treat the pair as a
                       sign-in, filling the person's own email and password. "url" and

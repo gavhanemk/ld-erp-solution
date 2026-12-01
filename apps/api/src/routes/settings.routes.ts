@@ -1688,7 +1688,13 @@ router.patch('/storage', requirePermission(SETTINGS, 'edit'), async (req: AuthRe
       'STORAGE_FROM_ENVIRONMENT',
     )
   }
-  const data = storageSettingsSchema.parse(req.body)
+  // Said in words, not as the generic "Validation error": this box is filled by
+  // people pasting from another screen, and the browser likes to fill it too.
+  const parsed = storageSettingsSchema.safeParse(req.body)
+  if (!parsed.success) {
+    throw new AppError(parsed.error.issues[0]?.message ?? 'Check the two boxes.', 400, 'BAD_STORAGE_INPUT')
+  }
+  const data = parsed.data
   const url = data.url.replace(/\/+$/, '')
   const host = new URL(url)
   // Only a Supabase project over https: the key is sent to this address, and
