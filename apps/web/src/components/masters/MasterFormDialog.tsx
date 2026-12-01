@@ -40,6 +40,7 @@ import { ApiError, can, masterResource, type Paginated, type Single } from '@/li
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
 import { looksLikeSameName } from '@ld-erp/shared'
+import { DuplicateConfirmDialog, type DuplicateMatch } from '@/components/masters/DuplicateConfirmDialog'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { SuggestInput } from '@/components/ui/SuggestInput'
@@ -300,6 +301,26 @@ export interface FormField {
      * compared. Null while there is not enough on the form yet to scope by.
      */
     paramsFrom: (values: Record<string, unknown>) => Record<string, string> | null
+    /**
+     * The field that ties a record to its parent (an item variant's
+     * `parentItemId`). A record of the same family as the one being edited —
+     * its own variants, its parent, a sibling — is never its duplicate
+     * (1 Dec 2026: editing FAB-003 warned about FAB-003/NV and FAB-003/WH).
+     */
+    familyKey?: string
+    /**
+     * Ask on Save, with details, when a look-alike is found (1 Dec 2026):
+     * open the existing one, save anyway, or go back. `compare` lines show the
+     * existing record's value, and the form's where they differ (`typed` is
+     * the form field read for it). `extra` is read when the window opens.
+     */
+    confirm?: {
+      code?: (row: Record<string, unknown>) => string | null
+      compare: Array<{ label: string; existing: (row: Record<string, unknown>) => string; typed?: string; number?: boolean; raw?: boolean }>
+      extra?: (row: Record<string, unknown>) => Promise<string | null>
+      /** Whether the server would refuse this as the same record — then it is not offered "save anyway". */
+      identical?: (row: Record<string, unknown>, values: Record<string, unknown>) => boolean
+    }
   }
   /** Forces capitals as you type — GSTIN, PAN, IFSC and codes are never lower case. */
   uppercase?: boolean
@@ -349,6 +370,8 @@ interface MasterFormDialogProps<T> {
   onCreated?: (row: T) => void
   /** Opened from inside another dialog, so it has to sit above that one. */
   stacked?: boolean
+  /** Opens an existing record in this form instead — "View / edit" on a look-alike found on Save. */
+  onOpenExisting?: (row: Record<string, unknown>) => void
 }
 
 export function MasterFormDialog<T extends { id: string }>({
@@ -364,6 +387,7 @@ export function MasterFormDialog<T extends { id: string }>({
   initialValues,
   onCreated,
   stacked = false,
+  onOpenExisting,
 }: MasterFormDialogProps<T>) {
   const isEdit = Boolean(record)
   const client = useMemo(() => masterResource<T>(resource), [resource])
@@ -375,6 +399,9 @@ export function MasterFormDialog<T extends { id: string }>({
   // Set before the request, read before any render: a second Save while the first is on its way
   // (a double click, Ctrl+S pressed twice) is let go, so one record is made, never two.
   const inFlight = useRef(false)
+  // Look-alikes found on Save, waiting for the person's answer; and "save anyway", once given.
+  const [dupAsk, setDupAsk] = useState<DuplicateMatch[] | null>(null)
+  const dupAccepted = useRef(false)
   const bodyRef = useRef<HTMLDivElement>(null)
   // What `fills` last put in each field, to tell it from a person's choice.
   const filledBy = useRef<Record<string, unknown>>({})
@@ -772,6 +799,16 @@ export function MasterFormDialog<T extends { id: string }>({
       return
     }
 
+    // A look-alike already here: asked about before anything is saved, never blocked (1 Dec 2026).
+    if (!dupAccepted.current) {
+      const asks = duplicateMatches()
+      if (asks.length) {
+        setDupAsk(asks)
+        return
+      }
+    }
+    dupAccepted.current = false
+
     inFlight.current = true
     setSaving(true)
     setFormError(null)
@@ -856,10 +893,50 @@ export function MasterFormDialog<T extends { id: string }>({
     if (!f.duplicateCheck) return []
     const typed = String(values[f.name] ?? '').trim()
     if (!typed) return []
+    const key = f.duplicateCheck.familyKey
+    const own = record as Record<string, unknown> | null | undefined
+    const family = (row: Record<string, unknown>) =>
+      !!key &&
+      !!own &&
+      (row[key] === own.id || (!!own[key] && (row.id === own[key] || row[key] === own[key])))
     return (dupCandidates[f.name] ?? [])
-      .filter((row) => row.id !== record?.id && looksLikeSameName(typed, String(row.name ?? '')))
+      .filter((row) => row.id !== record?.id && !family(row) && looksLikeSameName(typed, String(row.name ?? '')))
       .slice(0, 3)
   }
+
+  /** What a field shows for its value: a choice's label, else the value as typed. */
+  const shownValue = (name: string): string => {
+    const v = values[name]
+    if (v == null || v === '') return ''
+    const field = fields.find((x) => x.name === name)
+    const hit = field ? optionsFor(field)?.find((o) => o.value === String(v)) : undefined
+    return hit?.label ?? String(v)
+  }
+
+  /** The look-alikes to ask about on Save, each with its details beside the form's. */
+  const duplicateMatches = (): DuplicateMatch[] =>
+    fields
+      .filter((f) => f.duplicateCheck?.confirm)
+      .flatMap((f) => {
+        const ask = f.duplicateCheck!.confirm!
+        return duplicatesFor(f).map((row) => ({
+          row,
+          name: String(row.name ?? ''),
+          code: ask.code ? ask.code(row) : ((row.code as string | undefined) ?? null),
+          lines: ask.compare.map((c) => {
+            const existing = c.existing(row) ?? ''
+            if (!c.typed) return { label: c.label, existing }
+            const yours = c.raw ? String(values[c.typed] ?? '') : shownValue(c.typed)
+            const same = c.number
+              ? Number(existing || 0) === Number(yours || 0)
+              : existing.trim().toLowerCase() === yours.trim().toLowerCase()
+            // A box left empty is not a difference worth saying.
+            return same || !yours.trim() ? { label: c.label, existing } : { label: c.label, existing, yours }
+          }),
+          extra: ask.extra ? () => ask.extra!(row) : undefined,
+          identical: ask.identical ? ask.identical(row, values) : false,
+        }))
+      })
 
   const HeaderIcon = RESOURCE_ICONS[resource] ?? Database
   const heading = isEdit ? `Edit ${title}` : `New ${title}`
@@ -1034,7 +1111,39 @@ export function MasterFormDialog<T extends { id: string }>({
   )
 
   const addingFrom = adding?.field.optionsFrom ?? adding?.field.suggestFrom
-  if (!adding?.field.createFrom || !addingFrom) return portal
+  const dupDialog = dupAsk ? (
+    <DuplicateConfirmDialog
+      matches={dupAsk}
+      isEdit={isEdit}
+      onOpenExisting={
+        onOpenExisting
+          ? (row) => {
+              setDupAsk(null)
+              onOpenExisting(row)
+            }
+          : undefined
+      }
+      onSaveAnyway={() => {
+        setDupAsk(null)
+        dupAccepted.current = true
+        formRef.current?.requestSubmit()
+      }}
+      onChangeName={() => {
+        setDupAsk(null)
+        const named = fields.find((f) => f.duplicateCheck?.confirm)
+        if (named) requestAnimationFrame(() => (document.getElementById(`${uid}-${named.name}`) as HTMLInputElement | null)?.select())
+      }}
+      onCancel={() => setDupAsk(null)}
+    />
+  ) : null
+
+  if (!adding?.field.createFrom || !addingFrom)
+    return (
+      <>
+        {portal}
+        {dupDialog}
+      </>
+    )
   const { field: addingTo, typed } = adding
   const { fields: newFields, title: newTitle, typedInto = 'name' } = addingTo.createFrom!
   const typedField = typeof typedInto === 'function' ? typedInto(typed) : typedInto
@@ -1044,6 +1153,7 @@ export function MasterFormDialog<T extends { id: string }>({
   return (
     <>
       {portal}
+      {dupDialog}
       <MasterFormDialog<{ id: string } & Record<string, unknown>>
         open
         onClose={() => setAdding(null)}

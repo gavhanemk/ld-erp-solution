@@ -981,6 +981,8 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
           title={singular}
           columns={formColumns}
           wide={formWide}
+          // "View / edit" on a look-alike found on Save opens it in this form instead.
+          onOpenExisting={(row) => setEditing(row as T)}
         />
       )}
     </div>
