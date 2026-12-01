@@ -17,6 +17,8 @@ const HEADS = [
   'Opening Qty', 'Unit Rate', 'Opening Value', 'Stock Status', 'Remarks', 'HSN Code', 'GST %', 'Design No.',
   // Multi-brand phase 5 (28 Nov 2026): the own brand the stock is earmarked for; empty is central.
   'Brand',
+  // Whose material it is (1 Dec 2026): empty is our own.
+  'Customer',
 ]
 
 let pass = 0, fail = 0

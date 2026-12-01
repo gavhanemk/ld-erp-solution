@@ -188,6 +188,8 @@ export async function setOpeningRate(lineId: string, rate: number, userId: strin
       const line = await tx.openingStockLine.findUnique({ where: { id: lineId }, include: { openingStock: { select: { number: true, reversedAt: true } }, item: { select: { code: true } } } })
       if (!line) throw new AppError('That opening stock line does not exist.', 404, 'NOT_FOUND')
       if (line.openingStock.reversedAt) throw new AppError(`${line.openingStock.number} was reversed: its stock is no longer in.`, 400, 'REVERSED')
+      // A customer's material (1 Dec 2026) is theirs, at nought: never valued by us.
+      if (line.ownership === 'CUSTOMER_OWNED') throw new AppError("This line is a customer's material: it stays at nought and is never valued.", 400, 'CUSTOMER_STOCK_NO_RATE')
       if (!line.valuationPending) {
         throw new AppError(`This line is valued already, at ₹${Number(line.unitRate)}. A different rate is a correction: ask for one with a reason.`, 400, 'ALREADY_VALUED')
       }
@@ -214,7 +216,7 @@ export async function requestChange(
   return prisma.$transaction(async (tx) => {
     const doc = await tx.openingStock.findUnique({
       where: { id: input.openingStockId },
-      select: { id: true, number: true, reversedAt: true, lines: { select: { id: true, rowNo: true, qty: true, unitRate: true } } },
+      select: { id: true, number: true, reversedAt: true, lines: { select: { id: true, rowNo: true, qty: true, unitRate: true, ownership: true } } },
     })
     if (!doc) throw new AppError('That opening stock entry does not exist.', 404, 'NOT_FOUND')
     if (doc.reversedAt) throw new AppError(`${doc.number} is reversed already.`, 400, 'REVERSED')
@@ -232,6 +234,7 @@ export async function requestChange(
         const qty = a.qty ?? Number(l.qty)
         const rate = a.rate ?? Number(l.unitRate)
         if (!(qty >= 0) || !(rate >= 0)) throw new AppError(`Row ${l.rowNo}: quantity and rate are nought or more.`, 400, 'BAD_FIGURE')
+        if (l.ownership === 'CUSTOMER_OWNED' && rate > 0) throw new AppError(`Row ${l.rowNo} is a customer's material: its quantity may be corrected, but it has no rate.`, 400, 'CUSTOMER_STOCK_NO_RATE')
         if (Math.abs(qty - Number(l.qty)) < 0.0005 && Math.abs(rate - Number(l.unitRate)) < 0.005) continue
         if (Math.abs(qty - Number(l.qty)) >= 0.0005) {
           const own = await stickersOf(tx, l.id)
@@ -286,8 +289,10 @@ export async function approveChange(id: string, user: { id: string; isAdmin: boo
               throw new AppError(`Row ${c.row} is on stickers now: take them off first (Change → packaging pending), then approve.`, 400, 'ON_STICKERS')
             }
             await recordMovement(tx, {
-              // On the share the line came in on (multi-brand phase 5).
+              // On the share the line came in on (multi-brand phase 5), and its owner (1 Dec 2026).
               brandId: line.brandId,
+              ownership: line.ownership,
+              ownerCustomerId: line.ownerCustomerId,
               itemId: line.itemId,
               warehouseId: line.warehouseId,
               transactionType: 'OPENING',
@@ -326,6 +331,8 @@ export async function approveChange(id: string, user: { id: string; isAdmin: boo
           try {
             await recordMovement(tx, {
               brandId: line.brandId,
+              ownership: line.ownership,
+              ownerCustomerId: line.ownerCustomerId,
               itemId: line.itemId,
               warehouseId: line.warehouseId,
               transactionType: 'OPENING',

@@ -14,22 +14,43 @@ import { fetchEveryPage } from '@/lib/export'
 export interface ShadeFields {
   designNo?: string | null
   color?: string | null
+  /** A variant's size, from the Parameter Master (30 Nov 2026). */
+  size?: string | null
+  /**
+   * A variant's other parameters (1 Dec 2026), the ones with no column of
+   * their own — a fabric's Width. Colour and Size are not in it.
+   */
+  parameterValues?: Array<{ parameter: { name: string }; value: { name: string } }> | null
   /** Set on a finished good, whose colour is already in its name. */
   styleId?: string | null
 }
 
-/** "Design No: 120 · Colour: Navy"; a thread "Colour: White"; '' for anything else. */
+/**
+ * "Design No: 120 · Colour: Navy"; a thread "Colour: White"; a variant
+ * "Colour: Black · Size: 24L" or "Colour: Navy · Width: 58 inch"; '' for
+ * anything else.
+ */
 export function itemShade(i: ShadeFields | null | undefined): string {
   if (!i || i.styleId) return ''
-  return [i.designNo ? `Design No: ${i.designNo}` : null, i.color ? `Colour: ${i.color}` : null]
+  return [
+    i.designNo ? `Design No: ${i.designNo}` : null,
+    i.color ? `Colour: ${i.color}` : null,
+    i.size ? `Size: ${i.size}` : null,
+    ...(i.parameterValues ?? []).map((p) => `${p.parameter.name}: ${p.value.name}`),
+  ]
     .filter(Boolean)
     .join(' · ')
 }
 
-/** The two values on their own, for a table with Design No. and Colour columns ('' when none). */
-export function itemShadeCols(i: ShadeFields | null | undefined): { designNo: string; colour: string } {
-  if (!i || i.styleId) return { designNo: '', colour: '' }
-  return { designNo: i.designNo ?? '', colour: i.color ?? '' }
+/**
+ * The values on their own, for a table with Design No., Colour and Size
+ * columns ('' when none). Size is a variant's (1 Dec 2026); a finished
+ * good's garment size is on its stock row, not the item, so a screen that
+ * has the row's size shows that instead.
+ */
+export function itemShadeCols(i: ShadeFields | null | undefined): { designNo: string; colour: string; size: string } {
+  if (!i || i.styleId) return { designNo: '', colour: '', size: '' }
+  return { designNo: i.designNo ?? '', colour: i.color ?? '', size: i.size ?? '' }
 }
 
 /**
@@ -37,9 +58,19 @@ export function itemShadeCols(i: ShadeFields | null | undefined): { designNo: st
  * page. The list answers at most 200 rows a request, so a picker that asked
  * once for 500 quietly got the first 200 names — and with one item per design
  * and colour that limit is reached sooner.
+ *
+ * Items that can hold stock, unless `parents` is asked for: a parent with
+ * colour and size variants (30 Nov 2026) holds none of its own, so a PO,
+ * receipt, issue or requisition is made against one of its variants, and the
+ * server refuses stock booked to the parent. A report's item filter asks for
+ * parents too, so one can be picked with all its variants.
  */
-export async function everyItem<T>(filters: Record<string, string | number | boolean | undefined> = {}): Promise<T[]> {
+export async function everyItem<T>(
+  filters: Record<string, string | number | boolean | undefined> = {},
+  { parents = false }: { parents?: boolean } = {},
+): Promise<T[]> {
   const q = new URLSearchParams()
+  if (!parents) q.set('stockable', 'true')
   for (const [k, v] of Object.entries(filters)) if (v !== undefined && v !== '') q.set(k, String(v))
   const { rows } = await fetchEveryPage<T>((page) => {
     q.set('page', String(page))

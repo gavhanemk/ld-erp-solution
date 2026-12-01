@@ -33,6 +33,27 @@ function filedUnder(re: RegExp, v: Record<string, unknown>, rows: Record<string,
 }
 const isFabric = (v: Record<string, unknown>, rows: Record<string, Record<string, unknown>[]>) => filedUnder(/fabric/i, v, rows)
 const isThread = (v: Record<string, unknown>, rows: Record<string, Record<string, unknown>[]>) => filedUnder(/thread/i, v, rows)
+/** Whether any colour or size is ticked on the form (variantField). */
+const hasTicks = (t: unknown) => Boolean(t && typeof t === 'object' && Object.values(t as Record<string, unknown[]>).some((ids) => Array.isArray(ids) && ids.length > 0))
+
+type Rows = Record<string, Record<string, unknown>[]>
+/** An item already saved: its code is on the form, which a new one never has. */
+const editing = (v: Record<string, unknown>) => Boolean(v.code)
+/** Fabric and thread: always bought in a colour. */
+export const comesInAColour = (v: Record<string, unknown>, rows: Rows) => isFabric(v, rows) || isThread(v, rows)
+/**
+ * The typed Colour box, kept only for a fabric or thread saved with its colour
+ * typed in, before colours were picked from the Parameter Master: its colour
+ * can still be seen and changed. A new one picks its colours under Colours &
+ * sizes, like every other material (the owner, 1 Dec 2026), so the form has
+ * one colour place, never two. Not for an item with variants or a variant:
+ * their colours are in the Variants window.
+ */
+export function typedColourBox(v: Record<string, unknown>, rows: Rows) {
+  if (!comesInAColour(v, rows)) return false
+  if (hasTicks(v.variantValues) || v.isVariant || v.hasVariants) return false
+  return editing(v)
+}
 
 /*
  * Four to a row, in two panels, so the whole item fits on one screen:
@@ -65,6 +86,9 @@ export const itemFormFields: FormField[] = [
     showIf: () => false,
     initial: (r) => groupOfType(String(r.type ?? '')),
   },
+  // What an item is in the colours and sizes scheme (lib/variants): never boxes, never sent.
+  { name: 'isVariant', label: 'Variant', type: 'readout', showIf: () => false, initial: (r) => Boolean(r.parentItemId) },
+  { name: 'hasVariants', label: 'Has variants', type: 'readout', showIf: () => false, initial: (r) => Number((r._count as { variants?: number } | undefined)?.variants ?? 0) > 0 },
   {
     name: 'name',
     label: 'Item Name',
@@ -102,7 +126,8 @@ export const itemFormFields: FormField[] = [
     section: 'Identity',
     sendAs: 'categoryId',
     // The category decides what the item is: its tab (group) is filled from it.
-    resets: ['subCategoryId', 'group'],
+    // Colours and sizes ticked belong to the category they were ticked for.
+    resets: ['subCategoryId', 'group', 'variantValues'],
     fills: { field: 'group', from: (row) => row.itemGroup },
     // Every main category of Items & Products; the expense heads have a master of their own.
     optionsFrom: {
@@ -122,6 +147,9 @@ export const itemFormFields: FormField[] = [
     sendAs: 'categoryId',
     emptyLabel: 'None under this category',
     mustFill: 'ifOptions',
+    resets: ['variantValues'],
+    // Always on the form; its list comes from the Category, so it says to pick that first.
+    emptyLabelFor: (v) => (v.mainCategoryId ? undefined : 'Pick the Category first'),
     optionsFrom: {
       resource: 'item-categories',
       filter: (row, values) => Boolean(values.mainCategoryId) && row.parentId === values.mainCategoryId,
@@ -191,7 +219,8 @@ export const itemFormFields: FormField[] = [
     section: 'Identity',
     sendAs: 'color',
     placeholder: 'Navy',
-    showIf: (v, rows) => isFabric(v, rows) || isThread(v, rows),
+    // One colour box only: see typedColourBox.
+    showIf: (v, rows) => typedColourBox(v, rows),
     initial: (r) => (r.type === 'FINISHED_GOOD' ? '' : ((r.color as string | null) ?? '')),
     help: 'One colour per item — set up another item for another colour',
   },

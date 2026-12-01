@@ -1,6 +1,21 @@
-import type { Panel, ReportDefinition, ReportFilter } from '../types'
+import type { Panel, ReportDefinition } from '../types'
 import { round2, topWithRest } from './shared'
-import { asOnEnd, asOnFilter, asOnLabel, brandFilter, pctOf, rupees, warehouseFilter } from './inventory-shared'
+import {
+  ITEM_KIND_WORDS,
+  asOnEnd,
+  asOnFilter,
+  asOnLabel,
+  brandShareFilter,
+  categoryFilter,
+  costCentreFilter,
+  itemKindFilter,
+  loadCategories,
+  loadCostCentres,
+  loadItemKinds,
+  pctOf,
+  rupees,
+  warehouseFilter,
+} from './inventory-shared'
 
 /**
  * The Inventory Matrix (multi-brand phase 5): the mill's own stock as one
@@ -24,21 +39,14 @@ import { asOnEnd, asOnFilter, asOnLabel, brandFilter, pctOf, rupees, warehouseFi
  * Value is each row at the rate it moved at, so each brand's share keeps its
  * own moving average (decision 5). A customer's material is never a brand's
  * and carries no value of ours: it is listed apart.
+ *
+ * 30 Nov 2026: a department's floor is work in progress whatever kind it was
+ * saved as (floors made after 28 Nov were saved as ordinary stores); free and
+ * reserved are today's figures, so a past day shows neither; free is stock in
+ * a store goods are issued from, never a floor, a job worker's or a sample
+ * store; and Issued to Open MOs follows the filters. This is the By Brand tab
+ * of the Inventory Matrix; its cost-centre tabs are inventory-cost-centres.ts.
  */
-
-const KIND_FILTER: ReportFilter = {
-  key: 'kind',
-  label: 'What',
-  type: 'select',
-  options: [
-    { value: 'FABRIC', label: 'Fabric' },
-    { value: 'THREAD', label: 'Thread' },
-    { value: 'RAW', label: 'Raw materials (all)' },
-    { value: 'SEMI', label: 'Semi-finished' },
-    { value: 'FG', label: 'Finished goods' },
-  ],
-  emptyLabel: 'Everything',
-}
 
 const BUCKETS = ['rawSemi', 'finished', 'wip', 'rejected', 'transit'] as const
 type Bucket = (typeof BUCKETS)[number]
@@ -55,13 +63,15 @@ export const inventoryMatrix: ReportDefinition = {
   module: 'inventory',
   title: 'Inventory Matrix — Company & Brands',
   description:
-    'Our own stock as one company and brand by brand: physical, free, reserved, central, WIP, finished goods, rejected and in transit, with values at each brand’s own average, on any date.',
-  filters: [asOnFilter, warehouseFilter, brandFilter, KIND_FILTER],
+    'Which brand owns how much stock, and what it is worth: physical, free, reserved, central, WIP, finished goods, rejected and in transit, each brand’s share at its own average, on any date.',
+  filters: [asOnFilter, brandShareFilter, warehouseFilter, costCentreFilter, categoryFilter, itemKindFilter],
   columns: [
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 14 },
     { key: 'item', label: 'Item', type: 'text', width: 30 },
     { key: 'designNo', label: 'Design No.', type: 'text', width: 12 },
     { key: 'colour', label: 'Colour', type: 'text', width: 12 },
+    // A variant's size (1 Dec 2026).
+    { key: 'size', label: 'Size', type: 'text', width: 8 },
     { key: 'kind', label: 'Kind', type: 'text', width: 14 },
     { key: 'share', label: 'Share', type: 'text', width: 16 },
     { key: 'uom', label: 'UOM', type: 'text', width: 8 },
@@ -95,7 +105,15 @@ export const inventoryMatrix: ReportDefinition = {
     const end = asOnEnd(params)
     const store = params.warehouseId ?? null
     const brand = params.brandId ?? null
-    const kind = params.kind ?? null
+    // Free and reserved are today's: what was held on a past day is not kept.
+    const today = !params.asOn || params.asOn >= new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10)
+    const [kinds, categories, centres] = await Promise.all([loadItemKinds(tx), loadCategories(tx), loadCostCentres(tx)])
+    const inCategory = categories.under(params.categoryId)
+    // A cost centre's stock is what is on its floor, and on the floors of the departments under it.
+    const underCentre = params.departmentId ? centres.under(params.departmentId) : null
+    const floors = underCentre
+      ? (await tx.warehouse.findMany({ where: { departmentId: { in: underCentre } }, select: { id: true } })).map((w) => w.id)
+      : null
 
     // Every balance of our own stock, as at the day, with where it is and what it is.
     const found = await tx.$queryRaw<
@@ -105,6 +123,7 @@ export const inventoryMatrix: ReportDefinition = {
         item: string
         designNo: string | null
         colour: string | null
+        size: string | null
         type: string
         category: string | null
         parent: string | null
@@ -113,15 +132,18 @@ export const inventoryMatrix: ReportDefinition = {
         brand: string | null
         storeKind: string
         storeId: string
+        purpose: string
+        categoryId: string | null
         grade: string
         sized: boolean
         qty: number
         value: number
       }>
     >`
-      SELECT s."itemId", i.code AS "itemCode", i.name AS item, i."designNo", i.color AS colour, i.type::text AS type,
+      SELECT s."itemId", i.code AS "itemCode", i.name AS item, i."designNo", i.color AS colour, i.size, i.type::text AS type,
              c.name AS category, pc.name AS parent, u.symbol AS uom,
-             s."brandId", b.name AS brand, w.kind::text AS "storeKind", w.id AS "storeId", s.grade,
+             s."brandId", b.name AS brand, w.id AS "storeId", s.grade, w.purpose::text AS purpose, i."categoryId",
+             CASE WHEN w."departmentId" IS NOT NULL THEN 'WIP' ELSE w.kind::text END AS "storeKind",
              (s."sizeId" IS NOT NULL) AS sized,
              SUM(s."inQty" - s."outQty")::float8 AS qty,
              SUM((s."inQty" - s."outQty") * COALESCE(s."unitRate", 0))::float8 AS value
@@ -137,7 +159,7 @@ export const inventoryMatrix: ReportDefinition = {
         AND i.type::text <> 'FIXED_ASSET'
         AND (${store}::text IS NULL OR s."warehouseId" = ${store})
         AND (${brand}::text IS NULL OR s."brandId" IS NOT DISTINCT FROM (CASE WHEN ${brand}::text = 'central' THEN NULL ELSE ${brand}::text END))
-      GROUP BY s."itemId", i.code, i.name, i."designNo", i.color, i.type, c.name, pc.name, u.symbol, s."brandId", b.name, w.kind, w.id, s.grade, (s."sizeId" IS NOT NULL)
+      GROUP BY s."itemId", i.code, i.name, i."designNo", i.color, i.size, i.type, i."categoryId", c.name, pc.name, u.symbol, s."brandId", b.name, w.kind, w.id, w.purpose, w."departmentId", s.grade, (s."sizeId" IS NOT NULL)
       HAVING ABS(SUM(s."inQty" - s."outQty")) > 0.0005 OR ABS(SUM((s."inQty" - s."outQty") * COALESCE(s."unitRate", 0))) > 0.005
     `
     // Holds today, by item, store and share: what is reserved inside the shares above.
@@ -155,17 +177,11 @@ export const inventoryMatrix: ReportDefinition = {
         GROUP BY s."itemId", s."warehouseId", s."ownerCustomerId", s."sizeId", s.grade
         HAVING ABS(SUM(s."inQty" - s."outQty")) > 0.0005) x`
 
-    const isFabric = (r: { category: string | null; parent: string | null }) => /fabric/i.test(r.category ?? '') || /fabric/i.test(r.parent ?? '')
-    const isThread = (r: { category: string | null; parent: string | null }) => /thread/i.test(r.category ?? '') || /thread/i.test(r.parent ?? '')
-    const kindOf = (r: { type: string; category: string | null; parent: string | null }) =>
-      r.type === 'FINISHED_GOOD' ? 'Finished goods' : r.type === 'SEMI_FINISHED' ? 'Semi-finished' : isFabric(r) ? 'Fabric' : isThread(r) ? 'Thread' : 'Raw material'
+    const kindOf = (r: { type: string; categoryId: string | null }) => ITEM_KIND_WORDS[kinds.kindOf(r.type, r.categoryId)]
     const wanted = (r: (typeof found)[number]) =>
-      !kind ||
-      (kind === 'FABRIC' && isFabric(r)) ||
-      (kind === 'THREAD' && isThread(r)) ||
-      (kind === 'RAW' && r.type !== 'FINISHED_GOOD' && r.type !== 'SEMI_FINISHED') ||
-      (kind === 'SEMI' && r.type === 'SEMI_FINISHED') ||
-      (kind === 'FG' && r.type === 'FINISHED_GOOD')
+      kinds.wanted(params.kind, kinds.kindOf(r.type, r.categoryId)) &&
+      (!inCategory || (r.categoryId !== null && inCategory.includes(r.categoryId))) &&
+      (!floors || floors.includes(r.storeId))
     const bucketOf = (r: (typeof found)[number]): Bucket =>
       r.storeKind === 'TRANSIT'
         ? 'transit'
@@ -176,7 +192,9 @@ export const inventoryMatrix: ReportDefinition = {
             : r.type === 'FINISHED_GOOD'
               ? 'finished'
               : 'rawSemi'
-    const offers = (r: (typeof found)[number]) => !['QC_HOLD', 'REJECTED', 'SCRAP', 'TRANSIT', 'SAMPLE'].includes(r.storeKind) && r.grade === 'A'
+    // Free to use: first quality in a store goods are issued from: not a floor, a job worker's, a sample store or one that offers nothing.
+    const offers = (r: (typeof found)[number]) =>
+      today && r.grade === 'A' && r.purpose !== 'SAMPLING' && !['QC_HOLD', 'REJECTED', 'SCRAP', 'TRANSIT', 'SAMPLE', 'WIP', 'JOB_WORK'].includes(r.storeKind)
 
     // Rows: one an item and share, everything in it sorted into its buckets.
     type Row = {
@@ -184,6 +202,7 @@ export const inventoryMatrix: ReportDefinition = {
       item: string
       designNo: string
       colour: string
+      size: string
       kind: string
       share: string
       brandId: string | null
@@ -211,6 +230,7 @@ export const inventoryMatrix: ReportDefinition = {
           item: r.item,
           designNo: r.designNo ?? '',
           colour: r.colour ?? '',
+          size: r.size ?? '',
           kind: kindOf(r),
           share: r.brand ?? 'Central',
           brandId: r.brandId,
@@ -249,8 +269,8 @@ export const inventoryMatrix: ReportDefinition = {
       .map((r) => ({
         ...r,
         physical: r3(r.physical),
-        free: r3(r.free),
-        reserved: r3(r.reserved),
+        free: today ? r3(r.free) : null,
+        reserved: today ? r3(r.reserved) : null,
         rawSemi: r3(r.rawSemi),
         finished: r3(r.finished),
         wip: r3(r.wip),
@@ -263,24 +283,33 @@ export const inventoryMatrix: ReportDefinition = {
     const rows = all.slice(0, rowCap).map(({ bucketValue: _b, reservedValue: _r, brandId: _id, ...rest }) => rest)
 
     // Material issued to orders still open, by the share it left: in their cost, not in stock.
-    const issued = await tx.$queryRaw<Array<{ brandId: string | null; value: number }>>`
-      SELECT s."brandId",
+    const issuedRows = await tx.$queryRaw<Array<{ brandId: string | null; type: string; categoryId: string | null; value: number }>>`
+      SELECT s."brandId", i.type::text AS type, i."categoryId",
              SUM(CASE WHEN s."referenceType" = 'MATERIAL_REQUISITION' THEN s."outQty" * COALESCE(s."unitRate", 0) ELSE 0 END
                - CASE WHEN s."referenceType" = 'MR_RETURN' THEN s."inQty" * COALESCE(s."unitRate", 0) ELSE 0 END
                + CASE WHEN s."referenceType" = 'MR_RETURN_CANCELLED' THEN s."outQty" * COALESCE(s."unitRate", 0) ELSE 0 END)::float8 AS value
       FROM ld_erp.stock_ledger s
+      JOIN ld_erp.items i ON i.id = s."itemId"
       JOIN ld_erp.material_requisitions mr ON mr.id = s."referenceId"
       JOIN ld_erp.manufacturing_orders mo ON mo.id = mr."moId"
       WHERE s.ownership::text = 'OWNED' AND s."transactionDate" <= ${end}
         AND s."referenceType" IN ('MATERIAL_REQUISITION', 'MR_RETURN', 'MR_RETURN_CANCELLED')
         AND mo.status::text NOT IN ('COMPLETED', 'CLOSED')
         AND (${store}::text IS NULL OR s."warehouseId" = ${store})
-      GROUP BY s."brandId"`
+        AND (${brand}::text IS NULL OR s."brandId" IS NOT DISTINCT FROM (CASE WHEN ${brand}::text = 'central' THEN NULL ELSE ${brand}::text END))
+        AND (${underCentre === null} OR mr."departmentId" = ANY(${underCentre ?? []}::text[]))
+      GROUP BY s."brandId", i.type, i."categoryId"`
+    // The same item filters as the stock above; a cost centre's is what was issued to it, wherever from.
+    const issued = issuedRows.filter(
+      (i) => kinds.wanted(params.kind, kinds.kindOf(i.type, i.categoryId)) && (!inCategory || (i.categoryId !== null && inCategory.includes(i.categoryId))),
+    )
 
     // The company and each share, in rupees: quantities of different units are never added up.
     const shareNames = new Map<string, string>()
     for (const r of all) shareNames.set(r.brandId ?? '', r.share)
-    for (const i of issued) if (!shareNames.has(i.brandId ?? '')) shareNames.set(i.brandId ?? '', i.brandId ? ((await tx.brand.findUnique({ where: { id: i.brandId }, select: { name: true } }))?.name ?? 'A brand') : 'Central')
+    const unnamed = [...new Set(issued.map((i) => i.brandId).filter((id): id is string => !!id && !shareNames.has(id)))]
+    for (const b of unnamed.length ? await tx.brand.findMany({ where: { id: { in: unnamed } }, select: { id: true, name: true } }) : []) shareNames.set(b.id, b.name)
+    if (issued.some((i) => i.brandId === null) && !shareNames.has('')) shareNames.set('', 'Central')
     const shareKeys = [...shareNames.keys()].sort((a, b) => Number(a !== '') - Number(b !== '') || shareNames.get(a)!.localeCompare(shareNames.get(b)!))
     // As a column heading: central stock said in full, each brand by its name.
     const shareColumns = shareKeys.map((k) => (k === '' ? 'Central stock' : shareNames.get(k)!))
@@ -303,7 +332,7 @@ export const inventoryMatrix: ReportDefinition = {
     for (const r of all) {
       const e = byItem.get(r.itemCode) ?? {
         label: r.item,
-        detail: [r.designNo ? `Design No: ${r.designNo}` : '', r.colour ? `Colour: ${r.colour}` : ''].filter(Boolean).join(' · '),
+        detail: [r.designNo ? `Design No: ${r.designNo}` : '', r.colour ? `Colour: ${r.colour}` : '', r.size ? `Size: ${r.size}` : ''].filter(Boolean).join(' · '),
         code: r.itemCode,
         unit: r.uom,
         cells: new Map<string, { qty: number; value: number }>(),
@@ -356,7 +385,7 @@ export const inventoryMatrix: ReportDefinition = {
           { label: 'Physical stock value', value: all.length ? value : null, format: 'money', basis: 'every share, at its own average' },
           { label: 'Central stock', value: all.length ? central : null, format: 'money', basis: 'for any brand' },
           { label: 'Assigned to brands', value: all.length ? earmarked : null, format: 'money', basis: 'the brands’ shares together' },
-          { label: 'Free to use', value: all.length ? sum(all, (r) => r.freeValue) : null, format: 'money', basis: 'first quality in issuing stores, less holds' },
+          { label: 'Free to use', value: all.length && today ? sum(all, (r) => r.freeValue) : null, format: 'money', basis: today ? 'first quality in issuing stores, less holds' : 'shown for today only' },
           { label: 'WIP on floors', value: all.length ? sum(all, (r) => r.bucketValue.wip) : null, format: 'money', basis: 'process floors and job workers' },
           { label: 'In transit', value: all.length ? sum(all, (r) => r.bucketValue.transit) : null, format: 'money', basis: 'between two stores' },
         ],
@@ -376,7 +405,8 @@ export const inventoryMatrix: ReportDefinition = {
         insights,
         caveats: [
           'Share is whose the stock is: Central for the company’s stock that no brand has yet, or the brand it is assigned to. The shares of a balance always add up to it.',
-          'Physical is all of a share: raw and semi-finished, finished goods, WIP, rejected and held, and in transit. Free and Reserved are within it: free is first quality in a store goods are issued from, less what is held for requisitions.',
+          'Physical is all of a share: raw and semi-finished, finished goods, WIP, rejected and held, and in transit. Free and Reserved are within it: free is first quality in a store goods are issued from (never a process floor, a job worker’s or a sample store), less what is held for requisitions. Both are today’s figures, blank for a past day.',
+          'WIP is stock on a department’s process floor or at a job worker’s. What each cost centre holds and consumed is on the By Cost Centre tab.',
           'Value is at the rate each movement was made at, so each brand’s share keeps its own average; the values add up to the stock the books carry.',
           'Issued to open MOs is material already issued to orders still being made, by the share it left: it is in those orders’ cost, not in stock.',
           "Our own stock only; customers' material is in the Customer Material report. Fixed assets are not stock.",

@@ -4,6 +4,7 @@ import { ITEM_SHADE } from '../../lib/fabric'
 import {
   dateRangeFilters,
   dayRange,
+  itemAndVariants,
   itemFilter,
   ratio,
   round2,
@@ -125,11 +126,13 @@ export const indentAgainstPo: ReportDefinition = {
       status: { not: 'CANCELLED' },
       deletedAt: null,
     }
+    // A parent picked brings every one of its variants.
+    const itemIds = await itemAndVariants(tx, params.itemId)
 
     const where: Prisma.MaterialRequisitionLineWhereInput = {
       fulfilment: 'PURCHASE',
       mr: { status: 'APPROVED', ...(range ? { requestDate: range } : {}) },
-      ...(params.itemId ? { itemId: params.itemId } : {}),
+      ...(itemIds ? { itemId: { in: itemIds } } : {}),
       ...(params.supplierId
         ? { poLines: { some: { po: { ...liveOrder, supplierId: params.supplierId } } } }
         : {}),

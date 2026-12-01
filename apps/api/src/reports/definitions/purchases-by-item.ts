@@ -6,6 +6,7 @@ import {
   dateRangeFilters,
   dayRange,
   distinctLabels,
+  itemAndVariants,
   itemFilter,
   mean,
   round2,
@@ -117,9 +118,11 @@ export const purchasesByItem: ReportDefinition = {
           }
         : {}),
     }
+    // A parent picked brings every one of its variants.
+    const itemIds = await itemAndVariants(tx, params.itemId)
     const where: Prisma.PurchaseInvoiceLineWhereInput = {
       bill: billWhere,
-      ...(params.itemId ? { itemId: params.itemId } : {}),
+      ...(itemIds ? { itemId: { in: itemIds } } : {}),
       ...(params.kind === 'GOODS' ? { grnLineId: { not: null } } : {}),
       ...(params.kind === 'EXPENSE' ? { grnLineId: null } : {}),
     }

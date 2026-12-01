@@ -67,6 +67,7 @@ import {
 import { createPaymentSchema } from '../schemas/payment.schemas'
 import { autoStickers, packDefaults, repackGrnStickers, stickersNote, trimGrnStickers, withdrawStickers } from '../services/stickers.service'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits, packLines, packQtyOf, stockRateOf, toStock } from '../services/unitQuantity.service'
+import { assertNoVariantParents } from '../lib/variants'
 
 const router = Router()
 const MODULE = 'purchase'
@@ -1415,6 +1416,7 @@ router.post('/orders', requirePermission(MODULE, 'create'), async (req: AuthRequ
     if (items.length !== new Set(data.lines.map((l) => l.itemId)).size) {
       throw new AppError('One of those items no longer exists', 400, 'INVALID_ITEM')
     }
+    await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
 
     await assertIndentLines(tx, data.lines)
     const sampleReasons = await assertSampleLines(tx, data.lines, {
@@ -1712,6 +1714,7 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
       })), { saved: before.charges, canOverride: userCan(req.user, 'masters', 'edit') })
 
       await assertIndentLines(tx, data.lines, before.id)
+      await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
       // Each line keeps the sample it buys for, checked again against what
       // the sample still needs from orders other than this one.
       const sampleReasons = await assertSampleLines(tx, data.lines, {
@@ -5569,6 +5572,8 @@ export async function bookBill(
   const billDate = data.billDate ?? new Date()
   await assertLineTagsInUse(tx, data.lines)
   await assertExpenseDepartments(tx, data.lines, !!data.legacyImport)
+  // Billed by colour and size, as it was ordered and received.
+  await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
 
   // The same supplier bill booked twice claims the input credit twice. The
   // unique index is the real guard; this is the message the clerk should see
@@ -5964,6 +5969,8 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
       }))
     await assertLineTagsInUse(tx, lines)
     await assertExpenseDepartments(tx, lines, before.legacyImport)
+    // A line added on a parent is refused; one the bill already had stays editable.
+    await assertNoVariantParents(tx, lines.map((l) => l.itemId).filter((id) => !before.lines.some((b) => b.itemId === id)))
     const { packed, stockLines } = await packBillLines(tx, lines)
 
     const supplierInvoiceNo =

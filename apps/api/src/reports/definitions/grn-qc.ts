@@ -5,6 +5,7 @@ import {
   byMonth,
   dateRangeFilters,
   dayRange,
+  itemAndVariants,
   itemFilter,
   ratio,
   round2,
@@ -40,11 +41,13 @@ const DAY = 86_400_000
 async function qcRows({ tx, params, rowCap }: ReportContext) {
   const range = dayRange(params)
   const contains = (v: string) => ({ contains: v, mode: 'insensitive' as const })
+  // A parent picked brings every one of its variants.
+  const itemIds = await itemAndVariants(tx, params.itemId)
   // Supplier and item both narrow the receipt, so they share one clause —
   // two `grn` keys spread side by side would leave only the second.
   const grnWhere: Prisma.GRNWhereInput = {
     ...(params.supplierId ? { po: { supplierId: params.supplierId } } : {}),
-    ...(params.itemId ? { lines: { some: { itemId: params.itemId } } } : {}),
+    ...(itemIds ? { lines: { some: { itemId: { in: itemIds } } } } : {}),
   }
   const where: Prisma.InwardQCWhereInput = {
     ...(range ? { inspectionDate: range } : {}),
@@ -186,7 +189,7 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
           status,
         }
       })
-      .filter((r) => !params.itemId || r.itemId === params.itemId)
+      .filter((r) => !itemIds || itemIds.includes(r.itemId))
   })
 
   return { rows, totalRows }

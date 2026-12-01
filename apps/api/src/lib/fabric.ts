@@ -26,6 +26,7 @@ export const isFabricCategory = (c: { name: string; parent?: { name: string } | 
 
 const THREAD = /thread/i
 
+
 /**
  * Whether a category (or the one above it) is a Thread category (27 Nov
  * 2026). Thread is set up one colour per item, like fabric, but has no
@@ -64,15 +65,44 @@ export async function assertInHouseBrand(tx: Tx, brandId: string | null | undefi
  * `styleId` is there so a finished good, whose colour is already in its name,
  * is left alone. Raw SQL selects the same:
  * `i."designNo", CASE WHEN i."styleId" IS NULL THEN i.color END AS colour`.
+ *
+ * `parameterValues` (1 Dec 2026): a variant's values for any parameter other
+ * than Colour and Size — a fabric's Width — which live only in the Parameter
+ * Master, not in a column of the item. Colour and Size are left out here,
+ * since `color` and `size` already carry them.
  */
-export const ITEM_SHADE = { designNo: true, color: true, styleId: true } as const
+export const ITEM_SHADE = {
+  designNo: true,
+  color: true,
+  size: true,
+  styleId: true,
+  parameterValues: {
+    where: { parameter: { code: { notIn: ['COLOUR', 'SIZE'] as string[] } } },
+    orderBy: { parameter: { sortOrder: 'asc' } },
+    select: { parameter: { select: { name: true } }, value: { select: { name: true } } },
+  },
+} as const satisfies Prisma.ItemSelect
+
+/** A variant's other parameters, as ITEM_SHADE selects them: Width 58 inch. */
+export type ShadeParameters = ReadonlyArray<{ parameter: { name: string }; value: { name: string } }> | null | undefined
 
 /**
- * "Design No: 120 · Colour: Navy"; a thread "Colour: White"; '' for anything
- * else. Exactly as typed in the Items master. The same words as the web's
- * itemShade (apps/web/src/lib/items.ts), for reports, exports and trace text.
+ * "Design No: 120 · Colour: Navy"; a thread "Colour: White"; a button
+ * "Colour: Black · Size: 24L"; a fabric variant "Colour: Navy · Width: 58 inch";
+ * '' for anything else. Exactly as typed in the Items master. The same words
+ * as the web's itemShade (apps/web/src/lib/items.ts), for reports, exports and
+ * trace text.
  */
-export function itemShadeText(i: { designNo?: string | null; color?: string | null; styleId?: string | null } | null | undefined): string {
+export function itemShadeText(
+  i: { designNo?: string | null; color?: string | null; size?: string | null; styleId?: string | null; parameterValues?: ShadeParameters } | null | undefined,
+): string {
   if (!i || i.styleId) return ''
-  return [i.designNo ? `Design No: ${i.designNo}` : null, i.color ? `Colour: ${i.color}` : null].filter(Boolean).join(' · ')
+  return [
+    i.designNo ? `Design No: ${i.designNo}` : null,
+    i.color ? `Colour: ${i.color}` : null,
+    i.size ? `Size: ${i.size}` : null,
+    ...(i.parameterValues ?? []).map((p) => `${p.parameter.name}: ${p.value.name}`),
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }

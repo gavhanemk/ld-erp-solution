@@ -24,6 +24,11 @@ type Status = keyof typeof STATUS
  * stock will be once both land. An item is flagged on that projected figure,
  * not on the shelf alone — fifty metres short means nothing if a hundred are
  * arriving on Monday.
+ *
+ * 30 Nov 2026: on hand is stock that can be issued — first quality, our own,
+ * in a store goods are issued from. Rejected stock, work on a process floor,
+ * goods at a job worker's, on the road or in a sample store used to count,
+ * which made the suggested buying too low. Fixed assets are not reordered.
  */
 export const reorderStatus: ReportDefinition = {
   id: 'reorder-status',
@@ -77,7 +82,7 @@ export const reorderStatus: ReportDefinition = {
     const store = params.warehouseId
 
     const catalogue = await tx.item.findMany({
-      where: { isActive: true, ...(catIds ? { categoryId: { in: catIds } } : {}) },
+      where: { isActive: true, type: { not: 'FIXED_ASSET' }, ...(catIds ? { categoryId: { in: catIds } } : {}) },
       select: {
         id: true, code: true, name: true, categoryId: true, ...ITEM_SHADE,
         reorderLevel: true, minStock: true, maxStock: true, standardRate: true,
@@ -87,11 +92,15 @@ export const reorderStatus: ReportDefinition = {
     const ids = catalogue.map((i) => i.id)
 
     const [stock, reserved, wanted, ordered] = await Promise.all([
-      tx.stockLedger.groupBy({
-        by: ['itemId'],
-        where: { itemId: { in: ids }, ownership: 'OWNED', ...(store ? { warehouseId: store } : {}) },
-        _sum: { inQty: true, outQty: true },
-      }),
+      // What can be issued: first quality, our own, in a store goods are issued from.
+      tx.$queryRaw<Array<{ itemId: string; qty: number }>>`
+        SELECT s."itemId", SUM(s."inQty" - s."outQty")::float8 AS qty
+        FROM ld_erp.stock_ledger s JOIN ld_erp.warehouses w ON w.id = s."warehouseId"
+        WHERE s."itemId" = ANY(${ids}::text[]) AND s.ownership::text = 'OWNED' AND s.grade = 'A'
+          AND w.purpose::text <> 'SAMPLING' AND w."departmentId" IS NULL
+          AND w.kind::text NOT IN ('QC_HOLD', 'REJECTED', 'SCRAP', 'TRANSIT', 'SAMPLE', 'WIP', 'JOB_WORK')
+          AND (${store ?? null}::text IS NULL OR s."warehouseId" = ${store ?? null})
+        GROUP BY s."itemId"`,
       tx.stockReservation.groupBy({
         by: ['itemId'],
         where: { itemId: { in: ids }, status: 'ACTIVE', ...(store ? { warehouseId: store } : {}) },
@@ -117,7 +126,7 @@ export const reorderStatus: ReportDefinition = {
     const values = await tx.$queryRaw<Array<{ itemId: string; qty: number; value: number }>>`
       SELECT "itemId", SUM("inQty" - "outQty")::float8 AS qty,
              SUM(("inQty" - "outQty") * COALESCE("unitRate", 0))::float8 AS value
-      FROM ld_erp.stock_ledger WHERE ownership = 'OWNED' GROUP BY "itemId"`
+      FROM ld_erp.stock_ledger WHERE ownership = 'OWNED' AND "itemId" = ANY(${ids}::text[]) GROUP BY "itemId"`
     const avgRate = new Map(values.map((v) => [v.itemId, v.qty > 0 ? v.value / v.qty : 0]))
 
     const sum = <T>(list: T[], id: (t: T) => string, n: (t: T) => number) => {
@@ -125,7 +134,7 @@ export const reorderStatus: ReportDefinition = {
       for (const x of list) m.set(id(x), (m.get(id(x)) ?? 0) + n(x))
       return m
     }
-    const onHandOf = new Map(stock.map((s) => [s.itemId, Number(s._sum.inQty ?? 0) - Number(s._sum.outQty ?? 0)]))
+    const onHandOf = new Map(stock.map((s) => [s.itemId, Number(s.qty)]))
     const reservedOf = new Map(reserved.map((s) => [s.itemId, Number(s._sum.qty ?? 0)]))
     const wantedOf = sum(wanted, (w) => w.itemId, (w) => Math.max(0, Number(w.requestedQty) - Number(w.issuedQty)))
     const orderedOf = sum(ordered, (o) => o.itemId, (o) => Number(o.pendingQty))
@@ -237,7 +246,8 @@ export const reorderStatus: ReportDefinition = {
         ).filter((p) => p.points.some((x) => x.value > 0)),
         insights,
         caveats: [
-          'Projected = on hand − still wanted on open requisitions + pending on sent purchase orders. Draft orders are not counted.',
+          'On hand is stock that can be issued: first quality, our own, in a store goods are issued from — not rejected or held stock, work on a process floor, goods at a job worker’s, on the road or in a sample store.',
+          'Projected = on hand − still wanted on open requisitions + pending on sent purchase orders. Draft orders are not counted. Reserved stock is inside on hand and is held for those same requisitions, so it is not taken off twice.',
           'The suggestion fills up to the maximum, or back to the reorder level where no maximum is set. Check it against lead time and pack sizes.',
           "Our own stock only; customers' material cannot be issued for our orders.",
           params.warehouseId ? 'Stock, reservations and requisitions are for the chosen store only; orders are for the whole mill.' : 'All stores together.',

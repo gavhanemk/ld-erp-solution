@@ -3,6 +3,7 @@ import type { Exception, Panel, ReportDefinition } from '../types'
 import {
   byMonth,
   dateRangeFilters,
+  itemAndVariants,
   itemFilter,
   mean,
   round2,
@@ -129,7 +130,8 @@ export const noteRegister: ReportDefinition = {
   register: { noun: { one: 'note', many: 'notes' } },
 
   async run({ tx, params, rowCap }) {
-    const where = noteWhere(params, params.type as PurchaseAdjustmentDoc | undefined)
+    // A parent picked in the Item filter brings every one of its variants.
+    const where = noteWhere(params, params.type as PurchaseAdjustmentDoc | undefined, await itemAndVariants(tx, params.itemId))
 
     const totalRows = await tx.purchaseNote.count({ where })
     const notes = await tx.purchaseNote.findMany({

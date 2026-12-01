@@ -28,6 +28,8 @@ interface ReportSummary {
   description: string
   filters: Array<{ key: string; label: string; type: string }>
   columns: Array<{ key: string; label: string }>
+  /** A report made of tabs: named on its card. */
+  sections?: Array<{ key: string; label: string }>
 }
 
 
@@ -81,7 +83,7 @@ export default function ReportsPage() {
         <div>
           <h1 className="page-title">Reports</h1>
           <p className="page-subtitle hidden sm:block">
-            Each one opens on a dashboard, and exports to Excel with the charts built in
+            Each opens on its full report, ready to print or export to Excel; the Summary tab has the key figures
           </p>
         </div>
         <button className="btn-ghost" onClick={() => void load()} disabled={loading}>
@@ -170,10 +172,20 @@ export default function ReportsPage() {
                           <p className="text-muted-foreground mt-1 text-xs leading-snug">
                             {r.description}
                           </p>
-                          <p className="text-muted-foreground mt-2 text-[11px]">
-                            {r.columns.length} columns
-                            {r.filters.length > 0 && ` · ${r.filters.length} filters`}
-                          </p>
+                          {r.sections && r.sections.length > 1 ? (
+                            <p className="mt-2 flex flex-wrap gap-1">
+                              {r.sections.map((s) => (
+                                <span key={s.key} className="border-border text-muted-foreground rounded border px-1.5 py-px text-[11px]">
+                                  {s.label}
+                                </span>
+                              ))}
+                            </p>
+                          ) : (
+                            <p className="text-muted-foreground mt-2 text-[11px]">
+                              {r.columns.length} columns
+                              {r.filters.length > 0 && ` · ${r.filters.length} filters`}
+                            </p>
+                          )}
                         </div>
                       </div>
                     </Link>

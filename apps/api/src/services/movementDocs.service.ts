@@ -165,6 +165,31 @@ export const DOCUMENT_LABEL: Record<string, string> = {
   STOCK_REALLOCATION: 'Brand stock: assign, move or return',
 }
 
+/**
+ * Where a movement's document prints, by the record the ledger row names —
+ * the same printed copy its own screen opens, so a report's document number
+ * opens the document (30 Nov 2026). Only where the page takes that very
+ * record; anything else has no link rather than a wrong one.
+ */
+const PRINTED: Array<[string[], string]> = [
+  [['GRN', 'GRN_EDITED', 'GRN_CANCELLED'], 'goods-receipt'],
+  [['PurchaseReturn', 'PURCHASE_RETURN_CANCELLED'], 'purchase-return'],
+  [['PurchaseNote'], 'purchase-note'],
+  [['CUSTOMER_GRN', 'CUSTOMER_GRN_CANCELLED', 'CUSTOMER_GRN_RELEASE'], 'customer-grn'],
+  [['CUSTOMER_RETURN', 'CUSTOMER_RETURN_CANCELLED'], 'customer-return'],
+  [['JOB_WORK_CHALLAN', 'JOB_WORK_CHALLAN_CANCELLED'], 'job-work'],
+  [['STOCK_TRANSFER', 'STOCK_TRANSFER_CANCELLED', 'STOCK_TRANSFER_RECEIVED', 'STOCK_TRANSFER_RETURNED', 'STOCK_TRANSFER_LOST'], 'stock-transfer'],
+  [['MATERIAL_REQUISITION', 'MR_RETURN', 'MR_RETURN_CANCELLED'], 'material-issue'],
+  [['CUTTING', 'CUTTING_CANCEL'], 'cutting'],
+  [['DELIVERY_CHALLAN', 'DELIVERY_CHALLAN_CANCEL'], 'delivery-challan'],
+  [['CREDIT_NOTE', 'CREDIT_NOTE_CANCEL'], 'credit-note'],
+]
+export function documentHref(type: string | null, id: string | null): string | null {
+  if (!type || !id) return null
+  const page = PRINTED.find(([types]) => types.includes(type) || (types[0] === 'PurchaseNote' && type.startsWith('PurchaseNote')))?.[1]
+  return page ? `/print/${page}/${id}` : null
+}
+
 export const documentLabel = (t: string | null) =>
   t ? (DOCUMENT_LABEL[t] ?? t.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase())) : 'No document'
 

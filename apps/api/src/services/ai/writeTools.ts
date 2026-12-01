@@ -9,6 +9,8 @@ import { groupOfCategory, typeMismatchMessage } from '../itemGroups.service'
 import { logger } from '../../utils/logger'
 import { AppError } from '../../middleware/errorHandler'
 import { assertGeneralStores } from '../../lib/sampleStore'
+import { ITEM_SHADE, itemShadeText } from '../../lib/fabric'
+import { assertNoVariantParents, pickAVariantText, variantParentsAmong } from '../../lib/variants'
 import { approveSalesOrder, rejectSalesOrder } from '../salesOrder.service'
 import {
   createCustomerSchema,
@@ -360,14 +362,32 @@ async function findParty(kind: PartyKind, needle: string) {
   return one(rows, needle, kind)
 }
 
-async function findItem(needle: string) {
+/**
+ * An item by name or code, with its colour and size beside its name, so two
+ * variants of one button read apart. A code typed in full is that item, even
+ * though its variants' codes start with it. For a document that leads to
+ * stock (`stockable`), a parent is passed over — its variants hold the stock,
+ * as the screens' stockable pickers do — and named with them when it is all
+ * that matched.
+ */
+async function findItem(needle: string, opts: { stockable?: boolean } = {}) {
   const words = needle.trim().split(/\s+/).filter(Boolean)
+  const match = { OR: [{ code: like(needle) }, { AND: words.map((w) => ({ name: like(w) })) }] }
   const rows = await prisma.item.findMany({
-    where: { OR: [{ code: like(needle) }, { AND: words.map((w) => ({ name: like(w) })) }] },
-    select: { id: true, name: true, code: true },
+    where: opts.stockable ? { ...match, variants: { none: {} } } : match,
+    select: { id: true, name: true, code: true, ...ITEM_SHADE },
     take: 5,
   })
-  return one(rows, needle, 'item')
+  if (!rows.length && opts.stockable) {
+    const parents = await variantParentsAmong(prisma, (await prisma.item.findMany({ where: match, select: { id: true }, take: 2 })).map((p) => p.id))
+    if (parents.size === 1) throw new Error(pickAVariantText([...parents.values()][0]))
+  }
+  const shown = rows.map((r) => {
+    const shade = itemShadeText(r)
+    return { id: r.id, code: r.code, name: shade ? `${r.name} (${shade})` : r.name }
+  })
+  const exact = shown.filter((r) => r.code.toLowerCase() === needle.trim().toLowerCase())
+  return exact.length === 1 ? exact[0] : one(shown, needle, 'item')
 }
 
 async function auditWrite(
@@ -954,7 +974,8 @@ const WRITES: WriteDefinition[] = [
         if (!match) throw new Error(`Could not read "${chunk}". Write it as "item x quantity".`)
         const qty = Number(match[2])
         if (!(qty > 0)) throw new Error(`"${chunk}" has no quantity.`)
-        const item = await findItem(match[1].trim())
+        // Asked for by colour and size: a parent holds no stock to issue.
+        const item = await findItem(match[1].trim(), { stockable: true })
         lines.push({ itemId: item.id, name: item.name, code: item.code, qty })
       }
       // Said before anything is confirmed: no 2.5 cartons, the same rule as the screen.
@@ -990,6 +1011,8 @@ const WRITES: WriteDefinition[] = [
           'Ask for material from a general store; Sampling issues what it bought itself.',
         )
         await assertQtyFitsUnits(tx, lines.map((l) => ({ itemId: l.itemId, qty: l.qty, what: 'Asked for' })))
+        // An item given variants between the preview and the yes is refused here.
+        await assertNoVariantParents(tx, lines.map((l) => l.itemId))
         const mrNumber = await nextDocumentNumber(tx, 'MR')
         return tx.materialRequisition.create({
           data: {

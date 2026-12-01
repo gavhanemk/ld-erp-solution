@@ -12,9 +12,9 @@ import { similarRoutings } from '../services/routingSimilarity.service'
 import { styleOrderStages } from '../services/styleOrders.service'
 import { routingsByStyle } from '../services/routingOverview.service'
 import { deletedRoutings, restoreRouting } from '../services/routingRestore.service'
-import { buildTemplate, planImport, readSheet, runImport } from '../services/itemImport.service'
+import { buildTemplate, itemWorkbook, newCounts, planImport, readSheet, runImport } from '../services/itemImport.service'
 import * as categoryImport from '../services/categoryImport.service'
-import { categoryGroupOnSave, itemGroupTree } from '../services/itemGroups.service'
+import { categoryGroupOnSave, groupOfCategory, itemGroupTree } from '../services/itemGroups.service'
 import * as styleImport from '../services/styleImport.service'
 import * as customerImport from '../services/customerImport.service'
 import * as supplierImport from '../services/supplierImport.service'
@@ -26,7 +26,8 @@ import { findHsn, loadHsnIndex, withHsnRates } from '../lib/hsn'
 import { hsnUses } from '../lib/hsnUses'
 import { AppError } from '../middleware/errorHandler'
 import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
-import { itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS } from '../lib/itemMaster'
+import { itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS } from '../lib/itemMaster'
+import { assertNoVariantParents, ensureStandardParameters, followValueName, makeVariants, parametersOfCategory, variantsOf } from '../lib/variants'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { styleInDevelopment } from '../lib/styleStage'
 import {
@@ -769,9 +770,12 @@ router.post('/items/import', requirePermission(MODULE, 'create'), async (req: Au
     )
   }
 
+  // A new parent is one new item however many of its colours and sizes the sheet has; they are its variants.
+  const counts = newCounts(plans)
   const summary = {
     rows: plans.length,
-    newItems: new Set(plans.filter((p) => p.plan.item === 'new').map((p) => p.itemKey)).size,
+    newItems: counts.items,
+    newVariants: counts.variants,
     existingItems: new Set(plans.filter((p) => p.plan.item === 'existing' && !p.plan.skipped).map((p) => p.itemKey)).size,
     skipped: plans.filter((p) => p.plan.skipped).length,
     stockLines: plans.filter((p) => p.stock).length,
@@ -789,14 +793,17 @@ router.post('/items/import', requirePermission(MODULE, 'create'), async (req: Au
     action: 'CREATE',
     entityType: 'ItemImport',
     entityId: done.reference,
-    after: { fileName, created: done.created, stockLines: done.stockLines, packsSet: done.packsSet },
+    after: { fileName, created: done.created, variants: done.variants, stockLines: done.stockLines, packsSet: done.packsSet },
   })
+  const items = done.created.length - done.variants
   res.status(201).json({
     success: true,
-    message: `Imported ${done.created.length} new ${done.created.length === 1 ? 'item' : 'items'}${
-      done.stockLines ? ` and ${done.stockLines} ${done.stockLines === 1 ? 'line' : 'lines'} of opening stock` : ''
-    }${done.packsSet ? `. How ${done.packsSet} ${done.packsSet === 1 ? 'item comes' : 'items come'} packed is set` : ''}.`,
-    data: { summary, created: done.created, stockLines: done.stockLines, packsSet: done.packsSet },
+    message: `Imported ${items} new ${items === 1 ? 'item' : 'items'}${
+      done.variants ? `, ${done.variants} new ${done.variants === 1 ? 'variant' : 'variants'} (colours and sizes)` : ''
+    }${done.stockLines ? ` and ${done.stockLines} ${done.stockLines === 1 ? 'line' : 'lines'} of opening stock` : ''}${
+      done.packsSet ? `. How ${done.packsSet} ${done.packsSet === 1 ? 'item comes' : 'items come'} packed is set` : ''
+    }.`,
+    data: { summary, created: done.created, variants: done.variants, stockLines: done.stockLines, packsSet: done.packsSet },
   })
 })
 
@@ -808,6 +815,208 @@ router.post('/items/import', requirePermission(MODULE, 'create'), async (req: Au
 router.get('/items/groups', requirePermission(MODULE, 'view'), async (req, res) => {
   const data = await itemGroupTree({ activeOnly: req.query.active === 'true' })
   res.json({ success: true, data })
+})
+
+// ─────────────────────────────────────────────────────────────
+// The Parameter Master and item variants (30 Nov 2026, lib/variants)
+// ─────────────────────────────────────────────────────────────
+
+const parameterBody = z.object({
+  name: z.string().trim().min(1, 'Give it a name').max(40),
+  code: z.string().trim().min(1, 'Give it a code').max(20).regex(/^[A-Za-z0-9]+$/, 'Letters and numbers only'),
+})
+const valueBody = z.object({
+  name: z.string().trim().min(1, 'Give it a name').max(50),
+  // Goes into each variant's code (BUT-005/BK-24L): short, no spaces or slashes.
+  code: z.string().trim().min(1, 'Give it a code').max(12).regex(/^[A-Za-z0-9.]+$/, 'Letters, numbers and a dot only'),
+  sortOrder: z.coerce.number().int().min(0).max(9999).optional(),
+})
+
+/** Every parameter and its values, with how many items carry each: the Parameter Master's page. */
+router.get('/parameters', requirePermission(MODULE, 'view'), async (_req, res) => {
+  await ensureStandardParameters()
+  const parameters = await prisma.parameter.findMany({
+    orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+    include: {
+      values: { orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], include: { _count: { select: { items: true } } } },
+      categories: { select: { category: { select: { id: true, name: true } } } },
+    },
+  })
+  res.json({
+    success: true,
+    data: parameters.map((p) => ({
+      id: p.id,
+      name: p.name,
+      code: p.code,
+      isActive: p.isActive,
+      categories: p.categories.map((c) => c.category),
+      values: p.values.map((v) => ({ id: v.id, name: v.name, code: v.code, sortOrder: v.sortOrder, isActive: v.isActive, items: v._count.items })),
+    })),
+  })
+})
+
+router.post('/parameters', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const body = parameterBody.parse(req.body ?? {})
+  const code = body.code.toUpperCase()
+  const clash = await prisma.parameter.findFirst({ where: { OR: [{ name: { equals: body.name, mode: 'insensitive' } }, { code }] } })
+  if (clash) throw new AppError(`There is a parameter called ${clash.name} (${clash.code}) already.`, 409, 'DUPLICATE')
+  // After the ones already there (Colour, Size…), never ahead of them.
+  const last = await prisma.parameter.aggregate({ _max: { sortOrder: true } })
+  const made = await prisma.parameter.create({ data: { name: body.name, code, sortOrder: (last._max.sortOrder ?? 0) + 1 } })
+  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'Parameter', entityId: made.id, after: made })
+  res.status(201).json({ success: true, message: `${made.name} added.`, data: made })
+})
+
+router.patch('/parameters/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const body = z.object({ name: z.string().trim().min(1).max(40).optional(), isActive: z.boolean().optional() }).parse(req.body ?? {})
+  const before = await prisma.parameter.findUnique({ where: { id: req.params.id } })
+  if (!before) throw new AppError('That parameter does not exist.', 404, 'NOT_FOUND')
+  if (body.name) {
+    const clash = await prisma.parameter.findFirst({ where: { name: { equals: body.name, mode: 'insensitive' }, NOT: { id: before.id } } })
+    if (clash) throw new AppError(`There is a parameter called ${clash.name} already.`, 409, 'DUPLICATE')
+  }
+  const after = await prisma.parameter.update({ where: { id: before.id }, data: body })
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'Parameter', entityId: after.id, before, after })
+  res.json({ success: true, message: `${after.name} saved.`, data: after })
+})
+
+router.post('/parameters/:id/values', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const body = valueBody.parse(req.body ?? {})
+  const parameter = await prisma.parameter.findUnique({ where: { id: req.params.id }, include: { _count: { select: { values: true } } } })
+  if (!parameter) throw new AppError('That parameter does not exist.', 404, 'NOT_FOUND')
+  const code = body.code.toUpperCase()
+  const clash = await prisma.parameterValue.findFirst({
+    where: { parameterId: parameter.id, OR: [{ name: { equals: body.name, mode: 'insensitive' } }, { code: { equals: code, mode: 'insensitive' } }] },
+  })
+  if (clash) throw new AppError(`${parameter.name} has ${clash.name} (${clash.code}) already.`, 409, 'DUPLICATE')
+  const made = await prisma.parameterValue.create({
+    data: { parameterId: parameter.id, name: body.name, code, sortOrder: body.sortOrder ?? (parameter._count.values + 1) * 10 },
+  })
+  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'ParameterValue', entityId: made.id, after: made })
+  res.status(201).json({ success: true, message: `${made.name} (${made.code}) added to ${parameter.name}.`, data: made })
+})
+
+/*
+ * The values of each parameter as a master list (1 Dec 2026), for the
+ * Parameters page: searched, sorted and paged like every other master, added
+ * and edited in the standard form, switched off rather than deleted while
+ * variants carry them.
+ *
+ * A new name shows on the variants made with it; a new code is for variants
+ * made from now on — the codes already given out stay, as a code is quoted on
+ * papers that are already printed. A value never used can be deleted; one
+ * that variants carry stays, switched off, so their history keeps it.
+ */
+const valueClash = async (parameterId: string, field: 'name' | 'code', value: string, exceptId?: string) => {
+  const clash = await prisma.parameterValue.findFirst({
+    where: { parameterId, [field]: { equals: value, mode: 'insensitive' }, ...(exceptId ? { NOT: { id: exceptId } } : {}) },
+    include: { parameter: { select: { name: true } } },
+  })
+  if (clash) {
+    const off = clash.isActive ? '' : ' (switched off: edit it and tick Active to use it again)'
+    throw new ZodError([{ code: 'custom', path: [field], message: `${clash.parameter.name} has ${clash.name} (${clash.code}) already${off}.` }])
+  }
+}
+
+router.use(
+  '/parameter-values',
+  crudRouter({
+    model: 'parameterValue',
+    module: MODULE,
+    entityType: 'ParameterValue',
+    createSchema: valueBody.extend({ parameterId: z.string().min(1, 'Pick the parameter'), isActive: z.boolean().optional() }),
+    updateSchema: valueBody.partial().extend({ parameterId: z.string().optional(), isActive: z.boolean().optional() }),
+    searchFields: ['name', 'code'],
+    sortableFields: ['sortOrder', 'name', 'code', 'createdAt'],
+    defaultSort: { field: 'sortOrder', order: 'asc' },
+    filters: { parameterId: { where: (v) => ({ parameterId: { in: v } }) } },
+    include: { _count: { select: { items: true } } },
+    // A value variants carry is never deleted: switched off, they keep it.
+    permanentDelete: { items: { one: 'variant', many: 'variants', then: 'refuse' } },
+    beforeSave: async (data, before) => {
+      const parameterId = String(before?.parameterId ?? data.parameterId ?? '')
+      if (before && data.parameterId && data.parameterId !== before.parameterId) {
+        throw new ZodError([{ code: 'custom', path: ['parameterId'], message: 'A value stays with its parameter. Add it to the other one as a new value instead.' }])
+      }
+      const parameter = await prisma.parameter.findUnique({ where: { id: parameterId }, include: { _count: { select: { values: true } } } })
+      if (!parameter) throw new ZodError([{ code: 'custom', path: ['parameterId'], message: 'Pick the parameter' }])
+      const out: Record<string, unknown> = { ...data }
+      delete out.parameterId
+      if (typeof out.code === 'string') out.code = out.code.toUpperCase()
+      if (typeof out.name === 'string' && (!before || out.name.toLowerCase() !== String(before.name).toLowerCase())) await valueClash(parameterId, 'name', out.name, before?.id as string | undefined)
+      if (typeof out.code === 'string' && (!before || out.code !== String(before.code).toUpperCase())) await valueClash(parameterId, 'code', out.code, before?.id as string | undefined)
+      if (!before) {
+        out.parameterId = parameterId
+        if (out.sortOrder === undefined) out.sortOrder = (parameter._count.values + 1) * 10
+      }
+      return { data: out }
+    },
+    afterSave: async (saved, _input, before) => {
+      if (before && saved.name !== before.name) await followValueName(prisma, saved.id)
+    },
+  }),
+)
+
+/** The parameters a category's items come in: its own, and what it takes from its main category. */
+router.get('/item-categories/:id/parameters', requirePermission(MODULE, 'view'), async (req, res) => {
+  const cat = await prisma.itemCategory.findUnique({
+    where: { id: req.params.id },
+    select: { id: true, name: true, parentId: true, parameters: { orderBy: { sortOrder: 'asc' }, select: { parameterId: true } } },
+  })
+  if (!cat) throw new AppError('That category does not exist.', 404, 'NOT_FOUND')
+  res.json({ success: true, data: { own: cat.parameters.map((p) => p.parameterId), effective: await parametersOfCategory(prisma, cat.id) } })
+})
+
+/**
+ * Sets the parameters a category's items come in, in the order given. A
+ * parameter its items' variants already vary by stays: removing it would
+ * leave them with a colour or size nobody can pick again.
+ */
+router.patch('/item-categories/:id/parameters', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const body = z.object({ parameterIds: z.array(z.string().min(1)).max(10) }).parse(req.body ?? {})
+  const cat = await prisma.itemCategory.findUnique({ where: { id: req.params.id }, include: { parameters: true } })
+  if (!cat) throw new AppError('That category does not exist.', 404, 'NOT_FOUND')
+  const ids = [...new Set(body.parameterIds)]
+  // Bought materials only: a finished good's colours and sizes come from its style, and a
+  // fixed asset or semi-finished piece is never bought by colour and size.
+  if (ids.length && (await groupOfCategory(cat.id))?.group !== 'RAW_MATERIALS') {
+    throw new AppError('Colours and sizes are set on Raw Materials categories only.', 400, 'PARAMETERS_RAW_ONLY')
+  }
+  const known = await prisma.parameter.count({ where: { id: { in: ids } } })
+  if (known !== ids.length) throw new AppError('One of those parameters no longer exists.', 400, 'BAD_PARAMETER')
+  const dropped = cat.parameters.map((p) => p.parameterId).filter((id) => !ids.includes(id))
+  if (dropped.length) {
+    // Its own items, and a main category's subcategories that take its colours and sizes,
+    // having none of their own; one with its own keeps them whatever its main has.
+    const inUse = await prisma.itemParameterValue.findFirst({
+      where: { parameterId: { in: dropped }, item: { OR: [{ categoryId: cat.id }, { category: { parentId: cat.id, parameters: { none: {} } } }] } },
+      select: { parameter: { select: { name: true } } },
+    })
+    if (inUse) throw new AppError(`Items in ${cat.name} already have variants by ${inUse.parameter.name.toLowerCase()}, so it stays.`, 409, 'PARAMETER_IN_USE')
+  }
+  await prisma.$transaction([
+    prisma.itemCategoryParameter.deleteMany({ where: { categoryId: cat.id } }),
+    prisma.itemCategoryParameter.createMany({ data: ids.map((parameterId, i) => ({ categoryId: cat.id, parameterId, sortOrder: i })) }),
+  ])
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ItemCategory', entityId: cat.id, before: { parameters: cat.parameters.map((p) => p.parameterId) }, after: { parameters: ids } })
+  res.json({ success: true, message: `${cat.name}: parameters saved.`, data: { own: ids, effective: await parametersOfCategory(prisma, cat.id) } })
+})
+
+/** A parent's Variants window: the values it may take, and the variants it has, with their stock. */
+router.get('/items/:id/variants', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await variantsOf(prisma, req.params.id) })
+})
+
+/** Makes a parent's variants for the values ticked: one per combination, any it already has left alone. */
+router.post('/items/:id/variants', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const body = z.object({ values: z.record(z.array(z.string().min(1)).max(200)) }).parse(req.body ?? {})
+  const out = await makeVariants(req.params.id, body.values)
+  for (const v of out.made) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'Item', entityId: v.id, after: { ...v, parentItemId: out.parent.id } })
+  const said = [
+    out.made.length ? `${out.made.length} ${out.made.length === 1 ? 'variant' : 'variants'} made` : null,
+    out.already.length ? `${out.already.length} already there` : null,
+  ].filter(Boolean)
+  res.status(out.made.length ? 201 : 200).json({ success: true, message: `${out.parent.code}: ${said.join(', ')}.`, data: { ...out, ...(await variantsOf(prisma, out.parent.id)) } })
 })
 
 router.use(
@@ -833,6 +1042,7 @@ router.use(
       'hsnCode',
       'designNo',
       'color',
+      'size',
       'category.name',
       'category.parent.name',
       'department.name',
@@ -857,6 +1067,15 @@ router.use(
       group: {
         where: (v) => ({ category: { itemGroup: { in: v.filter((g) => ITEM_GROUPS.has(g)) as ItemGroup[] } } }),
       },
+      /*
+       * Variants (30 Nov 2026, lib/variants). `stockable=true`: what stock can
+       * be booked to — every item but a parent with variants, whose stock is
+       * its variants'. `parentItemId`: one parent's variants. `variants=false`:
+       * parents and plain items only, the variants folded under them.
+       */
+      stockable: { where: (v) => (v.includes('true') ? { variants: { none: {} } } : {}) },
+      parentItemId: { where: (v) => ({ parentItemId: { in: v } }) },
+      variants: { where: (v) => (v.includes('false') ? { parentItemId: null } : {}) },
     },
     facets: ['type', 'categoryId', 'departmentId', 'uomId'],
     defaultSort: { field: 'name', order: 'asc' },
@@ -868,6 +1087,13 @@ router.use(
     // of that style's own; the department comes from the category, and the
     // item has to fit its category (lib/itemMaster).
     beforeSave: itemBeforeSave,
+    // A parent renamed passes its name to its variants.
+    afterSave: itemAfterSave,
+    // The list as a sheet: a variant with its parent's code, colour and size (itemImport).
+    exportSheet: {
+      fileName: 'items',
+      build: (rows) => itemWorkbook(rows),
+    },
   }),
 )
 
@@ -1937,6 +2163,8 @@ router.use(
       parent: true,
       department: { select: { id: true, name: true } },
       children: { include: { department: { select: { id: true, name: true } } } },
+      // The colours and sizes its items come in (lib/variants), shown beside it.
+      parameters: { orderBy: { sortOrder: 'asc' }, select: { parameter: { select: { id: true, name: true, code: true } } } },
     },
   }),
 )
@@ -3027,6 +3255,8 @@ async function assertActiveForBom(
       'BOM_COMPONENT_INACTIVE',
     )
   }
+  // A component is issued from stock, so it is one colour and size, never their parent.
+  await assertNoVariantParents(prisma, added)
 }
 
 /**

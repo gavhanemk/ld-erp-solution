@@ -64,6 +64,8 @@ const RESOURCE_ICONS: Record<string, LucideIcon> = {
   departments: Building2,
   brands: Tag,
   uoms: Scale,
+  parameters: Layers,
+  'parameter-values': Palette,
 }
 
 /** Each panel's icon, by the section name the screens already give their fields. */
@@ -80,6 +82,7 @@ const SECTION_ICONS: Record<string, LucideIcon> = {
   Commission: Percent,
   Construction: Layers,
   'Size & Colour': Palette,
+  'Colours & sizes': Palette,
   Capacity: Gauge,
   'Costing & Stock': IndianRupee,
   Other: FileText,
@@ -104,7 +107,7 @@ const SPAN = {
   4: { 1: '', 2: 'sm:col-span-2', 3: 'sm:col-span-2 lg:col-span-3' },
 } as const
 
-export type FieldType = 'text' | 'number' | 'textarea' | 'select' | 'checkbox' | 'date' | 'tags' | 'readout' | 'chips'
+export type FieldType = 'text' | 'number' | 'textarea' | 'select' | 'checkbox' | 'date' | 'tags' | 'readout' | 'chips' | 'custom'
 
 export interface FormField {
   name: string
@@ -173,6 +176,8 @@ export interface FormField {
   showIf?: (values: Record<string, unknown>, rows: Record<string, Record<string, unknown>[]>) => boolean
   /** Shown in place of "Select..." when a filtered list has nothing in it. */
   emptyLabel?: string
+  /** Likewise, worked out from the form: "Pick the Category first" until the list can be filtered. */
+  emptyLabelFor?: (values: Record<string, unknown>) => string | undefined
   /** What the empty choice of a select says, in place of "Select...": "None — this is a main category". */
   noneLabel?: string
   /** Value to open an edit with, when it is not simply the record's own field. */
@@ -240,6 +245,17 @@ export interface FormField {
    * category, which are changed on their own records.
    */
   readout?: (values: Record<string, unknown>, record: Record<string, unknown> | null) => React.ReactNode
+  /**
+   * For a 'custom' field: its own box, given the form, its value and a way to
+   * change it — an item's colours and sizes, which depend on the category
+   * picked. Takes the whole row; its value is sent as it is, when it has one.
+   */
+  render?: (p: {
+    values: Record<string, unknown>
+    value: unknown
+    onChange: (v: unknown) => void
+    record: Record<string, unknown> | null
+  }) => React.ReactNode
   /** Short hint rendered under the input. */
   help?: string
   /**
@@ -946,8 +962,13 @@ export function MasterFormDialog<T extends { id: string }>({
                       ...f,
                       label: f.labelFor?.(values) ?? f.label,
                       help: f.helpFor?.(values) ?? f.help,
+                      emptyLabel: f.emptyLabelFor?.(values) ?? f.emptyLabel,
                     }}
-                    readout={f.readout?.(values, (record as Record<string, unknown> | null) ?? null)}
+                    readout={
+                      f.type === 'custom'
+                        ? f.render?.({ values, value: values[f.name], onChange: (v) => set(f.name, v), record: (record as Record<string, unknown> | null) ?? null })
+                        : f.readout?.(values, (record as Record<string, unknown> | null) ?? null)
+                    }
                     value={values[f.name]}
                     error={fieldErrors[f.name]}
                     options={optionsFor(f)}
@@ -1055,7 +1076,7 @@ function Field({
   // A description or an address is read as a paragraph, so it takes the whole
   // row; a two-wide field takes two of the three columns.
   const wrapper = `min-w-0 ${
-    field.span ? SPAN[columns][field.span] : type === 'textarea' ? 'col-span-full' : ''
+    field.span ? SPAN[columns][field.span] : type === 'textarea' || type === 'custom' ? 'col-span-full' : ''
   }`
   // Out of its limits is said as it is typed, not only on Save.
   const problem = error || rangeProblem(field, value)
@@ -1103,6 +1124,7 @@ function Field({
       </label>
 
       {type === 'readout' && <div className="form-readout min-h-[2.625rem] flex-wrap">{readout}</div>}
+      {type === 'custom' && readout}
 
       {/* Any number of fixed choices, each a chip to tick: wash-care symbols. */}
       {type === 'chips' && (

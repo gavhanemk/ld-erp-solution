@@ -43,6 +43,8 @@ interface Row {
   notes: string | null
   ownership: 'OWNED' | 'CUSTOMER_OWNED'
   item: ShadeFields & { id: string; code: string; name: string; uom: { symbol: string } }
+  /** A finished good's garment size on this movement (1 Dec 2026). */
+  size?: { code: string; label: string } | null
   warehouse: { id: string; name: string }
   ownerCustomer: { id: string; name: string } | null
   itemType: string
@@ -224,6 +226,8 @@ const VIEWS: Array<{ key: string; label: string; set: Partial<Record<FilterKey, 
 
 const qtyFmt = (v: number) =>
   v.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 3 })
+/** The movement's garment size, else the variant's own size ('' for none). */
+const sizeOf = (r: Row) => r.size?.label || r.size?.code || itemShadeCols(r.item).size
 const money = (v: number) =>
   v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 /** ₹ in lakh and crore once it is big enough that the paise are noise. */
@@ -553,6 +557,7 @@ function LedgerScreen() {
             'Item Name': m.item.name,
             'Design No.': itemShadeCols(m.item).designNo,
             Colour: itemShadeCols(m.item).colour,
+            Size: sizeOf(m),
             Type: TYPE_LABEL[m.itemType] ?? m.itemType,
             Category: m.mainCategoryName,
             'Sub Category': m.subCategoryName ?? '',
@@ -570,7 +575,7 @@ function LedgerScreen() {
           }
         }),
       )
-      sheet['!cols'] = [11, 7, 14, 24, 16, 28, 12, 14, 32, 12, 12, 13, 18, 18, 14, 22, 20, 9, 9, 7, 10, 10, 12, 50].map((wch) => ({ wch }))
+      sheet['!cols'] = [11, 7, 14, 24, 16, 28, 12, 14, 32, 12, 12, 8, 13, 18, 18, 14, 22, 20, 9, 9, 7, 10, 10, 12, 50].map((wch) => ({ wch }))
       const book = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(book, sheet, 'Inward & Outward')
       XLSX.writeFile(book, `inward-outward-${iso(new Date())}.xlsx`)
@@ -934,6 +939,7 @@ function LedgerScreen() {
                       <th className="whitespace-nowrap">Item</th>
                       <th className="whitespace-nowrap">Design No.</th>
                       <th className="whitespace-nowrap">Colour</th>
+                      <th className="whitespace-nowrap">Size</th>
                       <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Came in</th>
                       <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Went out</th>
                       <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Value in</th>
@@ -957,6 +963,7 @@ function LedgerScreen() {
                         <td className="min-w-[180px] text-sm font-medium text-foreground">{t.label}</td>
                         <td className="whitespace-nowrap text-xs">{itemShadeCols(t).designNo || <span className="text-muted-foreground">—</span>}</td>
                         <td className="whitespace-nowrap text-xs">{itemShadeCols(t).colour || <span className="text-muted-foreground">—</span>}</td>
+                        <td className="whitespace-nowrap text-xs">{itemShadeCols(t).size || <span className="text-muted-foreground">—</span>}</td>
                         <td className="whitespace-nowrap text-right tabular-nums text-emerald-500">
                           {t.inQty > 0 ? `+${qtyFmt(t.inQty)} ${t.uom}` : '—'}
                         </td>
@@ -1001,6 +1008,7 @@ function LedgerScreen() {
                   <th className="whitespace-nowrap">Item</th>
                   <th className="whitespace-nowrap">Design No.</th>
                   <th className="whitespace-nowrap">Colour</th>
+                  <th className="whitespace-nowrap">Size</th>
                   <th className="whitespace-nowrap">Category</th>
                   <th className="whitespace-nowrap">Sub-cat.</th>
                   <th className="whitespace-nowrap">Dept.</th>
@@ -1025,7 +1033,7 @@ function LedgerScreen() {
                     const d = byDay.get(day)
                     out.push(
                       <tr key={`day-${day}`} className="bg-secondary/60">
-                        <td colSpan={18} className="py-1.5">
+                        <td colSpan={19} className="py-1.5">
                           <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs">
                             <span className="font-semibold text-foreground">{dayTitle(day)}</span>
                             {d && (
@@ -1097,6 +1105,7 @@ function LedgerScreen() {
                       </td>
                       <td className="whitespace-nowrap text-xs">{itemShadeCols(r.item).designNo || <span className="text-muted-foreground">—</span>}</td>
                       <td className="whitespace-nowrap text-xs">{itemShadeCols(r.item).colour || <span className="text-muted-foreground">—</span>}</td>
+                      <td className="whitespace-nowrap text-xs">{sizeOf(r) || <span className="text-muted-foreground">—</span>}</td>
                       <td className="text-xs">{r.mainCategoryName}</td>
                       <td className="text-xs">{r.subCategoryName ?? <span className="text-muted-foreground">—</span>}</td>
                       <td className="text-xs">{r.departmentName ?? <span className="text-muted-foreground">—</span>}</td>

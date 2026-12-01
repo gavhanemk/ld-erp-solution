@@ -5,7 +5,10 @@ import { assertItemFitsCategory, groupOfCategory } from '../services/itemGroups.
 import { typeFitsGroup, type ItemGroup } from '@ld-erp/shared'
 import { assertUniqueFields } from './crud'
 import { assertItemStyleColorValid, rethrowItemStyleColorClash } from './itemStyleColor'
-import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory } from './fabric'
+import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory, ITEM_SHADE } from './fabric'
+import { assertTickable, followParentName, makeVariants, tickedOf } from './variants'
+import { writeAuditLog } from './audit'
+import type { AuthRequest } from '../middleware/auth'
 import { isGeneratedCode, withGeneratedCode } from './masterCode'
 
 /**
@@ -36,6 +39,11 @@ export const itemInclude = {
   department: { select: { id: true, name: true, code: true } },
   style: { select: { id: true, code: true, name: true, colors: true } },
   tdsSection: { select: { id: true, section: true, label: true } },
+  // A variant's parent, and how many variants a parent has (lib/variants).
+  parentItem: { select: { id: true, code: true, name: true } },
+  _count: { select: { variants: true } },
+  // A variant's parameters other than Colour and Size (a fabric's Width), for its shade.
+  parameterValues: ITEM_SHADE.parameterValues,
   // The packs it is bought in (1 Box = 20 pcs), the usual one first.
   buyUnits: {
     select: { id: true, factor: true, isDefault: true, uom: { select: { id: true, name: true, symbol: true, decimalPlaces: true } } },
@@ -111,7 +119,36 @@ async function typeFromCategory(data: Record<string, unknown>, before?: Record<s
   return { ...data, type: await typeForCategory(categoryId, found.group) }
 }
 
+/**
+ * An item's rules on adding and editing (itemRules below), and the colours
+ * and sizes ticked on its form (1 Dec 2026): kept off the item itself and
+ * checked here, before it is saved, so that itemAfterSave can make its
+ * variants. A parent's colour and size are its variants', so it has none of
+ * its own for the ones they vary by.
+ */
 export async function itemBeforeSave(
+  data: Record<string, unknown>,
+  before?: Record<string, unknown>,
+): Promise<{ data: Record<string, unknown>; onSaveError: (err: unknown) => void }> {
+  const { variantValues, ...rest } = data
+  const out = await itemRules(rest, before)
+  const ticked = tickedOf(variantValues)
+  if (!Object.keys(ticked).length) return out
+  if (before?.parentItemId) throw new AppError('A variant has no variants of its own: its colours and sizes are set on its parent.', 400, 'VARIANT_OF_VARIANT')
+  if (String(out.data.type ?? before?.type ?? '') === 'FINISHED_GOOD') throw new AppError("A finished good's colours and sizes come from its style.", 400, 'FG_VARIANTS')
+  if ((out.data.isActive ?? before?.isActive) === false) throw new AppError('Tick Active to make its colours and sizes.', 400, 'ITEM_INACTIVE')
+  const used = await assertTickable(prisma, String(out.data.categoryId ?? before?.categoryId ?? ''), ticked)
+  return {
+    ...out,
+    data: {
+      ...out.data,
+      ...(used.some((p) => p.code === 'COLOUR') ? { color: null } : {}),
+      ...(used.some((p) => p.code === 'SIZE') ? { size: null } : {}),
+    },
+  }
+}
+
+async function itemRules(
   data: Record<string, unknown>,
   before?: Record<string, unknown>,
 ): Promise<{ data: Record<string, unknown>; onSaveError: (err: unknown) => void }> {
@@ -119,6 +156,23 @@ export async function itemBeforeSave(
   data = await typeFromCategory(data, before)
   // A finished good is never filed under Fabric, nor a button under Finished Goods.
   await assertItemFitsCategory(data, before)
+
+  /*
+   * A variant (lib/variants): its colour, size and design come from its
+   * parent and its Parameter Master values, never typed here, and it stays in
+   * its parent's category. A parent with variants keeps its category too:
+   * its variants are filed with it.
+   */
+  const movedCategory = data.categoryId !== undefined && before && data.categoryId !== before.categoryId
+  if (before?.parentItemId) {
+    if (movedCategory) throw new AppError('A variant stays in its parent’s category.', 400, 'VARIANT_CATEGORY')
+    const { color: _c, size: _s, designNo: _d, styleId: _st, ...rest } = data
+    return { data: rest, onSaveError: () => undefined }
+  }
+  if (movedCategory) {
+    const variants = await prisma.item.count({ where: { parentItemId: String(before.id) } })
+    if (variants) throw new AppError(`${String(before.code)} has ${variants} variants filed with it: it stays in its category.`, 400, 'PARENT_CATEGORY')
+  }
 
   /*
    * Fabric and thread are set up one colour per item (lib/fabric): filed
@@ -177,10 +231,26 @@ export function itemUniqueScope(data: Record<string, unknown>, before?: Record<s
   if (String(data.type ?? before?.type ?? '') === 'FINISHED_GOOD') return undefined
   const designNo = cleanDesignNo(data.designNo !== undefined ? data.designNo : before?.designNo)
   const color = cleanColour(data.color !== undefined ? data.color : before?.color)
+  // A variant's size, from its values: one parent's black 18L and black 24L share a name and a colour.
+  const size = cleanColour(data.size !== undefined ? data.size : before?.size)
   return {
     designNo: designNo ? { equals: designNo, mode: 'insensitive' } : null,
     color: color ? { equals: color, mode: 'insensitive' } : null,
+    size: size ? { equals: size, mode: 'insensitive' } : null,
   }
+}
+
+/**
+ * After an item is saved: a parent renamed passes its name to its variants,
+ * and the colours and sizes ticked on its form become its variants, each with
+ * its own audit row, as the Variants window makes them.
+ */
+export async function itemAfterSave(saved: Record<string, any>, input: Record<string, unknown>, before: Record<string, unknown> | undefined, req: AuthRequest) {
+  if (before && saved.name !== before.name && !saved.parentItemId) await followParentName(prisma, String(saved.id), String(saved.name))
+  const ticked = tickedOf(input.variantValues)
+  if (!Object.keys(ticked).length) return
+  const out = await makeVariants(String(saved.id), ticked)
+  for (const v of out.made) await writeAuditLog(req, { module: 'masters', action: 'CREATE', entityType: 'Item', entityId: v.id, after: { ...v, parentItemId: out.parent.id } })
 }
 
 /**

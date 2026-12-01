@@ -73,6 +73,18 @@ export interface StyleOption {
   /** The processes on its route, in order; null when it has none. */
   route: Array<{ id: string; name: string }> | null
   routeFrom: { applies: 'STYLE' | 'CATEGORY' | 'ANY'; code: string } | null
+  /** The finished-goods sub-categories (Shirts, Trousers…) its items are filed under. */
+  subCategories?: string[]
+}
+/** One of an item's other units: 1 kg = 4.2 mtr is factor 4.2. */
+export interface ItemUnitOption {
+  uomId: string
+  symbol: string
+  name: string
+  factor: number
+  /** Places after the point a quantity in it may carry. */
+  places: number
+  isDefault: boolean
 }
 /** With a fabric's design no. and colour: same-name items told apart. */
 export interface MaterialOption extends ShadeFields {
@@ -82,24 +94,42 @@ export interface MaterialOption extends ShadeFields {
   type: string
   categoryId: string
   unit: string | null
+  /** Its own unit's id: the "Bought in" window lists units other than it. */
+  unitId?: string | null
   decimals: number
+  /**
+   * The other units it may be entered in (1 Dec 2026), each with what one holds
+   * in its own: kg at 4.2 for a fabric counted in mtr. Its "Bought in" list; a
+   * variant with none of its own, its parent's.
+   */
+  units?: ItemUnitOption[]
   /** Labelled by package: its stickers are made as it comes in. */
   tracked?: boolean
   /** Its usual package, and what one holds, when the item says. */
   packType?: string | null
   perPack?: number | null
+  /** A variant's parent (30 Nov 2026); on a parent, how many variants it has: its stock is theirs. */
+  parentItemId?: string | null
+  variants?: number
+  /** A variant's colour, size… from the Parameter Master, in its category's order (COLOUR, SIZE… as parameterCode). */
+  values?: Array<{ parameterId: string; parameterCode?: string; parameter: string; parameterOrder: number; valueId: string; value: string; order: number }>
 }
 export interface FormOptions {
   processes: Array<{ id: string; name: string; floor: string | null }>
   stores: Array<{ id: string; name: string; code: string }>
   sizeRuns: Array<{ id: string; name: string; sizes: string[] }>
   styles: StyleOption[]
-  categories: Array<{ id: string; name: string; items: number }>
+  /** The finished-goods sub-categories, with how many styles have items in each: narrows the style lists. */
+  fgCategories?: Array<{ id: string; name: string; styles: number }>
+  /** Raw-material categories; each with what its items come in (Colour, Size), in its order — empty for none. */
+  categories: Array<{ id: string; name: string; items: number; parameters?: Array<{ code: string; name: string }> }>
   items: MaterialOption[]
   /** Fixed assets by their subcategory (Machines, Computers…). */
-  assetCategories?: Array<{ id: string; name: string; items: number }>
+  assetCategories?: Array<{ id: string; name: string; items: number; parameters?: Array<{ code: string; name: string }> }>
   /** Every department: where a fixed asset may be installed. */
   departments?: Array<{ id: string; name: string }>
+  /** Whose material a line may be (1 Dec 2026): empty is our own stock. */
+  customers?: Array<{ id: string; name: string; code: string }>
 }
 
 /** One row of a style's grid: a colour of the style with its item (or none yet), or another item linked to the style. */

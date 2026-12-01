@@ -86,6 +86,8 @@ export const ACCESS_CATALOG: AccessModule[] = [
     screens: [
       s('masters.items', 'Items & Products', MASTER, ['/masters/items'], ['/api/masters/items', '/api/masters/qty-places']),
       s('masters.item-categories', 'Item Categories', MASTER, ['/masters/item-categories'], ['/api/masters/item-categories']),
+      // The colours and sizes items come in, picked from when an item's variants are made (30 Nov 2026).
+      s('masters.parameters', 'Parameters (Colours & Sizes)', MASTER, ['/masters/parameters'], ['/api/masters/parameters', '/api/masters/parameter-values']),
       s('masters.hsn', 'HSN / SAC Codes', MASTER, ['/masters/hsn-codes'], ['/api/masters/hsn-codes']),
       s('masters.units', 'Units of Measure', MASTER, ['/masters/units'], ['/api/masters/uoms']),
       s('masters.expense-heads', 'Expense Heads', MASTER, ['/masters/expense-heads']),

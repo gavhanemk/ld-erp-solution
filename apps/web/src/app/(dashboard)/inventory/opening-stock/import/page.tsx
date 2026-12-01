@@ -53,12 +53,16 @@ interface RowPlan {
   matched?: { key: string; name: string } | null
   /** No rate: in at nought, its value to be set later. */
   valuationPending?: boolean
+  /** A customer's material (1 Dec 2026): at nought, never valued, kept apart from ours. */
+  customer?: string | null
   size: string | null
   order: string | null
   lot: string | null
   bundle: string | null
   qty: number | null
   unit: string | null
+  /** Given in another of the item's units (1 Dec 2026): "50 kg (1 kg = 4.2 mtr)"; qty, unit and rate are its own. */
+  entered?: string | null
   rate: number | null
   value: number | null
   status: string
@@ -83,6 +87,9 @@ interface Summary {
   undecided?: number
   /** Lines coming in without a rate. */
   valuationPending?: number
+  /** Customers' material on the sheet, and how many rows. */
+  customers?: string[]
+  customerLines?: number
   /** New items made without an HSN code. */
   noHsn?: number
   byGroup: Array<{ group: string; label: string; lines: number; value: number }>
@@ -119,24 +126,27 @@ interface Done {
 const STEPS = ['Upload Excel', 'Validate data', 'Resolve new items', 'Review stock & packaging', 'Confirm import', 'Import completed']
 const ALL = { key: 'ALL' as const, label: 'All in one sheet', short: '19 columns', text: "Your standard 19-column opening stock sheet, Opening Date to Remarks: finished goods, semi-finished goods and raw materials together.", icon: Rows3 }
 
-/** Each template's columns as the sheet has them, those that must be filled marked. */
+/** Each template's columns as the sheet has them (the API's templates, 1 Dec 2026), those that must be filled marked. */
 const COLUMNS: Record<Choice, Array<[string, boolean]>> = {
   ALL: [
     ['Opening Date', true], ['Process', false], ['Department / Location', false], ['Order No.', false], ['Style / Article No.', false], ['Item Code', false],
     ['Item Description', true], ['Item Category', false], ['Fabric / Material', false], ['Colour', false], ['Size', false], ['Lot / Batch / Roll No.', false],
     ['Bundle / Barcode No.', false], ['UOM', false], ['Opening Qty', true], ['Unit Rate', false], ['Opening Value', false], ['Stock Status', false], ['Remarks', false],
-    ['HSN Code', false], ['GST %', false], ['Design No.', false],
+    ['HSN Code', false], ['GST %', false], ['Design No.', false], ['Brand', false], ['Customer', false],
   ],
-  FG: [['Style / Article No.', true], ['Item Code', false], ['Colour', true], ['Size', true], ['Opening Quantity', true], ['Rate Per Piece', false], ['Location', false], ['Stock Status', false], ['Remarks', false]],
+  FG: [
+    ['Style / Article No.', true], ['Item Code', false], ['Colour', true], ['Size', true], ['Opening Quantity', true], ['Rate Per Piece', false], ['Location', false],
+    ['Stock Status', false], ['Remarks', false], ['Brand', false], ['Customer', false],
+  ],
   SFG: [
     ['Style / Article No.', true], ['Process', true], ['Colour', true], ['Size', true], ['Opening Quantity', true], ['Rate / Valuation', false], ['Department', false],
-    ['Location', false], ['Order Reference', false], ['Batch / Bundle Reference', false], ['Stock Status', false], ['Remarks', false],
+    ['Location', false], ['Order Reference', false], ['Batch / Bundle Reference', false], ['Stock Status', false], ['Remarks', false], ['Brand', false], ['Customer', false],
   ],
   RM: [
     ['Material Category', false], ['Item Code', false], ['Item Name', true], ['Lot / Batch / Roll Number', false], ['Bundle / Barcode Number', false], ['UOM', false],
     ['Opening Quantity', true], ['Unit Rate', false], ['Location', false], ['Package Type', false], ['Package Count', false], ['Qty per Package', false],
     ['Package Quantities', false], ['Package References', false], ['Stock Status', false], ['Remarks', false], ['HSN Code', false], ['GST %', false],
-    ['Design No.', false], ['Colour', false],
+    ['Design No.', false], ['Colour', false], ['Brand', false], ['Size', false], ['Customer', false],
   ],
   FA: [
     ['Asset Category', false], ['Item Code', false], ['Item Name', true], ['Serial Numbers', false], ['Quantity', true], ['Cost Each', false], ['Location', false],
@@ -566,6 +576,11 @@ function ImportOpeningStock() {
                     {summary.valuationPending} {summary.valuationPending === 1 ? 'row' : 'rows'}: valuation pending
                   </span>
                 )}
+                {(summary.customerLines ?? 0) > 0 && (
+                  <span className="badge-info" title="Customers' material kept in our store: at nought, never valued, kept apart from our own stock">
+                    {summary.customerLines} {summary.customerLines === 1 ? 'row' : 'rows'} of customers&rsquo; material ({(summary.customers ?? []).join(', ')})
+                  </span>
+                )}
                 {(summary.noHsn ?? 0) > 0 && (
                   <span className="badge-warning" title="Made without an HSN code: add it in Items & Products before the item is bought or sold">
                     {summary.noHsn} new {summary.noHsn === 1 ? 'item' : 'items'}: no HSN code yet
@@ -799,7 +814,7 @@ function CheckRow({ r, changed, onPacking }: { r: RowPlan; changed: boolean; onP
           )}
           {r.matched && <div className="text-muted-foreground">The sheet says “{r.matched.name}”: brought in on this item instead.</div>}
           <div className="text-muted-foreground">
-            {[r.item?.code && <span key="c" className="font-mono text-teal-400">{r.item.code}</span>, r.order && `Order ${r.order}`, r.lot && `Lot ${r.lot}`, r.bundle && `Bundle ${r.bundle}`]
+            {[r.item?.code && <span key="c" className="font-mono text-teal-400">{r.item.code}</span>, r.customer && `${r.customer}'s material`, r.order && `Order ${r.order}`, r.lot && `Lot ${r.lot}`, r.bundle && `Bundle ${r.bundle}`]
               .filter(Boolean)
               .map((x, i) => (
                 <span key={i}>
@@ -817,12 +832,15 @@ function CheckRow({ r, changed, onPacking }: { r: RowPlan; changed: boolean; onP
           </div>
         </td>
         <td className="text-foreground px-3 py-2 font-semibold">{r.size ?? ''}</td>
-        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{r.qty !== null ? `${num(r.qty)} ${r.unit ?? ''}` : '—'}</td>
         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
-          {r.rate !== null ? money(r.rate) : '—'}
+          {r.qty !== null ? `${num(r.qty)} ${r.unit ?? ''}` : '—'}
+          {r.entered && <div className="text-muted-foreground text-[10px]">entered as {r.entered}</div>}
+        </td>
+        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
+          {r.customer ? <span className="text-muted-foreground text-xs">Not valued</span> : r.rate !== null ? money(r.rate) : '—'}
           {r.valuationPending && !bad && <div className="text-[10px] font-semibold text-amber-600">Valuation pending</div>}
         </td>
-        <td className="text-foreground whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums">{r.value !== null ? money(r.value) : '—'}</td>
+        <td className="text-foreground whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums">{r.customer ? '—' : r.value !== null ? money(r.value) : '—'}</td>
         <td className="px-3 py-2">{r.status}</td>
         <td className="text-muted-foreground px-3 py-2">
           {r.packing ?? '—'}

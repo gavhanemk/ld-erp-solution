@@ -2,8 +2,9 @@ import { Router } from 'express'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { userCan, type AuthRequest } from '../middleware/auth'
-import { REPORTS, findReport } from '../reports/registry'
-import { ROW_CAP, type ReportParams, type ReportResult } from '../reports/types'
+import { FOLDED_LINKS, REPORTS, openReport } from '../reports/registry'
+import { fileStem, type ResolvedReport } from '../reports/sections'
+import { ROW_CAP, type ReportDefinition, type ReportParams, type ReportResult } from '../reports/types'
 import { periodLabel } from '../reports/definitions/shared'
 import { buildCsv } from '../reports/workbook'
 import { describeFilters, type AppliedFilter } from '../reports/filters'
@@ -31,6 +32,12 @@ const router = Router()
  */
 router.get('/', async (req: AuthRequest, res) => {
   const allowed = REPORTS.filter((r) => userCan(req.user, r.module, 'view'))
+  const shape = (r: ReportDefinition) => ({
+    filters: r.filters,
+    columns: r.columns.map((c) => ({ key: c.key, label: c.label, type: c.type, unit: c.unit })),
+    /** Read by the on-screen pivot table for which fields to default to. */
+    pivot: r.pivot ? { rows: r.pivot.rows, values: r.pivot.values } : undefined,
+  })
 
   res.json({
     success: true,
@@ -39,11 +46,12 @@ router.get('/', async (req: AuthRequest, res) => {
       module: r.module,
       title: r.title,
       description: r.description,
-      filters: r.filters,
-      columns: r.columns.map((c) => ({ key: c.key, label: c.label, type: c.type, unit: c.unit })),
-      /** Read by the on-screen pivot table for which fields to default to. */
-      pivot: r.pivot ? { rows: r.pivot.rows, values: r.pivot.values } : undefined,
+      ...shape(r),
+      /** A report made of tabs: each with its own filters and columns. */
+      sections: r.sections?.map((s) => ({ key: s.key, label: s.label, description: s.report.description, ...shape(s.report) })),
     })),
+    /** Old reports' names, and the report and tab each now opens on. */
+    folded: FOLDED_LINKS,
   })
 })
 
@@ -56,12 +64,9 @@ router.get('/', async (req: AuthRequest, res) => {
  * nothing in the finished file would say so.
  */
 async function runReport(
-  id: string,
+  def: ReportDefinition,
   params: ReportParams
 ): Promise<{ result: ReportResult; applied: AppliedFilter[]; company: RegisterCompany | null }> {
-  const def = findReport(id)
-  if (!def) throw new AppError('No such report', 404, 'NOT_FOUND')
-
   for (const f of def.filters) {
     if (f.required && !params[f.key]) {
       throw new AppError(`${f.label} is required for this report`, 400, 'FILTER_REQUIRED')
@@ -84,20 +89,21 @@ async function runReport(
   return out
 }
 
-function guard(id: string, req: AuthRequest) {
-  const def = findReport(id)
-  if (!def) throw new AppError('No such report', 404, 'NOT_FOUND')
-  if (!userCan(req.user, def.module, 'view')) {
-    throw new AppError(`Your role does not allow viewing ${def.module} reports.`, 403, 'FORBIDDEN')
+/** The report and tab a link asks for, if this person may see its module. */
+function guard(id: string, req: AuthRequest): ResolvedReport {
+  const opened = openReport(id, req.query as ReportParams)
+  if (!opened) throw new AppError('No such report', 404, 'NOT_FOUND')
+  if (!userCan(req.user, opened.top.module, 'view')) {
+    throw new AppError(`Your role does not allow viewing ${opened.top.module} reports.`, 403, 'FORBIDDEN')
   }
-  return def
+  return opened
 }
 
 /** The analysis on its own, for the screen. Same `run`, so no second total. */
 router.get('/:id/run', async (req: AuthRequest, res) => {
-  const def = guard(req.params.id, req)
-  const params = req.query as ReportParams
-  const { result, applied, company } = await runReport(def.id, params)
+  const opened = guard(req.params.id, req)
+  const { def, top, section, params } = opened
+  const { result, applied, company } = await runReport(def, params)
   const columns = resolveColumns(def)
   const spec = resolveRegister(def, columns)
   const totals = registerTotals(def, result.rows, columns, spec)
@@ -105,7 +111,16 @@ router.get('/:id/run', async (req: AuthRequest, res) => {
   res.json({
     success: true,
     data: {
-      report: { id: def.id, title: def.title, description: def.description },
+      // `title` is what prints — "Stock Audit & Reconciliation — Count variance";
+      // the screen heads the page with the report's own name and shows the tabs.
+      report: {
+        id: top.id,
+        title: def.title,
+        reportTitle: top.title,
+        description: top.description,
+        section: section ? { key: section.key, label: section.label, description: section.report.description } : null,
+        sections: top.sections?.map((s) => ({ key: s.key, label: s.label })) ?? [],
+      },
       periodLabel: periodLabel(params),
       appliedFilters: applied,
       /** The Summary tab: KPIs, charts and the rest of the dashboard. */
@@ -149,14 +164,14 @@ router.get('/:id/run', async (req: AuthRequest, res) => {
  * `csv` is the rows for another system.
  */
 router.get('/:id/export', async (req: AuthRequest, res) => {
-  const def = guard(req.params.id, req)
+  const opened = guard(req.params.id, req)
+  const { def, params } = opened
   const format = req.query.format === 'csv' ? 'csv' : 'xlsx'
-  const params = req.query as ReportParams
-  const { result, applied, company } = await runReport(def.id, params)
+  const { result, applied, company } = await runReport(def, params)
 
   const stamp = new Date().toISOString().slice(0, 10)
   const partial = Boolean(result.totalRows && result.totalRows > result.rows.length)
-  const name = `${def.id}${partial ? '_PARTIAL' : ''}-${stamp}.${format}`
+  const name = `${fileStem(opened)}${partial ? '_PARTIAL' : ''}-${stamp}.${format}`
 
   if (format === 'csv') {
     res.setHeader('Content-Type', 'text/csv; charset=utf-8')

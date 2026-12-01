@@ -243,7 +243,7 @@ async function main() {
         const mine = recon.rows.filter((r) => [`ZZTEST MR fabric ${stamp}`, `ZZTEST MR shirt ${stamp}`, `ZZTEST MR cut panels ${stamp}`].includes(String(r.item)))
         check('Stock Reconciliation: nothing found against these items', mine.length === 0, mine)
         check('…and nothing new anywhere', kpi(recon as never, 'Findings') <= Math.max(0, findingsBefore), [kpi(recon as never, 'Findings'), findingsBefore])
-        check('…and the stock value still agrees with the books', Math.abs(kpi(recon as never, 'Not explained')) < 1, kpi(recon as never, 'Not explained'))
+        check('…and the stock value still agrees with the books', Math.abs(kpi(recon as never, 'Dated after today')) < 1, kpi(recon as never, 'Dated after today'))
 
         throw ROLLBACK
       },

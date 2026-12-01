@@ -62,7 +62,11 @@ interface StockRow extends ItemAbout {
   warehouseId: string
   warehouseName: string
   ownership: 'OWNED' | 'CUSTOMER_OWNED'
+  ownerCustomerId?: string | null
   ownerName: string | null
+  /** A finished good's garment size: the screen reads one row per size (1 Dec 2026). */
+  sizeId?: string | null
+  sizeLabel?: string | null
   qty: number
   /** Of qty: good stock (grade A), B-grade, and held or rejected. */
   good?: number
@@ -111,7 +115,7 @@ const TYPE_LABEL: Record<string, string> = {
   FIXED_ASSET: 'Fixed Asset',
 }
 
-type FilterKey = 'store' | 'category' | 'sub' | 'department' | 'type' | 'owner' | 'status'
+type FilterKey = 'store' | 'category' | 'sub' | 'department' | 'type' | 'owner' | 'customer' | 'status'
 
 /** What a row is, for each filter. 'none' stands for "not set". */
 const valueOf: Record<FilterKey, (r: StockRow) => string> = {
@@ -121,6 +125,8 @@ const valueOf: Record<FilterKey, (r: StockRow) => string> = {
   department: (r) => r.departmentId ?? 'none',
   type: (r) => r.itemType,
   owner: (r) => r.ownership,
+  // Customer by customer (1 Dec 2026); our own stock is one choice of its own.
+  customer: (r) => (r.ownership === 'CUSTOMER_OWNED' ? (r.ownerCustomerId ?? 'none') : 'own'),
   status: (r) => (r.isLow ? 'low' : r.reorderLevel && r.reorderLevel > 0 ? 'ok' : 'unset'),
 }
 
@@ -136,6 +142,12 @@ const FILTERS: Array<{ key: FilterKey; label: string; labelOf: (r: StockRow) => 
     labelOf: (r) => (r.ownership === 'OWNED' ? 'Our own stock' : "Customers' material"),
   },
   {
+    key: 'customer',
+    label: 'Customer',
+    labelOf: (r) => (r.ownership === 'OWNED' ? 'Our own stock' : (r.ownerName ?? 'Customer')),
+    noneLabel: 'Customer not named',
+  },
+  {
     key: 'status',
     label: 'Reorder',
     labelOf: (r) =>
@@ -148,6 +160,9 @@ const money = (v: number) =>
 
 const qtyFmt = (v: number) =>
   v.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 3 })
+
+/** A finished good's garment size on the row, else a variant's own size ('' for none). */
+const sizeOf = (r: StockRow) => r.sizeLabel || itemShadeCols(r).size
 
 function StockScreen() {
   const [allRows, setAllRows] = useState<StockRow[]>([])
@@ -190,7 +205,8 @@ function StockScreen() {
     setLoading(true)
     setError(null)
     try {
-      const res = await api.get<StockResponse>('/inventory/stock')
+      // A finished good size by size, so the store sees how many of each.
+      const res = await api.get<StockResponse>('/inventory/stock?bySize=1')
       if (id !== latest.current) return
       setAllRows(res.data)
       setReorder(res.reorder ?? [])
@@ -250,7 +266,7 @@ function StockScreen() {
     (r: StockRow) => {
       if (!words.length) return true
       const shade = itemShadeCols(r)
-      const hay = `${r.itemName} ${r.itemCode} ${shade.designNo} ${shade.colour} ${r.categoryName} ${r.warehouseName} ${r.departmentName ?? ''}`.toLowerCase()
+      const hay = `${r.itemName} ${r.itemCode} ${shade.designNo} ${shade.colour} ${sizeOf(r)} ${r.categoryName} ${r.warehouseName} ${r.departmentName ?? ''}`.toLowerCase()
       return words.every((w) => hay.includes(w))
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -338,6 +354,7 @@ function StockScreen() {
           'Item Name': r.itemName,
           'Design No.': itemShadeCols(r).designNo,
           Colour: itemShadeCols(r).colour,
+          Size: sizeOf(r),
           Type: TYPE_LABEL[r.itemType] ?? r.itemType,
           Category: r.mainCategoryName,
           'Sub Category': r.subCategoryName ?? '',
@@ -358,7 +375,7 @@ function StockScreen() {
           'Last Moved': r.lastMovedAt ? r.lastMovedAt.slice(0, 10) : '',
         })),
       )
-      sheet['!cols'] = [12, 34, 12, 12, 14, 18, 18, 16, 24, 20, 10, 10, 10, 12, 10, 10, 8, 10, 14, 12, 12, 12].map((wch) => ({ wch }))
+      sheet['!cols'] = [12, 34, 12, 12, 8, 14, 18, 18, 16, 24, 20, 10, 10, 10, 12, 10, 10, 8, 10, 14, 12, 12, 12].map((wch) => ({ wch }))
       const book = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(book, sheet, 'Stock')
       XLSX.writeFile(book, `stock-${new Date().toISOString().slice(0, 10)}.xlsx`)
@@ -450,7 +467,7 @@ function StockScreen() {
           </p>
           <p className="mt-1 text-lg font-bold text-foreground tabular-nums sm:text-2xl">{figures.lines}</p>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
-            {narrowed ? `of ${allRows.length} · click to show all` : 'item and store together'}
+            {narrowed ? `of ${allRows.length} · click to show all` : 'item and store together, a garment size by size'}
           </p>
         </button>
         <button type="button" className={card(isOnly('status', 'low'))} onClick={() => toggleOnly('status', 'low')}>
@@ -563,6 +580,7 @@ function StockScreen() {
                   <th className="whitespace-nowrap">Item</th>
                   <th className="whitespace-nowrap">Design No.</th>
                   <th className="whitespace-nowrap">Colour</th>
+                  <th className="whitespace-nowrap">Size</th>
                   <th className="whitespace-nowrap">Category</th>
                   <th className="whitespace-nowrap">Sub-category</th>
                   <th className="whitespace-nowrap">Department</th>
@@ -577,7 +595,7 @@ function StockScreen() {
               </thead>
               <tbody>
                 {shown.map((r, i) => (
-                  <tr key={`${r.itemId}-${r.warehouseId}-${r.ownerName ?? ''}`} data-row tabIndex={i === 0 ? 0 : -1}>
+                  <tr key={`${r.itemId}-${r.warehouseId}-${r.ownerCustomerId ?? r.ownerName ?? ''}-${r.sizeId ?? ''}`} data-row tabIndex={i === 0 ? 0 : -1}>
                     <td className="whitespace-nowrap font-mono text-xs font-semibold text-teal-400">{r.itemCode}</td>
                     <td>
                       <Link
@@ -590,6 +608,7 @@ function StockScreen() {
                     </td>
                     <td className="whitespace-nowrap text-sm">{itemShadeCols(r).designNo || <span className="text-muted-foreground">—</span>}</td>
                     <td className="whitespace-nowrap text-sm">{itemShadeCols(r).colour || <span className="text-muted-foreground">—</span>}</td>
+                    <td className="whitespace-nowrap text-sm">{sizeOf(r) || <span className="text-muted-foreground">—</span>}</td>
                     <td className="text-sm">{r.mainCategoryName}</td>
                     <td className="text-sm">
                       {r.subCategoryName ?? <span className="text-muted-foreground">—</span>}

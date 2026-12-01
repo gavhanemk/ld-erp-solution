@@ -1,5 +1,6 @@
+import type { Prisma } from '@prisma/client'
 import type { ReportColumn, ReportFilter, ReportParams } from '../types'
-import { itemShadeText } from '../../lib/fabric'
+import { itemShadeText, type ShadeParameters } from '../../lib/fabric'
 
 /** The date range every register report offers, worded the same way each time. */
 export const dateRangeFilters: ReportFilter[] = [
@@ -35,7 +36,20 @@ export const itemFilter: ReportFilter = {
   label: 'Item',
   type: 'select',
   optionsFrom: 'items',
-  help: 'Only documents with a line for this item',
+  help: 'Only documents with a line for this item; a parent brings all its variants',
+}
+
+/**
+ * The items an Item filter means (1 Dec 2026): the one picked, and — when it
+ * is a parent with colour and size variants — every one of them. A parent
+ * holds no stock and is on no document of its own, so matched by its id alone
+ * it found nothing. Null for no filter. Used as `{ itemId: { in: ids } }`, or
+ * `i.id = ANY(${ids}::text[])` in raw SQL.
+ */
+export async function itemAndVariants(tx: Prisma.TransactionClient, itemId: string | null | undefined): Promise<string[] | null> {
+  if (!itemId) return null
+  const variants = await tx.item.findMany({ where: { parentItemId: itemId }, select: { id: true } })
+  return [itemId, ...variants.map((v) => v.id)]
 }
 
 /**
@@ -123,14 +137,29 @@ export function mean(total: number, count: number): number | null {
 export const shadeColumns: ReportColumn[] = [
   { key: 'designNo', label: 'Design No.', type: 'text', width: 12 },
   { key: 'colour', label: 'Colour', type: 'text', width: 12 },
+  // 1 Dec 2026: a variant's size (BUT-048/BK-18L is 18L), or a finished
+  // good's garment size where the row is one size of it.
+  { key: 'size', label: 'Size', type: 'text', width: 8 },
 ]
 
-type Shade = { designNo?: string | null; color?: string | null; styleId?: string | null }
+type Shade = { designNo?: string | null; color?: string | null; size?: string | null; styleId?: string | null; parameterValues?: ShadeParameters }
 
-/** The two columns' values for an item selected with ITEM_SHADE ('' when none). */
-export function shadeOf(i: Shade | null | undefined): { designNo: string; colour: string } {
-  if (!i || i.styleId) return { designNo: '', colour: '' }
-  return { designNo: i.designNo ?? '', colour: i.color ?? '' }
+/**
+ * The three columns' values for an item selected with ITEM_SHADE ('' when
+ * none), and `itemShade`, the item's own words for a chart or a sentence.
+ *
+ * `garmentSize` is the stock row's own size (its sizeId's label), where the
+ * row is one size of a finished good: it is shown in place of the item's,
+ * and is never part of `itemShade` — a chart adds the sizes of one garment
+ * up under one name.
+ */
+export function shadeOf(
+  i: Shade | null | undefined,
+  garmentSize?: string | null,
+): { designNo: string; colour: string; size: string; itemShade: string } {
+  const itemShade = itemShadeText(i)
+  if (!i || i.styleId) return { designNo: '', colour: '', size: garmentSize ?? '', itemShade }
+  return { designNo: i.designNo ?? '', colour: i.color ?? '', size: garmentSize || (i.size ?? ''), itemShade }
 }
 
 /** "Cotton Twill · Design No: 1164 · Colour: Navy", or the name alone. */
@@ -150,6 +179,7 @@ export interface ItemRow {
   item?: unknown
   designNo?: unknown
   colour?: unknown
+  size?: unknown
   itemShade?: unknown
 }
 
@@ -158,7 +188,9 @@ const text = (v: unknown) => (v == null ? '' : String(v))
 /** A row's item as a chart, a summary line or a sentence names it. */
 export function rowItemLabel(r: ItemRow): string {
   const shade =
-    typeof r.itemShade === 'string' ? r.itemShade : itemShadeText({ designNo: text(r.designNo), color: text(r.colour) })
+    typeof r.itemShade === 'string'
+      ? r.itemShade
+      : itemShadeText({ designNo: text(r.designNo), color: text(r.colour), size: text(r.size) })
   return shade ? `${text(r.item)} · ${shade}` : text(r.item)
 }
 

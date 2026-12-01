@@ -90,13 +90,14 @@ export interface CrudOptions {
    * What has to follow a record once it is saved — a brand's profit centre
    * takes the brand's code and name. Runs after a create or an edit has
    * succeeded, with the record as saved, what the form sent (fields
-   * `beforeSave` kept off the record included) and, on an edit, the record
-   * before it.
+   * `beforeSave` kept off the record included), on an edit the record
+   * before it, and the request, for an audit row of anything it makes.
    */
   afterSave?: (
     saved: Record<string, any>,
     input: Record<string, unknown>,
-    before?: Record<string, unknown>,
+    before: Record<string, unknown> | undefined,
+    req: AuthRequest,
   ) => Promise<void>
   /**
    * Turns on GET /export: every record the list would show, with the same
@@ -422,7 +423,7 @@ export function crudRouter(options: CrudOptions): Router {
       onSaveError?.(err)
       throw err
     }
-    if (afterSave) await afterSave(created, parsed)
+    if (afterSave) await afterSave(created, parsed, undefined, req)
 
     await writeAuditLog(req, {
       module,
@@ -454,7 +455,7 @@ export function crudRouter(options: CrudOptions): Router {
       onSaveError?.(err)
       throw err
     }
-    if (afterSave) await afterSave(updated, parsed, before)
+    if (afterSave) await afterSave(updated, parsed, before, req)
 
     await writeAuditLog(req, {
       module,

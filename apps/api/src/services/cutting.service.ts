@@ -261,7 +261,15 @@ export async function cuttingPrep(db: Db, moId: string) {
   })
 
   const [panelItems, warehouses, lastBundle] = await Promise.all([
-    db.item.findMany({ where: { type: 'SEMI_FINISHED', isActive: true }, select: { id: true, code: true, name: true }, orderBy: { name: 'asc' } }),
+    // Never a parent with colour and size variants: it holds no stock of its
+    // own, so panels go in as one of its variants, named with their shade.
+    db.item
+      .findMany({
+        where: { type: 'SEMI_FINISHED', isActive: true, variants: { none: {} } },
+        select: { id: true, code: true, name: true, ...ITEM_SHADE },
+        orderBy: { name: 'asc' },
+      })
+      .then((items) => items.map((i) => ({ ...i, shade: itemShadeText(i) }))),
     db.warehouse.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     db.productionBundle.aggregate({ where: { moId: mo.id }, _max: { bundleNo: true } }),
   ])

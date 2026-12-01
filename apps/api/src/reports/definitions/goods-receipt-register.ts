@@ -9,6 +9,7 @@ import {
   round2,
   supplierFilter,
   searchFilter,
+  itemAndVariants,
   itemFilter,
   shadeColumns,
   shadeOf,
@@ -163,13 +164,15 @@ export const goodsReceiptRegister: ReportDefinition = {
 
   async run({ tx, params, rowCap }) {
     const range = dayRange(params)
+    // A parent picked brings every one of its variants.
+    const itemIds = await itemAndVariants(tx, params.itemId)
     const where: Prisma.GRNWhereInput = {
       ...(params.status ? { status: params.status as Prisma.EnumGRNStatusFilter['equals'] } : {}),
       ...(params.supplierId ? { po: { supplierId: params.supplierId } } : {}),
       ...(range ? { grnDate: range } : {}),
       // The same two clauses the Goods Receipt list runs, so the Export button
       // on that screen reports on exactly the rows it is showing.
-      ...(params.itemId ? { lines: { some: { itemId: params.itemId } } } : {}),
+      ...(itemIds ? { lines: { some: { itemId: { in: itemIds } } } } : {}),
       ...(params.q
         ? {
             OR: [

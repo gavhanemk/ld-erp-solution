@@ -22,8 +22,9 @@ export const fifoExceptions: ReportDefinition = {
   columns: [
     { key: 'date', label: 'Date', type: 'date', width: 14 },
     { key: 'what', label: 'What', type: 'badge', width: 10,
-      badges: { ISSUED: 'Went out', TRANSFERRED: 'Moved' },
-      badgeTones: { ISSUED: 'warn', TRANSFERRED: 'neutral' } },
+      // Each kind of move as itself (30 Nov 2026: anything but a transfer read "Went out").
+      badges: { ISSUED: 'Went out', TRANSFERRED: 'Moved', SPLIT: 'Split', EARMARKED: 'Earmarked', MERGED_INTO: 'Merged', RACKED: 'Racked', CORRECTED: 'Corrected' },
+      badgeTones: { ISSUED: 'warn', TRANSFERRED: 'neutral', SPLIT: 'neutral', EARMARKED: 'info', MERGED_INTO: 'neutral', RACKED: 'neutral', CORRECTED: 'neutral' } },
     { key: 'sticker', label: 'Went First', type: 'text', width: 14 },
     { key: 'skipped', label: 'Older One Left', type: 'text', width: 14 },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 16 },
@@ -50,6 +51,8 @@ export const fifoExceptions: ReportDefinition = {
       ...(from || to ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
       ...(catIds ? { package: { item: { categoryId: { in: catIds } } } } : {}),
     }
+    // Counted first, so a register cut at the row limit says so.
+    const totalRows = await tx.stockPackageMove.count({ where })
     const moves = await tx.stockPackageMove.findMany({
       where,
       take: rowCap,
@@ -77,7 +80,7 @@ export const fifoExceptions: ReportDefinition = {
 
     const rows = moves.map((m) => ({
       date: m.createdAt,
-      what: m.type === 'TRANSFERRED' ? 'TRANSFERRED' : 'ISSUED',
+      what: m.type,
       sticker: m.package.code,
       skipped: (m.fifoSkippedId && codeOf.get(m.fifoSkippedId)) || '',
       itemCode: m.package.item.code,
@@ -109,6 +112,7 @@ export const fifoExceptions: ReportDefinition = {
 
     return {
       rows,
+      totalRows: totalRows > rows.length ? totalRows : undefined,
       analysis: {
         headline: rows.length
           ? `${rows.length} ${rows.length === 1 ? 'time' : 'times'} a newer package went before an older one, ${periodLabel(params).toLowerCase()}.`

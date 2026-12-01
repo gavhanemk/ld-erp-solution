@@ -1022,7 +1022,25 @@ export function ReceiveJobWorkDialog({
 }) {
   const [items, setItems] = useState<ItemOption[]>([])
   const [warehouses, setWarehouses] = useState<Option[]>([])
-  const [entries, setEntries] = useState<Record<string, ReturnEntry>>({})
+  /** A line's starting values: all that is still out comes back good, into the store it left. */
+  const startOf = (l: ChallanLine): ReturnEntry => ({
+    consumed: l.outstanding > 0 ? String(l.outstanding) : '',
+    itemId: l.item.id,
+    received: l.outstanding > 0 ? String(l.outstanding) : '',
+    rejected: '',
+    damaged: '',
+    wasted: '',
+    warehouseId: challan.fromWarehouse.id,
+  })
+  // Filled the moment the form opens, from the challan itself (1 Dec 2026). They used to be filled
+  // only once the item and store lists had loaded, which wiped out anything typed in that moment.
+  const [entries, setEntries] = useState<Record<string, ReturnEntry>>(() => Object.fromEntries(challan.lines.map((l) => [l.id, startOf(l)])))
+  // A line new to the challan gets its starting values; a line already there keeps what was typed.
+  useEffect(() => {
+    setEntries((prev) => Object.fromEntries(challan.lines.map((l) => [l.id, prev[l.id] ?? startOf(l)])))
+    // startOf reads only the challan.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [challan])
   const [theirChallanNo, setTheirChallanNo] = useState('')
   const [theirChallanDate, setTheirChallanDate] = useState('')
   const [returnDate, setReturnDate] = useState('')
@@ -1047,22 +1065,7 @@ export function ReceiveJobWorkDialog({
         const sent = challan.lines.map((l) => l.item).filter((s) => !i.some((x) => x.id === s.id))
         setItems([...sent, ...i])
         setWarehouses(w.data)
-        setEntries(
-          Object.fromEntries(
-            challan.lines.map((l) => [
-              l.id,
-              {
-                consumed: l.outstanding > 0 ? String(l.outstanding) : '',
-                itemId: l.item.id,
-                received: l.outstanding > 0 ? String(l.outstanding) : '',
-                rejected: '',
-                damaged: '',
-                wasted: '',
-                warehouseId: challan.fromWarehouse.id,
-              },
-            ]),
-          ),
-        )
+        // The quantities are not touched here: they were filled when the form opened, and may have been changed since.
       } catch {
         if (!cancelled) setError('Could not load items and stores.')
       } finally {

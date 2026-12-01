@@ -61,6 +61,13 @@ export interface ReportColumn {
   total?: 'sum' | 'none'
   /** Column width in characters. The engine measures if this is absent. */
   width?: number
+  /**
+   * The row field holding where this cell's document opens — its printed
+   * copy, "/print/goods-receipt/<id>" — so a document number on screen opens
+   * the document, as Enter does on a list. The field is not a column: it
+   * prints nowhere and is never exported. A row without one shows plain text.
+   */
+  link?: string
 }
 
 export type FilterType = 'date' | 'select' | 'text' | 'boolean'
@@ -70,9 +77,14 @@ export interface ReportFilter {
   label: string
   type: FilterType
   required?: boolean
-  /** For `select`: where the picker gets its options. */
-  optionsFrom?: 'suppliers' | 'customers' | 'items' | 'warehouses' | 'itemCategories' | 'brands'
-  /** For `select` with a fixed list. */
+  /**
+   * For `select`: where the picker gets its options. `brands` lists our own
+   * brands only — a customer's brand never holds a share of our stock.
+   * `departments` is a cost centre: choosing one takes in the departments
+   * that roll up into it.
+   */
+  optionsFrom?: 'suppliers' | 'customers' | 'items' | 'warehouses' | 'itemCategories' | 'brands' | 'departments'
+  /** For `select` with a fixed list; listed above any `optionsFrom` choices. */
   options?: Array<{ value: string; label: string }>
   /** For `select`: what choosing nothing means, when it is not "All …". */
   emptyLabel?: string
@@ -300,6 +312,8 @@ export interface ReportAnalysis {
   trend?: Trend
   panels: Panel[]
   matrix?: Matrix
+  /** More grids after the first, where one subject needs two: held, then consumed. */
+  matrices?: Matrix[]
   crosstab?: Crosstab
   /** What the figures show. Written by the report, not inferred. */
   insights: string[]
@@ -481,6 +495,25 @@ export interface ReportDefinition {
   /** How the report prints as a register, where it differs from the default. */
   register?: RegisterOptions
   run: (ctx: ReportContext) => Promise<ReportResult>
+  /**
+   * The tabs of a report that answers one subject from more than one side —
+   * Count Variance and Ledger Checks under Stock Audit. Each tab is a whole
+   * report of its own, with its own columns, filters, register and query,
+   * because the sides count different things: an issue is not a requisition
+   * line, and one table of both would lose a figure from each. The report's
+   * own columns, filters and run are its first tab's. See reports/sections.ts.
+   */
+  sections?: ReportSection[]
+}
+
+/** One tab of a report that has several. */
+export interface ReportSection {
+  /** In the address, `?section=…`. Never changes once given out. */
+  key: string
+  /** The tab's name. */
+  label: string
+  /** The tab itself, exactly as it would run on its own. */
+  report: ReportDefinition
 }
 
 /**

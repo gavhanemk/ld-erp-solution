@@ -8,6 +8,7 @@ import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
+import { itemShade, type ShadeFields } from '@/lib/items'
 
 /**
  * Extra material on an MO (multi-brand phase 5): more of a material than the
@@ -34,19 +35,17 @@ interface Extra {
   overrideReason: string | null
 }
 
-interface ItemHit {
+/** With its design no., colour and a variant's size, as every picker names it. */
+interface ItemHit extends ShadeFields {
   id: string
   code: string
   name: string
   type: string
-  designNo?: string | null
-  color?: string | null
   uom?: { symbol: string } | null
 }
 
 const STATUS: Record<Extra['status'], string> = { PENDING: 'Waiting for approval', APPROVED: 'Approved', REJECTED: 'Turned down', WITHDRAWN: 'Withdrawn' }
 const qty = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 })
-const shade = (i: { designNo?: string | null; color?: string | null }) => [i.designNo, i.color].filter(Boolean).join(' · ')
 
 export function MoExtraMaterial({
   moId,
@@ -98,7 +97,8 @@ export function MoExtraMaterial({
     let live = true
     const t = setTimeout(() => {
       api
-        .get<{ data: ItemHit[] }>(`/masters/items?q=${encodeURIComponent(term)}&limit=30&sort=name&order=asc&active=true`)
+        // Stockable only: an item with colour/size variants is issued as one of them.
+        .get<{ data: ItemHit[] }>(`/masters/items?q=${encodeURIComponent(term)}&limit=30&sort=name&order=asc&active=true&stockable=true`)
         .then((r) => live && setHits(r.data.filter((i) => i.type !== 'FINISHED_GOOD' && i.type !== 'FIXED_ASSET')))
         .catch(() => live && setHits([]))
     }, 250)
@@ -110,7 +110,7 @@ export function MoExtraMaterial({
 
   const options = [
     ...materials.map((m) => ({ id: m.id, label: `${m.code} — ${m.name}${m.shade ? ` (${m.shade})` : ''}`, group: 'On the plan' })),
-    ...hits.filter((h) => !materials.some((m) => m.id === h.id)).map((h) => ({ id: h.id, label: `${h.code} — ${h.name}${shade(h) ? ` (${shade(h)})` : ''}`, group: 'Not on the plan' })),
+    ...hits.filter((h) => !materials.some((m) => m.id === h.id)).map((h) => ({ id: h.id, label: `${h.code} — ${h.name}${itemShade(h) ? ` (${itemShade(h)})` : ''}`, group: 'Not on the plan' })),
   ]
 
   const missing = [!itemId && 'the material', !(Number(amount) > 0) && 'how much', reason.trim().length < 5 && 'why it is needed'].filter(Boolean) as string[]

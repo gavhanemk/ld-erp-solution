@@ -185,7 +185,9 @@ export const stockReconciliation: ReportDefinition = {
       ...holds.map((f) => shape('HOLDS', f)),
     ]
 
-    // The stock's value against the books' closing stock, every difference named.
+    // The stock's value against the books' closing stock. The books work closing stock out from
+    // this same ledger, up to the end of today, so beyond fixed assets the two can differ only by
+    // movements dated after today (30 Nov 2026: this figure was called "Not explained").
     const [{ all, assets }] = await tx.$queryRaw<Array<{ all: number; assets: number }>>`
       SELECT COALESCE(SUM((l."inQty" - l."outQty") * COALESCE(l."unitRate", 0)), 0)::float8 AS "all",
              COALESCE(SUM((l."inQty" - l."outQty") * COALESCE(l."unitRate", 0)) FILTER (WHERE i.type::text = 'FIXED_ASSET'), 0)::float8 AS assets
@@ -194,7 +196,7 @@ export const stockReconciliation: ReportDefinition = {
     const books = await inventoryValue(tx, today())
     const stockValue = round2(all)
     const assetValue = round2(assets)
-    const unexplained = round2(stockValue - assetValue - books)
+    const future = round2(stockValue - assetValue - books)
 
     const count = (c: string) => rows.filter((r) => r.check === c).length
     const panels: Panel[] = (
@@ -226,20 +228,21 @@ export const stockReconciliation: ReportDefinition = {
           { label: 'Findings', value: rows.length, format: 'integer', basis: 'records that disagree with the ledger', tone: rows.length ? 'warn' : 'good' },
           { label: 'Stock value', value: stockValue, format: 'money', basis: 'our own stock in every store, fixed assets included' },
           { label: 'Books’ closing stock', value: books, format: 'money', basis: 'the same, fixed assets left out (they are in their own ledger)' },
-          { label: 'Not explained', value: unexplained, format: 'money', basis: `stock value − fixed assets ${rupees(assetValue)} − books`, tone: Math.abs(unexplained) >= 1 ? 'bad' : 'good' },
+          { label: 'Dated after today', value: future, format: 'money', basis: `stock value − fixed assets ${rupees(assetValue)} − books: movements with a future date`, tone: Math.abs(future) >= 1 ? 'bad' : 'good' },
         ],
         panels,
         insights: [
           ...(rows.length ? [] : ['Stickers, garment tags, sealed cartons and holds each claim no more than the ledger holds, and no balance is below nothing.']),
-          Math.abs(unexplained) < 1
+          Math.abs(future) < 1
             ? `The stock value agrees with the books' closing stock once fixed assets (${rupees(assetValue)}) are set aside.`
-            : `The stock value and the books' closing stock differ by ${rupees(unexplained)} beyond fixed assets: a value set by hand in Accounts, or a movement after the books were read.`,
+            : `${rupees(future)} of stock movements carry a date after today, so today's books do not count them yet: check the dates on those documents.`,
         ],
         caveats: [
           'Stickers are checked per item, store and owner across grades, because a roll held as rejected keeps its sticker.',
           'A sticker can show as over just after an issue or return typed in by hand, until its labels window says which rolls went.',
           'Customer material is checked like our own, and carries no value.',
-          'The value comparison is for today. A closing stock set by hand in Accounts is not compared here.',
+          'The books work out closing stock from this same ledger, so the stock value and the books can only differ by fixed assets (kept out of closing stock) and by movements dated after today.',
+          'Sealed cartons are checked against our own stock: a carton is only ever packed from it, even for a job-work order.',
         ],
       },
     }

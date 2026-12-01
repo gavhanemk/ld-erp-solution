@@ -646,6 +646,8 @@ export default function GoodsReceiptPage() {
     // A fabric's design and colour, as typed in Masters → Items (blank for anything else).
     { header: 'Design No.', value: ({ l }) => itemShadeCols(l?.item).designNo },
     { header: 'Colour', value: ({ l }) => itemShadeCols(l?.item).colour },
+    // A variant's size (1 Dec 2026).
+    { header: 'Size', value: ({ l }) => itemShadeCols(l?.item).size },
     { header: 'UOM', value: ({ l }) => l?.item.uom?.symbol ?? '' },
     { header: 'Ordered', value: ({ l }) => asNumber(l?.orderedQty) },
     { header: 'Received', value: ({ l }) => asNumber(l?.receivedQty) },

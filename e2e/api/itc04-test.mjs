@@ -77,9 +77,11 @@ const OWN_VALUE = r2(Number((await q(`SELECT COALESCE(SUM("outQty"*"unitRate"),0
 const CX = await send({ lines: [{ itemId: BTN, qty: 10, ownership: 'OWNED' }] })
 must(await call('PATCH', `/inventory/job-work/${CX.id}/cancel`, { reason: 'Sent by mistake, never left' }), 'cancel the challan')
 
-// Bengal's fabric: their job-work order, 10 m received, 2 m out on each of two challans, 1 m back on the first.
+// Bengal's fabric: their job-work order, 10 m received at the ₹50 a metre their challan declares (since #92 a
+// job-work challan carries that value, and waits for a manager without one), 2 m out on each of two challans,
+// 1 m back on the first.
 const so = must(await call('POST', '/sales/orders', { customerId: A, isJobWork: true, customerPORef: `BTH-ITC-${RUN}`, lines: [{ itemId: FG, totalQty: 10, unitPrice: 20, sizes: [{ sizeId: S38, qty: 5 }, { sizeId: S40, qty: 5 }] }] }), 'job-work order')
-const rcv = must(await call('POST', '/inventory/customer-grn', { customerId: A, soId: so.id, warehouseId: FW, action: 'SUBMIT', challanNumber: `BTH/ITC/${RUN}`, lines: [{ itemId: FAB, challanQty: 10, receivedQty: 10 }] }), 'their fabric received')
+const rcv = must(await call('POST', '/inventory/customer-grn', { customerId: A, soId: so.id, warehouseId: FW, action: 'SUBMIT', challanNumber: `BTH/ITC/${RUN}`, lines: [{ itemId: FAB, challanQty: 10, receivedQty: 10, declaredUnitValue: 50 }] }), 'their fabric received')
 must(await call('POST', `/inventory/customer-grn/${rcv.id}/inspect`, { lines: rcv.lines.map((l) => ({ lineId: l.id, rejectedQty: 0 })), approve: true }), 'QC and approval')
 const THEIRS = []
 for (let i = 0; i < 2; i++) {

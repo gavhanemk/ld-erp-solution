@@ -1,0 +1,400 @@
+import { Prisma } from '@prisma/client'
+import { prisma } from '@ld-erp/database'
+import { AppError } from '../middleware/errorHandler'
+
+/*
+ * Item variants and the Parameter Master (30 Nov 2026).
+ *
+ * The colours and sizes items come in are kept once, in the Parameter Master,
+ * and picked from — never typed item by item. A category says which
+ * parameters its items have (Buttons & Fasteners: Colour and Size; Fabric:
+ * Colour). An item in such a category is a parent: ticking its colours and
+ * sizes makes one variant for each combination, coded from the parent and
+ * the values' codes (BUT-005/BK-24L), as RM0186/BK was in the old ERP.
+ *
+ * A variant is an item record under its parent. Every document, sticker,
+ * stock row and report already works item by item, so each variant's stock
+ * is kept apart with nothing else rebuilt; the parent holds no stock of its
+ * own (recordMovement refuses it). A variant's colour and size are copied
+ * onto it from its values, so every screen that shows an item's colour shows
+ * a variant's colour and size without knowing about variants.
+ */
+
+type Db = Prisma.TransactionClient | typeof prisma
+
+/** The two parameters every mill needs, set up the first time the master is opened. */
+const STANDARD = [
+  { code: 'COLOUR', name: 'Colour', sortOrder: 1 },
+  { code: 'SIZE', name: 'Size', sortOrder: 2 },
+] as const
+
+export async function ensureStandardParameters(db: Db = prisma) {
+  const have = new Set((await db.parameter.findMany({ select: { code: true } })).map((p) => p.code))
+  for (const p of STANDARD) {
+    // Two people opening the master at once: the second create meets the unique code and is let go.
+    if (!have.has(p.code)) await db.parameter.create({ data: p }).catch(() => undefined)
+  }
+}
+
+/** A parameter with the values a new variant may take: active ones, in their order. */
+export interface ParameterWithValues {
+  id: string
+  code: string
+  name: string
+  values: Array<{ id: string; name: string; code: string; sortOrder: number }>
+}
+
+/**
+ * The parameters a category's items come in, in order: its own, or — a
+ * sub-category with none of its own — its main category's.
+ */
+export async function parametersOfCategory(db: Db, categoryId: string): Promise<ParameterWithValues[]> {
+  const cat = await db.itemCategory.findUnique({ where: { id: categoryId }, select: { parentId: true } })
+  if (!cat) return []
+  const pick = async (id: string) =>
+    db.itemCategoryParameter.findMany({
+      where: { categoryId: id, parameter: { isActive: true } },
+      orderBy: [{ sortOrder: 'asc' }, { parameter: { sortOrder: 'asc' } }],
+      select: {
+        parameter: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            values: { where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], select: { id: true, name: true, code: true, sortOrder: true } },
+          },
+        },
+      },
+    })
+  let rows = await pick(categoryId)
+  if (!rows.length && cat.parentId) rows = await pick(cat.parentId)
+  return rows.map((r) => r.parameter)
+}
+
+/** The values of a variant as one key, so a parent never has one combination twice. */
+export const variantKeyOf = (valueIds: string[]) => [...valueIds].sort().join('+')
+
+/** What the item form sent as its colours and sizes, with the empty ones left out. */
+export function tickedOf(sent: unknown): Record<string, string[]> {
+  if (!sent || typeof sent !== 'object') return {}
+  return Object.fromEntries(
+    Object.entries(sent as Record<string, unknown>)
+      .map(([k, ids]) => [k, Array.isArray(ids) ? [...new Set(ids.filter((x): x is string => typeof x === 'string' && x.length > 0))] : []] as const)
+      .filter(([, ids]) => ids.length > 0),
+  )
+}
+
+/**
+ * The colours and sizes ticked on a new item's form (1 Dec 2026), checked
+ * before the item is saved, so the item and its variants are made together or
+ * not at all: each parameter its category's, each value its parameter's and
+ * switched on. Returns the parameters ticked.
+ */
+export async function assertTickable(db: Db, categoryId: string, ticked: Record<string, string[]>) {
+  const parameters = await parametersOfCategory(db, categoryId)
+  for (const [parameterId, ids] of Object.entries(ticked)) {
+    const p = parameters.find((x) => x.id === parameterId)
+    if (!p) throw new AppError("This category doesn't come in one of the parameters ticked. Set its colours and sizes in Masters → Item Categories.", 400, 'PARAMETER_NOT_ON_CATEGORY')
+    if (ids.some((id) => !p.values.some((v) => v.id === id))) {
+      throw new AppError(`One of the ${p.name.toLowerCase()}s ticked is not in the Parameter Master, or is switched off.`, 400, 'BAD_VALUE')
+    }
+  }
+  return parameters.filter((p) => ticked[p.id]?.length)
+}
+
+/**
+ * Refuses stock on a parent that has variants: its stock is its variants',
+ * and a quantity booked to the parent would belong to no colour or size.
+ */
+export async function assertNotVariantParent(db: Db, itemId: string) {
+  const variants = await db.item.count({ where: { parentItemId: itemId } })
+  if (!variants) return
+  const it = await db.item.findUnique({ where: { id: itemId }, select: { code: true, name: true } })
+  throw new AppError(
+    `${it?.name ?? 'This item'} (${it?.code ?? ''}) is kept by its colours and sizes: pick one of its ${variants} variants (${it?.code ?? ''}/…), not the item itself.`,
+    400,
+    'PICK_A_VARIANT',
+  )
+}
+
+/** A parent among a document's items, with the first few of its variants' codes to name. */
+export interface VariantParent {
+  id: string
+  code: string
+  name: string
+  variantCodes: string[]
+  variants: number
+}
+
+/** Which of these items are parents. One query, whatever the number of lines. */
+export async function variantParentsAmong(db: Db, itemIds: string[]): Promise<Map<string, VariantParent>> {
+  const ids = [...new Set(itemIds.filter(Boolean))]
+  if (!ids.length) return new Map()
+  const parents = await db.item.findMany({
+    where: { id: { in: ids }, variants: { some: {} } },
+    select: {
+      id: true,
+      code: true,
+      name: true,
+      variants: { where: { isActive: true }, orderBy: { code: 'asc' }, take: 4, select: { code: true } },
+      _count: { select: { variants: true } },
+    },
+  })
+  return new Map(parents.map((p) => [p.id, { id: p.id, code: p.code, name: p.name, variantCodes: p.variants.map((v) => v.code), variants: p._count.variants }]))
+}
+
+/** "BUT-005/BK-18L, BUT-005/BK-24L, …" */
+export const variantsNamed = (p: VariantParent) =>
+  p.variantCodes.length ? `${p.variantCodes.join(', ')}${p.variants > p.variantCodes.length ? ', …' : ''}` : `${p.code}/…`
+
+/** What a document is told when a line is on a parent. */
+export const pickAVariantText = (p: VariantParent) =>
+  `${p.name} (${p.code}) is kept by its colours and sizes: pick one of its variants (${variantsNamed(p)}), not the item itself.`
+
+/**
+ * The same, for a document's lines before it is saved — an order, a BOM, a
+ * requisition, a count, a receipt or a challan leads to stock later, so a
+ * line on a parent would only be refused at the receipt or the issue. No open
+ * document saved earlier can be on a parent: an item already on one can't
+ * take variants (makeVariants).
+ */
+export async function assertNoVariantParents(db: Db, itemIds: string[]) {
+  const [p] = [...(await variantParentsAmong(db, itemIds)).values()]
+  if (!p) return
+  throw new AppError(pickAVariantText(p), 400, 'PICK_A_VARIANT')
+}
+
+/** What a parent's Variants window shows: what it may take, and what it has. */
+export async function variantsOf(db: Db, parentId: string) {
+  const parent = await db.item.findUnique({
+    where: { id: parentId },
+    select: { id: true, code: true, name: true, type: true, categoryId: true, parentItemId: true, isActive: true, uom: { select: { symbol: true } } },
+  })
+  if (!parent) throw new AppError('That item does not exist.', 404, 'NOT_FOUND')
+  const [parameters, variants, ownStock] = await Promise.all([
+    parametersOfCategory(db, parent.categoryId),
+    db.item.findMany({
+      where: { parentItemId: parentId },
+      orderBy: { code: 'asc' },
+      select: {
+        id: true,
+        code: true,
+        isActive: true,
+        color: true,
+        size: true,
+        parameterValues: { select: { parameterId: true, valueId: true, value: { select: { name: true, code: true, sortOrder: true } } } },
+      },
+    }),
+    db.stockLedger.count({ where: { itemId: parentId } }),
+  ])
+  // Each variant's stock on hand, our own and customers' together, for the window's column.
+  const stock = variants.length
+    ? await db.stockLedger.groupBy({ by: ['itemId'], where: { itemId: { in: variants.map((v) => v.id) } }, _sum: { inQty: true, outQty: true } })
+    : []
+  const onHand = new Map(stock.map((s) => [s.itemId, Number(s._sum.inQty ?? 0) - Number(s._sum.outQty ?? 0)]))
+  return {
+    parent: { ...parent, unit: parent.uom?.symbol ?? null, hasOwnStock: ownStock > 0 },
+    parameters,
+    variants: variants.map((v) => ({
+      id: v.id,
+      code: v.code,
+      isActive: v.isActive,
+      color: v.color,
+      size: v.size,
+      values: Object.fromEntries(v.parameterValues.map((pv) => [pv.parameterId, { id: pv.valueId, name: pv.value.name, code: pv.value.code }])),
+      onHand: Math.round((onHand.get(v.id) ?? 0) * 1000) / 1000,
+    })),
+  }
+}
+
+/**
+ * The documents not finished yet that name an item, by number: what would be
+ * left on no colour or size if it became a parent. Each leads to stock later
+ * (or holds room for it), so each is refused on a parent once it has
+ * variants — one saved before would only fail at its issue or approval.
+ * One query per kind of document.
+ */
+export async function openDocumentsOn(db: Db, itemId: string): Promise<string[]> {
+  const [requisitions, adjustments, challans, receipts, enquiries, samples, extras] = await Promise.all([
+    // Raised and still owed something: not refused, not closed or cancelled, not issued in full.
+    db.materialRequisitionLine.findMany({
+      where: { itemId, mr: { status: { not: 'REJECTED' }, closedAt: null } },
+      select: { requestedQty: true, issuedQty: true, mr: { select: { mrNumber: true } } },
+    }),
+    // Counts and stock-ins waiting for a store manager.
+    db.stockAdjustmentLine.findMany({ where: { itemId, adjustment: { status: 'PENDING' } }, select: { adjustment: { select: { adjustmentNumber: true } } } }),
+    // Waiting for its value to be approved: nothing has gone out yet.
+    db.jobWorkChallanLine.findMany({ where: { itemId, challan: { status: 'PENDING_APPROVAL' } }, select: { challan: { select: { challanNumber: true } } } }),
+    // A customer's material received but not approved into stock.
+    db.customerGRNLine.findMany({ where: { itemId, grn: { status: { in: ['DRAFT', 'SUBMITTED', 'INSPECTED'] } } }, select: { grn: { select: { grnNumber: true } } } }),
+    db.purchaseEnquiryLine.findMany({ where: { itemId, enquiry: { status: { not: 'CLOSED' }, deletedAt: null } }, select: { enquiry: { select: { enquiryNumber: true } } } }),
+    // A sample round's material, until the buyer has decided on the round or the request is cancelled.
+    db.sampleMaterial.findMany({
+      where: { itemId, round: { state: { notIn: ['APPROVED', 'REJECTED'] }, request: { cancelledAt: null } } },
+      select: { round: { select: { request: { select: { number: true } } } } },
+    }),
+    // Extra material asked for, or approved for an MO still being made.
+    db.materialExtra.findMany({
+      where: { itemId, OR: [{ status: 'PENDING' }, { status: 'APPROVED', mo: { status: { notIn: ['COMPLETED', 'CLOSED'] } } }] },
+      select: { number: true },
+    }),
+  ])
+  return [
+    ...new Set([
+      ...requisitions.filter((l) => Number(l.issuedQty) < Number(l.requestedQty)).map((l) => l.mr.mrNumber),
+      ...adjustments.map((l) => l.adjustment.adjustmentNumber),
+      ...challans.map((l) => l.challan.challanNumber),
+      ...receipts.map((l) => l.grn.grnNumber),
+      ...enquiries.map((l) => l.enquiry.enquiryNumber),
+      ...samples.map((m) => `sample ${m.round.request.number}`),
+      ...extras.map((e) => e.number),
+    ]),
+  ]
+}
+
+/**
+ * Makes a parent's variants: one for each combination of the values ticked
+ * (two colours × three sizes = six), skipping any it already has. All of
+ * them or none: one transaction. Each takes the parent's name, unit, HSN,
+ * rate, sticker settings and buying units; its stock levels are its own.
+ */
+export async function makeVariants(parentId: string, ticked: Record<string, string[]>) {
+  return prisma.$transaction(
+    async (tx) => {
+      // One parent's variants are made one request at a time.
+      await tx.$queryRaw`SELECT id FROM ld_erp.items WHERE id = ${parentId} FOR UPDATE`
+      const parent = await tx.item.findUnique({ where: { id: parentId }, include: { buyUnits: true, category: { select: { name: true } } } })
+      if (!parent) throw new AppError('That item does not exist.', 404, 'NOT_FOUND')
+      if (parent.parentItemId) throw new AppError(`${parent.code} is a variant itself: its colours and sizes are set on its parent.`, 400, 'VARIANT_OF_VARIANT')
+      if (parent.type === 'FINISHED_GOOD') throw new AppError("A finished good's colours and sizes come from its style.", 400, 'FG_VARIANTS')
+      if (!parent.isActive) throw new AppError(`${parent.code} is switched off. Switch it on first.`, 400, 'ITEM_INACTIVE')
+
+      const parameters = await parametersOfCategory(tx, parent.categoryId)
+      if (!parameters.length) {
+        throw new AppError(`${parent.category.name} has no colours or sizes set. Choose its parameters in Masters → Item Categories first.`, 400, 'NO_PARAMETERS')
+      }
+
+      const existing = await tx.item.findMany({
+        where: { parentItemId: parentId },
+        select: { id: true, code: true, isActive: true, variantKey: true, parameterValues: { select: { parameterId: true } } },
+      })
+      // A parent's variants all vary by the same parameters: the first ones made decide which.
+      const used = existing.length
+        ? parameters.filter((p) => existing[0].parameterValues.some((v) => v.parameterId === p.id))
+        : parameters.filter((p) => (ticked[p.id] ?? []).length > 0)
+      if (!used.length) throw new AppError('Tick at least one value.', 400, 'NOTHING_TICKED')
+      for (const p of parameters) {
+        const n = (ticked[p.id] ?? []).length
+        if (n && !used.includes(p)) {
+          throw new AppError(`${parent.code}'s variants are set up without ${p.name.toLowerCase()}, so a ${p.name.toLowerCase()} can't be added to them now.`, 400, 'PARAMETER_NOT_USED')
+        }
+        if (!n && used.includes(p)) {
+          throw new AppError(`Tick at least one ${p.name.toLowerCase()}: ${parent.code}'s variants each have one.`, 400, 'PARAMETER_MISSING')
+        }
+      }
+      // Each value ticked, checked against the master: its own parameter's, and in use.
+      const chosen = used.map((p) => {
+        const ids = [...new Set(ticked[p.id])]
+        return ids.map((id) => {
+          const v = p.values.find((x) => x.id === id)
+          if (!v) throw new AppError(`One of the ${p.name.toLowerCase()}s ticked is not in the Parameter Master, or is switched off.`, 400, 'BAD_VALUE')
+          return { parameter: p, value: v }
+        })
+      })
+
+      // An item that already moved stock as itself would leave that stock under no colour or size.
+      if (!existing.length) {
+        const [moved, ordered, bom] = await Promise.all([
+          tx.stockLedger.count({ where: { itemId: parentId } }),
+          tx.purchaseOrderLine.count({ where: { itemId: parentId } }),
+          tx.bOMLine.count({ where: { componentItemId: parentId } }),
+        ])
+        if (moved || ordered || bom) {
+          const why = [moved && 'stock entries', ordered && 'purchase order lines', bom && 'BOM lines'].filter(Boolean).join(', ')
+          throw new AppError(
+            `${parent.code} already has ${why} of its own, so it can't become a parent: they would belong to no colour or size. Set up a new item for its colours and sizes.`,
+            409,
+            'PARENT_IN_USE',
+          )
+        }
+        const open = await openDocumentsOn(tx, parentId)
+        if (open.length) {
+          const named = open.slice(0, 6).join(', ') + (open.length > 6 ? ` and ${open.length - 6} more` : '')
+          throw new AppError(
+            `${parent.code} is on ${open.length === 1 ? 'a document' : 'documents'} not finished yet: ${named}. ${open.length === 1 ? 'It' : 'They'} would be left on no colour or size. Finish, cancel or close ${open.length === 1 ? 'it' : 'them'} first, or set up a new item for its colours and sizes.`,
+            409,
+            'PARENT_ON_OPEN_DOCUMENTS',
+          )
+        }
+      }
+
+      // Every combination: two colours × three sizes is six.
+      let combos: Array<Array<{ parameter: ParameterWithValues; value: ParameterWithValues['values'][number] }>> = [[]]
+      for (const list of chosen) combos = combos.flatMap((c) => list.map((v) => [...c, v]))
+
+      const keys = new Map(existing.map((e) => [e.variantKey, e]))
+      const made: Array<{ id: string; code: string }> = []
+      const already: Array<{ id: string; code: string; isActive: boolean }> = []
+      for (const combo of combos) {
+        const key = variantKeyOf(combo.map((c) => c.value.id))
+        const had = keys.get(key)
+        if (had) {
+          already.push({ id: had.id, code: had.code, isActive: had.isActive })
+          continue
+        }
+        const code = `${parent.code}/${combo.map((c) => c.value.code).join('-')}`
+        const clash = await tx.item.findUnique({ where: { code }, select: { id: true } })
+        if (clash) throw new AppError(`Code ${code} is already another item's. Change a value's code in the Parameter Master.`, 409, 'CODE_TAKEN')
+        const of = (paramCode: string) => combo.find((c) => c.parameter.code === paramCode)?.value.name ?? null
+        const v = await tx.item.create({
+          data: {
+            code,
+            name: parent.name,
+            description: parent.description,
+            type: parent.type,
+            categoryId: parent.categoryId,
+            uomId: parent.uomId,
+            departmentId: parent.departmentId,
+            hsnCode: parent.hsnCode,
+            taxRateId: parent.taxRateId,
+            tdsSectionId: parent.tdsSectionId,
+            standardRate: parent.standardRate,
+            designNo: parent.designNo,
+            // Copied from its values, so every screen that shows an item's colour shows these.
+            color: of('COLOUR') ?? parent.color,
+            size: of('SIZE'),
+            imageUrl: parent.imageUrl,
+            packType: parent.packType,
+            packQty: parent.packQty,
+            contentQty: parent.contentQty,
+            contentUnit: parent.contentUnit,
+            labelCopies: parent.labelCopies,
+            decimalPlaces: parent.decimalPlaces,
+            parentItemId: parent.id,
+            variantKey: key,
+            parameterValues: { create: combo.map((c) => ({ parameterId: c.parameter.id, valueId: c.value.id })) },
+            buyUnits: { create: parent.buyUnits.map((u) => ({ uomId: u.uomId, factor: u.factor, isDefault: u.isDefault })) },
+          },
+          select: { id: true, code: true },
+        })
+        made.push(v)
+      }
+      return { parent: { id: parent.id, code: parent.code, name: parent.name }, made, already }
+    },
+    { timeout: 60_000, maxWait: 15_000 },
+  )
+}
+
+/** A parent renamed: its variants carry its name, so they follow. */
+export async function followParentName(db: Db, parentId: string, name: string) {
+  await db.item.updateMany({ where: { parentItemId: parentId, NOT: { name } }, data: { name } })
+}
+
+/** A value renamed: the variants made with it show the new name, as a colour or size. */
+export async function followValueName(db: Db, valueId: string) {
+  const v = await db.parameterValue.findUnique({ where: { id: valueId }, select: { name: true, parameter: { select: { code: true } } } })
+  if (!v) return
+  const field = v.parameter.code === 'COLOUR' ? 'color' : v.parameter.code === 'SIZE' ? 'size' : null
+  if (!field) return
+  await db.item.updateMany({ where: { parameterValues: { some: { valueId } } }, data: { [field]: v.name } })
+}

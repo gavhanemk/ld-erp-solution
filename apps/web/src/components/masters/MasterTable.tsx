@@ -30,6 +30,13 @@ export interface Column<T> {
   /** Only columns the API whitelists may be sorted; others render unclickable. */
   sortable?: boolean
   className?: string
+  /**
+   * A set width for a short column (a code, a figure, a badge), so a list of
+   * few columns does not spread them over the whole card; the columns left
+   * without one share the room that is over. Unset, as before, on every list
+   * that does not ask.
+   */
+  width?: number | string
 }
 
 type Row = Record<string, unknown>
@@ -87,6 +94,8 @@ interface MasterTableProps<T> {
   actions?: React.ReactNode
   /** Called after a record is saved here, for a page that shows figures worked out from the list. */
   onChanged?: () => void
+  /** Called with the record a "New" form has just made: a page can open what comes next (an item's variants). */
+  onCreated?: (row: T) => void
   /** Extra query parameters merged into every list request. */
   filters?: ListParams
   emptyMessage?: string
@@ -135,6 +144,8 @@ interface MasterTableProps<T> {
   subHeader?: React.ReactNode
   /** Told when "Active only" is ticked or not, for figures the page shows beside the list. */
   onActiveOnlyChange?: (activeOnly: boolean) => void
+  /** A set width for the Actions column, with the columns' own widths (Parameters). */
+  actionsWidth?: number | string
 }
 
 export function MasterTable<T extends { id: string; isActive?: boolean }>({
@@ -145,6 +156,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
   defaultSort,
   actions,
   onChanged,
+  onCreated,
   filters,
   emptyMessage = 'Nothing here yet.',
   formFields,
@@ -161,6 +173,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
   onEdit,
   subHeader,
   onActiveOnlyChange,
+  actionsWidth,
 }: MasterTableProps<T>) {
   const [rows, setRows] = useState<T[]>([])
   const [pagination, setPagination] = useState({ page: 1, pages: 1, total: 0 })
@@ -627,7 +640,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
                     // Inline, because the stylesheet's `.data-table > thead > tr > th`
                     // sets text-left at a weight a `text-right` class cannot beat,
                     // which left a number's heading at the far side of its column.
-                    style={col.align ? { textAlign: col.align } : undefined}
+                    style={col.align || col.width !== undefined ? { textAlign: col.align, width: col.width } : undefined}
                     className={col.sortable ? 'cursor-pointer select-none hover:text-foreground' : undefined}
                     onClick={col.sortable ? () => toggleSort(col.key) : undefined}
                     // A sortable heading sorts from the keyboard as well: Tab to it, Enter.
@@ -648,7 +661,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
                     {sort === col.key && (order === 'asc' ? ' ↑' : ' ↓')}
                   </th>
                 ))}
-                {editable && <th style={{ textAlign: 'right' }}>Actions</th>}
+                {editable && <th style={{ textAlign: 'right', width: actionsWidth }}>Actions</th>}
               </tr>
             </thead>
             <tbody>
@@ -806,6 +819,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
             void load()
             onChanged?.()
           }}
+          onCreated={onCreated}
           resource={resource}
           fields={formFields}
           record={editing}

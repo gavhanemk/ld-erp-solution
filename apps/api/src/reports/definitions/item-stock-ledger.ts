@@ -1,20 +1,22 @@
 import type { Prisma } from '@prisma/client'
 import type { Panel, ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
-import { dateRangeFilters, itemFilter, periodLabel, round2, rowItemLabel, shadeColumns, shadeOf } from './shared'
+import { dateRangeFilters, itemAndVariants, itemFilter, periodLabel, round2, rowItemLabel, shadeColumns, shadeOf } from './shared'
 import {
   BUCKET_LABEL,
   BUCKET_TONE,
+  brandShareFilter,
   bucketOf,
   categoryFilter,
-  documentNumbers,
   loadCategories,
   ownershipFilter,
   ownershipsOf,
   rupees,
+  shareAsked,
   warehouseFilter,
   type Bucket,
 } from './inventory-shared'
+import { documentHref, documentLabel, movementDocs } from '../../services/movementDocs.service'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -24,6 +26,12 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000
  * The answer to "where did it go?" for one item, or for a store over a week.
  * The balance runs per item, per store and per owner, starting from what was
  * there before the period, so the last line of an item is its stock.
+ *
+ * 30 Nov 2026: and per brand share, so a brand's earmark reads as its own
+ * balance. 1 Dec 2026: and per garment size, shown in the Size column; an
+ * item picked that has variants brings all of them. The document and the party on the other side come from the one
+ * place every stock screen reads them (movementDocs.service), so no kind of
+ * movement is left without its number; a number opens its printed copy.
  */
 export const itemStockLedger: ReportDefinition = {
   id: 'item-stock-ledger',
@@ -36,6 +44,7 @@ export const itemStockLedger: ReportDefinition = {
     ...dateRangeFilters,
     warehouseFilter,
     categoryFilter,
+    brandShareFilter,
     ownershipFilter,
   ],
   columns: [
@@ -45,8 +54,12 @@ export const itemStockLedger: ReportDefinition = {
     ...shadeColumns,
     { key: 'store', label: 'Store', type: 'text', width: 18 },
     { key: 'owner', label: 'Owner', type: 'text', width: 18 },
-    { key: 'movement', label: 'Movement', type: 'text', width: 20 },
-    { key: 'document', label: 'Document', type: 'text', width: 18 },
+    // Whose share of our stock (multi-brand phase 5): a brand's earmark, or Central.
+    { key: 'share', label: 'Brand Share', type: 'text', width: 14 },
+    { key: 'movement', label: 'Movement', type: 'text', width: 22 },
+    { key: 'document', label: 'Document', type: 'text', width: 18, link: 'documentLink' },
+    // Who was on the other side: the supplier, customer, job worker, department or other store.
+    { key: 'party', label: 'Party', type: 'text', width: 22 },
     { key: 'uom', label: 'UOM', type: 'text', width: 8 },
     { key: 'inQty', label: 'In', type: 'qty', total: 'sum' },
     { key: 'outQty', label: 'Out', type: 'qty', total: 'sum' },
@@ -68,10 +81,15 @@ export const itemStockLedger: ReportDefinition = {
     const owners = ownershipsOf(params)
     const cats = await loadCategories(tx)
     const catIds = cats.under(params.categoryId)
+    // A brand share is ours: central stock is our own with no brand, never a customer's.
+    const share = shareAsked(params)
+    // A parent picked brings every one of its variants.
+    const itemIds = await itemAndVariants(tx, params.itemId)
 
     const base: Prisma.StockLedgerWhereInput = {
-      ownership: { in: owners },
-      ...(params.itemId ? { itemId: params.itemId } : {}),
+      ownership: share === undefined ? { in: owners } : 'OWNED',
+      ...(share !== undefined ? { brandId: share } : {}),
+      ...(itemIds ? { itemId: { in: itemIds } } : {}),
       ...(params.warehouseId ? { warehouseId: params.warehouseId } : {}),
       ...(catIds ? { item: { categoryId: { in: catIds } } } : {}),
     }
@@ -80,10 +98,11 @@ export const itemStockLedger: ReportDefinition = {
       ...(from || to ? { transactionDate: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
     }
 
-    // What each item had in each store before the period opened.
+    // What each item had in each store before the period opened — a finished
+    // good size by size (1 Dec 2026), as each line shows its size.
     const before = from
       ? await tx.stockLedger.groupBy({
-          by: ['itemId', 'warehouseId', 'ownership', 'ownerCustomerId'],
+          by: ['itemId', 'warehouseId', 'ownership', 'ownerCustomerId', 'brandId', 'sizeId'],
           where: { ...base, transactionDate: { lt: from } },
           _sum: { inQty: true, outQty: true },
         })
@@ -91,7 +110,7 @@ export const itemStockLedger: ReportDefinition = {
     const balance = new Map<string, number>()
     for (const b of before) {
       balance.set(
-        `${b.itemId}|${b.warehouseId}|${b.ownership}|${b.ownerCustomerId ?? ''}`,
+        `${b.itemId}|${b.warehouseId}|${b.ownership}|${b.ownerCustomerId ?? ''}|${b.brandId ?? ''}|${b.sizeId ?? ''}`,
         Number(b._sum.inQty ?? 0) - Number(b._sum.outQty ?? 0),
       )
     }
@@ -102,8 +121,11 @@ export const itemStockLedger: ReportDefinition = {
       take: rowCap,
       orderBy: [{ transactionDate: 'asc' }, { createdAt: 'asc' }],
       select: {
+        id: true,
         itemId: true,
         warehouseId: true,
+        brandId: true,
+        brand: { select: { name: true } },
         ownership: true,
         ownerCustomerId: true,
         transactionType: true,
@@ -114,16 +136,19 @@ export const itemStockLedger: ReportDefinition = {
         unitRate: true,
         transactionDate: true,
         notes: true,
+        sizeId: true,
+        // A finished good's garment size on this line.
+        size: { select: { label: true } },
         item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
         warehouse: { select: { name: true } },
         ownerCustomer: { select: { name: true } },
       },
     })
-    const docs = await documentNumbers(tx, entries)
+    const docs = await movementDocs(entries.map((e) => e.id), tx)
 
     const valueByBucket = new Map<Bucket, number>()
     const rows = entries.map((e) => {
-      const key = `${e.itemId}|${e.warehouseId}|${e.ownership}|${e.ownerCustomerId ?? ''}`
+      const key = `${e.itemId}|${e.warehouseId}|${e.ownership}|${e.ownerCustomerId ?? ''}|${e.brandId ?? ''}|${e.sizeId ?? ''}`
       const inQty = Number(e.inQty)
       const outQty = Number(e.outQty)
       const bal = (balance.get(key) ?? 0) + inQty - outQty
@@ -132,17 +157,20 @@ export const itemStockLedger: ReportDefinition = {
       const value = round2((inQty - outQty) * rate)
       const b = bucketOf(e.transactionType, e.referenceType)
       valueByBucket.set(b, (valueByBucket.get(b) ?? 0) + Math.abs(value))
+      const doc = docs.get(e.id)
       return {
         date: e.transactionDate,
         itemCode: e.item.code,
         item: e.item.name,
-        ...shadeOf(e.item),
+        ...shadeOf(e.item, e.size?.label),
         store: e.warehouse.name,
         owner: e.ownership === 'OWNED' ? 'Ours' : (e.ownerCustomer?.name ?? 'Customer'),
-        movement: e.referenceType?.endsWith('CANCELLED') ? `${BUCKET_LABEL[b]} (cancelled)` : BUCKET_LABEL[b],
-        document:
-          (e.referenceId && docs.get(e.referenceId)) ||
-          (e.referenceType === 'OPENING_STOCK' ? (e.referenceId ?? 'Opening') : ''),
+        share: e.ownership === 'OWNED' ? (e.brand?.name ?? 'Central') : '',
+        // What the document says it was, where there is one; otherwise the kind of movement.
+        movement: e.referenceType ? documentLabel(e.referenceType) : BUCKET_LABEL[b],
+        document: doc?.doc ?? (e.referenceType?.startsWith('OPENING') ? 'Opening stock' : ''),
+        documentLink: doc?.doc ? documentHref(e.referenceType, e.referenceId) : null,
+        party: doc?.partyName ?? '',
         uom: e.item.uom?.symbol ?? '',
         inQty: r3(inQty),
         outQty: r3(outQty),
@@ -161,10 +189,13 @@ export const itemStockLedger: ReportDefinition = {
 
     const insights: string[] = []
     if (single) {
-      const last = new Map<string, number>()
-      for (const r of rows) last.set(r.store, r.balance)
+      // Each balance's last figure — per owner, share and size — added up store by store.
+      const last = new Map<string, { store: string; qty: number }>()
+      for (const r of rows) last.set(`${r.store}|${r.owner}|${r.share}|${r.size}`, { store: r.store, qty: r.balance })
+      const byStore = new Map<string, number>()
+      for (const l of last.values()) byStore.set(l.store, r3((byStore.get(l.store) ?? 0) + l.qty))
       insights.push(
-        `${rowItemLabel(single)} ends the period with ${[...last].map(([s, q]) => `${q.toLocaleString('en-IN')} ${single.uom} in ${s}`).join(', ')}.`,
+        `${rowItemLabel(single)} ends the period with ${[...byStore].map(([s, q]) => `${q.toLocaleString('en-IN')} ${single.uom} in ${s}`).join(', ')}.`,
       )
       const inQ = rows.reduce((s, r) => s + r.inQty, 0)
       const outQ = rows.reduce((s, r) => s + r.outQty, 0)
@@ -201,8 +232,9 @@ export const itemStockLedger: ReportDefinition = {
         ).filter((p) => p.points.some((x) => x.value > 0)),
         insights,
         caveats: [
-          'The balance runs per item, per store and per owner. With several stores in the list, read it store by store.',
-          'A cancelled document is not removed: it is reversed by a second line marked "(cancelled)", so both are shown.',
+          'The balance runs per item, per store, per owner, per brand share and per garment size. With several stores, shares or sizes in the list, read it one at a time.',
+          'A cancelled document is not removed: it is reversed by a second line saying so, and both are shown.',
+          'A document number opens its printed copy, where the document has one.',
           from ? 'The balance starts from the stock held before the period.' : 'No start date, so the balance starts from nought.',
           'Quantities are in each item’s own unit.',
         ],

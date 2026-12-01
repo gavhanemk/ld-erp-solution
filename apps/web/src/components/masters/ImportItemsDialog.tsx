@@ -3,12 +3,16 @@
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { SheetImportDialog, type SheetImportConfig } from './SheetImportDialog'
 
-/** A row of the sheet, with the item's design and colour (ShadeFields): several fabric items share a name. */
+/** A row of the sheet, with the item's design, colour and size (ShadeFields): several items share a name. */
 interface RowPlan extends ShadeFields {
   row: number
   name: string
   item: 'new' | 'existing' | 'none'
   code: string | null
+  /** A variant: the item it is a colour or size of (its code, or its name while the sheet makes it). */
+  variantOf?: string | null
+  /** The item is kept by its colours and sizes: it holds no stock of its own. */
+  parent?: boolean
   stock: { store: string; qty: number; rate: number } | null
   /** How it comes packed, set by this row: "Packet of 50". */
   pack?: string | null
@@ -19,6 +23,8 @@ interface RowPlan extends ShadeFields {
 interface Summary {
   rows: number
   newItems: number
+  /** New colours and sizes of an item, made as its variants. */
+  newVariants?: number
   existingItems: number
   skipped: number
   stockLines: number
@@ -39,11 +45,11 @@ const config: SheetImportConfig<RowPlan, Summary> = {
   templates: {
     blank: {
       title: 'Blank template',
-      text: 'For new items. Dropdowns for type, category, sub-category, department, unit and store. Fabric: one row for each design and colour, with its Design No. and Colour; thread: its Colour.',
+      text: 'For new items. Dropdowns for type, category, sub-category, department, unit and store. Where a category comes in colours and sizes, one row for each colour and size, from the Parameter Master: rows with the same name become one item and its variants. Fabric or thread with no colours set up: one row for each design and colour.',
     },
     current: {
       title: 'With your current items',
-      text: 'Every item already listed. Type the store, quantity and rate against the ones you have in stock, or how each comes packed; rows left as they are are skipped. New items can be added at the bottom.',
+      text: 'Every item already listed, each colour and size of an item on a row of its own with its code. Type the store, quantity and rate against the ones you have in stock, or how each comes packed; rows left as they are are skipped. New items can be added at the bottom.',
     },
   },
   columns: [
@@ -61,7 +67,13 @@ const config: SheetImportConfig<RowPlan, Summary> = {
       head: 'What happens',
       width: 150,
       cell: (r) => (
-        <span className="text-xs">{r.item === 'new' ? 'New item' : r.item === 'existing' ? 'Already there' : '—'}</span>
+        <>
+          <span className="text-xs">
+            {r.item === 'new' ? (r.variantOf ? 'New variant' : 'New item') : r.item === 'existing' ? 'Already there' : '—'}
+          </span>
+          {r.variantOf && <div className="text-muted-foreground text-[11px]">of {r.variantOf}</div>}
+          {r.parent && <div className="text-muted-foreground text-[11px]">Kept by its colours and sizes</div>}
+        </>
       ),
     },
     {
@@ -81,6 +93,7 @@ const config: SheetImportConfig<RowPlan, Summary> = {
   chips: (s) => (
     <>
       <span className="badge-success">{count(s.newItems, 'new item', 'new items')}</span>
+      {(s.newVariants ?? 0) > 0 && <span className="badge-success">{count(s.newVariants ?? 0, 'new variant', 'new variants')}</span>}
       <span className="badge-info">{count(s.stockLines, 'stock line', 'stock lines')}</span>
       {s.existingItems > 0 && (
         <span className="badge-neutral">{count(s.existingItems, 'item', 'items')} already there</span>
@@ -91,10 +104,11 @@ const config: SheetImportConfig<RowPlan, Summary> = {
   toDo: (s) =>
     [
       s.newItems ? count(s.newItems, 'new item', 'new items') : '',
+      s.newVariants ? count(s.newVariants, 'new variant', 'new variants') : '',
       s.stockLines ? count(s.stockLines, 'stock line', 'stock lines') : '',
       s.packsSet ? `packing on ${count(s.packsSet, 'item', 'items')}` : '',
     ].filter(Boolean),
-  // "Cotton Twill · Design No: 1164 · Colour: Navy": several new fabric items can share a name.
+  // "Cotton Twill · Design No: 1164 · Colour: Navy", "Shirt Button · Colour: Black · Size: 18L": several new items can share a name.
   created: (data) =>
     (data as { created: Array<ShadeFields & { code: string; name: string }> }).created.map((c) => ({
       code: c.code,

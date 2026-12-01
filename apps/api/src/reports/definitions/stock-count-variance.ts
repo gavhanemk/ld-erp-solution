@@ -32,6 +32,11 @@ export const stockCountVariance: ReportDefinition = {
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 16 },
     { key: 'item', label: 'Item', type: 'text', width: 30 },
     ...shadeColumns,
+    // A garment is counted size by size, and a store holds good, B-grade and held stock apart:
+    // without these, one item counted three ways read as three copies of the same line.
+    { key: 'size', label: 'Size', type: 'text', width: 8 },
+    { key: 'grade', label: 'Grade', type: 'badge', width: 10, badges: { A: 'Good', B: 'B-grade', R: 'Held' } },
+    { key: 'owner', label: 'Owner', type: 'text', width: 16 },
     { key: 'uom', label: 'UOM', type: 'text', width: 8 },
     { key: 'book', label: 'Book', type: 'qty', total: 'none' },
     { key: 'counted', label: 'Counted', type: 'qty', total: 'none' },
@@ -79,11 +84,17 @@ export const stockCountVariance: ReportDefinition = {
       },
       ...(catIds ? { item: { categoryId: { in: catIds } } } : {}),
     }
+    // Counted first, so a register cut at the row limit says so (30 Nov 2026: it was cut silently).
+    const totalRows = await tx.stockAdjustmentLine.count({ where })
     const lines = await tx.stockAdjustmentLine.findMany({
       where,
       take: rowCap,
       orderBy: { adjustment: { adjustmentDate: 'asc' } },
       select: {
+        ownership: true,
+        grade: true,
+        size: { select: { label: true } },
+        ownerCustomer: { select: { name: true } },
         bookQty: true,
         countedQty: true,
         difference: true,
@@ -96,7 +107,10 @@ export const stockCountVariance: ReportDefinition = {
     const rows = lines.map((l) => {
       const book = Number(l.bookQty)
       const diff = Number(l.difference)
-      const rate = Number(l.unitRate ?? l.item.standardRate ?? 0)
+      // A customer's material carries no value of ours: no rate, no loss. Our own falls back
+      // to the item's standard rate where the count recorded none.
+      const own = l.ownership === 'OWNED'
+      const rate = own ? Number(l.unitRate ?? l.item.standardRate ?? 0) : 0
       const value = round2(diff * rate)
       return {
         result: Math.abs(diff) < 0.0005 ? 'MATCH' : diff < 0 ? 'SHORT' : 'EXCESS',
@@ -108,19 +122,22 @@ export const stockCountVariance: ReportDefinition = {
         itemCode: l.item.code,
         item: l.item.name,
         ...shadeOf(l.item),
+        size: l.size?.label ?? '',
+        grade: l.grade,
+        owner: own ? 'Ours' : (l.ownerCustomer?.name ?? 'Customer'),
         uom: l.item.uom?.symbol ?? '',
         book: r3(book),
         counted: r3(Number(l.countedQty)),
         difference: r3(diff),
         variance: book !== 0 ? diff / book : null,
-        rate,
-        value,
-        loss: value < 0 ? -value : 0,
+        rate: own ? rate : null,
+        value: own ? value : null,
+        loss: own && value < 0 ? -value : 0,
       }
     })
 
     const lost = round2(rows.reduce((s, r) => s + r.loss, 0))
-    const found = round2(rows.reduce((s, r) => s + Math.max(r.value, 0), 0))
+    const found = round2(rows.reduce((s, r) => s + Math.max(r.value ?? 0, 0), 0))
     const net = round2(found - lost)
     const matched = rows.filter((r) => r.result === 'MATCH').length
     const counts = new Set(rows.map((r) => r.number)).size
@@ -142,6 +159,7 @@ export const stockCountVariance: ReportDefinition = {
 
     return {
       rows,
+      totalRows: totalRows > rows.length ? totalRows : undefined,
       analysis: {
         headline: rows.length
           ? `${counts} stock counts, ${periodLabel(params).toLowerCase()}: net ${net < 0 ? 'loss' : 'gain'} of ${rupees(Math.abs(net))}.`
@@ -171,7 +189,7 @@ export const stockCountVariance: ReportDefinition = {
         ).filter((p) => p.points.some((x) => x.value > 0)),
         insights,
         caveats: [
-          'Value is at the rate the stock was carried at on the day of the count, or the standard rate where none was recorded.',
+          'Value is at the rate the stock was carried at on the day of the count, or the item’s standard rate where none was recorded. A customer’s material carries no value of ours, so it is counted by quantity only.',
           'Only items that were counted are listed; an item never counted is not shown as matching.',
           'Corrections made without a count sheet are not here. They are in the Stock Movement Summary and the Item Stock Ledger.',
           'The period is the date of the count.',

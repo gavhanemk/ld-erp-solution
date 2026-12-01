@@ -157,7 +157,7 @@ packages off the same receipt count as the same age. Scanning a newer one
 while an older one still has stock is stopped, naming the older one and its
 rack. Only the store manager can let the newer one go first, with a reason
 (damaged, matching lot or shade, the customer's choice, cannot be reached);
-each time is on the FIFO Exceptions report. Held packages never count. Stock
+each time is on the Stock Movement Register, FIFO exceptions tab. Held packages never count. Stock
 that goes out without a scan comes off the oldest packages by itself.
 
 **Issued by scan only.** Settings → Preferences, "Stickered stock is issued

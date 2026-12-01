@@ -183,8 +183,11 @@ export const postedOnlyFilter: ReportFilter = {
  */
 export function noteWhere(
   params: ReportParams,
-  docType?: PurchaseAdjustmentDoc
+  docType?: PurchaseAdjustmentDoc,
+  /** The Item filter's item and its variants (shared.ts itemAndVariants); the item alone when not given. */
+  itemIds?: string[] | null
 ): Prisma.PurchaseNoteWhereInput {
+  const items = itemIds ?? (params.itemId ? [params.itemId] : null)
   const range = dayRange(params)
   const min = params.minAmount ? SIZE_BANDS[params.minAmount] : undefined
 
@@ -200,7 +203,7 @@ export function noteWhere(
     ...(params.warehouseId ? { warehouseId: params.warehouseId } : {}),
     ...(range ? { noteDate: range } : {}),
     ...(min !== undefined ? { totalAmount: { gte: min } } : {}),
-    ...(params.itemId ? { lines: { some: { itemId: params.itemId } } } : {}),
+    ...(items ? { lines: { some: { itemId: { in: items } } } } : {}),
     ...(params.q
       ? {
           OR: [

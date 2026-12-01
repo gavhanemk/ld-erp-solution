@@ -12,7 +12,9 @@ import { cn } from '@/lib/utils'
 import { ActiveBadge, MasterTable, type Column, type FilterDef } from '@/components/masters/MasterTable'
 import type { FormField } from '@/components/masters/MasterFormDialog'
 import { ITEM_TYPE_LABEL as TYPE_LABEL, itemFormFields } from '@/components/masters/itemFormFields'
+import { withVariantPicker } from '@/components/masters/variantField'
 import { itemShade } from '@/lib/items'
+import { ItemVariantsDialog } from '@/components/masters/ItemVariantsDialog'
 import { isProcessDepartment } from '@/components/masters/processDepartments'
 
 /*
@@ -58,7 +60,13 @@ interface Item {
   color: string | null
   /** A fabric's design number, with its colour in `color` (set on a Fabric item). */
   designNo?: string | null
+  /** A variant's size, beside its colour, from the Parameter Master. */
+  size?: string | null
   style: { id: string; code: string; name: string; colors: string[] } | null
+  /** A variant's parent (30 Nov 2026), and how many variants a parent has. */
+  parentItemId?: string | null
+  parentItem?: { id: string; code: string; name: string } | null
+  _count?: { variants: number }
 }
 
 type Tab = 'RAW_MATERIALS' | 'SEMI_FINISHED' | 'FINISHED_GOODS' | 'FIXED_ASSETS'
@@ -113,6 +121,7 @@ function columnsFor(
   mainsWithSubs: Set<string>,
   toReorder: Map<string, number>,
   onBuyUnits: (item: Item) => void,
+  onVariants: (item: Item) => void,
 ): Column<Item>[] {
   const finished = tab === 'FINISHED_GOODS'
   return [
@@ -124,18 +133,39 @@ function columnsFor(
       sortable: true,
       className: 'min-w-56 font-medium',
       // A fabric is one design and colour per item: said under its name, so
-      // the several items of one fabric can be told apart.
-      render: (i: Item) =>
-        !i.style && (i.designNo || i.color) ? (
+      // the several items of one fabric can be told apart. A parent shows how
+      // many variants it has, which opens them; a variant names its parent.
+      render: (i: Item) => {
+        const shade = !i.style && (i.designNo || i.color || i.size) ? itemShade(i) : ''
+        const variants = i._count?.variants ?? 0
+        return (
           <div>
-            <div>{i.name}</div>
-            <div className="text-muted-foreground text-xs font-normal">
-              {itemShade(i)}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {i.name}
+              {variants > 0 && (
+                <button
+                  type="button"
+                  className="badge-info hover:underline"
+                  onClick={() => onVariants(i)}
+                  title="Open its colours and sizes"
+                >
+                  {variants} {variants === 1 ? 'variant' : 'variants'}
+                </button>
+              )}
             </div>
+            {(shade || i.parentItem) && (
+              <div className="text-muted-foreground text-xs font-normal">
+                {shade}
+                {i.parentItem && (
+                  <>
+                    {shade ? ' · ' : ''}variant of <span className="font-mono text-teal-400">{i.parentItem.code}</span>
+                  </>
+                )}
+              </div>
+            )}
           </div>
-        ) : (
-          i.name
-        ),
+        )
+      },
     },
     ...(tab === 'RAW_MATERIALS'
       ? [
@@ -350,10 +380,11 @@ function filtersFor(tab: Tab): FilterDef[] {
  */
 function formFor(tab: Tab, mainId: string, subId: string, mains: MainCategory[]): FormField[] {
   const types = ITEM_GROUP_TYPES[tab] ?? []
-  const main = mainId || (mains.length === 1 ? mains[0].id : '')
-  return itemFormFields.map((f) => {
+  // Only a category the person has already picked on the list: never one guessed for them (2 Dec 2026).
+  const main = mainId
+  return withVariantPicker(itemFormFields).map((f) => {
     // The tab decides what the item is; the type follows from its category on the server.
-    if (f.name === 'group') return { ...f, valueForNew: types.length ? tab : undefined }
+    if (f.name === 'group') return { ...f, valueForNew: main && types.length ? tab : undefined }
     if (f.name === 'mainCategoryId') return { ...f, valueForNew: main || undefined }
     if (f.name === 'subCategoryId') {
       return { ...f, valueForNew: subId && subId !== DIRECT ? subId : undefined }
@@ -427,6 +458,8 @@ function Items() {
 
   // The "Bought in" window, for one item's packs, and the spreadsheet import.
   const [packsOf, setPacksOf] = useState<Item | null>(null)
+  // The item whose colours and sizes are open (30 Nov 2026).
+  const [variantsOf, setVariantsOf] = useState<{ id: string } | null>(null)
   const [importing, setImporting] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
   const reloadAll = () => {
@@ -452,7 +485,7 @@ function Items() {
   }, [tab, mainId, subId])
 
   const columns = useMemo(
-    () => columnsFor(tab, Boolean(mainId || single), mainsWithSubs, toReorder, setPacksOf),
+    () => columnsFor(tab, Boolean(mainId || single), mainsWithSubs, toReorder, setPacksOf, (i) => setVariantsOf({ id: i.id })),
     [tab, mainId, single, mainsWithSubs, toReorder],
   )
   const filterDefs = useMemo(() => filtersFor(tab), [tab])
@@ -578,8 +611,19 @@ function Items() {
         filters={filters}
         refreshKey={refreshKey}
         onChanged={() => setTreeKey((k) => k + 1)}
+        // A new item in a category with colours and sizes goes straight on to its variants.
+        onCreated={async (row) => {
+          try {
+            const r = await api.get<{ data: { parameters: unknown[] } }>(`/masters/items/${row.id}/variants`)
+            if (r.data.parameters.length) setVariantsOf({ id: row.id })
+          } catch {
+            // The item is saved; its variants can be opened from the list.
+          }
+        }}
         onActiveOnlyChange={setActiveOnly}
         subHeader={tabs}
+        // The list as a sheet: a variant with its parent's code, colour and size.
+        exportable
         actions={
           <button type="button" className="btn-secondary" onClick={() => setImporting(true)}>
             <FileSpreadsheet size={16} /> Import
@@ -601,6 +645,13 @@ function Items() {
         />
       )}
       {importing && <ImportItemsDialog onClose={() => setImporting(false)} onImported={reloadAll} />}
+      {variantsOf && (
+        <ItemVariantsDialog
+          item={variantsOf}
+          onClose={() => setVariantsOf(null)}
+          onSaved={() => setRefreshKey((k) => k + 1)}
+        />
+      )}
     </>
   )
 }

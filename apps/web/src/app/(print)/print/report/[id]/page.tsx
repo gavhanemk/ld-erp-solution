@@ -5,7 +5,15 @@ import { useParams, useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { PrintToolbar, printAs } from '@/components/print/PrintSheet'
 import { HEAVY, SANS } from '@/components/print/doc'
-import { RegisterSheet, paperFor, stampOf, type RegisterData } from '@/components/reports/RegisterSheet'
+import {
+  RegisterSheet,
+  columnsKey,
+  paperFor,
+  readHiddenColumns,
+  shownColumns,
+  stampOf,
+  type RegisterData,
+} from '@/components/reports/RegisterSheet'
 
 /**
  * A report, printed — and saved as the PDF.
@@ -164,7 +172,8 @@ function RegisterPrint() {
   }
 
   const { letterhead, generatedAt, generatedBy, spec } = data.register
-  const paper = paperFor(spec.print.length)
+  // The paper is chosen for the columns that print: the ones on screen, less any put away.
+  const paper = paperFor(shownColumns(spec, readHiddenColumns(columnsKey(data.report))).length)
   const width = paper.landscape ? '297mm' : '210mm'
   const running = [letterhead.name, data.report.title, data.periodLabel].filter(Boolean).join('  ·  ')
   const footer = `Generated on ${stampOf(generatedAt)}${generatedBy ? ` by ${generatedBy}` : ''}`

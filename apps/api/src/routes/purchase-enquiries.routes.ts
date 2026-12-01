@@ -8,6 +8,7 @@ import { AppError } from '../middleware/errorHandler'
 import { requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { ITEM_SHADE } from '../lib/fabric'
+import { assertNoVariantParents } from '../lib/variants'
 import { nextDocumentNumber } from '../lib/docNumber'
 import { reclaimDocumentNumber, releaseDocumentNumber, releasedNumber, shownNumber } from '../lib/numberSeries'
 import { getPrintHeader } from '../lib/printData'
@@ -545,6 +546,8 @@ async function buildLines(
     mrLineId?: string | null
   }>
 ) {
+  // Asked about by colour and size: the order it leads to is refused on a parent.
+  await assertNoVariantParents(tx, lines.map((l) => l.itemId))
   // Each line's pack (2 boxes of 20), its size from the item's list; never 2.5 boxes.
   const packed = await packLines(tx, lines, ['qty'], 'Asked')
   const items = await tx.item.findMany({
