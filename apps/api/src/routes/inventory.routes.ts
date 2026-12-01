@@ -71,7 +71,7 @@ import { assertStoresOffer, offeredSql } from '../services/availability.service'
 import { CGRN_STATUS_LABEL, HELD, heldByLine, postGrnStock, releaseHeld, reverseGrnStock, takeHeldPackages } from '../services/customerGrn.service'
 import { fillJobCardBlanks } from '../services/jobCard.service'
 import { assertGeneralStores } from '../lib/sampleStore'
-import { assertLineQtyFitsUnits, assertQtyFitsUnits, assertRequisitionFitsUnits } from '../services/unitQuantity.service'
+import { assertLineQtyFitsUnits, assertQtyFitsUnits, assertRequisitionFitsUnits, otherUnitsOf } from '../services/unitQuantity.service'
 import { orderBrand } from '../lib/orderBrand'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { assertAutoAllowed, assertOwnBrand, autoForIssue, ownShare, returnShares, shareFree, shareName } from '../services/brandStock.service'
@@ -7010,6 +7010,7 @@ router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (req,
         decimalPlaces: true,
         packType: true,
         packQty: true,
+        uomId: true,
         uom: { select: { symbol: true, name: true, decimalPlaces: true } },
         // Variants (lib/variants): a parent's grid of colours and sizes, each cell a variant.
         parentItemId: true,
@@ -7034,10 +7035,12 @@ router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (req,
     // Whose material a line may be (1 Dec 2026): empty is our own stock.
     prisma.customer.findMany({ where: { isActive: true }, select: { id: true, name: true, code: true }, orderBy: { name: 'asc' } }),
   ])
-  // Finished goods by their sub-category (Shirts, Trousers…); a variants grid by its category's parameters, in order.
-  const [fg, paramOrder] = await Promise.all([
+  // Finished goods by their sub-category (Shirts, Trousers…); a variants grid by its category's parameters, in order;
+  // and each item's other units, to enter it in (1 kg = 4.2 mtr): a variant's own, else its parent's.
+  const [fg, paramOrder, otherUnits] = await Promise.all([
     openingStock.finishedSubCategories(),
     openingStock.parameterOrder(items.filter((i) => i.parameterValues.length).map((i) => i.categoryId)),
+    otherUnitsOf(prisma, items.map((i) => i.id)),
   ])
   const styleList = styles.map((st) => {
     const r = routes.get(st.id)
@@ -7100,7 +7103,10 @@ router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (req,
           })
           .sort((a, b) => a.parameterOrder - b.parameterOrder),
         unit: i.uom?.symbol ?? null,
+        unitId: i.uomId,
         decimals: i.decimalPlaces ?? i.uom?.decimalPlaces ?? 0,
+        // The other units it may be entered in, each with what one holds in its own.
+        units: otherUnits.get(i.id) ?? [],
         // Its stickers as they come when nothing else is said.
         ...(() => {
           const d = stickerDefaultsFrom(i, ruleOf(i.categoryId))

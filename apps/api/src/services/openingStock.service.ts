@@ -13,6 +13,7 @@ import { findHsn, loadHsnIndex } from '../lib/hsn'
 import { trackedRoutings } from './styleTrack.service'
 import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory, itemShadeText } from '../lib/fabric'
 import { parametersOfCategory } from '../lib/variants'
+import { otherUnitsOf, stockRateOf, toStock, type OtherUnit } from './unitQuantity.service'
 
 /*
  * Opening stock from the mill's own 19-column sheet, process by process.
@@ -105,8 +106,8 @@ export const OS_COLUMNS: SheetColumn<OsKey>[] = [
   { key: 'size', head: 'Size', width: 8, note: "Needed for garments that come in sizes, from the style's size run (S, M, L…). Empty for raw materials." },
   { key: 'lot', head: 'Lot / Batch / Roll No.', width: 18, note: 'Optional.' },
   { key: 'bundle', head: 'Bundle / Barcode No.', width: 18, note: "Optional. A lot's own barcode is kept as its package's identity." },
-  { key: 'uom', head: 'UOM', width: 8, list: 'units', note: "Optional. Empty is the item's own unit. Given, it is checked, never converted. A new item takes it (else its category's usual unit)." },
-  { key: 'qty', head: 'Opening Qty *', width: 12, note: "Required. In the item's own unit." },
+  { key: 'uom', head: 'UOM', width: 8, list: 'units', note: "Optional. Empty is the item's own unit. Given, it is the item's own unit or one of its other units (Items & Products → Bought in), converted into its own. A new item takes it (else its category's usual unit)." },
+  { key: 'qty', head: 'Opening Qty *', width: 12, note: "Required. In the UOM given, else the item's own unit." },
   { key: 'rate', head: 'Unit Rate', width: 12, note: 'Optional. Empty with no Opening Value: valued at nought.' },
   { key: 'value', head: 'Opening Value', width: 14, note: 'Optional. Opening Qty × Unit Rate. Either may be left out: the other is worked out.' },
   { key: 'status', head: 'Stock Status', width: 12, list: 'statuses', note: 'Optional. OK, Hold, Rejected or B-Grade. Empty is OK.' },
@@ -158,8 +159,8 @@ export const TYPE_COLUMNS: Record<OsKind, SheetColumn<OsKey>[]> = {
     { key: 'description', head: 'Item Name *', width: 28, note: 'Required unless Item Code is given. An item of exactly this name is used, else a new item is made with it.' },
     { key: 'lot', head: 'Lot / Batch / Roll Number', width: 20, note: 'Optional.' },
     { key: 'bundle', head: 'Bundle / Barcode Number', width: 20, note: "Optional. A lot's own barcode is kept as its package's identity." },
-    { key: 'uom', head: 'UOM', width: 8, list: 'units', note: "Optional. Empty is the item's own unit. Given, it is checked, never converted. A new item takes it (else its category's usual unit)." },
-    { key: 'qty', head: 'Opening Quantity *', width: 15, note: "Required. In the item's own unit." },
+    { key: 'uom', head: 'UOM', width: 8, list: 'units', note: "Optional. Empty is the item's own unit. Given, it is the item's own unit or one of its other units (Items & Products → Bought in), converted into its own. A new item takes it (else its category's usual unit)." },
+    { key: 'qty', head: 'Opening Quantity *', width: 15, note: "Required. In the UOM given, else the item's own unit." },
     { key: 'rate', head: 'Unit Rate', width: 12, note: 'Optional. Empty: valued at nought.' },
     { key: 'location', head: 'Location', width: 22, list: 'stores', note: 'Optional. Empty: the store called Store.' },
     { key: 'packType', head: 'Package Type', width: 12, list: 'packTypes', note: 'Optional: Roll, Box, Carton, Bag, Bundle, Packet or Other. Empty: the item’s usual.' },
@@ -502,6 +503,8 @@ export interface OsRowPlan {
   brand?: string | null
   /** The customer whose material it is (1 Dec 2026); null is our own stock. */
   customer?: string | null
+  /** Given in another of the item's units (1 Dec 2026): what was entered, "50 kg (1 kg = 4.2 mtr)". Qty, unit and rate are the item's own. */
+  entered?: string | null
 }
 
 /** What posting needs for a row the check passed. */
@@ -525,6 +528,8 @@ interface Ready {
   brandId: string | null
   /** Whose it is (1 Dec 2026): a customer's material, or null for our own stock. */
   ownerCustomerId: string | null
+  /** Entered in another of the item's units: "50 kg (1 kg = 4.2 mtr)", said on the line; null in its own. */
+  enteredAs: string | null
   sticker: boolean
   /** Its stickers: null for stock not labelled by package (garments by size, untracked categories). */
   pack: PackPlan | null
@@ -643,7 +648,7 @@ const HOW_TO: Record<OsKind, string[]> = {
     'An item not in Items & Products yet is made on import, with its own code: give its Material Category, and its UOM if not the category’s usual one. The check lists every new item, with the items of a similar name, to match or approve first.',
     'Fabric is one item per design and colour, thread one per colour: Design No. and Colour (the last two columns, both optional) say which item of a name the row is, and a new fabric or thread is made with them.',
     "A new item's HSN code: the HSN Code column, else its category's (Masters → Item Categories); with neither, it is made without one, to add in Items & Products later. A code given must be in Masters → HSN / SAC Codes: its GST comes from there, and a GST % given is checked against it.",
-    "UOM may be left empty: the item's own unit. Given, it is checked, never converted, so give the quantity in it.",
+    "UOM may be left empty: the item's own unit. Given, it may be one of the item's other units (Items & Products → Bought in: 1 kg = 4.2 mtr); the quantity and rate are then converted into its own unit, and the line says what was entered.",
     'Location may be left empty: the store called Store. Otherwise a store in Masters → Warehouses.',
     'Stickers (where the category is tracked): the five Package columns say how the row is packed — all optional.',
     'Package Quantities lists each package: 200, 250, 150 makes three stickers. They must add up to exactly the row’s quantity: a row is packed in full, or its packaging is pending in full.',
@@ -740,7 +745,7 @@ export async function buildTemplate(kind?: OsKind): Promise<Buffer> {
     'An item not in Items & Products yet is made on import, with its own code: give its Item Category (Fabric, Thread…), and its UOM if not the category’s usual one. The check lists every new item, with the items of a similar name, to match or approve before anything is brought in.',
     'Fabric is one item per design and colour, thread one per colour: Design No. (the last column, optional) and Colour say which item of a name the row is, and a new fabric or thread is made with them.',
     "A new item's HSN code: the HSN Code column, else its category's (Masters → Item Categories); a new colour of a style takes the style's other colours'. With none, it is made without one, to add in Items & Products later. A code given must be in Masters → HSN / SAC Codes: its GST comes from there, and a GST % given is checked against it.",
-    "UOM may be left empty: the item's own unit. Given, it is checked and never converted, so give the quantity in the item's own unit.",
+    "UOM may be left empty: the item's own unit. Given, it may be one of the item's other units (Items & Products → Bought in: 1 kg = 4.2 mtr); the quantity and rate are then converted into its own unit, and the line says what was entered.",
     "Size: needed for garments that come in sizes, from the style's size run (S, M, L…). Raw materials have no size.",
     'Unit Rate and Opening Value are optional: give either, or both (they must agree, Qty × Rate); with neither the stock comes in at nought.',
     'Stock Status may be left empty (OK). Otherwise OK (usable), Hold (held until released), Rejected (held as rejected) or B-Grade (second-quality finished goods).',
@@ -834,6 +839,12 @@ export async function planImport(
   const keptByColour = (categoryId: string) => {
     if (!colourSet.has(categoryId)) colourSet.set(categoryId, parametersOfCategory(prisma, categoryId).then((ps) => ps.some((p) => p.code === 'COLOUR')))
     return colourSet.get(categoryId)!
+  }
+  // The units an item may be given in besides its own (a variant's, else its parent's): each item asked once.
+  const unitsAsked = new Map<string, Promise<OtherUnit[]>>()
+  const otherUnits = (itemId: string) => {
+    if (!unitsAsked.has(itemId)) unitsAsked.set(itemId, otherUnitsOf(prisma, [itemId]).then((u) => u.get(itemId) ?? []))
+    return unitsAsked.get(itemId)!
   }
   const L = (k: OsKey) => opts.labels?.[k] ?? plainHead(OS_COLUMNS.find((c) => c.key === k)?.head ?? k)
   const ruleOf = await packageRules(prisma)
@@ -1354,6 +1365,8 @@ export async function planImport(
     }
 
     let sizeId: string | null = null
+    // Given in another of the item's units: its quantity and rate are converted into the item's own.
+    let entered: OtherUnit | null = null
     if (item) {
       // Named with a fabric's design and colour, so the check shows which of a name it found.
       plan.item = { code: newItem ? '' : item.code, name: shaded(item) }
@@ -1364,6 +1377,22 @@ export async function planImport(
       plan.group = group
       plan.stage = kind === 'PROCESS' && group !== 'RAW_MATERIALS' ? 'SEMI_FINISHED' : group
       plan.unit = item.uom?.symbol ?? null
+
+      // Unit (1 Dec 2026): the item's own, or one of its other units — its "Bought in" list, a
+      // variant's else its parent's — found here, so the quantity and rate are in its own unit
+      // before anything else is checked: 50 kg at 1 kg = 4.2 mtr is 210 mtr, ₹420 a kg ₹100 a mtr.
+      if ((raw.uom ?? '').trim() && item.uom) {
+        const said = unitWords(raw.uom!)
+        const fits = (u: { symbol: string; name?: string | null }) => [...unitWords(u.symbol), ...unitWords(u.name ?? '')].some((w) => said.has(w))
+        if (!fits(item.uom)) {
+          const others = newItem ? [] : await otherUnits(item.id)
+          entered = others.find(fits) ?? null
+          if (!entered) {
+            const may = [item.uom.symbol, ...others.map((u) => `${u.symbol} (1 ${u.symbol} = ${round3(u.factor)} ${item!.uom!.symbol})`)]
+            problems.push(`${item.code} is counted in ${item.uom.symbol}, not ${raw.uom}. Give the quantity in ${may.length > 1 ? `${may.slice(0, -1).join(', ')} or ${may[may.length - 1]}` : may[0]}.`)
+          }
+        }
+      }
       if (!item.category?.isActive) problems.push(`${item.code} is filed under ${item.category?.name}, which is switched off.`)
 
       // Finished Goods rows hold finished goods; each kind holds its own.
@@ -1395,12 +1424,6 @@ export async function planImport(
         if (!names.includes(cat) && !(kind === 'PROCESS' && WIP_CATEGORY_WORDS.includes(cat))) {
           problems.push(`${item.code} is filed under ${[item.category?.parent?.name, item.category?.name].filter(Boolean).join(' › ')}, not "${raw.category}".`)
         }
-      }
-
-      // Unit: checked, never converted.
-      if ((raw.uom ?? '').trim() && item.uom) {
-        const own = new Set([...unitWords(item.uom.symbol), ...unitWords(item.uom.name ?? '')])
-        if (![...unitWords(raw.uom!)].some((u) => own.has(u))) problems.push(`${item.code} is counted in ${item.uom.symbol}, not ${raw.uom}. Give the quantity in ${item.uom.symbol}.`)
       }
 
       // A finished garment's style and colour must be its own.
@@ -1458,15 +1481,22 @@ export async function planImport(
         problems.push(`${item.code} comes in sizes: give the Size.`)
       }
 
-      // Quantity, in the places the item allows.
-      const qty = parseNum(raw.qty)
+      // Quantity, in the places the item allows: in its own unit, as given or converted.
+      const typed = parseNum(raw.qty)
+      const qty = entered && typed !== null && !Number.isNaN(typed) ? toStock(typed, entered) : typed
       if (qty === null) problems.push(`${L('qty')} is empty.`)
       else if (Number.isNaN(qty)) problems.push(`${L('qty')} "${raw.qty}" is not a number.`)
       else if (!(qty > 0)) problems.push(`${L('qty')} has to be more than nought.`)
       else {
         plan.qty = round3(qty)
         const places = qtyPlaces(item)
-        if (!fitsPlaces(qty, places)) problems.push(`${L('qty')} ${qty}: ${placesMessage(places)}`)
+        if (entered) {
+          const own = item.uom?.symbol ?? ''
+          plan.entered = `${typed} ${entered.symbol} (1 ${entered.symbol} = ${round3(entered.factor)} ${own})`
+          // 2.5 boxes is no quantity, nor is 3 kg of buttons at 1 kg = 2.5 pcs (7.5 pcs).
+          if (!fitsPlaces(typed!, entered.places)) problems.push(`${L('qty')} ${typed} ${entered.symbol}: ${placesMessage(entered.places)}`)
+          else if (!fitsPlaces(qty, places)) problems.push(`${L('qty')} ${typed} ${entered.symbol} is ${round3(qty)} ${own}: ${placesMessage(places)}`)
+        } else if (!fitsPlaces(qty, places)) problems.push(`${L('qty')} ${qty}: ${placesMessage(places)}`)
       }
     } else {
       const qty = parseNum(raw.qty)
@@ -1474,8 +1504,11 @@ export async function planImport(
     }
 
     // Rate and value: optional — with neither, the stock comes in valued at
-    // nought, to be valued later; given both, they must agree.
-    const rate = parseNum(raw.rate)
+    // nought, to be valued later; given both, they must agree. A rate per
+    // another of the item's units is a rate per its own: ₹420 a kg at
+    // 1 kg = 4.2 mtr is ₹100 a mtr.
+    const typedRate = parseNum(raw.rate)
+    const rate = entered && typedRate !== null && !Number.isNaN(typedRate) ? stockRateOf(typedRate, entered.factor) : typedRate
     const value = parseNum(raw.value)
     if (rate !== null && (Number.isNaN(rate) || rate < 0)) problems.push(`${L('rate')} "${raw.rate}" is not a rate.`)
     if (value !== null && (Number.isNaN(value) || value < 0)) problems.push(`${L('value')} "${raw.value}" is not an amount.`)
@@ -1610,6 +1643,7 @@ export async function planImport(
             bundleNo: plan.bundle,
             brandId,
             ownerCustomerId,
+            enteredAs: plan.entered ?? null,
             sticker: false,
             pack,
             newItem,
@@ -1914,7 +1948,9 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
       let kept = 0
       for (const r of ordered) {
         const d = r.ready!
-        const note = [`${number} ${byHand ? 'line' : 'row'} ${r.plan.row}`, d.bundleNo ? `bundle ${d.bundleNo}` : null, (d.raw.remarks ?? '').trim() || null].filter(Boolean).join(' · ')
+        // The line's remarks, and what was entered when it came in another of the item's units.
+        const remarks = [(d.raw.remarks ?? '').trim(), d.enteredAs ? `Entered as ${d.enteredAs}.` : ''].filter(Boolean).join(' ') || null
+        const note = [`${number} ${byHand ? 'line' : 'row'} ${r.plan.row}`, d.bundleNo ? `bundle ${d.bundleNo}` : null, remarks].filter(Boolean).join(' · ')
         const owner = d.ownerCustomerId ? ({ ownership: 'CUSTOMER_OWNED', ownerCustomerId: d.ownerCustomerId } as const) : ({ ownership: 'OWNED', ownerCustomerId: null } as const)
         const posted = await recordMovement(tx, {
           brandId: d.brandId,
@@ -1959,13 +1995,14 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
             sizeText: (raw.size ?? '').trim() || null,
             lotNo: d.lotNo,
             bundleNo: d.bundleNo,
-            uomText: (raw.uom ?? '').trim() || null,
+            // Converted from another unit: the quantity is in the item's own, so is its unit.
+            uomText: d.enteredAs ? (item.uom?.symbol ?? null) : (raw.uom ?? '').trim() || null,
             qty: d.qty,
             unitRate: d.rate,
             value: d.value,
             status: d.status,
             grade: d.grade,
-            remarks: (raw.remarks ?? '').trim() || null,
+            remarks,
             packType: d.pack?.packType ?? null,
             packCount: d.pack?.count ?? null,
             dedupeKey: dedupeKey(d, d.warehouseId!),

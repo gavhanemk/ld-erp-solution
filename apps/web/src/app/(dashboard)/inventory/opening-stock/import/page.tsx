@@ -61,6 +61,8 @@ interface RowPlan {
   bundle: string | null
   qty: number | null
   unit: string | null
+  /** Given in another of the item's units (1 Dec 2026): "50 kg (1 kg = 4.2 mtr)"; qty, unit and rate are its own. */
+  entered?: string | null
   rate: number | null
   value: number | null
   status: string
@@ -830,7 +832,10 @@ function CheckRow({ r, changed, onPacking }: { r: RowPlan; changed: boolean; onP
           </div>
         </td>
         <td className="text-foreground px-3 py-2 font-semibold">{r.size ?? ''}</td>
-        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{r.qty !== null ? `${num(r.qty)} ${r.unit ?? ''}` : '—'}</td>
+        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
+          {r.qty !== null ? `${num(r.qty)} ${r.unit ?? ''}` : '—'}
+          {r.entered && <div className="text-muted-foreground text-[10px]">entered as {r.entered}</div>}
+        </td>
         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
           {r.customer ? <span className="text-muted-foreground text-xs">Not valued</span> : r.rate !== null ? money(r.rate) : '—'}
           {r.valuationPending && !bad && <div className="text-[10px] font-semibold text-amber-600">Valuation pending</div>}

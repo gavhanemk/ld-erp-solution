@@ -8,7 +8,7 @@ import { api, ApiError, can } from '@/lib/api'
 import { cn, newRequestId } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { KINDS, kindOf, money, num, STATUSES, todayInIndia, cellKey, styleRows, type FormOptions, type Kind } from '@/components/inventory/opening/kinds'
-import { FinishedGoods, RawMaterials, SemiFinished, type Garment, type Material } from '@/components/inventory/opening/Workspaces'
+import { FinishedGoods, RawMaterials, SemiFinished, stockQtyOfLot, type Garment, type Material } from '@/components/inventory/opening/Workspaces'
 import { packInputOf } from '@/components/packages/PackagingEditor'
 import { Banner, ChoiceCard, DoneCard, MiniField, PageHead, Panel, StatTile, Stats } from '@/components/inventory/opening/Frame'
 import { StickersReady } from '@/components/packages/StickersReady'
@@ -54,6 +54,8 @@ interface PlanRow {
   stickers?: number
   /** No rate: in at nought, its value to be set later (Opening Stock → Set rate). */
   valuationPending?: boolean
+  /** Entered in another of the item's units: "50 kg (1 kg = 4.2 mtr)"; qty, unit and rate are its own. */
+  entered?: string | null
 }
 type EntryLine = Record<string, string | number | ReturnType<typeof packInputOf>>
 interface Saved {
@@ -295,18 +297,19 @@ function AddOpeningStock() {
           location: storeName,
           category,
           code: it.code,
-          uom: it.unit ?? '',
+          // In the unit it was entered in (1 Dec 2026): the item's own, or one of its other units, which the check converts.
+          uom: (!asset && l.uom) || it.unit || '',
           qty: q,
           rate: rateOf(l.rate),
           lot: asset ? '' : l.lot.trim(),
           bundle: asset ? '' : l.bundle.trim(),
-          // Its packing, when one was chosen; else the save goes by the item's usual.
+          // Its packing, when one was chosen, in the item's own unit; else the save goes by the item's usual.
           ...(asset
             ? Number.isInteger(q)
               ? { pack: { type: 'OTHER', qtys: Array.from({ length: q }, () => 1), ...(serials.length ? { refs: serials } : {}) } }
               : {}
             : it.tracked && l.pack
-              ? { pack: packInputOf(l.pack, q, it.unit ?? '', it.decimals) }
+              ? { pack: packInputOf(l.pack, stockQtyOfLot(it, l), it.unit ?? '', it.decimals) }
               : {}),
         })
         refs.push({ key: l.key, label: `${it.code}${l.lot.trim() ? ` lot ${l.lot.trim()}` : ''}${l.bundle.trim() ? ` · ${l.bundle.trim()}` : ''}` })
@@ -459,7 +462,8 @@ function AddOpeningStock() {
             <ReviewPanel kind={kind} plan={plan} lines={built.lines} bad={bad} problems={problems} value={built.value} pieces={built.pieces} customer={customerName} />
           )}
 
-          <fieldset disabled={step === 'review' || busy} className={cn('space-y-3', step === 'review' && 'opacity-60')}>
+          {/* min-w-0: a fieldset is as wide as its widest table by default; this one keeps to the page, and a wide card scrolls inside. */}
+          <fieldset disabled={step === 'review' || busy} className={cn('min-w-0 space-y-3', step === 'review' && 'opacity-60')}>
             {/* Where and when, for the whole entry: one slim bar. */}
             <section className="glass-card px-4 py-3" aria-label="Where and when">
               <div className="flex flex-wrap items-end gap-3">
@@ -542,6 +546,7 @@ function AddOpeningStock() {
                 problems,
                 mayMakeItems: can('masters', 'create'),
                 maySetSizeRun: can('masters', 'edit'),
+                mayAddUnits: can('masters', 'edit'),
                 noRates: Boolean(customerName),
                 onReload: loadOptions,
                 onColourMade: (styleId: string, colour: string, item: { id: string; code: string; name?: string }) =>
@@ -830,6 +835,7 @@ function ReviewPanel({
                   <td className="px-3 py-1.5">{r.location}</td>
                   <td className="px-3 py-1.5 text-right tabular-nums">
                     {num(r.qty ?? 0)} {r.unit}
+                    {r.entered && <div className="text-muted-foreground text-[10px]">entered as {r.entered}</div>}
                   </td>
                   {!customer && (
                     <td className="px-3 py-1.5 text-right tabular-nums">

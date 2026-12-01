@@ -76,6 +76,16 @@ export interface StyleOption {
   /** The finished-goods sub-categories (Shirts, Trousers…) its items are filed under. */
   subCategories?: string[]
 }
+/** One of an item's other units: 1 kg = 4.2 mtr is factor 4.2. */
+export interface ItemUnitOption {
+  uomId: string
+  symbol: string
+  name: string
+  factor: number
+  /** Places after the point a quantity in it may carry. */
+  places: number
+  isDefault: boolean
+}
 /** With a fabric's design no. and colour: same-name items told apart. */
 export interface MaterialOption extends ShadeFields {
   id: string
@@ -84,7 +94,15 @@ export interface MaterialOption extends ShadeFields {
   type: string
   categoryId: string
   unit: string | null
+  /** Its own unit's id: the "Bought in" window lists units other than it. */
+  unitId?: string | null
   decimals: number
+  /**
+   * The other units it may be entered in (1 Dec 2026), each with what one holds
+   * in its own: kg at 4.2 for a fabric counted in mtr. Its "Bought in" list; a
+   * variant with none of its own, its parent's.
+   */
+  units?: ItemUnitOption[]
   /** Labelled by package: its stickers are made as it comes in. */
   tracked?: boolean
   /** Its usual package, and what one holds, when the item says. */

@@ -210,3 +210,39 @@ export async function packLines<L extends { itemId: string; uomId?: string | nul
 
 /** A quantity typed in a pack, in the item's own unit: 2 boxes of 20 is 40. */
 export const toStock = (qty: unknown, pack: { factor: number }) => Math.round(Number(qty) * pack.factor * 1000) / 1000
+
+/** A unit an item may be entered in besides its own, and what one holds in its own. */
+export interface OtherUnit {
+  uomId: string
+  symbol: string
+  name: string
+  /** How many of the item's own unit one of it holds: 4.2 for 1 kg = 4.2 mtr. */
+  factor: number
+  /** Places after the point a quantity in it may carry. */
+  places: number
+  isDefault: boolean
+}
+
+/**
+ * The units each item may be entered in besides its own (1 Dec 2026): its
+ * "Bought in" list — and a variant with none of its own, its parent's (a
+ * variant made before its parent's units were added has none). Worked out
+ * here only, for the opening stock screen and its check alike.
+ */
+export async function otherUnitsOf(db: Db, itemIds: string[]): Promise<Map<string, OtherUnit[]>> {
+  const ids = [...new Set(itemIds.filter(Boolean))]
+  if (!ids.length) return new Map()
+  const items = await db.item.findMany({ where: { id: { in: ids } }, select: { id: true, parentItemId: true } })
+  const holders = [...new Set([...ids, ...items.map((i) => i.parentItemId).filter((id): id is string => !!id)])]
+  const rows = await db.itemUnit.findMany({
+    where: { itemId: { in: holders } },
+    select: { itemId: true, uomId: true, factor: true, isDefault: true, uom: { select: { symbol: true, name: true, decimalPlaces: true } } },
+    orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+  })
+  const held = new Map<string, OtherUnit[]>()
+  for (const r of rows) {
+    const unit = { uomId: r.uomId, symbol: r.uom.symbol, name: r.uom.name, factor: Number(r.factor), places: qtyPlaces({ uom: r.uom }), isDefault: r.isDefault }
+    held.set(r.itemId, [...(held.get(r.itemId) ?? []), unit])
+  }
+  return new Map(items.map((i) => [i.id, held.get(i.id) ?? (i.parentItemId ? held.get(i.parentItemId) : undefined) ?? []]))
+}
