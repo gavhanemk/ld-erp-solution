@@ -150,16 +150,12 @@ export async function actOnCost(tx: Tx, action: CostAction, ctx: CostContext): P
           `Round ${held.revision} still holds material: record what was used, wasted or returned first.`,
           'MATERIAL_HELD'
         )
+      // Final as soon as the sample is made, so the buyer can have the final
+      // Sample charges with the sample. What it bought and still holds in the
+      // sample store is not counted (the sheet lists it as not costed); it is
+      // kept for a next round until the buyer decides. Counting it as used
+      // later means reopening the costs.
       const sheet = await costSheetOf(tx, request)
-      // What it bought and still holds is closed out first, used or moved:
-      // once the costs are final, a leftover can no longer be counted as used.
-      if (sheet.notCosted.length)
-        fail(
-          `Close out what is left in the sample store first: ${sheet.notCosted
-            .map((x) => `${x.qty} ${x.unit} of ${x.item}`)
-            .join(', ')}.`,
-          'LEFTOVERS'
-        )
       await tx.sampleRequest.update({
         where: { id: request.id },
         data: { costSheet: json({ ...sheet, notes: d.notes }), costFinalisedAt: new Date(), costFinalisedBy: actor.name },

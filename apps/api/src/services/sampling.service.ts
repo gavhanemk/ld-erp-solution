@@ -1105,7 +1105,15 @@ export async function actOnSample(
   // Leftover material is closed out after a cancellation too.
   if (request.cancelledAt && !AFTER_CANCEL.includes(cmd.action)) fail('This request is cancelled.')
   // Finalised costs stand until reopened: nothing that costs changes meanwhile.
-  if (request.costFinalisedAt && changesCost(cmd.action, cmd.data)) fail(COST_FINAL_TEXT, 'COST_FINAL')
+  // The costs may be final before the buyer decides, with a leftover not
+  // counted; counting it as used later is a cost, so say what to do instead.
+  if (request.costFinalisedAt && changesCost(cmd.action, cmd.data))
+    fail(
+      cmd.action === 'CLOSE_MATERIAL'
+        ? 'The sample’s costs are finalised, and counting a leftover as used in the sample changes them. Move it to a main store instead, or Reopen the costs first.'
+        : COST_FINAL_TEXT,
+      'COST_FINAL'
+    )
   // A challan that carried a courier charge, cancelled, takes the charge off the sheet.
   if (request.costFinalisedAt && cmd.action === 'DISPATCH_CANCEL') {
     const id = (cmd.data as { dispatchId?: unknown } | null)?.dispatchId
