@@ -20,7 +20,7 @@ Read them in this order. The first two are compulsory before you write any code.
 | 11 | [Multi-brand go-live checklist](11-multibrand-go-live-checklist.md) | Before the multi-brand release goes live, and if it ever has to be rolled back. Test data kept off live, the backup and its proven restore, the migrations in order (with the two branches released alongside), masters, opening stock, re-posting, the rollback build plain `main` cannot replace, and the proven repair for rolling forward again. |
 | 12 | [Multi-brand user guide](12-multibrand-user-guide.md) | For the people using the ERP. Picking the brand, moving stock between brands, extra material for an MO, the Inventory Matrix, cost and profit centres, sharing expenses, the P&L by brand, and the checks and controls. |
 | 13 | [Inventory reports](13-inventory-reports.md) | The nine inventory reports and their tabs, where each old report went, brand vs store vs cost centre, and the sort, columns, pages and document links on every report screen. |
-| 14 | [Item variants](14-item-variants.md) | Colours and sizes from the Parameter Master: setting up categories, making an item's variants, the rules, the opening-stock grid and the report filters. |
+| 14 | [Item variants](14-item-variants.md) | Colours and sizes from the Parameter Master: setting up categories, making an item's variants on the New Item form, the rules, the opening-stock grid, customers' material as opening stock, and the report filters. |
 
 ## The short version
 
