@@ -10,7 +10,7 @@ import { useDialogFocus } from '@/lib/keys'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
-import { loadInHouseBrands, suggestedBrand, type OwnBrand } from '@/components/sales/brand'
+import { loadInHouseBrands, numberHint, suggestedBrand, type OwnBrand } from '@/components/sales/brand'
 import { fetchEveryPage } from '@/lib/export'
 import { DIRECT_PURPOSES, type DirectPurpose } from '@/components/production/moCustomer'
 import { DirectMoLines, directProblem, directTotal, newDirectLine, type DirectLine, type DirectStyle, type StyleInfo } from '@/components/production/DirectMoLines'
@@ -555,7 +555,7 @@ export function ManufacturingOrderDialog({
                   </Field>
                   )}
                   <Field label="MO no." icon={Hash}>
-                    <div className="form-input text-muted-foreground pl-9 font-mono">{saved?.moNumber ?? 'Given when saved'}</div>
+                    <div className="form-input text-muted-foreground pl-9 font-mono">{saved?.moNumber ?? numberHint(direct ? brands.find((b) => b.id === brandId) : brands.find((b) => b.name === o?.brand.name))}</div>
                   </Field>
                   <Field label="Planned start" htmlFor="mo-start">
                     <input id="mo-start" type="date" className="form-input" value={start} onChange={(e) => setStart(e.target.value)} />

@@ -508,7 +508,7 @@ export default function ProfitLossPage() {
                 )}
               </div>
               <p className="text-muted-foreground text-[11px]">
-                {scoped && mode === 'brand' ? 'its own earmarked stock, at its own average' : SOURCE[pl.closingStock.source]}
+                {scoped && mode === 'brand' ? 'the stock assigned to it, at its own average' : SOURCE[pl.closingStock.source]}
                 {!scoped && pl.closingStock.source === 'set' && pl.closingStock.inventory !== null && ` — inventory says ₹${inr(pl.closingStock.inventory)}`}
               </p>
             </div>
@@ -549,7 +549,7 @@ export default function ProfitLossPage() {
 
           {mode === 'brand' && (
             <p className="text-muted-foreground text-xs">
-              A brand&apos;s sales carry the brand of their order; its purchases the brand of the order they were bought for; its expenses the brand picked on the bill or voucher, else the ledger&apos;s usual one. Its opening and closing stock are its own earmarked stock, at its own average. Stock it took from central stock or another brand is &quot;Stock moved in&quot;, and stock it gave up is &quot;Stock moved out&quot;, at the value it moved at, so moving stock never makes a profit or a loss. &quot;Not split&quot; is central stock and whatever no brand carries, such as shared expenses not yet allocated. The brands and Not split add up to the company.
+              A brand&apos;s sales carry the brand of their order; its purchases the brand of the order they were bought for; its expenses the brand picked on the bill or voucher, else the ledger&apos;s usual one. Its opening and closing stock are the stock assigned to it, at its own average. Stock it took from central stock or another brand is &quot;Stock moved in&quot;, and stock it gave up is &quot;Stock moved out&quot;, at the value it moved at, so moving stock never makes a profit or a loss. &quot;Not split&quot; is central stock and whatever no brand carries, such as shared expenses not yet allocated. The brands and Not split add up to the company.
             </p>
           )}
           {mode === 'department' && (

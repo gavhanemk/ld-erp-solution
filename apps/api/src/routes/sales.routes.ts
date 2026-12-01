@@ -1,4 +1,5 @@
 import type { ChargeResolveOptions } from '../services/chargeConfiguration'
+import { nextBrandDocumentNumber, rebrandedNumber, rebrandDraftMos } from '../lib/brandNumber'
 import { Router } from 'express'
 import type { Prisma, SalesOrderStatus } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
@@ -932,7 +933,8 @@ router.post('/orders', requirePermission(MODULE, 'create'), async (req: AuthRequ
     // Checked and priced first, so a refused order never takes a number.
     const { header, lines, charges } = await prepareOrder(tx, data, { canOverride: mayOverrideSaleChargeGst(req.user), by: { id: req.user!.id } })
     if (data.quotationId) await winQuote(tx, data.quotationId, data.customerId)
-    const soNumber = await nextDocumentNumber(tx, 'SO', data.orderDate ?? new Date())
+    // The brand's prefix on the one SO count (lib/brandNumber).
+    const soNumber = await nextBrandDocumentNumber(tx, 'SO', header.brandId, data.orderDate ?? new Date())
 
     const created = await tx.salesOrder.create({
       data: {
@@ -1003,10 +1005,13 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
     // yet — no production, no challan — so nothing is cut loose.
     await tx.salesOrderLine.deleteMany({ where: { soId: before.id } })
     await tx.salesOrderCharge.deleteMany({ where: { soId: before.id } })
+    // A draft's number follows its brand: the same running number, the new brand's prefix.
+    const soNumber = header.brandId !== before.brandId ? await rebrandedNumber(tx, 'SO', before.soNumber, header.brandId) : before.soNumber
     await tx.salesOrder.update({
       where: { id: before.id },
       data: {
         ...header,
+        soNumber,
         orderDate: data.orderDate ?? before.orderDate,
         lines: { create: lines },
         charges: { create: charges },
@@ -1318,6 +1323,8 @@ router.post('/orders/:id/amend', requirePermission(MODULE, 'edit'), async (req: 
     // manufacturing orders go with it, so every stage shows the one brand.
     if (after.brandId !== before.brandId) {
       await tx.manufacturingOrder.updateMany({ where: { soId: before.id }, data: { brandId: after.brandId } })
+      // Its MOs still in draft take the new brand's prefix; released ones keep their numbers.
+      await rebrandDraftMos(tx, { soId: before.id }, after.brandId)
       const invoices = await tx.salesInvoice.findMany({ where: { soId: before.id }, select: { id: true, creditNotes: { select: { id: true } } } })
       for (const inv of invoices) {
         await postWithin(tx, 'SALES_INVOICE', inv.id, req.user!.id)

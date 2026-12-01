@@ -196,7 +196,7 @@ export const ACCESS_CATALOG: AccessModule[] = [
         DOC,
         ['/inventory/brand-stock'],
         ['/api/inventory/reallocations'],
-        'Central stock earmarked for brands: earmark, move between brands, release; approved by someone else',
+        'Central stock assigned to brands: assign, move between brands, return to central stock; approved by someone else',
       ),
       s('inventory.job-work', 'Job Work Out', DOC, ['/inventory/job-work'], ['/api/inventory/job-work', '/api/inventory/floor-returns'], 'Goods sent to job workers on a Job Work Challan'),
       s(

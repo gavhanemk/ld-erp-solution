@@ -50,7 +50,9 @@ async function main() {
     req.user = {
       id: 'sample-user',
       name: 'Test manager',
-      role: 'Admin',
+      role: 'Super Admin',
+
+      superAdmin: true,
       roleId: 'local',
       email: 'sampler@example.com',
     }
@@ -58,6 +60,8 @@ async function main() {
       req.user = {
         ...req.user,
         role: 'Test operator',
+
+        superAdmin: false,
         permissions: String(req.headers['x-permissions']).split(','),
       }
     next()

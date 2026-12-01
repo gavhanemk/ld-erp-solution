@@ -185,8 +185,8 @@ export async function assertWithinPermitted(
   const over = round3(a.qty - room)
   throw new AppError(
     r.planned || r.extra > 0
-      ? `${a.mo.moNumber} may be issued ${round3(r.required + r.extra)} ${a.unit} of ${name} (its plan ${r.required}${r.extra ? ` and ${r.extra} extra approved` : ''}); ${r.issued} ${a.unit} is issued already${a.alreadyThisIssue ? ` and ${round3(a.alreadyThisIssue)} goes now` : ''}. ${round3(a.qty)} more goes past it by ${over} ${a.unit}. Ask for extra material on the MO (Production → Manufacturing Orders → Extra material), approved by a production manager; an earmark alone does not allow it.`
-      : `${a.mo.moNumber}'s plan does not call for ${name}. Ask for it as extra material on the MO (Production → Manufacturing Orders → Extra material), approved by a production manager; an earmark alone does not allow it.`,
+      ? `${a.mo.moNumber} may be issued ${round3(r.required + r.extra)} ${a.unit} of ${name} (its plan ${r.required}${r.extra ? ` and ${r.extra} extra approved` : ''}); ${r.issued} ${a.unit} is issued already${a.alreadyThisIssue ? ` and ${round3(a.alreadyThisIssue)} goes now` : ''}. ${round3(a.qty)} more goes past it by ${over} ${a.unit}. Ask for extra material on the MO (Production → Manufacturing Orders → Extra material), approved by a production manager; assigning stock to the brand alone does not allow it.`
+      : `${a.mo.moNumber}'s plan does not call for ${name}. Ask for it as extra material on the MO (Production → Manufacturing Orders → Extra material), approved by a production manager; assigning stock to the brand alone does not allow it.`,
     409,
     'EXTRA_NEEDED',
   )

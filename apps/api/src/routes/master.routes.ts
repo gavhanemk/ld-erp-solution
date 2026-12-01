@@ -1,4 +1,5 @@
 import { compareBomLines, type BomComparableLine, type ItemGroup } from '@ld-erp/shared'
+import { DOC_PREFIX_PATTERN } from '../lib/brandNumber'
 import { Router } from 'express'
 import type { Prisma } from '@prisma/client'
 import { z, ZodError } from 'zod'
@@ -2182,6 +2183,20 @@ async function brandBeforeSave(data: Record<string, unknown>, before?: Record<st
 
   if (!before && !out.code) out.code = await nextBrandCode(name, type)
   if (before && !out.code) delete out.code
+
+  // Our own brands number their sales orders, quotations and MOs under a
+  // document prefix (lib/brandNumber): the code when none is given and it
+  // fits. A customer's brand numbers nothing.
+  if (out.docPrefix === '') out.docPrefix = null
+  if (type === 'CUSTOM') out.docPrefix = null
+  else if (!before && !out.docPrefix && DOC_PREFIX_PATTERN.test(String(out.code ?? ''))) out.docPrefix = out.code
+  if (out.docPrefix && out.docPrefix !== before?.docPrefix) {
+    const clash = await prisma.brand.findFirst({
+      where: { docPrefix: String(out.docPrefix), ...(before ? { id: { not: String(before.id) } } : {}) },
+      select: { name: true },
+    })
+    if (clash) throw new AppError(`${clash.name} already numbers its orders ${out.docPrefix}-…. Give this brand a document prefix of its own.`, 409, 'DOC_PREFIX_TAKEN')
+  }
 
   if (isDefault === true) {
     if (type === 'CUSTOM') throw new AppError("A customer's brand cannot be the default brand. Pick one of your own.", 400, 'DEFAULT_BRAND')

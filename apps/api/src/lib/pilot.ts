@@ -1,16 +1,18 @@
 /**
- * Whether this server runs Sampling: SAMPLING_ENABLED=true. The module's
- * routes, sample stores, sample needs in Purchase and its number series in
- * Settings all ask this one question, so they switch on and off together.
- * Off unless set: a server that has not chosen to run Sampling behaves as it
- * did before the module came. The screens ask NEXT_PUBLIC_SAMPLING_ENABLED,
- * which is set beside it.
+ * Whether this server runs Sampling. The module's routes, sample stores,
+ * sample needs in Purchase and its number series in Settings all ask this one
+ * question, so they switch on and off together.
+ *
+ * On unless SAMPLING_ENABLED=false. It was off unless set while the module was
+ * a pilot; since it went live the switch has been here in the code, so turning
+ * it on never waits on whoever holds the hosting account. The screens ask
+ * NEXT_PUBLIC_SAMPLING_ENABLED, which is set on the website's host.
  *
  * Read on every call rather than once at start-up, so a check script can
  * change the environment and watch it close.
  */
 export function samplingEnabled(): boolean {
-  return process.env.SAMPLING_ENABLED === 'true'
+  return process.env.SAMPLING_ENABLED !== 'false'
 }
 
 /**

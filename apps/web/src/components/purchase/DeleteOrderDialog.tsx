@@ -14,14 +14,18 @@ export type DeleteChoice = 'bin' | 'permanent'
  * To the recycle bin: the order keeps its number, so no new order takes it,
  * and it can be restored exactly as it was. Permanently: gone at once with its
  * lines and files, and its number freed — when it is the latest order, the
- * next one takes that number.
+ * next one takes that number. A cancelled order the supplier has had (`sent`,
+ * deleted by an admin, 30 Nov 2026) keeps its number out of use either way.
  */
 export function DeleteOrderDialog({
   poNumber,
+  sent = false,
   onChoose,
   onCancel,
 }: {
   poNumber: string
+  /** It went to the supplier before it was cancelled: its number is never given back. */
+  sent?: boolean
   onChoose: (choice: DeleteChoice) => void
   onCancel: () => void
 }) {
@@ -45,7 +49,11 @@ export function DeleteOrderDialog({
         <h2 id="delete-order-title" className="text-foreground text-base font-semibold">
           Delete {poNumber}?
         </h2>
-        <p className="text-muted-foreground mt-1 text-sm">Choose what happens to the order and its number.</p>
+        <p className="text-muted-foreground mt-1 text-sm">
+          {sent
+            ? `${poNumber} went to the supplier before it was cancelled. It can go only if nothing was received or billed against it.`
+            : 'Choose what happens to the order and its number.'}
+        </p>
 
         <div className="mt-4 space-y-2">
           <button
@@ -72,8 +80,10 @@ export function DeleteOrderDialog({
             <span className="min-w-0">
               <span className="block text-sm font-medium text-red-400">Delete permanently</span>
               <span className="text-muted-foreground mt-0.5 block text-xs">
-                Gone for good with its lines and files; this cannot be undone. Its number is freed: if it is the
-                latest order, the next purchase or service order takes {poNumber}.
+                Gone for good with its lines and files; this cannot be undone.{' '}
+                {sent
+                  ? `Its number is not used again: the supplier has had ${poNumber}.`
+                  : `Its number is freed: if it is the latest order, the next purchase or service order takes ${poNumber}.`}
               </span>
             </span>
           </button>

@@ -823,6 +823,14 @@ export const createBrandSchema = z.object({
     .refine((v) => v === '' || /^[A-Z0-9]{1,8}$/.test(v), 'A brand code is up to 8 letters or digits')
     .optional()
     .nullable(),
+  /** What its sales orders, quotations and MOs are numbered under (LDC-2627-0001). The code when left out. */
+  docPrefix: z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase())
+    .refine((v) => v === '' || /^[A-Z0-9]{1,6}$/.test(v), 'A document prefix is up to 6 letters or digits, so the number stays within 16 characters')
+    .optional()
+    .nullable(),
   type: BrandTypeEnum,
   description: optionalText,
   logoUrl: z.string().url().optional().nullable(),

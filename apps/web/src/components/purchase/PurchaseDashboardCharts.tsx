@@ -472,8 +472,10 @@ interface BreakRow {
 }
 
 /**
- * Category and sub-category, or department and category: items, lines,
- * quantity unit by unit, value and share. A row opens to show what is in it.
+ * Category and sub-category, or department and category, as a register: a
+ * numbered row each, items, lines, quantity unit by unit (never added across
+ * units), value and its part of the whole, with a totals line at the foot. A
+ * row opens to show what is in it; one press opens or closes them all.
  */
 export function BreakdownTable({ categories, departments }: { categories: BreakRow[]; departments: BreakRow[] }) {
   const [by, setBy] = useState<'category' | 'department'>('category')
@@ -486,94 +488,135 @@ export function BreakdownTable({ categories, departments }: { categories: BreakR
       else n.add(k)
       return n
     })
-  const qtyCell = (q: BreakRow['qty']) => (
-    <div className="flex flex-wrap justify-end gap-1">
-      {q.map((x) => (
-        <span key={x.uom} className="whitespace-nowrap rounded-md bg-secondary px-1.5 py-0.5 text-[11px] tabular-nums text-foreground">
-          {qtyFmt(x.qty)} <span className="text-muted-foreground">{x.uom}</span>
-        </span>
-      ))}
-    </div>
+  const parents = rows.filter((r) => (r.children ?? []).length > 0)
+  const allOpen = parents.length > 0 && parents.every((r) => open.has(r.name))
+  const rupees = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  // Each unit on its own line: metres with metres, pieces with pieces.
+  const qtyCell = (q: BreakRow['qty']) =>
+    q.length ? (
+      q.map((x) => (
+        <div key={x.uom} className="whitespace-nowrap tabular-nums">
+          {qtyFmt(x.qty)} <span className="text-[11px] text-muted-foreground">{x.uom}</span>
+        </div>
+      ))
+    ) : (
+      <span className="text-muted-foreground">—</span>
+    )
+  const total = rows.reduce(
+    (t, r) => {
+      t.items += r.items
+      t.lines += r.lines
+      t.value += r.value
+      for (const q of r.qty) t.qty.set(q.uom, (t.qty.get(q.uom) ?? 0) + q.qty)
+      return t
+    },
+    { items: 0, lines: 0, value: 0, qty: new Map<string, number>() },
   )
   if (!rows.length) return <EmptyChart h={160} text="Nothing was ordered in this period." />
+  const head = by === 'category' ? 'Category / sub-category' : 'Department / category'
   return (
     <div>
-      <div className="mb-3 inline-flex rounded-lg border border-border bg-secondary p-0.5 text-xs">
-        {(['category', 'department'] as const).map((k) => (
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="grid w-full grid-cols-2 rounded-lg border border-border bg-secondary p-0.5 text-xs sm:inline-flex sm:w-auto">
+          {(['category', 'department'] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => {
+                setBy(k)
+                setOpen(new Set())
+              }}
+              className={`whitespace-nowrap rounded-md px-2.5 py-1 font-medium transition-colors sm:px-3 ${by === k ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              {k === 'category' ? 'Category › Sub-category' : 'Department › Category'}
+            </button>
+          ))}
+        </div>
+        {parents.length > 0 && (
           <button
-            key={k}
             type="button"
-            onClick={() => {
-              setBy(k)
-              setOpen(new Set())
-            }}
-            className={`rounded-md px-3 py-1 font-medium transition-colors ${by === k ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+            className="btn-secondary h-8 text-xs"
+            onClick={() => setOpen(allOpen ? new Set() : new Set(parents.map((r) => r.name)))}
           >
-            {k === 'category' ? 'Category › Sub-category' : 'Department › Category'}
+            {allOpen ? 'Collapse all' : 'Expand all'}
           </button>
-        ))}
+        )}
       </div>
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[640px] text-sm">
-          <thead>
-            <tr className="border-b border-border text-left text-[11px] uppercase tracking-wide text-muted-foreground">
-              <th className="py-2 pr-2 font-medium">{by === 'category' ? 'Category' : 'Department'}</th>
-              <th className="px-2 py-2 text-right font-medium">Items</th>
-              <th className="px-2 py-2 text-right font-medium">Lines</th>
-              <th className="px-2 py-2 text-right font-medium">Quantity ordered</th>
-              <th className="px-2 py-2 text-right font-medium">Value</th>
-              <th className="w-40 py-2 pl-2 font-medium">Share of value</th>
+      <div className="overflow-x-auto rounded-lg border border-border">
+        <table className="data-table table-compact table-totals min-w-[760px]">
+          <thead className="bg-secondary/70">
+            <tr className="divide-x divide-border/70">
+              <th className="w-12 text-center">#</th>
+              <th>{head}</th>
+              <th className="w-20 text-right">Items</th>
+              <th className="w-20 text-right">Lines</th>
+              <th className="w-40 text-right">Quantity ordered</th>
+              <th className="w-40 text-right">Value (₹)</th>
+              <th className="w-28 text-right">% of value</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((r, n) => {
+              const kids = r.children ?? []
               const isOpen = open.has(r.name)
-              const colour = PALETTE[n % PALETTE.length]
               return (
                 <Fragment key={r.name}>
-                  <tr className="cursor-pointer border-b border-border/60 hover:bg-secondary/50" onClick={() => toggle(r.name)}>
-                    <td className="py-2.5 pr-2">
-                      <span className="flex items-center gap-2 font-medium text-foreground">
-                        {isOpen ? <ChevronDown size={14} className="text-muted-foreground" /> : <ChevronRight size={14} className="text-muted-foreground" />}
-                        <span className="h-2.5 w-2.5 rounded-sm" style={{ background: colour }} />
+                  <tr
+                    className={`divide-x divide-border/50 ${kids.length ? 'cursor-pointer' : ''}`}
+                    onClick={kids.length ? () => toggle(r.name) : undefined}
+                    aria-expanded={kids.length ? isOpen : undefined}
+                  >
+                    <td className="text-center tabular-nums text-muted-foreground">{n + 1}</td>
+                    <td>
+                      <span className="flex items-center gap-1.5 font-semibold text-foreground">
+                        {kids.length ? (
+                          isOpen ? (
+                            <ChevronDown size={14} className="shrink-0 text-muted-foreground" />
+                          ) : (
+                            <ChevronRight size={14} className="shrink-0 text-muted-foreground" />
+                          )
+                        ) : (
+                          <span className="w-3.5 shrink-0" />
+                        )}
                         {r.name}
+                        {kids.length > 0 && <span className="text-[11px] font-normal text-muted-foreground">({kids.length})</span>}
                       </span>
                     </td>
-                    <td className="px-2 text-right tabular-nums">{r.items}</td>
-                    <td className="px-2 text-right tabular-nums text-muted-foreground">{r.lines}</td>
-                    <td className="px-2">{qtyCell(r.qty)}</td>
-                    <td className="px-2 text-right font-semibold tabular-nums">{inr(r.value)}</td>
-                    <td className="py-2.5 pl-2">
-                      <div className="flex items-center gap-2">
-                        <div className="h-1.5 flex-1 rounded-full bg-secondary">
-                          <div className="h-1.5 rounded-full" style={{ width: `${r.share}%`, background: colour }} />
-                        </div>
-                        <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">{r.share}%</span>
-                      </div>
-                    </td>
+                    <td className="text-right tabular-nums">{r.items}</td>
+                    <td className="text-right tabular-nums">{r.lines}</td>
+                    <td className="text-right">{qtyCell(r.qty)}</td>
+                    <td className="text-right font-semibold tabular-nums">{rupees(r.value)}</td>
+                    <td className="text-right tabular-nums">{r.share}%</td>
                   </tr>
                   {isOpen &&
-                    (r.children ?? []).map((c) => (
-                      <tr key={`${r.name}-${c.name}`} className="border-b border-border/40 bg-secondary/30 text-xs">
-                        <td className="py-2 pl-10 pr-2 text-foreground">{c.name}</td>
-                        <td className="px-2 text-right tabular-nums">{c.items}</td>
-                        <td className="px-2 text-right tabular-nums text-muted-foreground">{c.lines}</td>
-                        <td className="px-2">{qtyCell(c.qty)}</td>
-                        <td className="px-2 text-right tabular-nums">{inr(c.value)}</td>
-                        <td className="py-2 pl-2">
-                          <div className="flex items-center gap-2">
-                            <div className="h-1 flex-1 rounded-full bg-secondary">
-                              <div className="h-1 rounded-full opacity-70" style={{ width: `${c.share}%`, background: colour }} />
-                            </div>
-                            <span className="w-10 text-right tabular-nums text-muted-foreground">{c.share}%</span>
-                          </div>
+                    kids.map((c, i) => (
+                      <tr key={`${r.name}-${c.name}`} className="divide-x divide-border/50 bg-secondary/25 text-[13px]">
+                        <td className="text-center text-[11px] tabular-nums text-muted-foreground">
+                          {n + 1}.{i + 1}
                         </td>
+                        <td className="pl-9 text-foreground">{c.name}</td>
+                        <td className="text-right tabular-nums">{c.items}</td>
+                        <td className="text-right tabular-nums">{c.lines}</td>
+                        <td className="text-right">{qtyCell(c.qty)}</td>
+                        <td className="text-right tabular-nums">{rupees(c.value)}</td>
+                        <td className="text-right tabular-nums text-muted-foreground">{c.share}%</td>
                       </tr>
                     ))}
                 </Fragment>
               )
             })}
           </tbody>
+          <tfoot className="bg-secondary/70">
+            <tr className="divide-x divide-border/70 font-semibold">
+              <td />
+              <td>Total</td>
+              <td className="text-right tabular-nums">{total.items}</td>
+              <td className="text-right tabular-nums">{total.lines}</td>
+              <td className="text-right">{qtyCell([...total.qty.entries()].sort((x, y) => y[1] - x[1]).map(([uom, qty]) => ({ uom, qty })))}</td>
+              <td className="text-right tabular-nums">{rupees(total.value)}</td>
+              <td className="text-right tabular-nums">100%</td>
+            </tr>
+          </tfoot>
         </table>
       </div>
     </div>

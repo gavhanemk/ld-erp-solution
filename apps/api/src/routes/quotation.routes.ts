@@ -1,4 +1,5 @@
 import type { ChargeResolveOptions } from '../services/chargeConfiguration'
+import { nextBrandDocumentNumber, rebrandedNumber } from '../lib/brandNumber'
 import { userCan } from '../middleware/auth'
 import { mayOverrideSaleChargeGst } from '../middleware/auth'
 import { overridesMade } from '../services/salesCharges'
@@ -420,7 +421,8 @@ export async function createQuote(tx: Prisma.TransactionClient, data: QuoteInput
   const { header, lines, charges } = await priceQuote(tx, data, { canOverride, by: { id: userId } })
   const quoteDate = data.quoteDate ?? new Date()
   // Priced and checked first: a refused quotation takes no number.
-  const quoteNumber = await nextDocumentNumber(tx, 'QT', quoteDate)
+  // The brand's prefix on the one quotation count (lib/brandNumber).
+  const quoteNumber = await nextBrandDocumentNumber(tx, 'QT', header.brandId, quoteDate)
   return tx.salesQuotation.create({
     data: {
       ...header,
@@ -465,10 +467,16 @@ router.patch('/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest,
       await tx.salesQuotationLine.deleteMany({ where: { quoteId: before.id } })
       await tx.salesQuotationCharge.deleteMany({ where: { quoteId: before.id } })
       const sending = data.send && before.status === 'DRAFT'
+      // A draft's number follows its brand; once sent it is fixed.
+      const quoteNumber =
+        before.status === 'DRAFT' && (header.brandId ?? null) !== (before.brandId ?? null)
+          ? await rebrandedNumber(tx, 'QT', before.quoteNumber, header.brandId)
+          : before.quoteNumber
       const after = await tx.salesQuotation.update({
         where: { id: before.id },
         data: {
           ...header,
+          quoteNumber,
           quoteDate: data.quoteDate ?? before.quoteDate,
           ...(sending ? { status: 'SENT', sentAt: new Date() } : {}),
           lines: { create: lines },

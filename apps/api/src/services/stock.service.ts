@@ -428,7 +428,7 @@ export async function recordMovement(
   // The share it is on: the brand named, or central. A customer's material is never a brand's.
   const share = m.brandId ?? null
   if (share && (m.ownership ?? 'OWNED') !== 'OWNED') {
-    throw new AppError('A customer’s material is never a brand’s: only our own stock can be earmarked.', 400, 'CUSTOMER_STOCK_NO_BRAND')
+    throw new AppError('A customer’s material is never a brand’s: only our own stock can be assigned to a brand.', 400, 'CUSTOMER_STOCK_NO_BRAND')
   }
 
   const store = await lockBalanceAndStore(tx, m)
@@ -502,10 +502,10 @@ export async function recordMovement(
       if (whole.qty >= qty - 1e-9) {
         const shares = await sharesOf(tx, m)
         const others = shares.filter((x) => x.brandId !== share && x.qty > 0)
-        const said = others.map((x) => `${x.qty} ${unit} ${x.brandId ? `earmarked for ${x.brand}` : 'central stock'}`).join(', ')
-        const mine = share ? `earmarked for ${shares.find((x) => x.brandId === share)?.brand ?? 'that brand'}` : 'central stock'
+        const said = others.map((x) => `${x.qty} ${unit} ${x.brandId ? `assigned to ${x.brand}` : 'central stock'}`).join(', ')
+        const mine = share ? `assigned to ${shares.find((x) => x.brandId === share)?.brand ?? 'that brand'}` : 'central stock'
         throw new AppError(
-          `Only ${before.qty} ${unit} of ${what} in ${warehouse?.name ?? 'that warehouse'} is ${mine}; the rest is ${said}. You are trying to take out ${qty}. ${share ? 'Earmark more for the brand first (Inventory → Brand Stock), or issue it through an authorised MO.' : 'Release or move the earmark first (Inventory → Brand Stock), or issue it for that brand’s order.'}`.replace(
+          `Only ${before.qty} ${unit} of ${what} in ${warehouse?.name ?? 'that warehouse'} is ${mine}; the rest is ${said}. You are trying to take out ${qty}. ${share ? 'Assign more to the brand first (Inventory → Brand Stock), or issue it through an authorised MO.' : 'Return it to central stock or move it between the brands first (Inventory → Brand Stock), or issue it for that brand’s order.'}`.replace(
             /\s+/g,
             ' ',
           ),

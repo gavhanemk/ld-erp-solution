@@ -47,7 +47,7 @@ async function main() {
   const api = express()
   api.use(express.json())
   api.use((req, res, next) => {
-    req.user = { id: 'sample-user', name: 'Test manager', role: 'Admin', roleId: 'local', email: 'sampler@example.com' }
+    req.user = { id: 'sample-user', name: 'Test manager', role: 'Super Admin', superAdmin: true, roleId: 'local', email: 'sampler@example.com' }
     next()
   })
   api.use('/sampling', sampling)

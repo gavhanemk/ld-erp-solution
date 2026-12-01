@@ -42,7 +42,10 @@ process.env.LOCAL_STORAGE_DIR = path.relative(repo, root).split(path.sep).join('
 require('./register-ts.cjs')
 const express = require('express')
 const storage = require('../apps/api/src/lib/storage.ts')
+const { storageSettingsSource } = require('../apps/api/src/lib/storageConfig.ts')
 const { apiListenHost, samplingEnabled, samplingPilotEnabled } = require('../apps/api/src/lib/pilot.ts')
+// Nothing saved in Settings, answered here: this check opens no database.
+storageSettingsSource.read = async () => new Map()
 const router = require('../apps/api/src/routes/localFiles.routes.ts').default
 
 const MAX = storage.MAX_FILE_BYTES
@@ -173,10 +176,10 @@ async function main() {
   process.chdir(path.join(repo, 'apps', 'api'))
 
   // ── The gate ──────────────────────────────────────────────────────────────
-  await check('local driver is on with the pilot gate open', () => {
+  await check('local driver is on with the pilot gate open', async () => {
     assert.equal(samplingPilotEnabled(), true)
     assert.equal(storage.localStorageActive(), true)
-    assert.equal(storage.storageConfigured(), true)
+    assert.equal(await storage.storageConfigured(), true)
   })
   await check('sampling routes ask the module switch; files on this disk keep the pilot gate', async () => {
     const src = fs.readFileSync(path.join(repo, 'apps/api/src/routes/sampling.routes.ts'), 'utf8')
@@ -188,8 +191,12 @@ async function main() {
       assert.equal(samplingPilotEnabled(), false)
       assert.equal(storage.localStorageActive(), false)
     })
-    // Not switched on: neither.
+    // On unless switched off: a server with nothing set runs Sampling.
     await withEnv({ SAMPLING_ENABLED: undefined }, async () => {
+      assert.equal(samplingEnabled(), true)
+    })
+    // Switched off: neither.
+    await withEnv({ SAMPLING_ENABLED: 'false' }, async () => {
       assert.equal(samplingEnabled(), false)
       assert.equal(samplingPilotEnabled(), false)
     })
@@ -201,7 +208,7 @@ async function main() {
       assert.equal(samplingEnabled(), true)
       assert.equal(apiListenHost(), '0.0.0.0')
     })
-    await withEnv({ SAMPLING_ENABLED: undefined }, async () => {
+    await withEnv({ SAMPLING_ENABLED: 'false' }, async () => {
       assert.equal(apiListenHost(), '0.0.0.0')
     })
     const src = fs.readFileSync(path.join(repo, 'apps/api/src/index.ts'), 'utf8')
@@ -555,7 +562,7 @@ async function main() {
     await withEnv(env, async () => {
       await check(`driver off with ${label}: storage takes the Supabase path`, async () => {
         assert.equal(storage.localStorageActive(), false)
-        assert.equal(storage.storageConfigured(), false)
+        assert.equal(await storage.storageConfigured(), false)
         await rejectsWith(storage.signedUploadUrl(key1), 501, 'STORAGE_NOT_CONFIGURED')
         await rejectsWith(storage.signedDownloadUrl(key1), 501, 'STORAGE_NOT_CONFIGURED')
         await rejectsWith(storage.statObject(key1), 501, 'STORAGE_NOT_CONFIGURED')
@@ -585,12 +592,12 @@ async function main() {
       }
       try {
         const signed = await storage.signedUploadUrl(key1)
-        await check('gate shut with STORAGE_DRIVER=local: upload link still comes from Supabase', () => {
+        await check('gate shut with STORAGE_DRIVER=local: upload link still comes from Supabase', async () => {
           assert.equal(signed.uploadUrl, `https://storage.example.invalid/storage/v1/object/upload/sign/ld-erp-documents/${key1}?token=abc`)
           assert.deepEqual(seen, [
             { url: `https://storage.example.invalid/storage/v1/object/upload/sign/ld-erp-documents/${key1}`, method: 'POST', apikey: 'service-key' },
           ])
-          assert.equal(storage.storageConfigured(), true)
+          assert.equal(await storage.storageConfigured(), true)
         })
       } finally {
         globalThis.fetch = realFetch
@@ -629,7 +636,7 @@ async function main() {
   // ── Settings ──────────────────────────────────────────────────────────────
   await withEnv({ LOCAL_STORAGE_SECRET: 'x'.repeat(31) }, async () => {
     await check('secret shorter than 32 characters: nothing is signed', async () => {
-      assert.equal(storage.storageConfigured(), false)
+      assert.equal(await storage.storageConfigured(), false)
       await rejectsWith(storage.signedUploadUrl(newKey('short.pdf')), 501, 'STORAGE_NOT_CONFIGURED')
       await rejectsWith(storage.signedDownloadUrl(key1), 501, 'STORAGE_NOT_CONFIGURED')
       await rejectsWith(storage.statObject(key1), 501, 'STORAGE_NOT_CONFIGURED')

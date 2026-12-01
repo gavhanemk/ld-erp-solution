@@ -22,7 +22,8 @@ import {
   Loader2,
 } from 'lucide-react'
 import Link from 'next/link'
-import { api, ApiError, masterResource, type Paginated } from '@/lib/api'
+import { api, ApiError, currentUser, masterResource, type Paginated } from '@/lib/api'
+import { isAdminRole } from '@/lib/access'
 import {
   neverSentDraft,
   PurchaseOrderDialog,
@@ -596,8 +597,10 @@ export default function PurchaseOrdersPage() {
 
     // Only a draft never sent to the supplier can be deleted — to the recycle
     // bin or for good (27 Nov 2026). An order the supplier has had is
-    // cancelled instead, so it stays on record and keeps its number.
-    if (neverSentDraft(po)) {
+    // cancelled instead, so it stays on record and keeps its number. Once
+    // cancelled, an admin may delete it too (30 Nov 2026); the server still
+    // refuses one with a receipt, bill or note against it.
+    if (neverSentDraft(po) || (po.status === 'CANCELLED' && isAdminRole(currentUser()?.role))) {
       items.push({
         key: 'delete',
         label: 'Delete order',
@@ -1473,6 +1476,7 @@ export default function PurchaseOrdersPage() {
       {deleting && (
         <DeleteOrderDialog
           poNumber={deleting.poNumber}
+          sent={!neverSentDraft(deleting)}
           onChoose={(choice) => void remove(deleting, choice)}
           onCancel={() => setDeleting(null)}
         />

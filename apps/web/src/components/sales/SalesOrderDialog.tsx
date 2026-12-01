@@ -39,7 +39,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { SuggestInput } from '@/components/ui/SuggestInput'
 import { StepInput } from '@/components/ui/StepInput'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
-import { loadInHouseBrands, otherBrandLines, suggestedBrand, type OwnBrand } from '@/components/sales/brand'
+import { loadInHouseBrands, numberHint, otherBrandLines, suggestedBrand, type OwnBrand } from '@/components/sales/brand'
 import { SizeQtyGrid, type SizeOption } from './SizeQtyGrid'
 import { JOB_WORK_SAC, orderTotals, sacRateIn } from './orderTotals'
 import { SaleCharges, chargeDraftsOf, chargesToPrice, chargesToSave, type SaleChargeDraft } from './SaleCharges'
@@ -1632,7 +1632,7 @@ export function SalesOrderDialog({
                       id="so-number"
                       className="form-input pl-9 font-mono"
                       value={saved?.soNumber ?? ''}
-                      placeholder="Given when saved"
+                      placeholder={numberHint(brand)}
                       readOnly
                     />
                   </Field>

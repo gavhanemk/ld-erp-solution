@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client'
+import { runningPart } from '../lib/brandNumber'
 
 /*
  * A department's challan number on an order: the department's process code,
@@ -30,7 +31,7 @@ export async function nextChallanNo(tx: Tx, mo: { id: string; moNumber: string }
       ? await tx.mOStep.findUnique({ where: { id: at.stepId }, select: { name: true, operation: { select: { code: true } } } })
       : await tx.mOStep.findFirst({ where: { moId: mo.id, kind: at.kind }, orderBy: { sequence: 'asc' }, select: { name: true, operation: { select: { code: true } } } })
   const code = processCode(step?.operation.code, 'kind' in at ? 'CUT' : processCode(step?.name, 'GEN'))
-  const prefix = `${code}/${mo.moNumber.replace(/^MO-/, '')}/`
+  const prefix = `${code}/${runningPart(mo.moNumber)}/`
   const [transfers, cuttings] = await Promise.all([
     tx.processTransfer.findMany({ where: { transferNumber: { startsWith: prefix } }, select: { transferNumber: true } }),
     tx.cuttingOrder.findMany({ where: { cutOrderNumber: { startsWith: prefix } }, select: { cutOrderNumber: true } }),

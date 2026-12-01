@@ -146,7 +146,7 @@ export async function approveAdjustmentIn(tx: Prisma.TransactionClient, id: stri
     // A gain is central stock; a shortage comes off the shares as `shortageShares` sets out.
     const parts = difference > 0 ? [{ brandId: null as string | null, qty: Math.abs(difference) }] : await shortageShares(tx, before.id, before.warehouseId, line)
     for (const part of parts) {
-    const brandWord = part.brandId ? ` — ${(await tx.brand.findUnique({ where: { id: part.brandId }, select: { name: true } }))?.name ?? 'a brand'}’s earmark` : ''
+    const brandWord = part.brandId ? ` — ${(await tx.brand.findUnique({ where: { id: part.brandId }, select: { name: true } }))?.name ?? 'a brand'}’s share` : ''
     await recordMovement(tx, {
       brandId: part.brandId,
       itemId: line.itemId,

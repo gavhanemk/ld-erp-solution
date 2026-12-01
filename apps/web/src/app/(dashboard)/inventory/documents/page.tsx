@@ -860,7 +860,7 @@ export default function StockDocumentsPage() {
                         ? 'Shortages come out of central stock; gains go to central stock.'
                         : (
                             <>
-                              {'Gains go to central stock. Shortages come out of central stock first, but these come out of a brand’s earmark: '}
+                              {'Gains go to central stock. Shortages come out of central stock first, but these come out of a brand’s share: '}
                               {losses.map((l, i) => (
                                 <span key={`${l.lineId}-${i}`} className="text-foreground font-medium">
                                   {i > 0 ? '; ' : ''}

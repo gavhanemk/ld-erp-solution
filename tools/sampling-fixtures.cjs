@@ -57,14 +57,17 @@ async function seed() {
   }
   if (Object.keys(companyGst).length)
     await db.company.update({ where: { id: company.id }, data: companyGst })
+  // Super Admin, the one role that passes every check since role access went
+  // by screen; Admin is now an ordinary role. A pilot made before then moves
+  // its manager across.
   const role = await db.role.upsert({
-    where: { name: 'Admin' },
+    where: { name: 'Super Admin' },
     update: {},
-    create: { name: 'Admin' },
+    create: { name: 'Super Admin', isSystem: true },
   })
   await db.user.upsert({
     where: { email: 'sampler@example.com' },
-    update: {},
+    update: { roleId: role.id },
     create: {
       id: 'sample-user',
       name: 'Local Sample Manager',
@@ -107,6 +110,20 @@ async function seed() {
     where: { id: 'sample-brand' },
     update: {},
     create: { id: 'sample-brand', companyId: company.id, name: 'Example Studio', type: 'CUSTOM' },
+  })
+  // One of our own brands, as LD Cotton Mills is on live: orders and quotations
+  // are made under an own brand, never a customer's (Masters → In House Brands).
+  await db.brand.upsert({
+    where: { id: 'sample-own-brand' },
+    update: {},
+    create: {
+      id: 'sample-own-brand',
+      companyId: company.id,
+      name: 'Example House',
+      code: 'EXH',
+      type: 'LD_COTTON_MILLS',
+      isDefault: true,
+    },
   })
   await db.customer.upsert({
     where: { code: 'SAMPLE-BUYER' },

@@ -81,6 +81,8 @@ export interface NumberSeries {
   /** The last number this series has given out, e.g. "PO-0003"; null before the first. */
   lastUsedNumber: string | null
   nextNumber: string
+  /** Sales orders, quotations and MOs: each own brand's prefix on the one count, the default brand's first. */
+  brandPrefixes?: string[]
 }
 
 export interface TaxRate {
@@ -180,6 +182,16 @@ export interface AiSettings {
   /** Providers that already have a usable key somewhere. */
   available: AiProvider[]
   permissionScoped: boolean
+}
+
+/** Where attachments are kept. The key itself never comes back, only its last four characters. */
+export interface StorageSettings {
+  configured: boolean
+  source: 'settings' | 'environment' | 'none'
+  url: string | null
+  keyHint: string | null
+  /** Super Admin only, and only while the server's own settings do not set it. */
+  canChange: boolean
 }
 
 export interface SystemStatus {
@@ -305,6 +317,13 @@ export const settingsApi = {
     // box would report on a configuration the server is not using.
     test: () =>
       api.post<{ success: boolean; message: string; model?: string }>('/settings/ai/test', {}),
+  },
+
+  storage: {
+    get: () => api.get<Single<StorageSettings>>('/settings/storage'),
+    // The server asks the bucket before saving, so a wrong key is refused here.
+    save: (url: string, serviceKey: string) =>
+      api.patch<Single<StorageSettings> & { message: string }>('/settings/storage', { url, serviceKey }),
   },
 
   changeOwnPassword: (currentPassword: string, newPassword: string) =>

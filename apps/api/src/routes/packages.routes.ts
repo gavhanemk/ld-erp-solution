@@ -1416,7 +1416,7 @@ router.post('/:id/issue', allowedOnAnyOf(['inventory.requisitions'], 'edit', 'is
       const usable: Array<string | null> = line.ownership === 'OWNED' && forMo?.mo?.brandId ? [forMo.mo.brandId, null] : [null]
       if (!usable.includes(pkg.brandId ?? null)) {
         const whose = pkg.brandId ? (await tx.brand.findUnique({ where: { id: pkg.brandId }, select: { name: true } }))?.name : null
-        throw new AppError(`${pkg.code} is earmarked for ${whose ?? 'another brand'}: it is not this requisition's to issue. Scan another roll, or move it between the brands first (approved).`, 409, 'OTHER_BRANDS_STOCK')
+        throw new AppError(`${pkg.code} is assigned to ${whose ?? 'another brand'}: it is not this requisition's to issue. Scan another roll, or move it between the brands first (approved).`, 409, 'OTHER_BRANDS_STOCK')
       }
 
       // FIFO: an older package of the same item in this store goes first,

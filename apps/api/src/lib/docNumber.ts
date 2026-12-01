@@ -37,6 +37,8 @@ export async function nextDocumentNumber(
   docType: string,
   /** The date on the document. A back-dated one belongs to its own year's series. */
   documentDate: Date = new Date(),
+  /** A prefix in place of the series' own — a brand's, on the shared count (lib/brandNumber). */
+  opts: { prefix?: string } = {},
 ): Promise<string> {
   const series = await seriesFor(tx, docType, documentDate)
 
@@ -46,7 +48,7 @@ export async function nextDocumentNumber(
     select: { prefix: true, separator: true, financialYear: true, lastNumber: true, padding: true },
   })
 
-  return checkedNumber(formatDocumentNumber(updated))
+  return checkedNumber(formatDocumentNumber({ ...updated, prefix: opts.prefix ?? updated.prefix }))
 }
 
 /** The series a document dated `documentDate` is numbered from — its own financial year's. */
@@ -81,10 +83,39 @@ export async function seriesFor(
   // lexically "2026-27" ranks below "2526", so the older series silently won.
   const series =
     candidates.find((c) => normaliseFy(c.financialYear) === wantedFy) ??
+    (await newYearSeries(tx, company.id, docType, wantedFy, candidates)) ??
     candidates.find((c) => normaliseFy(c.financialYear) === normaliseFy(company.currentFY ?? '')) ??
     [...candidates].sort((a, b) => normaliseFy(b.financialYear).localeCompare(normaliseFy(a.financialYear)))[0]
 
   return series
+}
+
+/**
+ * A new financial year starts its numbers again from 1 (the owner's rule, 30
+ * Nov 2026): the first document dated in a year later than any series has
+ * opens that year's series, with the same prefix, separator and padding as
+ * the year before and the year written the same way. A series with no year
+ * (purchase orders run on across years) is left as it is, and so is a
+ * back-dated document in a year with no series.
+ */
+async function newYearSeries(
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  docType: string,
+  wantedFy: string,
+  candidates: Array<{ prefix: string; separator: string; financialYear: string; padding: number; isActive: boolean }>,
+) {
+  const dated = candidates.filter((c) => /^\d{4}$/.test(normaliseFy(c.financialYear)))
+  if (!dated.length || dated.length !== candidates.length) return null
+  const latest = [...dated].sort((a, b) => normaliseFy(b.financialYear).localeCompare(normaliseFy(a.financialYear)))[0]
+  if (wantedFy.localeCompare(normaliseFy(latest.financialYear)) <= 0) return null
+  const financialYear = /^\d{4}-\d{2}$/.test(latest.financialYear) ? `20${wantedFy.slice(0, 2)}-${wantedFy.slice(2)}` : wantedFy
+  // Two documents on the year's first day may both open it: the second finds it made.
+  await tx.numberSeries.createMany({
+    data: [{ companyId, docType, financialYear, prefix: latest.prefix, separator: latest.separator, padding: latest.padding, lastNumber: 0 }],
+    skipDuplicates: true,
+  })
+  return tx.numberSeries.findUnique({ where: { companyId_docType_financialYear: { companyId, docType, financialYear } } })
 }
 
 /** A number as it will be printed, refused if a GST officer could reject it. */

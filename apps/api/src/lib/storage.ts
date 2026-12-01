@@ -5,6 +5,7 @@ import type { FileHandle } from 'fs/promises'
 import nodePath from 'path'
 import { AppError } from '../middleware/errorHandler'
 import { samplingPilotEnabled } from './pilot'
+import { getStorageConfig } from './storageConfig'
 
 /**
  * Files that belong to a document — a supplier's quotation, a signed copy that
@@ -58,19 +59,43 @@ const DOWNLOAD_TTL_SECONDS = 300
 export const MAX_FILE_BYTES = 50 * 1024 * 1024
 export const MAX_FILES_PER_DOCUMENT = 5
 
-function config() {
-  const url = process.env.SUPABASE_URL
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
+/** The project and key in use: the server's environment, else what Settings saved. */
+async function config() {
+  const { url, key } = await getStorageConfig()
 
   if (!url || !key) {
     throw new AppError(
-      'File storage is not set up. Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to the API environment.',
+      'File storage is not set up. A Super Admin can add it in Settings → System → File storage.',
       501,
       'STORAGE_NOT_CONFIGURED',
     )
   }
 
   return { url: url.replace(/\/+$/, ''), key }
+}
+
+/**
+ * Asks the bucket itself whether this project and key open it, before they are
+ * saved. A key that is merely present proves nothing: it can be mistyped, be
+ * another project's, or be the public one that cannot sign links.
+ */
+export async function checkStorageAccess(url: string, key: string): Promise<{ ok: boolean; message: string }> {
+  const base = url.replace(/\/+$/, '')
+  let res: Response
+  try {
+    res = await fetch(`${base}/storage/v1/bucket/${BUCKET}`, {
+      headers: { apikey: key, Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(10_000),
+    })
+  } catch {
+    return { ok: false, message: `Could not reach ${base}. Check the project address.` }
+  }
+  if (res.ok) return { ok: true, message: `The ${BUCKET} bucket answered.` }
+  if (res.status === 400 || res.status === 404)
+    return { ok: false, message: `This project has no ${BUCKET} bucket, or the key cannot see it. Use the service (secret) key, not the public one.` }
+  if (res.status === 401 || res.status === 403)
+    return { ok: false, message: 'The project refused this key. Use the service (secret) key of the same project.' }
+  return { ok: false, message: `File storage answered ${res.status}. Try again in a minute.` }
 }
 
 /**
@@ -84,13 +109,14 @@ function objectKey(path: string): string {
 }
 
 /** True when the server has been given somewhere to put files. */
-export function storageConfigured(): boolean {
+export async function storageConfigured(): Promise<boolean> {
   if (localStorageActive()) return localStorageReady()
-  return Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY)
+  const { url, key } = await getStorageConfig()
+  return Boolean(url && key)
 }
 
 async function storageFetch(path: string, init: RequestInit) {
-  const { url, key } = config()
+  const { url, key } = await config()
   const res = await fetch(`${url}/storage/v1${path}`, {
     ...init,
     headers: {
@@ -150,7 +176,7 @@ export async function signedUploadUrl(path: string): Promise<{ uploadUrl: string
     throw new AppError('File storage did not return an upload link', 502, 'STORAGE_FAILED')
   }
 
-  const { url } = config()
+  const { url } = await config()
   return { uploadUrl: `${url}/storage/v1${body.url}` }
 }
 
@@ -168,7 +194,7 @@ export async function signedDownloadUrl(path: string): Promise<string> {
     throw new AppError('File storage did not return a download link', 502, 'STORAGE_FAILED')
   }
 
-  const { url } = config()
+  const { url } = await config()
   return `${url}/storage/v1${body.signedURL}`
 }
 
@@ -181,7 +207,7 @@ export async function signedDownloadUrl(path: string): Promise<string> {
  */
 export async function statObject(path: string): Promise<{ sizeBytes: number; mimeType: string | null }> {
   if (localStorageActive()) return localStatObject(path)
-  const { url, key } = config()
+  const { url, key } = await config()
   const res = await fetch(`${url}/storage/v1/object/info/${BUCKET}/${objectKey(path)}`, {
     headers: { apikey: key, Authorization: `Bearer ${key}` },
   })
