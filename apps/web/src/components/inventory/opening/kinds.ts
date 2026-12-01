@@ -121,10 +121,11 @@ export interface FormOptions {
   styles: StyleOption[]
   /** The finished-goods sub-categories, with how many styles have items in each: narrows the style lists. */
   fgCategories?: Array<{ id: string; name: string; styles: number }>
-  categories: Array<{ id: string; name: string; items: number }>
+  /** Raw-material categories; each with what its items come in (Colour, Size), in its order — empty for none. */
+  categories: Array<{ id: string; name: string; items: number; parameters?: Array<{ code: string; name: string }> }>
   items: MaterialOption[]
   /** Fixed assets by their subcategory (Machines, Computers…). */
-  assetCategories?: Array<{ id: string; name: string; items: number }>
+  assetCategories?: Array<{ id: string; name: string; items: number; parameters?: Array<{ code: string; name: string }> }>
   /** Every department: where a fixed asset may be installed. */
   departments?: Array<{ id: string; name: string }>
   /** Whose material a line may be (1 Dec 2026): empty is our own stock. */

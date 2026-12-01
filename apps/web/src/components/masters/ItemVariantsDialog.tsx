@@ -39,7 +39,22 @@ interface Data {
   variants: Variant[]
 }
 
-export function ItemVariantsDialog({ item, onClose, onSaved }: { item: { id: string }; onClose: () => void; onSaved: (message: string) => void }) {
+/** Why an item with stock of its own can't take variants. */
+const blockedText = (code: string) =>
+  `${code} already has stock or orders of its own, so it can’t take variants: that stock would belong to no colour or size. Set up a new item for its colours and sizes.`
+
+export function ItemVariantsDialog({
+  item,
+  onClose,
+  onSaved,
+  onRefused,
+}: {
+  item: { id: string }
+  onClose: () => void
+  onSaved: (message: string) => void
+  /** Told why variants can't be made (it has stock, orders or open documents), for a screen to show it after the window (Opening Stock). */
+  onRefused?: (message: string) => void
+}) {
   const [data, setData] = useState<Data | null>(null)
   const [ticked, setTicked] = useState<Record<string, string[]>>({})
   const [busy, setBusy] = useState(false)
@@ -56,9 +71,12 @@ export function ItemVariantsDialog({ item, onClose, onSaved }: { item: { id: str
       const on: Record<string, string[]> = {}
       for (const v of r.data.variants) for (const [pid, val] of Object.entries(v.values)) on[pid] = [...new Set([...(on[pid] ?? []), val.id])]
       setTicked(on)
+      if (!r.data.variants.length && r.data.parent.hasOwnStock) onRefused?.(blockedText(r.data.parent.code))
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not load the variants.')
     }
+    // Told once per item; a new onRefused each render must not load it again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id])
   useEffect(() => {
     void load()
@@ -112,7 +130,9 @@ export function ItemVariantsDialog({ item, onClose, onSaved }: { item: { id: str
       onSaved(r.message)
       await load()
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'The variants could not be made.')
+      const said = err instanceof ApiError ? err.message : 'The variants could not be made.'
+      setError(said)
+      onRefused?.(said)
     } finally {
       setBusy(false)
     }
@@ -176,9 +196,7 @@ export function ItemVariantsDialog({ item, onClose, onSaved }: { item: { id: str
         {blocked && (
           <div className="flex items-start gap-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
             <AlertCircle size={16} className="mt-0.5 shrink-0 text-amber-500" />
-            <span>
-              {data!.parent.code} already has stock or orders of its own, so it can&rsquo;t take variants: that stock would belong to no colour or size. Set up a new item for its colours and sizes.
-            </span>
+            <span>{blockedText(data!.parent.code)}</span>
           </div>
         )}
         {noParams && (

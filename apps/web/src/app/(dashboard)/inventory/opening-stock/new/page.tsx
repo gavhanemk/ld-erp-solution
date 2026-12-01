@@ -547,6 +547,8 @@ function AddOpeningStock() {
                 mayMakeItems: can('masters', 'create'),
                 maySetSizeRun: can('masters', 'edit'),
                 mayAddUnits: can('masters', 'edit'),
+                // Giving a one-colour item its colours makes items: Masters → edit, and create.
+                mayMakeVariants: can('masters', 'edit') && can('masters', 'create'),
                 noRates: Boolean(customerName),
                 onReload: loadOptions,
                 onColourMade: (styleId: string, colour: string, item: { id: string; code: string; name?: string }) =>

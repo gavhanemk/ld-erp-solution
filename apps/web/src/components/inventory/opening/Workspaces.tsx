@@ -1,13 +1,14 @@
 'use client'
 
-import { useMemo, useState, type ReactNode } from 'react'
-import { ExternalLink, Factory, Grid3x3, Package, Plus, Rows3, Search, Shirt, Tag, Trash2, Wrench, type LucideIcon } from 'lucide-react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { AlertCircle, ExternalLink, Factory, Grid3x3, Info, Package, Palette, Plus, Rows3, Search, Shirt, Tag, Trash2, Wrench, type LucideIcon } from 'lucide-react'
 import { fitsPlaces, placesMessage, stockQtyOf } from '@ld-erp/shared'
 import { cn } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { QtyProblem } from '@/components/ui/QtyProblem'
 import { BuyUnitsDialog } from '@/components/masters/BuyUnitsDialog'
+import { ItemVariantsDialog } from '@/components/masters/ItemVariantsDialog'
 import { StyleGrid, ReloadButton } from './StyleGrid'
 import { MiniField } from './Frame'
 import { cellKey, money, num, styleRows, type FormOptions, type ItemUnitOption, type MaterialOption, type StyleItem, type StyleOption } from './kinds'
@@ -48,6 +49,12 @@ export interface Material {
    * variant. None said: rows for a parent without sizes, the grid with them.
    */
   view?: 'rows' | 'grid'
+  /**
+   * Said once on a card a one-colour item became when it was given its
+   * colours here (1 Dec 2026): what happened to the rows it had. Dropped
+   * at the next change.
+   */
+  note?: string
 }
 export interface Lot {
   key: string
@@ -88,6 +95,8 @@ interface Shared {
   noRates?: boolean
   /** May give an item another unit from here (Masters → edit): the "Add a unit" link. */
   mayAddUnits?: boolean
+  /** May give a one-colour item its colours and sizes from here (Masters → edit): the Variants window. */
+  mayMakeVariants?: boolean
 }
 
 const piecesOf = (g: Garment) => Object.values(g.qty).reduce((n, v) => n + Number(v || 0), 0)
@@ -476,6 +485,43 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
   const variantsOf = (parentId: string) => sortVariants(options.items.filter((i) => i.parentItemId === parentId))
   // A parent whose variants come in sizes (buttons: colour × size) opens as a grid; one without (fabric, thread), as rows.
   const sized = (parentId: string) => variantsOf(parentId).some((v) => (v.values ?? []).some((x) => x.parameterCode === 'SIZE'))
+  // What a category's items come in (Colour, Size), from Masters → Item Categories.
+  const paramsOf = (catId: string) => categories.find((c) => c.id === catId)?.parameters ?? []
+  // Items set up with colours first, then the one-colour ones: the list says which is which.
+  const parents = inCategory.filter((i) => i.variants)
+  const plain = inCategory.filter((i) => !i.variants)
+  const catParams = paramsOf(categoryId)
+
+  /*
+   * A one-colour item given its colours from its card (1 Dec 2026): the card
+   * turns into a row for each colour. Empty lot rows go; rows already typed
+   * are kept, on its first colour, to be picked again — and the card says so.
+   */
+  useEffect(() => {
+    const turned = materials.filter((m) => !m.group && options.items.find((i) => i.id === m.itemId)?.variants && variantsOf(m.itemId).length)
+    if (!turned.length) return
+    onChange(
+      materials.flatMap((m) => {
+        if (!turned.includes(m)) return [m]
+        const it = options.items.find((i) => i.id === m.itemId)
+        const vs = variantsOf(m.itemId).filter((v) => !taken.has(v.id))
+        const typed = m.lots.filter((l) => l.qty || l.rate || l.lot.trim() || l.bundle.trim() || l.pack)
+        const first = vs[0] ?? variantsOf(m.itemId)[0]
+        const kept = typed.map((l) => ({ key: newKey(), itemId: first.id, lots: [l], group: m.itemId, view: 'rows' as const }))
+        const fresh = vs.slice(kept.length ? 1 : 0).map((v) => ({ key: newKey(), itemId: v.id, lots: [newLot()], group: m.itemId, ...(kept.length ? { view: 'rows' as const } : {}) }))
+        // "2 colours" with one parameter; "6 variants" with more.
+        const what = first.values?.length === 1 ? paramWord(first.values[0].parameter, vs.length) : vs.length === 1 ? 'variant' : 'variants'
+        const said = kept.length
+          ? `${it?.name ?? 'The item'} now comes in ${vs.length} ${what}. The ${kept.length === 1 ? 'row' : `${kept.length} rows`} you had typed ${kept.length === 1 ? 'is' : 'are'} kept on ${variantLabel(first)}: pick the right one on each.`
+          : `${it?.name ?? 'The item'} now comes in ${vs.length} ${what}: enter each below.`
+        const rows = [...kept, ...fresh]
+        return rows.map((r, i) => (i === 0 ? { ...r, note: said } : r))
+      }),
+    )
+    // Only when the items are read again: the materials are what it changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [options.items])
+
   const add = () => {
     if (!itemId) return
     const picked = options.items.find((i) => i.id === itemId)
@@ -486,9 +532,30 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
     setItemId('')
   }
   const categoryName = (id: string) => categories.find((c) => c.id === id)?.name ?? ''
+  // One item in the list, as it will be entered: its code, unit, and its colours (a row each) or its one colour.
+  const optionOf = (i: MaterialOption) => (
+    <option key={i.id} value={i.id} data-sub={[i.code, i.unit ? `in ${i.unit}` : '', i.variants ? variantsText(variantsOf(i.id), sized(i.id)) : plainText(i, paramsOf(i.categoryId))].filter(Boolean).join(' · ')}>
+      {i.name}
+    </option>
+  )
+  const comesIn = wordsFor(catParams)
   return (
     <section className="space-y-3" aria-label={asset ? 'Fixed assets by item' : 'Raw materials by item'}>
-      <Toolbar icon={asset ? Wrench : Package} title={asset ? 'Add an asset' : 'Add a material'} hint="Category, then its item">
+      <Toolbar
+        icon={asset ? Wrench : Package}
+        title={asset ? 'Add an asset' : 'Add a material'}
+        hint="Category, then its item"
+        footer={
+          !asset && (
+            <p className="text-muted-foreground flex items-start gap-1.5 text-xs">
+              <Info size={13} className="mt-px shrink-0" aria-hidden />
+              <span>
+                Pick an item set up with colours (or colours and sizes) to enter each colour on its own row. A one-colour item takes its lots or rolls only.
+              </span>
+            </p>
+          )
+        }
+      >
         <MiniField label={asset ? 'Asset category' : 'Material category'} className="w-64">
         <SmartSelect
           className="form-input h-9 w-full"
@@ -501,27 +568,28 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
           aria-label={asset ? 'Asset category' : 'Material category'}
         >
           <option value="">{asset ? '1. Asset category…' : '1. Material category…'}</option>
-          {categories.map((c) => (
-            <option key={c.id} value={c.id} data-sub={`${c.items} ${c.items === 1 ? 'item' : 'items'}`}>
-              {c.name}
-            </option>
-          ))}
+          {categories.map((c) => {
+            const words = wordsFor(c.parameters ?? [])
+            return (
+              <option key={c.id} value={c.id} data-sub={`${c.items} ${c.items === 1 ? 'item' : 'items'}${words ? ` · comes in ${words}` : ''}`}>
+                {c.name}
+              </option>
+            )
+          })}
         </SmartSelect>
         </MiniField>
         <MiniField label="Item" className="min-w-72 flex-1">
         <SmartSelect className="form-input h-9 w-full" value={itemId} onChange={(e) => setItemId(e.target.value)} disabled={!categoryId} aria-label="Item">
           <option value="">{categoryId ? (inCategory.length ? '2. The item…' : 'Every item here is already added') : '2. Pick a category first'}</option>
-          {inCategory.map((i) => (
-            <option
-              key={i.id}
-              value={i.id}
-              data-sub={`${i.code}${i.unit ? ` · in ${i.unit}` : ''}${
-                i.variants ? ` · ${i.variants} ${i.variants === 1 ? 'variant' : 'variants'}: ${sized(i.id) ? 'a grid of its colours and sizes' : 'a row for each'}` : itemShade(i) ? ` · ${itemShade(i)}` : ''
-              }`}
-            >
-              {i.name}
-            </option>
-          ))}
+          {/* Both kinds in a category: those with colours first, under a heading each. */}
+          {parents.length > 0 && plain.length > 0 ? (
+            <>
+              <optgroup label={`Set up with ${comesIn || 'variants'}`}>{parents.map(optionOf)}</optgroup>
+              <optgroup label={comesIn ? `Set up as one ${singularOf(catParams)}` : 'Others'}>{plain.map(optionOf)}</optgroup>
+            </>
+          ) : (
+            [...parents, ...plain].map(optionOf)
+          )}
         </SmartSelect>
         </MiniField>
         <button type="button" className="btn-primary h-9 text-sm" disabled={!itemId} onClick={add}>
@@ -543,10 +611,10 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
           const rows = materials.filter((x) => x.group === group)
           const withSizes = sized(group)
           const view = rows[0].view ?? (withSizes ? 'grid' : 'rows')
-          // The card's materials, replaced where they stand.
+          // The card's materials, replaced where they stand; its one-time note gone at the first change.
           const setGroup = (next: Material[]) => {
             const rest = materials.filter((x) => x.group !== group)
-            onChange([...rest.slice(0, at), ...next, ...rest.slice(at)])
+            onChange([...rest.slice(0, at), ...withoutNote(next), ...rest.slice(at)])
           }
           const card = {
             parent,
@@ -556,6 +624,7 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
             mayAddUnits: shared.mayAddUnits,
             onReload: shared.onReload,
             onRemove: () => onChange(materials.filter((x) => x.group !== group)),
+            note: rows.find((x) => x.note)?.note,
           }
           if (view === 'grid') {
             return (
@@ -563,7 +632,7 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
                 key={group}
                 {...card}
                 entries={rows}
-                onChange={(changed) => onChange(materials.map((x) => changed.find((c) => c.key === x.key) ?? x))}
+                onChange={(changed) => onChange(materials.map((x) => (x.group === group ? withoutNote([changed.find((c) => c.key === x.key) ?? x])[0] : x)))}
                 onRows={() => setGroup(rows.map((x) => ({ ...x, view: 'rows' })))}
               />
             )
@@ -627,6 +696,10 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
             problems={lotProblems.length ? lotProblems : undefined}
             onRemove={() => onChange(materials.filter((x) => x.key !== m.key))}
           >
+            {/* A one-colour item in a category that comes in colours: how to enter several. */}
+            {!asset && !it.parentItemId && paramsOf(it.categoryId).length > 0 && (
+              <OneColourNote item={it} params={paramsOf(it.categoryId)} mayMake={Boolean(shared.mayMakeVariants)} onMade={shared.onReload} />
+            )}
             <LotRows
               item={it}
               lots={m.lots}
@@ -661,6 +734,92 @@ function sortVariants(list: MaterialOption[]) {
 /** A variant by its values, "Navy · 58 inch"; one with none, by its code. */
 const variantLabel = (it: MaterialOption) => (it.values ?? []).map((v) => v.value).join(' · ') || it.code
 
+type CategoryParam = { code: string; name: string }
+/** "colour", "colours": a parameter's name as the screen says it. */
+const paramWord = (name: string, n: number) => `${name.toLowerCase()}${n === 1 ? '' : 's'}`
+/** What a category's items come in, "colours" or "colours and sizes"; empty for nothing. */
+const wordsFor = (params: CategoryParam[]) => params.map((p) => paramWord(p.name, 2)).join(' and ')
+/** What one of its plain items is: "colour" for a category with colours, else its first parameter. */
+const singularOf = (params: CategoryParam[]) => paramWord((params.find((p) => p.code === 'COLOUR') ?? params[0])?.name ?? 'colour', 1)
+/** A card's materials with the one-time note dropped. */
+const withoutNote = (list: Material[]) => list.map((m) => (m.note === undefined ? m : (({ note: _said, ...rest }) => rest)(m)))
+
+/**
+ * How a parent is entered, for its line in the item list (1 Dec 2026):
+ * "3 colours · Black, Navy, White — a row per colour", or "2 colours × 3
+ * sizes — a grid, one box each".
+ */
+function variantsText(variants: MaterialOption[], sized: boolean) {
+  const per: Array<{ id: string; name: string; values: string[] }> = []
+  for (const v of variants) {
+    for (const x of v.values ?? []) {
+      let p = per.find((q) => q.id === x.parameterId)
+      if (!p) per.push((p = { id: x.parameterId, name: x.parameter, values: [] }))
+      if (!p.values.includes(x.value)) p.values.push(x.value)
+    }
+  }
+  if (!per.length) return `${variants.length} ${variants.length === 1 ? 'variant' : 'variants'} — a row each`
+  if (per.length === 1) {
+    const [p] = per
+    const shown = p.values.length > 3 ? `${p.values.slice(0, 3).join(', ')}…` : p.values.join(', ')
+    return `${p.values.length} ${paramWord(p.name, p.values.length)} · ${shown} — a row per ${paramWord(p.name, 1)}`
+  }
+  const counts = per.map((p) => `${p.values.length} ${paramWord(p.name, p.values.length)}`).join(' × ')
+  return `${counts} — ${sized ? 'a grid, one box each' : 'a row per variant'}`
+}
+
+/** A one-colour item's line in the list: "one colour (Navy)"; an item of a category without colours, its shade or "no colours". */
+function plainText(i: MaterialOption, params: CategoryParam[]) {
+  if (!params.length) return itemShade(i) || 'no colours'
+  const one = singularOf(params)
+  const which = one === 'colour' ? i.color : one === 'size' ? i.size : null
+  return [`one ${one}${which ? ` (${which})` : ''}`, i.designNo ? `Design No: ${i.designNo}` : ''].filter(Boolean).join(' · ')
+}
+
+/**
+ * On a one-colour item's card, in a category that comes in colours (the
+ * owner, 1 Dec 2026: "how will user add colour wise opening stock"): it says
+ * so, and opens the item's Variants window to give it its colours. Once they
+ * are made the screen reads its items again and the card turns into a row
+ * for each colour; a refusal (it has stock, orders or open documents) is
+ * shown here in the server's words.
+ */
+function OneColourNote({ item, params, mayMake, onMade }: { item: MaterialOption; params: CategoryParam[]; mayMake: boolean; onMade: () => Promise<void> }) {
+  const [open, setOpen] = useState(false)
+  const [refused, setRefused] = useState<string | null>(null)
+  const one = singularOf(params)
+  const words = wordsFor(params)
+  return (
+    <div className="border-primary/30 bg-primary/5 rounded-lg border px-3 py-2.5" role="note" aria-label={`${item.code} is one ${one}`}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Palette size={15} className="text-primary shrink-0" aria-hidden />
+        <p className="text-foreground min-w-0 flex-1 text-sm">
+          <span className="font-medium">{item.name}</span> is set up as one {one}. To enter several {paramWord(one, 2)} of it, give it its {words}
+          {mayMake ? '.' : ': ask whoever looks after Masters → Items.'}
+        </p>
+        {mayMake && (
+          <button
+            type="button"
+            className="btn-secondary h-8 px-3 text-xs"
+            onClick={() => {
+              setRefused(null)
+              setOpen(true)
+            }}
+          >
+            <Palette size={13} /> Give it its {words}
+          </button>
+        )}
+      </div>
+      {refused && (
+        <p className="mt-2 flex items-start gap-1.5 text-xs font-medium text-amber-600" role="alert">
+          <AlertCircle size={13} className="mt-px shrink-0" aria-hidden /> {refused}
+        </p>
+      )}
+      {open && <ItemVariantsDialog item={{ id: item.id }} onClose={() => setOpen(false)} onSaved={() => void onMade()} onRefused={setRefused} />}
+    </div>
+  )
+}
+
 /**
  * A parent's variants as rows (1 Dec 2026): each row picks its variant —
  * "Black", "Navy · 58 inch" — and is a lot or roll of it, with its own unit,
@@ -679,8 +838,11 @@ function VariantRows({
   noRates = false,
   mayAddUnits = false,
   onReload,
+  note,
 }: {
   parent: MaterialOption | undefined
+  /** Said once, when the card was a one-colour item given its colours here. */
+  note?: string
   /** The card's rows, in order: one material each, its first lot the row. */
   entries: Material[]
   items: MaterialOption[]
@@ -707,6 +869,12 @@ function VariantRows({
   const unit = head.unit ?? ''
   // What the first column picks: the parameters the variants vary by, "Colour", "Colour · Width".
   const heading = (choices[0]?.values ?? []).map((v) => v.parameter).join(' · ') || 'Variant'
+  // "colour", "colour and size": what one row is of.
+  const perRow = (choices[0]?.values ?? []).map((v) => v.parameter.toLowerCase()).join(' and ') || 'variant'
+  // "3 colours" with one parameter; "6 variants" with more.
+  const counted = (choices[0]?.values ?? []).length === 1 ? `${choices.length} ${paramWord(choices[0].values![0].parameter, choices.length)}` : `${choices.length} variants`
+  // The units a row may be in: the item's own and its others, "mtr, kg".
+  const unitsOffered = [...new Set([unit, ...[head, ...choices].flatMap((x) => (x.units ?? []).map((u) => u.symbol))].filter(Boolean))]
   const rowProblems = lots.flatMap((l) => problems.get(l.key) ?? [])
   // Rows edited, added or removed: each kept on its own material; a new one is another lot of the last row's variant.
   const setLots = (next: Lot[]) => {
@@ -728,7 +896,7 @@ function VariantRows({
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="text-foreground text-base font-semibold leading-tight">{head.name}</span>
             <span className="bg-primary/10 rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold text-teal-400">{head.code}</span>
-            <span className="badge-info">{choices.length} variants</span>
+            <span className="badge-info">{counted}</span>
             {head.tracked && (
               <span className="badge-neutral">
                 <Tag size={11} /> Labelled by package
@@ -741,7 +909,7 @@ function VariantRows({
             )}
           </div>
           <div className="text-muted-foreground mt-0.5 text-xs">
-            {heading} · counted in {unit || '—'} · {entries.length} {entries.length === 1 ? 'row' : 'rows'} · each row is a lot or roll of one variant, its own stock
+            {heading} · counted in {unit || '—'} · {entries.length} {entries.length === 1 ? 'row' : 'rows'}
           </div>
         </div>
       }
@@ -749,6 +917,12 @@ function VariantRows({
       problems={rowProblems.length ? rowProblems : undefined}
       onRemove={onRemove}
     >
+      {/* How the card is entered, in one line (the owner, 1 Dec 2026). */}
+      <CardGuide>
+        One row per {perRow}. Add a row for another roll or lot of the same {perRow}.{' '}
+        {unitsOffered.length > 1 ? `Pick the unit on each row (${unitsOffered.join(', ')}).` : `Quantities are in ${unit || 'its unit'}.`}
+      </CardGuide>
+      {note && <p className="text-primary text-xs font-medium">{note}</p>}
       {why && <p className="text-xs font-medium text-amber-600">{why}</p>}
       <LotRows
         item={head}
@@ -890,32 +1064,55 @@ function LotRows({
   // A raw material may be entered in another of its units (1 Dec 2026); a fixed asset is counted one tag each.
   const units = !asset
   const noOtherUnit = ![item, ...lots.map(rowItem)].some((x) => (x.units ?? []).length)
+  /*
+   * Set widths (the owner, 1 Dec 2026: "too much space left between
+   * columns"): each box as wide as what goes in it, never stretched over the
+   * card, and narrower beside a colour column so a row still fits a 1440px
+   * screen. The table is as wide as its columns.
+   */
+  const base = variants ? LOT_W.withVariant : LOT_W.plain
+  // An item with no unit but its own shows it as text: a narrow column, the room given to its packing.
+  const w = noOtherUnit ? { ...base, unit: LOT_W.ownUnitOnly, pack: base.pack + base.unit - LOT_W.ownUnitOnly } : base
+  const cols: Array<[string, number]> = [
+    ['no', w.no],
+    ...(variants ? [['variant', w.variant] as [string, number]] : []),
+    ...(asset ? [['serials', LOT_W.serials] as [string, number]] : [['lot', w.lot] as [string, number], ['bundle', w.bundle] as [string, number]]),
+    ['qty', w.qty],
+    ...(units ? [['unit', w.unit] as [string, number]] : []),
+    ...(noRates ? [] : [['rate', w.rate] as [string, number], ['value', w.value] as [string, number]]),
+    ...(asset ? [['tags', LOT_W.tags] as [string, number]] : item.tracked ? [['pack', w.pack] as [string, number]] : []),
+    ['remove', w.remove],
+  ]
   return (
-    <div className="border-border overflow-x-auto rounded-lg border">
-      <table className="w-full text-sm">
+    <div className="border-border w-fit max-w-full overflow-x-auto rounded-lg border">
+      <table className="table-fixed text-sm" style={{ width: cols.reduce((n, [, px]) => n + px, 0) }}>
+        <colgroup>
+          {cols.map(([key, px]) => (
+            <col key={key} style={{ width: px }} />
+          ))}
+        </colgroup>
         <thead>
-          <tr className="bg-secondary text-muted-foreground text-left text-[11px] font-semibold uppercase tracking-wide">
-            <th className="w-10 px-3 py-2">#</th>
-            {variants && <th className="min-w-[13rem] px-2 py-2">{variants.heading}</th>}
+          <tr className="bg-secondary text-muted-foreground text-left align-bottom text-[11px] font-semibold uppercase leading-tight tracking-wide">
+            <th className="px-3 py-2">#</th>
+            {variants && <th className="px-2 py-2">{variants.heading}</th>}
             {asset ? (
-              <th className="min-w-[16rem] px-2 py-2">Serial numbers</th>
+              <th className="px-2 py-2">Serial numbers</th>
             ) : (
               <>
-                {/* Narrower beside a variant's column, so a row still reads across. */}
-                <th className={cn('px-2 py-2', variants ? 'min-w-[8rem]' : 'min-w-[10rem]')}>Lot / Batch / Roll No.</th>
-                <th className={cn('px-2 py-2', variants ? 'min-w-[8rem]' : 'min-w-[10rem]')}>Bundle / Barcode No.</th>
+                <th className="px-2 py-2">Lot / Batch / Roll No.</th>
+                <th className="px-2 py-2">Bundle / Barcode No.</th>
               </>
             )}
-            <th className="w-44 px-2 py-2 text-right">{asset ? 'Quantity' : 'Opening Qty'}</th>
-            {units && <th className="w-44 px-2 py-2">Unit</th>}
+            <th className="px-2 py-2 text-right">{asset ? 'Quantity' : 'Opening Qty'}</th>
+            {units && <th className="px-2 py-2">Unit</th>}
             {!noRates && (
               <>
-                <th className="w-36 px-2 py-2 text-right">{asset ? 'Cost each' : 'Unit Rate'}</th>
-                <th className="w-32 px-3 py-2 text-right">Value</th>
+                <th className="px-2 py-2 text-right">{asset ? 'Cost each' : 'Unit Rate'}</th>
+                <th className="px-3 py-2 text-right">Value</th>
               </>
             )}
-            {asset ? <th className="w-32 px-2 py-2">Asset tags</th> : item.tracked && <th className="w-52 px-2 py-2">Packed as</th>}
-            <th className="w-10" />
+            {asset ? <th className="px-2 py-2">Asset tags</th> : item.tracked && <th className="px-2 py-2">Packed as</th>}
+            <th />
           </tr>
         </thead>
         <tbody>
@@ -930,23 +1127,22 @@ function LotRows({
               <td className="text-muted-foreground px-3 py-1.5 pt-3.5 text-xs tabular-nums">{i + 1}</td>
               {variants && (
                 <td className="px-2 py-1.5">
-                  <div className="flex items-center gap-2">
-                    <SmartSelect
-                      className="form-input h-9 min-w-[8rem] flex-1"
-                      value={it.id}
-                      onChange={(e) => e.target.value && variants.onPick(l, e.target.value)}
-                      aria-label={`${variants.heading} of ${item.code}, row ${i + 1}`}
-                    >
-                      {variants.choices.map((v) => (
-                        <option key={v.id} value={v.id} data-sub={v.code}>
-                          {variantLabel(v)}
-                        </option>
-                      ))}
-                    </SmartSelect>
-                    <span className="text-muted-foreground shrink-0 whitespace-nowrap font-mono text-[11px]" title="The variant's own code">
-                      {it.code}
-                    </span>
-                  </div>
+                  <SmartSelect
+                    className="form-input h-9 w-full"
+                    value={it.id}
+                    onChange={(e) => e.target.value && variants.onPick(l, e.target.value)}
+                    aria-label={`${variants.heading} of ${item.code}, row ${i + 1}`}
+                  >
+                    {variants.choices.map((v) => (
+                      <option key={v.id} value={v.id} data-sub={v.code}>
+                        {variantLabel(v)}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                  {/* Under the box, so the colour keeps the column's width. */}
+                  <span className="text-muted-foreground mt-0.5 block truncate px-1 font-mono text-[11px]" title="The variant's own code">
+                    {it.code}
+                  </span>
                 </td>
               )}
               {asset ? (
@@ -970,7 +1166,7 @@ function LotRows({
                 </>
               )}
               <td className="px-2 py-1.5">
-                <div className="relative min-w-[7.5rem]">
+                <div className="relative">
                   <StepInput
                     className="form-input h-9 pr-12 text-right"
                     value={l.qty}
@@ -994,15 +1190,13 @@ function LotRows({
               </td>
               {units && (
                 <td className="px-2 py-1.5">
-                  <div className="min-w-[10.5rem]">
-                    <UnitPick item={it} value={l.uom} onChange={(uom) => set(l.key, { uom })} label={`Unit of ${item.code}, row ${i + 1}`} />
-                  </div>
+                  <UnitPick item={it} value={l.uom} onChange={(uom) => set(l.key, { uom })} label={`Unit of ${item.code}, row ${i + 1}`} />
                 </td>
               )}
               {!noRates && (
                 <>
                   <td className="px-2 py-1.5">
-                    <div className="relative min-w-[7rem]">
+                    <div className="relative">
                       <span className="text-muted-foreground pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs">₹</span>
                       <StepInput
                         className="form-input h-9 pl-7 text-right"
@@ -1020,7 +1214,9 @@ function LotRows({
                       </p>
                     )}
                   </td>
-                  <td className="text-foreground px-3 py-1.5 pt-3.5 text-right font-semibold tabular-nums">{money(lotValue(l))}</td>
+                  <td className="text-foreground truncate px-3 py-1.5 pt-3.5 text-right font-semibold tabular-nums" title={money(lotValue(l))}>
+                    {money(lotValue(l))}
+                  </td>
                 </>
               )}
               {asset ? (
@@ -1034,7 +1230,7 @@ function LotRows({
                   </td>
                 )
               )}
-              <td className="py-1.5 pr-2">
+              <td className="py-1.5 pr-1 text-right">
                 <button
                   type="button"
                   className="btn-ghost text-muted-foreground hover:text-destructive p-1.5"
@@ -1069,7 +1265,7 @@ function LotRows({
             {!noRates && (
               <>
                 <td />
-                <td className="text-foreground px-3 py-2 text-right text-sm font-semibold tabular-nums">{value ? money(value) : '—'}</td>
+                <td className="text-foreground whitespace-nowrap px-3 py-2 text-right text-sm font-semibold tabular-nums">{value ? money(value) : '—'}</td>
               </>
             )}
             {(asset || item.tracked) && <td />}
@@ -1208,8 +1404,11 @@ function VariantGrid({
   noRates = false,
   mayAddUnits = false,
   onReload,
+  note,
 }: {
   parent: MaterialOption | undefined
+  /** Said once, when the card was a one-colour item given its colours here. */
+  note?: string
   entries: Material[]
   items: MaterialOption[]
   problems: Map<string, string[]>
@@ -1322,7 +1521,7 @@ function VariantGrid({
             )}
           </div>
           <div className="text-muted-foreground mt-0.5 text-xs">
-            {params.map((p) => p.name).join(' × ')} · counted in {unit || '—'} · {filled} of {cells.length} entered · each cell is its own variant and stock
+            {params.map((p) => p.name).join(' × ')} · counted in {unit || '—'} · {filled} of {cells.length} entered
           </div>
         </div>
       }
@@ -1330,6 +1529,11 @@ function VariantGrid({
       problems={gridProblems.length ? gridProblems : undefined}
       onRemove={onRemove}
     >
+      {/* How the card is entered, in one line (the owner, 1 Dec 2026). */}
+      <CardGuide>
+        One box per {params.map((p) => p.name.toLowerCase()).join(' and ') || 'variant'}.{onRows ? ' Switch to rows to enter lots, rolls or another unit.' : ''}
+      </CardGuide>
+      {note && <p className="text-primary text-xs font-medium">{note}</p>}
       {head && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="text-muted-foreground text-xs font-medium">Unit</span>
@@ -1340,8 +1544,19 @@ function VariantGrid({
           {entered && <span className="text-muted-foreground text-xs">Every box and rate is in {entered.symbol}; the totals are in {unit}.</span>}
         </div>
       )}
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
+      {/* Set widths (1 Dec 2026): each box as wide as a quantity, never stretched over the card. */}
+      <div className="max-w-full overflow-x-auto">
+        <table className="table-fixed text-sm" style={{ width: GRID_W.label + (across ? across.values.length * GRID_W.cell : GRID_W.single) + (noRates ? 0 : GRID_W.rate + GRID_W.value) }}>
+          <colgroup>
+            <col style={{ width: GRID_W.label }} />
+            {across ? across.values.map((c) => <col key={c.id} style={{ width: GRID_W.cell }} />) : <col style={{ width: GRID_W.single }} />}
+            {!noRates && (
+              <>
+                <col style={{ width: GRID_W.rate }} />
+                <col style={{ width: GRID_W.value }} />
+              </>
+            )}
+          </colgroup>
           <thead>
             <tr className="text-muted-foreground text-xs">
               <th className="px-2 py-1.5 text-left font-medium">{down.map((p) => p.name).join(' · ') || 'Variant'}</th>
@@ -1364,7 +1579,9 @@ function VariantGrid({
               const rowValue = row.reduce((n, { m }) => n + (m.lots[0] ? lotValue(m.lots[0]) : 0), 0)
               return (
                 <tr key={r.key} className="border-border border-t align-top">
-                  <td className="text-foreground px-2 py-1.5 pt-3.5 font-medium whitespace-nowrap">{r.label}</td>
+                  <td className="text-foreground truncate px-2 py-1.5 pt-3.5 font-medium" title={r.label}>
+                    {r.label}
+                  </td>
                   {across ? (
                     across.values.map((c) => {
                       const cell = cellOf(r.key, c.id)
@@ -1417,6 +1634,32 @@ function BlockTotals({ pieces, value, unit = 'pcs' }: { pieces: number; value: n
     </div>
   )
 }
+
+/** A card's one line on how it is entered, above its table. */
+function CardGuide({ children }: { children: ReactNode }) {
+  return (
+    <p className="text-muted-foreground flex items-start gap-1.5 text-xs">
+      <Info size={13} className="mt-px shrink-0" aria-hidden />
+      <span>{children}</span>
+    </p>
+  )
+}
+
+/*
+ * The raw-material tables' column widths, in px (1 Dec 2026). Beside a colour
+ * column the others are narrower, so a tracked fabric's row — colour, lot,
+ * bundle, quantity, unit, rate, value, packing — fits a 1440px screen.
+ */
+const LOT_W = {
+  plain: { no: 36, variant: 0, lot: 140, bundle: 150, qty: 130, unit: 150, rate: 130, value: 120, pack: 160, remove: 40 },
+  withVariant: { no: 32, variant: 170, lot: 115, bundle: 125, qty: 125, unit: 140, rate: 115, value: 105, pack: 135, remove: 36 },
+  serials: 280,
+  tags: 110,
+  /** The Unit column when there is only the item's own to show, and the "Add a unit" link under it. */
+  ownUnitOnly: 90,
+}
+/** A grid's: the colour down the side, a box for each size, its rate and value. */
+const GRID_W = { label: 170, cell: 104, single: 140, rate: 130, value: 120 }
 
 function Empty({ icon: Icon, title, text }: { icon: LucideIcon; title: string; text: string }) {
   return (

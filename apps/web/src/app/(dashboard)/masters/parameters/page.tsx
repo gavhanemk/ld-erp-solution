@@ -46,6 +46,9 @@ const EXAMPLE: Record<string, { name: string; code: string }> = { COLOUR: { name
 
 /** Fabric, Buttons & Fasteners and Trims & Accessories */
 const listed = (names: string[]) => (names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`)
+/** Four at most, then how many more: "Fabric, Thread, Buttons & Fasteners, Trims & Accessories and 22 more". */
+const SHOWN = 4
+const listedShort = (names: string[]) => (names.length <= SHOWN ? listed(names) : `${names.slice(0, SHOWN).join(', ')} and ${names.length - SHOWN} more`)
 
 const parameterFields: FormField[] = [
   { name: 'name', label: 'Name', required: true, placeholder: 'Width', help: 'What items come in: Width, GSM, Count' },
@@ -102,6 +105,11 @@ function valueFields(open: Parameter, parameters: Parameter[]): FormField[] {
   ]
 }
 
+/*
+ * Set widths for the short columns (the owner, 1 Dec 2026: "too much space
+ * left between columns"): the code, order and status sit together after the
+ * name, which takes the room that is over, as on Units of Measure.
+ */
 function columnsFor(open: Parameter): Column<Value>[] {
   return [
     { key: 'name', header: open.name, sortable: true, className: 'font-medium' },
@@ -109,12 +117,13 @@ function columnsFor(open: Parameter): Column<Value>[] {
       key: 'code',
       header: 'Short Code',
       sortable: true,
+      width: 160,
       render: (v) => <span className="bg-secondary border-border rounded border px-1.5 py-0.5 font-mono text-xs">{v.code}</span>,
     },
-    { key: 'sortOrder', header: 'Order', sortable: true, align: 'right', render: (v) => <span className="text-muted-foreground tabular-nums">{v.sortOrder}</span> },
+    { key: 'sortOrder', header: 'Order', sortable: true, align: 'right', width: 110, render: (v) => <span className="text-muted-foreground tabular-nums">{v.sortOrder}</span> },
     // No count of the variants carrying it (the owner, 1 Dec 2026): the form has nothing to set it,
     // so it only confused. Deleting one still says how many variants keep it.
-    { key: 'isActive', header: 'Status', render: (v) => <ActiveBadge isActive={v.isActive} /> },
+    { key: 'isActive', header: 'Status', width: 140, render: (v) => <ActiveBadge isActive={v.isActive} /> },
   ]
 }
 
@@ -200,9 +209,10 @@ export default function ParametersPage() {
       </div>
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <p className="text-muted-foreground min-w-0 flex-1 text-xs">
+        {/* The categories named short; every one of them in the tooltip. */}
+        <p className="text-muted-foreground min-w-0 flex-1 text-xs" title={open.categories.length > SHOWN ? listed(open.categories.map((c) => c.name)) : undefined}>
           {open.categories.length
-            ? `${open.name} is ticked on ${listed(open.categories.map((c) => c.name))}. `
+            ? `${open.name} is ticked on ${listedShort(open.categories.map((c) => c.name))}. `
             : `No category uses ${open.name.toLowerCase()} yet. `}
           A value on variants is switched off, never deleted, so the variants keep it.
         </p>
@@ -239,6 +249,7 @@ export default function ParametersPage() {
         emptyMessage={`No ${open.name.toLowerCase()} values yet. Add the first with New ${open.name}.`}
         onChanged={() => void load()}
         subHeader={tiles}
+        actionsWidth={130}
       />
       <MasterFormDialog
         open={adding}

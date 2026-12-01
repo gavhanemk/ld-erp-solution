@@ -6995,7 +6995,7 @@ router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (req,
     // Raw materials by their subcategory (Fabric, Thread, Buttons…).
     prisma.itemCategory.findMany({
       where: { isActive: true, itemGroup: 'RAW_MATERIALS', parentId: { not: null } },
-      select: { id: true, name: true },
+      select: { id: true, name: true, parentId: true },
       orderBy: { name: 'asc' },
     }),
     prisma.item.findMany({
@@ -7037,11 +7037,23 @@ router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (req,
   ])
   // Finished goods by their sub-category (Shirts, Trousers…); a variants grid by its category's parameters, in order;
   // and each item's other units, to enter it in (1 kg = 4.2 mtr): a variant's own, else its parent's.
-  const [fg, paramOrder, otherUnits] = await Promise.all([
+  // And what each raw-material category comes in (1 Dec 2026), "Colour", "Colour · Size": a one-colour
+  // item in one is told it can be given its colours. A category's own, else its main category's
+  // (as lib/variants parametersOfCategory reads them), in one query.
+  const [fg, paramOrder, otherUnits, categoryParams] = await Promise.all([
     openingStock.finishedSubCategories(),
     openingStock.parameterOrder(items.filter((i) => i.parameterValues.length).map((i) => i.categoryId)),
     otherUnitsOf(prisma, items.map((i) => i.id)),
+    prisma.itemCategoryParameter.findMany({
+      where: { categoryId: { in: [...new Set(categories.flatMap((c) => [c.id, c.parentId ?? c.id]))] }, parameter: { isActive: true } },
+      orderBy: [{ sortOrder: 'asc' }, { parameter: { sortOrder: 'asc' } }],
+      select: { categoryId: true, parameter: { select: { code: true, name: true } } },
+    }),
   ])
+  const paramsOf = (c: { id: string; parentId: string | null }) => {
+    const own = categoryParams.filter((p) => p.categoryId === c.id)
+    return (own.length || !c.parentId ? own : categoryParams.filter((p) => p.categoryId === c.parentId)).map((p) => p.parameter)
+  }
   const styleList = styles.map((st) => {
     const r = routes.get(st.id)
     const route = new Map<string, string>()
@@ -7071,7 +7083,7 @@ router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (req,
       sizeRuns: sizeGroups.map((g) => ({ id: g.id, name: g.name, sizes: g.sizes.map((z) => z.code) })),
       styles: subCategory ? styleList.filter((st) => st.subCategories.includes(subCategory)) : styleList,
       fgCategories: fg.list.map((c) => ({ ...c, styles: styleList.filter((st) => st.subCategories.includes(c.id)).length })),
-      categories: categories.map((c) => ({ id: c.id, name: c.name, items: items.filter((i) => i.categoryId === c.id).length })),
+      categories: categories.map((c) => ({ id: c.id, name: c.name, items: items.filter((i) => i.categoryId === c.id).length, parameters: paramsOf(c) })),
       assetCategories: assetCategories.map((c) => ({ id: c.id, name: c.name, items: items.filter((i) => i.categoryId === c.id).length })),
       departments,
       customers,
