@@ -24,6 +24,7 @@ import {
   Wrench,
   Trash2,
   X,
+  Palette,
 } from 'lucide-react'
 import { ITEM_GROUP_TYPES } from '@ld-erp/shared'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
@@ -543,23 +544,18 @@ function ItemCategories() {
         const withParams = section.key === 'RAW_MATERIALS'
         const spanAll = withParams ? 6 : 5
         const mainParams = withParams && main && (
+          // Said in words, as a button (1 Dec 2026: the owner could not find the small "Set").
           <button
             type="button"
-            className="flex flex-wrap items-center gap-1 text-xs disabled:cursor-default"
+            className="btn-secondary h-8 text-xs disabled:cursor-default"
             disabled={!mayEdit}
             onClick={() => setParamsOf(main)}
             title={mayEdit ? `The colours and sizes every ${section.label} subcategory takes, unless it has its own` : undefined}
           >
-            <span className="text-muted-foreground">Colours &amp; sizes for all:</span>
-            {main.parameters?.length ? (
-              main.parameters.map((p) => (
-                <span key={p.parameter.id} className="bg-secondary border-border rounded border px-1.5 py-0.5 text-[11px]">
-                  {p.parameter.name}
-                </span>
-              ))
-            ) : (
-              <span className={mayEdit ? 'text-primary hover:underline' : 'text-muted-foreground'}>{mayEdit ? 'Set' : 'none'}</span>
-            )}
+            <Palette size={14} />
+            {main.parameters?.length
+              ? `All ${section.label}: ${main.parameters.map((p) => p.parameter.name).join(', ')}`
+              : `Colours & sizes for all ${section.label}`}
           </button>
         )
         const addSub = mayCreate && main && (
@@ -576,7 +572,7 @@ function ItemCategories() {
           <section key={section.key} className="glass-card overflow-hidden" aria-label={section.label}>
             {selected === 'ALL' ? (
               // Under All, each category has its heading, to tell the three apart.
-              <div className="border-border flex items-center gap-3 border-b px-4 py-3">
+              <div className="border-border flex flex-wrap items-center gap-3 border-b px-4 py-3">
                 <span className="bg-primary/10 text-primary rounded-lg p-2">
                   <section.icon size={18} />
                 </span>
@@ -590,7 +586,7 @@ function ItemCategories() {
               </div>
             ) : (
               // One category: its name is on the toggle above, so one slim line will do.
-              <div className="border-border flex items-center gap-3 border-b px-4 py-2">
+              <div className="border-border flex flex-wrap items-center gap-3 border-b px-4 py-2">
                 <span className="text-foreground flex-1 text-sm font-semibold">{section.label}</span>
                 {counts}
                 {mainParams}
@@ -600,6 +596,17 @@ function ItemCategories() {
 
             {isOpen && (
               <div id={bodyId}>
+                {/* One plain line on what colours and sizes do, where they are set (1 Dec 2026). */}
+                {withParams && main && (
+                  <p className="text-muted-foreground border-border bg-secondary/20 flex items-start gap-1.5 border-b px-4 py-2 text-xs">
+                    <Palette size={13} className="text-primary mt-px shrink-0" />
+                    <span>
+                      <span className="text-foreground font-medium">Colours &amp; sizes:</span> choose which ones a subcategory&apos;s items come in
+                      (fabric in colours, buttons in colours and sizes). Each item can then hold its own colours and sizes, such as FAB-001/NV for navy,
+                      with their own stock. Colours and sizes themselves are listed in Masters → Parameters.
+                    </span>
+                  </p>
+                )}
                 {!main ? (
                   <p className="text-muted-foreground px-4 py-6 text-sm">This category is missing. Run the latest database update.</p>
                 ) : visible.length === 0 && directMatches === 0 && direct === 0 ? (
@@ -646,28 +653,36 @@ function ItemCategories() {
                               <td className="text-foreground px-2 py-2">{sub.department?.name ?? <span className="text-muted-foreground">—</span>}</td>
                               {withParams && (
                                 <td className="px-2 py-2">
-                                  <button
-                                    type="button"
-                                    className="flex flex-wrap items-center gap-1 text-left disabled:cursor-default"
-                                    disabled={!mayEdit}
-                                    onClick={() => setParamsOf(sub)}
-                                    title={mayEdit ? 'Choose the colours and sizes its items come in' : undefined}
-                                  >
-                                    {sub.parameters?.length ? (
-                                      sub.parameters.map((p) => (
-                                        <span key={p.parameter.id} className="bg-secondary border-border rounded border px-1.5 py-0.5 text-[11px]">
-                                          {p.parameter.name}
-                                        </span>
-                                      ))
-                                    ) : main.parameters?.length ? (
-                                      // None of its own: it takes the whole group's, said as such.
-                                      <span className="text-muted-foreground text-xs" title={`From ${section.label}: set its own to change it`}>
-                                        {main.parameters.map((p) => p.parameter.name).join(', ')} (all)
+                                  {sub.parameters?.length || main.parameters?.length ? (
+                                    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                                      <span className="text-foreground">
+                                        {(sub.parameters?.length ? sub.parameters : main.parameters!).map((p) => p.parameter.name).join(', ')}
                                       </span>
-                                    ) : (
-                                      <span className={mayEdit ? 'text-primary text-xs hover:underline' : 'text-muted-foreground'}>{mayEdit ? 'Set' : '—'}</span>
-                                    )}
-                                  </button>
+                                      {/* None of its own: it takes the whole group's, said in words. */}
+                                      {!sub.parameters?.length && <span className="text-muted-foreground">(same as all {section.label})</span>}
+                                      {mayEdit && (
+                                        <button
+                                          type="button"
+                                          className="text-primary inline-flex items-center gap-0.5 hover:underline"
+                                          onClick={() => setParamsOf(sub)}
+                                          title="Choose the colours and sizes its items come in"
+                                        >
+                                          <Pencil size={11} /> Change
+                                        </button>
+                                      )}
+                                    </span>
+                                  ) : mayEdit ? (
+                                    <button
+                                      type="button"
+                                      className="btn-secondary h-7 whitespace-nowrap px-2 text-xs"
+                                      onClick={() => setParamsOf(sub)}
+                                      title="Choose the colours and sizes its items come in"
+                                    >
+                                      <Plus size={13} /> Add colours / sizes
+                                    </button>
+                                  ) : (
+                                    <span className="text-muted-foreground text-xs">None</span>
+                                  )}
                                 </td>
                               )}
                               <td className="px-2 py-2 text-right tabular-nums">
