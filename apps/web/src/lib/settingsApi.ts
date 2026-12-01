@@ -81,6 +81,8 @@ export interface NumberSeries {
   /** The last number this series has given out, e.g. "PO-0003"; null before the first. */
   lastUsedNumber: string | null
   nextNumber: string
+  /** Sales orders, quotations and MOs: each own brand's prefix on the one count, the default brand's first. */
+  brandPrefixes?: string[]
 }
 
 export interface TaxRate {

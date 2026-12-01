@@ -2792,7 +2792,7 @@ export async function issueRequisition(
           else if (opts.fromShare === null) fromOwn = 0
           else {
             throw new AppError(
-              `That roll is earmarked for ${await shareName(tx, opts.fromShare)}, not ${await shareName(tx, moBrand)}: it is not this order's to issue. Scan another, or move it between the brands first (approved).`,
+              `That roll is assigned to ${await shareName(tx, opts.fromShare)}, not ${await shareName(tx, moBrand)}: it is not this order's to issue. Scan another, or move it between the brands first (approved).`,
               409,
               'OTHER_BRANDS_STOCK',
             )
@@ -3151,8 +3151,8 @@ export async function reserveForRequisition(
       if (!holdOn && qty > centralFree + 1e-9) {
         throw new AppError(
           holdBrand
-            ? `${nameWithShade(line.item)}: in ${storeName}, ${await shareName(tx, holdBrand)} has ${qtyText(ownFree)} ${unit} free of its own and central stock ${qtyText(centralFree)} ${unit} free; a hold sits on one of them, so ${qtyText(qty)} cannot be held. Hold less, or earmark more for the brand first (Inventory → Brand Stock).`
-            : `${nameWithShade(line.item)}: central stock in ${storeName} has ${qtyText(centralFree)} ${unit} free — the rest is earmarked for brands — so ${qtyText(qty)} cannot be held for a requisition with no MO.`,
+            ? `${nameWithShade(line.item)}: in ${storeName}, ${await shareName(tx, holdBrand)} has ${qtyText(ownFree)} ${unit} free of its own and central stock ${qtyText(centralFree)} ${unit} free; a hold sits on one of them, so ${qtyText(qty)} cannot be held. Hold less, or assign more to the brand first (Inventory → Brand Stock).`
+            : `${nameWithShade(line.item)}: central stock in ${storeName} has ${qtyText(centralFree)} ${unit} free — the rest is assigned to brands — so ${qtyText(qty)} cannot be held for a requisition with no MO.`,
           400,
           'NOT_ENOUGH_FREE',
         )

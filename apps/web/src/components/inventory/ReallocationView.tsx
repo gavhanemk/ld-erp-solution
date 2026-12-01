@@ -1,11 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowRightLeft, ShieldAlert } from 'lucide-react'
+import { ArrowRight, ArrowRightLeft, BookOpen, FileText, History, Package, ShieldAlert } from 'lucide-react'
 import { api, apiErrorMessage, can, currentUser } from '@/lib/api'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
+import { Section } from '@/components/purchase/Section'
 
 export interface Reallocation {
   id: string
@@ -58,6 +59,23 @@ export const REALLOCATION_STATUS: Record<Reallocation['status'], { label: string
 }
 
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '')
+const money = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const qtyOf = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 })
+
+/** A labelled fact, as the bill and order windows show theirs. */
+function Field({ label, value, wide = false }: { label: string; value: React.ReactNode; wide?: boolean }) {
+  return (
+    <div className={wide ? 'col-span-2 sm:col-span-4' : undefined}>
+      <dt className="text-muted-foreground text-[11px]">{label}</dt>
+      <dd className="text-foreground mt-0.5 text-sm">{value}</dd>
+    </div>
+  )
+}
+
+/** A share as a chip: a brand in blue, central stock (the company's) in grey. */
+function ShareChip({ name }: { name: string }) {
+  return <span className={name === 'Central stock' ? 'badge-neutral whitespace-nowrap' : 'badge-info whitespace-nowrap'}>{name}</span>
+}
 
 /**
  * One reallocation: what moved from which share to which, and the step left
@@ -132,8 +150,13 @@ export function ReallocationView({ id, onClose, onChanged }: { id: string; onClo
     <>
       <FormFrame
         icon={ArrowRightLeft}
-        title={doc ? `${doc.number} — ${doc.kindWords}` : 'Reallocation'}
-        subtitle={doc ? <span className={REALLOCATION_STATUS[doc.status].badge}>{REALLOCATION_STATUS[doc.status].label}</span> : undefined}
+        title={doc ? doc.number : 'Reallocation'}
+        subtitle={doc ? (
+          <span className="flex flex-wrap items-center gap-2">
+            <span>Reallocation · {doc.kindWords}</span>
+            <span className={REALLOCATION_STATUS[doc.status].badge}>{REALLOCATION_STATUS[doc.status].label}</span>
+          </span>
+        ) : undefined}
         width="max-w-4xl"
         busy={busy}
         error={error}
@@ -168,89 +191,152 @@ export function ReallocationView({ id, onClose, onChanged }: { id: string; onClo
       >
         {!doc && !error && <div className="skeleton h-40 w-full rounded-xl" />}
         {doc && (
-          <>
-            <div className="grid gap-2 text-sm sm:grid-cols-2">
-              <p>
-                <span className="text-muted-foreground">From </span>
-                <strong>{doc.from}</strong>
-                <span className="text-muted-foreground"> to </span>
-                <strong>{doc.to}</strong>
-                <span className="text-muted-foreground"> · {doc.warehouse.name}</span>
-              </p>
-              <p className="text-muted-foreground sm:text-right">
-                {doc.mo ? `For ${doc.mo.moNumber}` : ''}
-                {doc.mr ? ` · ${doc.mr.mrNumber}` : ''}
-                {doc.dc ? `For challan ${doc.dc.dcNumber}` : ''}
-              </p>
-            </div>
-            <p className="text-sm">
-              <span className="text-muted-foreground">Why: </span>
-              {doc.reason}
-            </p>
-            {doc.selfApproved && (
-              <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
-                <ShieldAlert size={15} className="mt-0.5 shrink-0 text-amber-600" />
-                <p className="text-foreground">
-                  Approved by its own maker as an Admin override: {doc.overrideReason}
-                </p>
-              </div>
-            )}
-            <div className="border-border overflow-x-auto rounded-lg border">
-              <table className="data-table table-compact w-full min-w-[640px]">
-                <thead>
-                  <tr>
-                    <th>Item</th>
-                    <th className="text-right">Quantity</th>
-                    <th className="text-right">At</th>
-                    <th className="text-right">Value</th>
-                    <th>Stickers / tags</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {doc.lines.map((l) => (
-                    <tr key={l.id}>
-                      <td>
-                        {l.item.code} · {l.item.name}
-                        <span className="text-muted-foreground block text-[11px]">
-                          {[itemShade(l.item), l.size ? `size ${l.size.code}` : '', l.grade !== 'A' ? `grade ${l.grade}` : ''].filter(Boolean).join(' · ')}
-                        </span>
-                      </td>
-                      <td className="text-right tabular-nums">
-                        {Number(l.qty)} {l.item.uom?.symbol ?? ''}
-                      </td>
-                      <td className="text-right tabular-nums">{l.unitRate ? `₹${Number(l.unitRate).toLocaleString('en-IN')}` : '—'}</td>
-                      <td className="text-right tabular-nums">{l.unitRate ? `₹${(Number(l.qty) * Number(l.unitRate)).toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : '—'}</td>
-                      <td className="font-mono text-[11px]">{[...l.packageCodes, ...l.garmentCodes].join(' · ') || '—'}</td>
+          <div className="space-y-4">
+            <Section icon={FileText} title="Details">
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+                <Field label="Number" value={<span className="font-mono text-teal-400">{doc.number}</span>} />
+                <Field label="Type" value={doc.kindWords} />
+                <Field label="Store" value={doc.warehouse.name} />
+                <Field label="Status" value={<span className={REALLOCATION_STATUS[doc.status].badge}>{REALLOCATION_STATUS[doc.status].label}</span>} />
+                <Field
+                  label="Whose stock"
+                  wide
+                  value={
+                    <span className="flex flex-wrap items-center gap-2">
+                      <ShareChip name={doc.from} />
+                      <ArrowRight size={14} className="text-muted-foreground" />
+                      <ShareChip name={doc.to} />
+                      <span className="text-muted-foreground text-xs">only whose stock it is changes, never where it is</span>
+                    </span>
+                  }
+                />
+                {(doc.mo || doc.mr || doc.dc) && (
+                  <Field
+                    label="Made for"
+                    wide
+                    value={[doc.mo ? doc.mo.moNumber : '', doc.mr ? doc.mr.mrNumber : '', doc.dc ? `Challan ${doc.dc.dcNumber}` : ''].filter(Boolean).join(' · ')}
+                  />
+                )}
+                <Field label="Reason" wide value={doc.reason} />
+              </dl>
+              {doc.selfApproved && (
+                <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
+                  <ShieldAlert size={15} className="mt-0.5 shrink-0 text-amber-600" />
+                  <p className="text-foreground">Approved by its own maker as an Admin override: {doc.overrideReason}</p>
+                </div>
+              )}
+            </Section>
+
+            <Section icon={Package} title="Items">
+              <div className="border-border -mx-1 overflow-x-auto rounded-lg border">
+                <table className="data-table table-compact table-totals w-full min-w-[640px]">
+                  <thead>
+                    <tr className="bg-secondary">
+                      <th className="w-10">#</th>
+                      <th>Item</th>
+                      <th className="whitespace-nowrap text-right">Quantity</th>
+                      <th className="whitespace-nowrap text-right">Rate (₹)</th>
+                      <th className="whitespace-nowrap text-right">Value (₹)</th>
+                      <th className="whitespace-nowrap">Stickers / tags</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {doc.rows.length > 0 && (
-              <div className="border-border rounded-lg border">
-                <p className="border-border border-b px-3 py-2 text-xs font-medium">In the stock ledger</p>
-                <table className="data-table table-compact w-full">
+                  </thead>
                   <tbody>
-                    {doc.rows.map((r) => (
-                      <tr key={r.id}>
-                        <td className="whitespace-nowrap text-xs">{when(r.transactionDate)}</td>
-                        <td className="text-xs">{r.share}</td>
-                        <td className="text-right text-xs tabular-nums">{r.inQty > 0 ? `+${r.inQty}` : `−${r.outQty}`}</td>
-                        <td className="text-right text-xs tabular-nums">₹{r.unitRate.toLocaleString('en-IN')}</td>
-                        <td className="text-muted-foreground text-xs">{r.notes}</td>
-                      </tr>
-                    ))}
+                    {doc.lines.map((l, i) => {
+                      const rate = l.unitRate ? Number(l.unitRate) : null
+                      const sub = [itemShade(l.item), l.size ? `size ${l.size.code}` : '', l.grade !== 'A' ? `grade ${l.grade}` : ''].filter(Boolean).join(' · ')
+                      const codes = [...l.packageCodes, ...l.garmentCodes]
+                      return (
+                        <tr key={l.id}>
+                          <td className="text-muted-foreground tabular-nums">{i + 1}</td>
+                          <td>
+                            <span className="text-foreground">{l.item.name}</span>
+                            <span className="text-muted-foreground block text-[11px]">
+                              <span className="font-mono">{l.item.code}</span>
+                              {sub ? ` · ${sub}` : ''}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap text-right tabular-nums">
+                            {qtyOf(Number(l.qty))} <span className="text-muted-foreground text-[11px]">{l.item.uom?.symbol ?? ''}</span>
+                          </td>
+                          <td className="text-right tabular-nums">{rate !== null ? money(rate) : <span className="text-muted-foreground">—</span>}</td>
+                          <td className="text-right tabular-nums">{rate !== null ? money(Number(l.qty) * rate) : <span className="text-muted-foreground">—</span>}</td>
+                          <td className="font-mono text-[11px]">{codes.length ? codes.join(' · ') : <span className="text-muted-foreground font-sans">{doc.status === 'PENDING' ? '—' : 'Loose, no sticker'}</span>}</td>
+                        </tr>
+                      )
+                    })}
                   </tbody>
+                  {doc.status !== 'PENDING' && (
+                    <tfoot>
+                      <tr className="bg-secondary/60 font-semibold">
+                        <td />
+                        <td colSpan={3}>Total value</td>
+                        <td className="text-right tabular-nums">{money(doc.value)}</td>
+                        <td />
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               </div>
+              {doc.status === 'PENDING' && (
+                <p className="text-muted-foreground mt-2 text-[11px]">Rate and value are set when it is approved: the giving share&rsquo;s average on that day.</p>
+              )}
+            </Section>
+
+            {doc.rows.length > 0 && (
+              <Section icon={BookOpen} title="Stock ledger">
+                <div className="border-border -mx-1 overflow-x-auto rounded-lg border">
+                  <table className="data-table table-compact w-full min-w-[560px]">
+                    <thead>
+                      <tr className="bg-secondary">
+                        <th>Date</th>
+                        <th>Share</th>
+                        <th className="whitespace-nowrap text-right">In / out</th>
+                        <th className="whitespace-nowrap text-right">Rate (₹)</th>
+                        <th>Note</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {doc.rows.map((r) => (
+                        <tr key={r.id}>
+                          <td className="whitespace-nowrap">{when(r.transactionDate)}</td>
+                          <td>
+                            <ShareChip name={r.share} />
+                          </td>
+                          <td className={`text-right tabular-nums ${r.inQty > 0 ? 'text-emerald-500' : 'text-destructive'}`}>
+                            {r.inQty > 0 ? `+${qtyOf(r.inQty)}` : `−${qtyOf(r.outQty)}`}
+                          </td>
+                          <td className="text-right tabular-nums">{money(r.unitRate)}</td>
+                          <td className="text-muted-foreground text-xs">{r.notes}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Section>
             )}
-            <p className="text-muted-foreground text-xs">
-              Raised by {doc.requestedBy.name} on {when(doc.createdAt)}
-              {doc.approvedBy ? `; approved by ${doc.approvedBy.name} on ${when(doc.postedAt)}` : doc.kind === 'AUTO' ? '; made by the material issue itself (decision 7)' : ''}
-              {doc.rejectedBy ? `; refused by ${doc.rejectedBy.name}: ${doc.rejectReason}` : ''}
-              {doc.reversedBy ? `; reversed by ${doc.reversedBy.name}: ${doc.reverseReason}` : ''}
-            </p>
-          </>
+
+            <Section icon={History} title="History">
+              <ol className="space-y-2.5">
+                {[
+                  { at: doc.createdAt, text: `Raised by ${doc.requestedBy.name}`, tone: 'bg-primary' },
+                  doc.approvedBy ? { at: doc.postedAt, text: `Approved and posted by ${doc.approvedBy.name}`, tone: 'bg-emerald-500' } : null,
+                  !doc.approvedBy && doc.kind === 'AUTO' && doc.postedAt ? { at: doc.postedAt, text: 'Posted by the material issue itself', tone: 'bg-emerald-500' } : null,
+                  doc.rejectedBy ? { at: null, text: `Refused by ${doc.rejectedBy.name}: ${doc.rejectReason}`, tone: 'bg-destructive' } : null,
+                  doc.status === 'CANCELLED' ? { at: null, text: 'Withdrawn by its maker', tone: 'bg-muted-foreground' } : null,
+                  doc.reversedBy ? { at: null, text: `Reversed by ${doc.reversedBy.name}: ${doc.reverseReason}`, tone: 'bg-muted-foreground' } : null,
+                  doc.status === 'PENDING' ? { at: null, text: 'Waiting for someone else to approve it', tone: 'bg-amber-500' } : null,
+                ]
+                  .filter((e): e is { at: string | null; text: string; tone: string } => !!e)
+                  .map((e, i) => (
+                    <li key={i} className="flex items-start gap-3 text-sm">
+                      <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${e.tone}`} />
+                      <span className="text-foreground">{e.text}</span>
+                      {e.at && <span className="text-muted-foreground ml-auto whitespace-nowrap text-xs">{when(e.at)}</span>}
+                    </li>
+                  ))}
+              </ol>
+            </Section>
+          </div>
         )}
       </FormFrame>
       {asking && doc && (

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { BRAND_NUMBERED, brandNumberForms, ownBrandPrefixes } from '../lib/brandNumber'
 import { DEFAULT_TERMS, staleTitle } from '../lib/printData'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -783,6 +784,27 @@ function sampleNumber(s: {
   return formatDocumentNumber({ ...s, lastNumber: s.lastNumber + 1 })
 }
 
+/**
+ * The last number a series gave and the one it gives next, as the documents
+ * print them. Sales orders, quotations and MOs print each brand's prefix on the
+ * one count (lib/brandNumber): their next number is shown with the default
+ * brand's, their last as the document that carries it, and the brands'
+ * prefixes come with them.
+ */
+async function shownNumbers(s: { docType: string; prefix: string; separator: string; financialYear: string; lastNumber: number; padding: number }) {
+  if (!BRAND_NUMBERED.has(s.docType)) {
+    return { lastUsedNumber: s.lastNumber > 0 ? formatDocumentNumber(s) : null, nextNumber: await peekNextNumber(prisma, s) }
+  }
+  const brandPrefixes = await ownBrandPrefixes(prisma)
+  const shownPrefix = brandPrefixes[0] ?? s.prefix
+  let lastUsedNumber: string | null = null
+  if (s.lastNumber > 0) {
+    const forms = (await brandNumberForms(prisma, s.prefix)).map((prefix) => formatDocumentNumber({ ...s, prefix }))
+    lastUsedNumber = (await numbersInUse(prisma, s.docType, forms))[0] ?? formatDocumentNumber({ ...s, prefix: shownPrefix })
+  }
+  return { lastUsedNumber, nextNumber: formatDocumentNumber({ ...s, prefix: shownPrefix, lastNumber: s.lastNumber + 1 }), brandPrefixes }
+}
+
 router.get('/number-series', requirePermission(SETTINGS, 'view'), async (_req, res) => {
   const series = await prisma.numberSeries.findMany({
     where: { companyId: await companyId() },
@@ -791,7 +813,7 @@ router.get('/number-series', requirePermission(SETTINGS, 'view'), async (_req, r
 
   // What each series gives next — for purchase orders the one after the last
   // number an order holds, which is what the order form previews too.
-  const next = await Promise.all(series.map((s) => peekNextNumber(prisma, s)))
+  const shown = await Promise.all(series.map((s) => shownNumbers(s)))
   res.json({
     success: true,
     data: series.map((s, i) => ({
@@ -799,8 +821,7 @@ router.get('/number-series', requirePermission(SETTINGS, 'view'), async (_req, r
       label: DOC_TYPE_LABELS[s.docType] ?? s.docType,
       // The current running series (27 Nov 2026): the last number this series
       // has issued, and the one it gives next.
-      lastUsedNumber: s.lastNumber > 0 ? formatDocumentNumber(s) : null,
-      nextNumber: next[i],
+      ...shown[i],
     })),
   })
 })
@@ -860,9 +881,11 @@ router.patch('/number-series/:id/next', requirePermission(SETTINGS, 'edit'), asy
     if (before.lastNumber - nextNumber + 1 > 10_000) {
       throw new AppError('That is too far back to check. Move it back in smaller steps.', 409, 'SERIES_TOO_FAR')
     }
+    // A brand-numbered series is checked under every brand's prefix.
+    const prefixes = BRAND_NUMBERED.has(before.docType) ? await brandNumberForms(prisma, before.prefix) : [before.prefix]
     const wanted = Array.from({ length: before.lastNumber - nextNumber + 1 }, (_, i) =>
-      formatDocumentNumber({ ...before, lastNumber: nextNumber + i }),
-    )
+      prefixes.map((prefix) => formatDocumentNumber({ ...before, prefix, lastNumber: nextNumber + i })),
+    ).flat()
     const used = await numbersInUse(prisma, before.docType, wanted)
     if (used.length) {
       const highest = used.sort().at(-1)!
@@ -883,7 +906,8 @@ router.patch('/number-series/:id/next', requirePermission(SETTINGS, 'edit'), asy
       reuseFloor: nextNumber - 1 > before.lastNumber ? nextNumber - 1 : Math.min(before.reuseFloor, nextNumber - 1),
     },
   })
-  const nextAfter = await peekNextNumber(prisma, after)
+  const shownAfter = await shownNumbers(after)
+  const nextAfter = shownAfter.nextNumber
   await writeAuditLog(req, {
     module: SETTINGS,
     action: 'UPDATE',
@@ -894,8 +918,8 @@ router.patch('/number-series/:id/next', requirePermission(SETTINGS, 'edit'), asy
   })
   res.json({
     success: true,
-    data: { ...after, lastUsedNumber: after.lastNumber > 0 ? formatDocumentNumber(after) : null, nextNumber: nextAfter },
-    message: `The next ${label.toLowerCase()} will be ${nextAfter}.`,
+    data: { ...after, ...shownAfter },
+    message: `The next ${label.toLowerCase()} will be ${nextAfter}${shownAfter.brandPrefixes ? ' (each brand its own prefix)' : ''}.`,
   })
 })
 
@@ -947,7 +971,7 @@ router.patch('/number-series/:id', requirePermission(SETTINGS, 'edit'), async (r
 
   res.json({
     success: true,
-    data: { ...after, lastUsedNumber: after.lastNumber > 0 ? formatDocumentNumber(after) : null, nextNumber: await peekNextNumber(prisma, after) },
+    data: { ...after, ...(await shownNumbers(after)) },
     message:
       before.lastNumber > 0 && data.prefix && data.prefix !== before.prefix
         ? `${before.lastNumber} document(s) already use the old prefix. They keep their existing numbers.`

@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { nextBrandDocumentNumber, rebrandDraftMos } from '../lib/brandNumber'
 import type { MOStatus, Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
@@ -538,7 +539,8 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
   const purpose = so ? 'ORDER' : (data.purpose ?? 'STOCK')
   const customerId = purpose === 'CUSTOMER' ? (await directCustomer(tx, data.customerId!)).id : null
   // Every check first: a refused order takes no number.
-  const moNumber = await nextDocumentNumber(tx, 'MO', new Date())
+  // The brand's prefix on the one MO count (lib/brandNumber).
+  const moNumber = await nextBrandDocumentNumber(tx, 'MO', brandId, new Date())
   const mo = await tx.manufacturingOrder.create({
     data: {
       moNumber,
@@ -666,6 +668,8 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
           lines: { create },
         },
       })
+      // A direct draft moved to another brand takes that brand's prefix.
+      if (!before.soId && data.brandId) await rebrandDraftMos(tx, { id: before.id }, data.brandId)
       // A different routing is copied afresh; the same one is checked against
       // the lines as they now are; none takes the route off.
       if (data.routingId === null) {
@@ -983,6 +987,8 @@ router.post('/orders/:id/link', requirePermission(MODULE, 'edit'), async (req: A
       await assertOneBrand(tx, { id: so.brandId, name: so.brand.name }, mo.lines.map((l) => ({ styleId: l.styleId, label: l.style.code })), 'order')
       for (const { l, line } of matched) await tx.mOLine.update({ where: { id: l.id }, data: { soLineId: line.soLineId } })
       await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { soId: so.id, brandId: so.brandId } })
+      // Still a draft, it takes the order's brand's prefix too.
+      await rebrandDraftMos(tx, { id: mo.id }, so.brandId)
       // Pieces already tagged, still in the store: kept for the order.
       const kept = await tx.garment.updateMany({ where: { moId: mo.id, soId: null, status: { in: ['IN_STOCK', 'PACKED'] } }, data: { soId: so.id } })
       if (mo.status !== 'DRAFT') await tx.salesOrder.updateMany({ where: { id: so.id, status: 'CONFIRMED' }, data: { status: 'IN_PRODUCTION' } })

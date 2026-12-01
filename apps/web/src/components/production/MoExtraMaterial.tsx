@@ -165,8 +165,8 @@ export function MoExtraMaterial({
       }
     >
       <p className="text-muted-foreground mb-2 text-xs">
-        More than the plan allows, or a material it does not call for, is issued only once a production manager other than whoever asked approves it here. Earmarking
-        stock for the brand does not allow it.
+        More than the plan allows, or a material it does not call for, is issued only once a production manager other than whoever asked approves it here. Assigning
+        stock to the brand does not allow it.
       </p>
       {error && <p className="text-destructive mb-2 text-xs">{error}</p>}
       {message && <p className="text-muted-foreground mb-2 text-xs">{message}</p>}

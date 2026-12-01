@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { runningPart } from '../lib/brandNumber'
 import type { Prisma, TransferStatus } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
@@ -780,7 +781,7 @@ router.get('/job-cards/:id/print', requirePermission(MODULE, 'view'), async (req
   const header = await getPrintHeader(!step ? 'JC' : step.kind === 'CUTTING' ? 'CUT' : 'SHEET')
   // The department's challan run on this order, e.g. CUT/2627-0002: its challans are /01, /02 under it.
   const op = step ? await prisma.operation.findUnique({ where: { id: step.operationId }, select: { code: true } }) : null
-  const series = step ? `${processCode(op?.code, processCode(step.name, 'GEN'))}/${detail.mo.moNumber.replace(/^MO-/, '')}` : null
+  const series = step ? `${processCode(op?.code, processCode(step.name, 'GEN'))}/${runningPart(detail.mo.moNumber)}` : null
   res.json({ success: true, data: { ...header, brand: await orderBrand(prisma, { moId: card?.moId }), detail, series } })
 })
 

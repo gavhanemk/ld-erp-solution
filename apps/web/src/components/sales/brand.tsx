@@ -10,8 +10,19 @@ export interface OwnBrand {
   type: string
   /** Short: LD, ST, VH. */
   code?: string | null
+  /** What its sales orders, quotations and MOs are numbered under: LDC, STI, VHA. */
+  docPrefix?: string | null
   /** The brand B2B and job work go under, and the one an order falls back to: LD Cotton Mills. */
   isDefault?: boolean
+}
+
+/**
+ * What an unsaved order's number box says: the brand's prefix it will be
+ * numbered under (LDC-2627-0001), the running number given when it is saved.
+ */
+export const numberHint = (brand: OwnBrand | undefined) => {
+  const prefix = brand?.docPrefix || brand?.code
+  return prefix ? `${prefix}-… given when saved` : 'Given when saved'
 }
 
 /** The own brands an order's Brand box offers, switched-off ones left out. */

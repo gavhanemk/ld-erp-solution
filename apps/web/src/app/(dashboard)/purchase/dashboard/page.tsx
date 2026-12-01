@@ -360,6 +360,11 @@ export default function PurchaseDashboardPage() {
             </KpiTile>
           </div>
 
+          {/* ── Category, sub-category and department, straight after the figures (the owner, 30 Nov 2026) ── */}
+          <DashCard icon={Table2} title="Category, sub-category and department" hint="Items, quantity and value ordered — open a row to see what is inside it">
+            <BreakdownTable categories={a.breakdown.categories} departments={a.breakdown.departments} />
+          </DashCard>
+
           {/* ── Buying over time, and who it went to ── */}
           <div className="grid gap-5 xl:grid-cols-3">
             <DashCard
@@ -400,11 +405,6 @@ export default function PurchaseDashboardPage() {
               />
             </DashCard>
           </div>
-
-          {/* ── Category, sub-category and department ── */}
-          <DashCard icon={Table2} title="Category, sub-category and department" hint="Items, quantity and value ordered — open a row to see what is inside it">
-            <BreakdownTable categories={a.breakdown.categories} departments={a.breakdown.departments} />
-          </DashCard>
 
           {/* ── What the money went on, and when the goods are due ── */}
           <div className="grid gap-5 xl:grid-cols-3">

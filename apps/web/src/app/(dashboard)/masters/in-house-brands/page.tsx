@@ -12,6 +12,8 @@ interface Brand {
   name: string
   /** Short and unique: LD, ST, VH. New style codes of the brand start with it. */
   code?: string | null
+  /** What its sales orders, quotations and MOs are numbered under: LDC-2627-0001. */
+  docPrefix?: string | null
   type: OwnKind
   description?: string | null
   isActive: boolean
@@ -37,6 +39,14 @@ const used = (n: number | undefined) =>
 
 const columns: Column<Brand>[] = [
   { key: 'code', header: 'Code', sortable: true, className: 'whitespace-nowrap font-mono text-xs text-teal-400' },
+  {
+    key: 'docPrefix',
+    header: 'Numbered as',
+    render: (b) => {
+      const p = b.docPrefix || b.code
+      return p ? <span className="whitespace-nowrap font-mono text-xs">{p}-2627-0001</span> : <span className="text-muted-foreground">—</span>
+    },
+  },
   {
     key: 'name',
     header: 'Brand',
@@ -102,6 +112,12 @@ export default function InHouseBrandsPage() {
         label: 'Brand Code',
         placeholder: 'ST',
         help: 'Up to 8 letters or digits, made from the name when left blank. New style codes of the brand start with it.',
+      },
+      {
+        name: 'docPrefix',
+        label: 'Document prefix',
+        placeholder: 'LDC',
+        help: 'Its sales orders, quotations and MOs are numbered under it: LDC-2627-0001. Up to 6 letters or digits; the brand code when left blank. Every brand shares one running count, so no number repeats.',
       },
       {
         name: 'company',

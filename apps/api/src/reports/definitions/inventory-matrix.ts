@@ -340,7 +340,7 @@ export const inventoryMatrix: ReportDefinition = {
     const negative = all.filter((r) => r.physical < -0.0005)
 
     const insights: string[] = []
-    if (value > 0) insights.push(`${pctOf(earmarked, value)} of the stock's value is earmarked for brands; ${pctOf(central, value)} is central stock any brand can use.`)
+    if (value > 0) insights.push(`${pctOf(earmarked, value)} of the stock's value is assigned to brands; ${pctOf(central, value)} is central stock any brand can use.`)
     const reservedValue = sum(all, (r) => r.reservedValue)
     if (reservedValue > 0) insights.push(`${rupees(reservedValue)} is held for requisitions, inside the shares it is on.`)
     if (customer?.lines) insights.push(`${customer.lines} balances of customers' material are left out: they are never a brand's and carry no value of ours (Customer Material report).`)
@@ -350,12 +350,12 @@ export const inventoryMatrix: ReportDefinition = {
       totalRows: all.length > rowCap ? all.length : undefined,
       analysis: {
         headline: all.length
-          ? `${items} items as on ${asOnLabel(params)}: ${rupees(value)} of our own stock, ${rupees(central)} central and ${rupees(earmarked)} earmarked for brands.`
+          ? `${items} items as on ${asOnLabel(params)}: ${rupees(value)} of our own stock, ${rupees(central)} central and ${rupees(earmarked)} assigned to brands.`
           : `No stock of our own as on ${asOnLabel(params)} for these filters.`,
         kpis: [
           { label: 'Physical stock value', value: all.length ? value : null, format: 'money', basis: 'every share, at its own average' },
           { label: 'Central stock', value: all.length ? central : null, format: 'money', basis: 'for any brand' },
-          { label: 'Earmarked for brands', value: all.length ? earmarked : null, format: 'money', basis: 'the brands’ shares together' },
+          { label: 'Assigned to brands', value: all.length ? earmarked : null, format: 'money', basis: 'the brands’ shares together' },
           { label: 'Free to use', value: all.length ? sum(all, (r) => r.freeValue) : null, format: 'money', basis: 'first quality in issuing stores, less holds' },
           { label: 'WIP on floors', value: all.length ? sum(all, (r) => r.bucketValue.wip) : null, format: 'money', basis: 'process floors and job workers' },
           { label: 'In transit', value: all.length ? sum(all, (r) => r.bucketValue.transit) : null, format: 'money', basis: 'between two stores' },
@@ -375,7 +375,7 @@ export const inventoryMatrix: ReportDefinition = {
         ).filter((p) => p.points.some((x) => x.value > 0)),
         insights,
         caveats: [
-          'Share is whose the stock is: Central for the company’s stock that no brand has yet, or the brand it is earmarked for. The shares of a balance always add up to it.',
+          'Share is whose the stock is: Central for the company’s stock that no brand has yet, or the brand it is assigned to. The shares of a balance always add up to it.',
           'Physical is all of a share: raw and semi-finished, finished goods, WIP, rejected and held, and in transit. Free and Reserved are within it: free is first quality in a store goods are issued from, less what is held for requisitions.',
           'Value is at the rate each movement was made at, so each brand’s share keeps its own average; the values add up to the stock the books carry.',
           'Issued to open MOs is material already issued to orders still being made, by the share it left: it is in those orders’ cost, not in stock.',

@@ -184,7 +184,7 @@ export async function packCarton(
     if (share === undefined && l.qty <= free + 1e-9) {
       const it = itemOf.get(l.itemId)!
       throw new AppError(
-        `The ${it.code} pieces here are split between central stock and brands' earmarks, and no one share holds all this carton needs${soNumber ? ` for ${soNumber}` : ''}. Pack it from one share, or move the earmark first (Inventory → Brand Stock).`,
+        `The ${it.code} pieces here are split between central stock and brands' shares, and no one share holds all this carton needs${soNumber ? ` for ${soNumber}` : ''}. Pack it from one share, or move it between the shares first (Inventory → Brand Stock).`,
         400,
         'SHARES_SPLIT',
       )
