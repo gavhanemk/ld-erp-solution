@@ -375,7 +375,7 @@ export const brandByCostCentre: ReportDefinition = {
       .map((b) => ({ name: b.name, v: b.v.issued - b.v.returned }))
       .sort((a, b) => b.v - a.v)[0]
     const insights: string[] = []
-    if (f.heldAll > 0) insights.push(`${pctOf(centralHeld, f.heldAll)} of the stock is central, for any brand; the rest is earmarked for a brand.`)
+    if (f.heldAll > 0) insights.push(`${pctOf(centralHeld, f.heldAll)} of the stock is central, for any brand; the rest is assigned to a brand.`)
     if (topBrand && topBrand.v > 0) insights.push(`${topBrand.name}’s orders consumed the most of a brand’s stock: ${rupees(topBrand.v)}.`)
     if (f.books !== null && Math.abs(f.heldAll - f.books) >= 0.5) insights.push(`The lines make ${rupees(f.heldAll)} but the books carry ${rupees(f.books)}: run Stock Audit & Reconciliation.`)
 
@@ -388,7 +388,7 @@ export const brandByCostCentre: ReportDefinition = {
         kpis: [
           { label: 'Stock value', value: rows.length ? f.heldAll : null, format: 'money', basis: f.filtered ? 'for these filters' : 'the company’s' },
           { label: 'Central stock', value: rows.length ? r2(centralHeld) : null, format: 'money', basis: 'for any brand' },
-          { label: 'Earmarked for brands', value: rows.length ? r2(f.heldAll - centralHeld) : null, format: 'money', basis: 'the brands’ shares together' },
+          { label: 'Assigned to brands', value: rows.length ? r2(f.heldAll - centralHeld) : null, format: 'money', basis: 'the brands’ shares together' },
           { label: 'Consumed', value: rows.length ? r2(used.issued - used.returned) : null, format: 'money', basis: 'issued less returns, every share' },
         ],
         matrix: held.rows.length > 1 ? held : undefined,

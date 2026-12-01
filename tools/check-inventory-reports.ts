@@ -119,7 +119,7 @@ async function main() {
   check('Ledger checks read the same books', same(kpi(checks, 'Books’ closing stock'), books) && kpi(checks, 'Dated after today') === 0, [kpi(checks, 'Books’ closing stock'), kpi(checks, 'Dated after today')])
   const central = await run('/reports/stock-summary/run?brandId=central')
   check('central stock agrees between Stock Summary and the Matrix', same(kpi(central, 'Stock value'), kpi(byBrand, 'Central stock')), [kpi(central, 'Stock value'), kpi(byBrand, 'Central stock')])
-  check('central and earmarked make the whole', same(kpi(byBrand, 'Central stock') + kpi(byBrand, 'Earmarked for brands'), books))
+  check('central and assigned make the whole', same(kpi(byBrand, 'Central stock') + kpi(byBrand, 'Assigned to brands'), books))
 
   // ── Consumption, three ways, and for one cost centre ─────────────────────
   const consumption = await run('/reports/material-consumption/run?section=consumption')

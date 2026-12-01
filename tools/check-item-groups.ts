@@ -55,7 +55,8 @@ async function main() {
   const mains = await prisma.itemCategory.findMany({ where: { parentId: null, isActive: true }, select: { name: true } })
   check('no other main category but the expense heads\'', mains.every((m) => ['Raw Materials', 'Semi-Finished Goods', 'Finished Goods', 'Fixed Assets'].includes(m.name) || /expense/i.test(m.name)), mains.map((m) => m.name))
   check('no active item is filed in a switched-off category', (await prisma.item.count({ where: { isActive: true, category: { isActive: false } } })) === 0)
-  const rawSubs = byGroup.RAW_MATERIALS.categories[0].subs
+  // Other checks' ZZTEST sub-categories stay on the demo (check-variant-acceptance keeps its own), after the standard ones.
+  const rawSubs = byGroup.RAW_MATERIALS.categories[0].subs.filter((c) => !c.name.startsWith('ZZTEST'))
   check('Raw Materials: Fabric (cutting) first, Packing Material last', rawSubs[0]?.name === 'Fabric' && rawSubs[rawSubs.length - 1]?.name === 'Packing Material', rawSubs.map((c) => c.name))
   check('Fabric is for Cutting', rawSubs[0]?.process?.name === 'Cutting', rawSubs[0]?.process)
   const semi = byGroup.SEMI_FINISHED.categories[0]
