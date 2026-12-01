@@ -1,9 +1,9 @@
 'use client'
 
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { X, Loader2, AlertCircle, Plus, Trash2, Copy, PackageOpen, FileText, Truck, Boxes, Save, Send, ScanBarcode } from 'lucide-react'
-import { api, ApiError, apiErrorMessage, masterResource } from '@/lib/api'
+import { X, Loader2, AlertCircle, Plus, Trash2, Copy, PackageOpen, FileText, Truck, Boxes, Save, Send, ScanBarcode, Info } from 'lucide-react'
+import { api, ApiError, apiErrorMessage, can, currentUser, masterResource } from '@/lib/api'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
@@ -12,6 +12,7 @@ import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import { CustomerRollsEditor, isFilled, rollsTotal, type RollDraft } from './CustomerRollsEditor'
+import { HandOverQcPrompt } from './HandOverQcPrompt'
 
 /**
  * Booking in a customer's own material.
@@ -27,19 +28,26 @@ import { CustomerRollsEditor, isFilled, rollsTotal, type RollDraft } from './Cus
  * This is receiving only. What is rejected, and why, is QC's to say in the
  * next step (CustomerGrnQcDialog), and an approver then approves it into
  * stock. Saved as a draft or handed over for QC; the same form opens a draft,
- * or one waiting for QC, again to put the count right. The Rejected and
- * Accepted columns are shown so the line reads as the old form did: rejected
- * is filled in at QC, so until then everything received is accepted.
+ * or one waiting for QC, again to put the count right.
+ *
+ * Redesigned 1 Dec 2026 at the owner's word: a compact item table of Item,
+ * Challan qty, Received qty, Short/excess, Rate on their challan, Lot /
+ * marking and a narrow actions column (rolls with barcodes, copy, remove).
+ * The Rejected and Accepted columns went: they are QC's, and QC still records
+ * what is rejected. "Value / unit (their challan)" is now "Rate on their
+ * challan" and "Markings / remarks" is "Lot / marking" — the same fields,
+ * saved as before, named so the store understands them. "Hand over for QC"
+ * asks "QC now" or "QC later" (HandOverQcPrompt); both hand it over exactly
+ * as before, and QC now opens the QC check for it straight after.
  *
  * Colour-wise and size-wise (1 Dec 2026), as the old ERP took it: the item
  * list offers an item with colour and size variants once, as itself
  * ("FAB-002 · Dream Cotton · 3 colours"). Picking it turns the line into a
- * group — the item on top, a row per colour (or colour and size) under it,
- * each with its own quantities, value, markings and rolls. A colour may be on
- * two rows (two lots). Each row is saved as that variant's own line, so it
- * goes into the customer's stock as that colour and size; a row left without
- * a quantity is not saved. Opened again, lines of one item's variants are
- * shown together under it.
+ * group — the item on top with the rows' totals, a row per colour (or colour
+ * and size) under it, each with its own quantities, rate, lot and rolls. Each
+ * row is saved as that variant's own line, so it goes into the customer's
+ * stock as that colour and size; a row left without a quantity is not saved.
+ * Opened again, lines of one item's variants are shown together under it.
  */
 
 interface Option {
@@ -69,9 +77,16 @@ interface Line {
   itemId: string
   challanQty: string
   receivedQty: string
+  /** "Lot / marking": the lot number or marking on their rolls or bales. */
   markings: string
-  /** The value per unit their own challan gives: carried onto any job-work challan sending it on. */
+  /** "Rate on their challan": the value per unit their own challan gives, carried onto any job-work challan sending it on. */
   declaredUnitValue: string
+  /*
+   * Not asked for on this screen, but carried: a line that has one (from a
+   * sheet) keeps it when the receipt is saved again, since saving replaces
+   * its lines.
+   */
+  batchNumber: string
   /** The customer's rolls on this line, roll by roll, when they carry barcodes. */
   rolls: RollDraft[]
   rollsOpen: boolean
@@ -101,6 +116,7 @@ const emptyLine = (itemId = ''): Line => ({
   receivedQty: '',
   markings: '',
   declaredUnitValue: '',
+  batchNumber: '',
   rolls: [],
   rollsOpen: false,
 })
@@ -151,6 +167,7 @@ interface Saved {
   transporter: string | null
   notes: string | null
   inspectionNotes: string | null
+  receivedById?: string | null
   submittedBy?: { name: string } | null
   lines: Array<{
     itemId: string
@@ -158,6 +175,7 @@ interface Saved {
     receivedQty: string | number
     markings: string | null
     declaredUnitValue?: string | number | null
+    batchNumber?: string | null
     rolls?: Array<{ barcode: string; meters: string | number; designNo: string | null; lotNo: string | null }>
   }>
 }
@@ -174,6 +192,26 @@ const placeOf = (it: ItemOption) => {
 const fmt = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 3 })
 const num = (v: string) => Number(v) || 0
 
+/** The help on "Rate on their challan", on its heading and its box. */
+const RATE_HELP =
+  "The value per unit written on the customer's challan. Used on job-work papers (ITC-04); it is not our cost and is never added to our stock value."
+/** The help on "Lot / marking". */
+const LOT_HELP = 'The lot number or marking on their rolls or bales, so the store can match them.'
+/** A heading over figures sits right, over them: set inline, which no table rule outranks. */
+const RIGHT: CSSProperties = { textAlign: 'right' }
+
+/** Received against their challan, in a word: "matches", "−2 mtr" short, "+3 mtr" over; nothing until both are typed. */
+function ShortExcess({ challan, received, unit }: { challan: number; received: number; unit: string }) {
+  if (!(challan > 0) || !(received > 0)) return <span className="text-muted-foreground">—</span>
+  const diff = Math.round((received - challan) * 1000) / 1000
+  if (diff === 0) return <span className="text-muted-foreground">matches</span>
+  return (
+    <span className={`font-medium ${diff < 0 ? 'text-red-500' : 'text-foreground'}`} title={diff < 0 ? 'Short of their challan' : 'More than their challan'}>
+      {`${diff < 0 ? '−' : '+'}${fmt(Math.abs(diff))} ${unit}`.trim()}
+    </span>
+  )
+}
+
 export function CustomerMaterialDialog({
   receiptId = null,
   onClose,
@@ -182,8 +220,11 @@ export function CustomerMaterialDialog({
   /** A draft or handed-over receipt to open again; none for a new one. */
   receiptId?: string | null
   onClose: () => void
-  /** `stickers`: the receipt just saved, for its sticker window. */
-  onSaved: (message: string, stickers?: InwardRef) => void
+  /**
+   * `stickers`: the receipt just saved, for its sticker window.
+   * `qcFor`: handed over with "QC now" — the receipt to open in the QC check.
+   */
+  onSaved: (message: string, stickers?: InwardRef, next?: { qcFor: string }) => void
 }) {
   const [customers, setCustomers] = useState<Option[]>([])
   const [items, setItems] = useState<ItemOption[]>([])
@@ -212,6 +253,19 @@ export function CustomerMaterialDialog({
 
   const [saving, setSaving] = useState<null | 'DRAFT' | 'SUBMIT'>(null)
   const [error, setError] = useState<string | null>(null)
+  /** "Hand over for QC" pressed and the receipt checked: QC now or later is being asked, and which was chosen. */
+  const [asking, setAsking] = useState(false)
+  const [handing, setHanding] = useState<null | 'now' | 'later'>(null)
+
+  // QC now, for whoever may do this receipt's QC: the list's "Record QC" rule
+  // (and the server's) — QC rights, and someone other than whoever received
+  // it unless an approver. A new receipt is received by whoever saves it.
+  const me = (currentUser() as { id?: string } | null)?.id ?? null
+  const mayQc = can('inventory', 'edit')
+  const mayApprove = can('inventory', 'approve')
+  const receiver = saved ? (saved.receivedById ?? null) : me
+  const canQcNow = mayQc && (mayApprove || receiver !== me)
+  const whyNotQcNow = !mayQc ? 'Ask someone who does QC.' : 'You received it, so ask someone who does QC.'
 
   // Escape closes this window only (not one behind it, nor while saving); the
   // page behind does not scroll; Tab goes round inside, and focus goes back
@@ -300,6 +354,7 @@ export function CustomerMaterialDialog({
             receivedQty: String(Number(l.receivedQty)),
             markings: l.markings ?? '',
             declaredUnitValue: l.declaredUnitValue == null ? '' : String(Number(l.declaredUnitValue)),
+            batchNumber: l.batchNumber ?? '',
             rolls: (l.rolls ?? []).map((r) => ({
               barcode: r.barcode,
               meters: String(Number(r.meters)),
@@ -348,7 +403,7 @@ export function CustomerMaterialDialog({
    * A colour is on one row only. A receipt takes each item once (the server
    * refuses it twice, and QC's held stock and the roll stickers are counted
    * item by item), and a colour is its own item: a second lot of Navy goes on
-   * the Navy row — its rolls listed there, its markings saying "Lot 1, Lot 2".
+   * the Navy row — its rolls listed there, its lot / marking saying "Lot 1, Lot 2".
    */
   /** A colour row taken off; the last one leaves an empty row to pick a colour on. */
   const removeRow = (e: number, j: number) =>
@@ -430,41 +485,63 @@ export function CustomerMaterialDialog({
       return (!x.categoryId || p.main === x.categoryId) && (!x.subCategoryId || p.sub === x.subCategoryId)
     })
 
-  const save = async (action: 'DRAFT' | 'SUBMIT') => {
-    setError(null)
-    if (!customerId) return setError('Whose material is this?')
-    if (!warehouseId) return setError('Which store did it go into?')
+  /**
+   * What stops the receipt being saved, said with the screen's own line
+   * numbers — or null when it can go. A line's rolls with a problem are
+   * opened, so the problem is in view.
+   */
+  const problem = (): string | null => {
+    if (!customerId) return 'Whose material is this?'
+    if (!warehouseId) return 'Which store did it go into?'
     // A colour row with a quantity but no colour picked: which one is asked, never guessed.
     const noColour = numbered.find((n) => entries[n.e].group && !n.itemId && num(n.line.receivedQty) > 0)
-    if (noColour) return setError(`Line ${noColour.no}: pick which colour or size it is.`)
-    // Each item (each colour) once on a receipt, as the server keeps it: said here with the screen's own line numbers.
+    if (noColour) return `Line ${noColour.no}: pick which colour or size it is.`
+    // Each item (each colour) once on a receipt, as the server keeps it.
     const twice = filled.find((n, k) => filled.findIndex((m) => m.itemId === n.itemId) !== k)
     if (twice) {
       const first = filled.find((m) => m.itemId === twice.itemId)!
-      return setError(
-        `Line ${twice.no}${twice.what}: that is already on line ${first.no}. A receipt takes each item${twice.what ? ' and colour' : ''} once — put the whole quantity on one line (its markings can name both lots).`,
-      )
+      return `Line ${twice.no}${twice.what}: that is already on line ${first.no}. A receipt takes each item${twice.what ? ' and colour' : ''} once — put the whole quantity on one line (its lot / marking can name both lots).`
     }
-    if (filled.length === 0) return setError('Enter what arrived on at least one line.')
+    if (filled.length === 0) return 'Enter what arrived on at least one line.'
     // Their challan's figure is what any shortage is measured against, so it
     // is asked for rather than copied from what was measured.
     const noChallan = filled.find((n) => !(num(n.line.challanQty) > 0))
-    if (noChallan) return setError(`Line ${noChallan.no}${noChallan.what}: enter the quantity on their challan, so a shortage shows.`)
+    if (noChallan) return `Line ${noChallan.no}${noChallan.what}: enter the quantity on their challan, so a shortage shows.`
     // Rolls, where listed: each with its barcode and metres, adding up to what arrived.
     for (const { e, j, line: l, no, what } of filled) {
       const rolls = l.rolls.filter(isFilled)
       const bad = rolls.findIndex((r) => !r.barcode.trim() || !(Number(r.meters) > 0))
       if (bad >= 0) {
         setLine(e, j, { rollsOpen: true })
-        return setError(`Line ${no}${what}, roll ${bad + 1}: enter its barcode and metres, or remove it.`)
+        return `Line ${no}${what}, roll ${bad + 1}: enter its barcode and metres, or remove it.`
       }
       if (rolls.length && Math.abs(rollsTotal(rolls) - num(l.receivedQty)) > 0.0005) {
         setLine(e, j, { rollsOpen: true })
-        return setError(`Line ${no}${what}: the rolls add up to ${rollsTotal(rolls)}, but ${num(l.receivedQty)} is entered as received. Make the two agree.`)
+        return `Line ${no}${what}: the rolls add up to ${rollsTotal(rolls)}, but ${num(l.receivedQty)} is entered as received. Make the two agree.`
       }
+    }
+    return null
+  }
+
+  /** The main button: checked as any save is, then QC now or later is asked before anything is handed over. */
+  const handOver = () => {
+    setError(null)
+    const wrong = problem()
+    if (wrong) return setError(wrong)
+    setAsking(true)
+  }
+
+  /** `qc`: handing over, and whether QC is to open straight after ("now"). */
+  const save = async (action: 'DRAFT' | 'SUBMIT', qc?: 'now' | 'later') => {
+    setError(null)
+    const wrong = problem()
+    if (wrong) {
+      setAsking(false)
+      return setError(wrong)
     }
 
     setSaving(action)
+    if (qc) setHanding(qc)
     try {
       const body = {
           customerId,
@@ -485,9 +562,11 @@ export function CustomerMaterialDialog({
             itemId,
             challanQty: num(l.challanQty),
             receivedQty: num(l.receivedQty),
-            markings: l.markings || null,
+            // "Lot / marking" on the screen.
+            markings: l.markings.trim() || null,
             // Empty when their challan gives no value — never sent as zero.
             declaredUnitValue: num(l.declaredUnitValue) > 0 ? num(l.declaredUnitValue) : null,
+            batchNumber: l.batchNumber || null,
             rolls: l.rolls.filter(isFilled).map((r) => ({
               barcode: r.barcode.trim(),
               meters: Number(r.meters),
@@ -501,11 +580,14 @@ export function CustomerMaterialDialog({
         ? await api.patch<{ message?: string; data: { id: string; grnNumber: string; status: string } }>(`/inventory/customer-grn/${saved.id}`, body)
         : await api.post<{ message?: string; data: { id: string; grnNumber: string; status: string } }>('/inventory/customer-grn', body)
       // Stickers are made only when it is approved into stock, after QC.
-      onSaved(res.message ?? `${res.data.grnNumber} saved.`)
+      // QC now: the page opens the QC check for it, once this window is shut.
+      onSaved(res.message ?? `${res.data.grnNumber} saved.`, undefined, qc === 'now' && canQcNow && res.data.status === 'SUBMITTED' ? { qcFor: res.data.id } : undefined)
     } catch (err) {
+      setAsking(false)
       setError(apiErrorMessage(err, 'Could not save. Try again.'))
     } finally {
       setSaving(null)
+      setHanding(null)
     }
   }
 
@@ -518,12 +600,17 @@ export function CustomerMaterialDialog({
    * page showed above the dimmed cover.
    */
   const spin = (a: 'DRAFT' | 'SUBMIT', icon: ReactNode) => (saving === a ? <Loader2 size={15} className="animate-spin" /> : icon)
-  // The main button hands it to QC; it goes into stock after QC and approval.
-  const primary = 'SUBMIT' as const
+  /*
+   * The main button hands it to QC; it goes into stock after QC and approval.
+   * Handing over asks QC now or later first; one already waiting for QC is
+   * only saved again, with nothing to ask.
+   */
+  const waiting = saved?.status === 'SUBMITTED'
+  const primaryAction = () => (waiting ? void save('SUBMIT') : handOver())
   const saveButton = (
     <button type="submit" form="customer-material-form" className="btn-primary" disabled={!!saving}>
       {spin('SUBMIT', <Send size={15} />)}
-      {saved?.status === 'SUBMITTED' ? 'Save — waiting for QC' : 'Hand over for QC'}
+      {waiting ? 'Save — waiting for QC' : 'Hand over for QC'}
     </button>
   )
   const draftButton = (
@@ -547,7 +634,7 @@ export function CustomerMaterialDialog({
         id="customer-material-form"
         onSubmit={(e) => {
           e.preventDefault()
-          void save(primary)
+          primaryAction()
         }}
         noValidate
         className="glass-card po-form flex max-h-full w-full max-w-7xl flex-col self-center overflow-hidden"
@@ -589,7 +676,7 @@ export function CustomerMaterialDialog({
 
           <Section icon={FileText} title="Customer & their challan">
             <div className="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-4">
-              <label className="block min-w-0">
+              <label className="block min-w-0 sm:col-span-2">
                 <span className="form-label">
                   Customer <span className="text-red-400">*</span>
                 </span>
@@ -610,7 +697,7 @@ export function CustomerMaterialDialog({
                   ))}
                 </SmartSelect>
               </label>
-              <label className="block min-w-0">
+              <label className="block min-w-0 sm:col-span-2">
                 <span className="form-label">Against order</span>
                 <SmartSelect
                   className="form-input"
@@ -637,12 +724,7 @@ export function CustomerMaterialDialog({
               </label>
               <label className="block min-w-0">
                 <span className="form-label">Their challan (D.C.) date</span>
-                <input
-                  type="date"
-                  className="form-input"
-                  value={challanDate}
-                  onChange={(e) => setChallanDate(e.target.value)}
-                />
+                <input type="date" className="form-input" value={challanDate} onChange={(e) => setChallanDate(e.target.value)} />
               </label>
               <label className="block min-w-0">
                 <span className="form-label">Their bill no.</span>
@@ -682,29 +764,20 @@ export function CustomerMaterialDialog({
               </label>
               <label className="block min-w-0">
                 <span className="form-label">Received on</span>
-                <input
-                  type="date"
-                  className="form-input"
-                  value={receiptDate}
-                  onChange={(e) => setReceiptDate(e.target.value)}
-                />
+                <input type="date" className="form-input" value={receiptDate} onChange={(e) => setReceiptDate(e.target.value)} />
               </label>
               <label className="block min-w-0">
                 <span className="form-label">Gate entry (G.E.) no.</span>
                 <input
-                  className="form-input"
+                  className="form-input placeholder:text-muted-foreground/60"
                   value={gateEntryNumber}
                   onChange={(e) => setGateEntryNumber(e.target.value)}
+                  placeholder="From the gate register"
                 />
               </label>
               <label className="block min-w-0">
                 <span className="form-label">Gate entry (G.E.) date</span>
-                <input
-                  type="date"
-                  className="form-input"
-                  value={gateEntryDate}
-                  onChange={(e) => setGateEntryDate(e.target.value)}
-                />
+                <input type="date" className="form-input" value={gateEntryDate} onChange={(e) => setGateEntryDate(e.target.value)} />
               </label>
               <label className="block min-w-0">
                 <span className="form-label">Vehicle number</span>
@@ -718,12 +791,13 @@ export function CustomerMaterialDialog({
               <label className="block min-w-0">
                 <span className="form-label">Transport</span>
                 <input
-                  className="form-input"
+                  className="form-input placeholder:text-muted-foreground/60"
                   value={transporter}
                   onChange={(e) => setTransporter(e.target.value)}
+                  placeholder="Transporter's name"
                 />
               </label>
-              <label className="block min-w-0 sm:col-span-2 lg:col-span-2">
+              <label className="block min-w-0 sm:col-span-2">
                 <span className="form-label">Note</span>
                 <input
                   className="form-input placeholder:text-muted-foreground/60"
@@ -751,26 +825,55 @@ export function CustomerMaterialDialog({
               </button>
             }
           >
-            <div className="-mx-4 -mb-3.5 -mt-3 overflow-x-auto">
-              <table className="data-table w-full [&>tbody>tr>td]:px-3 [&>thead>tr>th]:px-3">
+            {/* What the two renamed columns mean, for the boxes under them to point at. */}
+            <span id="cgrn-rate-help" className="sr-only">
+              {RATE_HELP}
+            </span>
+            <span id="cgrn-lot-help" className="sr-only">
+              {LOT_HELP}
+            </span>
+            {/*
+             * Fixed column widths (a colgroup under table-fixed), so a long item
+             * name or a wide number never pushes the columns about. Every
+             * figure column and its heading sit right; the headings are set
+             * right inline, which no table rule can override.
+             */}
+            <div className="-mx-4 -mt-3 overflow-x-auto">
+              <table className="line-table w-full min-w-[1040px] table-fixed text-sm [&>tbody>tr>td]:px-2 [&>tbody>tr>td]:py-2 [&>thead>tr>th]:px-2 [&_tr>*:first-child]:pl-4 [&_tr>*:last-child]:pr-4">
+                <colgroup>
+                  <col style={{ width: 48 }} />
+                  <col />
+                  <col style={{ width: 124 }} />
+                  <col style={{ width: 124 }} />
+                  <col style={{ width: 108 }} />
+                  <col style={{ width: 164 }} />
+                  <col style={{ width: 128 }} />
+                  <col style={{ width: 112 }} />
+                </colgroup>
                 <thead>
                   <tr>
-                    <th style={{ width: 36 }}>#</th>
-                    <th>Category · Sub-category · Item</th>
-                    <th style={{ textAlign: 'right' }}>Challan qty</th>
-                    <th style={{ textAlign: 'right' }}>Received qty</th>
-                    <th style={{ textAlign: 'right' }} title="QC enters what is rejected, in the next step">
-                      Rejected qty
+                    <th>#</th>
+                    <th>Item</th>
+                    <th style={RIGHT}>Challan qty</th>
+                    <th style={RIGHT}>Received qty</th>
+                    <th style={RIGHT} title="What was received against their challan">
+                      Short / excess
                     </th>
-                    <th style={{ textAlign: 'right' }} title="What arrived, less what QC rejects">
-                      Accepted qty
+                    <th style={RIGHT} title={RATE_HELP}>
+                      <span className="inline-flex cursor-help items-center gap-1">
+                        Rate on their challan
+                        <Info size={12} aria-hidden className="shrink-0 opacity-60" />
+                      </span>
                     </th>
-                    <th style={{ textAlign: 'right' }}>Short / excess</th>
-                    <th style={{ textAlign: 'right' }} title="The value per unit their own challan gives — printed on any job-work challan that sends it on">
-                      Value / unit (their challan)
+                    <th title={LOT_HELP}>
+                      <span className="inline-flex cursor-help items-center gap-1">
+                        Lot / marking
+                        <Info size={12} aria-hidden className="shrink-0 opacity-60" />
+                      </span>
                     </th>
-                    <th>Markings / remarks</th>
-                    <th style={{ width: 80 }} />
+                    <th>
+                      <span className="sr-only">Rolls, copy and remove</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody data-grid>
@@ -787,10 +890,10 @@ export function CustomerMaterialDialog({
 
                     const picker = (
                       /* Category and sub-category narrow the item list, as on the old form. */
-                      <td className="min-w-[300px]">
+                      <td>
                         <div className="grid grid-cols-2 gap-1.5">
                           <SmartSelect
-                            className="form-input h-9"
+                            className="form-input h-8 text-[13px]"
                             value={x.categoryId}
                             onChange={(ev) => {
                               const categoryId = ev.target.value
@@ -812,7 +915,7 @@ export function CustomerMaterialDialog({
                             ))}
                           </SmartSelect>
                           <SmartSelect
-                            className="form-input h-9"
+                            className="form-input h-8 text-[13px]"
                             value={x.subCategoryId}
                             onChange={(ev) => {
                               const subCategoryId = ev.target.value
@@ -859,57 +962,93 @@ export function CustomerMaterialDialog({
                       </td>
                     )
 
-                    /**
-                     * The remove and copy buttons of a line: the item's (all its rows) or one colour row's.
-                     * A colour row has no copy — a colour is on one row only.
-                     */
-                    const actions = (no: string, onRemove: () => void, onCopy?: () => void) => (
-                      <td className="text-right">
-                        <div className="flex items-center justify-end">
-                          <button
-                            type="button"
-                            className="btn-ghost text-muted-foreground p-1.5 hover:text-red-400"
-                            onClick={onRemove}
-                            aria-label={`Remove line ${no}`}
-                            aria-keyshortcuts="Alt+Delete"
-                            data-grid-remove
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                          {onCopy ? (
-                            <button
-                              type="button"
-                              className="btn-ghost text-muted-foreground p-1.5 hover:text-primary"
-                              onClick={onCopy}
-                              aria-label={`Copy row ${no}`}
-                              title="Copy this line (Alt+C)"
-                              aria-keyshortcuts="Alt+C"
-                              data-grid-copy
-                            >
-                              <Copy size={15} />
-                            </button>
-                          ) : (
-                            <span className="inline-block w-[27px]" aria-hidden />
-                          )}
-                        </div>
+                    /** A line's number, level with its boxes. */
+                    const numberCell = (no: string) => (
+                      <td>
+                        <div className="text-muted-foreground flex h-9 items-center text-xs tabular-nums">{no}</div>
                       </td>
                     )
 
-                    /** A line's quantity, rejected, accepted, short/excess, value and markings cells. */
+                    /**
+                     * The last cell of a row: its rolls with barcodes (a quantity
+                     * row only), a copy (a plain item only — a colour is on one
+                     * row only) and remove. Each in its own place, so the remove
+                     * buttons stand in one column down the table.
+                     */
+                    const actions = (no: string, onRemove: () => void, opts: { rolls?: { line: Line; j: number; uom: string }; onCopy?: () => void } = {}) => {
+                      const r = opts.rolls
+                      const rolls = r ? r.line.rolls.filter(isFilled) : []
+                      const slot = <span className="inline-block w-7" aria-hidden />
+                      return (
+                        <td>
+                          <div className="flex h-9 items-center justify-end gap-0.5">
+                            {r ? (
+                              <button
+                                type="button"
+                                className={`btn-ghost relative p-1.5 ${rolls.length ? 'text-primary' : 'text-muted-foreground hover:text-primary'}`}
+                                onClick={() => setLine(e, r.j, { rollsOpen: !r.line.rollsOpen })}
+                                aria-expanded={r.line.rollsOpen}
+                                aria-label={`Rolls with barcodes on line ${no}${rolls.length ? `: ${rolls.length}` : ''}`}
+                                title={
+                                  rolls.length
+                                    ? `Rolls with barcodes: ${rolls.length} ${rolls.length === 1 ? 'roll' : 'rolls'}, ${fmt(rollsTotal(rolls))} ${r.uom}`.trim()
+                                    : "Rolls with barcodes — each roll's barcode, metres, design and lot, for the job challan"
+                                }
+                              >
+                                <ScanBarcode size={15} />
+                                {rolls.length > 0 && (
+                                  <span className="bg-primary text-primary-foreground absolute -right-1 -top-1 min-w-[16px] rounded-full px-1 text-center text-[10px] font-semibold leading-4 tabular-nums">
+                                    {rolls.length}
+                                  </span>
+                                )}
+                              </button>
+                            ) : (
+                              slot
+                            )}
+                            {opts.onCopy ? (
+                              <button
+                                type="button"
+                                className="btn-ghost text-muted-foreground hover:text-primary p-1.5"
+                                onClick={opts.onCopy}
+                                aria-label={`Copy row ${no}`}
+                                title="Copy this line (Alt+C)"
+                                aria-keyshortcuts="Alt+C"
+                                data-grid-copy
+                              >
+                                <Copy size={15} />
+                              </button>
+                            ) : (
+                              slot
+                            )}
+                            <button
+                              type="button"
+                              className="btn-ghost text-muted-foreground p-1.5 hover:text-red-400"
+                              onClick={onRemove}
+                              aria-label={`Remove line ${no}`}
+                              title="Remove (Alt+Delete)"
+                              aria-keyshortcuts="Alt+Delete"
+                              data-grid-remove
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+                        </td>
+                      )
+                    }
+
+                    /** A line's challan, received, short/excess, rate and lot cells. */
                     const qtyCells = (l: Line, j: number, no: string, uom: string) => {
-                      const diff = num(l.receivedQty) - num(l.challanQty)
-                      const rollCount = l.rolls.filter(isFilled).length
                       const qtyInput = (field: 'challanQty' | 'receivedQty', label: string) => (
                         <div className="relative">
                           <StepInput
-                            className="form-input h-9 pr-10 text-right"
+                            className="form-input h-9 pl-2 pr-9 text-right tabular-nums"
                             decimals
                             value={l[field]}
                             onValueChange={(v) => setLine(e, j, { [field]: v })}
                             aria-label={`${label} on line ${no}`}
                           />
                           {uom && (
-                            <span className="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs">
+                            <span className="text-muted-foreground pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-xs">
                               {uom}
                             </span>
                           )}
@@ -917,71 +1056,61 @@ export function CustomerMaterialDialog({
                       )
                       return (
                         <>
-                          <td className="min-w-[110px]">{qtyInput('challanQty', 'Challan quantity')}</td>
-                          <td className="min-w-[110px]">{qtyInput('receivedQty', 'Received quantity')}</td>
-                          {/* Rejected is QC's to say, in the next step; until then all that arrived is accepted. */}
-                          <td className="text-muted-foreground whitespace-nowrap pt-4 text-right text-xs" title="QC enters what is rejected, in the next step">
-                            at QC
+                          <td>{qtyInput('challanQty', 'Challan quantity')}</td>
+                          <td>{qtyInput('receivedQty', 'Received quantity')}</td>
+                          <td>
+                            <div className="flex h-9 items-center justify-end whitespace-nowrap text-xs tabular-nums">
+                              <ShortExcess challan={num(l.challanQty)} received={num(l.receivedQty)} unit={uom} />
+                            </div>
                           </td>
-                          <td className="whitespace-nowrap pt-4 text-right text-sm tabular-nums" title="What arrived, less what QC rejects">
-                            {l.receivedQty ? `${fmt(num(l.receivedQty))} ${uom}` : <span className="text-muted-foreground">—</span>}
-                          </td>
-                          <td className="whitespace-nowrap pt-4 text-right text-sm tabular-nums">
-                            {!l.challanQty || !l.receivedQty ? (
-                              <span className="text-muted-foreground">—</span>
-                            ) : diff === 0 ? (
-                              <span className="badge-success">matches</span>
-                            ) : (
-                              <span className={diff > 0 ? 'text-amber-500' : 'text-red-500'}>
-                                {diff > 0 ? '+' : ''}
-                                {fmt(diff)} {uom}
-                              </span>
-                            )}
-                          </td>
-                          <td className="min-w-[120px]">
+                          <td>
+                            {/* Their value per unit, the unit in the box: "₹ 95 per mtr". Never our cost. */}
                             <div className="relative">
                               <span className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs">₹</span>
                               <StepInput
                                 decimals
-                                className="form-input h-9 pl-6 text-right"
+                                className={`form-input h-9 pl-6 text-right tabular-nums placeholder:text-muted-foreground/60 ${uom ? 'pr-14' : ''}`}
                                 value={l.declaredUnitValue}
                                 onValueChange={(v) => setLine(e, j, { declaredUnitValue: v })}
-                                placeholder="As on their challan"
-                                aria-label={`Value per unit on their challan, line ${no}`}
+                                placeholder="e.g. 95"
+                                title={RATE_HELP}
+                                aria-label={`Rate on their challan, line ${no}`}
+                                aria-describedby="cgrn-rate-help"
                               />
+                              {uom && (
+                                <span className="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 whitespace-nowrap text-[11px]">
+                                  per {uom}
+                                </span>
+                              )}
                             </div>
                           </td>
-                          <td className="min-w-[150px]">
+                          <td>
                             <input
                               className="form-input h-9 placeholder:text-muted-foreground/60"
                               value={l.markings}
                               onChange={(ev) => setLine(e, j, { markings: ev.target.value })}
-                              placeholder="e.g. Lot 7, navy"
-                              aria-label={`Markings or remarks on line ${no}`}
+                              placeholder="e.g. Lot 7"
+                              title={LOT_HELP}
+                              aria-label={`Lot or marking on line ${no}`}
+                              aria-describedby="cgrn-lot-help"
                             />
-                            {/* Their rolls, roll by roll, when each carries a barcode. */}
-                            <button
-                              type="button"
-                              className={`mt-1.5 inline-flex items-center gap-1.5 text-xs ${rollCount ? 'text-primary font-medium' : 'text-muted-foreground hover:text-primary'}`}
-                              onClick={() => setLine(e, j, { rollsOpen: !l.rollsOpen })}
-                              aria-expanded={l.rollsOpen}
-                              title="Each roll's barcode, metres, design and lot, for the job challan"
-                            >
-                              <ScanBarcode size={13} />
-                              {rollCount
-                                ? `${rollCount} ${rollCount === 1 ? 'roll' : 'rolls'} · ${fmt(rollsTotal(l.rolls.filter(isFilled)))} ${uom}`
-                                : 'Rolls with barcodes'}
-                            </button>
                           </td>
                         </>
                       )
                     }
 
-                    const rollsRow = (l: Line, j: number, no: string, uom: string) =>
+                    /*
+                     * Rows of one item read as one block: the rule is drawn
+                     * under its last row only, not between the item and its
+                     * colours, nor above a line's open rolls.
+                     */
+                    const joined = { borderBottomColor: 'transparent' }
+
+                    const rollsRow = (l: Line, j: number, no: string, uom: string, style?: CSSProperties) =>
                       l.rollsOpen && (
-                        <tr>
+                        <tr style={style}>
                           <td />
-                          <td colSpan={9} className="pb-3">
+                          <td colSpan={7} className="pb-3">
                             <CustomerRollsEditor
                               rolls={l.rolls}
                               onChange={(rolls) => setLine(e, j, { rolls })}
@@ -999,56 +1128,61 @@ export function CustomerMaterialDialog({
                       const uom = item?.uom?.symbol ?? ''
                       return (
                         <Fragment key={x.key}>
-                          <tr data-grid-row className="align-top">
-                            <td className="text-muted-foreground pt-4 text-xs tabular-nums">{n}</td>
+                          {/* Level with the item box: the category boxes above it are only its filter. */}
+                          <tr data-grid-row className="align-bottom" style={l.rollsOpen ? joined : undefined}>
+                            {numberCell(String(n))}
                             {picker}
                             {qtyCells(l, 0, String(n), uom)}
-                            {actions(String(n), () => removeEntry(e), () => copyEntry(e))}
+                            {actions(String(n), () => removeEntry(e), { rolls: { line: l, j: 0, uom }, onCopy: () => copyEntry(e) })}
                           </tr>
                           {rollsRow(l, 0, String(n), uom)}
                         </Fragment>
                       )
                     }
 
-                    // An item with colours: the item on top, its totals beside it, a row per colour under it.
+                    // An item with colours: the item on top, its rows' totals beside it, a row per colour under it.
                     const parentUom = item?.uom?.symbol ?? ''
                     const total = (f: 'challanQty' | 'receivedQty') => x.lines.reduce((s, l) => s + num(l[f]), 0)
                     const totalCell = (v: number) => (
-                      <td className="text-muted-foreground whitespace-nowrap pt-4 text-right text-xs tabular-nums" title="The rows below, added up">
-                        {v ? `${fmt(v)} ${parentUom}` : '—'}
+                      <td>
+                        <div className="text-foreground flex h-9 items-center justify-end whitespace-nowrap pr-2 text-sm font-medium tabular-nums" title="The rows below, added up">
+                          {v ? `${fmt(v)} ${parentUom}`.trim() : <span className="text-muted-foreground font-normal">—</span>}
+                        </div>
                       </td>
                     )
-                    const short = total('receivedQty') - total('challanQty')
                     // The colours on its rows: each offered once, and "Add" only while one is left.
                     const used = new Set(x.lines.map((l) => l.itemId).filter(Boolean))
                     const free = vs.some((v) => !used.has(v.id)) && !x.lines.some((l) => !l.itemId)
+                    /** The thin line down the left of an item's colour rows, tying them to it. */
+                    const guide = <span aria-hidden className="border-primary/30 pointer-events-none absolute bottom-0 left-5 top-0 border-l" />
                     return (
                       <Fragment key={x.key}>
-                        <tr data-grid-row className="align-top">
-                          <td className="text-muted-foreground pt-4 text-xs tabular-nums">{n}</td>
+                        <tr data-grid-row className="align-bottom" style={joined}>
+                          {numberCell(String(n))}
                           {picker}
                           {totalCell(total('challanQty'))}
                           {totalCell(total('receivedQty'))}
+                          <td>
+                            <div className="flex h-9 items-center justify-end whitespace-nowrap text-xs tabular-nums">
+                              <ShortExcess challan={total('challanQty')} received={total('receivedQty')} unit={parentUom} />
+                            </div>
+                          </td>
                           <td />
-                          {totalCell(total('receivedQty'))}
-                          <td className="text-muted-foreground whitespace-nowrap pt-4 text-right text-xs tabular-nums">
-                            {total('challanQty') > 0 && total('receivedQty') > 0 && short !== 0 ? `${short > 0 ? '+' : ''}${fmt(short)} ${parentUom}` : ''}
-                          </td>
-                          <td colSpan={2} className="text-muted-foreground pt-4 text-xs">
-                            A row per {rowWord} below; a row left empty is not saved. Two lots of one {rowWord} go on its one row.
-                          </td>
+                          <td />
                           {actions(String(n), () => removeEntry(e))}
                         </tr>
                         {x.lines.map((l, j) => {
                           const v = items.find((it) => it.id === l.itemId)
                           const uom = v?.uom?.symbol ?? parentUom
                           const no = `${n}.${j + 1}`
+                          const lastRow = j === x.lines.length - 1 && !free
                           return (
                             <Fragment key={l.key}>
-                              <tr data-grid-row className="align-top">
-                                <td className="text-muted-foreground pt-4 text-xs tabular-nums">{no}</td>
-                                <td className="min-w-[300px]">
-                                  <div className="border-primary/30 ml-1 border-l-2 pl-3">
+                              <tr data-grid-row className="align-top" style={lastRow && !l.rollsOpen ? undefined : joined}>
+                                {numberCell(no)}
+                                <td className="relative">
+                                  {guide}
+                                  <div className="pl-5">
                                     <SmartSelect
                                       className="form-input h-9"
                                       value={l.itemId}
@@ -1067,30 +1201,35 @@ export function CustomerMaterialDialog({
                                         </option>
                                       ))}
                                     </SmartSelect>
-                                    {v?.code && <span className="text-muted-foreground mt-0.5 block px-1 font-mono text-[11px]" title="The variant's own code">{v.code}</span>}
+                                    {v?.code && (
+                                      <span className="text-muted-foreground mt-0.5 block px-1 font-mono text-[11px]" title="The variant's own code">
+                                        {v.code}
+                                      </span>
+                                    )}
                                   </div>
                                 </td>
                                 {qtyCells(l, j, no, uom)}
-                                {actions(no, () => removeRow(e, j))}
+                                {actions(no, () => removeRow(e, j), { rolls: { line: l, j, uom } })}
                               </tr>
-                              {rollsRow(l, j, no, uom)}
+                              {rollsRow(l, j, no, uom, lastRow ? undefined : joined)}
                             </Fragment>
                           )
                         })}
                         {free && (
-                        <tr>
-                          <td />
-                          <td colSpan={9} className="pb-3 pt-0">
-                            <button
-                              type="button"
-                              className="text-primary inline-flex items-center gap-1.5 text-xs font-medium hover:underline"
-                              onClick={() => setEntry(e, { lines: [...x.lines, emptyLine()] })}
-                              title={`Another row under ${item?.code ?? 'this item'}, for a ${rowWord} not on a row yet`}
-                            >
-                              <Plus size={13} /> Add a {rowWord}
-                            </button>
-                          </td>
-                        </tr>
+                          <tr>
+                            <td />
+                            <td colSpan={7} className="relative pt-0">
+                              {guide}
+                              <button
+                                type="button"
+                                className="text-primary ml-5 inline-flex items-center gap-1.5 text-xs font-medium hover:underline"
+                                onClick={() => setEntry(e, { lines: [...x.lines, emptyLine()] })}
+                                title={`Another row under ${item?.code ?? 'this item'}, for a ${rowWord} not on a row yet`}
+                              >
+                                <Plus size={13} /> Add a {rowWord}
+                              </button>
+                            </td>
+                          </tr>
                         )}
                       </Fragment>
                     )
@@ -1098,6 +1237,10 @@ export function CustomerMaterialDialog({
                 </tbody>
               </table>
             </div>
+            <p className="text-muted-foreground mt-2.5 text-xs leading-relaxed">
+              An item with colours or sizes gets a row for each; a row left empty is not saved. Rate on their challan is their
+              value per unit, for job-work papers — never our cost.
+            </p>
           </Section>
 
           {saved?.inspectionNotes && (
@@ -1112,10 +1255,23 @@ export function CustomerMaterialDialog({
           <button type="button" onClick={onClose} className="btn-secondary" disabled={!!saving}>
             Close
           </button>
-          {saved?.status !== 'SUBMITTED' && draftButton}
+          {!waiting && draftButton}
           {saveButton}
         </div>
       </form>
+
+      {/* Handing over: QC now, or later? Both hand it over the same way. */}
+      {asking && (
+        <HandOverQcPrompt
+          grnNumber={saved?.grnNumber ?? null}
+          canQcNow={canQcNow}
+          whyNot={whyNotQcNow}
+          busy={handing}
+          onNow={() => void save('SUBMIT', 'now')}
+          onLater={() => void save('SUBMIT', 'later')}
+          onCancel={() => setAsking(false)}
+        />
+      )}
     </div>,
     document.body,
   )

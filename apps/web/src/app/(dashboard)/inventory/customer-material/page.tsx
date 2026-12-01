@@ -172,7 +172,7 @@ const ARRIVAL_LABEL: Record<string, string> = { match: 'Matched their challan', 
 
 /** A receipt's status, as the Status filter knows it: approved receipts are the "active" ones. */
 const RECEIPT_STATE: Record<string, string> = { DRAFT: 'draft', SUBMITTED: 'qc', INSPECTED: 'approval', POSTED: 'active', CANCELLED: 'cancelled' }
-const STATE_LABEL: Record<string, string> = { draft: 'Draft', qc: 'Waiting for QC', approval: 'Waiting for stock approval', active: 'Approved, in stock', cancelled: 'Cancelled' }
+const STATE_LABEL: Record<string, string> = { draft: 'Draft', qc: 'QC pending', approval: 'Waiting for stock approval', active: 'Approved, in stock', cancelled: 'Cancelled' }
 
 const valueOf: Record<FilterKey, (r: AnyRow) => string> = {
   customer: (r) => r.customerId,
@@ -1310,7 +1310,24 @@ function CustomerMaterialScreen() {
                               </>
                             ) : r.status === 'SUBMITTED' ? (
                               <>
-                                <span className="badge-warning">Waiting for QC</span>
+                                {/* Handed over and not checked yet ("QC later"): pressed, it opens the check, for whoever may do it. */}
+                                {mayQc && (mayApprove || r.receivedById !== me) ? (
+                                  <button
+                                    type="button"
+                                    className="badge-warning cursor-pointer hover:opacity-80"
+                                    title={`No QC on ${r.grnNumber} yet — press to check it now`}
+                                    onClick={(ev) => {
+                                      ev.stopPropagation()
+                                      setQcFor(r.receiptId)
+                                    }}
+                                  >
+                                    QC pending
+                                  </button>
+                                ) : (
+                                  <span className="badge-warning" title="Waiting for QC">
+                                    QC pending
+                                  </span>
+                                )}
                                 <div className="text-[10px] text-muted-foreground">on hold, not in stock</div>
                               </>
                             ) : r.status === 'INSPECTED' ? (
@@ -1775,11 +1792,13 @@ function CustomerMaterialScreen() {
             setDialog(false)
             setEditing(null)
           }}
-          onSaved={(msg, stickers) => {
+          onSaved={(msg, stickers, next) => {
             setDialog(false)
             setEditing(null)
             setMessage(msg)
             if (stickers) setInward(stickers)
+            // Handed over with "QC now": its QC check opens straight away.
+            if (next?.qcFor) setQcFor(next.qcFor)
             void load()
           }}
         />
