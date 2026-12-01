@@ -41,18 +41,28 @@ type Rows = Record<string, Record<string, unknown>[]>
 const editing = (v: Record<string, unknown>) => Boolean(v.code)
 /** Fabric and thread: always bought in a colour. */
 export const comesInAColour = (v: Record<string, unknown>, rows: Rows) => isFabric(v, rows) || isThread(v, rows)
+/** Whether the category picked, or the main category above it, comes in colours or sizes (set on Item Categories). */
+export function categoryHasParameters(v: Record<string, unknown>, rows: Rows) {
+  const cats = [...(rows.subCategoryId ?? []), ...(rows.mainCategoryId ?? [])]
+  const has = (id: unknown) => {
+    const params = cats.find((c) => c.id === id)?.parameters
+    return Array.isArray(params) && params.length > 0
+  }
+  return v.subCategoryId ? has(v.subCategoryId) || has(v.mainCategoryId) : has(v.mainCategoryId)
+}
 /**
  * The typed Colour box, kept only for a fabric or thread saved with its colour
- * typed in, before colours were picked from the Parameter Master: its colour
- * can still be seen and changed. A new one picks its colours under Colours &
- * sizes, like every other material (the owner, 1 Dec 2026), so the form has
- * one colour place, never two. Not for an item with variants or a variant:
- * their colours are in the Variants window.
+ * typed in whose category has no colours set up yet: its colour can still be
+ * seen and changed. Anywhere else an item's colours are ticked under Colours &
+ * sizes, a saved one's too (the owner, 1 Dec 2026: Edit Item looks like New
+ * Item), and a colour typed on it before shows there, read-only — the form
+ * has one colour place, never two. Not for an item with variants or a
+ * variant: their colours are in the Variants window.
  */
 export function typedColourBox(v: Record<string, unknown>, rows: Rows) {
   if (!comesInAColour(v, rows)) return false
   if (hasTicks(v.variantValues) || v.isVariant || v.hasVariants) return false
-  return editing(v)
+  return editing(v) && !categoryHasParameters(v, rows)
 }
 
 /*
@@ -221,6 +231,9 @@ export const itemFormFields: FormField[] = [
     placeholder: 'Navy',
     // One colour box only: see typedColourBox.
     showIf: (v, rows) => typedColourBox(v, rows),
+    // Out of sight on a fabric or thread whose colours are ticked instead, its typed colour is
+    // still the item's (shown read-only under Colours & sizes): sent as it is, never cleared.
+    sendWhenHidden: (v, rows) => comesInAColour(v, rows),
     initial: (r) => (r.type === 'FINISHED_GOOD' ? '' : ((r.color as string | null) ?? '')),
     help: 'One colour per item — set up another item for another colour',
   },

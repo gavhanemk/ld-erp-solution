@@ -6,7 +6,7 @@ import { typeFitsGroup, type ItemGroup } from '@ld-erp/shared'
 import { assertUniqueFields } from './crud'
 import { assertItemStyleColorValid, rethrowItemStyleColorClash } from './itemStyleColor'
 import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory, ITEM_SHADE } from './fabric'
-import { assertTickable, followParentName, makeVariants, tickedOf } from './variants'
+import { assertCanBecomeParent, assertTickable, followParentName, makeVariants, tickedOf } from './variants'
 import { writeAuditLog } from './audit'
 import type { AuthRequest } from '../middleware/auth'
 import { isGeneratedCode, withGeneratedCode } from './masterCode'
@@ -138,6 +138,11 @@ export async function itemBeforeSave(
   if (String(out.data.type ?? before?.type ?? '') === 'FINISHED_GOOD') throw new AppError("A finished good's colours and sizes come from its style.", 400, 'FG_VARIANTS')
   if ((out.data.isActive ?? before?.isActive) === false) throw new AppError('Tick Active to make its colours and sizes.', 400, 'ITEM_INACTIVE')
   const used = await assertTickable(prisma, String(out.data.categoryId ?? before?.categoryId ?? ''), ticked)
+  // An item saved before, ticked on its edit (1 Dec 2026): refused now, before the edit is saved, rather
+  // than by makeVariants after it, which would leave the edit made (its typed colour cleared) and no variants.
+  if (before?.id && !(await prisma.item.count({ where: { parentItemId: String(before.id) } }))) {
+    await assertCanBecomeParent(prisma, { id: String(before.id), code: String(before.code) })
+  }
   return {
     ...out,
     data: {

@@ -964,7 +964,8 @@ router.get('/item-categories/:id/parameters', requirePermission(MODULE, 'view'),
     select: { id: true, name: true, parentId: true, parameters: { orderBy: { sortOrder: 'asc' }, select: { parameterId: true } } },
   })
   if (!cat) throw new AppError('That category does not exist.', 404, 'NOT_FOUND')
-  res.json({ success: true, data: { own: cat.parameters.map((p) => p.parameterId), effective: await parametersOfCategory(prisma, cat.id) } })
+  // Its name, for the item form's "Use colours for Fabric".
+  res.json({ success: true, data: { name: cat.name, own: cat.parameters.map((p) => p.parameterId), effective: await parametersOfCategory(prisma, cat.id) } })
 })
 
 /**
