@@ -207,10 +207,17 @@ function FileStorage() {
                   help="Like https://abcd.supabase.co"
                   error={urlMissing ? 'Paste the project address' : undefined}
                 >
+                  {/* Browsers ignore "off" next to a password box and treat the pair as a
+                      sign-in, filling the person's own email and password. "url" and
+                      "new-password" tell them this is neither. */}
                   <input
                     id="storage-url"
+                    name="storage-url"
                     type="url"
-                    autoComplete="off"
+                    autoComplete="url"
+                    spellCheck={false}
+                    data-1p-ignore
+                    data-lpignore="true"
                     className="form-input"
                     placeholder="https://abcd.supabase.co"
                     value={url}
@@ -226,8 +233,12 @@ function FileStorage() {
                 >
                   <input
                     id="storage-key"
+                    name="storage-key"
                     type="password"
-                    autoComplete="off"
+                    autoComplete="new-password"
+                    spellCheck={false}
+                    data-1p-ignore
+                    data-lpignore="true"
                     className="form-input"
                     value={key}
                     onChange={(e) => setKey(e.target.value)}
