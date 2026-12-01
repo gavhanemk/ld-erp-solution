@@ -7,6 +7,21 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 1 Dec 2026 — Sampling: material "From our store"
+
+**Migration:** `20261201140000_sample_material_from_store`
+**Branch:** `feat/sampling-store-material`
+**What it changes:** the two CHECKs on `sample_materials` are dropped and
+re-added wider: `sample_material_source` allows `STORE` beside `PURCHASE` and
+`BUYER_SUPPLIED`, and `sample_material_source_owner` allows `STORE` with
+`OWNED`. No column, no row, nothing else. Safe on a live database: every
+existing row already satisfies the wider checks.
+**Status: applied to the shared database on 1 Dec 2026, before merging**
+(`prisma migrate deploy`; status after: 154 of 154, up to date). Tested first
+on a scratch copy of the pilot database (127.0.0.1:55440).
+
+---
+
 ## 25 Nov 2026 — Sampling: the module's tables, and four columns elsewhere
 
 **Migrations (eleven, in this order):**

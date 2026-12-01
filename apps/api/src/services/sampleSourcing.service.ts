@@ -219,6 +219,8 @@ export async function assertSampleLines(
         400,
         'SAMPLE_WRONG_ITEM'
       )
+    if (m.source === 'STORE')
+      throw new AppError(`${label}: ${name} comes from our store, so it is never bought.`, 400, 'SAMPLE_FROM_STORE')
     if (m.source !== 'PURCHASE')
       throw new AppError(`${label}: the buyer sends ${name}, so it is never bought.`, 400, 'SAMPLE_BUYER_SENDS')
     const existing = opts.alreadyLinked?.has(m.id) ?? false

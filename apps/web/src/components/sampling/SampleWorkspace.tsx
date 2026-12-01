@@ -27,6 +27,7 @@ import {
 import { FormFrame } from '@/components/ui/FormFrame'
 import { StepInput } from '@/components/ui/StepInput'
 import { Field, SampleSpecEditor } from './SampleSpecEditor'
+import { Section } from '@/components/purchase/Section'
 import type { SampleRequest, Lookups, SampleMaterial, SampleRound, SampleDispatch } from './types'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import {
@@ -555,7 +556,7 @@ export function SampleWorkspace({
                     )}
                   </div>
                 )}
-                <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
                   {[
                     ['Buyer', request.customer?.name ?? 'Internal development'],
                     ['Brand', request.brand.name],
@@ -1787,24 +1788,58 @@ function MaterialWindow({
   const [kind, setKind] = useState<MaterialKind>(allowed.kinds[0] ?? 'USE')
   const [qty, setQty] = useState('')
   const [reason, setReason] = useState('')
-  // Only a sample store is offered. It starts on the one holding this
-  // material for the request, else the one the round's other lines use, else
-  // the only sample store there is.
-  const sampleStores = lookups.warehouses.filter((w) => w.purpose === 'SAMPLING')
-  const usedStore =
-    (line.warehouseId && sampleStores.some((w) => w.id === line.warehouseId) && issueCap(request, line, line.warehouseId) > 0
-      ? line.warehouseId
-      : undefined) ??
-    sampleStores.find((w) => issueCap(request, line, w.id) > 0)?.id ??
-    sampleStores.find((w) => round.materials.some((x) => x.warehouseId === w.id))?.id ??
-    (sampleStores.length === 1 ? sampleStores[0].id : '')
+  // A line "From our store" is taken from a main store; the others from a sample store.
+  const fromOurStore = line.source === 'STORE'
+  const kindOfStore = fromOurStore ? 'main' : 'sample'
+  // What each main store has free of it, for a line from our store: central
+  // stock less what is kept aside, as the server counts it at the issue. The
+  // stores themselves come from the server too, by its rule of which stores a
+  // sample may take from (never QC hold, rejects, transit, a floor or an outside unit).
+  const [mainStores, setMainStores] = useState<Array<{ id: string; name: string; free: number }> | null>(null)
+  useEffect(() => {
+    if (!fromOurStore || !line.itemId) return
+    let live = true
+    api
+      .get<{ data: Array<{ id: string; name: string; free: number }> }>(
+        `/sampling/${request.id}/store-stock?itemId=${encodeURIComponent(line.itemId)}`
+      )
+      .then((res) => live && setMainStores(res.data))
+      .catch(() => live && setMainStores([]))
+    return () => {
+      live = false
+    }
+  }, [fromOurStore, line.itemId, request.id])
+  const free = mainStores ? Object.fromEntries(mainStores.map((s) => [s.id, s.free])) : null
+  // Only stores of that kind are offered. A sample store starts on the one
+  // holding this material for the request, else the one the round's other
+  // lines use, else the only sample store there is; a main store on the line's own.
+  const sampleStores = fromOurStore
+    ? (mainStores ?? [])
+    : lookups.warehouses.filter((w) => w.purpose === 'SAMPLING')
+  const usedStore = fromOurStore
+    ? (line.warehouseId ?? '')
+    : ((line.warehouseId && sampleStores.some((w) => w.id === line.warehouseId) && issueCap(request, line, line.warehouseId) > 0
+        ? line.warehouseId
+        : undefined) ??
+      sampleStores.find((w) => issueCap(request, line, w.id) > 0)?.id ??
+      sampleStores.find((w) => round.materials.some((x) => x.warehouseId === w.id))?.id ??
+      (sampleStores.length === 1 ? sampleStores[0].id : ''))
   const [warehouseId, setWarehouseId] = useState(usedStore)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // The only main store there is, once the server has named them.
+  useEffect(() => {
+    if (fromOurStore && !warehouseId && mainStores?.length === 1) setWarehouseId(mainStores[0].id)
+  }, [fromOurStore, warehouseId, mainStores])
   const unit = line.item?.uom?.symbol ?? ''
+  const storeId = allowed.needsStore ? warehouseId : (line.warehouseId ?? warehouseId)
   // An issue is as much as the request holds in that sample store (what is
-  // planned is a guide, not a ceiling); use, waste and returns what the line holds.
-  const cap = issueCap(request, line, allowed.needsStore ? warehouseId : (line.warehouseId ?? warehouseId))
+  // planned is a guide, not a ceiling), or for a line from our store what the
+  // line still plans and the main store has free; use, waste and returns what
+  // the line holds.
+  const freeHere = fromOurStore && free && storeId ? (free[storeId] ?? 0) : null
+  const cap =
+    freeHere === null ? issueCap(request, line, storeId) : Math.min(issueCap(request, line, storeId), freeHere)
   // No store picked yet: nothing to measure the quantity against.
   const storeMissing = kind === 'ISSUE' && allowed.needsStore && !warehouseId
   const max = kind === 'ISSUE' ? cap : allowed.held
@@ -1814,14 +1849,16 @@ function MaterialWindow({
     const n = Number(qty)
     const problem =
       firstIssue && !warehouseId
-        ? 'Pick the sample store to issue this material from.'
+        ? `Pick the ${kindOfStore} store to issue this material from.`
         : !(n > 0)
           ? 'Enter the quantity.'
           : n > max
             ? max > 0
               ? `No more than ${max} ${unit} for this.`
               : kind === 'ISSUE'
-                ? `None of it is in that store for this request yet. Receive it against its purchase order first.`
+                ? fromOurStore
+                  ? `None of it is free in that store: none is central stock, or all of it is kept aside.`
+                  : `None of it is in that store for this request yet. Receive it against its purchase order first.`
                 : `No more than ${max} ${unit} for this.`
             : !reason.trim()
               ? 'Give the reason or reference.'
@@ -1848,7 +1885,6 @@ function MaterialWindow({
       title={kind === 'ISSUE' ? 'Issue material' : 'Record material'}
       subtitle={`${line.item?.name ?? 'Material'}${itemShade(line.item) ? ` (${itemShade(line.item)})` : ''} · ${line.component || 'No part named'} · ${lineColour(line.colour)}`}
       width="max-w-2xl"
-      primaryInHeader={false}
       busy={busy}
       error={error}
       onClose={onClose}
@@ -1878,7 +1914,9 @@ function MaterialWindow({
           void submit()
         }}
       >
-        <fieldset disabled={busy} className="space-y-4 p-2">
+        <fieldset disabled={busy} className="space-y-3">
+          <Section icon={PackageOpen} title="Material">
+          <div className="space-y-3">
           <dl className="bg-muted/40 grid grid-cols-3 gap-3 rounded-lg p-3">
             {[
               ['Required', +line.plannedQty],
@@ -1899,7 +1937,14 @@ function MaterialWindow({
               kept apart from ours.
             </p>
           )}
-          <div className="grid gap-4 sm:grid-cols-2">
+          {fromOurStore && (
+            <p className="text-sm">
+              Taken from what a main store already holds, at that store’s rate. Only central stock is
+              taken: stock assigned to a brand stays with that brand. What is not used goes back to the
+              same store.
+            </p>
+          )}
+          <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
             <Field label="Action" required>
               <SmartSelect
                 className="form-input"
@@ -1934,15 +1979,19 @@ function MaterialWindow({
                     setError('')
                   }}
                 >
-                  <option value="">Pick the sample store</option>
+                  <option value="">Pick the {kindOfStore} store</option>
                   {sampleStores.map((w) => (
                     <option
                       key={w.id}
                       value={w.id}
                       data-sub={
-                        line.source === 'BUYER_SUPPLIED'
-                          ? `${issueCap(request, line, w.id)} ${unit} of the buyer’s here`
-                          : `${issueCap(request, line, w.id)} ${unit} here for this request`
+                        fromOurStore
+                          ? free
+                            ? `${free[w.id] ?? 0} ${unit} free here`
+                            : 'Checking what is free…'
+                          : line.source === 'BUYER_SUPPLIED'
+                            ? `${issueCap(request, line, w.id)} ${unit} of the buyer’s here`
+                            : `${issueCap(request, line, w.id)} ${unit} here for this request`
                       }
                     >
                       {w.name}
@@ -1964,9 +2013,11 @@ function MaterialWindow({
               required
               hint={
                 storeMissing
-                  ? `Pick the sample store first · ${allowed.remaining} ${unit} still to issue`
+                  ? `Pick the ${kindOfStore} store first · ${allowed.remaining} ${unit} still to issue`
                   : kind === 'ISSUE'
-                  ? line.source === 'BUYER_SUPPLIED'
+                  ? fromOurStore
+                    ? `${freeHere === null ? 'Checking what is' : `${freeHere} ${unit}`} free in this store · ${allowed.remaining} ${unit} still to issue`
+                    : line.source === 'BUYER_SUPPLIED'
                     ? `${max} ${unit} of the buyer’s in this store · ${allowed.remaining} ${unit} still to issue`
                     : `${max} ${unit} bought for this request in this store · ${allowed.remaining} ${unit} still to issue`
                   : `${max} ${unit} held on this line`
@@ -1992,6 +2043,8 @@ function MaterialWindow({
               />
             </Field>
           </div>
+          </div>
+          </Section>
         </fieldset>
       </form>
     </FormFrame>
@@ -2072,7 +2125,6 @@ function WaiveWindow({
       title={undo ? 'Needed after all' : 'Not needed'}
       subtitle={`${line.item?.name ?? 'Material'}${itemShade(line.item) ? ` (${itemShade(line.item)})` : ''} · ${line.component || 'No part named'} · ${lineColour(line.colour)}`}
       width="max-w-xl"
-      primaryInHeader={false}
       busy={busy}
       error={error}
       onClose={onClose}
@@ -2100,7 +2152,9 @@ function WaiveWindow({
           void submit()
         }}
       >
-        <fieldset disabled={busy} className="space-y-4 p-2">
+        <fieldset disabled={busy} className="space-y-3">
+          <Section icon={PackageOpen} title="Why">
+          <div className="space-y-3">
           {undo ? (
             <p className="text-sm">
               Marked not needed: {line.waivedReason}
@@ -2117,6 +2171,8 @@ function WaiveWindow({
               />
             </Field>
           )}
+          </div>
+          </Section>
         </fieldset>
       </form>
     </FormFrame>
@@ -2178,7 +2234,6 @@ function CloseOutWindow({
       title="Close out leftover material"
       subtitle={`${item?.name ?? 'Material'}${itemShade(item) ? ` (${itemShade(item)})` : ''} · ${available} ${unit} left in ${storeName}`}
       width="max-w-2xl"
-      primaryInHeader={false}
       busy={busy}
       error={error}
       onClose={onClose}
@@ -2202,8 +2257,10 @@ function CloseOutWindow({
           void submit()
         }}
       >
-        <fieldset disabled={busy} className="space-y-4 p-2">
-          <div className="grid gap-4 sm:grid-cols-2">
+        <fieldset disabled={busy} className="space-y-3">
+          <Section icon={PackageOpen} title="Leftover">
+          <div className="space-y-3">
+          <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
             <Field label="What happens to it" required>
               <SmartSelect
                 className="form-input"
@@ -2250,6 +2307,8 @@ function CloseOutWindow({
               onChange={(e) => setReason(e.target.value)}
             />
           </Field>
+          </div>
+          </Section>
         </fieldset>
       </form>
     </FormFrame>

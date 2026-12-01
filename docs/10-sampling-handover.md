@@ -132,7 +132,7 @@ The rebuild turns it into one connected flow:
 
 | Topic | Decision |
 |---|---|
-| Where sample material comes from | **Bought for that sample only**, never from general stock |
+| Where sample material comes from | **Bought for that sample only**, never from general stock. **Changed 1 Dec 2026 by the new owner:** a line may also be **From our store**, taken from a main store's central stock (the same item or a similar one) at that store's rate ([design](superpowers/specs/2026-12-01-sampling-store-material-early-cost-design.md)) |
 | Who raises sample POs | **Either** the merchandiser (from Sampling) **or** the purchase team (from Purchase). Both link the PO line to the sample's BOM line |
 | Leftover sample material | Minor (fabric is bought to sample metres). Close-out defaults to "used in this sample"; moving it to a general store is optional |
 | Labour | The merchandiser types ₹ per step. **No rate master** |
@@ -302,9 +302,18 @@ The specification is saved as a draft any number of times (`SAVE_DRAFT`,
   lines, less quality-check removals, returns to the supplier and posted notes,
   less what its lines issued (net of returns) and what it closed out. Leftovers
   from round 1 serve round 2. Worked out from the documents every time.
-- **Issue** (`MATERIAL`, kind `ISSUE`) only from a Sample Store, capped by the
+- **Issue** (`MATERIAL`, kind `ISSUE`) from a Sample Store, capped by the
   pool for bought lines and by the plan for the buyer's own material.
   Sampling rights suffice to issue from a Sample Store.
+- **From our store** (source `STORE`, since 1 Dec 2026): issued from a **main**
+  store instead (a Sample Store is refused, `NOT_GENERAL_STORE`), central stock
+  only (a brand's share is refused by the stock writer), capped by the line's
+  plan (`STORE_PLAN`); stock kept aside for requisitions is refused
+  (`RESERVED_STOCK`); with "issue by scanning only" on, only loose stock of a
+  stickered item (`NOT_ENOUGH_LOOSE`). Sampling rights suffice to issue and to
+  return it to the same store. Never in the pool, never a need, never linked
+  to a purchase order (`SAMPLE_FROM_STORE`). The issue window shows what each
+  main store has free (`GET /sampling/:id/store-stock?itemId=`).
 - **Record use, waste and return** on each line (`MATERIAL` kinds `USE`,
   `WASTE`, `RETURN`). "Held" = issued − used − waste − returned.
 - **Not needed** (`WAIVE_MATERIAL`) marks a line not wanted, with a reason,
@@ -383,9 +392,10 @@ that the server checks against and the screen reads.
   - **Material** = (used + waste) × **what this request paid**: the weighted
     rate of its own linked PO lines, weighted by what arrived, after line
     discount and **before GST**. Not the store average (which carries freight
-    and other buyers' prices). A line issued from a store before the sample
-    was bought for falls back to the store's rate. **The buyer's own material
-    is ₹0.** Leftovers closed out as used are material too.
+    and other buyers' prices). A line **From our store** is at the rate the
+    store issued it at (its average then), whatever else was bought; so is a
+    line issued from a store before the sample was bought for. **The buyer's
+    own material is ₹0.** Leftovers closed out as used are material too.
   - **Labour** = each step's labour + each outside unit's charges.
   - **Other** = the charges + the challans' courier charges.
   - Totals, pieces made (from the ledger's last step) and **₹ a piece**.
@@ -393,10 +403,17 @@ that the server checks against and the screen reads.
     each step, so it adds up on a calculator.
 - **Finalise** (`FINALISE_COST`, approver) snapshots the sheet on the request.
   It needs: the latest round made (not a draft), every round's steps done
-  (a cancelled request is costed as it stopped), no material held on any round,
-  and **no leftovers** in the Sample Store (`LEFTOVERS`). While final, nothing
-  that changes cost can be recorded (`COST_FINAL`); **Reopen** (`REOPEN_COST`,
-  approver, with a reason) clears it.
+  (a cancelled request is costed as it stopped) and no material held on any
+  round. Since 1 Dec 2026 a **leftover in the Sample Store does not stop it**:
+  the costs can be final as soon as the sample is made, before sending, and the
+  leftover is listed as not costed. The order that works is: the Sample
+  Delivery Challan with its courier charge, then finalise, then print the
+  Sample charges statement to go with the samples. "What to do now" suggests
+  finalising once the challan is made and nothing is decided; sending is never
+  blocked. While final, nothing that changes cost can be recorded
+  (`COST_FINAL`) — a courier charge on a later challan and counting a leftover
+  as used included, each refused with what to do instead; **Reopen**
+  (`REOPEN_COST`, approver, with a reason) clears it, and a new round needs it.
 - **Two prints**: the internal **cost sheet** (`print/sample-cost`, line detail)
   and the buyer's **Sample charges** statement (`print/sample-charges`): buyer,
   their style ref, colours and pieces, material / labour / other, total and a
@@ -760,6 +777,8 @@ courier charge.
 8. **Material is costed at what the request paid**, weighted by what arrived,
    after line discount and before GST — not the store average. The buyer's own
    material is ₹0. Order-level discount and freight are not spread into it.
+   Material **From our store** is the exception: it is at the rate the store
+   issued it at.
 9. **Finalised costs are a snapshot.** Anything that changes cost must be added
    to `changesCost` so the lock covers it.
 10. **The handover makes drafts, never approvals.** Masters stays the place a
@@ -846,7 +865,8 @@ in the pilot (Prepare clears them).
 | `node tools/check-sample-review.cjs` | 10 | QC per colour, challans, decisions, drops, carrying colours to the next round |
 | `node tools/check-sample-cost.cjs` | 7 | Cost sheet figures, finalise conditions, the cost lock, reopen, cancelled costing, prints |
 | `node tools/check-sample-handover.cjs` | 10 | A new style end to end: promotion, routing from the route, draft BOMs priced from the costs, Masters approval, acceptance, no MO; Masters BOM regression after the move to `bom.service` |
-| `node tools/check-sampling-ui.cjs` | 96 | The screens' rules: flow and sections, material actions, cost and handover arithmetic, history wording |
+| `node tools/check-sample-store-material.cjs` | 9 | Material From our store: not a need or a PO line, issued from a main store only, plan cap, holds and brand shares refused, returned to the same store, costed at the store's rate |
+| `node tools/check-sampling-ui.cjs` | 103 | The screens' rules: flow and sections, material actions, cost and handover arithmetic, history wording |
 | `node tools/check-local-storage.cjs` | 74 | Local file storage and the pilot gate (no database) |
 
 The shared-module regressions, run on 25 November after `main` was merged in,
@@ -901,9 +921,10 @@ masters from the live one.
   BOM**, deliberately: production reads that flag to treat material as the
   customer's own on every order, and a buyer sending a sample trim says nothing
   about bulk. The line's notes say so; Masters prices it.
-- **Leftovers block finalising before the buyer decides.** Leftovers are kept
-  for a next round until the buyer has decided, and costs cannot be finalised
-  while any are in the store. The provisional statement still prints.
+- **Costs finalised before the buyer decides leave leftovers out.** Since 1 Dec
+  2026 the costs can be final with leftovers still in the Sample Store (kept
+  for a next round). Counting one as used later needs the costs reopened;
+  moving it to a main store does not.
 - **A colour with no material lines cannot be handed over for a style made in
   sampling** (no BOM can be made, and Masters forbids one for a development
   style). Add its material in a new round.

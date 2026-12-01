@@ -41,16 +41,22 @@ export type StepExecution = (typeof STEP_EXECUTIONS)[number]
 
 /**
  * Who gets a material for the sample. We buy most of it for the sample alone;
- * some buyers send their own fabric or labels. Stock ownership follows from
- * it: what we buy is ours (OWNED), what the buyer sends stays theirs
- * (CUSTOMER_OWNED). Plain codes so the database can check them.
+ * some buyers send their own fabric or labels; and some is taken from what a
+ * main store already holds (the same item or a similar one), at that store's
+ * rate. Stock ownership follows from it: what we buy or take is ours (OWNED),
+ * what the buyer sends stays theirs (CUSTOMER_OWNED). Plain codes so the
+ * database can check them.
  */
-export const SAMPLE_MATERIAL_SOURCES = ['PURCHASE', 'BUYER_SUPPLIED'] as const
+export const SAMPLE_MATERIAL_SOURCES = ['PURCHASE', 'BUYER_SUPPLIED', 'STORE'] as const
 export type SampleMaterialSource = (typeof SAMPLE_MATERIAL_SOURCES)[number]
 export const SAMPLE_MATERIAL_SOURCE_LABEL: Record<SampleMaterialSource, string> = {
   PURCHASE: 'We buy it',
   BUYER_SUPPLIED: 'Buyer sends it',
+  STORE: 'From our store',
 }
+/** A stored or sent source as one of the three; anything else (an old round's) is bought. */
+export const asMaterialSource = (raw: unknown): SampleMaterialSource =>
+  (SAMPLE_MATERIAL_SOURCES as readonly unknown[]).includes(raw) ? (raw as SampleMaterialSource) : 'PURCHASE'
 /** The item types a sample material can be: never a garment or a part-made one. */
 export const SAMPLE_MATERIAL_TYPES = [
   'RAW_MATERIAL',
@@ -521,7 +527,7 @@ export function normaliseSpec(raw: unknown): SampleSpecification {
           requiredQty: num(m.requiredQty),
           requiredOverride: m.requiredOverride === true,
           overrideReason: text(m.overrideReason),
-          source: m.source === 'BUYER_SUPPLIED' ? 'BUYER_SUPPLIED' : 'PURCHASE',
+          source: asMaterialSource(m.source),
           estRate:
             m.estRate === null || m.estRate === undefined || m.estRate === ''
               ? null

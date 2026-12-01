@@ -219,13 +219,27 @@ async function main() {
   const held = await act('FINALISE_COST', { notes: 'Too early' }, 409)
   await act('MATERIAL', { materialId: fabric.id, kind: 'USE', qty: 4.5, reason: 'Cut into the pieces' })
   await act('MATERIAL', { materialId: fabric.id, kind: 'WASTE', qty: 0.5, reason: 'Cutting waste' })
-  // The metre left over: kept for a next round until the buyer decides, closed out before the costs are final.
-  const leftover = await act('FINALISE_COST', { notes: 'Too early' }, 409)
+  // The metre left over is kept for a next round until the buyer decides. The costs
+  // can still be finalised now, before sending: the leftover is simply not counted.
+  await act('FINALISE_COST', { notes: 'Before sending' })
+  const earlyFinal = (await call('GET', `/sampling/${doc.id}/cost`)).body.data.finalised
+  const usedWhileFinal = await act(
+    'CLOSE_MATERIAL',
+    { itemId: 'sample-fabric', warehouseId: SAMPLE_STORE, qty: 1, kind: 'USED', reason: 'Into the sample' },
+    409
+  )
   const notSettled = await act(
     'CLOSE_MATERIAL',
     { itemId: 'sample-fabric', warehouseId: SAMPLE_STORE, qty: 1, kind: 'MOVED', toWarehouseId: GENERAL_STORE, reason: 'Good for bulk' },
     409
   )
+  // A challan made after the costs are final cannot carry a courier charge: it says what to do.
+  const courierWhileFinal = await act(
+    'DISPATCH',
+    { cells: [{ colour: 'White', sizeId: M, qty: 1 }], recipient: 'Example Buyer', mode: 'COURIER', courier: 'Example Courier', awb: 'AWB-C2', courierCharge: 80 },
+    409
+  )
+  await act('REOPEN_COST', { reason: 'Recording the buyer’s word first' })
   const sheet = await call('GET', `/sampling/${doc.id}/cost`)
   const notApprover = await call('GET', `/sampling/${doc.id}/cost`, undefined, 'sampling:view,sampling:edit')
   check('the sheet costs material at what the request paid, labour by step, charges and couriers', () => {
@@ -266,10 +280,16 @@ async function main() {
     toWarehouseId: GENERAL_STORE,
     reason: 'Good for bulk',
   })
-  check('the costs are finalised only once what is left in the sample store is closed out', () => {
-    assert.equal(leftover.body.code, 'LEFTOVERS')
-    assert.match(leftover.body.message, /1 mtr of Example Cotton/)
+  check('the costs can be finalised before sending, a leftover not counted', () => {
+    assert.ok(earlyFinal, 'finalised with the leftover still in the sample store')
+    assert.deepEqual(earlyFinal.sheet.notCosted, [{ item: 'Example Cotton', qty: 1, unit: 'mtr' }])
+    assert.equal(earlyFinal.sheet.total, 2220)
+    assert.equal(usedWhileFinal.body.code, 'COST_FINAL')
+    assert.match(usedWhileFinal.body.message, /Reopen the costs/)
     assert.equal(notSettled.body.code, 'NOT_SETTLED')
+    assert.equal(courierWhileFinal.body.code, 'COST_FINAL')
+    assert.match(courierWhileFinal.body.message, /courier charge/)
+    assert.match(courierWhileFinal.body.message, /Reopen the costs/)
   })
 
   // ── Finalised: nothing that costs changes until reopened ────────────────────

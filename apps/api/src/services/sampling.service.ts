@@ -8,7 +8,23 @@ import { pickAVariantText, variantParentsAmong, type VariantParent } from '../li
 import { CODE_ATTEMPTS, nextStyleCode } from '../lib/masterCode'
 import { MAX_FILE_BYTES, MAX_FILES_PER_DOCUMENT, removeObject, statObject } from '../lib/storage'
 import { lockedBalanceOf, recordMovement, transferStock } from './stock.service'
+import { packageRule, positionOf } from './package.service'
+import { getPreference } from '../lib/preferences'
+import { NOT_OFFERED_KINDS, assertStoresOffer, offeringStore } from './availability.service'
+import { assertQtyFitsUnits } from './unitQuantity.service'
 import { availableIn, requestPool } from './samplePool.service'
+
+/**
+ * Where material "From our store" may come from: a main store whose stock is
+ * free to take (availability.service's rule), and not a process floor or a
+ * job-work unit, whose stock is production's work in hand.
+ */
+export const STORE_LINE_REFUSED_KINDS = ['WIP', 'JOB_WORK'] as const
+export const storeLineStores: Prisma.WarehouseWhereInput = {
+  ...offeringStore,
+  isActive: true,
+  kind: { notIn: [...NOT_OFFERED_KINDS, ...STORE_LINE_REFUSED_KINDS] },
+}
 import { checkRouteSteps } from './route.service'
 import { assertContractorsFit } from './routing.service'
 import { liveSampleOrders, sampleOrderLine, sampleOrderSelect } from './sampleSourcing.service'
@@ -26,6 +42,7 @@ import {
   OVERRIDE_REASON_MIN,
   SAMPLE_ATTACHMENT_KIND_LABEL,
   SAMPLE_MATERIAL_TYPES,
+  asMaterialSource,
   cellCount,
   lineRequiredQty,
   normaliseSpec,
@@ -368,7 +385,7 @@ function bomLineOf(m: MaterialRow): SampleBomLine {
     requiredQty: n(m.plannedQty),
     requiredOverride: m.requiredOverride,
     overrideReason: m.overrideReason ?? '',
-    source: m.source === 'BUYER_SUPPLIED' ? 'BUYER_SUPPLIED' : 'PURCHASE',
+    source: asMaterialSource(m.source),
     estRate: m.estRate === null || m.estRate === undefined ? null : n(m.estRate),
     remarks: m.remarks,
   }
@@ -1103,7 +1120,17 @@ export async function actOnSample(
   // Leftover material is closed out after a cancellation too.
   if (request.cancelledAt && !AFTER_CANCEL.includes(cmd.action)) fail('This request is cancelled.')
   // Finalised costs stand until reopened: nothing that costs changes meanwhile.
-  if (request.costFinalisedAt && changesCost(cmd.action, cmd.data)) fail(COST_FINAL_TEXT, 'COST_FINAL')
+  // The costs may be final before the buyer decides, with a leftover not
+  // counted; counting it as used later is a cost, so say what to do instead.
+  if (request.costFinalisedAt && changesCost(cmd.action, cmd.data))
+    fail(
+      cmd.action === 'CLOSE_MATERIAL'
+        ? 'The sample’s costs are finalised, and counting a leftover as used in the sample changes them. Move it to a main store instead, or Reopen the costs first.'
+        : cmd.action === 'DISPATCH'
+          ? 'The sample’s costs are finalised, and a courier charge on this challan changes them. Make the challan first and finalise after it, or Reopen the costs first; or make it without the charge.'
+          : COST_FINAL_TEXT,
+      'COST_FINAL'
+    )
   // A challan that carried a courier charge, cancelled, takes the charge off the sheet.
   if (request.costFinalisedAt && cmd.action === 'DISPATCH_CANCEL') {
     const id = (cmd.data as { dispatchId?: unknown } | null)?.dispatchId
@@ -1322,8 +1349,9 @@ export async function actOnSample(
               : `This material is planned from ${store}. Issue it from there.`,
           'OTHER_STORE'
         )
-      // Ours when we buy it; the buyer's when they send it.
+      // Ours when we buy it or take it from our store; the buyer's when they send it.
       const ownership = material.source === 'BUYER_SUPPLIED' ? 'CUSTOMER_OWNED' : 'OWNED'
+      const fromOurStore = material.source === 'STORE'
       const key = {
         itemId: material.itemId!,
         warehouseId: material.warehouseId ?? '',
@@ -1331,9 +1359,14 @@ export async function actOnSample(
         ownerCustomerId: ownership === 'CUSTOMER_OWNED' ? request.customerId : null,
       } as const
       // Stock put back into a general store is an inventory act (a line issued
-      // from one before sample stores); a sample store is Sampling's own.
-      if (d.kind === 'RETURN' && material.warehouse && material.warehouse.purpose !== 'SAMPLING')
+      // from one before sample stores); a sample store is Sampling's own, and so
+      // is what a line "From our store" took: it goes back where it came from.
+      if (d.kind === 'RETURN' && material.warehouse && material.warehouse.purpose !== 'SAMPLING' && !fromOurStore)
         grant(actor, 'inventory', 'edit')
+      // Out of and back into a main store: in the item's own unit, whole where
+      // it is counted whole, as every other stock entry is (no 1.5 buttons).
+      if (fromOurStore && (d.kind === 'ISSUE' || d.kind === 'RETURN'))
+        await assertQtyFitsUnits(tx, [{ itemId: material.itemId!, qty: d.qty, what: 'From our store' }])
       if (d.kind === 'ISSUE') {
         if (round.state !== 'RELEASED' || round.stages.some((x) => x.completedAt))
           fail('Issue materials before making starts; extra needs require a new round.')
@@ -1348,10 +1381,28 @@ export async function actOnSample(
         // received for it (or where the buyer's own material was received).
         const from = await tx.warehouse.findUnique({
           where: { id: storeId },
-          select: { name: true, isActive: true, purpose: true },
+          select: { name: true, isActive: true, purpose: true, kind: true },
         })
         if (!from || (picking && !from.isActive)) fail('Pick an active store.')
-        if (from!.purpose !== 'SAMPLING')
+        // Material from our store is taken from a main store's own stock, never
+        // from what a sample store holds for other samples.
+        if (fromOurStore && from!.purpose === 'SAMPLING')
+          fail(
+            `${from!.name} is a sample store. Material from our store is issued from a main store.`,
+            'NOT_GENERAL_STORE'
+          )
+        if (fromOurStore) {
+          // Only a store whose stock is free to take (availability.service): never
+          // QC hold, rejects, scrap or goods on the road; nor a floor's or an outside
+          // unit's, which is production's work in hand.
+          await assertStoresOffer(tx, [storeId], 'Material from our store is issued from a main store.')
+          if ((STORE_LINE_REFUSED_KINDS as readonly string[]).includes(from!.kind))
+            fail(
+              `${from!.name} is ${from!.kind === 'WIP' ? 'a process floor' : 'a job-work unit'}: what it holds is production's work in hand. Material from our store is issued from a main store.`,
+              'NOT_GENERAL_STORE'
+            )
+        }
+        if (!fromOurStore && from!.purpose !== 'SAMPLING')
           fail(
             picking
               ? `${from!.name} is a general store. A sample's material is issued from the sample store it was received into.`
@@ -1389,6 +1440,30 @@ export async function actOnSample(
                     : ' yet. Receive it against its purchase order first.'),
               'POOL_SHORT'
             )
+          }
+        } else if (fromOurStore) {
+          // Our own stock, taken for this sample: no more than the line plans,
+          // so the rack keeps the rest for production. Extra needs a new round.
+          const left = round3(Math.max(0, n(material.plannedQty) - out))
+          if (round3(out + d.qty) > n(material.plannedQty) + 1e-9)
+            fail(
+              left > 0
+                ? `This line plans ${n(material.plannedQty)} ${unit} of ${material.item?.name ?? 'this material'} from our store: issue no more than the ${left} ${unit} it still needs. More needs a new round.`
+                : `This line has all the ${material.item?.name ?? 'material'} from our store it plans for. More needs a new round.`,
+              'STORE_PLAN'
+            )
+          // Settings → Preferences: stickered stock is handed over by scanning its
+          // packages. A typed issue, as this is, then takes only what is loose.
+          if (await getPreference<boolean>('issueByScanOnly', false)) {
+            const item = await tx.item.findUnique({ where: { id: material.itemId! }, select: { categoryId: true } })
+            if (item?.categoryId && (await packageRule(tx, item.categoryId)).tracked) {
+              const { loose } = await positionOf(tx, { ...key, warehouseId: storeId, brandId: null })
+              if (round3(d.qty) > loose + 1e-9)
+                fail(
+                  `Only ${Math.max(0, loose)} ${unit} of ${material.item?.name ?? 'this material'} in ${from!.name} is not on a stickered roll or packet, and Settings ask for stickered stock to be scanned out. Have the store keeper take it off its sticker first, or issue ${Math.max(0, loose)} or less.`,
+                  'NOT_ENOUGH_LOOSE'
+                )
+            }
           }
         } else if (round3(out + d.qty) > n(material.plannedQty) + 1e-9) {
           // The buyer's material is theirs, sent for their samples: no more of

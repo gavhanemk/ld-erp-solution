@@ -35,6 +35,7 @@ import {
   sampleItemOption,
   sampleLookups,
   searchSampleItems,
+  storeLineStores,
   type SampleAfterCommit,
 } from '../services/sampling.service'
 import { costSheetOf } from '../services/sampleCost.service'
@@ -42,6 +43,7 @@ import { handoverStanding, handoverWithoutMoney } from '../services/sampleHandov
 import { routingsFor } from '../services/route.service'
 import { sampleNeeds } from '../services/sampleSourcing.service'
 import { activeSampleStores } from '../lib/sampleStore'
+import { shareFree } from '../services/brandStock.service'
 import { withHsnRates } from '../lib/hsn'
 
 const router = Router()
@@ -369,6 +371,29 @@ router.get('/job-work/:jobId/print', async (req, res) => {
 const seesCosts = (req: AuthRequest) =>
   userCan(req.user, 'sampling', 'approve') || userCan(req.user, 'accounts', 'view')
 const COSTS_HIDDEN = 'You need sampling approve or accounts view permission to see what a sample cost.'
+
+/**
+ * How much of an item each main store has free for a sample line "From our
+ * store": central stock (never a brand's share) less what is kept aside for
+ * requisitions, as the stock writer will count it at the issue.
+ */
+router.get('/:id/store-stock', async (req: AuthRequest, res) => {
+  const { itemId } = z.object({ itemId: z.string().trim().min(1).max(100) }).parse(req.query)
+  const data = await prisma.$transaction(async (tx) => {
+    const stores = await tx.warehouse.findMany({
+      where: storeLineStores,
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    })
+    return Promise.all(
+      stores.map(async (s) => {
+        const share = await shareFree(tx, { itemId, warehouseId: s.id, brandId: null })
+        return { id: s.id, name: s.name, qty: share.qty, held: share.held, free: share.free }
+      })
+    )
+  })
+  res.json({ success: true, data })
+})
 
 /**
  * What the sample cost, as its records stand now, and as finalised if it is.

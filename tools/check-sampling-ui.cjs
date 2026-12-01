@@ -176,6 +176,36 @@ round.state = 'QC_PASSED'
 check('passed QC guides sending samples to the buyer', () =>
   assert.equal(sampleFlow(request).title, 'Send the samples to the buyer')
 )
+{
+  // Every material accounted for: the costs can be final before the samples go.
+  const m0 = round.materials[0]
+  const saved = m0.usedQty
+  m0.usedQty = String(+m0.issuedQty - +m0.returnedQty - +m0.wasteQty)
+  check('after QC the challan comes first, with its courier charge', () => {
+    const f = sampleFlow(request)
+    assert.deepEqual([f.section, f.title], ['Buyer review', 'Send the samples to the buyer'])
+    assert.doesNotMatch(f.description, /finalise/i)
+  })
+  round.state = 'SUBMITTED'
+  check('once the challan is made, the next step suggests finalising the costs before they leave', () => {
+    const f = sampleFlow(request)
+    assert.equal(f.section, 'Buyer review')
+    assert.match(f.description, /finalise the costs/i)
+    assert.match(f.description, /final, not provisional/)
+    request.costFinalisedAt = '2026-12-01'
+    assert.doesNotMatch(sampleFlow(request).description, /finalise the costs/i)
+    request.costFinalisedAt = null
+  })
+  round.state = 'CHANGES_REQUIRED'
+  check('a new round after finalised costs says to reopen them first', () => {
+    request.costFinalisedAt = '2026-12-01'
+    assert.match(sampleFlow(request).description, /Reopen the costs/)
+    request.costFinalisedAt = null
+    assert.doesNotMatch(sampleFlow(request).description, /Reopen the costs/)
+  })
+  round.state = 'QC_PASSED'
+  m0.usedQty = saved
+}
 round.state = 'SUBMITTED'
 check('pending buyer review has a waiting status', () =>
   assert.equal(sampleFlow(request).steps.find((s) => s.key === 'Buyer review').status, 'Waiting')
@@ -2337,7 +2367,8 @@ check('leftovers are closed out once the buyer has decided or the request is can
   assert.deepEqual([f.section, f.title], ['Materials', 'Close out what is left in the sample store'])
   assert.match(flow.finaliseBlocker({ rounds: [approved], cancelledAt: null, pool }), /^Round 1 is still being made/)
   const made = { ...approved, stages: [{ id: 'cut', sequence: 1, name: 'Cutting', execution: 'IN_HOUSE', wholeStep: true, doneQty: 2, rejectedQty: 0, completedAt: '2026-11-20' }] }
-  assert.match(flow.finaliseBlocker({ rounds: [made], cancelledAt: null, pool }), /^Close out what is left/)
+  // A leftover in the sample store does not stop the costs being finalised: it is not counted.
+  assert.equal(flow.finaliseBlocker({ rounds: [made], cancelledAt: null, pool }), '')
   assert.equal(flow.finaliseBlocker({ rounds: [made], cancelledAt: null, pool: null }), '')
   assert.match(flow.finaliseBlocker({ rounds: [{ ...made, state: 'DRAFT' }], cancelledAt: null, pool: null }), /still being prepared/)
   // Cancelled: costed as it stopped, held material still accounted for first.
@@ -2426,5 +2457,79 @@ check('a reason is asked only when more is ordered than the sample still needs',
   assert.equal(lines.needsOverReason(2.0004, 2), false)
   assert.equal(lines.needsOverReason(2.001, 2), true)
   assert.equal(lines.needsOverReason(6, 5), true)
+})
+// ── Material from our own stores (1 Dec 2026) ───────────────────────────────
+check('a material can come from our store', () => {
+  assert.deepEqual([...shared.SAMPLE_MATERIAL_SOURCES], ['PURCHASE', 'BUYER_SUPPLIED', 'STORE'])
+  assert.equal(shared.SAMPLE_MATERIAL_SOURCE_LABEL.STORE, 'From our store')
+})
+check('store material is costed at what the store issued it at', () => {
+  const cost = require('../packages/shared/src/sampleCost.ts')
+  const sheet = cost.sampleCostSheet({
+    id: 'req',
+    number: 'SMP-9',
+    title: 'Shirt',
+    customer: { name: 'Buyer' },
+    buyerStyleRef: null,
+    style: null,
+    rounds: [
+      {
+        id: 'r1',
+        revision: 1,
+        state: 'QC_PASSED',
+        specification: { milestone: 'Proto', colours: [{ colour: 'White', sizes: [{ sizeId: 'm', qty: 2 }] }] },
+        stages: [
+          { id: 'cut', sequence: 1, name: 'Cutting', execution: 'IN_HOUSE', departmentId: null, wholeStep: true, doneQty: 2, rejectedQty: 0, completedAt: '2026-12-01', labourAmount: '0' },
+        ],
+        jobWorks: [],
+        dispatches: [],
+        materials: [
+          // Taken from a main store at ₹75; the same fabric was also bought for this request at ₹100.
+          { id: 'm1', itemId: 'fab', component: 'Body', colour: null, source: 'STORE', usedQty: '2', wasteQty: '0', issuedQty: '2', issuedValue: '150', item: { code: 'fab', name: 'fab', uom: { symbol: 'm' } } },
+        ],
+      },
+    ],
+    charges: [],
+    orders: [{ itemId: 'fab', qty: 2, receivedQty: 2, amount: 200 }],
+  })
+  const line = sheet.rounds[0].materials[0]
+  assert.equal(line.basis, 'STORE')
+  assert.equal(line.rate, 75)
+  assert.equal(line.amount, 150)
+})
+check('an old spec keeps its sources', () => {
+  const spec = shared.normaliseSpec({
+    colours: [{ colour: 'White', sizes: [{ sizeId: 'm', qty: 1 }] }],
+    materials: [
+      { itemId: 'a', source: 'PURCHASE' },
+      { itemId: 'b', source: 'BUYER_SUPPLIED' },
+      { itemId: 'c', source: 'STORE' },
+      { itemId: 'd', source: 'SOMETHING_ELSE' },
+    ],
+  })
+  assert.deepEqual(
+    spec.materials.map((m) => m.source),
+    ['PURCHASE', 'BUYER_SUPPLIED', 'STORE', 'PURCHASE']
+  )
+})
+check('a store line is capped by its plan', () => {
+  const line = { source: 'STORE', itemId: 'fab', plannedQty: '5', issuedQty: '2', returnedQty: '0.5' }
+  assert.equal(flow.issueCap({ pool: null }, line, 'main-store'), 3.5)
+  assert.equal(flow.issueCap({ pool: null }, { ...line, issuedQty: '5', returnedQty: '0' }, 'main-store'), 0)
+})
+check('a store line issues again from its main store', () => {
+  const released = { state: 'RELEASED', stages: [], handover: null }
+  const line = {
+    id: 's1', itemId: 'fab', source: 'STORE', plannedQty: '5', issuedQty: '2', returnedQty: '0', usedQty: '0', wasteQty: '0',
+    warehouseId: 'main', warehouse: { id: 'main', name: 'Main Store', purpose: 'GENERAL' }, waivedAt: null,
+  }
+  assert.deepEqual(flow.materialActions(released, line).kinds, ['ISSUE', 'USE', 'WASTE', 'RETURN'])
+  // An old bought line tied to a general store still returns there first.
+  assert.deepEqual(flow.materialActions(released, { ...line, source: 'PURCHASE' }).kinds, ['USE', 'WASTE', 'RETURN'])
+})
+check('a store line needs nothing bought', () => {
+  const s = flow.lineSourcing({ source: 'STORE', itemId: 'fab', plannedQty: '2', issuedQty: '0', orders: [] })
+  assert.deepEqual([s.status, s.toBuy], ['STORE', 0])
+  assert.equal(flow.SOURCING_STATUS_LABEL.STORE, 'From our store')
 })
 console.log(`${passed} Sampling UI workflow checks passed.`)
