@@ -73,6 +73,18 @@ export function VariantPicker({
     )
   }
   if (params === null) return <div className="form-readout text-muted-foreground min-h-[2.625rem] text-sm">Loading its colours and sizes…</div>
+  // A fabric or thread whose category has no colours set up yet.
+  if (params.length === 0) {
+    return (
+      <div className="form-readout min-h-[2.625rem] flex-wrap text-sm">
+        No colours are set up for this category yet.{' '}
+        <Link href="/masters/item-categories?group=raw" className="text-primary hover:underline" target="_blank">
+          Choose Colour for it on Item Categories
+        </Link>
+        , then pick its colours here.
+      </div>
+    )
+  }
 
   const ticked: Ticked = value && typeof value === 'object' ? (value as Ticked) : {}
   const toggle = (parameterId: string, valueId: string) => {

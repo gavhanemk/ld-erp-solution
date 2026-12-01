@@ -11,7 +11,8 @@ From 30 Nov 2026, one item can come in many colours and sizes, each kept as its 
    - A value on variants can be switched off but not deleted; a value never used can be deleted.
    - **Add a parameter** (Width, GSM, Count…) adds another tile; tick it for a category on Item Categories.
 2. **Masters → Item Categories** (Raw Materials only).
-   - In a sub-category's **Colours & sizes** column, choose what its items come in. For example: Buttons & Fasteners in Colour and Size, Fabric in Colour.
+   - In a sub-category's **Colours & sizes** column, choose what its items come in. For example: Buttons & Fasteners in Colour and Size, Fabric and Thread in Colour.
+   - A new fabric or thread picks its colour here, never in a typed Colour box. If its category has no colours set yet, the New Item form says so and links here. Fabric and thread items saved earlier with a typed colour keep that box when edited.
    - **Colours & sizes for all**, in the Raw Materials heading, sets them for every sub-category that has none of its own. Such a sub-category shows them as "Colour, Size (all)".
    - Finished goods take their colours and sizes from their style, and fixed assets are tagged one by one, so neither has this setting.
 

@@ -1,6 +1,6 @@
 import type { FormField } from '@/components/masters/MasterFormDialog'
 import { VariantPicker } from '@/components/masters/VariantPicker'
-import { typedColourBox } from '@/components/masters/itemFormFields'
+import { comesInAColour, typedColourBox } from '@/components/masters/itemFormFields'
 
 /*
  * The item form's Colours & sizes (1 Dec 2026), for Masters → Items and Item
@@ -20,6 +20,8 @@ function comesInColoursOrSizes(v: Record<string, unknown>, rows: Rows) {
   if (v.group !== 'RAW_MATERIALS') return false
   // One colour place on the form: an item kept with its colour typed shows that box instead.
   if (typedColourBox(v, rows)) return false
+  // A new fabric or thread always shows it: where its category has no colours set up yet, it says where to set them.
+  if (!v.code && comesInAColour(v, rows)) return true
   const cats = [...(rows.subCategoryId ?? []), ...(rows.mainCategoryId ?? [])]
   const has = (id: unknown) => {
     const params = cats.find((c) => c.id === id)?.parameters

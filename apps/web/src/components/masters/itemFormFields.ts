@@ -39,28 +39,20 @@ const hasTicks = (t: unknown) => Boolean(t && typeof t === 'object' && Object.va
 type Rows = Record<string, Record<string, unknown>[]>
 /** An item already saved: its code is on the form, which a new one never has. */
 const editing = (v: Record<string, unknown>) => Boolean(v.code)
+/** Fabric and thread: always bought in a colour. */
+export const comesInAColour = (v: Record<string, unknown>, rows: Rows) => isFabric(v, rows) || isThread(v, rows)
 /**
- * Whether the category picked offers colours from the Parameter Master (its
- * own setting, else its main category's): then the Colours & sizes panel is
- * where a new item's colours are chosen, and the typed Colour box steps aside.
- */
-function colourOffered(v: Record<string, unknown>, rows: Rows) {
-  const cats = [...(rows.subCategoryId ?? []), ...(rows.mainCategoryId ?? [])]
-  const codes = (id: unknown) => ((cats.find((c) => c.id === id)?.parameters as Array<{ parameter?: { code?: string } }> | undefined) ?? []).map((p) => p.parameter?.code)
-  const own = v.subCategoryId ? codes(v.subCategoryId) : []
-  return (own.length ? own : codes(v.mainCategoryId)).includes('COLOUR')
-}
-/**
- * The typed Colour box of a fabric or thread, set up one colour per item: one
- * colour box on the form, never two. Not for a new item whose category offers
- * colours (the Colours & sizes panel takes them), nor for an item with variants
- * or a variant (their colours are in the Variants window). An item saved with a
- * typed colour keeps the box, so its colour can still be seen and changed.
+ * The typed Colour box, kept only for a fabric or thread saved with its colour
+ * typed in, before colours were picked from the Parameter Master: its colour
+ * can still be seen and changed. A new one picks its colours under Colours &
+ * sizes, like every other material (the owner, 1 Dec 2026), so the form has
+ * one colour place, never two. Not for an item with variants or a variant:
+ * their colours are in the Variants window.
  */
 export function typedColourBox(v: Record<string, unknown>, rows: Rows) {
-  if (!(isFabric(v, rows) || isThread(v, rows))) return false
+  if (!comesInAColour(v, rows)) return false
   if (hasTicks(v.variantValues) || v.isVariant || v.hasVariants) return false
-  return editing(v) || !colourOffered(v, rows)
+  return editing(v)
 }
 
 /*
