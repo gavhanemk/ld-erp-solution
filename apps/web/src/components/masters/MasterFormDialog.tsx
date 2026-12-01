@@ -174,6 +174,13 @@ export interface FormField {
    * picked is a Fabric one.
    */
   showIf?: (values: Record<string, unknown>, rows: Record<string, Record<string, unknown>[]>) => boolean
+  /**
+   * A field hidden by `showIf` is sent as null, to clear it. While this says
+   * so, it is only out of sight and its value is sent as it is: an old fabric's
+   * typed colour, shown read-only beside its colours instead, is never cleared
+   * by a box the person could not see.
+   */
+  sendWhenHidden?: (values: Record<string, unknown>, rows: Record<string, Record<string, unknown>[]>) => boolean
   /** Shown in place of "Select..." when a filtered list has nothing in it. */
   emptyLabel?: string
   /** Likewise, worked out from the form: "Pick the Category first" until the list can be filtered. */
@@ -679,7 +686,7 @@ export function MasterFormDialog<T extends { id: string }>({
       // leaving it out would let the server keep whatever it held before the
       // field was hidden, which is exactly the stale value hiding it was
       // meant to clear.
-      if (f.showIf && !f.showIf(values, remoteRows)) {
+      if (f.showIf && !f.showIf(values, remoteRows) && !f.sendWhenHidden?.(values, remoteRows)) {
         payload[f.name] = null
         continue
       }

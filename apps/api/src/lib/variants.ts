@@ -253,6 +253,38 @@ export async function openDocumentsOn(db: Db, itemId: string): Promise<string[]>
 }
 
 /**
+ * Refuses to make a parent of an item with no variants yet that already moved
+ * stock, was ordered, is on a BOM or is on a document not finished yet: those
+ * would belong to no colour or size. makeVariants checks it; so does an item's
+ * edit with colours ticked, before the edit is saved, so a refusal leaves the
+ * item just as it was.
+ */
+export async function assertCanBecomeParent(db: Db, item: { id: string; code: string }) {
+  const [moved, ordered, bom] = await Promise.all([
+    db.stockLedger.count({ where: { itemId: item.id } }),
+    db.purchaseOrderLine.count({ where: { itemId: item.id } }),
+    db.bOMLine.count({ where: { componentItemId: item.id } }),
+  ])
+  if (moved || ordered || bom) {
+    const why = [moved && 'stock entries', ordered && 'purchase order lines', bom && 'BOM lines'].filter(Boolean).join(', ')
+    throw new AppError(
+      `${item.code} already has ${why} of its own, so it can't become a parent: they would belong to no colour or size. Set up a new item for its colours and sizes.`,
+      409,
+      'PARENT_IN_USE',
+    )
+  }
+  const open = await openDocumentsOn(db, item.id)
+  if (open.length) {
+    const named = open.slice(0, 6).join(', ') + (open.length > 6 ? ` and ${open.length - 6} more` : '')
+    throw new AppError(
+      `${item.code} is on ${open.length === 1 ? 'a document' : 'documents'} not finished yet: ${named}. ${open.length === 1 ? 'It' : 'They'} would be left on no colour or size. Finish, cancel or close ${open.length === 1 ? 'it' : 'them'} first, or set up a new item for its colours and sizes.`,
+      409,
+      'PARENT_ON_OPEN_DOCUMENTS',
+    )
+  }
+}
+
+/**
  * Makes a parent's variants: one for each combination of the values ticked
  * (two colours × three sizes = six), skipping any it already has. All of
  * them or none: one transaction. Each takes the parent's name, unit, HSN,
@@ -303,30 +335,7 @@ export async function makeVariants(parentId: string, ticked: Record<string, stri
       })
 
       // An item that already moved stock as itself would leave that stock under no colour or size.
-      if (!existing.length) {
-        const [moved, ordered, bom] = await Promise.all([
-          tx.stockLedger.count({ where: { itemId: parentId } }),
-          tx.purchaseOrderLine.count({ where: { itemId: parentId } }),
-          tx.bOMLine.count({ where: { componentItemId: parentId } }),
-        ])
-        if (moved || ordered || bom) {
-          const why = [moved && 'stock entries', ordered && 'purchase order lines', bom && 'BOM lines'].filter(Boolean).join(', ')
-          throw new AppError(
-            `${parent.code} already has ${why} of its own, so it can't become a parent: they would belong to no colour or size. Set up a new item for its colours and sizes.`,
-            409,
-            'PARENT_IN_USE',
-          )
-        }
-        const open = await openDocumentsOn(tx, parentId)
-        if (open.length) {
-          const named = open.slice(0, 6).join(', ') + (open.length > 6 ? ` and ${open.length - 6} more` : '')
-          throw new AppError(
-            `${parent.code} is on ${open.length === 1 ? 'a document' : 'documents'} not finished yet: ${named}. ${open.length === 1 ? 'It' : 'They'} would be left on no colour or size. Finish, cancel or close ${open.length === 1 ? 'it' : 'them'} first, or set up a new item for its colours and sizes.`,
-            409,
-            'PARENT_ON_OPEN_DOCUMENTS',
-          )
-        }
-      }
+      if (!existing.length) await assertCanBecomeParent(tx, { id: parentId, code: parent.code })
 
       // Every combination: two colours × three sizes is six.
       let combos: Array<Array<{ parameter: ParameterWithValues; value: ParameterWithValues['values'][number] }>> = [[]]

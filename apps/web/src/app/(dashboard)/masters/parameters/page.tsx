@@ -211,6 +211,8 @@ export default function ParametersPage() {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         {/* The categories named short; every one of them in the tooltip. */}
         <p className="text-muted-foreground min-w-0 flex-1 text-xs" title={open.categories.length > SHOWN ? listed(open.categories.map((c) => c.name)) : undefined}>
+          {/* One shared list, not one per category (the owner, 1 Dec 2026). */}
+          {`One list for every category: each category set to use ${open.name.toLowerCase()} picks from it (set on Item Categories). `}
           {open.categories.length
             ? `${open.name} is ticked on ${listedShort(open.categories.map((c) => c.name))}. `
             : `No category uses ${open.name.toLowerCase()} yet. `}
