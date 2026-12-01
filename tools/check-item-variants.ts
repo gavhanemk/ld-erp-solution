@@ -156,8 +156,8 @@ async function main() {
   // ── Protections ──
   const strip = await call('PATCH', `/masters/item-categories/${cat.id}/parameters`, { parameterIds: [colour.id] })
   check("a category's parameter its variants use cannot be taken away", strip.status === 409, strip.body?.message)
-  const usedValue = await call('DELETE', `/masters/parameter-values/${c1.id}`)
-  check('a value on variants is kept (switch it off instead)', usedValue.status === 409, usedValue.body?.message)
+  const usedValue = await call('DELETE', `/masters/parameter-values/${c1.id}?permanent=true`)
+  check('a value on variants cannot be deleted (switch it off instead)', usedValue.status === 409, usedValue.body?.message)
   const plainRes = await call('POST', '/masters/items', { name: `ZZTEST Plain Button ${run}`, uomId: uom!.id, categoryId: cat.id })
   await stockIn(plainRes.body?.data?.id, 5)
   const late = await call('POST', `/masters/items/${plainRes.body?.data?.id}/variants`, { values: { [colour.id]: [c2.id], [size.id]: [s2.id] } })

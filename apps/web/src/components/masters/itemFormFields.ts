@@ -37,8 +37,6 @@ const isThread = (v: Record<string, unknown>, rows: Record<string, Record<string
 const hasTicks = (t: unknown) => Boolean(t && typeof t === 'object' && Object.values(t as Record<string, unknown[]>).some((ids) => Array.isArray(ids) && ids.length > 0))
 
 type Rows = Record<string, Record<string, unknown>[]>
-/** A category has been picked: until then the form asks only what every item has (2 Dec 2026). */
-const categoryPicked = (v: Record<string, unknown>) => Boolean(v.mainCategoryId || v.subCategoryId)
 /** An item already saved: its code is on the form, which a new one never has. */
 const editing = (v: Record<string, unknown>) => Boolean(v.code)
 /**
@@ -158,8 +156,8 @@ export const itemFormFields: FormField[] = [
     emptyLabel: 'None under this category',
     mustFill: 'ifOptions',
     resets: ['variantValues'],
-    // Asked once the category above is picked: its list comes from it.
-    showIf: (v) => Boolean(v.mainCategoryId),
+    // Always on the form; its list comes from the Category, so it says to pick that first.
+    emptyLabelFor: (v) => (v.mainCategoryId ? undefined : 'Pick the Category first'),
     optionsFrom: {
       resource: 'item-categories',
       filter: (row, values) => Boolean(values.mainCategoryId) && row.parentId === values.mainCategoryId,
@@ -270,7 +268,7 @@ export const itemFormFields: FormField[] = [
     ],
     noneLabel: 'As the category says',
     section: 'Costing & Stock',
-    showIf: (v) => categoryPicked(v) && v.group !== 'FINISHED_GOODS',
+    showIf: (v) => v.group !== 'FINISHED_GOODS',
     help: 'What one stickered package of it is',
   },
   {
@@ -279,7 +277,7 @@ export const itemFormFields: FormField[] = [
     type: 'number',
     section: 'Costing & Stock',
     placeholder: '100',
-    showIf: (v) => categoryPicked(v) && v.group !== 'FINISHED_GOODS',
+    showIf: (v) => v.group !== 'FINISHED_GOODS',
     help: 'Empty: a sticker per roll or box, else one for the lot',
   },
   // What is inside one unit, so a sticker on a box says how many pieces.
@@ -289,7 +287,7 @@ export const itemFormFields: FormField[] = [
     type: 'number',
     section: 'Costing & Stock',
     placeholder: '144',
-    showIf: (v) => categoryPicked(v) && v.group !== 'FINISHED_GOODS',
+    showIf: (v) => v.group !== 'FINISHED_GOODS',
     help: 'A box of 144 buttons: 144. Printed on its stickers',
   },
   {
@@ -298,7 +296,7 @@ export const itemFormFields: FormField[] = [
     type: 'text',
     section: 'Costing & Stock',
     placeholder: 'pcs',
-    showIf: (v) => categoryPicked(v) && v.group !== 'FINISHED_GOODS',
+    showIf: (v) => v.group !== 'FINISHED_GOODS',
     help: 'pcs, m, gross… Empty means pcs',
   },
   // Two stickers on every carton (one each side): copies of each of its stickers.
@@ -317,7 +315,7 @@ export const itemFormFields: FormField[] = [
     ],
     nullWhenEmpty: true,
     initial: (r) => (r.labelCopies == null ? '' : String(r.labelCopies)),
-    showIf: (v) => categoryPicked(v) && v.group !== 'FINISHED_GOODS',
+    showIf: (v) => v.group !== 'FINISHED_GOODS',
     help: 'How many copies of each of its stickers print',
   },
   // Whether 2.5 of it can be asked for, issued or bought; normally its unit decides.
@@ -330,7 +328,7 @@ export const itemFormFields: FormField[] = [
     options: QTY_PLACES_OPTIONS,
     nullWhenEmpty: true,
     initial: (r) => (r.decimalPlaces == null ? '' : String(r.decimalPlaces)),
-    showIf: (v) => categoryPicked(v) && v.group !== 'FINISHED_GOODS',
+    showIf: (v) => v.group !== 'FINISHED_GOODS',
     help: 'Leave as its unit unless this one item is counted differently',
   },
   { name: 'isActive', label: 'Active', type: 'checkbox', placeholder: 'Available for new documents' },

@@ -64,6 +64,8 @@ const RESOURCE_ICONS: Record<string, LucideIcon> = {
   departments: Building2,
   brands: Tag,
   uoms: Scale,
+  parameters: Layers,
+  'parameter-values': Palette,
 }
 
 /** Each panel's icon, by the section name the screens already give their fields. */
@@ -174,6 +176,8 @@ export interface FormField {
   showIf?: (values: Record<string, unknown>, rows: Record<string, Record<string, unknown>[]>) => boolean
   /** Shown in place of "Select..." when a filtered list has nothing in it. */
   emptyLabel?: string
+  /** Likewise, worked out from the form: "Pick the Category first" until the list can be filtered. */
+  emptyLabelFor?: (values: Record<string, unknown>) => string | undefined
   /** What the empty choice of a select says, in place of "Select...": "None — this is a main category". */
   noneLabel?: string
   /** Value to open an edit with, when it is not simply the record's own field. */
@@ -958,6 +962,7 @@ export function MasterFormDialog<T extends { id: string }>({
                       ...f,
                       label: f.labelFor?.(values) ?? f.label,
                       help: f.helpFor?.(values) ?? f.help,
+                      emptyLabel: f.emptyLabelFor?.(values) ?? f.emptyLabel,
                     }}
                     readout={
                       f.type === 'custom'

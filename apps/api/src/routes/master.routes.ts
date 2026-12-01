@@ -887,46 +887,66 @@ router.post('/parameters/:id/values', requirePermission(MODULE, 'create'), async
   res.status(201).json({ success: true, message: `${made.name} (${made.code}) added to ${parameter.name}.`, data: made })
 })
 
-/**
- * A value edited. A new name shows on the variants made with it; a new code
- * is for variants made from now on — the codes already given out stay, as a
- * code is quoted on papers that are already printed.
+/*
+ * The values of each parameter as a master list (1 Dec 2026), for the
+ * Parameters page: searched, sorted and paged like every other master, added
+ * and edited in the standard form, switched off rather than deleted while
+ * variants carry them.
+ *
+ * A new name shows on the variants made with it; a new code is for variants
+ * made from now on — the codes already given out stay, as a code is quoted on
+ * papers that are already printed. A value never used can be deleted; one
+ * that variants carry stays, switched off, so their history keeps it.
  */
-router.patch('/parameter-values/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
-  const body = valueBody.partial().extend({ isActive: z.boolean().optional() }).parse(req.body ?? {})
-  const before = await prisma.parameterValue.findUnique({ where: { id: req.params.id }, include: { parameter: { select: { name: true } } } })
-  if (!before) throw new AppError('That value does not exist.', 404, 'NOT_FOUND')
-  const code = body.code?.toUpperCase()
-  if (body.name || code) {
-    const clash = await prisma.parameterValue.findFirst({
-      where: {
-        parameterId: before.parameterId,
-        NOT: { id: before.id },
-        OR: [...(body.name ? [{ name: { equals: body.name, mode: 'insensitive' as const } }] : []), ...(code ? [{ code: { equals: code, mode: 'insensitive' as const } }] : [])],
-      },
-    })
-    if (clash) throw new AppError(`${before.parameter.name} has ${clash.name} (${clash.code}) already.`, 409, 'DUPLICATE')
-  }
-  const after = await prisma.parameterValue.update({
-    where: { id: before.id },
-    data: { ...(body.name ? { name: body.name } : {}), ...(code ? { code } : {}), ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {}), ...(body.isActive !== undefined ? { isActive: body.isActive } : {}) },
+const valueClash = async (parameterId: string, field: 'name' | 'code', value: string, exceptId?: string) => {
+  const clash = await prisma.parameterValue.findFirst({
+    where: { parameterId, [field]: { equals: value, mode: 'insensitive' }, ...(exceptId ? { NOT: { id: exceptId } } : {}) },
+    include: { parameter: { select: { name: true } } },
   })
-  if (body.name && body.name !== before.name) await followValueName(prisma, after.id)
-  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ParameterValue', entityId: after.id, before, after })
-  res.json({ success: true, message: `${after.name} saved.`, data: after })
-})
-
-/** A value never used is removed; one that variants carry is switched off instead, so their history keeps it. */
-router.delete('/parameter-values/:id', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res) => {
-  const before = await prisma.parameterValue.findUnique({ where: { id: req.params.id }, include: { _count: { select: { items: true } } } })
-  if (!before) throw new AppError('That value does not exist.', 404, 'NOT_FOUND')
-  if (before._count.items) {
-    throw new AppError(`${before.name} is on ${before._count.items} variants, so it stays. Switch it off to stop offering it.`, 409, 'VALUE_IN_USE')
+  if (clash) {
+    const off = clash.isActive ? '' : ' (switched off: edit it and tick Active to use it again)'
+    throw new ZodError([{ code: 'custom', path: [field], message: `${clash.parameter.name} has ${clash.name} (${clash.code}) already${off}.` }])
   }
-  await prisma.parameterValue.delete({ where: { id: before.id } })
-  await writeAuditLog(req, { module: MODULE, action: 'DELETE', entityType: 'ParameterValue', entityId: before.id, before })
-  res.json({ success: true, message: `${before.name} removed.` })
-})
+}
+
+router.use(
+  '/parameter-values',
+  crudRouter({
+    model: 'parameterValue',
+    module: MODULE,
+    entityType: 'ParameterValue',
+    createSchema: valueBody.extend({ parameterId: z.string().min(1, 'Pick the parameter'), isActive: z.boolean().optional() }),
+    updateSchema: valueBody.partial().extend({ parameterId: z.string().optional(), isActive: z.boolean().optional() }),
+    searchFields: ['name', 'code'],
+    sortableFields: ['sortOrder', 'name', 'code', 'createdAt'],
+    defaultSort: { field: 'sortOrder', order: 'asc' },
+    filters: { parameterId: { where: (v) => ({ parameterId: { in: v } }) } },
+    include: { _count: { select: { items: true } } },
+    // A value variants carry is never deleted: switched off, they keep it.
+    permanentDelete: { items: { one: 'variant', many: 'variants', then: 'refuse' } },
+    beforeSave: async (data, before) => {
+      const parameterId = String(before?.parameterId ?? data.parameterId ?? '')
+      if (before && data.parameterId && data.parameterId !== before.parameterId) {
+        throw new ZodError([{ code: 'custom', path: ['parameterId'], message: 'A value stays with its parameter. Add it to the other one as a new value instead.' }])
+      }
+      const parameter = await prisma.parameter.findUnique({ where: { id: parameterId }, include: { _count: { select: { values: true } } } })
+      if (!parameter) throw new ZodError([{ code: 'custom', path: ['parameterId'], message: 'Pick the parameter' }])
+      const out: Record<string, unknown> = { ...data }
+      delete out.parameterId
+      if (typeof out.code === 'string') out.code = out.code.toUpperCase()
+      if (typeof out.name === 'string' && (!before || out.name.toLowerCase() !== String(before.name).toLowerCase())) await valueClash(parameterId, 'name', out.name, before?.id as string | undefined)
+      if (typeof out.code === 'string' && (!before || out.code !== String(before.code).toUpperCase())) await valueClash(parameterId, 'code', out.code, before?.id as string | undefined)
+      if (!before) {
+        out.parameterId = parameterId
+        if (out.sortOrder === undefined) out.sortOrder = (parameter._count.values + 1) * 10
+      }
+      return { data: out }
+    },
+    afterSave: async (saved, _input, before) => {
+      if (before && saved.name !== before.name) await followValueName(prisma, saved.id)
+    },
+  }),
+)
 
 /** The parameters a category's items come in: its own, and what it takes from its main category. */
 router.get('/item-categories/:id/parameters', requirePermission(MODULE, 'view'), async (req, res) => {

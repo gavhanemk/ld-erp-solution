@@ -1,8 +1,12 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
-import { AlertCircle, CheckCircle2, Palette, Plus, Ruler, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import Link from 'next/link'
+import { AlertCircle, Palette, Plus, Ruler, Settings2, SlidersHorizontal } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
+import { cn } from '@/lib/utils'
+import { ActiveBadge, MasterTable, type Column } from '@/components/masters/MasterTable'
+import { MasterFormDialog, type FormField } from '@/components/masters/MasterFormDialog'
 
 /**
  * The Parameter Master (30 Nov 2026): the colours and sizes items come in,
@@ -12,46 +16,125 @@ import { api, ApiError, can } from '@/lib/api'
  * Each value has a short code that goes into its variants' codes
  * (BUT-005/BK-24L). Which parameters a category's items take is set on Item
  * Categories; the variants themselves are made on each item.
+ *
+ * Laid out like every other master (1 Dec 2026): one tile per parameter, and
+ * its values in the standard list, searched, sorted and edited in the
+ * standard form.
  */
 
-interface Value {
-  id: string
-  name: string
-  code: string
-  sortOrder: number
-  isActive: boolean
-  /** How many variants carry it. */
-  items: number
-}
 interface Parameter {
   id: string
   name: string
   code: string
   isActive: boolean
   categories: Array<{ id: string; name: string }>
-  values: Value[]
+  values: Array<{ id: string; isActive: boolean }>
+}
+interface Value {
+  id: string
+  parameterId: string
+  name: string
+  code: string
+  sortOrder: number
+  isActive: boolean
+  /** How many variants carry it. */
+  _count?: { items?: number }
 }
 
 const ICON: Record<string, typeof Palette> = { COLOUR: Palette, SIZE: Ruler }
+const EXAMPLE: Record<string, { name: string; code: string }> = { COLOUR: { name: 'Black', code: 'BK' }, SIZE: { name: '24L', code: '24L' } }
+
+/** Fabric, Buttons & Fasteners and Trims & Accessories */
+const listed = (names: string[]) => (names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`)
+
+const parameterFields: FormField[] = [
+  { name: 'name', label: 'Name', required: true, placeholder: 'Width', help: 'What items come in: Width, GSM, Count' },
+  {
+    name: 'code',
+    label: 'Code',
+    required: true,
+    uppercase: true,
+    placeholder: 'WIDTH',
+    help: 'Letters and numbers, one word',
+  },
+]
+
+function valueFields(open: Parameter, parameters: Parameter[]): FormField[] {
+  const eg = EXAMPLE[open.code] ?? { name: '58 inch', code: '58' }
+  return [
+    {
+      name: 'parameterId',
+      label: 'Parameter',
+      type: 'select',
+      required: true,
+      options: parameters.map((p) => ({ value: p.id, label: p.name })),
+      valueForNew: open.id,
+      help: 'The list it belongs to',
+    },
+    {
+      name: 'name',
+      label: `${open.name} Name`,
+      required: true,
+      placeholder: eg.name,
+      help: 'As it reads on items, orders and stickers',
+    },
+    {
+      name: 'code',
+      label: 'Short Code',
+      required: true,
+      uppercase: true,
+      placeholder: eg.code,
+      help: `Goes into each variant's code: BUT-005/${eg.code}. Letters, numbers and a dot`,
+    },
+    {
+      name: 'sortOrder',
+      label: 'Order in Lists',
+      type: 'number',
+      placeholder: '10',
+      help: 'Smaller comes first. Left empty, it goes last',
+    },
+    {
+      name: 'isActive',
+      label: 'Active',
+      type: 'checkbox',
+      placeholder: "Offered when an item's colours and sizes are ticked",
+    },
+  ]
+}
+
+function columnsFor(open: Parameter): Column<Value>[] {
+  return [
+    { key: 'name', header: open.name, sortable: true, className: 'font-medium' },
+    {
+      key: 'code',
+      header: 'Short Code',
+      sortable: true,
+      render: (v) => <span className="bg-secondary border-border rounded border px-1.5 py-0.5 font-mono text-xs">{v.code}</span>,
+    },
+    { key: 'sortOrder', header: 'Order', sortable: true, align: 'right', render: (v) => <span className="text-muted-foreground tabular-nums">{v.sortOrder}</span> },
+    // Before a value is switched off, how many variants carry it.
+    {
+      key: 'items',
+      header: 'Variants',
+      align: 'right',
+      render: (v) => (v._count?.items ? <span className="tabular-nums">{v._count.items}</span> : <span className="text-muted-foreground">—</span>),
+    },
+    { key: 'isActive', header: 'Status', render: (v) => <ActiveBadge isActive={v.isActive} /> },
+  ]
+}
 
 export default function ParametersPage() {
   const [parameters, setParameters] = useState<Parameter[]>([])
   const [openId, setOpenId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [message, setMessage] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [draft, setDraft] = useState({ name: '', code: '' })
-  const [newParam, setNewParam] = useState<{ name: string; code: string } | null>(null)
-  const [editing, setEditing] = useState<{ id: string; name: string; code: string } | null>(null)
-  const mayAdd = can('masters', 'create')
-  const mayEdit = can('masters', 'edit')
-  const mayDelete = can('masters', 'delete')
+  const [adding, setAdding] = useState(false)
 
   const load = useCallback(async () => {
     try {
       const r = await api.get<{ data: Parameter[] }>('/masters/parameters')
       setParameters(r.data)
-      setOpenId((id) => id ?? r.data[0]?.id ?? null)
+      setOpenId((id) => (id && r.data.some((p) => p.id === id) ? id : (r.data[0]?.id ?? null)))
+      setError(null)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not load the parameters. Is the API running?')
     }
@@ -59,247 +142,120 @@ export default function ParametersPage() {
   useEffect(() => {
     void load()
   }, [load])
-  useEffect(() => {
-    if (!message) return
-    const t = setTimeout(() => setMessage(null), 5000)
-    return () => clearTimeout(t)
-  }, [message])
 
   const open = parameters.find((p) => p.id === openId) ?? null
-  const act = async (run: () => Promise<{ message?: string }>) => {
-    setBusy(true)
-    setError(null)
-    try {
-      const r = await run()
-      if (r.message) setMessage(r.message)
-      await load()
-      return true
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'That could not be saved.')
-      return false
-    } finally {
-      setBusy(false)
-    }
-  }
+  const fields = useMemo(() => (open ? valueFields(open, parameters) : []), [open, parameters])
+  const columns = useMemo(() => (open ? columnsFor(open) : []), [open])
+  const filters = useMemo(() => ({ parameterId: openId ?? '' }), [openId])
 
-  const addValue = async () => {
-    if (!open) return
-    if (!draft.name.trim() || !draft.code.trim()) {
-      setError('Give the value a name and a short code.')
-      return
-    }
-    if (await act(() => api.post(`/masters/parameters/${open.id}/values`, draft))) setDraft({ name: '', code: '' })
-  }
-
-  return (
-    <div className="space-y-5">
-      <div className="page-header flex-wrap gap-3">
-        <div className="min-w-0">
+  if (!open) {
+    return (
+      <div className="space-y-5">
+        <div className="page-header">
           <h1 className="page-title">Parameters</h1>
-          <p className="page-subtitle">
-            The colours and sizes items come in. Pick from these when you make an item&rsquo;s variants; the short code goes into each variant&rsquo;s code.
-          </p>
         </div>
-        {mayAdd && !newParam && (
-          <button type="button" className="btn-ghost" onClick={() => setNewParam({ name: '', code: '' })}>
-            <Plus size={15} /> Add a parameter
-          </button>
+        {error ? (
+          <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3" role="alert">
+            <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
+            <p className="text-sm text-red-400">{error}</p>
+          </div>
+        ) : (
+          <div className="glass-card text-muted-foreground p-6 text-sm">Loading…</div>
         )}
       </div>
+    )
+  }
 
-      {error && (
-        <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3" role="alert">
-          <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
-          <p className="text-sm text-red-400">{error}</p>
-        </div>
-      )}
-      {message && (
-        <div className="border-primary/30 bg-primary/5 text-primary flex items-center gap-2 rounded-lg border px-3 py-2 text-sm">
-          <CheckCircle2 size={15} className="shrink-0" /> {message}
-        </div>
-      )}
-
-      {newParam && (
-        <div className="glass-card flex flex-wrap items-end gap-3 p-4">
-          <label className="min-w-48 flex-1 text-sm">
-            <span className="text-muted-foreground mb-1 block text-xs">Name</span>
-            <input className="form-input h-9 w-full" value={newParam.name} placeholder="Width" onChange={(e) => setNewParam({ ...newParam, name: e.target.value })} autoFocus />
-          </label>
-          <label className="w-40 text-sm">
-            <span className="text-muted-foreground mb-1 block text-xs">Code</span>
-            <input className="form-input h-9 w-full font-mono uppercase" value={newParam.code} placeholder="WIDTH" onChange={(e) => setNewParam({ ...newParam, code: e.target.value })} />
-          </label>
-          <button
-            type="button"
-            className="btn-primary h-9"
-            disabled={busy}
-            onClick={async () => {
-              if (await act(() => api.post('/masters/parameters', newParam))) setNewParam(null)
-            }}
-          >
-            Save
-          </button>
-          <button type="button" className="btn-ghost h-9" onClick={() => setNewParam(null)}>
-            Cancel
-          </button>
-        </div>
-      )}
-
-      {/* One tab per parameter: Colour, Size, and any added. */}
-      <div className="border-border overflow-x-auto border-b" role="tablist" aria-label="Parameters">
-        <div className="flex min-w-max gap-1">
-          {parameters.map((p) => {
-            const Icon = ICON[p.code] ?? SlidersHorizontal
-            const on = p.id === openId
-            return (
-              <button
-                key={p.id}
-                type="button"
-                role="tab"
-                aria-selected={on}
-                onClick={() => {
-                  setOpenId(p.id)
-                  setEditing(null)
-                }}
-                className={`-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm whitespace-nowrap ${on ? 'border-primary text-foreground font-medium' : 'text-muted-foreground hover:text-foreground border-transparent'}`}
-              >
-                <Icon size={14} /> {p.name}
-                <span className="text-muted-foreground text-xs">{p.values.filter((v) => v.isActive).length}</span>
-              </button>
-            )
-          })}
-        </div>
+  const tiles = (
+    <div className="glass-card space-y-4 p-4">
+      {/* One tile per parameter: Colour, Size, and any added. */}
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4" role="tablist" aria-label="Parameters">
+        {parameters.map((p) => {
+          const Icon = ICON[p.code] ?? SlidersHorizontal
+          const on = p.id === openId
+          const names = p.categories.map((c) => c.name)
+          return (
+            <button
+              key={p.id}
+              type="button"
+              role="tab"
+              aria-selected={on}
+              onClick={() => setOpenId(p.id)}
+              className={cn(
+                'flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors',
+                on ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary',
+              )}
+            >
+              <span className={cn('rounded-lg p-2', on ? 'bg-primary/15 text-primary' : 'bg-secondary text-muted-foreground')}>
+                <Icon size={18} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className={cn('block text-sm font-semibold', on ? 'text-primary' : 'text-foreground')}>{p.name}</span>
+                <span className="text-muted-foreground block truncate text-xs" title={names.join(', ')}>
+                  {names.length ? names.join(', ') : 'Not on any category yet'}
+                </span>
+              </span>
+              <span className={cn('text-lg font-semibold tabular-nums', on ? 'text-primary' : 'text-foreground')} title="Active values">
+                {p.values.filter((v) => v.isActive).length}
+              </span>
+            </button>
+          )
+        })}
       </div>
 
-      {open && (
-        <div className="space-y-3">
-          <p className="text-muted-foreground text-sm">
-            {open.categories.length
-              ? `Used by ${open.categories.map((c) => c.name).join(', ')} (set on Item Categories).`
-              : 'No category uses it yet: choose it for a category on Item Categories.'}
-          </p>
-
-          {mayAdd && (
-            <div className="glass-card flex flex-wrap items-end gap-3 p-4">
-              <label className="min-w-48 flex-1 text-sm">
-                <span className="text-muted-foreground mb-1 block text-xs">New {open.name.toLowerCase()}</span>
-                <input
-                  className="form-input h-9 w-full"
-                  value={draft.name}
-                  placeholder={open.code === 'SIZE' ? '24L' : 'Black'}
-                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                  onKeyDown={(e) => e.key === 'Enter' && e.ctrlKey && void addValue()}
-                />
-              </label>
-              <label className="w-36 text-sm">
-                <span className="text-muted-foreground mb-1 block text-xs">Short code</span>
-                <input
-                  className="form-input h-9 w-full font-mono uppercase"
-                  value={draft.code}
-                  placeholder={open.code === 'SIZE' ? '24L' : 'BK'}
-                  onChange={(e) => setDraft({ ...draft, code: e.target.value })}
-                />
-              </label>
-              <button type="button" className="btn-primary h-9" disabled={busy} onClick={() => void addValue()}>
-                <Plus size={14} /> Add
-              </button>
-            </div>
-          )}
-
-          <div className="glass-card overflow-x-auto p-0">
-            <table className="data-table w-full">
-              <thead>
-                <tr>
-                  <th className="text-left">{open.name}</th>
-                  <th className="text-left">Code</th>
-                  <th className="text-right">On variants</th>
-                  <th className="text-left">Status</th>
-                  <th className="text-right" aria-label="Actions" />
-                </tr>
-              </thead>
-              <tbody>
-                {open.values.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className="text-muted-foreground py-6 text-center text-sm">
-                      No {open.name.toLowerCase()}s yet. Add the first one above.
-                    </td>
-                  </tr>
-                )}
-                {open.values.map((v) =>
-                  editing?.id === v.id ? (
-                    <tr key={v.id}>
-                      <td>
-                        <input className="form-input h-8 w-full" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} autoFocus />
-                      </td>
-                      <td>
-                        <input className="form-input h-8 w-28 font-mono uppercase" value={editing.code} onChange={(e) => setEditing({ ...editing, code: e.target.value })} />
-                      </td>
-                      <td className="text-muted-foreground text-right text-xs">{v.items ? 'Codes already given out stay' : ''}</td>
-                      <td />
-                      <td className="text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          className="btn-primary h-8 px-3 text-xs"
-                          disabled={busy}
-                          onClick={async () => {
-                            if (await act(() => api.patch(`/masters/parameter-values/${v.id}`, { name: editing.name, code: editing.code }))) setEditing(null)
-                          }}
-                        >
-                          Save
-                        </button>
-                        <button type="button" className="btn-ghost h-8 px-2 text-xs" onClick={() => setEditing(null)}>
-                          Cancel
-                        </button>
-                      </td>
-                    </tr>
-                  ) : (
-                    <tr key={v.id} className={v.isActive ? undefined : 'opacity-60'}>
-                      <td className="text-foreground font-medium">{v.name}</td>
-                      <td>
-                        <span className="bg-secondary border-border rounded border px-1.5 py-0.5 font-mono text-xs">{v.code}</span>
-                      </td>
-                      <td className="text-right tabular-nums">{v.items || <span className="text-muted-foreground">—</span>}</td>
-                      <td>{v.isActive ? <span className="badge-success">In use</span> : <span className="badge-neutral">Switched off</span>}</td>
-                      <td className="text-right whitespace-nowrap">
-                        {mayEdit && (
-                          <>
-                            <button type="button" className="btn-ghost h-8 px-2 text-xs" onClick={() => setEditing({ id: v.id, name: v.name, code: v.code })}>
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-ghost h-8 px-2 text-xs"
-                              disabled={busy}
-                              onClick={() => void act(() => api.patch(`/masters/parameter-values/${v.id}`, { isActive: !v.isActive }))}
-                            >
-                              {v.isActive ? 'Switch off' : 'Switch on'}
-                            </button>
-                          </>
-                        )}
-                        {mayDelete && !v.items && (
-                          <button
-                            type="button"
-                            className="btn-ghost h-8 px-2 text-xs"
-                            disabled={busy}
-                            title="Remove: no variant carries it"
-                            aria-label={`Remove ${v.name}`}
-                            onClick={() => void act(() => api.delete(`/masters/parameter-values/${v.id}`))}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ),
-                )}
-              </tbody>
-            </table>
-          </div>
-          <p className="text-muted-foreground text-xs">
-            A value on variants is never removed, only switched off: switched off, it is no longer offered, and the variants made with it keep it.
-          </p>
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <p className="text-muted-foreground min-w-0 flex-1 text-xs">
+          {open.categories.length
+            ? `${open.name} is ticked on ${listed(open.categories.map((c) => c.name))}. `
+            : `No category uses ${open.name.toLowerCase()} yet. `}
+          A value on variants is switched off, never deleted, so the variants keep it.
+        </p>
+        {can('masters', 'create') && (
+          <button type="button" onClick={() => setAdding(true)} className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-xs">
+            <Plus size={13} /> Add a parameter
+          </button>
+        )}
+        <Link
+          href="/masters/item-categories?group=raw"
+          className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-xs"
+          title="Choose which categories come in which parameters"
+        >
+          <Settings2 size={13} /> Set on categories
+        </Link>
+      </div>
     </div>
+  )
+
+  return (
+    <>
+      <MasterTable<Value>
+        title="Parameters"
+        entityName={open.name}
+        resource="parameter-values"
+        columns={columns}
+        filters={filters}
+        formFields={fields}
+        formColumns={4}
+        allowDelete
+        deleteRefusedHint="Switch it off instead: it is no longer offered, and the variants made with it keep it."
+        defaultSort="sortOrder"
+        searchPlaceholder={`Search ${open.name.toLowerCase()} or code...`}
+        emptyMessage={`No ${open.name.toLowerCase()} values yet. Add the first with New ${open.name}.`}
+        onChanged={() => void load()}
+        subHeader={tiles}
+      />
+      <MasterFormDialog
+        open={adding}
+        onClose={() => setAdding(false)}
+        onSaved={() => {
+          setAdding(false)
+          void load()
+        }}
+        onCreated={(p: { id: string }) => setOpenId(p.id)}
+        resource="parameters"
+        fields={parameterFields}
+        title="Parameter"
+      />
+    </>
   )
 }

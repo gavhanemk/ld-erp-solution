@@ -6,8 +6,10 @@ From 30 Nov 2026, one item can come in many colours and sizes, each kept as its 
 
 1. **Masters → Parameters.**
    - Colour and Size are already there.
-   - Add the values you use, each with a short code: Black **BK**, White **WH**, 24L **24L**.
+   - Pick the Colour or Size tile, then **New Colour** / **New Size**: each value has a short code, such as Black **BK**, White **WH** or 24L **24L**.
    - The code goes into each variant's code, so keep it short.
+   - A value on variants can be switched off but not deleted; a value never used can be deleted.
+   - **Add a parameter** (Width, GSM, Count…) adds another tile; tick it for a category on Item Categories.
 2. **Masters → Item Categories** (Raw Materials only).
    - In a sub-category's **Colours & sizes** column, choose what its items come in. For example: Buttons & Fasteners in Colour and Size, Fabric in Colour.
    - **Colours & sizes for all**, in the Raw Materials heading, sets them for every sub-category that has none of its own. Such a sub-category shows them as "Colour, Size (all)".
