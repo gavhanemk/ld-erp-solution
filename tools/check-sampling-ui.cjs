@@ -176,6 +176,21 @@ round.state = 'QC_PASSED'
 check('passed QC guides sending samples to the buyer', () =>
   assert.equal(sampleFlow(request).title, 'Send the samples to the buyer')
 )
+{
+  // Every material accounted for: the costs can be final before the samples go.
+  const m0 = round.materials[0]
+  const saved = m0.usedQty
+  m0.usedQty = String(+m0.issuedQty - +m0.returnedQty - +m0.wasteQty)
+  check('after QC the next step suggests finalising the costs', () => {
+    const f = sampleFlow(request)
+    assert.deepEqual([f.section, f.title], ['Costing', 'Finalise the costs, then send the samples'])
+    assert.match(f.description, /final, not provisional/)
+    request.costFinalisedAt = '2026-12-01'
+    assert.equal(sampleFlow(request).title, 'Send the samples to the buyer')
+    request.costFinalisedAt = null
+  })
+  m0.usedQty = saved
+}
 round.state = 'SUBMITTED'
 check('pending buyer review has a waiting status', () =>
   assert.equal(sampleFlow(request).steps.find((s) => s.key === 'Buyer review').status, 'Waiting')
@@ -2337,7 +2352,8 @@ check('leftovers are closed out once the buyer has decided or the request is can
   assert.deepEqual([f.section, f.title], ['Materials', 'Close out what is left in the sample store'])
   assert.match(flow.finaliseBlocker({ rounds: [approved], cancelledAt: null, pool }), /^Round 1 is still being made/)
   const made = { ...approved, stages: [{ id: 'cut', sequence: 1, name: 'Cutting', execution: 'IN_HOUSE', wholeStep: true, doneQty: 2, rejectedQty: 0, completedAt: '2026-11-20' }] }
-  assert.match(flow.finaliseBlocker({ rounds: [made], cancelledAt: null, pool }), /^Close out what is left/)
+  // A leftover in the sample store does not stop the costs being finalised: it is not counted.
+  assert.equal(flow.finaliseBlocker({ rounds: [made], cancelledAt: null, pool }), '')
   assert.equal(flow.finaliseBlocker({ rounds: [made], cancelledAt: null, pool: null }), '')
   assert.match(flow.finaliseBlocker({ rounds: [{ ...made, state: 'DRAFT' }], cancelledAt: null, pool: null }), /still being prepared/)
   // Cancelled: costed as it stopped, held material still accounted for first.
@@ -2480,5 +2496,25 @@ check('an old spec keeps its sources', () => {
     spec.materials.map((m) => m.source),
     ['PURCHASE', 'BUYER_SUPPLIED', 'STORE', 'PURCHASE']
   )
+})
+check('a store line is capped by its plan', () => {
+  const line = { source: 'STORE', itemId: 'fab', plannedQty: '5', issuedQty: '2', returnedQty: '0.5' }
+  assert.equal(flow.issueCap({ pool: null }, line, 'main-store'), 3.5)
+  assert.equal(flow.issueCap({ pool: null }, { ...line, issuedQty: '5', returnedQty: '0' }, 'main-store'), 0)
+})
+check('a store line issues again from its main store', () => {
+  const released = { state: 'RELEASED', stages: [], handover: null }
+  const line = {
+    id: 's1', itemId: 'fab', source: 'STORE', plannedQty: '5', issuedQty: '2', returnedQty: '0', usedQty: '0', wasteQty: '0',
+    warehouseId: 'main', warehouse: { id: 'main', name: 'Main Store', purpose: 'GENERAL' }, waivedAt: null,
+  }
+  assert.deepEqual(flow.materialActions(released, line).kinds, ['ISSUE', 'USE', 'WASTE', 'RETURN'])
+  // An old bought line tied to a general store still returns there first.
+  assert.deepEqual(flow.materialActions(released, { ...line, source: 'PURCHASE' }).kinds, ['USE', 'WASTE', 'RETURN'])
+})
+check('a store line needs nothing bought', () => {
+  const s = flow.lineSourcing({ source: 'STORE', itemId: 'fab', plannedQty: '2', issuedQty: '0', orders: [] })
+  assert.deepEqual([s.status, s.toBuy], ['STORE', 0])
+  assert.equal(flow.SOURCING_STATUS_LABEL.STORE, 'From our store')
 })
 console.log(`${passed} Sampling UI workflow checks passed.`)

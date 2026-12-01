@@ -375,6 +375,13 @@ export function sampleFlow(
       title = 'Close out what is left in the sample store'
       description = leftoverText(request)
     }
+  } else if (round.state === 'QC_PASSED' && !request.costFinalisedAt && !finaliseBlocker(request)) {
+    // Costed before sending, so the buyer's statement goes with the samples.
+    // A suggestion only: sending is never held up for it.
+    section = 'Costing'
+    title = 'Finalise the costs, then send the samples'
+    description =
+      'The samples passed QC. Finalise the costs now so the Sample charges statement goes with them as final, not provisional; then send them on a Sample Delivery Challan.'
   } else if (round.state === 'QC_PASSED' || round.state === 'SUBMITTED') {
     const outcomes = colourOutcomes(round)
     const toSend = outcomes.filter((o) => !o.decision && o.toSend.length)
@@ -976,8 +983,9 @@ export function materialActions(
   // may be issued from another store, which it then keeps (MATERIAL).
   const out = round3(+m.issuedQty - +m.returnedQty)
   // A line tied to a general store before sample stores, with some of it out
-  // (NOT_SAMPLE_STORE): it is returned there first.
-  const generalStore = !!m.warehouseId && m.warehouse?.purpose === 'GENERAL' && out > 0
+  // (NOT_SAMPLE_STORE): it is returned there first. A line "From our store"
+  // belongs in its main store and keeps issuing from it.
+  const generalStore = m.source !== 'STORE' && !!m.warehouseId && m.warehouse?.purpose === 'GENERAL' && out > 0
   const kinds: MaterialKind[] = []
   if (!round.handover) {
     if (m.itemId && issueOpen && remaining > 0 && !m.waivedAt && !generalStore) kinds.push('ISSUE')
@@ -1063,6 +1071,10 @@ export function issueCap(
   warehouseId: string
 ) {
   if (!m.itemId || !warehouseId) return 0
+  // Our own stock: no more than the line still plans for (STORE_PLAN). What
+  // the main store has free is checked by the issue window and the server.
+  if (m.source === 'STORE')
+    return round3(Math.max(0, +(m.plannedQty ?? 0) - (+(m.issuedQty ?? 0) - +(m.returnedQty ?? 0))))
   if (m.source === 'BUYER_SUPPLIED') {
     const here =
       request.pool?.buyerStores?.find((s) => s.itemId === m.itemId && s.warehouseId === warehouseId)
@@ -1085,6 +1097,7 @@ export function issueCap(
 /** Where one line of the sample BOM stands with its buying. */
 export type SourcingStatus =
   | 'BUYER'
+  | 'STORE'
   | 'NO_ITEM'
   | 'WAIVED'
   | 'TO_ORDER'
@@ -1093,6 +1106,7 @@ export type SourcingStatus =
   | 'ISSUED'
 export const SOURCING_STATUS_LABEL: Record<SourcingStatus, string> = {
   BUYER: 'Buyer sends it',
+  STORE: 'From our store',
   NO_ITEM: 'No material picked',
   WAIVED: 'Not needed',
   TO_ORDER: 'To order',
@@ -1120,11 +1134,14 @@ export function lineSourcing(
   const required = +m.plannedQty
   const ordered = sampleOrdered(orders)
   const received = sampleReceived(orders)
-  const toBuy = cover ? cover.toBuy : sampleToBuy(required, orders, m.issuedQty)
+  // Taken from a main store: nothing to buy.
+  const toBuy = m.source === 'STORE' ? 0 : cover ? cover.toBuy : sampleToBuy(required, orders, m.issuedQty)
   const status: SourcingStatus =
     m.source === 'BUYER_SUPPLIED'
       ? 'BUYER'
-      : !m.itemId
+      : m.source === 'STORE'
+        ? 'STORE'
+        : !m.itemId
         ? 'NO_ITEM'
         : m.waivedAt
           ? 'WAIVED'
@@ -1239,8 +1256,7 @@ export function finaliseBlocker(request: SampleRequest) {
   const held = request.rounds.find((r) => r.materials.some((m) => materialHeld(m) > 0))
   if (held)
     return `Round ${held.revision} still holds material: record what was used, wasted or returned in Material preparation first.`
-  if (leftovers(request).length)
-    return 'Close out what is left in the sample store first, in Material preparation: once the costs are final, a leftover can no longer be counted as used.'
+  // A leftover in the sample store is not counted, so it does not hold the costs up.
   return ''
 }
 

@@ -42,7 +42,7 @@ type When = string | Date | null | undefined
 export type SampleRateBasis = 'PURCHASE' | 'STORE' | 'BUYER' | 'NONE'
 export const SAMPLE_RATE_BASIS_LABEL: Record<SampleRateBasis, string> = {
   PURCHASE: 'Bought for this request',
-  STORE: 'Store rate (issued before it was bought for the sample)',
+  STORE: 'From our store, at the store’s rate',
   BUYER: 'Supplied by the buyer',
   NONE: 'No rate found',
 }
