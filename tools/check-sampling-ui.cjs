@@ -2427,4 +2427,58 @@ check('a reason is asked only when more is ordered than the sample still needs',
   assert.equal(lines.needsOverReason(2.001, 2), true)
   assert.equal(lines.needsOverReason(6, 5), true)
 })
+// ── Material from our own stores (1 Dec 2026) ───────────────────────────────
+check('a material can come from our store', () => {
+  assert.deepEqual([...shared.SAMPLE_MATERIAL_SOURCES], ['PURCHASE', 'BUYER_SUPPLIED', 'STORE'])
+  assert.equal(shared.SAMPLE_MATERIAL_SOURCE_LABEL.STORE, 'From our store')
+})
+check('store material is costed at what the store issued it at', () => {
+  const cost = require('../packages/shared/src/sampleCost.ts')
+  const sheet = cost.sampleCostSheet({
+    id: 'req',
+    number: 'SMP-9',
+    title: 'Shirt',
+    customer: { name: 'Buyer' },
+    buyerStyleRef: null,
+    style: null,
+    rounds: [
+      {
+        id: 'r1',
+        revision: 1,
+        state: 'QC_PASSED',
+        specification: { milestone: 'Proto', colours: [{ colour: 'White', sizes: [{ sizeId: 'm', qty: 2 }] }] },
+        stages: [
+          { id: 'cut', sequence: 1, name: 'Cutting', execution: 'IN_HOUSE', departmentId: null, wholeStep: true, doneQty: 2, rejectedQty: 0, completedAt: '2026-12-01', labourAmount: '0' },
+        ],
+        jobWorks: [],
+        dispatches: [],
+        materials: [
+          // Taken from a main store at ₹75; the same fabric was also bought for this request at ₹100.
+          { id: 'm1', itemId: 'fab', component: 'Body', colour: null, source: 'STORE', usedQty: '2', wasteQty: '0', issuedQty: '2', issuedValue: '150', item: { code: 'fab', name: 'fab', uom: { symbol: 'm' } } },
+        ],
+      },
+    ],
+    charges: [],
+    orders: [{ itemId: 'fab', qty: 2, receivedQty: 2, amount: 200 }],
+  })
+  const line = sheet.rounds[0].materials[0]
+  assert.equal(line.basis, 'STORE')
+  assert.equal(line.rate, 75)
+  assert.equal(line.amount, 150)
+})
+check('an old spec keeps its sources', () => {
+  const spec = shared.normaliseSpec({
+    colours: [{ colour: 'White', sizes: [{ sizeId: 'm', qty: 1 }] }],
+    materials: [
+      { itemId: 'a', source: 'PURCHASE' },
+      { itemId: 'b', source: 'BUYER_SUPPLIED' },
+      { itemId: 'c', source: 'STORE' },
+      { itemId: 'd', source: 'SOMETHING_ELSE' },
+    ],
+  })
+  assert.deepEqual(
+    spec.materials.map((m) => m.source),
+    ['PURCHASE', 'BUYER_SUPPLIED', 'STORE', 'PURCHASE']
+  )
+})
 console.log(`${passed} Sampling UI workflow checks passed.`)

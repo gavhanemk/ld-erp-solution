@@ -7,8 +7,9 @@
  * weighted rate of its own purchase order lines, after their line discount
  * and before GST (input tax is recovered). Never the store's average, which
  * carries freight and other buyers' prices. The buyer's own material is
- * free. A line issued from a store before samples were bought for falls back
- * to what the store carried it at.
+ * free. Material taken from a main store (source STORE) is at what the store
+ * issued it at, whatever else was bought; so is a line issued from a store
+ * before samples were bought for.
  *
  * Rounded as a costing sheet is: a rate to 4 places, every amount and total
  * to the paisa at each step, so the figures add up on a calculator. One
@@ -252,11 +253,15 @@ export function sampleCostSheet(input: SampleCostInput, now: Date = new Date()):
         const [rate, basis]: [number, SampleRateBasis] =
           m.source === 'BUYER_SUPPLIED'
             ? [0, 'BUYER']
-            : bought !== null
-              ? [bought, 'PURCHASE']
-              : store !== null && m.issuedValue !== undefined
+            : m.source === 'STORE'
+              ? store !== null && m.issuedValue !== undefined
                 ? [store, 'STORE']
                 : [0, 'NONE']
+              : bought !== null
+                ? [bought, 'PURCHASE']
+                : store !== null && m.issuedValue !== undefined
+                  ? [store, 'STORE']
+                  : [0, 'NONE']
         materials.push({
           materialId: m.id,
           component: m.component,
