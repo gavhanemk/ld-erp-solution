@@ -204,7 +204,7 @@ interface Process {
  * each tab's categories in the order the floor uses them, with the process
  * each is for and the sub-categories under it, counted.
  */
-export async function itemGroupTree(opts: { activeOnly: boolean }) {
+export async function itemGroupTree(opts: { activeOnly: boolean; parentsOnly?: boolean }) {
   const [categories, counts, ranks] = await Promise.all([
     prisma.itemCategory.findMany({
       select: {
@@ -218,7 +218,8 @@ export async function itemGroupTree(opts: { activeOnly: boolean }) {
     }),
     prisma.item.groupBy({
       by: ['categoryId'],
-      where: opts.activeOnly ? { isActive: true } : {},
+      // Items lists a parent once, its variants folded under it: counted the same way when asked.
+      where: { ...(opts.activeOnly ? { isActive: true } : {}), ...(opts.parentsOnly ? { parentItemId: null } : {}) },
       _count: { _all: true },
     }),
     processRanks(),

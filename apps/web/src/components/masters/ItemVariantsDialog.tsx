@@ -49,6 +49,9 @@ interface Data {
 const blockedText = (code: string) =>
   `${code} already has stock or orders of its own, so it can’t take variants: that stock would belong to no colour or size. Set up a new item for its colours and sizes.`
 
+/** Make pressed with nothing new ticked: nothing is wrong, nothing to make. */
+const ALL_MADE = 'Every combination ticked is already a variant. Tick a colour or size it does not have yet to add one, or press Close.'
+
 /** How many new codes the preview line names before it says "and N more". */
 const PREVIEW_CODES = 12
 
@@ -72,6 +75,7 @@ export function ItemVariantsDialog({
   const [missing, setMissing] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const missingRef = useRef<HTMLParagraphElement>(null)
+  const inFlight = useRef(false)
   const mayMake = can('masters', 'create')
   const mayEdit = can('masters', 'edit')
 
@@ -131,12 +135,15 @@ export function ItemVariantsDialog({
   }
 
   const make = async () => {
+    // A second press while the first is on its way is let go: each combination is made once.
+    if (inFlight.current) return
     if (!fresh.length) {
       // Save stays pressable: what is missing is said beside the ticks, and scrolled to.
-      setMissing(used.some((p) => !(ticked[p.id] ?? []).length) ? `Tick at least one ${used.find((p) => !(ticked[p.id] ?? []).length)!.name.toLowerCase()}.` : 'Every combination ticked is already a variant.')
+      setMissing(used.some((p) => !(ticked[p.id] ?? []).length) ? `Tick at least one ${used.find((p) => !(ticked[p.id] ?? []).length)!.name.toLowerCase()}.` : ALL_MADE)
       requestAnimationFrame(() => missingRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
       return
     }
+    inFlight.current = true
     setBusy(true)
     setError(null)
     setMissing(null)
@@ -146,10 +153,14 @@ export function ItemVariantsDialog({
       onSaved(r.message)
       await load()
     } catch (err) {
-      const said = err instanceof ApiError ? err.message : 'The variants could not be made.'
+      const said =
+        err instanceof ApiError && (err.status < 500 || err.code === 'DB_UNAVAILABLE')
+          ? err.message
+          : 'The variants could not be made: the server ran into a problem. Nothing was made — try again in a moment.'
       setError(said)
       onRefused?.(said)
     } finally {
+      inFlight.current = false
       setBusy(false)
     }
   }
@@ -178,7 +189,7 @@ export function ItemVariantsDialog({
 
   const primary =
     mayMake && !blocked && !noParams ? (
-      <button type="button" className="btn-primary" disabled={busy || !data} onClick={() => void make()}>
+      <button type="button" className="btn-primary" disabled={!data} aria-busy={busy} onClick={() => void make()}>
         {busy ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
         {fresh.length ? `Make ${fresh.length} ${fresh.length === 1 ? 'variant' : 'variants'}` : 'Make variants'}
       </button>
@@ -311,7 +322,8 @@ export function ItemVariantsDialog({
                 </p>
               )}
               {missing && (
-                <p ref={missingRef} className="mt-1.5 flex items-center gap-1.5 text-xs text-red-400" role="alert">
+                // Nothing is wrong when every combination is made already: said plainly, not in red (the owner read the red line as an error, 1 Dec 2026).
+                <p ref={missingRef} className={`mt-1.5 flex items-center gap-1.5 text-xs ${missing === ALL_MADE ? 'text-foreground' : 'text-red-400'}`} role="alert">
                   <AlertCircle size={13} className="shrink-0" /> {missing}
                 </p>
               )}

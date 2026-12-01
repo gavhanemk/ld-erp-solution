@@ -81,13 +81,13 @@ function valueFields(open: Parameter, parameters: Parameter[]): FormField[] {
       placeholder: eg.name,
       help: 'As it reads on items, orders and stickers',
     },
+    // Optional (the owner, 1 Dec 2026): left empty, the server makes one from the name.
     {
       name: 'code',
       label: 'Short Code',
-      required: true,
       uppercase: true,
       placeholder: eg.code,
-      help: `Goes into each variant's code: BUT-005/${eg.code}. Letters, numbers and a dot`,
+      help: `Left empty, made from the name (Sky Blue → SB). Goes into each variant's code: BUT-005/${eg.code}`,
     },
     {
       name: 'sortOrder',

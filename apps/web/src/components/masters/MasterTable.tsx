@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CornerDownRight,
   Plus,
   Search,
   RefreshCw,
@@ -146,6 +148,31 @@ interface MasterTableProps<T> {
   onActiveOnlyChange?: (activeOnly: boolean) => void
   /** A set width for the Actions column, with the columns' own widths (Parameters). */
   actionsWidth?: number | string
+  /**
+   * Query parameters sent with the list and its filter counts but not with
+   * Export: Items lists parents only (`variants=false`), its variants folded
+   * under them, while its sheet still has every variant on a line of its own.
+   */
+  listOnlyFilters?: ListParams
+  /**
+   * Rows that open to show rows of their own beneath them, indented, with the
+   * same columns and the same Edit and Deactivate (an item's colour and size
+   * variants under it, 1 Dec 2026). Unset, every list is as before.
+   */
+  subRows?: SubRows<T>
+}
+
+export interface SubRows<T> {
+  /** How many it has: a row with none has nothing to open. */
+  count: (row: T) => number
+  /** The list request for a row's own rows (`parentItemId`, sorted by code); "Active only" is added to it. */
+  query: (row: T) => ListParams
+  /** Opened without a click: a parent found by a search for one of its own rows. */
+  openWhen?: (row: T, search: string) => boolean
+  /** The toggle's words for a screen reader: "Show the 2 variants of FAB-003". */
+  label: (row: T, open: boolean) => string
+  /** Said under an open row with nothing to show: "No active variants". */
+  emptyText?: (activeOnly: boolean) => string
 }
 
 export function MasterTable<T extends { id: string; isActive?: boolean }>({
@@ -174,6 +201,8 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
   subHeader,
   onActiveOnlyChange,
   actionsWidth,
+  listOnlyFilters,
+  subRows,
 }: MasterTableProps<T>) {
   const [rows, setRows] = useState<T[]>([])
   const [pagination, setPagination] = useState({ page: 1, pages: 1, total: 0 })
@@ -242,6 +271,13 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
     // Compared by contents: `filters` is an object literal at most call sites.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [debouncedSearch, activeOnly, pickedKey, filtersKey])
+  // The list and its counts; Export takes `narrowing` alone.
+  const listOnlyKey = JSON.stringify(listOnlyFilters ?? {})
+  const listNarrowing = useMemo<ListParams>(
+    () => ({ ...narrowing, ...listOnlyFilters }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [narrowing, listOnlyKey],
+  )
 
   // Dropdowns fed from another master load their rows once.
   const filterDefsKey = filterDefs.map((f) => f.key).join()
@@ -271,7 +307,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
     if (!hasFacets) return
     const id = ++facetRequest.current
     const qs = new URLSearchParams()
-    for (const [k, v] of Object.entries(narrowing)) {
+    for (const [k, v] of Object.entries(listNarrowing)) {
       if (v !== undefined && v !== '') qs.set(k, String(v))
     }
     api
@@ -283,7 +319,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
         // Without counts the dropdowns still filter; they just show no numbers.
         if (id === facetRequest.current) setFacetCounts({})
       })
-  }, [narrowing, resource, hasFacets])
+  }, [listNarrowing, resource, hasFacets])
 
   // Every value a facet-fed dropdown has offered, so a value the other
   // filters narrow to nought stays in its list with 0 rather than vanishing.
@@ -354,6 +390,39 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
   // Responses can arrive out of order; only the newest request may render.
   const requestId = useRef(0)
 
+  /*
+   * Rows opened to show their own rows (subRows): which are open, and what
+   * each holds once read. Kept in a ref too, so a reload of the list keeps
+   * open what was open without waiting for a render.
+   */
+  const openIds = useRef<Set<string>>(new Set())
+  const [openRows, setOpenRows] = useState<Set<string>>(new Set())
+  const [subData, setSubData] = useState<Record<string, { rows?: T[]; error?: string }>>({})
+  const activeOnlyRef = useRef(activeOnly)
+  activeOnlyRef.current = activeOnly && !noActiveFlag
+  const loadSubRows = useCallback(
+    async (row: T) => {
+      if (!subRows) return
+      try {
+        const res = await client.list({ limit: 200, ...subRows.query(row), active: activeOnlyRef.current ? true : undefined })
+        setSubData((d) => ({ ...d, [row.id]: { rows: res.data } }))
+      } catch (err) {
+        setSubData((d) => ({ ...d, [row.id]: { error: err instanceof ApiError ? err.message : 'Could not load them.' } }))
+      }
+    },
+    [client, subRows],
+  )
+  const toggleRow = (row: T) => {
+    const next = new Set(openIds.current)
+    if (next.has(row.id)) next.delete(row.id)
+    else {
+      next.add(row.id)
+      void loadSubRows(row)
+    }
+    openIds.current = next
+    setOpenRows(next)
+  }
+
   const load = useCallback(async () => {
     const id = ++requestId.current
     setLoading(true)
@@ -365,11 +434,23 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
         limit: rowsPerPage,
         sort,
         order,
-        ...narrowing,
+        ...listNarrowing,
       })
 
       if (id !== requestId.current) return
       setRows(res.data)
+      if (subRows) {
+        // Rows opened before stay open while still listed; a search opens those it found through their own rows.
+        const q = String(listNarrowing.q ?? '')
+        const next = new Set(
+          res.data
+            .filter((r) => subRows.count(r) > 0 && (openIds.current.has(r.id) || (q && subRows.openWhen?.(r, q))))
+            .map((r) => r.id),
+        )
+        openIds.current = next
+        setOpenRows(new Set(next))
+        for (const r of res.data) if (next.has(r.id)) void loadSubRows(r)
+      }
       setPagination({
         page: res.pagination.page,
         pages: res.pagination.pages,
@@ -384,7 +465,9 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
     } finally {
       if (id === requestId.current) setLoading(false)
     }
-  }, [client, page, rowsPerPage, sort, order, narrowing])
+    // loadSubRows reads only refs and stable values; subRows is the page's, memoised there.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, page, rowsPerPage, sort, order, listNarrowing])
 
   useEffect(() => {
     void load()
@@ -456,6 +539,108 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
     } finally {
       setExporting(false)
     }
+  }
+
+  /**
+   * One line of the list. A row of another's (`sub`) is indented under it,
+   * on a faint ground; a row with rows of its own has the toggle that opens
+   * them, before its first cell.
+   */
+  const renderRow = (row: T, i: number, sub: boolean) => {
+    const own = subRows && !sub ? subRows.count(row) : 0
+    const open = openRows.has(row.id)
+    return (
+      <tr
+        key={sub ? `sub-${row.id}` : row.id}
+        className={[row.isActive === false ? 'opacity-50' : '', sub ? 'bg-secondary/40' : ''].filter(Boolean).join(' ')}
+        data-row
+        data-sub-row={sub || undefined}
+        tabIndex={i === 0 ? 0 : -1}
+      >
+        {columns.map((col, c) => {
+          const cell = col.render ? col.render(row) : (((row as Record<string, unknown>)[col.key] as React.ReactNode) ?? '—')
+          return (
+            <td
+              key={col.key}
+              className={[col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : '', col.className ?? '']
+                .filter(Boolean)
+                .join(' ')}
+            >
+              {c === 0 && subRows ? (
+                <div className={`flex items-start gap-1 ${sub ? 'pl-7' : ''}`}>
+                  {sub ? (
+                    <CornerDownRight size={13} className="text-muted-foreground mt-0.5 shrink-0" aria-hidden />
+                  ) : own > 0 ? (
+                    <button
+                      type="button"
+                      className="text-muted-foreground hover:text-foreground -ml-1 shrink-0 rounded p-0.5"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        toggleRow(row)
+                      }}
+                      aria-expanded={open}
+                      aria-label={subRows.label(row, open)}
+                      title={subRows.label(row, open)}
+                    >
+                      {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    </button>
+                  ) : (
+                    // The same room on a row with nothing to open, so the first column lines up.
+                    <span className="w-[18px] shrink-0" aria-hidden />
+                  )}
+                  <div className="min-w-0">{cell}</div>
+                </div>
+              ) : (
+                cell
+              )}
+            </td>
+          )
+        })}
+        {editable && (
+          <td className="text-right whitespace-nowrap">
+            <button
+              className="btn-ghost p-1.5"
+              title={`Edit ${singular.toLowerCase()}`}
+              aria-label={`Edit ${singular.toLowerCase()}`}
+              data-row-open
+              onClick={() => {
+                if (onEdit) return onEdit(row)
+                setEditing(row)
+                setDialogOpen(true)
+              }}
+            >
+              <Pencil size={14} />
+            </button>
+            {/* Kept in place but hidden on an inactive row, so the
+              Delete beside it stays in the same column on every row. */}
+            {!noActiveFlag && (
+              <button
+                className={`btn-ghost p-1.5 text-red-400 ${row.isActive === false ? 'invisible' : ''}`}
+                title={`Deactivate ${singular.toLowerCase()}`}
+                aria-label={`Deactivate ${singular.toLowerCase()}`}
+                onClick={() => void deactivate(row)}
+              >
+                <Ban size={14} />
+              </button>
+            )}
+            {allowDelete && (
+              <button
+                className="btn-ghost p-1.5 text-red-500"
+                title={`Delete ${singular.toLowerCase()} permanently`}
+                aria-label={`Delete ${singular.toLowerCase()} permanently`}
+                onClick={() => {
+                  setActionError(null)
+                  setNotice(null)
+                  setDeleting(row)
+                }}
+              >
+                <Trash2 size={14} />
+              </button>
+            )}
+          </td>
+        )}
+      </tr>
+    )
   }
 
   const toggleSort = (key: string) => {
@@ -693,72 +878,42 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
 
               {/* A line takes focus: ↑ ↓ move, Enter opens it to edit. The
                 first is reached with Tab, the rest with the arrows. */}
-              {rows.map((row, i) => (
-                <tr key={row.id} className={row.isActive === false ? 'opacity-50' : ''} data-row tabIndex={i === 0 ? 0 : -1}>
-                  {columns.map((col) => (
-                    <td
-                      key={col.key}
-                      className={[
-                        col.align === 'right'
-                          ? 'text-right'
-                          : col.align === 'center'
-                            ? 'text-center'
-                            : '',
-                        col.className ?? '',
+              {rows.flatMap((row, i) => {
+                const open = openRows.has(row.id)
+                const under = open ? subData[row.id] : undefined
+                const span = columns.length + (editable ? 1 : 0)
+                return [
+                  renderRow(row, i, false),
+                  ...(open && !under
+                    ? [
+                        <tr key={`${row.id}-loading`}>
+                          <td colSpan={span} className="text-muted-foreground py-2 pl-10 text-xs">
+                            <Loader2 size={12} className="mr-1.5 inline animate-spin" /> Loading…
+                          </td>
+                        </tr>,
                       ]
-                        .filter(Boolean)
-                        .join(' ')}
-                    >
-                      {col.render
-                        ? col.render(row)
-                        : ((row as Record<string, unknown>)[col.key] as React.ReactNode) ?? '—'}
-                    </td>
-                  ))}
-                  {editable && (
-                    <td className="text-right whitespace-nowrap">
-                      <button
-                        className="btn-ghost p-1.5"
-                        title={`Edit ${singular.toLowerCase()}`}
-                        aria-label={`Edit ${singular.toLowerCase()}`}
-                        data-row-open
-                        onClick={() => {
-                          if (onEdit) return onEdit(row)
-                          setEditing(row)
-                          setDialogOpen(true)
-                        }}
-                      >
-                        <Pencil size={14} />
-                      </button>
-                      {/* Kept in place but hidden on an inactive row, so the
-                        Delete beside it stays in the same column on every row. */}
-                      {!noActiveFlag && (
-                        <button
-                          className={`btn-ghost p-1.5 text-red-400 ${row.isActive === false ? 'invisible' : ''}`}
-                          title={`Deactivate ${singular.toLowerCase()}`}
-                          aria-label={`Deactivate ${singular.toLowerCase()}`}
-                          onClick={() => void deactivate(row)}
-                        >
-                          <Ban size={14} />
-                        </button>
-                      )}
-                      {allowDelete && (
-                        <button
-                          className="btn-ghost p-1.5 text-red-500"
-                          title={`Delete ${singular.toLowerCase()} permanently`}
-                          aria-label={`Delete ${singular.toLowerCase()} permanently`}
-                          onClick={() => {
-                            setActionError(null)
-                            setNotice(null)
-                            setDeleting(row)
-                          }}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      )}
-                    </td>
-                  )}
-                </tr>
-              ))}
+                    : []),
+                  ...(under?.error
+                    ? [
+                        <tr key={`${row.id}-error`}>
+                          <td colSpan={span} className="py-2 pl-10 text-xs text-red-400">
+                            {under.error}
+                          </td>
+                        </tr>,
+                      ]
+                    : []),
+                  ...(under?.rows && !under.rows.length
+                    ? [
+                        <tr key={`${row.id}-none`}>
+                          <td colSpan={span} className="text-muted-foreground py-2 pl-10 text-xs">
+                            {subRows?.emptyText?.(activeOnly && !noActiveFlag) ?? 'Nothing under it.'}
+                          </td>
+                        </tr>,
+                      ]
+                    : []),
+                  ...(under?.rows ?? []).map((sub) => renderRow(sub, -1, true)),
+                ]
+              })}
             </tbody>
           </table>
         </div>

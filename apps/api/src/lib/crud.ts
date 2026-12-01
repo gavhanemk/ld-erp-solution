@@ -100,6 +100,28 @@ export interface CrudOptions {
     req: AuthRequest,
   ) => Promise<void>
   /**
+   * Saves a new record in place of the plain create, for a master whose
+   * record and what comes with it are made together or not at all (an item
+   * and the colours ticked on its form, lib/itemMaster). Gets the data to
+   * save, what the form sent, and the unique check, to run where a second
+   * save of the same record cannot pass it at the same moment. Returns the
+   * record saved and anything else it made, each written to the audit trail.
+   * `afterSave` is not called on a create when this is given; it still is on
+   * an edit.
+   */
+  create?: (args: {
+    data: Record<string, unknown>
+    input: Record<string, unknown>
+    assertUnique: (db?: unknown) => Promise<void>
+  }) => Promise<{ created: Record<string, any>; alsoMade?: Array<{ id: string; after: unknown }> }>
+  /**
+   * More ways the search box finds a record, beside `searchFields`: given
+   * what was typed and the query, conditions any one of which is a match. A
+   * parent item is found by one of its variants' codes or colours when the
+   * list shows only parents.
+   */
+  searchAlso?: (q: string, query: AuthRequest['query']) => Record<string, unknown>[]
+  /**
    * Turns on GET /export: every record the list would show, with the same
    * search, filters and sort but no pages, handed to this to make the file.
    */
@@ -165,9 +187,11 @@ export async function assertUniqueFields(
   before?: Record<string, unknown>,
   /** More conditions a clash must also meet — a fabric's name is unique per design and colour. */
   scope?: Record<string, unknown>,
+  /** A transaction open on the save, to read what it will meet (lib/itemMaster saveNewItem). */
+  db: unknown = prisma,
 ) {
   // Reached by name, as the factory reaches every delegate; see crudRouter.
-  const delegate = (prisma as unknown as Record<string, any>)[model]
+  const delegate = (db as Record<string, any>)[model]
   const same = (a: unknown, b: unknown) =>
     typeof a === 'string' && typeof b === 'string' && a.trim().toLowerCase() === b.trim().toLowerCase()
   for (const field of uniqueFields) {
@@ -188,10 +212,14 @@ export async function assertUniqueFields(
       const inactive = clash.isActive === false ? ', inactive — edit it to bring it back' : ''
       // A name clashes with a name; anything else (a GSTIN) is said with the
       // name of the record that already has it.
+      // An item is told apart by what it is, not by a town: a second "linen" is most often
+      // the same item saved twice, whose colours go in its Variants window.
       const message =
-        field === 'name'
-          ? `${clash.name}${label} already exists${inactive}. If it is a different one, add something to tell them apart, such as the town.`
-          : `${clash[field]} is already on ${clash.name ?? 'another record'}${label}${inactive}`
+        field === 'name' && model === 'item'
+          ? `${clash.name}${label} already exists in Items${inactive}. To add a colour or size to it, open its variants from the Items list; if this is a different item, give it a different name.`
+          : field === 'name'
+            ? `${clash.name}${label} already exists${inactive}. If it is a different one, add something to tell them apart, such as the town.`
+            : `${clash[field]} is already on ${clash.name ?? 'another record'}${label}${inactive}`
       throw new ZodError([{ code: 'custom', path: [field], message }])
     }
   }
@@ -248,6 +276,8 @@ export function crudRouter(options: CrudOptions): Router {
     exportSheet,
     afterRead,
     beforeDeactivate,
+    create,
+    searchAlso,
   } = options
 
   const router = Router({ mergeParams: true })
@@ -261,7 +291,8 @@ export function crudRouter(options: CrudOptions): Router {
     data: Record<string, unknown>,
     exceptId?: string,
     before?: Record<string, unknown>,
-  ) => assertUniqueFields(model, uniqueFields, data, exceptId, before, uniqueScope?.(data, before))
+    db?: unknown,
+  ) => assertUniqueFields(model, uniqueFields, data, exceptId, before, uniqueScope?.(data, before), db)
 
   /**
    * The where clause for a list request: active flag, search, and every
@@ -277,7 +308,10 @@ export function crudRouter(options: CrudOptions): Router {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : ''
     if (q && searchFields.length > 0) {
       and.push({
-        OR: searchFields.map((field) => nested(field, { contains: q, mode: 'insensitive' })),
+        OR: [
+          ...searchFields.map((field) => nested(field, { contains: q, mode: 'insensitive' })),
+          ...(searchAlso?.(q, req.query) ?? []),
+        ],
       })
     }
 
@@ -411,6 +445,21 @@ export function crudRouter(options: CrudOptions): Router {
     // saving at the same instant can both read the same highest number; the
     // unique constraint catches the loser and it simply takes the next one.
     let created
+    if (create) {
+      // The record and what comes with it in one go (an item and its variants); each audited.
+      let made: Awaited<ReturnType<typeof create>>
+      try {
+        made = await create({ data, input: parsed, assertUnique: (db) => assertUnique(data, undefined, undefined, db) })
+      } catch (err) {
+        onSaveError?.(err)
+        throw err
+      }
+      for (const m of made.alsoMade ?? []) {
+        await writeAuditLog(req, { module, action: 'CREATE', entityType, entityId: m.id, after: m.after })
+      }
+      await writeAuditLog(req, { module, action: 'CREATE', entityType, entityId: made.created.id, after: made.created })
+      return res.status(201).json({ success: true, data: made.created })
+    }
     try {
       if (isGeneratedCode(model) && !data.code) {
         created = await withGeneratedCode(model, data, (withCode) =>

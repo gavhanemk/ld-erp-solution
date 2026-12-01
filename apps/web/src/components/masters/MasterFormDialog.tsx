@@ -372,6 +372,9 @@ export function MasterFormDialog<T extends { id: string }>({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  // Set before the request, read before any render: a second Save while the first is on its way
+  // (a double click, Ctrl+S pressed twice) is let go, so one record is made, never two.
+  const inFlight = useRef(false)
   const bodyRef = useRef<HTMLDivElement>(null)
   // What `fills` last put in each field, to tell it from a person's choice.
   const filledBy = useRef<Record<string, unknown>>({})
@@ -737,6 +740,7 @@ export function MasterFormDialog<T extends { id: string }>({
     // new item), the submit would otherwise bubble up the React tree, through
     // the portal, and save that form as well.
     e.stopPropagation()
+    if (inFlight.current) return
 
     const unfilled = fields.filter(
       (f) => !f.generated && insists(f) && (values[f.name] === '' || values[f.name] == null),
@@ -768,6 +772,7 @@ export function MasterFormDialog<T extends { id: string }>({
       return
     }
 
+    inFlight.current = true
     setSaving(true)
     setFormError(null)
     setFieldErrors({})
@@ -807,7 +812,10 @@ export function MasterFormDialog<T extends { id: string }>({
         setFormError(
           named.length
             ? `Could not save. Check ${named.join(', ')} — the problem is marked in red below.`
-            : err.message,
+            : err.status >= 500 && err.code !== 'DB_UNAVAILABLE'
+              ? // The server's own words for a fault ("Internal server error") tell the person nothing.
+                `Could not save: the server ran into a problem. Look in the list before saving again, in case it went through; if it keeps happening, tell whoever looks after the ERP.`
+              : err.message,
         )
       } else {
         setFormError('Could not save. Is the API running?')
@@ -817,6 +825,7 @@ export function MasterFormDialog<T extends { id: string }>({
       // off-screen and the save looks as though it simply did nothing.
       bodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
     } finally {
+      inFlight.current = false
       setSaving(false)
     }
   }
@@ -876,7 +885,8 @@ export function MasterFormDialog<T extends { id: string }>({
   }
 
   const saveButton = (
-    <button type="submit" form={formId} className="btn-primary" disabled={saving} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S">
+    // Not greyed while saving: the spinner says it is on its way, and a second press is let go (inFlight).
+    <button type="submit" form={formId} className="btn-primary" aria-busy={saving} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S">
       {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
       {isEdit ? 'Save changes' : `Save ${sentenceCase(title)}`}
     </button>
