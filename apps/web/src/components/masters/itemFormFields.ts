@@ -36,6 +36,35 @@ const isThread = (v: Record<string, unknown>, rows: Record<string, Record<string
 /** Whether any colour or size is ticked on the form (variantField). */
 const hasTicks = (t: unknown) => Boolean(t && typeof t === 'object' && Object.values(t as Record<string, unknown[]>).some((ids) => Array.isArray(ids) && ids.length > 0))
 
+type Rows = Record<string, Record<string, unknown>[]>
+/** A category has been picked: until then the form asks only what every item has (2 Dec 2026). */
+const categoryPicked = (v: Record<string, unknown>) => Boolean(v.mainCategoryId || v.subCategoryId)
+/** An item already saved: its code is on the form, which a new one never has. */
+const editing = (v: Record<string, unknown>) => Boolean(v.code)
+/**
+ * Whether the category picked offers colours from the Parameter Master (its
+ * own setting, else its main category's): then the Colours & sizes panel is
+ * where a new item's colours are chosen, and the typed Colour box steps aside.
+ */
+function colourOffered(v: Record<string, unknown>, rows: Rows) {
+  const cats = [...(rows.subCategoryId ?? []), ...(rows.mainCategoryId ?? [])]
+  const codes = (id: unknown) => ((cats.find((c) => c.id === id)?.parameters as Array<{ parameter?: { code?: string } }> | undefined) ?? []).map((p) => p.parameter?.code)
+  const own = v.subCategoryId ? codes(v.subCategoryId) : []
+  return (own.length ? own : codes(v.mainCategoryId)).includes('COLOUR')
+}
+/**
+ * The typed Colour box of a fabric or thread, set up one colour per item: one
+ * colour box on the form, never two. Not for a new item whose category offers
+ * colours (the Colours & sizes panel takes them), nor for an item with variants
+ * or a variant (their colours are in the Variants window). An item saved with a
+ * typed colour keeps the box, so its colour can still be seen and changed.
+ */
+export function typedColourBox(v: Record<string, unknown>, rows: Rows) {
+  if (!(isFabric(v, rows) || isThread(v, rows))) return false
+  if (hasTicks(v.variantValues) || v.isVariant || v.hasVariants) return false
+  return editing(v) || !colourOffered(v, rows)
+}
+
 /*
  * Four to a row, in two panels, so the whole item fits on one screen:
  *
@@ -67,6 +96,9 @@ export const itemFormFields: FormField[] = [
     showIf: () => false,
     initial: (r) => groupOfType(String(r.type ?? '')),
   },
+  // What an item is in the colours and sizes scheme (lib/variants): never boxes, never sent.
+  { name: 'isVariant', label: 'Variant', type: 'readout', showIf: () => false, initial: (r) => Boolean(r.parentItemId) },
+  { name: 'hasVariants', label: 'Has variants', type: 'readout', showIf: () => false, initial: (r) => Number((r._count as { variants?: number } | undefined)?.variants ?? 0) > 0 },
   {
     name: 'name',
     label: 'Item Name',
@@ -126,6 +158,8 @@ export const itemFormFields: FormField[] = [
     emptyLabel: 'None under this category',
     mustFill: 'ifOptions',
     resets: ['variantValues'],
+    // Asked once the category above is picked: its list comes from it.
+    showIf: (v) => Boolean(v.mainCategoryId),
     optionsFrom: {
       resource: 'item-categories',
       filter: (row, values) => Boolean(values.mainCategoryId) && row.parentId === values.mainCategoryId,
@@ -195,8 +229,8 @@ export const itemFormFields: FormField[] = [
     section: 'Identity',
     sendAs: 'color',
     placeholder: 'Navy',
-    // Not while colours are ticked as variants (variantField): then its colours are theirs.
-    showIf: (v, rows) => (isFabric(v, rows) || isThread(v, rows)) && !hasTicks(v.variantValues),
+    // One colour box only: see typedColourBox.
+    showIf: (v, rows) => typedColourBox(v, rows),
     initial: (r) => (r.type === 'FINISHED_GOOD' ? '' : ((r.color as string | null) ?? '')),
     help: 'One colour per item — set up another item for another colour',
   },
@@ -236,7 +270,7 @@ export const itemFormFields: FormField[] = [
     ],
     noneLabel: 'As the category says',
     section: 'Costing & Stock',
-    showIf: (v) => v.group !== 'FINISHED_GOODS',
+    showIf: (v) => categoryPicked(v) && v.group !== 'FINISHED_GOODS',
     help: 'What one stickered package of it is',
   },
   {
@@ -245,7 +279,7 @@ export const itemFormFields: FormField[] = [
     type: 'number',
     section: 'Costing & Stock',
     placeholder: '100',
-    showIf: (v) => v.group !== 'FINISHED_GOODS',
+    showIf: (v) => categoryPicked(v) && v.group !== 'FINISHED_GOODS',
     help: 'Empty: a sticker per roll or box, else one for the lot',
   },
   // What is inside one unit, so a sticker on a box says how many pieces.
@@ -255,7 +289,7 @@ export const itemFormFields: FormField[] = [
     type: 'number',
     section: 'Costing & Stock',
     placeholder: '144',
-    showIf: (v) => v.group !== 'FINISHED_GOODS',
+    showIf: (v) => categoryPicked(v) && v.group !== 'FINISHED_GOODS',
     help: 'A box of 144 buttons: 144. Printed on its stickers',
   },
   {
@@ -264,7 +298,7 @@ export const itemFormFields: FormField[] = [
     type: 'text',
     section: 'Costing & Stock',
     placeholder: 'pcs',
-    showIf: (v) => v.group !== 'FINISHED_GOODS',
+    showIf: (v) => categoryPicked(v) && v.group !== 'FINISHED_GOODS',
     help: 'pcs, m, gross… Empty means pcs',
   },
   // Two stickers on every carton (one each side): copies of each of its stickers.
@@ -283,7 +317,7 @@ export const itemFormFields: FormField[] = [
     ],
     nullWhenEmpty: true,
     initial: (r) => (r.labelCopies == null ? '' : String(r.labelCopies)),
-    showIf: (v) => v.group !== 'FINISHED_GOODS',
+    showIf: (v) => categoryPicked(v) && v.group !== 'FINISHED_GOODS',
     help: 'How many copies of each of its stickers print',
   },
   // Whether 2.5 of it can be asked for, issued or bought; normally its unit decides.
@@ -296,7 +330,7 @@ export const itemFormFields: FormField[] = [
     options: QTY_PLACES_OPTIONS,
     nullWhenEmpty: true,
     initial: (r) => (r.decimalPlaces == null ? '' : String(r.decimalPlaces)),
-    showIf: (v) => v.group !== 'FINISHED_GOODS',
+    showIf: (v) => categoryPicked(v) && v.group !== 'FINISHED_GOODS',
     help: 'Leave as its unit unless this one item is counted differently',
   },
   { name: 'isActive', label: 'Active', type: 'checkbox', placeholder: 'Available for new documents' },

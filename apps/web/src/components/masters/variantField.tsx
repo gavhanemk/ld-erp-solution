@@ -1,5 +1,6 @@
 import type { FormField } from '@/components/masters/MasterFormDialog'
 import { VariantPicker } from '@/components/masters/VariantPicker'
+import { typedColourBox } from '@/components/masters/itemFormFields'
 
 /*
  * The item form's Colours & sizes (1 Dec 2026), for Masters → Items and Item
@@ -17,6 +18,8 @@ const filedIn = (v: Record<string, unknown>) => String(v.subCategoryId || v.main
 /** Whether the category picked, or the main category above it, has colours or sizes. */
 function comesInColoursOrSizes(v: Record<string, unknown>, rows: Rows) {
   if (v.group !== 'RAW_MATERIALS') return false
+  // One colour place on the form: an item kept with its colour typed shows that box instead.
+  if (typedColourBox(v, rows)) return false
   const cats = [...(rows.subCategoryId ?? []), ...(rows.mainCategoryId ?? [])]
   const has = (id: unknown) => {
     const params = cats.find((c) => c.id === id)?.parameters

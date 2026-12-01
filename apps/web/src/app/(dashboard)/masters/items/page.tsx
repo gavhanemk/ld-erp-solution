@@ -380,10 +380,11 @@ function filtersFor(tab: Tab): FilterDef[] {
  */
 function formFor(tab: Tab, mainId: string, subId: string, mains: MainCategory[]): FormField[] {
   const types = ITEM_GROUP_TYPES[tab] ?? []
-  const main = mainId || (mains.length === 1 ? mains[0].id : '')
+  // Only a category the person has already picked on the list: never one guessed for them (2 Dec 2026).
+  const main = mainId
   return withVariantPicker(itemFormFields).map((f) => {
     // The tab decides what the item is; the type follows from its category on the server.
-    if (f.name === 'group') return { ...f, valueForNew: types.length ? tab : undefined }
+    if (f.name === 'group') return { ...f, valueForNew: main && types.length ? tab : undefined }
     if (f.name === 'mainCategoryId') return { ...f, valueForNew: main || undefined }
     if (f.name === 'subCategoryId') {
       return { ...f, valueForNew: subId && subId !== DIRECT ? subId : undefined }
