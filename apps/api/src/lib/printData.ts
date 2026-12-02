@@ -61,7 +61,13 @@ export interface PrintHeader {
  */
 export const staleTitle = (docType: string, title: string | null | undefined) => {
   const t = title?.trim().toUpperCase()
-  return (docType === 'SO' && t === 'ORDER CONFIRMATION') || (docType === 'JW' && t === 'JOB WORK CHALLAN')
+  return (
+    (docType === 'SO' && t === 'ORDER CONFIRMATION') ||
+    (docType === 'JW' && t === 'JOB WORK CHALLAN') ||
+    // "Customer Material" became Job Work In (2 Dec 2026): a template saved with the old title prints the new one.
+    (docType === 'CGRN' && t === 'CUSTOMER MATERIAL RECEIPT') ||
+    (docType === 'CMS' && t === 'CUSTOMER MATERIAL STATEMENT')
+  )
 }
 
 export const DEFAULT_TERMS: Record<string, string> = {
@@ -102,7 +108,7 @@ const DEFAULT_TITLES: Record<string, string> = {
   SCS: 'SAMPLE CHARGES',
   SCOST: 'SAMPLE COST SHEET',
   CMR: 'DELIVERY CHALLAN (RETURN)',
-  CGRN: 'CUSTOMER MATERIAL RECEIPT',
+  CGRN: 'JOB WORK IN RECEIPT',
   // Our own booking record of a supplier's invoice, not a tax invoice we issue.
   // Calling it one on paper would be claiming to have raised it.
   PB: 'PURCHASE BILL',
@@ -132,7 +138,7 @@ const DEFAULT_TITLES: Record<string, string> = {
   SHEET: 'PROCESS SHEET',
   // Statements for people outside the mill: a customer's material with us,
   // and a job worker's account of what they were sent and sent back.
-  CMS: 'CUSTOMER MATERIAL STATEMENT',
+  CMS: 'JOB WORK IN STATEMENT',
   JWS: 'JOB WORK STATEMENT',
   // The books: a voucher as the accountant files it, and a party's account as
   // it is sent to them.

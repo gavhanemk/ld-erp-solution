@@ -318,7 +318,7 @@ export const stockSummary: ReportDefinition = {
         caveats: [
           customer || params.ownership === 'CUSTOMER_OWNED' || params.ownership === 'ALL'
             ? "Customers' material is listed by quantity; it is not the mill's and is left out of every value."
-            : "Our own stock only. Customers' material is in the Customer Material report.",
+            : "Our own stock only. Customers' material is in the Job Work In Stock report.",
           'A finished good is listed size by size; its sizes together are its stock in that store.',
           'Value is at the average rate each item was received at, the same figure the Inventory dashboard shows.',
           today

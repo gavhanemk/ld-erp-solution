@@ -10,7 +10,8 @@ import { QtyProblem } from '@/components/ui/QtyProblem'
 import { BuyUnitsDialog } from '@/components/masters/BuyUnitsDialog'
 import { ItemVariantsDialog } from '@/components/masters/ItemVariantsDialog'
 import { StyleGrid, ReloadButton } from './StyleGrid'
-import { MiniField } from './Frame'
+import { FormField } from './Frame'
+import { Section } from '@/components/purchase/Section'
 import { cellKey, money, num, styleRows, type FormOptions, type ItemUnitOption, type MaterialOption, type StyleItem, type StyleOption } from './kinds'
 import { newPack, packText, PackagingDialog, planOf, type PackValue } from '@/components/packages/PackagingEditor'
 import { itemShade } from '@/lib/items'
@@ -109,7 +110,7 @@ const stylesIn = (options: FormOptions, sub: string) => (sub ? options.styles.fi
 /** The sub-category box before the style (1 Dec 2026): All, or Shirts, Trousers… to narrow the styles to. */
 function SubCategoryPick({ options, value, onPick }: { options: FormOptions; value: string; onPick: (id: string) => void }) {
   return (
-    <SmartSelect className="form-input h-9 w-full" value={value} onChange={(e) => onPick(e.target.value)} aria-label="Sub-category">
+    <SmartSelect className="form-input w-full" value={value} onChange={(e) => onPick(e.target.value)} aria-label="Sub-category">
       <option value="" data-sub={`${options.styles.length} ${options.styles.length === 1 ? 'style' : 'styles'}`}>
         All
       </option>
@@ -125,7 +126,7 @@ function SubCategoryPick({ options, value, onPick }: { options: FormOptions; val
 /** The style box: every style (or the sub-category's), the one picked kept in view so its items can be picked beside it. */
 function StyleSearch({ styles, value, taken, onPick }: { styles: StyleOption[]; value: string; taken: Set<string>; onPick: (styleId: string) => void }) {
   return (
-    <SmartSelect className="form-input h-9 w-full" value={value} onChange={(e) => onPick(e.target.value)} aria-label="Add a style">
+    <SmartSelect className="form-input w-full" value={value} onChange={(e) => onPick(e.target.value)} aria-label="Add a style">
       <option value="">Search a style…</option>
       {styles.map((st) => (
         <option
@@ -158,7 +159,7 @@ function ItemPick({
   onPick: (itemId: string) => void
 }) {
   return (
-    <SmartSelect className="form-input h-9 w-full" value={value} onChange={(e) => onPick(e.target.value)} disabled={!items.length} aria-label={`Pick by ${label.toLowerCase()}`}>
+    <SmartSelect className="form-input w-full" value={value} onChange={(e) => onPick(e.target.value)} disabled={!items.length} aria-label={`Pick by ${label.toLowerCase()}`}>
       <option value="">{items.length ? `Any item (${items.length})` : 'No items yet'}</option>
       {items.map((i) => (
         <option
@@ -234,30 +235,36 @@ export function FinishedGoods({ garments, onChange, ...shared }: Shared & { garm
   }
   return (
     <section className="space-y-3" aria-label="Finished goods by style">
-      <Toolbar icon={Search} title="Add finished goods" hint="A style, then one of its items if you like">
-        <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,0.9fr)_minmax(0,1.2fr)_minmax(0,1.2fr)]">
-          <MiniField label="Sub-category">
+      <AddSection
+        icon={Search}
+        title="Add finished goods"
+        hint="A style, then one of its items if you like"
+        extra={
+          garments.length > 0 && (
+            <span className="badge-neutral">
+              {garments.length} {garments.length === 1 ? 'style' : 'styles'} added
+            </span>
+          )
+        }
+      >
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,0.9fr)_minmax(0,1.2fr)_minmax(0,1.2fr)]">
+          <FormField label="Sub-category">
             <SubCategoryPick options={options} value={sub} onPick={pickSub} />
-          </MiniField>
-          <MiniField label="Style">
+          </FormField>
+          <FormField label="Style">
             <StyleSearch styles={styles} value={styleId} taken={taken} onPick={(sid) => (sid ? add(sid, taken.has(sid) ? (garments.find((g) => g.styleId === sid)?.item ?? '') : '') : setStyleId(''))} />
-          </MiniField>
-          <MiniField label="Item Code">
+          </FormField>
+          <FormField label="Item Code">
             <ItemPick label="Item Code" field="code" items={items} value={shownItem} onPick={pickItem} />
-          </MiniField>
-          <MiniField label="Item Name">
+          </FormField>
+          <FormField label="Item Name">
             <ItemPick label="Item Name" field="name" items={items} value={shownItem} onPick={pickItem} />
-          </MiniField>
-          <MiniField label="Item Description">
+          </FormField>
+          <FormField label="Item Description">
             <ItemPick label="Item Description" field="description" items={items} value={shownItem} onPick={pickItem} />
-          </MiniField>
+          </FormField>
         </div>
-        {garments.length > 0 && (
-          <span className="badge-neutral self-center">
-            {garments.length} {garments.length === 1 ? 'style' : 'styles'} added
-          </span>
-        )}
-      </Toolbar>
+      </AddSection>
       {garments.length === 0 && <Empty icon={Shirt} title="No styles yet" text="Pick a style above to enter its finished pieces: a box for each of its colours and sizes." />}
       {garments.map((g) => {
         const st = options.styles.find((x) => x.id === g.styleId)
@@ -265,6 +272,7 @@ export function FinishedGoods({ garments, onChange, ...shared }: Shared & { garm
         return (
           <Block
             key={g.key}
+            icon={Shirt}
             label={`Style ${st.code}`}
             title={<StyleTitle st={st} />}
             totals={<BlockTotals pieces={piecesOf(g)} value={shared.noRates ? null : valueOf(g, st)} />}
@@ -326,7 +334,7 @@ export function SemiFinished({ garments, onChange, ...shared }: Shared & { garme
   }
   return (
     <section className="space-y-3" aria-label="Semi-finished goods by style and process">
-      <Toolbar
+      <AddSection
         icon={Factory}
         title="Add a style at a process"
         hint="Style, then where its pieces are"
@@ -350,7 +358,8 @@ export function SemiFinished({ garments, onChange, ...shared }: Shared & { garme
           </>
         }
       >
-          <MiniField label="Sub-category" className="w-48">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))_auto]">
+          <FormField label="Sub-category">
           <SubCategoryPick
             options={options}
             value={sub}
@@ -364,10 +373,10 @@ export function SemiFinished({ garments, onChange, ...shared }: Shared & { garme
               }
             }}
           />
-          </MiniField>
-          <MiniField label="Style" className="w-64">
+          </FormField>
+          <FormField label="Style">
           <SmartSelect
-            className="form-input h-9 w-full"
+            className="form-input w-full"
             value={styleId}
             onChange={(e) => {
               // A new style: its route and its items, so the process and item chosen for the last one go.
@@ -384,9 +393,9 @@ export function SemiFinished({ garments, onChange, ...shared }: Shared & { garme
               </option>
             ))}
           </SmartSelect>
-          </MiniField>
-          <MiniField label="Item (optional)" className="w-60">
-          <SmartSelect className="form-input h-9 w-full" value={itemId} onChange={(e) => setItemId(e.target.value)} disabled={!style || !(style.items ?? []).length} aria-label="Item (optional)">
+          </FormField>
+          <FormField label="Item (optional)">
+          <SmartSelect className="form-input w-full" value={itemId} onChange={(e) => setItemId(e.target.value)} disabled={!style || !(style.items ?? []).length} aria-label="Item (optional)">
             <option value="">{style ? `All its items (${(style.items ?? []).length})` : 'Item: pick a style first'}</option>
             {(style?.items ?? []).map((i) => (
               <option key={i.id} value={i.id} data-sub={[i.name, i.colour, i.description].filter(Boolean).join(' · ')}>
@@ -394,9 +403,9 @@ export function SemiFinished({ garments, onChange, ...shared }: Shared & { garme
               </option>
             ))}
           </SmartSelect>
-          </MiniField>
-          <MiniField label="Process" className="w-60">
-          <SmartSelect className="form-input h-9 w-full" value={processId} onChange={(e) => setProcessId(e.target.value)} disabled={!style || !style.route} aria-label="Process">
+          </FormField>
+          <FormField label="Process">
+          <SmartSelect className="form-input w-full" value={processId} onChange={(e) => setProcessId(e.target.value)} disabled={!style || !style.route} aria-label="Process">
             <option value="">{style ? '2. Where are the pieces?' : '2. Pick a style first'}</option>
             {route.map((p) => (
               <option key={p.id} value={p.id}>
@@ -404,11 +413,14 @@ export function SemiFinished({ garments, onChange, ...shared }: Shared & { garme
               </option>
             ))}
           </SmartSelect>
-          </MiniField>
-          <button type="button" className="btn-primary h-9 text-sm" disabled={!style || !processId} onClick={add}>
-            <Plus size={14} /> Add
-          </button>
-      </Toolbar>
+          </FormField>
+          <div className="flex items-end">
+            <button type="button" className="btn-primary h-[2.625rem] w-full text-sm sm:w-auto" disabled={!style || !processId} onClick={add}>
+              <Plus size={14} /> Add
+            </button>
+          </div>
+        </div>
+      </AddSection>
       {garments.length === 0 && <Empty icon={Factory} title="No styles yet" text="Pick a style and the process its pieces are at: a box for each of its colours and sizes." />}
       {garments.map((g) => {
         const st = options.styles.find((x) => x.id === g.styleId)
@@ -418,6 +430,7 @@ export function SemiFinished({ garments, onChange, ...shared }: Shared & { garme
         return (
           <Block
             key={g.key}
+            icon={Factory}
             label={`Style ${st.code} at ${p.name}`}
             title={<StyleTitle st={st} extra={<span className="badge-info">at {p.name}</span>} />}
             totals={<BlockTotals pieces={piecesOf(g)} value={shared.noRates ? null : valueOf(g, st)} />}
@@ -541,13 +554,13 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
   const comesIn = wordsFor(catParams)
   return (
     <section className="space-y-3" aria-label={asset ? 'Fixed assets by item' : 'Raw materials by item'}>
-      <Toolbar
+      <AddSection
         icon={asset ? Wrench : Package}
         title={asset ? 'Add an asset' : 'Add a material'}
         hint="Category, then its item"
         footer={
           !asset && (
-            <p className="text-muted-foreground flex items-start gap-1.5 text-xs">
+            <p className="form-help flex items-start gap-1.5">
               <Info size={13} className="mt-px shrink-0" aria-hidden />
               <span>
                 Pick an item set up with colours (or colours and sizes) to enter each colour on its own row. A one-colour item takes its lots or rolls only.
@@ -556,9 +569,10 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
           )
         }
       >
-        <MiniField label={asset ? 'Asset category' : 'Material category'} className="w-64">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto]">
+        <FormField label={asset ? 'Asset category' : 'Material category'}>
         <SmartSelect
-          className="form-input h-9 w-full"
+          className="form-input w-full"
           value={categoryId}
           onChange={(e) => {
             // Another category: its own items, so the item picked goes.
@@ -577,9 +591,9 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
             )
           })}
         </SmartSelect>
-        </MiniField>
-        <MiniField label="Item" className="min-w-72 flex-1">
-        <SmartSelect className="form-input h-9 w-full" value={itemId} onChange={(e) => setItemId(e.target.value)} disabled={!categoryId} aria-label="Item">
+        </FormField>
+        <FormField label="Item">
+        <SmartSelect className="form-input w-full" value={itemId} onChange={(e) => setItemId(e.target.value)} disabled={!categoryId} aria-label="Item">
           <option value="">{categoryId ? (inCategory.length ? '2. The item…' : 'Every item here is already added') : '2. Pick a category first'}</option>
           {/* Both kinds in a category: those with colours first, under a heading each. */}
           {parents.length > 0 && plain.length > 0 ? (
@@ -591,11 +605,14 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
             [...parents, ...plain].map(optionOf)
           )}
         </SmartSelect>
-        </MiniField>
-        <button type="button" className="btn-primary h-9 text-sm" disabled={!itemId} onClick={add}>
-          <Plus size={14} /> Add
-        </button>
-      </Toolbar>
+        </FormField>
+        <div className="flex items-end">
+          <button type="button" className="btn-primary h-[2.625rem] w-full text-sm sm:w-auto" disabled={!itemId} onClick={add}>
+            <Plus size={14} /> Add
+          </button>
+        </div>
+        </div>
+      </AddSection>
       {materials.length === 0 &&
         (asset ? (
           <Empty icon={Wrench} title="No assets yet" text="Pick an asset category, then its item: how many there are, and each one's serial number. Every one gets its own asset tag." />
@@ -674,6 +691,7 @@ export function RawMaterials({ materials, onChange, asset = false, ...shared }: 
         return (
           <Block
             key={m.key}
+            icon={asset ? Wrench : Package}
             label={`Item ${it.code}`}
             title={
               <div className="min-w-0">
@@ -1084,8 +1102,8 @@ function LotRows({
     ['remove', w.remove],
   ]
   return (
-    <div className="border-border w-fit max-w-full overflow-x-auto rounded-lg border">
-      <table className="table-fixed text-sm" style={{ width: cols.reduce((n, [, px]) => n + px, 0) }}>
+    <div className="border-border w-full overflow-x-auto rounded-lg border">
+      <table className="w-full table-fixed text-sm" style={{ minWidth: cols.reduce((n, [, px]) => n + px, 0) }}>
         <colgroup>
           {cols.map(([key, px]) => (
             <col key={key} style={{ width: px }} />
@@ -1323,6 +1341,7 @@ function PackedAs({ item, lot, qty, row, onChange }: { item: MaterialOption; lot
 // ── Pieces shared by the three ──────────────────────────────────────────
 
 function Block({
+  icon: Icon = Package,
   label,
   title,
   totals,
@@ -1330,6 +1349,8 @@ function Block({
   onRemove,
   children,
 }: {
+  /** The tile at the head of the card, as on every section of the New Item form. */
+  icon?: LucideIcon
   label: string
   title: ReactNode
   totals: ReactNode
@@ -1338,15 +1359,18 @@ function Block({
   children: ReactNode
 }) {
   return (
-    <div className={cn('glass-card overflow-hidden p-0', problems && 'ring-1 ring-red-500/50')} aria-label={label}>
-      <div className="border-border flex flex-wrap items-center gap-4 border-b px-5 py-3.5">
+    <div className={cn('border-border bg-card overflow-hidden rounded-xl border', problems && 'ring-1 ring-red-500/50')} aria-label={label}>
+      <div className="border-border/70 flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-3">
+        <span className="bg-primary/10 border-primary/20 flex h-7 w-7 shrink-0 items-center justify-center self-start rounded-lg border sm:self-center">
+          <Icon size={15} className="text-primary" />
+        </span>
         <div className="min-w-0 flex-1 text-sm">{title}</div>
         {totals}
         <button type="button" className="btn-ghost text-muted-foreground hover:text-destructive p-1.5" onClick={onRemove} aria-label={`Remove ${label}`} title="Remove from this entry">
           <Trash2 size={15} />
         </button>
       </div>
-      <div className="space-y-3 p-5">
+      <div className="space-y-3 px-4 pb-4 pt-3">
         {children}
         {problems && (
           <ul className="space-y-1 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-400" aria-label="Problems">
@@ -1362,24 +1386,28 @@ function Block({
   )
 }
 
-/** The bar a kind's lines are added from: what it adds and how, then its choices. */
-function Toolbar({ icon: Icon, title, hint, footer, children }: { icon: LucideIcon; title: string; hint: string; footer?: ReactNode; children: ReactNode }) {
+/**
+ * The section a kind's lines are added from, drawn as the New Item form draws
+ * its sections (2 Dec 2026): the icon and name in the header with what to do
+ * beside them, then the boxes across the whole width, each named above. It
+ * was a slim bar with the title on the left, which left the boxes squeezed
+ * into what was over.
+ */
+function AddSection({ icon, title, hint, extra, footer, children }: { icon: LucideIcon; title: string; hint: string; extra?: ReactNode; footer?: ReactNode; children: ReactNode }) {
   return (
-    <div className="glass-card px-4 py-3">
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="flex min-w-[12rem] items-center gap-3 self-center pr-1">
-          <span className="bg-primary/10 text-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-lg">
-            <Icon size={18} />
-          </span>
-          <div className="leading-tight">
-            <div className="text-foreground text-sm font-semibold">{title}</div>
-            <div className="text-muted-foreground text-xs">{hint}</div>
-          </div>
-        </div>
-        {children}
-      </div>
-      {footer && <div className="mt-2.5 sm:pl-12">{footer}</div>}
-    </div>
+    <Section
+      icon={icon}
+      title={title}
+      actions={
+        <>
+          {extra}
+          <span className="text-muted-foreground text-xs">{hint}</span>
+        </>
+      }
+    >
+      {children}
+      {footer && <div className="mt-3">{footer}</div>}
+    </Section>
   )
 }
 

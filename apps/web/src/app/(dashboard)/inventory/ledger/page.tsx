@@ -1118,7 +1118,7 @@ function LedgerScreen() {
                             onClick={() => setFilter('customer', [r.ownerCustomer!.id])}
                             title="Show only this customer's material"
                           >
-                            <span className="badge-info whitespace-nowrap text-[10px]">Customer material</span>
+                            <span className="badge-info whitespace-nowrap text-[10px]">Job Work In</span>
                             <span className="ml-1 text-[11px] text-sky-500">{r.ownerCustomer.name}</span>
                           </button>
                         )}

@@ -301,7 +301,7 @@ function CustomerMaterialScreen() {
       setError(
         err instanceof ApiError
           ? err.status === 403
-            ? 'Your role does not allow viewing customer material.'
+            ? 'Your role does not allow viewing Job Work In.'
             : err.message
           : 'Could not reach the server. Is the API running?',
       )
@@ -676,7 +676,7 @@ function CustomerMaterialScreen() {
       )
       sheet['!cols'] = [15, 12, 26, 16, 14, 14, 20, 13, 13, 13, 13, 13, 16, 14, 30, 12, 14, 8, 18, 18, 14, 12, 12, 12, 11, 11, 7, 18, 10, 26, 18, 30].map((wch) => ({ wch }))
       const book = XLSX.utils.book_new()
-      XLSX.utils.book_append_sheet(book, sheet, 'Customer Material')
+      XLSX.utils.book_append_sheet(book, sheet, 'Job Work In')
       if (heldShown.length) {
         XLSX.utils.book_append_sheet(
           book,
@@ -964,7 +964,7 @@ function CustomerMaterialScreen() {
             placeholder="Search receipt, challan, item..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            aria-label="Search customer material"
+            aria-label="Search Job Work In"
             data-hotkey="search"
           />
           {search && (
@@ -1051,7 +1051,7 @@ function CustomerMaterialScreen() {
       {/* The title, the two tabs beside it, and the buttons on the right: one line. */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-4">
-          <h1 className="page-title">Customer Material</h1>
+          <h1 className="page-title">Job Work In</h1>
           <div className="flex rounded-lg border border-border bg-secondary p-1" role="tablist">
             {([
               { key: 'receipts', label: 'Receipts', icon: List },
@@ -1101,7 +1101,7 @@ function CustomerMaterialScreen() {
             className="btn-secondary"
             onClick={() => setReturning({ customerId: '', warehouseId: '' })}
             disabled={!held.length}
-            title={held.length ? "Send a customer's material back to them" : 'No customer material with us to return'}
+            title={held.length ? "Send a customer's material back to them" : 'Nothing received on Job Work In is with us to return'}
           >
             <Undo2 size={15} /> Return material
           </button>
@@ -1720,7 +1720,7 @@ function CustomerMaterialScreen() {
               </div>
             </div>
             {heldShown.length === 0 ? (
-              <p className="px-4 py-8 text-center text-xs text-muted-foreground">No customer material in our stores.</p>
+              <p className="px-4 py-8 text-center text-xs text-muted-foreground">Nothing received on Job Work In is in our stores.</p>
             ) : (
               <ScrollableTable className="mt-2">
                 <table className="data-table table-compact min-w-full">

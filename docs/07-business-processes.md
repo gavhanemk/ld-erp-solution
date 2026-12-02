@@ -102,7 +102,7 @@ from payment status.
 |---|---|---|---|---|
 | **Purchase Order GRN** | A purchase order | A supplier — goods we bought | Purchase | **Built** |
 | **Job Work GRN** | A job-work order | A job worker — our own material, processed, back | Production ("MO Job work") | Not built |
-| **GRN JW Customer** | A job-work sales order, or none | A customer — their material, for us to work on | Inventory → Customer Material ("CGRN") | **Built** (see below) |
+| **GRN JW Customer** | A job-work sales order, or none | A customer — their material, for us to work on | Inventory → Job Work In ("CGRN"; called Customer Material before 2 Dec 2026) | **Built** (see below) |
 
 **How a customer's receipt works now (CGRN).** The order is optional: a
 customer's lorry can arrive before the paperwork, and material received with

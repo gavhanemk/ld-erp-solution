@@ -101,29 +101,21 @@ export function Panel({
   )
 }
 
-/** A labelled box: its name above (a * when it must be filled), a line of help under. */
-export function Field({ label, required, hint, className, children }: { label: string; required?: boolean; hint?: ReactNode; className?: string; children: ReactNode }) {
+/**
+ * A labelled box as the New Item form draws it (2 Dec 2026): its name above
+ * in the form's label, a red * when it must be filled, a line of help under
+ * when it needs one. Inside a `po-form`, so the label and help take the
+ * Masters forms' sizes; laid out by the grid it sits in, not a width of its own.
+ */
+export function FormField({ label, required, help, className, children }: { label: string; required?: boolean; help?: ReactNode; className?: string; children: ReactNode }) {
   return (
-    <label className={cn('block space-y-1.5', className)}>
-      <span className="text-foreground block text-xs font-semibold">
+    <label className={cn('block min-w-0', className)}>
+      <span className="form-label">
         {label}
-        {required && <span className="text-primary"> *</span>}
+        {required && <span className="ml-0.5 text-red-400">*</span>}
       </span>
       {children}
-      {hint && <span className="text-muted-foreground block text-[11px] leading-snug">{hint}</span>}
-    </label>
-  )
-}
-
-/** A small labelled box for a bar: its name in small type above, nothing under. */
-export function MiniField({ label, required, className, children }: { label: string; required?: boolean; className?: string; children: ReactNode }) {
-  return (
-    <label className={cn('flex min-w-0 flex-col gap-1', className)}>
-      <span className="text-muted-foreground text-[11px] font-semibold">
-        {label}
-        {required && <span className="text-primary"> *</span>}
-      </span>
-      {children}
+      {help && <span className="form-help">{help}</span>}
     </label>
   )
 }

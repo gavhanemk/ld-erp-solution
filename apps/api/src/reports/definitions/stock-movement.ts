@@ -65,7 +65,7 @@ export const stockMovement: ReportDefinition = {
     { key: 'opening', label: 'Opening', type: 'qty', total: 'sum' },
     { key: 'openingEntry', label: 'Opening Entry', type: 'qty', total: 'sum' },
     { key: 'purchase', label: 'Bought (Net)', type: 'qty', total: 'sum' },
-    { key: 'customer', label: 'Customer Material', type: 'qty', total: 'sum' },
+    { key: 'customer', label: 'Job Work In', type: 'qty', total: 'sum' },
     { key: 'production', label: 'Made in Production', type: 'qty', total: 'sum' },
     { key: 'issue', label: 'Issued (Net)', type: 'qty', total: 'sum' },
     { key: 'sale', label: 'Despatched (Net)', type: 'qty', total: 'sum' },
@@ -364,7 +364,7 @@ export const stockMovement: ReportDefinition = {
         caveats: [
           params.ownership && params.ownership !== 'OWNED'
             ? "Customers' material has no value, so it only moves the quantity columns. Each customer's material is a row of its own, apart from ours — read quantities owner by owner."
-            : "Our own stock only. Customers' material is in Job Work & Customer Material.",
+            : "Our own stock only. Customers' material is in Job Work In.",
           'Each kind reads net: Bought less goods returned to suppliers, Issued less what the floor returned, Despatched less what customers returned. Opening + everything that came in − Issued − Despatched = Closing.',
           'Transfers, job work and brand reallocations move stock inside the mill; across all stores and brands they net to nought, except material lost or converted at the job worker.',
           'A cancelled document is reversed in the ledger, so it nets to nought here rather than being left out. Fixed assets are not stock and are left out.',

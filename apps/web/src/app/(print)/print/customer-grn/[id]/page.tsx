@@ -207,7 +207,7 @@ export default function PrintCustomerGrn() {
       dateLabel="Received on"
       date={longDate(doc.receiptDate) ?? ''}
       backHref="/inventory/customer-material"
-      backLabel="Customer material"
+      backLabel="Job Work In"
       banner={banner}
       options={
         <label>
@@ -297,7 +297,7 @@ export default function PrintCustomerGrn() {
         { role: 'Approved into stock', who: doc.postedBy?.name },
         { role: "Customer's driver", who: null },
       ]}
-      footerNote={template.footerNote ?? 'Acknowledgement of customer material received. Not a tax invoice.'}
+      footerNote={template.footerNote ?? 'Acknowledgement of material received on job work (Job Work In). Not a tax invoice.'}
     />
   )
 }

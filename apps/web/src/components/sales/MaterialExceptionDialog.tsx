@@ -100,7 +100,7 @@ export function MaterialExceptionDialog({
           </p>
         ))}
         <p className="text-muted-foreground mt-3 text-xs">
-          To put it right: send what is still here back to the customer (Inventory → Customer Material → Return), and bring back from the floor what was not cut.
+          To put it right: send what is still here back to the customer (Inventory → Job Work In → Return), and bring back from the floor what was not cut.
         </p>
 
         {may ? (

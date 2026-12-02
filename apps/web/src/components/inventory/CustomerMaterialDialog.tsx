@@ -649,7 +649,7 @@ export function CustomerMaterialDialog({
             </div>
             <div className="min-w-0">
               <h2 id="customer-material-title" className="text-foreground truncate text-xl font-semibold tracking-tight">
-                {saved ? saved.grnNumber : 'Receive customer material'}
+                {saved ? saved.grnNumber : 'New Job Work In'}
               </h2>
               <p className="text-muted-foreground mt-0.5 truncate text-[13px]">
                 {saved

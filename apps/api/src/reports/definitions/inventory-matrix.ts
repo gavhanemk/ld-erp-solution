@@ -372,7 +372,7 @@ export const inventoryMatrix: ReportDefinition = {
     if (value > 0) insights.push(`${pctOf(earmarked, value)} of the stock's value is assigned to brands; ${pctOf(central, value)} is central stock any brand can use.`)
     const reservedValue = sum(all, (r) => r.reservedValue)
     if (reservedValue > 0) insights.push(`${rupees(reservedValue)} is held for requisitions, inside the shares it is on.`)
-    if (customer?.lines) insights.push(`${customer.lines} balances of customers' material are left out: they are never a brand's and carry no value of ours (Customer Material report).`)
+    if (customer?.lines) insights.push(`${customer.lines} balances of customers' material are left out: they are never a brand's and carry no value of ours (Job Work In Stock report).`)
 
     return {
       rows,
@@ -409,7 +409,7 @@ export const inventoryMatrix: ReportDefinition = {
           'WIP is stock on a department’s process floor or at a job worker’s. What each cost centre holds and consumed is on the By Cost Centre tab.',
           'Value is at the rate each movement was made at, so each brand’s share keeps its own average; the values add up to the stock the books carry.',
           'Issued to open MOs is material already issued to orders still being made, by the share it left: it is in those orders’ cost, not in stock.',
-          "Our own stock only; customers' material is in the Customer Material report. Fixed assets are not stock.",
+          "Our own stock only; customers' material is in the Job Work In Stock report. Fixed assets are not stock.",
         ],
       },
     }

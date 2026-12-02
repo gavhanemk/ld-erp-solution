@@ -201,7 +201,7 @@ const RULES = [
   'Consumed is what was issued to a department against its requisitions in the period, less what it returned to the stores, at the rate it went out at. Sample rounds are their own line.',
   'Moving stock between stores or floors never changes whose it is: a brand’s share stays that brand’s.',
   'A department’s own figures add up to the total; the “with what rolls up” column also counts the departments under it, so it is never added in.',
-  'Our own stock only: a customer’s material carries no value of ours (Job Work & Customer Material). Fixed assets are not stock.',
+  'Our own stock only: a customer’s material carries no value of ours (Job Work In & Out). Fixed assets are not stock.',
 ]
 
 const FILTERS = [...dateRangeFilters, costCentreFilter, brandShareFilter, warehouseFilter, categoryFilter, itemKindFilter]

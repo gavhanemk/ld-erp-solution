@@ -549,7 +549,7 @@ export default function InventoryDashboardPage() {
             </DashCard>
             <DashCard icon={Users} title="Customers' material" hint="Held in our stores, not in our value" href="/inventory/customer-material?view=dashboard" hrefLabel="Open">
               {data.customers.length === 0 ? (
-                <p className="py-10 text-center text-sm text-muted-foreground">No customer material in our stores.</p>
+                <p className="py-10 text-center text-sm text-muted-foreground">Nothing received on Job Work In is in our stores.</p>
               ) : (
                 <div className="divide-y divide-border/60">
                   {data.customers.map((c, n) => (

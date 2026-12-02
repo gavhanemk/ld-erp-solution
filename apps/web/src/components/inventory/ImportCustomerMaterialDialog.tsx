@@ -13,6 +13,8 @@ interface RowPlan {
   itemCode: string
   /** "Design No: 1164 · Colour: Navy": which of several same-name fabrics the row is. */
   shade?: string
+  /** The customer's roll this row is: "C73142477 · Design D-102 · Lot 7". */
+  roll?: string | null
   challanQty: number | null
   arrivedQty: number | null
   uom: string
@@ -36,14 +38,14 @@ const qty = (v: number | null) =>
 /** Customer receipts from a spreadsheet: one row per item, rows of one challan are one receipt. */
 const config: SheetImportConfig<RowPlan, Summary> = {
   icon: PackageOpen,
-  title: 'Import customer material',
+  title: 'Import Job Work In',
   subtitle: "From a spreadsheet: what customers have sent in. It skips QC and waits for stock approval; once approved it is in stock under their name, never in our stock value.",
   importPath: '/inventory/customer-grn/import',
   templatePath: (current) => `/inventory/customer-grn/import-template?withCurrent=${current}`,
   templates: {
     blank: {
       title: 'Blank template',
-      text: 'One row per item. Dropdowns for customer, store and item code.',
+      text: 'One row per item, or one row per roll when the rolls carry barcodes. Dropdowns for customer, store and item code.',
     },
     current: {
       title: 'With your receipts so far',
@@ -69,6 +71,7 @@ const config: SheetImportConfig<RowPlan, Summary> = {
         <>
           <div className="text-foreground text-sm">{r.item || '—'}</div>
           {r.shade && <div className="text-muted-foreground text-xs">{r.shade}</div>}
+          {r.roll && <div className="text-muted-foreground text-xs">Roll {r.roll}</div>}
           {r.itemCode && <div className="font-mono text-[11px] text-teal-500">{r.itemCode}</div>}
         </>
       ),

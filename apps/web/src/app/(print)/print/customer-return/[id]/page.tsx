@@ -151,7 +151,7 @@ export default function PrintCustomerReturn() {
       dateLabel="Challan date"
       date={longDate(doc.returnDate) ?? ''}
       backHref="/inventory/customer-material?view=returns"
-      backLabel="Customer material"
+      backLabel="Job Work In"
       banner={
         doc.cancelledAt
           ? `CANCELLED on ${longDate(doc.cancelledAt)}${doc.cancelledBy ? ` by ${doc.cancelledBy.name}` : ''}${doc.cancelReason ? ` — ${doc.cancelReason}` : ''}. The goods did not go back on this challan.`
@@ -239,7 +239,7 @@ export default function PrintCustomerReturn() {
         { role: 'Transporter', who: doc.transporter },
         { role: 'Received by customer', who: null },
       ]}
-      footerNote={template.footerNote ?? 'Delivery challan for the return of customer material. Not a tax invoice.'}
+      footerNote={template.footerNote ?? 'Delivery challan returning material received on job work (Job Work In). Not a tax invoice.'}
     />
   )
 }

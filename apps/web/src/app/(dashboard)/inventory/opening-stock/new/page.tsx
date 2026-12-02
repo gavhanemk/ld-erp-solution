@@ -10,7 +10,8 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { KINDS, kindOf, money, num, STATUSES, todayInIndia, cellKey, styleRows, type FormOptions, type Kind } from '@/components/inventory/opening/kinds'
 import { FinishedGoods, RawMaterials, SemiFinished, stockQtyOfLot, type Garment, type Material } from '@/components/inventory/opening/Workspaces'
 import { packInputOf } from '@/components/packages/PackagingEditor'
-import { Banner, ChoiceCard, DoneCard, MiniField, PageHead, Panel, StatTile, Stats } from '@/components/inventory/opening/Frame'
+import { Banner, ChoiceCard, DoneCard, FormField, PageHead, Panel, StatTile, Stats } from '@/components/inventory/opening/Frame'
+import { Section } from '@/components/purchase/Section'
 import { StickersReady } from '@/components/packages/StickersReady'
 
 /*
@@ -21,6 +22,19 @@ import { StickersReady } from '@/components/packages/StickersReady'
  * Excel import, and the save. The entry is kept on this computer until it is
  * saved or thrown away, and a save sent twice posts once.
  */
+
+/**
+ * How wide Remarks is, by what comes before it in Stock details: four boxes
+ * (raw materials) leave it a row of its own, five (finished goods, with the
+ * order) the rest of the second row, three (semi-finished, assets) the last
+ * box of the first.
+ */
+const REMARKS_SPAN: Record<Kind, string> = {
+  RM: 'sm:col-span-2 lg:col-span-4',
+  FG: 'lg:col-span-3',
+  SFG: '',
+  FA: '',
+}
 
 interface Draft {
   kind: Kind
@@ -391,7 +405,7 @@ function AddOpeningStock() {
   const bad = (plan ?? []).filter((r) => r.problems.length).length
 
   return (
-    <div className="space-y-5" style={{ ['--field' as string]: 'var(--card)' }}>
+    <div className="space-y-5">
       <PageHead title={`Add Opening Stock${k ? ` — ${k.label}` : ''}`} subtitle={STEP_LINE[stepIndex]} steps={STEPS} current={stepIndex} />
 
       {!mayAdd && <Banner tone="warn">Adding opening stock needs Inventory → create. Ask an administrator for it.</Banner>}
@@ -463,25 +477,16 @@ function AddOpeningStock() {
           )}
 
           {/* min-w-0: a fieldset is as wide as its widest table by default; this one keeps to the page, and a wide card scrolls inside. */}
-          <fieldset disabled={step === 'review' || busy} className={cn('min-w-0 space-y-3', step === 'review' && 'opacity-60')}>
-            {/* Where and when, for the whole entry: one slim bar. */}
-            <section className="glass-card px-4 py-3" aria-label="Where and when">
-              <div className="flex flex-wrap items-end gap-3">
-                <div className="flex min-w-[12rem] items-center gap-3 self-center pr-1">
-                  <span className="bg-primary/10 text-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-lg">
-                    <ClipboardList size={18} />
-                  </span>
-                  <div className="leading-tight">
-                    <div className="text-foreground text-sm font-semibold">Stock details</div>
-                    <div className="text-muted-foreground text-xs">For every line below</div>
-                  </div>
-                </div>
-                <MiniField label="Opening date" required className="w-40">
-                  <input type="date" className="form-input h-9" value={draft.date} max={todayInIndia()} onChange={(e) => set({ date: e.target.value })} aria-label="Opening date" />
-                </MiniField>
+          <fieldset disabled={step === 'review' || busy} className={cn('po-form min-w-0 space-y-3', step === 'review' && 'opacity-60')}>
+            {/* Where and when, for the whole entry: a section as the New Item form draws one (2 Dec 2026). */}
+            <Section icon={ClipboardList} title="Stock details" actions={<span className="text-muted-foreground text-xs">For every line below</span>}>
+              <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+                <FormField label="Opening date" required>
+                  <input type="date" className="form-input" value={draft.date} max={todayInIndia()} onChange={(e) => set({ date: e.target.value })} aria-label="Opening date" />
+                </FormField>
                 {kind !== 'SFG' && (
-                  <MiniField label={kind === 'FG' ? 'Finished goods store' : kind === 'FA' ? 'Location' : 'Store'} required className="w-52">
-                    <SmartSelect className="form-input h-9" value={draft.storeId} onChange={(e) => set({ storeId: e.target.value })} aria-label={kind === 'FA' ? 'Location' : 'Store'}>
+                  <FormField label={kind === 'FG' ? 'Finished goods store' : kind === 'FA' ? 'Location' : 'Store'} required>
+                    <SmartSelect className="form-input w-full" value={draft.storeId} onChange={(e) => set({ storeId: e.target.value })} aria-label={kind === 'FA' ? 'Location' : 'Store'}>
                       <option value="">{kind === 'FA' ? 'A store or a department…' : 'Pick the store…'}</option>
                       {options.stores.map((s) => (
                         <option key={s.id} value={s.id} data-sub={kind === 'FA' ? 'Store' : undefined}>
@@ -495,21 +500,21 @@ function AddOpeningStock() {
                           </option>
                         ))}
                     </SmartSelect>
-                  </MiniField>
+                  </FormField>
                 )}
-                <MiniField label="Stock status" className="w-48">
-                  <SmartSelect className="form-input h-9" value={draft.status} onChange={(e) => set({ status: e.target.value })} aria-label="Stock status">
+                <FormField label="Stock status">
+                  <SmartSelect className="form-input w-full" value={draft.status} onChange={(e) => set({ status: e.target.value })} aria-label="Stock status">
                     {STATUSES.filter((s) => (kind !== 'RM' && kind !== 'FA') || s.value !== 'B-Grade').map((s) => (
                       <option key={s.value} value={s.value}>
                         {s.label}
                       </option>
                     ))}
                   </SmartSelect>
-                </MiniField>
+                </FormField>
                 {kind !== 'FA' && (
-                  <MiniField label="Customer" className="w-56">
+                  <FormField label="Customer">
                     <SmartSelect
-                      className="form-input h-9"
+                      className="form-input w-full"
                       value={draft.customerId ?? ''}
                       onChange={(e) => set({ customerId: e.target.value })}
                       aria-label="Customer"
@@ -522,23 +527,24 @@ function AddOpeningStock() {
                         </option>
                       ))}
                     </SmartSelect>
-                  </MiniField>
+                  </FormField>
                 )}
                 {kind === 'FG' && (
-                  <MiniField label="Order No." className="w-40">
-                    <input className="form-input h-9" value={draft.orderNo} onChange={(e) => set({ orderNo: e.target.value })} placeholder="Optional" aria-label="Order No." />
-                  </MiniField>
+                  <FormField label="Order No.">
+                    <input className="form-input" value={draft.orderNo} onChange={(e) => set({ orderNo: e.target.value })} placeholder="Optional" aria-label="Order No." />
+                  </FormField>
                 )}
-                <MiniField label="Remarks" className="min-w-48 flex-1">
-                  <input className="form-input h-9" value={draft.notes} onChange={(e) => set({ notes: e.target.value })} placeholder="Optional: who counted it" aria-label="Remarks" />
-                </MiniField>
+                {/* Remarks fills the rest of its row: the whole of one, after four boxes. */}
+                <FormField label="Remarks" className={REMARKS_SPAN[kind]}>
+                  <input className="form-input" value={draft.notes} onChange={(e) => set({ notes: e.target.value })} placeholder="Optional: who counted it" aria-label="Remarks" />
+                </FormField>
               </div>
               {customerName && (
-                <p className="text-muted-foreground mt-2 text-xs sm:pl-12">
+                <p className="form-help">
                   <span className="text-foreground font-medium">{customerName}&rsquo;s material</span>, kept in our store: it comes in at nought, is never valued and stays apart from our own stock. No rate is asked.
                 </p>
               )}
-            </section>
+            </Section>
 
             {(() => {
               const shared = {

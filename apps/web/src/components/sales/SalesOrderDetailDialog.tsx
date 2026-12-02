@@ -425,7 +425,7 @@ export function SalesOrderDetailDialog({
         })),
         ...(o.customerMaterial ?? []).map((g) => ({
           key: g.id,
-          kind: 'Customer material receipt',
+          kind: 'Job Work In receipt',
           number: g.grnNumber,
           detail: formatDate(g.receiptDate),
           status: g.status === 'SUBMITTED' ? 'Waiting for approval' : words(g.status),

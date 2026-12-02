@@ -109,13 +109,13 @@ export const jobWorkReport = withSections(
   {
     id: 'job-work-reconciliation',
     module: 'inventory',
-    title: 'Job Work & Customer Material Reconciliation',
+    title: 'Job Work In & Out Reconciliation',
     description:
       "Material at job workers — sent, back, wasted, damaged, still out and its GST one-year date — customers' own material held, and whether each customer order's material is accounted for.",
   },
   [
     { key: 'job-workers', label: 'At job workers', report: jobWorkPending },
-    { key: 'customer-material', label: 'Customer material', report: customerMaterialStock },
+    { key: 'customer-material', label: 'Job Work In', report: customerMaterialStock },
     { key: 'customer-orders', label: 'Customer orders: ready to close?', report: jobWorkOrders },
   ],
 )

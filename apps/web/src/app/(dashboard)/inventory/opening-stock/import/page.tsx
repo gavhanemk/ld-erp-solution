@@ -337,7 +337,7 @@ function ImportOpeningStock() {
   const checkedRows = summary ? summary.rows - summary.skipped : 0
 
   return (
-    <div className="space-y-5" style={{ ['--field' as string]: 'var(--card)' }}>
+    <div className="space-y-5">
       <PageHead
         title={`Import Opening Stock${shown ? ` — ${shown.label}` : ''}`}
         subtitle={!choice ? 'Bring in the stock you had on the day from an Excel sheet. Pick what the sheet holds.' : ABOUT[choice]}

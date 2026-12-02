@@ -148,7 +148,7 @@ export const fabricStock: ReportDefinition = {
         insights,
         caveats: [
           'Fabric is any item filed under a Fabric category, each with the Design No. and Colour set for it in the Items master.',
-          "Our own fabric only; a customer's fabric is in the Customer Material report.",
+          "Our own fabric only; a customer's fabric is in the Job Work In Stock report.",
           'Value is at the average rate each line was received at; each brand’s share keeps its own average.',
           'Brand is the share: assigned to a brand, or Central for the company’s stock no brand has yet. The brands and Central together are the fabric’s value.',
         ],
