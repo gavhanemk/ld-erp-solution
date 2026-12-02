@@ -4,6 +4,7 @@ import { prisma } from '@ld-erp/database'
 import { addDropdowns, addHowToSheet, addTemplateSheet, readSheetRows, type SheetColumn } from '../lib/sheet'
 import { createCustomerGrnSchema } from '../schemas/inventory.schemas'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
+import { EXPENSE_CATEGORY_SELECT, isExpenseCategory } from './itemGroups.service'
 
 /**
  * Customer receipts from a spreadsheet.
@@ -197,7 +198,7 @@ export async function buildTemplate(withCurrent: boolean): Promise<Buffer> {
     prisma.customer.findMany({ where: { isActive: true }, select: { name: true }, orderBy: { name: 'asc' } }),
     prisma.warehouse.findMany({ where: { isActive: true }, select: { name: true }, orderBy: { name: 'asc' } }),
     // Every item code: a parent's with its Colour and Size, or the variant's own.
-    prisma.item.findMany({ where: { isActive: true }, select: { code: true }, orderBy: { code: 'asc' } }),
+    prisma.item.findMany({ where: { isActive: true }, select: { code: true, category: EXPENSE_CATEGORY_SELECT }, orderBy: { code: 'asc' } }).then((all) => all.filter((i) => !isExpenseCategory(i.category))),
   ])
   addDropdowns(
     wb,
@@ -263,7 +264,7 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>) {
   const [customers, stores, items, booked] = await Promise.all([
     prisma.customer.findMany({ select: { id: true, name: true, code: true } }),
     prisma.warehouse.findMany({ select: { id: true, name: true, code: true, isActive: true } }),
-    prisma.item.findMany({ select: { id: true, code: true, name: true, ...ITEM_SHADE, isActive: true, parentItemId: true, uom: { select: { symbol: true } } } }),
+    prisma.item.findMany({ select: { id: true, code: true, name: true, ...ITEM_SHADE, isActive: true, parentItemId: true, uom: { select: { symbol: true } }, category: EXPENSE_CATEGORY_SELECT } }),
     prisma.customerGRN.findMany({
       where: { cancelledAt: null, challanNumber: { not: null } },
       select: { grnNumber: true, customerId: true, challanNumber: true },
@@ -347,6 +348,7 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>) {
       const which = named.map((i) => [i.code, itemShadeText(i)].filter(Boolean).join(' '))
       problems.push(`${named.length} items are called ${raw.itemName} (${which.slice(0, 4).join('; ')}${which.length > 4 ? '; …' : ''}). Put the Item Code to say which one.`)
     } else if (!item) problems.push(`No item with code "${raw.itemCode ?? raw.itemName}".`)
+    else if (isExpenseCategory(item.category)) problems.push(`${item.code} is an expense head (Expenses), not material. Put the code of the material that arrived.`)
     else if (variantsOf.has(item.id)) {
       const active = (variantsOf.get(item.id) ?? []).filter((v) => v.isActive)
       const which = active.map((v) => [v.code, itemShadeText(v)].filter(Boolean).join(' '))

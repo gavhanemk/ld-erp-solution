@@ -1,5 +1,7 @@
+import { Prisma } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
 import { ZodError } from 'zod'
+import { AppError } from '../middleware/errorHandler'
 import {
   ITEM_GROUP_LABEL,
   ITEM_GROUP_TABS,
@@ -54,6 +56,39 @@ export async function groupOfCategory(categoryId: string) {
   })
   if (!c) return null
   return { name: c.name, group: (c.parent?.itemGroup ?? c.itemGroup) as ItemGroup }
+}
+
+/**
+ * An expense head (2 Dec 2026): labour, job charges, repairs — filed under
+ * Expenses. A service bought, never stock, so it is not material that can
+ * come in or move: by its category's tab, or a main category called Expenses.
+ */
+export function isExpenseCategory(c: { name?: string; itemGroup?: string | null; parent?: { name?: string; itemGroup?: string | null } | null } | null | undefined) {
+  if (!c) return false
+  const main = c.parent ?? c
+  return (main.itemGroup ?? c.itemGroup) === 'EXPENSES' || /expense/i.test(main.name ?? '')
+}
+
+/** The category fields `isExpenseCategory` reads, for a select. */
+export const EXPENSE_CATEGORY_SELECT = {
+  select: { name: true, itemGroup: true, parent: { select: { name: true, itemGroup: true } } },
+} as const
+
+/** Refuses expense heads among the items of material coming in: "LAB-001 is an expense head …". */
+export async function assertNoExpenseItems(db: Prisma.TransactionClient | typeof prisma, itemIds: string[], where: string) {
+  if (!itemIds.length) return
+  const items = await db.item.findMany({
+    where: { id: { in: [...new Set(itemIds)] } },
+    select: { code: true, name: true, category: EXPENSE_CATEGORY_SELECT },
+  })
+  const bad = items.find((i) => isExpenseCategory(i.category))
+  if (bad) {
+    throw new AppError(
+      `${bad.code} ${bad.name} is an expense head (Expenses), not material, so it cannot come in on ${where}. Pick the material that arrived.`,
+      400,
+      'EXPENSE_NOT_MATERIAL',
+    )
+  }
 }
 
 /** "a finished good cannot be filed under Cotton, which is under Raw Materials …" */

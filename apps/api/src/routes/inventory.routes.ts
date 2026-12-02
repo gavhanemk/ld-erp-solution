@@ -77,6 +77,7 @@ import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { assertAutoAllowed, assertOwnBrand, autoForIssue, ownShare, returnShares, shareFree, shareName } from '../services/brandStock.service'
 import { assertWithinPermitted } from '../services/materialExtra.service'
 import { assertNoVariantParents } from '../lib/variants'
+import { assertNoExpenseItems } from '../services/itemGroups.service'
 
 /**
  * An item's design no. and colour, flat on a row the screens read (27 Nov
@@ -3626,6 +3627,8 @@ export async function createCustomerGrn(
   await checkRollBarcodes(tx, data, null)
   // Received by colour and size, so it can go into stock as that variant.
   await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
+  // Material only: an expense head (labour, repairs) never comes in as a customer's goods.
+  await assertNoExpenseItems(tx, data.lines.map((l) => l.itemId), 'Job Work In')
 
   const grnNumber = await nextDocumentNumber(tx, 'CGRN', when)
   const now = new Date()
