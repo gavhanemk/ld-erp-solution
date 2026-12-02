@@ -9,6 +9,7 @@ import { nextDocumentNumber } from '../lib/docNumber'
 import { getPrintHeader } from '../lib/printData'
 import { assertStockUnused, balanceOf, lockBalances, lockedBalanceOf, onHand, recordMovement, reorderStatus, transferStock, sharesOf } from '../services/stock.service'
 import { lockRow } from '../lib/lockRow'
+import { stepBackDocumentNumber } from '../lib/numberSeries'
 import { MOVEMENT_DOC_JOIN, movementDocs } from '../services/movementDocs.service'
 import { decidePending } from '../services/requisition.service'
 import { approveAdjustment, rejectAdjustment, brandLosses } from '../services/stockAdjustment.service'
@@ -31,6 +32,7 @@ import {
   STOCK_IN_SOURCES,
   adjustmentSchema,
   cancelCustomerGrnSchema,
+  deleteCustomerGrnSchema,
   postCustomerGrnSchema,
   postManyCustomerGrnSchema,
   inspectCustomerGrnSchema,
@@ -77,6 +79,7 @@ import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { assertAutoAllowed, assertOwnBrand, autoForIssue, ownShare, returnShares, shareFree, shareName } from '../services/brandStock.service'
 import { assertWithinPermitted } from '../services/materialExtra.service'
 import { assertNoVariantParents } from '../lib/variants'
+import { assertNoExpenseItems } from '../services/itemGroups.service'
 
 /**
  * An item's design no. and colour, flat on a row the screens read (27 Nov
@@ -3626,6 +3629,8 @@ export async function createCustomerGrn(
   await checkRollBarcodes(tx, data, null)
   // Received by colour and size, so it can go into stock as that variant.
   await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
+  // Material only: an expense head (labour, repairs) never comes in as a customer's goods.
+  await assertNoExpenseItems(tx, data.lines.map((l) => l.itemId), 'Job Work In')
 
   const grnNumber = await nextDocumentNumber(tx, 'CGRN', when)
   const now = new Date()
@@ -4452,7 +4457,7 @@ router.patch(
   async (req: AuthRequest, res) => {
     const { reason } = cancelCustomerGrnSchema.parse(req.body ?? {})
     const wasPosted = (await prisma.customerGRN.findUnique({ where: { id: req.params.id }, select: { status: true } }))?.status === 'POSTED'
-    const after = await prisma.$transaction((tx) => cancelCustomerGrn(tx, req.params.id, reason, req.user?.id ?? null))
+    const after = await prisma.$transaction((tx) => cancelCustomerGrn(tx, req.params.id, reason, req.user?.id ?? null), { timeout: 60_000 })
 
     await writeAuditLog(req, {
       module: MODULE,
@@ -4469,6 +4474,115 @@ router.patch(
     })
   },
 )
+
+/**
+ * Deleting a Job Work In receipt for good (2 Dec 2026): a test, or one made by
+ * mistake, that never reached stock. Only such a receipt — draft, with QC,
+ * waiting for approval, or cancelled before it was approved — has nothing
+ * hanging off it: stock, stickers and packages are made when it is approved.
+ * One that reached the books stays on record as cancelled, so the stock
+ * history still adds up. Asked here, before anything goes, so the refusal can
+ * name what stands in the way; nothing outside the receipt is touched.
+ */
+async function deletableCustomerGrn(tx: Prisma.TransactionClient, id: string) {
+  await lockRow(tx, 'customerGrn', id)
+  const grn = await tx.customerGRN.findUnique({
+    where: { id },
+    include: { lines: { include: { item: { select: { code: true, name: true } } } } },
+  })
+  if (!grn) throw new AppError('That receipt does not exist. It may have been deleted already.', 404, 'NOT_FOUND')
+  const lineIds = grn.lines.map((l) => l.id)
+  const [ledger, packages, returns, sentRolls, corrections] = await Promise.all([
+    tx.stockLedger.count({ where: { referenceId: grn.id } }),
+    tx.stockPackage.count({ where: { sourceId: grn.id } }),
+    tx.customerMaterialReturn.findMany({ where: { grnId: grn.id }, select: { returnNumber: true } }),
+    tx.jobWorkChallanRoll.count({ where: { OR: [{ customerGrnId: grn.id }, { roll: { lineId: { in: lineIds } } }] } }),
+    tx.customerGRN.findMany({ where: { correctionOfId: grn.id }, select: { grnNumber: true } }),
+  ])
+  if (grn.postedAt || grn.status === 'POSTED' || ledger > 0 || packages > 0) {
+    throw new AppError(
+      `${grn.grnNumber} was approved into stock${grn.status === 'CANCELLED' ? ' before it was cancelled' : ''}, so it stays on record and cannot be deleted: the stock history has to add up. Only a receipt that never reached stock can be deleted.`,
+      409,
+      'WAS_IN_STOCK',
+    )
+  }
+  if (returns.length) {
+    throw new AppError(
+      `${returns.map((r) => r.returnNumber).join(', ')} ${returns.length === 1 ? 'is a return' : 'are returns'} made against ${grn.grnNumber}, so it cannot be deleted.`,
+      409,
+      'RETURNED_AGAINST',
+    )
+  }
+  if (sentRolls > 0) {
+    throw new AppError(`Rolls from ${grn.grnNumber} are on a job work challan, so it cannot be deleted.`, 409, 'ROLLS_SENT')
+  }
+  if (corrections.length) {
+    const names = corrections.map((c) => c.grnNumber).join(', ')
+    throw new AppError(
+      `${names} ${corrections.length === 1 ? 'was made as its corrected copy' : 'were made as its corrected copies'}. Delete ${corrections.length === 1 ? 'that' : 'those'} first, then ${grn.grnNumber}.`,
+      409,
+      'HAS_CORRECTION',
+    )
+  }
+  return grn
+}
+
+/** The receipt and its rows and rolls (they go with it), and its number back when it was the newest. */
+async function deleteWholeCustomerGrn(tx: Prisma.TransactionClient, grn: { id: string; grnNumber: string }) {
+  await tx.customerGRN.delete({ where: { id: grn.id } })
+  // The newest receipt gives its number back, as every series does (lib/numberSeries).
+  return stepBackDocumentNumber(tx, 'CGRN', grn.grnNumber)
+}
+
+router.delete('/customer-grn/:id', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res) => {
+  const { reason } = deleteCustomerGrnSchema.parse(req.body ?? {})
+  const { before, released } = await prisma.$transaction(
+    async (tx) => {
+      const before = await deletableCustomerGrn(tx, req.params.id)
+      const released = await deleteWholeCustomerGrn(tx, before)
+      return { before, released }
+    },
+    { timeout: 60_000 },
+  )
+  await writeAuditLog(req, { module: MODULE, action: 'DELETE', entityType: 'CustomerGRN', entityId: before.id, before: { ...before, deleteReason: reason } })
+  res.json({
+    success: true,
+    message: `${before.grnNumber} deleted for good, with its ${before.lines.length} ${before.lines.length === 1 ? 'row' : 'rows'}.${released ? ` The next receipt takes ${before.grnNumber}.` : ''}`,
+    data: { id: before.id, released },
+  })
+})
+
+/** One row off a receipt that never reached stock. Its last row takes the receipt with it. */
+router.delete('/customer-grn/:id/lines/:lineId', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res) => {
+  const { reason } = deleteCustomerGrnSchema.parse(req.body ?? {})
+  const result = await prisma.$transaction(
+    async (tx) => {
+      const before = await deletableCustomerGrn(tx, req.params.id)
+      const line = before.lines.find((l) => l.id === req.params.lineId)
+      if (!line) throw new AppError(`That row is not on ${before.grnNumber}. It may have been deleted already.`, 404, 'NOT_FOUND')
+      if (before.lines.length === 1) return { before, line, whole: true, released: await deleteWholeCustomerGrn(tx, before) }
+      await tx.customerGRNLine.delete({ where: { id: line.id } })
+      return { before, line, whole: false, released: false }
+    },
+    { timeout: 60_000 },
+  )
+  const { before, line, whole, released } = result
+  const what = `${line.item.code} ${line.item.name}`
+  await writeAuditLog(req, {
+    module: MODULE,
+    action: whole ? 'DELETE' : 'UPDATE',
+    entityType: 'CustomerGRN',
+    entityId: before.id,
+    before: whole ? { ...before, deleteReason: reason } : { line, deleteReason: reason },
+  })
+  res.json({
+    success: true,
+    message: whole
+      ? `${what} was the last row of ${before.grnNumber}, so the receipt is deleted for good.${released ? ` The next receipt takes ${before.grnNumber}.` : ''}`
+      : `${what} deleted from ${before.grnNumber}.`,
+    data: { id: before.id, whole, released },
+  })
+})
 
 /**
  * A posted receipt that was wrong: it is cancelled — with every check a cancel

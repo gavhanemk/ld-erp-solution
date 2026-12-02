@@ -65,6 +65,19 @@ export function itemShadeCols(i: ShadeFields | null | undefined): { designNo: st
  * server refuses stock booked to the parent. A report's item filter asks for
  * parents too, so one can be picked with all its variants.
  */
+/**
+ * An expense head's item (2 Dec 2026): labour, job charges, repairs, filed
+ * under Expenses. A service bought, never stock, so the screens where
+ * material comes in or moves (Job Work In, job work sent out, a requisition)
+ * leave it out, and Expenses with it from their category list.
+ */
+export function isExpenseItem(it: { category?: { name?: string; itemGroup?: string | null; parent?: { name?: string; itemGroup?: string | null } | null } | null }) {
+  const c = it.category
+  if (!c) return false
+  const main = c.parent ?? c
+  return (main.itemGroup ?? c.itemGroup) === 'EXPENSES' || /expense/i.test(main.name ?? '')
+}
+
 export async function everyItem<T>(
   filters: Record<string, string | number | boolean | undefined> = {},
   { parents = false }: { parents?: boolean } = {},

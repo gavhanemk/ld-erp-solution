@@ -4,7 +4,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { newRequestId } from '@/lib/utils'
 import { Loader2, Plus, Trash2, Copy, Send, Undo2, Factory, Truck, Boxes, FileText, ScanLine } from 'lucide-react'
 import { api, ApiError, masterResource } from '@/lib/api'
-import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
+import { everyItem, isExpenseItem, itemShade, type ShadeFields } from '@/lib/items'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -344,7 +344,8 @@ export function SendJobWorkDialog({
         ])
         if (cancelled) return
         setWorkers(s.data)
-        setItems(i)
+        // Material only: an expense head (labour, repairs) is never stock.
+        setItems(i.filter((it) => !isExpenseItem(it)))
         setWarehouses(w.data)
         setOrders(o.data)
       } catch {
@@ -1063,7 +1064,7 @@ export function ReceiveJobWorkDialog({
         if (cancelled) return
         // The items sent are always offered, even if one has since been switched off.
         const sent = challan.lines.map((l) => l.item).filter((s) => !i.some((x) => x.id === s.id))
-        setItems([...sent, ...i])
+        setItems([...sent, ...i.filter((it) => !isExpenseItem(it))])
         setWarehouses(w.data)
         // The quantities are not touched here: they were filled when the form opened, and may have been changed since.
       } catch {

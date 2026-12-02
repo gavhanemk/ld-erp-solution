@@ -545,6 +545,15 @@ export const cancelCustomerGrnSchema = z.object({
     .max(500),
 })
 
+/** Deleting a receipt, or one of its rows, for good: why, for the audit log. */
+export const deleteCustomerGrnSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'Say why it is being deleted — "test entry" is enough')
+    .max(500),
+})
+
 /** Approving a QC-checked receipt into stock, with anything the approver adds. */
 export const postCustomerGrnSchema = z.object({
   inspectionNotes: z.string().max(1000).optional().nullable(),

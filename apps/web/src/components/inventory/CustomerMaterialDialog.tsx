@@ -4,7 +4,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, typ
 import { createPortal } from 'react-dom'
 import { X, Loader2, AlertCircle, Plus, Trash2, Copy, PackageOpen, FileText, Truck, Boxes, Save, Send, ScanBarcode, Info } from 'lucide-react'
 import { api, ApiError, apiErrorMessage, can, currentUser, masterResource } from '@/lib/api'
-import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
+import { everyItem, isExpenseItem, itemShade, type ShadeFields } from '@/lib/items'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
 import { StepInput } from '@/components/ui/StepInput'
@@ -302,7 +302,8 @@ export function CustomerMaterialDialog({
         ])
         if (cancelled) return
         setCustomers(c.data)
-        setItems(i)
+        // Material only: an expense head (labour, repairs) is never stock.
+        setItems(i.filter((it) => !isExpenseItem(it)))
         setWarehouses(w.data)
         // One store to choose from: chosen already.
         if (w.data.length === 1) setWarehouseId(w.data[0].id)

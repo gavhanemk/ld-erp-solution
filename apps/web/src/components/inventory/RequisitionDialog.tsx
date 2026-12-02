@@ -11,7 +11,7 @@ import { StepInput } from '@/components/ui/StepInput'
 import { QtyProblem } from '@/components/ui/QtyProblem'
 import { qtyPlaces, qtyProblem, roundDownToPlaces, roundUpToPlaces } from '@ld-erp/shared'
 import { isAdminRole } from '@/lib/access'
-import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
+import { everyItem, isExpenseItem, itemShade, type ShadeFields } from '@/lib/items'
 
 /**
  * A department asking the store for material.
@@ -150,7 +150,8 @@ export function RequisitionDialog({
         if (cancelled) return
         setStyles(sty.data)
         setMos(mo.data)
-        setItems(i.data)
+        // Material only: an expense head (labour, repairs) is never stock.
+        setItems(i.data.filter((it) => !isExpenseItem(it)))
         setDepartments(d.data)
         setWarehouses(w.data)
         setStock(st.data)
