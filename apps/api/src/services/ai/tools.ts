@@ -882,6 +882,8 @@ export async function executeTool(
           include: {
             brand: { select: { name: true } },
             sizeGroup: { select: { name: true } },
+            // The fabric item it is made of (Raw Materials → Fabric), when one is linked.
+            fabricItem: { select: { code: true, name: true } },
             // Every approved BOM: there is one per colour, and only one per
             // colour can be approved, so each is a definite answer for its
             // colour. Taking just the first would quote one colour's cost as if
@@ -905,7 +907,10 @@ export async function executeTool(
             // The brand by name: Stich Code, not the kind it is filed under.
             brand: s.brand?.name ?? s.brandType,
             season: s.season,
-            fabric: s.fabricType,
+            garment: s.category,
+            fabric: s.fabricItem ? `${s.fabricItem.name} (${s.fabricItem.code})` : s.fabricType,
+            collar: s.collarType,
+            sleeve: s.sleeveType,
             fit: s.fit,
             sizes: s.sizeGroup?.name,
             colours: s.colors,

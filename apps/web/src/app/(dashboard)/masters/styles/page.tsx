@@ -21,6 +21,9 @@ interface Style {
   sleeveType: string | null
   fit: string | null
   fabricType: string | null
+  /** The fabric item it is made of (Raw Materials → Fabric), when one is linked. */
+  fabricItemId?: string | null
+  fabricItem?: { id: string; code: string; name: string } | null
   gsm: number | null
   sizeGroupId: string | null
   sizeGroup: { id: string; name: string } | null
@@ -57,7 +60,13 @@ const baseColumns: Column<Style>[] = [
     header: 'Fabric',
     render: (s) => (
       <span className="text-xs">
-        {s.fabricType ?? '—'}
+        {s.fabricItem ? (
+          <span title={s.fabricItem.code}>{s.fabricItem.name}</span>
+        ) : s.fabricType ? (
+          <span title="Typed — not linked to a fabric item">{s.fabricType}</span>
+        ) : (
+          '—'
+        )}
         {s.gsm ? <span className="text-muted-foreground"> · {s.gsm} GSM</span> : null}
       </span>
     ),

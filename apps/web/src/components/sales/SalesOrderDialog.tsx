@@ -85,6 +85,8 @@ interface StyleOption {
   sizeGroupId: string | null
   colors: string[] | null
   fabricType: string | null
+  /** The fabric item it is made of, when linked: its name is the style's fabric. */
+  fabricItem?: { name: string } | null
   imageUrl: string | null
 }
 
@@ -857,7 +859,7 @@ export function SalesOrderDialog({
     const run = style?.sizeGroupId ? groupById.get(style.sizeGroupId) : undefined
     return {
       gender: line.gender || run?.gender || '',
-      fabric: line.fabric || style?.fabricType || '',
+      fabric: line.fabric || style?.fabricItem?.name || style?.fabricType || '',
     }
   }
 
@@ -1459,7 +1461,7 @@ export function SalesOrderDialog({
           value={line.fabric}
           maxLength={80}
           placeholder="Cotton poplin"
-          suggestions={[...new Set(styles.map((s) => s.fabricType).filter((f): f is string => !!f))].map((v) => ({ value: v }))}
+          suggestions={[...new Set(styles.map((s) => s.fabricItem?.name ?? s.fabricType).filter((f): f is string => !!f))].map((v) => ({ value: v }))}
           onValueChange={(v) => setLine(line.key, { fabric: v })}
           aria-label={`Row ${i + 1} fabric`}
         />

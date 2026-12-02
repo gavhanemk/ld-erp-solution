@@ -32,6 +32,19 @@ import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { styleInDevelopment } from '../lib/styleStage'
 import { colourCheck, colourMaster, resolveStyleColours, useMasterSpelling } from '../lib/styleColours'
 import {
+  addUsedOnStyles,
+  bomFabricSuggestion,
+  dropdownValueOnSave,
+  isStyleList,
+  renameStyleListValue,
+  resolveStyleFabric,
+  resolveStyleLists,
+  STYLE_LISTS,
+  STYLE_LIST_KEYS,
+  styleFabricItems,
+  usedOnStyles,
+} from '../lib/styleLists'
+import {
   assertVersionFree,
   bomName,
   costBom,
@@ -1358,6 +1371,26 @@ router.post('/styles/colour-check/use', requirePermission(MODULE, 'edit'), async
  * brand, garment type and season decide it. The code given on save is worked
  * out again then, so two people adding a shirt at once still get two codes.
  */
+/**
+ * The fabric items a style can be made of (Raw Materials → Fabric: plain
+ * fabrics and parents, never a colour variant), and where "+ New fabric"
+ * files a new one. `keep`: the style's own fabric, even if switched off since.
+ */
+router.get('/styles/fabric-items', requirePermission(MODULE, 'view'), async (req, res) => {
+  const keep = typeof req.query.keep === 'string' && req.query.keep ? req.query.keep : undefined
+  res.json({ success: true, data: await styleFabricItems(keep) })
+})
+
+/**
+ * The fabric line a new BOM for this style and colour starts with: the
+ * style's fabric item, or its variant in the BOM's colour. A suggestion only:
+ * the BOM form fills it in, and the person can change it.
+ */
+router.get('/styles/:id/fabric-for-bom', requirePermission(MODULE, 'view'), async (req, res) => {
+  const colour = typeof req.query.colour === 'string' ? req.query.colour : ''
+  res.json({ success: true, data: await bomFabricSuggestion(req.params.id, colour) })
+})
+
 router.get('/styles/next-code', requirePermission(MODULE, 'create'), async (req, res) => {
   const q = (k: string) => (typeof req.query[k] === 'string' ? (req.query[k] as string) : '')
   res.json({
@@ -1377,14 +1410,21 @@ router.use(
     searchFields: ['name', 'code', 'season', 'category', 'fabricType'],
     sortableFields: ['name', 'code', 'createdAt', 'season'],
     defaultSort: { field: 'code', order: 'asc' },
-    include: { sizeGroup: { select: { id: true, name: true } }, brand: { select: { id: true, name: true } } },
+    include: {
+      sizeGroup: { select: { id: true, name: true } },
+      brand: { select: { id: true, name: true } },
+      fabricItem: { select: { id: true, code: true, name: true } },
+    },
     // The brand picked decides the kind (LD Cotton Mills, VHAGAR, Custom),
     // which labels, prices and reports go by. A style must have one or the other.
     beforeSave: async (input, before) => {
       // Colours from the Colours master, in its spelling; one the style already had may stay as it is.
-      const data = Array.isArray(input.colors)
+      const coloured = Array.isArray(input.colors)
         ? { ...input, colors: await resolveStyleColours(input.colors as string[], (before?.colors as string[] | undefined) ?? []) }
         : input
+      // Garment, collar, sleeve and fit from Dropdown Lists, and the fabric from
+      // Raw Materials → Fabric; a word the style already had may stay (lib/styleLists).
+      const data = await resolveStyleFabric(await resolveStyleLists(coloured, before), before)
       if (typeof data.brandId === 'string' && data.brandId) {
         const brand = await prisma.brand.findUnique({ where: { id: data.brandId }, select: { type: true, isActive: true } })
         if (!brand) throw new AppError('That brand is not in the Brands master.', 400, 'BRAND_NOT_FOUND')
@@ -2012,6 +2052,69 @@ router.delete('/hsn-codes/:id', requirePermission(MODULE, 'delete'), async (req:
  * table and one page for all of them. Names are unique within their list,
  * without regard to capitals, so the same reason cannot be offered twice.
  */
+/*
+ * "Add values already used on styles" (2 Dec 2026): the garment types,
+ * collars, sleeves and fits styles already have that their list does not, for
+ * a look first; then, on a press, added. Ahead of the CRUD, whose GET /:id
+ * would otherwise take "used-on-styles" for an id.
+ */
+const styleListQuery = z.object({ list: z.enum(STYLE_LIST_KEYS as [string, ...string[]]) })
+router.get('/dropdown-values/used-on-styles', requirePermission(MODULE, 'view'), async (req, res) => {
+  const { list } = styleListQuery.parse(req.query)
+  if (!isStyleList(list)) throw new AppError('Not a style list.', 400, 'NOT_STYLE_LIST')
+  res.json({ success: true, data: { list, missing: await usedOnStyles(list) } })
+})
+router.post('/dropdown-values/used-on-styles', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const body = styleListQuery.extend({ labels: z.array(z.string().min(1).max(100)).max(500).optional() }).parse(req.body ?? {})
+  if (!isStyleList(body.list)) throw new AppError('Not a style list.', 400, 'NOT_STYLE_LIST')
+  const made = await addUsedOnStyles(body.list, body.labels)
+  for (const v of made) {
+    await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'DropdownValue', entityId: v.id, after: { list: body.list, ...v, from: 'values already used on styles' } })
+  }
+  const plural = STYLE_LISTS[body.list].plural.toLowerCase()
+  res.status(made.length ? 201 : 200).json({
+    success: true,
+    message: made.length
+      ? `Added ${made.length} to ${plural}: ${made.map((v) => v.label).join(', ')}.`
+      : `Nothing to add: every value the styles use is already in ${plural}.`,
+    data: { made },
+  })
+})
+
+/*
+ * Renaming a garment type, collar, sleeve or fit renames it on every style
+ * that has it, in the same transaction, so no style is left with a word the
+ * list no longer has. Return reasons carry on through the CRUD below.
+ */
+router.patch('/dropdown-values/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res, next) => {
+  const before = await prisma.dropdownValue.findUnique({ where: { id: req.params.id } })
+  if (!before || !isStyleList(before.list)) return next()
+  // Its list stays its list: a value never moves to another.
+  const parsed = updateDropdownValueSchema.parse({ ...(req.body ?? {}), list: before.list }) as Record<string, unknown>
+  const data = await dropdownValueOnSave(parsed, before as unknown as Record<string, unknown>)
+  delete data.list
+  const { updated, styles } = await renameStyleListValue(before.id, before.list, data, before.label)
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'DropdownValue', entityId: before.id, before, after: updated })
+  const { field, label } = STYLE_LISTS[before.list]
+  if (styles.length) {
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'UPDATE',
+      entityType: 'Style',
+      entityId: `DROPDOWN-${before.id}`,
+      before: { [field]: before.label, styles: styles.map((s) => s.code) },
+      after: { [field]: updated.label, styles: styles.map((s) => s.code) },
+    })
+  }
+  res.json({
+    success: true,
+    message: styles.length
+      ? `${label} "${before.label}" is now "${updated.label}", on ${styles.length} ${styles.length === 1 ? 'style' : 'styles'} too: ${styles.map((s) => s.code).join(', ')}.`
+      : `${label} saved.`,
+    data: { ...updated, stylesRenamed: styles.map((s) => s.code) },
+  })
+})
+
 router.use(
   '/dropdown-values',
   crudRouter({
@@ -2026,26 +2129,9 @@ router.use(
     filters: {
       list: { where: (v) => ({ list: { in: v } }) },
     },
-    beforeSave: async (data, before) => {
-      const list = String(data.list ?? before?.list ?? 'RETURN_REASON')
-      const label = String(data.label ?? before?.label ?? '').trim()
-      const clash = await prisma.dropdownValue.findFirst({
-        where: {
-          list,
-          label: { equals: label, mode: 'insensitive' },
-          ...(before?.id ? { id: { not: String(before.id) } } : {}),
-        },
-        select: { label: true, isActive: true },
-      })
-      if (clash) {
-        throw new AppError(
-          `There is already one called "${clash.label}"${clash.isActive ? '' : ' (switched off — edit it to bring it back)'}.`,
-          409,
-          'DUPLICATE'
-        )
-      }
-      return { data }
-    },
+    // Spaces tidied, and one its list already has (capitals and extra spaces
+    // ignored) refused; a garment type gets its short code (lib/styleLists).
+    beforeSave: async (data, before) => ({ data: await dropdownValueOnSave(data, before) }),
   }),
 )
 
