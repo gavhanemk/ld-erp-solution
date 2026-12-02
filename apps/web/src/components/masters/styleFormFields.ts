@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import type { FormField } from '@/components/masters/MasterFormDialog'
 import { WASH_CARE } from '@/components/packages/WashCare'
 import { NextStyleCode } from '@/components/masters/NextStyleCode'
+import { StyleColourPicker } from '@/components/masters/StyleColourPicker'
 
 /*
  * The style form, shared by Masters → Styles and by "Add new style" on a
@@ -72,14 +73,18 @@ export const styleFormFields: FormField[] = [
     optionsFrom: { resource: 'size-groups' },
     help: 'The sizes it is cut in',
   },
+  // Picked from Masters → Parameters → Colour (2 Dec 2026), never typed: one spelling everywhere.
   {
     name: 'colors',
     label: 'Colours',
-    type: 'tags',
+    type: 'custom',
     section: 'Size & Colour',
-    span: 3,
-    placeholder: 'White, Sky Blue, Navy',
-    help: 'Separate colours with commas',
+    render: ({ value, onChange, record }) =>
+      createElement(StyleColourPicker, {
+        value,
+        onChange,
+        styleId: typeof record?.id === 'string' ? record.id : undefined,
+      }),
   },
   { name: 'isActive', label: 'Active', type: 'checkbox', placeholder: 'Available for new orders', section: 'Size & Colour' },
   // What the retail tag says: the price, what it is made of, how to wash it.

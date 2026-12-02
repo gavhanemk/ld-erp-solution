@@ -223,6 +223,13 @@ async function main() {
   const collar = await prisma.sizeGroup.findFirstOrThrow({ where: { name: "Men's Shirt (Collar)", isActive: true }, select: { id: true, name: true, sizes: { orderBy: { sequence: 'asc' }, select: { id: true, code: true } } } })
   const [z38, z40] = collar.sizes
   const styleCode = `ZZTEST-ACC-${run}`
+  // A style's colours come from the Colours master (2 Dec 2026): Sky Blue and Rust are added to it once, if missing.
+  for (const name of ['Sky Blue', 'Rust']) {
+    if (!colour.values.some((v: any) => v.name.toLowerCase() === name.toLowerCase())) {
+      const added = await call('POST', `/masters/parameters/${colour.id}/values`, { name })
+      if (!okay(added) && added.status !== 409) throw new Error(`Could not add ${name} to the Colours master: ${added.body?.message}`)
+    }
+  }
   const styleRes = await call('POST', '/masters/styles', {
     code: styleCode,
     name: `ZZTEST Acc Shirt ${run}`,
