@@ -18,7 +18,7 @@ import {
   FileText,
   Undo2,
   PackageMinus,
-  Wallet,
+  Trash2,
 } from 'lucide-react'
 import { api, ApiError, masterResource, type Paginated } from '@/lib/api'
 import { PurchaseBillDialog, type PurchaseBill } from '@/components/purchase/PurchaseBillDialog'
@@ -38,6 +38,7 @@ import {
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { PurchaseNoteDialog } from '@/components/purchase/PurchaseNoteDialog'
 import { ReturnChallanDialog } from '@/components/purchase/ReturnChallanDialog'
+import { PurchaseDeleteDialog, useCanDeletePurchase, type DeleteTarget } from '@/components/purchase/PurchaseDeleteDialog'
 import { FilesCell } from '@/components/tables/FilesCell'
 import { RowPanel } from '@/components/tables/RowPanel'
 import { useAppSettings } from '@/lib/appSettings'
@@ -374,6 +375,8 @@ function PurchaseBillsTable() {
   const [returning, setReturning] = useState<PurchaseBill | null>(null)
   /** Stock that just went out: its labels, and the packages it came from. */
   const [outward, setOutward] = useState<OutwardRef | null>(null)
+  const canDelete = useCanDeletePurchase()
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null)
 
   const billActions = (bill: PurchaseBill): RowAction[] => {
     const items: RowAction[] = [
@@ -445,6 +448,15 @@ function PurchaseBillsTable() {
         }
       )
     }
+    if (canDelete) {
+      items.push({
+        key: 'delete',
+        label: 'Delete',
+        icon: <Trash2 size={14} />,
+        onClick: () => setDeleting({ kind: 'bill', id: bill.id, number: bill.billNumber }),
+        danger: true,
+      })
+    }
     return items
   }
 
@@ -480,17 +492,9 @@ function PurchaseBillsTable() {
             onPdf={() => openRegisterPrint('purchase-register', reportParams())}
             disabled={loading}
           />
-          {/* Expense and service bills — electricity, rent, a contractor — now
-            live on their own screen with TDS. The way there stays here for
-            anyone who still looks for it beside Book Bill. */}
-          <Link
-            href="/purchase/expenses"
-            className="btn-secondary"
-            aria-label="Expenses"
-            title="Electricity, rent, repairs, services — bills with no goods received"
-          >
-            <Wallet size={15} /> <span className="hidden sm:inline">Expenses</span>
-          </Link>
+          {/* No Expenses button: expense and service bills are booked on their
+            own screen, from the menu, and a way there beside Book Bill had
+            people booking one kind of bill on the other's screen. */}
           <button
             className="btn-primary"
             onClick={() => setDialog({ open: true, record: null })}
@@ -652,7 +656,7 @@ function PurchaseBillsTable() {
             <p className="text-muted-foreground text-sm">
               {debounced || status || supplierId || itemId || fromDate || toDate || overdueOnly
                 ? 'No bills match what you are looking for. Clear the filters to see them all.'
-                : 'No supplier bills booked yet. Book one to record what a supplier has charged you — start from a goods receipt and it fills itself in.'}
+                : 'No supplier bills booked yet. Book one straight from the supplier’s invoice — no purchase order or goods receipt is needed — or start from a goods receipt and it fills itself in.'}
             </p>
           </div>
         ) : (
@@ -730,7 +734,7 @@ function PurchaseBillsTable() {
                         {receiptsOn(bill).length ? (
                           <span className="font-mono">{receiptsOn(bill).join(', ')}</span>
                         ) : (
-                          <span className="text-muted-foreground">Expense (no PO)</span>
+                          <span className="text-muted-foreground">Direct (no receipt)</span>
                         )}
                         {fileCountOn(bill) > 0 && (
                           // Pressable here too. On the card this was a count
@@ -910,9 +914,9 @@ function PurchaseBillsTable() {
                               ) : (
                                 <span
                                   className="text-muted-foreground"
-                                  title="Entered by hand — an expense or service bill with no order or receipt behind it"
+                                  title="Booked straight from the supplier’s invoice, with no goods receipt behind it"
                                 >
-                                  Expense (no PO)
+                                  Direct (no receipt)
                                 </span>
                               )}
                             </div>
@@ -1017,9 +1021,10 @@ function PurchaseBillsTable() {
       </div>
 
       <p className="text-muted-foreground text-xs">
-        A bill can be changed until a payment is made against it. After that it is part of the
-        payment record — cancel it, or raise a debit note. A bill for more than was accepted at the
-        gate is refused, which is the whole point of booking it against the receipt.
+        Purchases are booked here — from a goods receipt, or straight from the supplier’s invoice
+        with no order or receipt. Expenses and services are booked under Expenses. A bill can be
+        changed until a payment is made against it; after that, cancel it or raise a debit note. A
+        bill booked against a receipt cannot be for more than was accepted at the gate.
       </p>
 
       <PurchaseBillDialog
@@ -1085,6 +1090,16 @@ function PurchaseBillsTable() {
           }}
         />
       )}
+      <PurchaseDeleteDialog
+        target={deleting}
+        onClose={() => setDeleting(null)}
+        onDeleted={(m) => {
+          setDeleting(null)
+          setError(null)
+          setMessage(m)
+          void load()
+        }}
+      />
     </div>
   )
 }

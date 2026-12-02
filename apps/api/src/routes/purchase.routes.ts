@@ -68,6 +68,7 @@ import { createPaymentSchema } from '../schemas/payment.schemas'
 import { autoStickers, packDefaults, repackGrnStickers, stickersNote, trimGrnStickers, withdrawStickers } from '../services/stickers.service'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits, packLines, packQtyOf, stockRateOf, toStock } from '../services/unitQuantity.service'
 import { assertNoVariantParents } from '../lib/variants'
+import { EXPENSE_BILL, GOODS_BILL } from '../lib/billKind'
 
 const router = Router()
 const MODULE = 'purchase'
@@ -4615,7 +4616,9 @@ const billInclude = {
   lines: {
     orderBy: { sortOrder: 'asc' as const },
     include: {
-      poLine: { select: { id: true, poId: true, qty: true } },
+      // `isService` and the item's category group tell the bill window whether
+      // a bill is an expense — the same rule the lists use (lib/billKind).
+      poLine: { select: { id: true, poId: true, qty: true, po: { select: { isService: true } } } },
       // The pack the line was billed in (qty is in pieces).
       uom: { select: { id: true, symbol: true, decimalPlaces: true } },
       item: {
@@ -4627,6 +4630,7 @@ const billInclude = {
           // The bill, its list row and its print say which design and colour was billed.
           ...ITEM_SHADE,
           uom: { select: { symbol: true } },
+          category: { select: { itemGroup: true, parent: { select: { itemGroup: true } } } },
         },
       },
       grnLine: {
@@ -5113,18 +5117,13 @@ router.get('/bills', requirePermission(MODULE, 'view'), async (req, res) => {
   }
 
   /*
-   * Goods bills or expense bills. An expense bill is one with nothing
-   * received against any line — a service, rent, a service order's bill —
-   * which is what puts it on the Expenses screen rather than Purchase Bills.
+   * Goods bills or expense bills, by what was bought (see lib/billKind): a
+   * bill for goods stays on Purchase Bills even when no receipt was picked.
    * In AND, because the item filter above already speaks for `lines`.
    */
   const kind = typeof req.query.kind === 'string' ? req.query.kind : ''
   if (kind === 'expense' || kind === 'goods') {
-    where.AND = [
-      kind === 'expense'
-        ? { lines: { none: { grnLineId: { not: null } } } }
-        : { lines: { some: { grnLineId: { not: null } } } },
-    ]
+    where.AND = [kind === 'expense' ? EXPENSE_BILL : GOODS_BILL]
   }
   // Location: an id, or "none" for head office.
   const location = typeof req.query.warehouseId === 'string' ? req.query.warehouseId : ''
@@ -6237,6 +6236,161 @@ router.patch(
     res.json({ success: true, data: after, message: `${after.billNumber} cancelled.` })
   }
 )
+
+// ── Deleting a bill, an expense or a payment (Admin and Super Admin) ───────
+//
+// Cancel and Reverse keep the record; Delete removes it, at the owner's
+// request (2 Dec 2026), for an admin who confirms it in a popup. What it
+// takes with it is said first, the books keep the voucher cancelled with the
+// reason, and the audit log keeps a full copy of what was deleted.
+
+/** Delete is for Admin and Super Admin only, on top of the screen's Delete right. */
+function refuseUnlessAdmin(req: AuthRequest) {
+  if (!req.user?.superAdmin && !isAdmin(req.user)) {
+    throw new AppError('Only an Admin or Super Admin can delete this. Cancel it instead.', 403, 'ADMIN_ONLY')
+  }
+}
+
+const deleteReasonSchema = z.object({ reason: z.string().trim().max(500).optional() })
+
+/** A note or return that still does something: it has to be undone before its bill can go. */
+const LIVE_NOTE = 'POSTED'
+
+/**
+ * What deleting a bill takes with it, and what stops it.
+ *
+ * Its payments go with it. Notes and return challans that no longer do
+ * anything (draft, cancelled) go too. A posted note — which changed what the
+ * supplier is owed — or a return still standing — which took goods off the
+ * rack — has to be undone first, and is named.
+ */
+async function billDeleteImpact(db: Prisma.TransactionClient | typeof prisma, id: string) {
+  const bill = await db.purchaseInvoice.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      billNumber: true,
+      supplierInvoiceNo: true,
+      status: true,
+      totalAmount: true,
+      supplier: { select: { name: true } },
+      payments: { select: { id: true, paymentNumber: true, amount: true, status: true } },
+      adjustments: { select: { id: true, noteNumber: true, status: true } },
+      returns: { select: { id: true, returnNumber: true, status: true } },
+    },
+  })
+  if (!bill) throw new AppError('That bill no longer exists', 404, 'NOT_FOUND')
+  const blockers = [
+    ...bill.adjustments
+      .filter((n) => n.status === LIVE_NOTE)
+      .map((n) => `${n.noteNumber} is posted against it — cancel that note first`),
+    ...bill.returns
+      .filter((r) => r.status !== 'CANCELLED')
+      .map((r) => `${r.returnNumber} sent goods back against it — delete that return first`),
+  ]
+  return {
+    bill,
+    payments: bill.payments.map((p) => ({ number: p.paymentNumber, amount: Number(p.amount), status: p.status })),
+    notes: bill.adjustments.filter((n) => n.status !== LIVE_NOTE).map((n) => n.noteNumber),
+    returns: bill.returns.filter((r) => r.status === 'CANCELLED').map((r) => r.returnNumber),
+    blockers,
+  }
+}
+
+router.get('/bills/:id/delete-check', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res) => {
+  refuseUnlessAdmin(req)
+  const impact = await billDeleteImpact(prisma, req.params.id)
+  res.json({
+    success: true,
+    data: {
+      billNumber: impact.bill.billNumber,
+      payments: impact.payments,
+      notes: impact.notes,
+      returns: impact.returns,
+      blockers: impact.blockers,
+    },
+  })
+})
+
+router.delete('/bills/:id', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res) => {
+  refuseUnlessAdmin(req)
+  const { reason } = deleteReasonSchema.parse(req.body ?? {})
+
+  const deleted = await prisma.$transaction(async (tx) => {
+    const impact = await billDeleteImpact(tx, req.params.id)
+    if (impact.blockers.length) {
+      throw new AppError(`${impact.bill.billNumber} cannot be deleted yet: ${impact.blockers.join('; ')}.`, 409, 'BILL_IN_USE')
+    }
+    // The whole bill, as it stood, for the audit log.
+    const before = await tx.purchaseInvoice.findUniqueOrThrow({
+      where: { id: impact.bill.id },
+      include: { ...billInclude, payments: true, adjustments: true, returns: true },
+    })
+
+    const paymentIds = impact.bill.payments.map((p) => p.id)
+    const noteIds = impact.bill.adjustments.filter((n) => n.status !== LIVE_NOTE).map((n) => n.id)
+    const returnIds = impact.bill.returns.map((r) => r.id)
+
+    await tx.supplierPayment.deleteMany({ where: { id: { in: paymentIds } } })
+    // Notes raised off a cancelled return go with it, then the returns.
+    await tx.purchaseNote.deleteMany({ where: { OR: [{ id: { in: noteIds } }, { returnId: { in: returnIds } }] } })
+    await tx.purchaseReturn.deleteMany({ where: { id: { in: returnIds } } })
+    await tx.purchaseInvoice.delete({ where: { id: impact.bill.id } })
+
+    // A service order counts what was billed against it; the bill is gone.
+    const servicePos = new Set(before.lines.map((l) => l.poLine?.poId).filter((x): x is string => Boolean(x)))
+    for (const poId of servicePos) await syncOrderFromReceipts(tx, poId)
+
+    // The documents are gone, so each voucher is cancelled with the reason and
+    // kept readable. A locked period refuses the whole delete.
+    await postWithin(tx, 'PURCHASE_BILL', before.id, req.user!.id)
+    for (const id of paymentIds) await postWithin(tx, 'SUPPLIER_PAYMENT', id, req.user!.id)
+    for (const id of noteIds) await postWithin(tx, 'PURCHASE_NOTE', id, req.user!.id)
+
+    return before
+  })
+
+  await writeAuditLog(req, {
+    module: MODULE,
+    action: 'DELETE',
+    entityType: 'PurchaseInvoice',
+    entityId: deleted.id,
+    before: { ...deleted, deleteReason: reason || null },
+  })
+
+  const extra = deleted.payments.length
+    ? ` with ${deleted.payments.length} ${deleted.payments.length === 1 ? 'payment' : 'payments'}`
+    : ''
+  res.json({ success: true, message: `${deleted.billNumber} deleted${extra}.` })
+})
+
+router.delete('/payments/:id', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res) => {
+  refuseUnlessAdmin(req)
+  const { reason } = deleteReasonSchema.parse(req.body ?? {})
+
+  const deleted = await prisma.$transaction(async (tx) => {
+    const before = await tx.supplierPayment.findUnique({ where: { id: req.params.id }, include: paymentInclude })
+    if (!before) throw new AppError('That payment no longer exists', 404, 'NOT_FOUND')
+    await tx.supplierPayment.delete({ where: { id: before.id } })
+    // The bill is owed again by what this paid, as on a reversal.
+    if (before.invoiceId) await syncBillFromPayments(tx, before.invoiceId)
+    await postWithin(tx, 'SUPPLIER_PAYMENT', before.id, req.user!.id)
+    return before
+  })
+
+  await writeAuditLog(req, {
+    module: MODULE,
+    action: 'DELETE',
+    entityType: 'SupplierPayment',
+    entityId: deleted.id,
+    before: { ...deleted, deleteReason: reason || null },
+  })
+
+  res.json({
+    success: true,
+    message: `${deleted.paymentNumber} deleted.${deleted.invoice && deleted.status === 'POSTED' ? ` ${deleted.invoice.billNumber} is owed again.` : ''}`,
+  })
+})
 
 router.get('/bills/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
   const bill = await prisma.purchaseInvoice.findUnique({

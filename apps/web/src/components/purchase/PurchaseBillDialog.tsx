@@ -134,6 +134,23 @@ export interface BillAttachment {
   createdAt: string
 }
 
+/**
+ * Whether a saved bill is an expense — the server's rule (lib/billKind), read
+ * off the bill: every line an expense head or a service order's line, never
+ * received; or a job worker's bill. A goods bill booked without its receipt
+ * is still a goods bill, and opens as one.
+ */
+export function isExpenseBill(bill: PurchaseBill): boolean {
+  if (bill.jobWorkChallanId) return true
+  const lines = bill.lines ?? []
+  return lines.every((l) => {
+    if (l.grnLine || l.grnLineId) return false
+    const cat = l.item?.category
+    const group = cat?.parent?.itemGroup ?? cat?.itemGroup
+    return group === 'EXPENSES' || Boolean(l.poLine?.po?.isService)
+  })
+}
+
 export interface PurchaseBill {
   id: string
   billNumber: string
@@ -189,7 +206,11 @@ export interface PurchaseBill {
         name: string
         hsnCode: string | null
         uom?: { symbol: string } | null
+        /** Its category's group: EXPENSES marks an expense head. */
+        category?: { itemGroup?: string; parent?: { itemGroup?: string } | null } | null
       } & ShadeFields
+      /** The order line it bills; a service order's line is an expense. */
+      poLine?: { id: string; po?: { isService?: boolean } | null } | null
       hsnCode?: string | null
       taxableValue?: string | number
       cgst?: string | number
@@ -506,15 +527,15 @@ export function PurchaseBillDialog({
   forJobWork?: { challanId: string; challanNumber: string; jobWorkerId: string; process: string } | null
 }) {
   const isEdit = Boolean(record)
-  // An existing bill with no receipt on any line was booked as an expense,
-  // and opens that way again for editing.
+  // An existing expense bill opens as one again for editing — decided by what
+  // it bills, as the lists decide it, not by whether a receipt was picked.
   const expenseMode =
     Boolean(expense) ||
     Boolean(cash) ||
     Boolean(fromServiceOrder) ||
     Boolean(forJobWork) ||
-    Boolean(isEdit && record?.jobWorkChallanId) ||
-    Boolean(isEdit && record?.lines?.length && record.lines.every((l) => !l.grnLineId))
+    Boolean(isEdit && record && record.lines?.length && isExpenseBill(record)) ||
+    Boolean(isEdit && record?.jobWorkChallanId)
 
   const [suppliers, setSuppliers] = useState<Option[]>([])
   const [items, setItems] = useState<Option[]>([])
@@ -815,10 +836,10 @@ export function PurchaseBillDialog({
     }
   }, [open, expenseMode])
 
-  // Categories, for telling expense heads from stock items. Only an expense
-  // bill needs them.
+  // Categories, for telling expense heads from stock items: an expense bill
+  // offers only the heads, and a goods bill leaves them out.
   useEffect(() => {
-    if (!open || !expenseMode) return
+    if (!open) return
     let cancelled = false
     masterResource<Category>('item-categories')
       .list({ limit: 500, active: true })
@@ -831,7 +852,7 @@ export function PurchaseBillDialog({
     return () => {
       cancelled = true
     }
-  }, [open, expenseMode])
+  }, [open])
 
   // Locations, for the expense bill's "Location" box.
   useEffect(() => {
@@ -939,8 +960,12 @@ export function PurchaseBillDialog({
     ) : (
       <>
         <option value="">Select...</option>
-        {/* A fabric's design and colour under its name: typing 1164 finds it. */}
-        {items.map((it) => (
+        {/* A fabric's design and colour under its name: typing 1164 finds it.
+          Purchase Bills books purchases only: the expense heads belong to
+          the Expenses screen, and offering them here is what filed goods
+          and expenses into each other's lists. A line already holding one
+          (an older bill) keeps it listed. */}
+        {items.filter((it) => !isExpenseHead(it) || it.id === currentId).map((it) => (
           <option key={it.id} value={it.id} data-sub={itemShade(it) || undefined}>
             {it.code ? `${it.code} — ${it.name}` : it.name}
           </option>

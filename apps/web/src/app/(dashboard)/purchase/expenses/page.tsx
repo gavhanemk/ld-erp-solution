@@ -16,6 +16,7 @@ import {
   Printer,
   RefreshCw,
   Search,
+  Trash2,
   Undo2,
   Wallet,
 } from 'lucide-react'
@@ -24,6 +25,7 @@ import { PurchaseBillDialog, type PurchaseBill } from '@/components/purchase/Pur
 import { BillItems, BillDetailDialog } from '@/components/purchase/BillDetail'
 import { RecordPaymentDialog } from '@/components/purchase/RecordPaymentDialog'
 import { PurchaseNoteDialog } from '@/components/purchase/PurchaseNoteDialog'
+import { PurchaseDeleteDialog, useCanDeletePurchase, type DeleteTarget } from '@/components/purchase/PurchaseDeleteDialog'
 import { Pagination } from '@/components/tables/Pagination'
 import { ExportButton } from '@/components/tables/ExportButton'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
@@ -235,6 +237,9 @@ function ExpensesTable() {
     }
   }
 
+  const canDelete = useCanDeletePurchase()
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null)
+
   const actions = (bill: PurchaseBill): RowAction[] => {
     const items: RowAction[] = [
       { key: 'view', label: 'View full detail', icon: <Eye size={14} />, onClick: () => setDetail(bill) },
@@ -267,6 +272,15 @@ function ExpensesTable() {
         { key: 'edit', label: 'Edit', icon: <Pencil size={14} />, onClick: () => setDialog({ open: true, record: bill }) },
         { key: 'cancel', label: 'Cancel', icon: <Ban size={14} />, onClick: () => void cancel(bill), danger: true }
       )
+    }
+    if (canDelete) {
+      items.push({
+        key: 'delete',
+        label: 'Delete',
+        icon: <Trash2 size={14} />,
+        onClick: () => setDeleting({ kind: 'expense', id: bill.id, number: bill.billNumber }),
+        danger: true,
+      })
     }
     return items
   }
@@ -706,6 +720,16 @@ function ExpensesTable() {
         financialOnly
         onClose={() => setAdjusting(null)}
         onSaved={() => void load()}
+      />
+      <PurchaseDeleteDialog
+        target={deleting}
+        onClose={() => setDeleting(null)}
+        onDeleted={(m) => {
+          setDeleting(null)
+          setError(null)
+          setMessage(m)
+          void load()
+        }}
       />
     </div>
   )
