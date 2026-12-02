@@ -10,6 +10,7 @@ import {
   Paperclip,
   RefreshCw,
   Search,
+  Trash2,
   Undo2,
 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
@@ -22,6 +23,7 @@ import { describeReport, downloadReport } from '@/lib/reportDownload'
 import { asDate, asNumber, downloadRows, type ExportColumn, type ExportFormat } from '@/lib/export'
 import { formatDate } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
+import { PurchaseDeleteDialog, useCanDeletePurchase, type DeleteTarget } from '@/components/purchase/PurchaseDeleteDialog'
 
 /** A file hanging off an order or a receipt — a bill and a payment hold none of their own. */
 interface BillFile {
@@ -281,6 +283,8 @@ export default function SupplierPaymentsPage() {
   const [to, setTo] = useState('')
   const [paying, setPaying] = useState<OutstandingBill | null>(null)
   const [busy, setBusy] = useState(false)
+  const canDelete = useCanDeletePurchase()
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null)
 
   /**
    * Reverses a payment rather than deleting it.
@@ -1155,6 +1159,15 @@ export default function SupplierPaymentsPage() {
                         <Undo2 size={13} /> Reverse this payment
                       </button>
                     )}
+                    {canDelete && (
+                      <button
+                        className="btn-ghost mt-2 h-7 px-2 text-xs text-red-400"
+                        onClick={() => setDeleting({ kind: 'payment', id: p.id, number: p.paymentNumber })}
+                        disabled={busy}
+                      >
+                        <Trash2 size={13} /> Delete
+                      </button>
+                    )}
 
                     {canExpand && (
                       <div className="mt-3">
@@ -1302,6 +1315,15 @@ export default function SupplierPaymentsPage() {
                                 <Undo2 size={13} /> Reverse
                               </button>
                             )}
+                            {canDelete && (
+                              <button
+                                className="btn-ghost ml-1 h-7 px-2 text-xs text-red-400"
+                                onClick={() => setDeleting({ kind: 'payment', id: p.id, number: p.paymentNumber })}
+                                disabled={busy}
+                              >
+                                <Trash2 size={13} /> Delete
+                              </button>
+                            )}
                           </td>
                           <td className="col-roomy whitespace-nowrap">
                             {/* The payment's own papers count here too —
@@ -1361,6 +1383,16 @@ export default function SupplierPaymentsPage() {
           }}
         />
       )}
+      <PurchaseDeleteDialog
+        target={deleting}
+        onClose={() => setDeleting(null)}
+        onDeleted={(m) => {
+          setDeleting(null)
+          setError(null)
+          setMessage(m)
+          void load()
+        }}
+      />
     </div>
   )
 }

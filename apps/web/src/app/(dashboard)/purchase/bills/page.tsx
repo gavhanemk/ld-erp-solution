@@ -18,6 +18,7 @@ import {
   FileText,
   Undo2,
   PackageMinus,
+  Trash2,
 } from 'lucide-react'
 import { api, ApiError, masterResource, type Paginated } from '@/lib/api'
 import { PurchaseBillDialog, type PurchaseBill } from '@/components/purchase/PurchaseBillDialog'
@@ -37,6 +38,7 @@ import {
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { PurchaseNoteDialog } from '@/components/purchase/PurchaseNoteDialog'
 import { ReturnChallanDialog } from '@/components/purchase/ReturnChallanDialog'
+import { PurchaseDeleteDialog, useCanDeletePurchase, type DeleteTarget } from '@/components/purchase/PurchaseDeleteDialog'
 import { FilesCell } from '@/components/tables/FilesCell'
 import { RowPanel } from '@/components/tables/RowPanel'
 import { useAppSettings } from '@/lib/appSettings'
@@ -373,6 +375,8 @@ function PurchaseBillsTable() {
   const [returning, setReturning] = useState<PurchaseBill | null>(null)
   /** Stock that just went out: its labels, and the packages it came from. */
   const [outward, setOutward] = useState<OutwardRef | null>(null)
+  const canDelete = useCanDeletePurchase()
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null)
 
   const billActions = (bill: PurchaseBill): RowAction[] => {
     const items: RowAction[] = [
@@ -443,6 +447,15 @@ function PurchaseBillsTable() {
           danger: true,
         }
       )
+    }
+    if (canDelete) {
+      items.push({
+        key: 'delete',
+        label: 'Delete',
+        icon: <Trash2 size={14} />,
+        onClick: () => setDeleting({ kind: 'bill', id: bill.id, number: bill.billNumber }),
+        danger: true,
+      })
     }
     return items
   }
@@ -1077,6 +1090,16 @@ function PurchaseBillsTable() {
           }}
         />
       )}
+      <PurchaseDeleteDialog
+        target={deleting}
+        onClose={() => setDeleting(null)}
+        onDeleted={(m) => {
+          setDeleting(null)
+          setError(null)
+          setMessage(m)
+          void load()
+        }}
+      />
     </div>
   )
 }

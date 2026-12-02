@@ -3,7 +3,8 @@ import { Router } from 'express'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
-import { requirePermission, type AuthRequest } from '../middleware/auth'
+import { isAdmin, requirePermission, type AuthRequest } from '../middleware/auth'
+import { postWithin } from '../services/accounts/posting.service'
 import { writeAuditLog } from '../lib/audit'
 import { ITEM_SHADE } from '../lib/fabric'
 import { amountInWords, getPrintHeader } from '../lib/printData'
@@ -770,94 +771,107 @@ router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, r
  * own ledger rows. Any other rate would leave value on the books that no
  * quantity accounts for.
  */
+/**
+ * Cancels a return challan inside a transaction: the goods go back into stock
+ * in the grade they left, the QC that rejected them counts them as held again,
+ * and its draft notes are cancelled. Shared by Cancel and by Delete, which
+ * cancels a standing return before removing it.
+ */
+async function cancelReturnWithin(
+  tx: Prisma.TransactionClient,
+  id: string,
+  user: { id: string; name?: string },
+  reason: string
+) {
+  await lockRow(tx, 'purchaseReturn', id)
+  const before = await tx.purchaseReturn.findUnique({
+    where: { id: id },
+    include: returnInclude,
+  })
+  if (!before) throw new AppError('That return challan no longer exists', 404, 'NOT_FOUND')
+  if (before.status === 'CANCELLED') {
+    throw new AppError(`${before.returnNumber} is already cancelled.`, 409, 'ALREADY_CANCELLED')
+  }
+
+  const settled = before.debitNotes.filter(
+    (n) => n.status !== 'DRAFT' && n.status !== 'CANCELLED'
+  )
+  if (settled.length) {
+    throw new AppError(
+      `${settled.map((n) => n.noteNumber).join(', ')} against this challan ${
+        settled.length === 1 ? 'has' : 'have'
+      } already been posted, so the supplier has been charged for the return. ` +
+        `${before.returnNumber} stands; if the goods come back, receive them on a new goods receipt.`,
+      409,
+      'NOTE_POSTED'
+    )
+  }
+
+  const out = await tx.stockLedger.findMany({
+    where: { referenceType: 'PurchaseReturn', referenceId: before.id, outQty: { gt: 0 } },
+    select: { itemId: true, warehouseId: true, outQty: true, unitRate: true, grade: true, brandId: true },
+  })
+  for (const m of out) {
+    // Back in the grade it left, on the share it left: rejected goods are held as rejected again.
+    await recordMovement(tx, {
+      brandId: m.brandId,
+      itemId: m.itemId,
+      warehouseId: m.warehouseId,
+      direction: 'IN',
+      transactionType: 'RETURN',
+      referenceType: 'PurchaseReturn',
+      referenceId: before.id,
+      qty: Number(m.outQty),
+      unitRate: Number(m.unitRate ?? 0),
+      grade: m.grade,
+      notes: `${before.returnNumber} cancelled — goods back in stock${m.grade === REJECTED_GRADE ? ', held as rejected' : ''}`,
+      earlierDate: 'move-up',
+    })
+  }
+  // The check that rejected them counts them as held again.
+  const billGrnLines = await tx.purchaseInvoiceLine.findMany({
+    where: { id: { in: before.lines.map((l) => l.billLineId) } },
+    select: { grnLineId: true },
+  })
+  await uncreditReturn(tx, {
+    grnLineIds: billGrnLines.map((x) => x.grnLineId).filter((x): x is string => !!x),
+    returnId: before.id,
+    returnNumber: before.returnNumber,
+    by: user.name ?? '',
+  })
+
+  const now = new Date()
+  await tx.purchaseNote.updateMany({
+    where: { returnId: before.id, status: 'DRAFT' },
+    data: {
+      status: 'CANCELLED',
+      closedById: user.id,
+      closedAt: now,
+      closedReason: `Return challan ${before.returnNumber} cancelled: ${reason}`,
+    },
+  })
+
+  await tx.purchaseReturn.update({
+    where: { id: before.id },
+    data: {
+      status: 'CANCELLED',
+      cancelledById: user.id,
+      cancelledAt: now,
+      cancelReason: reason,
+    },
+  })
+
+  const after = await tx.purchaseReturn.findUniqueOrThrow({
+    where: { id: before.id },
+    include: returnInclude,
+  })
+  return { before: shape(before), after: shape(after), restocked: out.length }
+}
+
 router.post('/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const { reason } = cancelReturnSchema.parse(req.body ?? {})
 
-  const result = await prisma.$transaction(async (tx) => {
-    await lockRow(tx, 'purchaseReturn', req.params.id)
-    const before = await tx.purchaseReturn.findUnique({
-      where: { id: req.params.id },
-      include: returnInclude,
-    })
-    if (!before) throw new AppError('That return challan no longer exists', 404, 'NOT_FOUND')
-    if (before.status === 'CANCELLED') {
-      throw new AppError(`${before.returnNumber} is already cancelled.`, 409, 'ALREADY_CANCELLED')
-    }
-
-    const settled = before.debitNotes.filter(
-      (n) => n.status !== 'DRAFT' && n.status !== 'CANCELLED'
-    )
-    if (settled.length) {
-      throw new AppError(
-        `${settled.map((n) => n.noteNumber).join(', ')} against this challan ${
-          settled.length === 1 ? 'has' : 'have'
-        } already been posted, so the supplier has been charged for the return. ` +
-          `${before.returnNumber} stands; if the goods come back, receive them on a new goods receipt.`,
-        409,
-        'NOTE_POSTED'
-      )
-    }
-
-    const out = await tx.stockLedger.findMany({
-      where: { referenceType: 'PurchaseReturn', referenceId: before.id, outQty: { gt: 0 } },
-      select: { itemId: true, warehouseId: true, outQty: true, unitRate: true, grade: true, brandId: true },
-    })
-    for (const m of out) {
-      // Back in the grade it left, on the share it left: rejected goods are held as rejected again.
-      await recordMovement(tx, {
-        brandId: m.brandId,
-        itemId: m.itemId,
-        warehouseId: m.warehouseId,
-        direction: 'IN',
-        transactionType: 'RETURN',
-        referenceType: 'PurchaseReturn',
-        referenceId: before.id,
-        qty: Number(m.outQty),
-        unitRate: Number(m.unitRate ?? 0),
-        grade: m.grade,
-        notes: `${before.returnNumber} cancelled — goods back in stock${m.grade === REJECTED_GRADE ? ', held as rejected' : ''}`,
-        earlierDate: 'move-up',
-      })
-    }
-    // The check that rejected them counts them as held again.
-    const billGrnLines = await tx.purchaseInvoiceLine.findMany({
-      where: { id: { in: before.lines.map((l) => l.billLineId) } },
-      select: { grnLineId: true },
-    })
-    await uncreditReturn(tx, {
-      grnLineIds: billGrnLines.map((x) => x.grnLineId).filter((x): x is string => !!x),
-      returnId: before.id,
-      returnNumber: before.returnNumber,
-      by: req.user?.name ?? '',
-    })
-
-    const now = new Date()
-    await tx.purchaseNote.updateMany({
-      where: { returnId: before.id, status: 'DRAFT' },
-      data: {
-        status: 'CANCELLED',
-        closedById: req.user!.id,
-        closedAt: now,
-        closedReason: `Return challan ${before.returnNumber} cancelled: ${reason}`,
-      },
-    })
-
-    await tx.purchaseReturn.update({
-      where: { id: before.id },
-      data: {
-        status: 'CANCELLED',
-        cancelledById: req.user!.id,
-        cancelledAt: now,
-        cancelReason: reason,
-      },
-    })
-
-    const after = await tx.purchaseReturn.findUniqueOrThrow({
-      where: { id: before.id },
-      include: returnInclude,
-    })
-    return { before: shape(before), after: shape(after), restocked: out.length }
-  })
+  const result = await prisma.$transaction((tx) => cancelReturnWithin(tx, req.params.id, req.user!, reason))
 
   await writeAuditLog(req, {
     module: MODULE,
@@ -875,6 +889,62 @@ router.post('/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRe
       `${result.after.returnNumber} cancelled. ` +
       `${result.restocked} line${result.restocked === 1 ? '' : 's'} put back into stock` +
       (result.after.debitNotes.length ? ', and its draft debit note cancelled with it.' : '.'),
+  })
+})
+
+/**
+ * Deletes a return challan — Admin and Super Admin only, at the owner's
+ * request (2 Dec 2026), after a popup. A standing return is cancelled first,
+ * so its goods go back into stock exactly as Cancel puts them back; its draft
+ * or cancelled notes go with it. A posted debit note has already charged the
+ * supplier for the return, so it has to be cancelled first, and is named.
+ * The audit log keeps a full copy of the challan.
+ */
+router.delete('/:id', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res) => {
+  if (!req.user?.superAdmin && !isAdmin(req.user)) {
+    throw new AppError('Only an Admin or Super Admin can delete a return challan. Cancel it instead.', 403, 'ADMIN_ONLY')
+  }
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : ''
+
+  const deleted = await prisma.$transaction(async (tx) => {
+    await lockRow(tx, 'purchaseReturn', req.params.id)
+    const found = await tx.purchaseReturn.findUnique({ where: { id: req.params.id }, include: returnInclude })
+    if (!found) throw new AppError('That return challan no longer exists', 404, 'NOT_FOUND')
+    const notes = await tx.purchaseNote.findMany({
+      where: { returnId: found.id },
+      select: { id: true, noteNumber: true, status: true },
+    })
+    const posted = notes.filter((n) => n.status === 'POSTED')
+    if (posted.length) {
+      throw new AppError(
+        `${posted.map((n) => n.noteNumber).join(', ')} posted against ${found.returnNumber} has charged the supplier for it. ` +
+          `Cancel that note first, then delete the challan.`,
+        409,
+        'NOTE_POSTED'
+      )
+    }
+    if (found.status !== 'CANCELLED') {
+      await cancelReturnWithin(tx, found.id, req.user!, reason ? `Deleted: ${reason}` : 'Deleted')
+    }
+    const before = await tx.purchaseReturn.findUniqueOrThrow({ where: { id: found.id }, include: returnInclude })
+    await tx.purchaseNote.deleteMany({ where: { returnId: found.id } })
+    await tx.purchaseReturn.delete({ where: { id: found.id } })
+    // Each note's voucher, if it had one, is cancelled with the reason and kept.
+    for (const n of notes) await postWithin(tx, 'PURCHASE_NOTE', n.id, req.user!.id)
+    return { returnNumber: found.returnNumber, wasStanding: found.status !== 'CANCELLED', before: shape(before) }
+  })
+
+  await writeAuditLog(req, {
+    module: MODULE,
+    action: 'DELETE',
+    entityType: 'PurchaseReturn',
+    entityId: deleted.before.id,
+    before: { ...deleted.before, deleteReason: reason || null },
+  })
+
+  res.json({
+    success: true,
+    message: `${deleted.returnNumber} deleted.${deleted.wasStanding ? ' Its goods are back in stock.' : ''}`,
   })
 })
 

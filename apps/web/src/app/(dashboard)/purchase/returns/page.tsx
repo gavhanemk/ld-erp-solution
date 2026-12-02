@@ -11,6 +11,7 @@ import {
   Printer,
   RefreshCw,
   Search,
+  Trash2,
   X,
 } from 'lucide-react'
 import { api, apiErrorMessage, can, masterResource, type Paginated } from '@/lib/api'
@@ -19,6 +20,7 @@ import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { Pagination } from '@/components/tables/Pagination'
 import { RowPanel } from '@/components/tables/RowPanel'
 import { SmartSelect } from '@/components/ui/SmartSelect'
+import { PurchaseDeleteDialog, useCanDeletePurchase, type DeleteTarget } from '@/components/purchase/PurchaseDeleteDialog'
 
 /**
  * Purchase returns — the challans goods went back to suppliers on.
@@ -199,6 +201,9 @@ export default function PurchaseReturnsPage() {
     }
   }
 
+  const canDelete = useCanDeletePurchase()
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null)
+
   const actions = (r: ReturnRow): RowAction[] => {
     const items: RowAction[] = [
       {
@@ -239,6 +244,17 @@ export default function PurchaseReturnsPage() {
               hint: `${posted.noteNumber} has been posted — the return stands.`,
             }
           : {}),
+      })
+    }
+    if (canDelete) {
+      const posted = r.debitNotes.find((n) => n.status !== 'DRAFT' && n.status !== 'CANCELLED')
+      items.push({
+        key: 'delete',
+        label: 'Delete',
+        icon: <Trash2 size={14} />,
+        onClick: () => setDeleting({ kind: 'return', id: r.id, number: r.returnNumber }),
+        danger: true,
+        ...(posted ? { disabled: true, hint: `Cancel ${posted.noteNumber} first, then delete the challan.` } : {}),
       })
     }
     return items
@@ -765,6 +781,16 @@ export default function PurchaseReturnsPage() {
 
         <Pagination page={page} pages={pages} onPageChange={setPage} busy={loading} />
       </div>
+      <PurchaseDeleteDialog
+        target={deleting}
+        onClose={() => setDeleting(null)}
+        onDeleted={(m) => {
+          setDeleting(null)
+          setError(null)
+          setMessage(m)
+          void load()
+        }}
+      />
     </div>
   )
 }
