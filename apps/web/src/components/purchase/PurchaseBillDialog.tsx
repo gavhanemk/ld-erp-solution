@@ -3084,9 +3084,10 @@ export function PurchaseBillDialog({
                             )}
                             {expenseMode &&
                               item &&
+                              !line.poLineId &&
                               categories.length > 0 &&
                               !isExpenseHead(item) && (
-                                <p className="mt-0.5 text-[10px] text-amber-500">
+                                <p className="warn-text mt-0.5 text-[11px]">
                                   Not an expense head — goods should come in on a receipt
                                 </p>
                               )}
@@ -3269,8 +3270,8 @@ export function PurchaseBillDialog({
                             {expenseMode ? 'HSN/SAC' : 'HSN'} {item.hsnCode}
                           </p>
                         )}
-                        {expenseMode && item && categories.length > 0 && !isExpenseHead(item) && (
-                          <p className="text-[10px] text-amber-500">
+                        {expenseMode && item && !line.poLineId && categories.length > 0 && !isExpenseHead(item) && (
+                          <p className="warn-text text-[11px]">
                             Not an expense head — goods should come in on a receipt
                           </p>
                         )}
