@@ -35,8 +35,30 @@ export function SizeQtyGrid({
   /** What the boxes are for, for screen readers: "Line 2". */
   name: string
 }) {
+  /*
+   * Left and Right move between the sizes (2 Dec 2026): from the end of a box,
+   * Right goes to the next size; from its start, Left goes back. Inside a
+   * figure they move the cursor as ever. The box landed on has its figure
+   * selected, so typing replaces it. Up and Down still step the figure.
+   */
+  const step = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+    const box = e.currentTarget
+    const all = box.selectionStart === 0 && box.selectionEnd === box.value.length
+    const atEnd = box.selectionStart === box.value.length && box.selectionEnd === box.value.length
+    const atStart = box.selectionStart === 0 && box.selectionEnd === 0
+    const forward = e.key === 'ArrowRight'
+    if (!(all || (forward ? atEnd : atStart))) return
+    const boxes = [...(box.closest('[data-size-grid]')?.querySelectorAll<HTMLInputElement>('input') ?? [])]
+    const next = boxes[boxes.indexOf(box) + (forward ? 1 : -1)]
+    if (!next) return
+    e.preventDefault()
+    next.focus()
+    next.select()
+  }
+
   return (
-    <div className={layout === 'grid' ? 'grid grid-cols-3 gap-2' : 'flex flex-wrap gap-1.5'}>
+    <div data-size-grid className={layout === 'grid' ? 'grid grid-cols-3 gap-2' : 'flex flex-wrap gap-1.5'}>
       {sizes.map((s) => (
         <label
           key={s.id}
@@ -50,6 +72,7 @@ export function SizeQtyGrid({
             placeholder="0"
             disabled={disabled}
             onValueChange={(v) => onChange(s.id, v)}
+            onKeyDown={step}
             aria-label={`${name}, size ${s.label}`}
           />
         </label>

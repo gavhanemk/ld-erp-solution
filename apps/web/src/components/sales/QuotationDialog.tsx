@@ -736,14 +736,20 @@ export function QuotationDialog({
           ) : (
             <>
               <Section icon={FileText} title="Basic Details">
-                <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
+                {/*
+                  The sales order's grid (2 Dec 2026): six across on a wide screen,
+                  four on a laptop; the customer and the buyer's reference two wide,
+                  the rest one. It was five across, with the customer squeezed into
+                  one and the salesperson stretched over two.
+                */}
+                <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
                   <Field label="Quotation no." icon={Hash}>
-                    <div className="form-input text-muted-foreground pl-9 font-mono">{saved?.quoteNumber ?? numberHint(brand)}</div>
+                    <div className="form-input text-muted-foreground truncate pl-9 font-mono">{saved?.quoteNumber ?? numberHint(brand)}</div>
                   </Field>
                   <Field label="Date" htmlFor="qt-date" required>
                     <input id="qt-date" type="date" className="form-input" value={quoteDate} onChange={(e) => setQuoteDate(e.target.value || today())} />
                   </Field>
-                  <Field label="Customer" icon={User} htmlFor="qt-customer" required>
+                  <Field label="Customer" icon={User} htmlFor="qt-customer" required className="sm:col-span-2">
                     <SmartSelect id="qt-customer" className="form-input pl-9" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
                       <option value="">Choose a customer</option>
                       {customers.map((c) => (
@@ -789,17 +795,17 @@ export function QuotationDialog({
                   <Field label="Type" htmlFor="qt-type">
                     <SmartSelect id="qt-type" className="form-input" value={isJobWork ? 'job' : 'own'} onChange={(e) => setIsJobWork(e.target.value === 'job')}>
                       <option value="own">Own order</option>
-                      <option value="job">Job work (customer&apos;s fabric)</option>
+                      <option value="job">Job work</option>
                     </SmartSelect>
                   </Field>
                   <Field label="Valid until" htmlFor="qt-valid">
                     <input id="qt-valid" type="date" className="form-input" value={validUntil} min={quoteDate} onChange={(e) => setValidUntil(e.target.value)} />
                   </Field>
+                  <Field label="Salesperson" htmlFor="qt-sp">
+                    <input id="qt-sp" className="form-input" maxLength={120} value={salesperson} placeholder="Who took the enquiry" onChange={(e) => setSalesperson(e.target.value)} />
+                  </Field>
                   <Field label="Buyer's reference" htmlFor="qt-ref" className="sm:col-span-2">
                     <input id="qt-ref" className="form-input" maxLength={80} value={customerRef} placeholder="Their enquiry, email or tech pack" onChange={(e) => setCustomerRef(e.target.value)} />
-                  </Field>
-                  <Field label="Salesperson" htmlFor="qt-sp" className="sm:col-span-2">
-                    <input id="qt-sp" className="form-input" maxLength={120} value={salesperson} onChange={(e) => setSalesperson(e.target.value)} />
                   </Field>
                 </div>
               </Section>
