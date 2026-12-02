@@ -164,6 +164,26 @@ export function garmentCode(type: unknown): string {
 }
 
 /**
+ * The garment part as the mill has set it: the short code of the garment type
+ * in Masters → Dropdown Lists (2 Dec 2026), matched ignoring capitals and
+ * extra spaces, switched off or not; else the guess above. Only new codes use
+ * it — a style's code never changes once given.
+ */
+export async function garmentCodeFor(type: unknown, db: Db = prisma): Promise<string> {
+  const label = String(type ?? '').trim().replace(/\s+/g, ' ')
+  if (label) {
+    const rows = await db.dropdownValue.findMany({
+      where: { list: 'GARMENT_TYPE', label: { equals: label, mode: 'insensitive' } },
+      select: { behavesAs: true, isActive: true },
+      orderBy: { isActive: 'desc' },
+    })
+    const code = rows.map((r) => (r.behavesAs ?? '').trim().toUpperCase()).find((c) => /^[A-Z]{2,3}$/.test(c))
+    if (code) return code
+  }
+  return garmentCode(type)
+}
+
+/**
  * The year part: the season's year — SS-26 and AW-26 are 26 — or, with no
  * season typed, this year (in India).
  */
@@ -187,7 +207,7 @@ export async function nextStyleCode(data: Record<string, unknown>, attempt = 0):
       : null
   // The brand's own code (Masters → In House Brands), else one made from its name.
   const prefix = brand ? (brand.code || brandCode(brand.name, brand.type)) : (STYLE_BRAND[String(data.brandType)] ?? 'LD')
-  const stem = `${prefix}-${garmentCode(data.category)}-${seasonYear(data.season)}`
+  const stem = `${prefix}-${await garmentCodeFor(data.category)}-${seasonYear(data.season)}`
   const rows = await prisma.style.findMany({ where: { code: { startsWith: stem } }, select: { code: true } })
   const highest = rows.reduce((max, r) => {
     const tail = r.code.slice(stem.length)

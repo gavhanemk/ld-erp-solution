@@ -366,6 +366,8 @@ export async function saveNewItem(
  */
 export async function itemAfterSave(saved: Record<string, any>, input: Record<string, unknown>, before: Record<string, unknown> | undefined, req: AuthRequest) {
   if (before && saved.name !== before.name && !saved.parentItemId) await followParentName(prisma, String(saved.id), String(saved.name))
+  // A fabric renamed is renamed on the styles made of it (styles.fabricType keeps its name for display).
+  if (before && saved.name !== before.name) await prisma.style.updateMany({ where: { fabricItemId: String(saved.id) }, data: { fabricType: String(saved.name) } })
   const ticked = tickedOf(input.variantValues)
   const combos = combinationsOf(input.variantCombinations)
   const sw = switchOf(input.variantSwitch)

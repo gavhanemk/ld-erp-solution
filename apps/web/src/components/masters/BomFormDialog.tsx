@@ -644,6 +644,71 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     })
   }, [items, itemsById])
 
+  /*
+   * The fabric line a new BOM starts with (2 Dec 2026): the style's fabric
+   * item, or its variant in this BOM's colour. A suggestion only — the line
+   * can be changed or removed, and a saved BOM is never touched. A line it
+   * filled and nobody has changed follows a change of style or colour.
+   */
+  const [fabricHint, setFabricHint] = useState<string | null>(null)
+  const suggested = useRef<{ rowKey: number; itemId: string } | null>(null)
+  useEffect(() => {
+    if (!open || current || !styleId) {
+      setFabricHint(null)
+      return
+    }
+    let live = true
+    void api
+      .get<{ data: { fabric: { id: string; code: string; name: string } | null; itemId: string | null; note: string | null } }>(
+        `/masters/styles/${styleId}/fabric-for-bom?colour=${encodeURIComponent(color)}`,
+        { fresh: true },
+      )
+      .then(async (res) => {
+        if (!live) return
+        const { fabric, itemId, note } = res.data
+        let item = itemId ? itemsById.get(itemId) : undefined
+        if (itemId && !item) {
+          // Not among the items loaded (another page of them): read it and add it.
+          item = await masterResource<ItemOption>('items').get(itemId).then((r) => r.data).catch(() => undefined)
+          if (!live) return
+          if (item) setItems((list) => [...list.filter((i) => i.id !== item!.id), item!])
+        }
+        setLines((ls) => {
+          const was = suggested.current
+          const untouched = was ? ls.find((l) => l.rowKey === was.rowKey && l.componentItemId === was.itemId) : undefined
+          if (!item) {
+            // Nothing to suggest now: a line it filled and nobody changed is emptied again.
+            suggested.current = null
+            return untouched ? ls.map((l) => (l === untouched ? { ...emptyLine(), rowKey: l.rowKey } : l)) : ls
+          }
+          const at = placeOf(item)
+          const filled = { componentItemId: item.id, categoryId: at.main, subCategoryId: at.sub, carried: nothingCarried }
+          if (untouched) {
+            suggested.current = { rowKey: untouched.rowKey, itemId: item.id }
+            return ls.map((l) => (l === untouched ? { ...l, ...filled } : l))
+          }
+          if (ls.some((l) => l.componentItemId === item!.id)) return ls
+          const blank = ls.length === 1 && !ls[0].componentItemId ? ls[0] : null
+          const line = blank ? { ...blank, ...filled } : { ...emptyLine(), ...filled }
+          suggested.current = { rowKey: line.rowKey, itemId: item.id }
+          return blank ? [line] : [line, ...ls]
+        })
+        setFabricHint(
+          item
+            ? `Fabric line filled from the style: ${item.code} ${item.name}. Change it if this BOM uses another.`
+            : fabric && note
+              ? `The style is made of ${fabric.code} ${fabric.name}. ${note}`
+              : null,
+        )
+      })
+      .catch(() => live && setFabricHint(null))
+    return () => {
+      live = false
+    }
+    // itemsById is read as it is when the answer comes; a new style or colour asks again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, current, styleId, color])
+
   const style = styles.find((s) => s.id === styleId) ?? record?.style
   const styleColours = style?.colors ?? []
   // A BOM whose colour has since been taken off the style still shows it,
@@ -1244,6 +1309,11 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
         {isEdit && (
           <p className="mt-3 text-xs text-muted-foreground">
             Style and colour are fixed once a BOM is made. To cost another colour, copy this BOM.
+          </p>
+        )}
+        {!isEdit && fabricHint && (
+          <p className="mt-3 text-xs text-muted-foreground" data-testid="bom-fabric-hint">
+            {fabricHint}
           </p>
         )}
       </Section>

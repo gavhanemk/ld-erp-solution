@@ -422,6 +422,8 @@ export const createStyleSchema = z.object({
   sleeveType: z.string().max(100).optional().nullable(),
   fit: z.string().max(100).optional().nullable(),
   fabricType: z.string().max(100).optional().nullable(),
+  // The fabric item (Raw Materials → Fabric) it is made of; its name goes in fabricType.
+  fabricItemId: z.string().min(1).optional().nullable(),
   gsm: z.number().int().min(1).max(2000).optional().nullable(),
   // The size run is a named master now, not a typed-in list. Free text let
   // "XL" and "xl" both exist and the quantities quietly stopped reconciling.
@@ -755,8 +757,11 @@ export const updateHsnCodeSchema = hsnFields.partial().superRefine(slabBothOrNei
 
 // ─── Dropdown Lists ─────────────────────────────────────────────────────────
 
-/** The lists Masters → Dropdown Lists keeps. One for now; more join here. */
-export const DROPDOWN_LISTS = ['RETURN_REASON'] as const
+/**
+ * The lists Masters → Dropdown Lists keeps: return reasons, and what a style
+ * is picked out by (2 Dec 2026) — garment type, collar, sleeve and fit.
+ */
+export const DROPDOWN_LISTS = ['RETURN_REASON', 'GARMENT_TYPE', 'COLLAR_TYPE', 'SLEEVE_TYPE', 'FIT'] as const
 
 const dropdownFields = z.object({
   // Defaults to the only list there is, so a form that does not ask still
@@ -766,7 +771,9 @@ const dropdownFields = z.object({
     .string()
     .trim()
     .min(2, 'Give it a name')
-    .max(60, 'Keep the name under 60 characters'),
+    .max(60, 'Keep the name under 60 characters')
+    // One space between words: "Slim  fit" is kept as "Slim fit".
+    .transform((v) => v.replace(/\s+/g, ' ')),
   behavesAs: z.string().trim().optional().nullable(),
   sortOrder: z.number().int().min(0).max(9999).optional(),
   isActive: z.boolean().optional(),
@@ -779,6 +786,13 @@ const worksLikeBuiltIn = (
   creating: boolean
 ) => {
   const list = d.list ?? 'RETURN_REASON'
+  // A garment type's short code (behavesAs): two or three letters, the SH in LD-SH-2606.
+  if (list === 'GARMENT_TYPE') {
+    if (d.behavesAs && !/^[A-Za-z]{2,3}$/.test(d.behavesAs.trim())) {
+      ctx.addIssue({ code: 'custom', path: ['behavesAs'], message: 'The short code is 2 or 3 letters: SH, TR, KUR' })
+    }
+    return
+  }
   if (list !== 'RETURN_REASON') return
   if (d.behavesAs === undefined && !creating) return
   if (!d.behavesAs || !(RETURN_REASONS as readonly string[]).includes(d.behavesAs)) {

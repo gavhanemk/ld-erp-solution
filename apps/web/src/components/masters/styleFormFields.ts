@@ -3,6 +3,7 @@ import type { FormField } from '@/components/masters/MasterFormDialog'
 import { WASH_CARE } from '@/components/packages/WashCare'
 import { NextStyleCode } from '@/components/masters/NextStyleCode'
 import { StyleColourPicker } from '@/components/masters/StyleColourPicker'
+import { StyleFabricPicker } from '@/components/masters/StyleFabricPicker'
 
 /*
  * The style form, shared by Masters → Styles and by "Add new style" on a
@@ -14,6 +15,54 @@ export const BRAND_LABEL: Record<'LD_COTTON_MILLS' | 'VHAGAR' | 'CUSTOM', string
   VHAGAR: 'VHAGAR',
   CUSTOM: 'Custom',
 }
+
+/**
+ * The form for a new value of one of the style lists in Masters → Dropdown
+ * Lists, as its own tab there uses and "+ Add new" opens over the style form.
+ * The list it belongs to rides along unseen. A garment type also has its short
+ * code, the SH in LD-SH-2606.
+ */
+export const styleListFields = (list: string, label: string, example: string): FormField[] => [
+  { name: 'list', label: 'List', showIf: () => false, sendWhenHidden: () => true, valueForNew: list },
+  { name: 'label', label, required: true, placeholder: example, span: list === 'GARMENT_TYPE' ? 2 : 3 },
+  ...(list === 'GARMENT_TYPE'
+    ? [
+        {
+          name: 'behavesAs',
+          label: 'Short code',
+          placeholder: 'KR',
+          uppercase: true,
+          help: 'Two or three letters, in new style codes (LD-KR-2601). Left empty, made from the name',
+        } satisfies FormField,
+      ]
+    : []),
+  { name: 'isActive', label: 'Active', type: 'checkbox', placeholder: 'Offered on the style form' },
+]
+
+/**
+ * Garment, collar, sleeve and fit: picked from their list in Masters →
+ * Dropdown Lists (2 Dec 2026), saved as the word itself. "+ Add new" adds one
+ * to the list without leaving the style. A word an older style had that the
+ * list does not is kept, marked.
+ */
+const listSelect = (name: string, label: string, list: string, example: string, section: string, noun: string): FormField => ({
+  name,
+  label,
+  type: 'select',
+  section,
+  nullWhenEmpty: true,
+  optionsFrom: {
+    resource: 'dropdown-values',
+    valueKey: 'label',
+    labelKey: 'label',
+    params: { list, sort: 'label', order: 'asc' },
+    unlisted: {
+      label: 'not in Dropdown Lists',
+      help: (v) => `"${v}" is not in Dropdown Lists. It stays as it is; pick one from the list to change it.`,
+    },
+  },
+  createFrom: { fields: styleListFields(list, label, example), title: label, noun, typedInto: 'label' },
+})
 
 /*
  * Four across, so the whole style fits without scrolling: what it is on the
@@ -58,13 +107,27 @@ export const styleFormFields: FormField[] = [
     optionsFrom: { resource: 'brands' },
   },
   // Required: it is the SH or TR in the style code, which cannot change once saved.
-  { name: 'category', label: 'Garment Type', mustFill: true, section: 'Style', placeholder: 'Shirt' },
+  { ...listSelect('category', 'Garment Type', 'GARMENT_TYPE', 'Shirt', 'Style', 'garment type'), mustFill: true },
   { name: 'season', label: 'Season', section: 'Style', placeholder: 'SS-26' },
-  { name: 'fabricType', label: 'Fabric', section: 'Style', placeholder: 'Cotton Poplin' },
+  // An item from Raw Materials → Fabric (2 Dec 2026); an older style's typed fabric is kept until one is picked.
+  {
+    name: 'fabricItemId',
+    label: 'Fabric',
+    type: 'custom',
+    section: 'Style',
+    span: 2,
+    nullWhenEmpty: true,
+    render: ({ value, onChange, record }) =>
+      createElement(StyleFabricPicker, {
+        value,
+        onChange,
+        typed: typeof record?.fabricType === 'string' && !record?.fabricItemId ? record.fabricType : null,
+      }),
+  },
   { name: 'gsm', label: 'GSM', type: 'number', section: 'Style', placeholder: '120' },
-  { name: 'collarType', label: 'Collar Type', section: 'Construction', placeholder: 'Cutaway' },
-  { name: 'sleeveType', label: 'Sleeve Type', section: 'Construction', placeholder: 'Full sleeve' },
-  { name: 'fit', label: 'Fit', section: 'Construction', placeholder: 'Slim' },
+  listSelect('collarType', 'Collar Type', 'COLLAR_TYPE', 'Cutaway', 'Construction', 'collar type'),
+  listSelect('sleeveType', 'Sleeve Type', 'SLEEVE_TYPE', 'Full sleeve', 'Construction', 'sleeve type'),
+  listSelect('fit', 'Fit', 'FIT', 'Slim', 'Construction', 'fit'),
   {
     name: 'sizeGroupId',
     label: 'Size Run',
