@@ -50,7 +50,14 @@ export function ReasonDialog({
   onCancel: () => void
 }) {
   const [reason, setReason] = useState(initialReason)
+  const [tried, setTried] = useState(false)
   const tooShort = requireReason && reason.trim().length < minLength
+  // Pressed with too short a reason: said under the box, never a silent grey button.
+  const confirm = () => {
+    if (busy) return
+    if (tooShort) return setTried(true)
+    onConfirm(reason.trim())
+  }
   // Escape cancels this box only — not the windows behind it.
   useEscape(onCancel)
 
@@ -92,11 +99,16 @@ export function ReasonDialog({
               onKeyDown={(e) => {
                 if (e.key !== 'Enter') return
                 e.preventDefault()
-                if (!tooShort && !busy) onConfirm(reason.trim())
+                confirm()
               }}
               placeholder={placeholder}
               autoFocus
             />
+            {tried && tooShort && (
+              <span className="mt-1.5 block text-xs text-red-400" role="alert">
+                Write a reason of at least {minLength} letters.
+              </span>
+            )}
           </label>
         )}
 
@@ -107,8 +119,8 @@ export function ReasonDialog({
           <button
             type="button"
             className={danger ? 'btn-danger' : 'btn-primary'}
-            onClick={() => onConfirm(reason.trim())}
-            disabled={tooShort || busy}
+            onClick={confirm}
+            disabled={busy}
             autoFocus={!requireReason}
           >
             {busy && <Loader2 size={15} className="animate-spin" />}

@@ -7,8 +7,9 @@ import {
   Plus, Search, RefreshCw, AlertCircle, Ban, X, Download, Loader2, FileSpreadsheet, CalendarDays,
   List, LayoutDashboard, FileText, Boxes, AlertTriangle, Users, Warehouse as WarehouseIcon, PackageCheck,
   LineChart, Target, PieChart as PieIcon, Undo2, Printer, Ruler, Table2, Hourglass, XCircle, CheckCircle2,
-  Pencil, Send, BadgeCheck, CornerUpLeft, RotateCcw, ShieldCheck, ClipboardCheck,
+  Pencil, Send, BadgeCheck, CornerUpLeft, RotateCcw, ShieldCheck, ClipboardCheck, Trash2,
 } from 'lucide-react'
+import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { api, ApiError, can, currentUser } from '@/lib/api'
 import { CustomerMaterialDialog } from '@/components/inventory/CustomerMaterialDialog'
 import { CustomerGrnQcDialog } from '@/components/inventory/CustomerGrnQcDialog'
@@ -265,6 +266,11 @@ function CustomerMaterialScreen() {
   const [editing, setEditing] = useState<string | null>(null)
   /** The receipt open for QC. */
   const [qcFor, setQcFor] = useState<string | null>(null)
+  /** The receipt being cancelled: asked why in a window (2 Dec 2026), not the browser's prompt. */
+  const [cancelling, setCancelling] = useState<LineRow | null>(null)
+  /** A receipt, or the row it was opened from, being deleted for good. */
+  const [deleting, setDeleting] = useState<LineRow | null>(null)
+  const [deleteWhole, setDeleteWhole] = useState(true)
   /** A receipt just saved: its stickers, ready to print. */
   const [inward, setInward] = useState<InwardRef | null>(null)
   /** Stock that just went out: its labels, and the packages it came from. */
@@ -436,23 +442,67 @@ function CustomerMaterialScreen() {
     )
   }, [held, picked, words])
 
-  const cancel = async (r: LineRow) => {
-    const reason = prompt(
-      `Why is ${r.grnNumber} being cancelled?\n\nAll ${r.lineCount} ${r.lineCount === 1 ? 'item' : 'items'} on it go back off the books. If any of ${r.customerName}'s material has already been issued to the floor, this will be refused.`,
-    )
-    if (!reason || reason.trim().length < 5) return
+  /*
+   * Cancel asks why in a window of its own (2 Dec 2026). It was the browser's
+   * prompt, which quietly did nothing with a reason under five letters — so a
+   * cancel looked as if it had not worked. Done, the rows say so at once and
+   * the list catches up behind, rather than the screen waiting on a reload.
+   */
+  const cancel = (r: LineRow) => setCancelling(r)
+  const confirmCancel = async (reason: string) => {
+    const r = cancelling
+    if (!r) return
     setBusy(r.receiptId)
     setError(null)
     setMessage(null)
     try {
-      const res = await api.patch<{ message?: string }>(`/inventory/customer-grn/${r.receiptId}/cancel`, {
-        reason: reason.trim(),
-      })
-      await load()
+      const res = await api.patch<{ message?: string }>(`/inventory/customer-grn/${r.receiptId}/cancel`, { reason })
+      const at = new Date().toISOString()
+      setRows((prev) => prev.map((x) => (x.receiptId === r.receiptId ? { ...x, status: 'CANCELLED', statusLabel: 'Cancelled', cancelledAt: at, cancelReason: reason } : x)))
       if (res.message) setMessage(res.message)
+      void load()
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not cancel it.')
     } finally {
+      setCancelling(null)
+      setBusy(null)
+    }
+  }
+
+  /*
+   * Delete for good (2 Dec 2026): a test or a mistake that never reached
+   * stock, the whole receipt or the one row it was opened from. One approved
+   * into stock stays on record as cancelled; the server says so, and refuses
+   * one with a return, a job work challan or a corrected copy against it.
+   */
+  const mayDelete = can('inventory', 'delete')
+  const neverInStock = (r: LineRow) => r.status !== 'POSTED' && !r.postedAt
+  const openDelete = (r: LineRow) => {
+    setDeleteWhole(r.lineCount === 1)
+    setDeleting(r)
+  }
+  const confirmDelete = async (reason: string) => {
+    const r = deleting
+    if (!r) return
+    const whole = deleteWhole || r.lineCount === 1
+    setBusy(r.receiptId)
+    setError(null)
+    setMessage(null)
+    try {
+      const res = whole
+        ? await api.delete<{ message?: string }>(`/inventory/customer-grn/${r.receiptId}`, { reason })
+        : await api.delete<{ message?: string }>(`/inventory/customer-grn/${r.receiptId}/lines/${r.id}`, { reason })
+      setRows((prev) =>
+        whole
+          ? prev.filter((x) => x.receiptId !== r.receiptId)
+          : prev.filter((x) => x.id !== r.id).map((x) => (x.receiptId === r.receiptId ? { ...x, lineCount: x.lineCount - 1 } : x)),
+      )
+      if (res.message) setMessage(res.message)
+      void load()
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not delete it.')
+    } finally {
+      setDeleting(null)
       setBusy(null)
     }
   }
@@ -527,6 +577,7 @@ function CustomerMaterialScreen() {
     } else {
       items.push({ key: 'print', label: 'Print receipt', icon: <Printer size={14} />, href: `/print/customer-grn/${r.receiptId}`, newTab: true })
     }
+    if (mayDelete && neverInStock(r)) items.push({ key: 'delete', label: 'Delete for good…', icon: icon(<Trash2 size={14} />), onClick: () => openDelete(r), danger: true, disabled: spin })
     return items
   }
 
@@ -1802,6 +1853,61 @@ function CustomerMaterialScreen() {
             void load()
           }}
         />
+      )}
+      {cancelling && (
+        <ReasonDialog
+          title={`Cancel ${cancelling.grnNumber}?`}
+          description={
+            cancelling.status === 'POSTED'
+              ? `All ${cancelling.lineCount} ${cancelling.lineCount === 1 ? 'item' : 'items'} on it come back off the books. If any of ${cancelling.customerName}'s material has already gone to the floor or back to them, this is refused.`
+              : `All ${cancelling.lineCount} ${cancelling.lineCount === 1 ? 'item' : 'items'} on it. It never reached stock, so nothing comes off the books.`
+          }
+          confirmLabel="Cancel receipt"
+          cancelLabel="Keep it"
+          danger
+          placeholder="e.g. Entered twice by mistake"
+          busy={busy === cancelling.receiptId}
+          onConfirm={(reason) => void confirmCancel(reason)}
+          onCancel={() => setCancelling(null)}
+        />
+      )}
+      {deleting && (
+        <ReasonDialog
+          title={`Delete ${deleteWhole || deleting.lineCount === 1 ? deleting.grnNumber : 'this row'} for good?`}
+          description={
+            deleteWhole || deleting.lineCount === 1
+              ? `${deleting.grnNumber} and all ${deleting.lineCount} ${deleting.lineCount === 1 ? 'row' : 'rows'} on it are removed and cannot be brought back. It never reached stock, so nothing else changes. If it is the newest receipt, the next one takes its number.`
+              : `${named(deleting)} comes off ${deleting.grnNumber}; its other ${deleting.lineCount - 1} ${deleting.lineCount - 1 === 1 ? 'row stays' : 'rows stay'}. This cannot be undone.`
+          }
+          confirmLabel="Delete for good"
+          cancelLabel="Keep it"
+          danger
+          minLength={3}
+          placeholder="e.g. Test entry"
+          busy={busy === deleting.receiptId}
+          onConfirm={(reason) => void confirmDelete(reason)}
+          onCancel={() => setDeleting(null)}
+        >
+          {deleting.lineCount > 1 && (
+            <div className="space-y-2" role="radiogroup" aria-label="What to delete">
+              {[
+                { whole: false, label: 'Only this row', hint: named(deleting) },
+                { whole: true, label: `The whole receipt (all ${deleting.lineCount} rows)`, hint: deleting.grnNumber },
+              ].map((o) => (
+                <label
+                  key={String(o.whole)}
+                  className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 text-sm ${deleteWhole === o.whole ? 'border-primary bg-primary/5' : 'border-border'}`}
+                >
+                  <input type="radio" className="mt-0.5" checked={deleteWhole === o.whole} onChange={() => setDeleteWhole(o.whole)} />
+                  <span className="min-w-0">
+                    <span className="text-foreground block font-medium">{o.label}</span>
+                    <span className="text-muted-foreground block truncate text-xs">{o.hint}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          )}
+        </ReasonDialog>
       )}
       {qcFor && (
         <CustomerGrnQcDialog

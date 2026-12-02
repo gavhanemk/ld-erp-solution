@@ -119,6 +119,37 @@ export async function releaseDocumentNumber(
 }
 
 /**
+ * After the newest document of a series is deleted for good (2 Dec 2026, Job
+ * Work In): the count steps back past it and past every number under it that
+ * no document holds any more, to the last one still on record — never below
+ * `reuseFloor`, so numbers skipped in Settings stay skipped. Delete 0003, then
+ * 0005 and 0004: the next is 0003 again. A number below one still held stays
+ * a gap. Returns whether the count moved.
+ */
+export async function stepBackDocumentNumber(tx: Prisma.TransactionClient, docType: string, number: string): Promise<boolean> {
+  for (const s of await tx.numberSeries.findMany({ where: { docType } })) {
+    if (s.lastNumber < 1 || formatDocumentNumber(s) !== number) continue
+    await tx.$queryRaw`SELECT id FROM ld_erp.number_series WHERE id = ${s.id} FOR UPDATE`
+    const locked = await tx.numberSeries.findUniqueOrThrow({ where: { id: s.id } })
+    // A document saved a moment ago has moved the count on: this one is a gap now.
+    if (formatDocumentNumber(locked) !== number) return false
+    let last = locked.reuseFloor
+    for (let top = locked.lastNumber - 1; top > locked.reuseFloor; top -= 1000) {
+      const ks = Array.from({ length: Math.min(1000, top - locked.reuseFloor) }, (_, i) => top - i)
+      const held = new Set(await numbersInUse(tx, docType, ks.map((k) => formatDocumentNumber({ ...locked, lastNumber: k }))))
+      const k = ks.find((k) => held.has(formatDocumentNumber({ ...locked, lastNumber: k })))
+      if (k !== undefined) {
+        last = k
+        break
+      }
+    }
+    await tx.numberSeries.update({ where: { id: locked.id }, data: { lastNumber: last } })
+    return true
+  }
+  return false
+}
+
+/**
  * Takes a restored document's own number back when no other document carries
  * it and its series has already issued it (or is about to — then the series
  * moves on past it). Returns false when a fresh number is needed instead.
