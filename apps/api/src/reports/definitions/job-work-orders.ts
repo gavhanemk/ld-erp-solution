@@ -17,7 +17,7 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000
 export const jobWorkOrders: ReportDefinition = {
   id: 'job-work-orders',
   module: 'inventory',
-  title: 'Job-Work Orders: Customer Material',
+  title: 'Job-Work Orders: Job Work In',
   description:
     "Every job-work order with the customer's material on it — received, issued, used and wasted in cutting, sent back, still with us — and whether the order can be closed.",
   filters: [
@@ -132,15 +132,15 @@ export const jobWorkOrders: ReportDefinition = {
     if (count('WITH_US')) insights.push(`${count('WITH_US')} ${count('WITH_US') === 1 ? 'order has' : 'orders have'} the customer's material still with us — use it, or send it back.`)
     if (count('ON_FLOOR')) insights.push(`${count('ON_FLOOR')} ${count('ON_FLOOR') === 1 ? 'order has' : 'orders have'} material issued to production and neither cut nor returned — record the cutting or the floor return.`)
     if (missingOrders) insights.push(`${missingOrders} ${missingOrders === 1 ? 'order has' : 'orders have'} material missing: the customer has less with us than the order's receipts leave.`)
-    if (noMaterial.length) insights.push(`${noMaterial.length} open job-work ${noMaterial.length === 1 ? 'order has' : 'orders have'} no customer material received yet: ${noMaterial.slice(0, 6).join(', ')}${noMaterial.length > 6 ? '…' : ''}.`)
+    if (noMaterial.length) insights.push(`${noMaterial.length} open job-work ${noMaterial.length === 1 ? 'order has' : 'orders have'} nothing received on Job Work In yet: ${noMaterial.slice(0, 6).join(', ')}${noMaterial.length > 6 ? '…' : ''}.`)
 
     return {
       rows,
       totalRows: all.length > rowCap ? all.length : undefined,
       analysis: {
         headline: orderState.size
-          ? `${orderState.size} job-work ${orderState.size === 1 ? 'order' : 'orders'} with customer material: ${ready.length} can be closed, ${orderState.size - ready.length - count('CLOSED')} still have material to account for.`
-          : 'No open job-work order has customer material on it.',
+          ? `${orderState.size} job-work ${orderState.size === 1 ? 'order' : 'orders'} with material on Job Work In: ${ready.length} can be closed, ${orderState.size - ready.length - count('CLOSED')} still have material to account for.`
+          : 'No open job-work order has anything received on Job Work In.',
         kpis: [
           { label: 'Orders with their material', value: orderState.size || null, format: 'integer', basis: params.all ? 'all job-work orders' : 'open job-work orders' },
           { label: 'Ready to close', value: orderState.size ? ready.length : null, format: 'integer', basis: 'every metre accounted for', tone: ready.length ? 'good' : undefined },

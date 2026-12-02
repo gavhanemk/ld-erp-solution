@@ -240,7 +240,7 @@ export const stockReconciliation: ReportDefinition = {
         caveats: [
           'Stickers are checked per item, store and owner across grades, because a roll held as rejected keeps its sticker.',
           'A sticker can show as over just after an issue or return typed in by hand, until its labels window says which rolls went.',
-          'Customer material is checked like our own, and carries no value.',
+          'Material received on Job Work In is checked like our own, and carries no value.',
           'The books work out closing stock from this same ledger, so the stock value and the books can only differ by fixed assets (kept out of closing stock) and by movements dated after today.',
           'Sealed cartons are checked against our own stock: a carton is only ever packed from it, even for a job-work order.',
         ],

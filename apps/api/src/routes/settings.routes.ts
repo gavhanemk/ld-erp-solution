@@ -328,7 +328,7 @@ async function recordsNaming(userId: string): Promise<Array<{ table: string; cou
 const TABLE_WORDS: Record<string, string> = {
   audit_logs: 'activity log entries',
   grn: 'goods receipts',
-  customer_grn: 'customer material receipts',
+  customer_grn: 'Job Work In receipts',
   purchase_invoices: 'purchase bills',
   material_requisitions: 'requisitions',
   bom: 'bills of materials',

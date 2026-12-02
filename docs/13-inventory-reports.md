@@ -12,7 +12,7 @@ Reports → **Inventory** has nine reports (30 Nov 2026). There used to be eight
 | **Item Stock Ledger** | Ledger · Packets on hand | Item Stock Ledger, Packet Balances |
 | **Stock Ageing & Reorder Analysis** | Ageing · Reorder | Stock Ageing & Slow-Moving, Reorder & Low Stock |
 | **Material Consumption & Requisition Analysis** | Consumption · Requisition fulfilment | Material Issues & Consumption, Requisition Fulfilment |
-| **Job Work & Customer Material Reconciliation** | At job workers · Customer material · Customer orders: ready to close? | Job Work Material, Customer Material, Job-Work Orders: Customer Material |
+| **Job Work In & Out Reconciliation** | At job workers · Job Work In · Customer orders: ready to close? | Job Work Material, Job Work In Stock, Job-Work Orders: Job Work In |
 | **Stock Audit & Reconciliation** | Count variance · Ledger checks | Stock Count Variance, Stock Reconciliation |
 | **GST ITC-04** | Table 4: Sent · Table 5A: Received back · Table 5B: Sent on | ITC-04 Tables 4, 5A and 5B |
 

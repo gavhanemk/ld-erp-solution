@@ -177,7 +177,7 @@ export function bucketOf(type: string, ref: string | null): Bucket {
 export const BUCKET_LABEL: Record<Bucket, string> = {
   opening: 'Opening stock',
   purchase: 'Purchase / return',
-  customer: 'Customer material',
+  customer: 'Job Work In',
   issue: 'Issued to production',
   production: 'Made in production',
   jobwork: 'Job work',

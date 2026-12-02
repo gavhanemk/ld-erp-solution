@@ -66,7 +66,7 @@ Material a customer has left in our store for job work (their fabric, trims, cut
   - Stock (Whose and Customer filters);
   - Stock Documents (customer filter);
   - the Opening Stock list (Whose column and filter);
-  - the Customer Material report.
+  - the Job Work In Stock report.
 - A correction may change a customer's line's quantity, never give it a rate. **Set rate** is refused on it. A reversal takes each owner's stock out of their own balance.
 
 ## Reports

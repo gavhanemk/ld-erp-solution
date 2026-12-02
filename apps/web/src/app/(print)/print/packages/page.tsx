@@ -170,7 +170,7 @@ function Sticker({
       )}
       {p.owner && (
         <div className="pk-cust" style={{ fontSize: d.tag }}>
-          Customer material · {p.owner}
+          Job Work In · {p.owner}
         </div>
       )}
       <div className="pk-head">
@@ -275,7 +275,7 @@ function OutSticker({ o, company, layout, codes: chosen, custom }: { o: OutLabel
     <div className="sticker pk">
       {o.owner && (
         <div className="pk-cust" style={{ fontSize: d.tag }}>
-          Customer material · {o.owner}
+          Job Work In · {o.owner}
         </div>
       )}
       <div className="pk-head">

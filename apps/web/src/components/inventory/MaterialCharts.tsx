@@ -91,12 +91,12 @@ export function HeldDonut({
   onPick: (id: string) => void
 }) {
   const total = data.reduce((t, d) => t + d.lines, 0)
-  if (!total) return <EmptyChart h={260} text="No customer material in our stores." />
+  if (!total) return <EmptyChart h={260} text="Nothing received on Job Work In is in our stores." />
   return (
     <div>
       <div className="relative">
         <ChartKeys
-          label="Customer material with us, by customer"
+          label="Job Work In material with us, by customer"
           items={data.map((d) => ({ name: d.name, value: `${d.lines} ${d.lines === 1 ? 'item' : 'items'}`, pick: () => onPick(d.id) }))}
         >
           <ResponsiveContainer width="100%" height={196}>
@@ -171,7 +171,7 @@ export function HeldUnitTiles({
 }: {
   data: Array<{ uom: string; held: number; items: number; received: number; returned: number }>
 }) {
-  if (!data.length) return <EmptyChart h={160} text="No customer material in our stores." />
+  if (!data.length) return <EmptyChart h={160} text="Nothing received on Job Work In is in our stores." />
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
       {data.map((u, n) => {
@@ -462,7 +462,7 @@ export function StoreBars({
 
 /** Items still here by how long since they last moved: the older, the warmer the colour. */
 export function AgeBars({ data }: { data: Array<{ key: string; label: string; lines: number }> }) {
-  if (!data.some((d) => d.lines)) return <EmptyChart h={200} text="No customer material in our stores." />
+  if (!data.some((d) => d.lines)) return <EmptyChart h={200} text="Nothing received on Job Work In is in our stores." />
   const colours = [TONE.emerald, TONE.teal, TONE.amber, TONE.orange, TONE.rose]
   return (
     <div className="text-muted-foreground">

@@ -9,7 +9,10 @@ import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
  * Customer receipts from a spreadsheet.
  *
  * One row per item. Rows for the same customer, store, day and challan number
- * are one receipt, as they would be one lorry. Everything is checked and shown
+ * are one receipt, as they would be one lorry. Where the customer's rolls carry
+ * barcodes (2 Dec 2026), one row per roll: rows of one receipt and one item
+ * that each give a Roll Barcode are that item's rolls, and its quantity is
+ * theirs added up — the same rule the receipt screen keeps. Everything is checked and shown
  * row by row first; then either every receipt is saved or none is. They skip
  * QC and wait for stock approval: nothing is in stock until an approver
  * approves them, a sheet's worth at once or one by one.
@@ -49,6 +52,9 @@ export type CmKey =
   | 'rejectedQty'
   | 'rejectReason'
   | 'markings'
+  | 'rollBarcode'
+  | 'designNo'
+  | 'lotNo'
 type Raw = Partial<Record<CmKey, string>>
 
 export const CM_COLUMNS: SheetColumn<CmKey>[] = [
@@ -74,6 +80,15 @@ export const CM_COLUMNS: SheetColumn<CmKey>[] = [
   { key: 'rejectedQty', head: 'Rejected Qty', width: 12, note: 'Of what arrived, how much failed the check. It stays in their stock, flagged to go back. Empty means none.' },
   { key: 'rejectReason', head: 'Reject Reason', width: 22, note: 'Why it was rejected: torn, stained, wrong shade. Needed when Rejected Qty is filled.' },
   { key: 'markings', head: 'Their Markings', width: 20 },
+  // The customer's rolls, one row each (2 Dec 2026): Arrived Qty is then that roll's metres.
+  {
+    key: 'rollBarcode',
+    head: 'Roll Barcode',
+    width: 16,
+    note: "The customer's barcode on one roll. One row per roll: rows of the same receipt and item with a Roll Barcode are its rolls, and Arrived Qty on each is that roll's metres. Leave empty when rolls are not recorded.",
+  },
+  { key: 'designNo', head: 'Design No', width: 12, note: 'The design on this roll, as on its label.' },
+  { key: 'lotNo', head: 'Lot No', width: 10, note: 'The lot this roll is from.' },
 ]
 
 const low = (s?: string | null) => (s ?? '').trim().toLowerCase()
@@ -101,7 +116,11 @@ function parseQty(v?: string): number | null {
 }
 
 /** One receipt line as a sheet row, the columns the import reads. */
-export function cmRow(r: Record<string, unknown>, l: Record<string, unknown>): Record<CmKey, string | number> {
+export function cmRow(
+  r: Record<string, unknown>,
+  l: Record<string, unknown>,
+  roll?: { barcode: string; meters: unknown; designNo: string | null; lotNo: string | null; challanQty: number; rejectedQty: number },
+): Record<CmKey, string | number> {
   const text = (v: unknown) => (v === null || v === undefined ? '' : String(v))
   const nameOf = (v: unknown) => text((v as { name?: string } | null)?.name)
   const item = l.item as { code: string; name: string; color?: string | null; size?: string | null; parentItemId?: string | null }
@@ -123,18 +142,40 @@ export function cmRow(r: Record<string, unknown>, l: Record<string, unknown>): R
     // A variant's colour and size beside its own code, for reading; its code alone already says which.
     colour: item.parentItemId ? text(item.color) : '',
     size: item.parentItemId ? text(item.size) : '',
-    challanQty: Number(l.challanQty),
-    arrivedQty: Number(l.receivedQty),
-    rejectedQty: Number(l.rejectedQty ?? 0),
+    challanQty: roll ? roll.challanQty : Number(l.challanQty),
+    arrivedQty: roll ? Number(roll.meters) : Number(l.receivedQty),
+    rejectedQty: roll ? roll.rejectedQty : Number(l.rejectedQty ?? 0),
     rejectReason: text(l.rejectReason),
     markings: text(l.markings),
+    rollBarcode: roll?.barcode ?? '',
+    designNo: roll ? text(roll.designNo) : '',
+    lotNo: roll ? text(roll.lotNo) : '',
   }
+}
+
+/**
+ * A line with rolls as sheet rows, one per roll, whose quantities add back up
+ * to the line's: the challan's difference from what arrived on the first row,
+ * what was rejected spread from the first roll on, never more than a roll holds.
+ */
+export function cmRows(r: Record<string, unknown>, l: Record<string, unknown>) {
+  const rolls = (l.rolls as Array<{ barcode: string; meters: unknown; designNo: string | null; lotNo: string | null }> | undefined) ?? []
+  if (!rolls.length) return [cmRow(r, l)]
+  const r3 = (n: number) => Math.round(n * 1000) / 1000
+  const extra = r3(Number(l.challanQty) - Number(l.receivedQty))
+  let rejectLeft = Number(l.rejectedQty ?? 0)
+  return rolls.map((roll, i) => {
+    const metres = Number(roll.meters)
+    const rejected = r3(Math.min(rejectLeft, metres))
+    rejectLeft = r3(rejectLeft - rejected)
+    return cmRow(r, l, { ...roll, challanQty: r3(metres + (i === 0 ? extra : 0)), rejectedQty: rejected })
+  })
 }
 
 export async function buildTemplate(withCurrent: boolean): Promise<Buffer> {
   const wb = new ExcelJS.Workbook()
   wb.creator = 'LD ERP'
-  const sheet = addTemplateSheet(wb, 'Customer Material', CM_COLUMNS)
+  const sheet = addTemplateSheet(wb, SHEET_NAME, CM_COLUMNS)
   if (withCurrent) {
     const receipts = await prisma.customerGRN.findMany({
       where: { cancelledAt: null },
@@ -142,10 +183,15 @@ export async function buildTemplate(withCurrent: boolean): Promise<Buffer> {
       include: {
         customer: { select: { name: true } },
         warehouse: { select: { name: true } },
-        lines: { include: { item: { select: { code: true, name: true, color: true, size: true, parentItemId: true } } } },
+        lines: {
+          include: {
+            item: { select: { code: true, name: true, color: true, size: true, parentItemId: true } },
+            rolls: { orderBy: { sortOrder: 'asc' }, select: { barcode: true, meters: true, designNo: true, lotNo: true } },
+          },
+        },
       },
     })
-    for (const r of receipts) for (const l of r.lines) sheet.addRow(cmRow(r as never, l as never))
+    for (const r of receipts) for (const l of r.lines) for (const row of cmRows(r as never, l as never)) sheet.addRow(row)
   }
   const [customers, stores, items] = await Promise.all([
     prisma.customer.findMany({ where: { isActive: true }, select: { name: true }, orderBy: { name: 'asc' } }),
@@ -165,16 +211,25 @@ export async function buildTemplate(withCurrent: boolean): Promise<Buffer> {
     'Required: Customer, Store, Item Code and Arrived Qty. Pick Customer, Store and Item Code from the dropdowns.',
     "An item that comes in colours and sizes: give its Item Code with the Colour (and Size) that arrived, one row per colour; or the variant's own Item Code.",
     'Arrived Qty is what goes into stock, under the customer\'s name and with no value to us. Their Challan Qty is what their paperwork says; the difference shows as short or excess.',
+    "Rolls with the customer's barcodes: one row per roll. Fill Roll Barcode (and Design No and Lot No if you have them), and put that roll's metres in Arrived Qty. Rows of the same receipt and item with a Roll Barcode become one item with its rolls; its quantity is the rolls added up. Their Challan Qty and Rejected Qty add up the same way.",
+    'A roll barcode already received from that customer, or given twice in the sheet, is refused.',
     'A challan already booked for that customer is skipped, not booked twice.',
     'Nothing is saved until you have seen what each row will do and pressed Import. If any row has a problem, nothing is imported.',
   ])
   return Buffer.from(await wb.xlsx.writeBuffer())
 }
 
+/**
+ * The sheet's name since the screen became Job Work In (2 Dec 2026). A file
+ * saved before, its sheet called "Customer Material", still imports: a sheet
+ * not found by name is read from the first one (lib/sheet).
+ */
+const SHEET_NAME = 'Job Work In'
+
 export function readSheet(file: Buffer, fileName: string) {
   return readSheetRows(file, fileName, {
     columns: CM_COLUMNS,
-    sheetName: 'Customer Material',
+    sheetName: SHEET_NAME,
     mustHave: 'itemCode',
     mustHaveLabel: 'Item Code',
     maxRows: MAX_ROWS,
@@ -192,6 +247,8 @@ export interface CmRowPlan {
   itemCode: string
   /** The item's "Design No: 1164 · Colour: Navy", so same-name fabrics read apart before importing. */
   shade: string
+  /** The customer's roll this row is, when it is one: its barcode, design and lot. */
+  roll: string | null
   challanQty: number | null
   arrivedQty: number | null
   uom: string
@@ -212,6 +269,16 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>) {
       select: { grnNumber: true, customerId: true, challanNumber: true },
     }),
   ])
+  // Rolls already received (receipts not cancelled), by customer and barcode: the same roll is never received twice.
+  const sheetBarcodes = [...new Set(rows.map((r) => (r.raw.rollBarcode ?? '').trim()).filter(Boolean))]
+  const rollsHeld = sheetBarcodes.length
+    ? await prisma.customerGRNRoll.findMany({
+        where: { barcode: { in: sheetBarcodes, mode: 'insensitive' }, line: { grn: { status: { not: 'CANCELLED' } } } },
+        select: { barcode: true, line: { select: { grn: { select: { grnNumber: true, customerId: true } } } } },
+      })
+    : []
+  const rollOn = new Map(rollsHeld.map((r) => [`${r.line.grn.customerId}|${key(r.barcode)}`, r.line.grn.grnNumber]))
+  const barcodeRow = new Map<string, number>()
   const customerBy = new Map<string, (typeof customers)[number]>()
   for (const c of customers) {
     customerBy.set(key(c.name), c)
@@ -238,7 +305,8 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>) {
     plans: CmRowPlan[]
     body: Record<string, unknown>
     lines: Array<Record<string, unknown>>
-    itemIds: Set<string>
+    /** Each item's line on this receipt, and whether it came roll by roll. */
+    items: Map<string, { line: Record<string, unknown> | null; rolls: boolean }>
   }
   const groups = new Map<string, Group>()
   const plans: CmRowPlan[] = []
@@ -310,6 +378,15 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>) {
     if (arrived === null) problems.push('Arrived Qty is empty.')
     else if (Number.isNaN(arrived) || arrived <= 0) problems.push(`Arrived Qty "${raw.arrivedQty}" has to be a number above 0.`)
     if (onChallan !== null && (Number.isNaN(onChallan) || onChallan < 0)) problems.push(`Their Challan Qty "${raw.challanQty}" is not a number.`)
+    const barcode = (raw.rollBarcode ?? '').trim()
+    if (!barcode && (raw.designNo?.trim() || raw.lotNo?.trim())) problems.push('Design No and Lot No are for a roll: give its Roll Barcode too, or leave them empty.')
+    if (barcode) {
+      const seenAt = barcodeRow.get(key(barcode))
+      if (seenAt) problems.push(`Roll ${barcode} is also on row ${seenAt}. A roll comes in once.`)
+      else barcodeRow.set(key(barcode), row)
+      const heldOn = customer ? rollOn.get(`${customer.id}|${key(barcode)}`) : undefined
+      if (heldOn) problems.push(`Roll ${barcode} is already on ${heldOn}. A roll comes in once; check the barcode.`)
+    }
 
     const plan: CmRowPlan = {
       row,
@@ -320,6 +397,7 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>) {
       item: item?.name ?? raw.itemName ?? '',
       itemCode: item?.code ?? raw.itemCode ?? '',
       shade: itemShadeText(item),
+      roll: barcode ? [barcode, raw.designNo?.trim() && `Design ${raw.designNo.trim()}`, raw.lotNo?.trim() && `Lot ${raw.lotNo.trim()}`].filter(Boolean).join(' · ') : null,
       challanQty: onChallan !== null && !Number.isNaN(onChallan) ? onChallan : arrived !== null && !Number.isNaN(arrived) ? arrived : null,
       arrivedQty: arrived !== null && !Number.isNaN(arrived) ? arrived : null,
       uom: item?.uom?.symbol ?? '',
@@ -352,7 +430,7 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>) {
           notes: raw.note || null,
         },
         lines: [],
-        itemIds: new Set(),
+        items: new Map(),
       }
       groups.set(gk, g)
     } else {
@@ -370,19 +448,44 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>) {
     plan.receipt = g.label
     g.plans.push(plan)
 
-    if (item) {
-      if (g.itemIds.has(item.id)) problems.push(`${item.code} is already on an earlier row of this receipt. Put it on one row.`)
-      g.itemIds.add(item.id)
+    const earlier = item ? g.items.get(item.id) : undefined
+    if (item && earlier && !(earlier.rolls && barcode)) {
+      problems.push(
+        earlier.rolls || barcode
+          ? `${item.code} is on an earlier row of this receipt. Give every row of it a Roll Barcode (one row per roll), or put it on one row.`
+          : `${item.code} is already on an earlier row of this receipt. Put it on one row.`,
+      )
     }
+    if (item && !earlier) g.items.set(item.id, { line: null, rolls: Boolean(barcode) })
     if (!problems.length && item && plan.arrivedQty !== null) {
-      g.lines.push({
-        itemId: item.id,
-        challanQty: plan.challanQty ?? plan.arrivedQty,
-        receivedQty: plan.arrivedQty,
-        rejectedQty: rejected !== null && !Number.isNaN(rejected) ? rejected : 0,
-        rejectReason: rejected ? raw.rejectReason?.trim() || null : null,
-        markings: raw.markings || null,
-      })
+      const rejectedNow = rejected !== null && !Number.isNaN(rejected) ? rejected : 0
+      const roll = barcode ? { barcode, meters: plan.arrivedQty, designNo: raw.designNo?.trim() || null, lotNo: raw.lotNo?.trim() || null } : null
+      const held = g.items.get(item.id)!
+      if (held.line) {
+        // Another roll of an item already on this receipt: its quantities add to the line's.
+        const r3 = (n: number) => Math.round(n * 1000) / 1000
+        const line = held.line
+        line.challanQty = r3(Number(line.challanQty) + (plan.challanQty ?? plan.arrivedQty))
+        line.receivedQty = r3(Number(line.receivedQty) + plan.arrivedQty)
+        line.rejectedQty = r3(Number(line.rejectedQty) + rejectedNow)
+        if (rejectedNow && raw.rejectReason?.trim() && !String(line.rejectReason ?? '').includes(raw.rejectReason.trim())) {
+          line.rejectReason = [line.rejectReason, raw.rejectReason.trim()].filter(Boolean).join('; ')
+        }
+        line.markings ??= raw.markings || null
+        ;(line.rolls as unknown[]).push(roll)
+      } else {
+        const line: Record<string, unknown> = {
+          itemId: item.id,
+          challanQty: plan.challanQty ?? plan.arrivedQty,
+          receivedQty: plan.arrivedQty,
+          rejectedQty: rejectedNow,
+          rejectReason: rejectedNow ? raw.rejectReason?.trim() || null : null,
+          markings: raw.markings || null,
+          ...(roll ? { rolls: [roll] } : {}),
+        }
+        held.line = line
+        g.lines.push(line)
+      }
     }
   }
 

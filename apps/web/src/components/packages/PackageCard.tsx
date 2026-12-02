@@ -134,7 +134,7 @@ export function PackageCard({
             <span className="font-mono text-lg font-bold tracking-wide text-primary">{pkg.code}</span>
             <span className={`badge ${st.cls}`}>{st.label}</span>
             <span className="badge badge-neutral">{packLabel(pkg.packType)}</span>
-            {pkg.ownerCustomer && <span className="badge badge-purple">Customer material · {pkg.ownerCustomer.name}</span>}
+            {pkg.ownerCustomer && <span className="badge badge-purple">Job Work In · {pkg.ownerCustomer.name}</span>}
             {held && live && (
               <span className="badge badge-warning" title="Rejected at receipt or held: not issued or moved until an approver releases it">
                 <ShieldAlert size={12} className="mr-1 inline" /> Held

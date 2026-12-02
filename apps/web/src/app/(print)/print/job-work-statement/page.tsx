@@ -373,7 +373,7 @@ function Statement() {
             {l.size ? ` · ${l.size}` : ''}
           </div>
           {itemShade(l) && <SubLine>{itemShade(l)}</SubLine>}
-          {l.customer && <SubLine style={{ fontWeight: 700 }}>CUSTOMER MATERIAL · {l.customer}</SubLine>}
+          {l.customer && <SubLine style={{ fontWeight: 700 }}>JOB WORK IN · {l.customer}</SubLine>}
         </>
       )
       const sentRow: GroupRow = {

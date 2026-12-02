@@ -463,7 +463,7 @@ function Statement() {
       dateLabel="Period"
       date={`${period.from ? longDate(period.from) : 'From the start'} – ${longDate(period.to)}`}
       backHref="/inventory/customer-material"
-      backLabel="Customer material"
+      backLabel="Job Work In"
       options={options}
       party={{
         name: customer.name,
@@ -565,7 +565,7 @@ function Statement() {
         { role: 'Prepared by (store)', who: null },
         { role: `For ${company.name}`, who: null },
       ]}
-      footerNote={template.footerNote ?? 'Statement of customer material. Not a tax document.'}
+      footerNote={template.footerNote ?? 'Statement of material received on job work (Job Work In). Not a tax document.'}
     />
   )
 }

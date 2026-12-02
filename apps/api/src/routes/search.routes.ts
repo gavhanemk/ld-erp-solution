@@ -148,7 +148,7 @@ router.get('/', async (req: AuthRequest, res) => {
           orderBy: newest,
           take: TAKE,
         })
-        .then((rows) => rows.map((r) => ({ kind: 'Customer material in', number: r.grnNumber, title: r.customer.name, sub: `${said(r.status)} · ${day(r.receiptDate)}`, path: '/inventory/customer-material', term: r.grnNumber }))),
+        .then((rows) => rows.map((r) => ({ kind: 'Job Work In', number: r.grnNumber, title: r.customer.name, sub: `${said(r.status)} · ${day(r.receiptDate)}`, path: '/inventory/customer-material', term: r.grnNumber }))),
       prisma.jobWorkChallan
         .findMany({
           where: { OR: [{ challanNumber: has(q) }, { jobWorker: { name: has(q) } }] },

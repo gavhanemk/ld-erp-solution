@@ -208,7 +208,7 @@ export function CustomerReturnDialog({
                   Customer <span className="text-red-400">*</span>
                 </span>
                 <SmartSelect className="form-input" value={customerId} onChange={(e) => pickCustomer(e.target.value)} autoFocus={!start}>
-                  <option value="">{customers.length ? 'Choose…' : 'No customer material with us'}</option>
+                  <option value="">{customers.length ? 'Choose…' : 'Nothing received on Job Work In is with us'}</option>
                   {customers.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}

@@ -201,10 +201,11 @@ export const ACCESS_CATALOG: AccessModule[] = [
       s('inventory.job-work', 'Job Work Out', DOC, ['/inventory/job-work'], ['/api/inventory/job-work', '/api/inventory/floor-returns'], 'Goods sent to job workers on a Job Work Challan'),
       s(
         'inventory.customer-material',
-        'Customer Material',
+        'Job Work In',
         DOC,
         ['/inventory/customer-material'],
         ['/api/inventory/customer-grn', '/api/inventory/customer-return', '/api/inventory/statements'],
+        "A customer's material received for job work, and sent back",
       ),
     ],
   },

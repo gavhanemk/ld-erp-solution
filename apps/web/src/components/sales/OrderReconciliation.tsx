@@ -100,7 +100,7 @@ export function OrderReconciliation({ orderId, isJobWork }: { orderId: string; i
       {isJobWork && (
         <div className="border-border overflow-x-auto rounded-lg border">
           {data.fabric.length === 0 ? (
-            <p className="text-muted-foreground p-3">No customer material posted against this order yet (Inventory → Customer Material, with this order picked).</p>
+            <p className="text-muted-foreground p-3">Nothing received on Job Work In for this order yet (Inventory → Job Work In, with this order picked).</p>
           ) : (
             <table className={`subtable w-full ${jw ? 'min-w-[820px]' : 'min-w-[740px]'}`}>
               <thead>

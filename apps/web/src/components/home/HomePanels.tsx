@@ -552,7 +552,7 @@ const THING: Record<string, string> = {
   StockAdjustment: 'stock count',
   JobWorkChallan: 'job work challan',
   JobWorkReturn: 'job work return',
-  CustomerGRN: 'customer material',
+  CustomerGRN: 'Job Work In receipt',
   SalesOrder: 'sales order',
   ManufacturingOrder: 'manufacturing order',
   ItemCategory: 'item category',

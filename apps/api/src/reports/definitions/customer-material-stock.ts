@@ -16,7 +16,7 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000
 export const customerMaterialStock: ReportDefinition = {
   id: 'customer-material-stock',
   module: 'inventory',
-  title: 'Customer Material',
+  title: 'Job Work In Stock',
   description:
     "Each customer's own material, item by item — received, rejected at the gate, used in production, returned, and still held — with how long it has been with us.",
   filters: [asOnFilter, { key: 'customerId', label: 'Customer', type: 'select', optionsFrom: 'customers' }],
@@ -154,7 +154,7 @@ export const customerMaterialStock: ReportDefinition = {
       analysis: {
         headline: holding.length
           ? `Holding material for ${customers.size} customers as on ${asOnLabel(params)}; ${old.length} lines over 90 days.`
-          : `No customer material held as on ${asOnLabel(params)}.`,
+          : `Nothing received on Job Work In is held as on ${asOnLabel(params)}.`,
         kpis: [
           { label: 'Customers with material', value: customers.size || null, format: 'integer', basis: 'material still held' },
           { label: 'Item lines held', value: holding.length || null, format: 'integer', basis: `of ${all.length} ever received` },
