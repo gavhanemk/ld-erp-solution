@@ -46,7 +46,10 @@ function filedUnder(re: RegExp, v: Record<string, unknown>, rows: Record<string,
 const isFabric = (v: Record<string, unknown>, rows: Record<string, Record<string, unknown>[]>) => filedUnder(/fabric/i, v, rows)
 const isThread = (v: Record<string, unknown>, rows: Record<string, Record<string, unknown>[]>) => filedUnder(/thread/i, v, rows)
 /** Whether any colour or size is ticked on the form (variantField). */
-const hasTicks = (t: unknown) => Boolean(t && typeof t === 'object' && Object.values(t as Record<string, unknown[]>).some((ids) => Array.isArray(ids) && ids.length > 0))
+/** Colour × size cells ticked on the form (an array of combinations), or values ticked the older way. */
+const hasTicks = (t: unknown) =>
+  Array.isArray(t) ? t.length > 0 : Boolean(t && typeof t === 'object' && Object.values(t as Record<string, unknown[]>).some((ids) => Array.isArray(ids) && ids.length > 0))
+// (A matrix's changes — { add, off, on } — count as ticks by the same rule: any list with something in it.)
 
 type Rows = Record<string, Record<string, unknown>[]>
 /** An item already saved: its code is on the form, which a new one never has. */
@@ -73,7 +76,7 @@ export function categoryHasParameters(v: Record<string, unknown>, rows: Rows) {
  */
 export function typedColourBox(v: Record<string, unknown>, rows: Rows) {
   if (!comesInAColour(v, rows)) return false
-  if (hasTicks(v.variantValues) || v.isVariant || v.hasVariants) return false
+  if (hasTicks(v.variantCombinations) || v.isVariant || v.hasVariants) return false
   return editing(v) && !categoryHasParameters(v, rows)
 }
 
@@ -182,7 +185,7 @@ export const itemFormFields: FormField[] = [
     sendAs: 'categoryId',
     // The category decides what the item is: its tab (group) is filled from it.
     // Colours and sizes ticked belong to the category they were ticked for.
-    resets: ['subCategoryId', 'group', 'variantValues'],
+    resets: ['subCategoryId', 'group', 'variantCombinations'],
     fills: { field: 'group', from: (row) => row.itemGroup },
     // Every main category of Items & Products; the expense heads have a master of their own.
     optionsFrom: {
@@ -202,7 +205,7 @@ export const itemFormFields: FormField[] = [
     sendAs: 'categoryId',
     emptyLabel: 'None under this category',
     mustFill: 'ifOptions',
-    resets: ['variantValues'],
+    resets: ['variantCombinations'],
     // Always on the form; its list comes from the Category, so it says to pick that first.
     emptyLabelFor: (v) => (v.mainCategoryId ? undefined : 'Pick the Category first'),
     optionsFrom: {

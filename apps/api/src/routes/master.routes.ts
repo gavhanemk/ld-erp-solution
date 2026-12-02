@@ -26,8 +26,8 @@ import { findHsn, loadHsnIndex, withHsnRates } from '../lib/hsn'
 import { hsnUses } from '../lib/hsnUses'
 import { AppError } from '../middleware/errorHandler'
 import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
-import { itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
-import { assertNoVariantParents, ensureStandardParameters, followValueName, makeVariants, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
+import { auditSwitched, itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
+import { assertNoVariantParents, changeVariants, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { styleInDevelopment } from '../lib/styleStage'
 import {
@@ -1014,14 +1014,33 @@ router.get('/items/:id/variants', requirePermission(MODULE, 'view'), async (req,
   res.json({ success: true, data: await variantsOf(prisma, req.params.id) })
 })
 
-/** Makes a parent's variants for the values ticked: one per combination, any it already has left alone. */
+/**
+ * Makes a parent's variants: one per combination of the values ticked
+ * (`values`), and/or exactly the colour × size cells ticked on its matrix
+ * (`combinations`, 2 Dec 2026); any it already has left alone, none removed.
+ */
 router.post('/items/:id/variants', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
-  const body = z.object({ values: z.record(z.array(z.string().min(1)).max(200)) }).parse(req.body ?? {})
-  const out = await makeVariants(req.params.id, body.values)
+  const body = z
+    .object({
+      values: z.record(z.array(z.string().min(1)).max(200)).optional(),
+      combinations: z.array(z.record(z.string().min(1))).max(2000).optional(),
+      // Its variants unticked or ticked again on the matrix: switched off or on with the new ones, never removed.
+      switchOff: z.array(z.string().min(1)).max(2000).optional(),
+      switchOn: z.array(z.string().min(1)).max(2000).optional(),
+    })
+    .parse(req.body ?? {})
+  const out = await changeVariants(req.params.id, {
+    ticked: body.values ?? {},
+    combinations: body.combinations ?? [],
+    switch: { off: body.switchOff ?? [], on: body.switchOn ?? [] },
+  })
   for (const v of out.made) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'Item', entityId: v.id, after: { ...v, parentItemId: out.parent.id } })
+  await auditSwitched(req, out)
   const said = [
     out.made.length ? `${out.made.length} ${out.made.length === 1 ? 'variant' : 'variants'} made` : null,
     out.already.length ? `${out.already.length} already there` : null,
+    out.switchedOff.length ? `${out.switchedOff.length} switched off` : null,
+    out.switchedOn.length ? `${out.switchedOn.length} switched on` : null,
   ].filter(Boolean)
   res.status(out.made.length ? 201 : 200).json({ success: true, message: `${out.parent.code}: ${said.join(', ')}.`, data: { ...out, ...(await variantsOf(prisma, out.parent.id)) } })
 })
@@ -1098,7 +1117,7 @@ router.use(
     afterSave: itemAfterSave,
     // A new item and the colours ticked on its form: both saved, or neither, and never twice (lib/itemMaster).
     create: async ({ data, input, assertUnique }) => {
-      const out = await saveNewItem(data, input.variantValues, assertUnique)
+      const out = await saveNewItem(data, { values: input.variantValues, combinations: input.variantCombinations }, assertUnique)
       return { created: out.item, alsoMade: out.variants.map((v) => ({ id: v.id, after: v })) }
     },
     // With only parents listed (`variants=false`), a parent is found by its variants' codes, colours and sizes.

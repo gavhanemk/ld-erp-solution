@@ -336,6 +336,15 @@ export const createItemSchema = z
     // The colours and sizes ticked on the form, by parameter: made into its
     // variants once it is saved (lib/variants). Never a field of the item.
     variantValues: z.record(z.array(z.string().min(1)).max(200)).optional().nullable(),
+    // The colour × size cells ticked on the form's matrix (2 Dec 2026), each
+    // { parameterId: valueId }: exactly these are made, never every
+    // combination of them. Never a field of the item either.
+    variantCombinations: z.array(z.record(z.string().min(1))).max(2000).optional().nullable(),
+    // Its variants unticked (off) or ticked again (on) on Edit, by id: switched, never removed.
+    variantSwitch: z
+      .object({ off: z.array(z.string().min(1)).max(2000).default([]), on: z.array(z.string().min(1)).max(2000).default([]) })
+      .optional()
+      .nullable(),
     isActive,
   })
   // One superRefine, not several chained refines: each .refine() wraps the

@@ -200,6 +200,12 @@ export interface FormField {
    * because it comes later.
    */
   sendAs?: string
+  /**
+   * For a 'custom' field whose value is several things: the keys it is sent
+   * as (an item's colour × size matrix: the new cells, and the variants to
+   * switch off or on). Hidden, it is sent as null under its own name.
+   */
+  sendMany?: (value: unknown) => Record<string, unknown>
   /** Fields emptied when this one changes, as a sub-category is when its category does. */
   resets?: string[]
   /**
@@ -723,6 +729,11 @@ export function MasterFormDialog<T extends { id: string }>({
 
       const raw = values[f.name]
       const key = f.sendAs ?? f.name
+
+      if (f.sendMany) {
+        if (raw !== '' && raw !== undefined && raw !== null) Object.assign(payload, f.sendMany(raw))
+        continue
+      }
 
       if (f.type === 'checkbox') {
         payload[key] = Boolean(raw)

@@ -177,7 +177,8 @@ function toQuery(params: ListParams = {}): string {
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>(path),
+  // `fresh`: never answered from the browser's cache — what was just changed is read as it is now.
+  get: <T>(path: string, opts?: { fresh?: boolean }) => request<T>(path, opts?.fresh ? { cache: 'no-store' } : {}),
   post: <T>(path: string, body: unknown) =>
     request<T>(path, { method: 'POST', body: JSON.stringify(body) }),
   patch: <T>(path: string, body: unknown) =>
