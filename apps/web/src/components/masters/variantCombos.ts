@@ -37,9 +37,16 @@ export interface VariantChanges {
   add: Combination[]
   off: string[]
   on: string[]
+  /**
+   * A colour or size given to the variants it has (2 Dec 2026: BUT-001 made by
+   * size only, then needed colours too), { parameterId: valueId }: the one
+   * value they are of a parameter they had none of. Sent as `extend` from the
+   * Variants window, `variantExtend` from Edit Item.
+   */
+  extend?: Record<string, string>
 }
 export const NO_CHANGES: VariantChanges = { add: [], off: [], on: [] }
-export const hasChanges = (c: VariantChanges) => c.add.length + c.off.length + c.on.length > 0
+export const hasChanges = (c: VariantChanges) => c.add.length + c.off.length + c.on.length + Object.keys(c.extend ?? {}).length > 0
 /** A form's value as changes: anything else is none. A bare list is new cells only. */
 export function changesIn(value: unknown): VariantChanges {
   const ids = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string') : [])
@@ -47,7 +54,33 @@ export function changesIn(value: unknown): VariantChanges {
   if (Array.isArray(value)) return { ...NO_CHANGES, add: combos(value) }
   if (!value || typeof value !== 'object') return NO_CHANGES
   const v = value as Record<string, unknown>
-  return { add: combos(v.add), off: ids(v.off), on: ids(v.on) }
+  const extend =
+    v.extend && typeof v.extend === 'object' && !Array.isArray(v.extend)
+      ? Object.fromEntries(Object.entries(v.extend as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1].length > 0))
+      : {}
+  return { add: combos(v.add), off: ids(v.off), on: ids(v.on), ...(Object.keys(extend).length ? { extend } : {}) }
+}
+
+/**
+ * A parent's variants as they will be once given the colour or size picked
+ * (`extend`): the parameters they go by then, in its category's order, and
+ * each variant with that value and its code made again as the server makes it
+ * (BUT-001/14L → BUT-001/WH-14L; a code changed by hand stays). With nothing
+ * picked, the parameters they go by now and the variants as they are.
+ */
+export function extendedShape(parentCode: string, parameters: Parameter[], variants: HeldVariant[], extend: Record<string, string> = {}) {
+  const goBy = parameters.filter((p) => extend[p.id] || variants.some((v) => v.values[p.id]))
+  const picked = parameters.filter((p) => extend[p.id] && p.values.some((x) => x.id === extend[p.id]))
+  if (!picked.length) return { goBy, variants }
+  const codeOf = (values: Record<string, Value>) => `${parentCode}/${parameters.filter((p) => values[p.id]).map((p) => values[p.id].code).join('-')}`
+  return {
+    goBy,
+    variants: variants.map((v) => {
+      const values = { ...v.values }
+      for (const p of picked) values[p.id] = p.values.find((x) => x.id === extend[p.id])!
+      return { ...v, values, code: v.code === codeOf(v.values) ? codeOf(values) : v.code }
+    }),
+  }
 }
 
 /** How many new codes a preview line names before it says "and N more". */

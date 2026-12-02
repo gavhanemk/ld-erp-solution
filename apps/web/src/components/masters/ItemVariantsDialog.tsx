@@ -2,13 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { AlertCircle, Ban, Boxes, Check, Layers, Loader2, Palette, Plus, RotateCcw } from 'lucide-react'
-import { api, ApiError, can } from '@/lib/api'
+import { AlertCircle, Ban, Boxes, Check, Layers, Loader2, Palette, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { api, ApiError, can, currentUser } from '@/lib/api'
+import { isAdminRole } from '@/lib/access'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { ActiveBadge } from '@/components/masters/MasterTable'
+import { VariantExtend } from '@/components/masters/VariantExtend'
 import { VariantMatrix } from '@/components/masters/VariantMatrix'
-import { freshFromCombos, NO_CHANGES, valuesKey, valuesOf, type Parameter, type Value, type VariantChanges } from '@/components/masters/variantCombos'
+import { extendedShape, freshFromCombos, NO_CHANGES, valuesKey, valuesOf, type Parameter, type Value, type VariantChanges } from '@/components/masters/variantCombos'
 
 /**
  * An item's variants (30 Nov 2026): one variant for each colour and size
@@ -72,6 +74,10 @@ export function ItemVariantsDialog({
   const inFlight = useRef(false)
   const mayMake = can('masters', 'create')
   const mayEdit = can('masters', 'edit')
+  // Delete for good (2 Dec 2026): Admin or Super Admin, and only a variant never used anywhere (the server checks).
+  const mayDelete = can('masters', 'delete') && isAdminRole(currentUser()?.role)
+  // The variant whose Delete was pressed, waiting for Yes.
+  const [deleting, setDeleting] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -91,25 +97,38 @@ export function ItemVariantsDialog({
     void load()
   }, [load])
 
-  // The parameters its variants vary by: once some are made, the same ones; before, every one its category has.
-  const used = useMemo(() => {
-    if (!data) return []
-    if (!data.variants.length) return data.parameters
-    return data.parameters.filter((p) => data.variants.some((v) => v.values[p.id]))
-  }, [data])
+  /*
+   * The parameters its variants vary by: once some are made, the same ones —
+   * and any its category has that they were made without, once the value they
+   * are is picked (2 Dec 2026: BUT-001 made by size only, then in colours too);
+   * before, every one its category has. `shown` is its variants as they will be.
+   */
+  const extend = cells.extend ?? {}
+  const shape = useMemo(() => {
+    if (!data) return { goBy: [] as Parameter[], shown: [] as Variant[], unused: [] as Parameter[] }
+    if (!data.variants.length) return { goBy: data.parameters, shown: data.variants, unused: [] }
+    const s = extendedShape(data.parent.code, data.parameters, data.variants, extend)
+    const now = data.parameters.filter((p) => data.variants.some((v) => v.values[p.id]))
+    return { goBy: s.goBy, shown: s.variants as Variant[], unused: data.parameters.filter((p) => !now.includes(p)) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, JSON.stringify(extend)])
+  const used = shape.goBy
+  // The parameters its variants go by now, for its list of variants.
+  const usedNow = data && data.variants.length ? data.parameters.filter((p) => data.variants.some((v) => v.values[p.id])) : used
+  const extending = Object.keys(extend).length
 
   // The cells ticked that are new, coded as the server will code them.
   const fresh = useMemo(() => {
     if (!data) return []
-    const lists = new Map(used.map((p) => [p.id, valuesOf(p, data.variants)]))
+    const lists = new Map(used.map((p) => [p.id, valuesOf(p, shape.shown)]))
     return freshFromCombos(
       data.parent.code,
       used,
       cells.add,
-      new Set(data.variants.map((v) => valuesKey(v.values, used))),
+      new Set(shape.shown.map((v) => valuesKey(v.values, used))),
       (p, id) => lists.get(p.id)?.find((v) => v.id === id),
     )
-  }, [data, used, cells])
+  }, [data, used, shape, cells])
 
   // Variants unticked (to switch off) or ticked again (to switch on).
   const switching = data ? data.variants.filter((v) => (v.isActive ? cells.off : cells.on).includes(v.id)).length : 0
@@ -117,7 +136,7 @@ export function ItemVariantsDialog({
   const make = async () => {
     // A second press while the first is on its way is let go: each combination is made once.
     if (inFlight.current) return
-    if (!fresh.length && !switching) {
+    if (!fresh.length && !switching && !extending) {
       // Save stays pressable: what is missing is said beside the ticks, and scrolled to.
       setMissing(
         data?.variants.length
@@ -134,7 +153,12 @@ export function ItemVariantsDialog({
     setError(null)
     setMissing(null)
     try {
-      const r = await api.post<{ message: string }>(`/masters/items/${item.id}/variants`, { combinations: cells.add, switchOff: cells.off, switchOn: cells.on })
+      const r = await api.post<{ message: string }>(`/masters/items/${item.id}/variants`, {
+        combinations: cells.add,
+        switchOff: cells.off,
+        switchOn: cells.on,
+        ...(extending ? { extend } : {}),
+      })
       setMessage(r.message)
       onSaved(r.message)
       await load()
@@ -166,18 +190,33 @@ export function ItemVariantsDialog({
     }
   }
 
+  const remove = async (v: Variant) => {
+    setBusy(true)
+    setError(null)
+    try {
+      const r = await api.delete<{ message: string }>(`/masters/items/${item.id}/variants/${v.id}`)
+      setMessage(r.message)
+      onSaved(r.message)
+      await load()
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'That variant could not be deleted.')
+    } finally {
+      setDeleting(null)
+      setBusy(false)
+    }
+  }
+
   const blocked = data && !data.variants.length && data.parent.hasOwnStock
   const noParams = data && !data.parameters.length
   const canTick = Boolean(data && !blocked && !noParams && !data.parent.parentItemId)
   const inUse = data?.variants.filter((v) => v.isActive).length ?? 0
   const switchedOff = (data?.variants.length ?? 0) - inUse
-  const usedNames = used.map((p) => p.name.toLowerCase())
 
   const primary =
     mayMake && !blocked && !noParams ? (
       <button type="button" className="btn-primary" disabled={!data} aria-busy={busy} onClick={() => void make()}>
         {busy ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
-        {switching ? 'Save changes' : fresh.length ? `Make ${fresh.length} ${fresh.length === 1 ? 'variant' : 'variants'}` : 'Make variants'}
+        {switching || extending ? 'Save changes' : fresh.length ? `Make ${fresh.length} ${fresh.length === 1 ? 'variant' : 'variants'}` : 'Make variants'}
       </button>
     ) : (
       <button type="button" className="btn-primary" onClick={onClose}>
@@ -241,11 +280,24 @@ export function ItemVariantsDialog({
       {data && canTick && (
         <Section icon={Palette} title="Colours & sizes">
           <div className="space-y-2">
+            <VariantExtend
+              unused={shape.unused}
+              variants={data.variants}
+              extended={shape.shown}
+              value={extend}
+              readOnly={!mayMake}
+              madeWhen="when you press Save"
+              onChange={(next) => {
+                setMissing(null)
+                // A new shape for the grid: cells ticked for the old one no longer fit it.
+                setCells({ ...NO_CHANGES, off: cells.off, on: cells.on, ...(Object.keys(next).length ? { extend: next } : {}) })
+              }}
+            />
             <VariantMatrix
-              key={loads}
+              key={`${loads}-${JSON.stringify(extend)}`}
               parentCode={data.parent.code}
               parameters={used}
-              variants={data.variants}
+              variants={shape.shown}
               value={cells}
               onChange={(next) => {
                 setMissing(null)
@@ -261,9 +313,6 @@ export function ItemVariantsDialog({
               <p ref={missingRef} className={`flex items-center gap-1.5 text-xs ${missing === ALL_MADE ? 'text-foreground' : 'text-red-400'}`} role="alert">
                 <AlertCircle size={13} className="shrink-0" /> {missing}
               </p>
-            )}
-            {data.variants.length > 0 && data.parameters.length > used.length && (
-              <p className="form-help">Its variants are made by {usedNames.join(' and ')} only, so the others its category has are not offered.</p>
             )}
           </div>
         </Section>
@@ -286,13 +335,13 @@ export function ItemVariantsDialog({
               <thead>
                 <tr>
                   <th>Code</th>
-                  {used.map((p) => (
+                  {usedNow.map((p) => (
                     <th key={p.id}>{p.name}</th>
                   ))}
                   <th className="text-right">On hand</th>
                   <th>Status</th>
-                  {mayEdit && (
-                    <th className="text-right" style={{ width: 90 }}>
+                  {(mayEdit || mayDelete) && (
+                    <th className="text-right" style={{ width: mayDelete ? 150 : 90 }}>
                       Actions
                     </th>
                   )}
@@ -301,15 +350,15 @@ export function ItemVariantsDialog({
               <tbody>
                 {data.variants.length === 0 && (
                   <tr>
-                    <td colSpan={used.length + 3 + (mayEdit ? 1 : 0)} className="text-muted-foreground py-10 text-center">
-                      No variants yet. Tick its {usedNames.map((n) => `${n}s`).join(' and ')} above, then press Make variants.
+                    <td colSpan={usedNow.length + 3 + (mayEdit || mayDelete ? 1 : 0)} className="text-muted-foreground py-10 text-center">
+                      No variants yet. Tick its {usedNow.map((p) => `${p.name.toLowerCase()}s`).join(' and ')} above, then press Make variants.
                     </td>
                   </tr>
                 )}
                 {data.variants.map((v) => (
                   <tr key={v.id} className={v.isActive ? undefined : 'opacity-50'}>
                     <td className="whitespace-nowrap font-mono text-xs text-teal-400">{v.code}</td>
-                    {used.map((p) => (
+                    {usedNow.map((p) => (
                       <td key={p.id} className="whitespace-nowrap">
                         {v.values[p.id]?.name ?? <span className="text-muted-foreground">—</span>}
                       </td>
@@ -320,9 +369,21 @@ export function ItemVariantsDialog({
                     <td>
                       <ActiveBadge isActive={v.isActive} />
                     </td>
-                    {mayEdit && (
+                    {(mayEdit || mayDelete) && (
                       <td className="whitespace-nowrap text-right">
-                        {v.isActive ? (
+                        {deleting === v.id ? (
+                          <span className="inline-flex items-center gap-1.5 text-xs">
+                            Delete for good?
+                            <button type="button" className="btn-ghost px-2 py-1 text-xs text-red-400" disabled={busy} onClick={() => void remove(v)}>
+                              Yes, delete
+                            </button>
+                            <button type="button" className="btn-ghost px-2 py-1 text-xs" disabled={busy} onClick={() => setDeleting(null)}>
+                              No
+                            </button>
+                          </span>
+                        ) : (
+                          <>
+                        {!mayEdit ? null : v.isActive ? (
                           <button
                             type="button"
                             className="btn-ghost p-1.5 text-red-400"
@@ -345,6 +406,20 @@ export function ItemVariantsDialog({
                             <RotateCcw size={14} />
                           </button>
                         )}
+                        {mayDelete && (
+                          <button
+                            type="button"
+                            className="btn-ghost p-1.5 text-red-400"
+                            title={`Delete ${v.code} for good — only one never used (no stock, documents or BOMs); a used one can be switched off`}
+                            aria-label={`Delete ${v.code}`}
+                            disabled={busy}
+                            onClick={() => setDeleting(v.id)}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                          </>
+                        )}
                       </td>
                     )}
                   </tr>
@@ -353,7 +428,7 @@ export function ItemVariantsDialog({
             </table>
           </div>
           <p className="form-help">
-            Each variant is listed in Items with its own code: edit its rate, stock levels or stickers there. Switched off, a variant is no longer offered; its stock and history stay.
+            Each variant is listed in Items with its own code: edit its rate, stock levels or stickers there. Switched off, a variant is no longer offered; its stock and history stay.{mayDelete && ' Delete removes one for good, only while it has never been used.'}
           </p>
         </Section>
       )}

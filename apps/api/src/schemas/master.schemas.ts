@@ -345,6 +345,8 @@ export const createItemSchema = z
       .object({ off: z.array(z.string().min(1)).max(2000).default([]), on: z.array(z.string().min(1)).max(2000).default([]) })
       .optional()
       .nullable(),
+    // A colour or size given to the variants it has on Edit (2 Dec 2026: made by size only, now in colours too), { parameterId: valueId }.
+    variantExtend: z.record(z.string().min(1)).optional().nullable(),
     isActive,
   })
   // One superRefine, not several chained refines: each .refine() wraps the

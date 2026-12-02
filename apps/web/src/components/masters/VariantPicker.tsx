@@ -5,8 +5,9 @@ import Link from 'next/link'
 import { Palette } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { ItemVariantsDialog } from '@/components/masters/ItemVariantsDialog'
+import { VariantExtend } from '@/components/masters/VariantExtend'
 import { VariantMatrix } from '@/components/masters/VariantMatrix'
-import { changesIn, hasChanges, type HeldVariant, type Parameter, type VariantChanges } from '@/components/masters/variantCombos'
+import { changesIn, extendedShape, hasChanges, NO_CHANGES, type HeldVariant, type Parameter, type VariantChanges } from '@/components/masters/variantCombos'
 
 /**
  * An item's colours and sizes, ticked on its own form (1 Dec 2026), as a
@@ -191,10 +192,16 @@ export function ParentVariantPicker({ itemId, value, onChange }: { itemId: strin
       <div className="form-readout text-muted-foreground min-h-[2.625rem] text-sm">Loading its colours and sizes…</div>
     )
   }
-  // Its variants all go by the same parameters (lib/variants): only those take new values.
-  const used = data.parameters.filter((p) => data.variants.some((v) => v.values[p.id]))
-  const unused = data.parameters.filter((p) => !used.includes(p))
-  const usedNames = used.map((p) => p.name.toLowerCase())
+  /*
+   * Its variants all go by the same parameters (lib/variants): those take new
+   * values, and one its category has that they were made without is added once
+   * the value they are is picked (2 Dec 2026: BUT-001 by size only, then colours).
+   */
+  const changes = changesIn(value)
+  const extend = changes.extend ?? {}
+  const shape = extendedShape(data.parent.code, data.parameters, data.variants, extend)
+  const used = shape.goBy
+  const unused = data.parameters.filter((p) => !data.variants.some((v) => v.values[p.id]))
 
   const variantsWindow = windowOpen && (
     <ItemVariantsDialog
@@ -217,7 +224,7 @@ export function ParentVariantPicker({ itemId, value, onChange }: { itemId: strin
   )
 
   // Its variants carry no parameter its category still has switched on: nothing to add here.
-  if (!used.length) {
+  if (!used.length && !unused.length) {
     return (
       <div className="form-readout min-h-[2.625rem] flex-wrap gap-x-1 text-sm">
         Its colours and sizes are kept in its Variants window. {windowLink}
@@ -228,24 +235,30 @@ export function ParentVariantPicker({ itemId, value, onChange }: { itemId: strin
 
   return (
     <div className="space-y-2">
-      <VariantMatrix
-        // A fresh grid after the Variants window: what was made or switched there shows.
-        key={reload}
-        parentCode={data.parent.code}
-        parameters={used}
+      <VariantExtend
+        unused={unused}
         variants={data.variants}
-        value={changesIn(value)}
-        onChange={(next) => onChange(hasChanges(next) ? next : '')}
-        mayAddValues={can('masters', 'create')}
+        extended={shape.variants}
+        value={extend}
+        readOnly={!can('masters', 'create')}
+        onChange={(next) => {
+          // A new shape for the grid: cells ticked for the old one no longer fit it.
+          const c = { ...NO_CHANGES, off: changes.off, on: changes.on, ...(Object.keys(next).length ? { extend: next } : {}) }
+          onChange(hasChanges(c) ? c : '')
+        }}
       />
-      {unused.map((p) => (
-        <div key={p.id} aria-disabled="true" className="px-1">
-          <p className="text-muted-foreground mb-1 text-xs font-semibold uppercase tracking-wide opacity-60">{p.name} · not used</p>
-          <p className="text-muted-foreground text-sm">
-            Its variants are by {usedNames.join(' and ')} only; {p.name.toLowerCase()}s can&apos;t be added to them.
-          </p>
-        </div>
-      ))}
+      {used.length > 0 && (
+        <VariantMatrix
+          // A fresh grid after the Variants window (what was made or switched there shows), and for each value picked above.
+          key={`${reload}-${JSON.stringify(extend)}`}
+          parentCode={data.parent.code}
+          parameters={used}
+          variants={shape.variants}
+          value={changes}
+          onChange={(next) => onChange(hasChanges(next) ? next : '')}
+          mayAddValues={can('masters', 'create')}
+        />
+      )}
       <div className="px-1">{windowLink}</div>
       {variantsWindow}
     </div>

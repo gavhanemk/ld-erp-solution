@@ -25,9 +25,9 @@ import { writeAuditLog } from '../lib/audit'
 import { findHsn, loadHsnIndex, withHsnRates } from '../lib/hsn'
 import { hsnUses } from '../lib/hsnUses'
 import { AppError } from '../middleware/errorHandler'
-import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
-import { auditSwitched, itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
-import { assertNoVariantParents, changeVariants, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
+import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { auditExtended, auditSwitched, itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
+import { assertNoVariantParents, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { styleInDevelopment } from '../lib/styleStage'
 import { colourCheck, colourMaster, resolveStyleColours, useMasterSpelling } from '../lib/styleColours'
@@ -1028,22 +1028,41 @@ router.post('/items/:id/variants', requirePermission(MODULE, 'create'), async (r
       // Its variants unticked or ticked again on the matrix: switched off or on with the new ones, never removed.
       switchOff: z.array(z.string().min(1)).max(2000).optional(),
       switchOn: z.array(z.string().min(1)).max(2000).optional(),
+      // A colour or size given to the variants it has (made by size only, now in colours too): { parameterId: valueId }.
+      extend: z.record(z.string().min(1)).optional(),
     })
     .parse(req.body ?? {})
   const out = await changeVariants(req.params.id, {
+    extend: body.extend ?? {},
     ticked: body.values ?? {},
     combinations: body.combinations ?? [],
     switch: { off: body.switchOff ?? [], on: body.switchOn ?? [] },
   })
   for (const v of out.made) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'Item', entityId: v.id, after: { ...v, parentItemId: out.parent.id } })
   await auditSwitched(req, out)
+  await auditExtended(req, out)
   const said = [
+    out.extended.length ? `${out.extended.length} ${out.extended.length === 1 ? 'variant' : 'variants'} given ${out.extended[0].given}` : null,
     out.made.length ? `${out.made.length} ${out.made.length === 1 ? 'variant' : 'variants'} made` : null,
     out.already.length ? `${out.already.length} already there` : null,
     out.switchedOff.length ? `${out.switchedOff.length} switched off` : null,
     out.switchedOn.length ? `${out.switchedOn.length} switched on` : null,
   ].filter(Boolean)
   res.status(out.made.length ? 201 : 200).json({ success: true, message: `${out.parent.code}: ${said.join(', ')}.`, data: { ...out, ...(await variantsOf(prisma, out.parent.id)) } })
+})
+
+/**
+ * Deletes one of a parent's variants for good (2 Dec 2026): Admin or Super
+ * Admin only, and only one never used anywhere (lib/variants deleteVariant);
+ * a used one is refused and can be switched off instead.
+ */
+router.delete('/items/:id/variants/:variantId', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res) => {
+  if (!req.user?.superAdmin && !isAdmin(req.user)) {
+    throw new AppError('Only an Admin or Super Admin can delete a variant. Switch it off instead.', 403, 'ADMIN_ONLY')
+  }
+  const gone = await deleteVariant(req.params.id, req.params.variantId)
+  await writeAuditLog(req, { module: MODULE, action: 'DELETE', entityType: 'Item', entityId: gone.id, before: gone, after: { deleted: true } })
+  res.json({ success: true, message: `${gone.code} deleted.`, data: await variantsOf(prisma, req.params.id) })
 })
 
 router.use(
