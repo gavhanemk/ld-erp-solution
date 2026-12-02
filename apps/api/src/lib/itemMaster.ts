@@ -7,7 +7,21 @@ import { typeFitsGroup, type ItemGroup } from '@ld-erp/shared'
 import { assertUniqueFields } from './crud'
 import { assertItemStyleColorValid, rethrowItemStyleColorClash } from './itemStyleColor'
 import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory, ITEM_SHADE } from './fabric'
-import { assertCanBecomeParent, assertTickable, assertTicksFitVariants, followParentName, makeVariants, makeVariantsIn, parametersOfCategory, tickedOf } from './variants'
+import {
+  assertCanBecomeParent,
+  assertCombinationsFor,
+  assertSwitchable,
+  assertTickable,
+  assertTicksFitVariants,
+  changeVariants,
+  combinationsOf,
+  followParentName,
+  hasSwitch,
+  makeVariantsIn,
+  parametersOfCategory,
+  switchOf,
+  tickedOf,
+} from './variants'
 import { writeAuditLog } from './audit'
 import type { AuthRequest } from '../middleware/auth'
 import { CODE_ATTEMPTS, isDuplicateCode, isGeneratedCode, nextMasterCode } from './masterCode'
@@ -131,15 +145,33 @@ export async function itemBeforeSave(
   data: Record<string, unknown>,
   before?: Record<string, unknown>,
 ): Promise<{ data: Record<string, unknown>; onSaveError: (err: unknown) => void }> {
-  const { variantValues, ...rest } = data
+  const { variantValues, variantCombinations, variantSwitch, ...rest } = data
   const out = await itemRules(rest, before)
   const ticked = tickedOf(variantValues)
-  if (!Object.keys(ticked).length) return out
+  // The cells ticked on the colour × size matrix (2 Dec 2026): exactly those are made.
+  const combos = combinationsOf(variantCombinations)
+  /*
+   * Its variants unticked or ticked again on Edit (2 Dec 2026): switched off
+   * or on when the item is saved, never removed. Checked now, so a refusal
+   * leaves the edit unsaved.
+   */
+  const sw = switchOf(variantSwitch)
+  if (hasSwitch(sw)) {
+    if (!before?.id) throw new AppError('A new item has no variants to switch off or on yet.', 400, 'NOTHING_TO_SWITCH')
+    await assertSwitchable(prisma, String(before.id), sw)
+  }
+  if (!Object.keys(ticked).length && !combos.length) return out
   if (before?.parentItemId) throw new AppError('A variant has no variants of its own: its colours and sizes are set on its parent.', 400, 'VARIANT_OF_VARIANT')
   if (String(out.data.type ?? before?.type ?? '') === 'FINISHED_GOOD') throw new AppError("A finished good's colours and sizes come from its style.", 400, 'FG_VARIANTS')
   if ((out.data.isActive ?? before?.isActive) === false) throw new AppError('Tick Active to make its colours and sizes.', 400, 'ITEM_INACTIVE')
   const categoryId = String(out.data.categoryId ?? before?.categoryId ?? '')
-  const used = await assertTickable(prisma, categoryId, ticked)
+  const used = [...(await assertTickable(prisma, categoryId, ticked))]
+  if (combos.length) {
+    // Each cell checked whole, before anything is saved: for a parent against its variants, else against its category.
+    for (const p of await assertCombinationsFor(prisma, { id: before?.id ? String(before.id) : undefined, code: before?.code ? String(before.code) : undefined }, categoryId, combos)) {
+      if (!used.some((u) => u.id === p.id)) used.push(p)
+    }
+  }
   if (before?.id) {
     /*
      * A parent already, given new colours or sizes on its edit (2 Dec 2026): its
@@ -151,7 +183,7 @@ export async function itemBeforeSave(
     if (first) {
       const parameters = await parametersOfCategory(prisma, categoryId)
       const theirs = parameters.filter((p) => first.parameterValues.some((v) => v.parameterId === p.id))
-      assertTicksFitVariants(String(before.code), parameters, theirs, ticked)
+      if (Object.keys(ticked).length) assertTicksFitVariants(String(before.code), parameters, theirs, ticked)
       return out
     }
     // An item saved before, ticked on its edit (1 Dec 2026): refused now, before the edit is saved, rather
@@ -274,11 +306,13 @@ export function itemUniqueScope(data: Record<string, unknown>, before?: Record<s
  */
 export async function saveNewItem(
   data: Record<string, unknown>,
-  variantValues: unknown,
+  /** The colours and sizes ticked (cartesian), and the matrix's cells (exactly those), as sent. */
+  variants: { values?: unknown; combinations?: unknown } | undefined,
   /** The name check, read through the transaction it is given. */
   assertUnique: (db: Prisma.TransactionClient) => Promise<void>,
 ) {
-  const ticked = tickedOf(variantValues)
+  const ticked = tickedOf(variants?.values)
+  const combos = combinationsOf(variants?.combinations)
   for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt += 1) {
     try {
       const out = await prisma.$transaction(
@@ -287,7 +321,7 @@ export async function saveNewItem(
           await assertUnique(tx)
           const code = data.code ?? (isGeneratedCode('item') ? await nextMasterCode('item', data, attempt, tx) : undefined)
           const item = await tx.item.create({ data: { ...data, code } as never, select: { id: true } })
-          const made = Object.keys(ticked).length ? (await makeVariantsIn(tx, item.id, ticked)).made : []
+          const made = Object.keys(ticked).length || combos.length ? (await makeVariantsIn(tx, item.id, ticked, combos)).made : []
           return { id: item.id, made }
         },
         { timeout: 60_000, maxWait: 15_000 },
@@ -311,9 +345,19 @@ export async function saveNewItem(
 export async function itemAfterSave(saved: Record<string, any>, input: Record<string, unknown>, before: Record<string, unknown> | undefined, req: AuthRequest) {
   if (before && saved.name !== before.name && !saved.parentItemId) await followParentName(prisma, String(saved.id), String(saved.name))
   const ticked = tickedOf(input.variantValues)
-  if (!Object.keys(ticked).length) return
-  const out = await makeVariants(String(saved.id), ticked)
+  const combos = combinationsOf(input.variantCombinations)
+  const sw = switchOf(input.variantSwitch)
+  if (!Object.keys(ticked).length && !combos.length && !hasSwitch(sw)) return
+  // The new ones made and the ones unticked or ticked again switched, together or not at all.
+  const out = await changeVariants(String(saved.id), { ticked, combinations: combos, switch: sw })
   for (const v of out.made) await writeAuditLog(req, { module: 'masters', action: 'CREATE', entityType: 'Item', entityId: v.id, after: { ...v, parentItemId: out.parent.id } })
+  await auditSwitched(req, out)
+}
+
+/** An audit row for each variant switched off or on, as its own edit would write. */
+export async function auditSwitched(req: AuthRequest, out: { switchedOff: Array<{ id: string; code: string }>; switchedOn: Array<{ id: string; code: string }> }) {
+  for (const v of out.switchedOff) await writeAuditLog(req, { module: 'masters', action: 'UPDATE', entityType: 'Item', entityId: v.id, before: { code: v.code, isActive: true }, after: { code: v.code, isActive: false } })
+  for (const v of out.switchedOn) await writeAuditLog(req, { module: 'masters', action: 'UPDATE', entityType: 'Item', entityId: v.id, before: { code: v.code, isActive: false }, after: { code: v.code, isActive: true } })
 }
 
 /**
@@ -325,7 +369,7 @@ export async function itemAfterSave(saved: Record<string, any>, input: Record<st
  */
 export async function createItemRecord(raw: unknown, opts: { types?: readonly string[] } = {}) {
   // A material added in passing is one colour and size, never a parent: colours ticked are for Masters → Items.
-  const { variantValues: _ticked, ...parsed } = createItemSchema.parse(raw) as Record<string, unknown>
+  const { variantValues: _ticked, variantCombinations: _cells, variantSwitch: _switch, ...parsed } = createItemSchema.parse(raw) as Record<string, unknown>
   const { data, onSaveError } = await itemBeforeSave(parsed)
   // Checked once the category has decided the type: a fabric's name is unique per design and colour.
   await assertUniqueFields('item', ITEM_UNIQUE_FIELDS, data, undefined, undefined, itemUniqueScope(data))

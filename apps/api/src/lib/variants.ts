@@ -303,13 +303,201 @@ export function assertTicksFitVariants(code: string, parameters: ParameterWithVa
 }
 
 /**
- * Makes a parent's variants: one for each combination of the values ticked
- * (two colours × three sizes = six), skipping any it already has. All of
- * them or none: one transaction. Each takes the parent's name, unit, HSN,
- * rate, sticker settings and buying units; its stock levels are its own.
+ * One colour × size combination, by parameter: { [colourId]: blackId,
+ * [sizeId]: size18Id } — one cell of the matrix the item form and the
+ * Variants window draw (2 Dec 2026, the owner: "allow users to select
+ * individual colour-size combinations instead of forcing all combinations").
  */
-export async function makeVariants(parentId: string, ticked: Record<string, string[]>) {
-  return prisma.$transaction((tx) => makeVariantsIn(tx, parentId, ticked), { timeout: 60_000, maxWait: 15_000 })
+export type Combination = Record<string, string>
+
+/** The combinations sent, cleaned: each an object of non-empty ids, none twice. */
+export function combinationsOf(sent: unknown): Combination[] {
+  if (!Array.isArray(sent)) return []
+  const out = new Map<string, Combination>()
+  for (const c of sent) {
+    if (!c || typeof c !== 'object' || Array.isArray(c)) continue
+    const combo = Object.fromEntries(
+      Object.entries(c as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1].length > 0 && e[0].length > 0),
+    )
+    if (!Object.keys(combo).length) continue
+    out.set(
+      Object.entries(combo)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => `${k}=${v}`)
+        .join('&'),
+      combo,
+    )
+  }
+  return [...out.values()]
+}
+
+type Resolved = Array<{ parameter: ParameterWithValues; value: ParameterWithValues['values'][number] }>
+
+/** "a colour and a size" */
+const andList = (ps: ParameterWithValues[]) => {
+  const words = ps.map((p) => `a ${p.name.toLowerCase()}`)
+  return words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}` : (words[0] ?? '')
+}
+
+/**
+ * Explicit combinations checked against what a parent's variants go by
+ * (`used`: its variants' parameters, or — a parent with none yet — every
+ * parameter its category has): each gives exactly one value of each, every
+ * value its own parameter's and switched on in the Parameter Master, or one
+ * the parent's variants already hold (a value switched off since). Returned
+ * in the category's order, as a variant's code is made from them. A
+ * combination missing one is refused, never made with a gap.
+ */
+export function resolveCombinations(
+  code: string,
+  parameters: ParameterWithValues[],
+  used: ParameterWithValues[],
+  combinations: Combination[],
+  offButHeld: Array<{ id: string; name: string; code: string; sortOrder: number; parameterId: string }>,
+  hasVariants: boolean,
+): Resolved[] {
+  const usedIds = new Set(used.map((p) => p.id))
+  return combinations.map((combo) => {
+    for (const pid of Object.keys(combo)) {
+      const p = parameters.find((x) => x.id === pid)
+      if (!p) throw new AppError("This category doesn't come in one of the parameters sent. Set its colours and sizes in Masters → Item Categories.", 400, 'PARAMETER_NOT_ON_CATEGORY')
+      if (!usedIds.has(pid)) {
+        throw new AppError(`${code}'s variants are set up without ${p.name.toLowerCase()}, so a ${p.name.toLowerCase()} can't be added to them now.`, 400, 'PARAMETER_NOT_USED')
+      }
+    }
+    const missing = used.find((p) => !combo[p.id])
+    if (missing) {
+      throw new AppError(
+        hasVariants
+          ? `Each of ${code}'s variants has ${andList(used)}: a combination was sent without a ${missing.name.toLowerCase()}. Tick the cell for both.`
+          : `Each combination needs ${andList(used)}: one was sent without a ${missing.name.toLowerCase()}. Tick the cell for both.`,
+        400,
+        'INCOMPLETE_COMBINATION',
+      )
+    }
+    return used.map((p) => {
+      const id = combo[p.id]
+      const v = p.values.find((x) => x.id === id) ?? offButHeld.find((x) => x.id === id && x.parameterId === p.id)
+      if (!v) throw new AppError(`One of the ${p.name.toLowerCase()}s ticked is not in the Parameter Master, or is switched off.`, 400, 'BAD_VALUE')
+      return { parameter: p, value: v }
+    })
+  })
+}
+
+/**
+ * The parameters a parent's variants go by, and the values they hold that are
+ * switched off in the Parameter Master since, for checking what is sent.
+ */
+async function variantShapeOf(db: Db, parentId: string, parameters: ParameterWithValues[]) {
+  const existing = await db.item.findMany({
+    where: { parentItemId: parentId },
+    select: { id: true, code: true, isActive: true, variantKey: true, parameterValues: { select: { parameterId: true, valueId: true } } },
+  })
+  // A value switched off in the Parameter Master since: still fine for the variants that already have it.
+  const valuesHeld = new Set(existing.flatMap((e) => e.parameterValues.map((v) => v.valueId)))
+  const offButHeld = valuesHeld.size
+    ? await db.parameterValue.findMany({
+        where: { id: { in: [...valuesHeld] }, isActive: false },
+        select: { id: true, name: true, code: true, sortOrder: true, parameterId: true },
+      })
+    : []
+  // A parent's variants all vary by the same parameters: the first ones made decide which.
+  const theirs = existing.length ? parameters.filter((p) => existing[0].parameterValues.some((v) => v.parameterId === p.id)) : null
+  return { existing, offButHeld, theirs }
+}
+
+/**
+ * The combinations sent with an item's form, checked before the item is
+ * saved (lib/itemMaster itemBeforeSave), so a refusal leaves the item as it
+ * was: for a parent, against its variants; for an item with none yet, against
+ * every parameter its category has. Returns the parameters they go by.
+ */
+export async function assertCombinationsFor(db: Db, item: { id?: string; code?: string }, categoryId: string, combinations: Combination[]) {
+  const parameters = await parametersOfCategory(db, categoryId)
+  if (!parameters.length) throw new AppError("This category doesn't come in colours or sizes. Set them in Masters → Item Categories.", 400, 'NO_PARAMETERS')
+  const shape = item.id ? await variantShapeOf(db, item.id, parameters) : { existing: [], offButHeld: [], theirs: null }
+  const used = shape.theirs ?? parameters
+  resolveCombinations(item.code ?? 'The item', parameters, used, combinations, shape.offButHeld, Boolean(shape.theirs))
+  return used
+}
+
+/**
+ * Makes a parent's variants: one for each combination of the values ticked
+ * (two colours × three sizes = six), and/or exactly the combinations sent
+ * (2 Dec 2026: the matrix's cells — Black 18L and Navy 24L make those two
+ * and no more), skipping any it already has. All of them or none: one
+ * transaction. Each takes the parent's name, unit, HSN, rate, sticker
+ * settings and buying units; its stock levels are its own. Nothing here
+ * removes a variant: one no longer wanted is switched off.
+ */
+export async function makeVariants(parentId: string, ticked: Record<string, string[]>, combinations: Combination[] = []) {
+  return prisma.$transaction((tx) => makeVariantsIn(tx, parentId, ticked, combinations), { timeout: 60_000, maxWait: 15_000 })
+}
+
+/**
+ * Variants unticked or ticked again on the matrix (2 Dec 2026, the owner:
+ * "untick an existing colour"): switched off or back on, never removed — a
+ * switched-off variant keeps its code, stock and history and is listed
+ * faded. By variant id.
+ */
+export interface VariantSwitch {
+  off: string[]
+  on: string[]
+}
+
+/** What was sent as variants to switch, cleaned: ids only, none twice. */
+export function switchOf(sent: unknown): VariantSwitch {
+  const ids = (x: unknown) => (Array.isArray(x) ? [...new Set(x.filter((s): s is string => typeof s === 'string' && s.length > 0))] : [])
+  const o = sent && typeof sent === 'object' ? (sent as Record<string, unknown>) : {}
+  return { off: ids(o.off), on: ids(o.on) }
+}
+export const hasSwitch = (s: VariantSwitch) => s.off.length + s.on.length > 0
+
+/**
+ * Checks the variants to switch before anything is saved: each one of this
+ * parent's own variants, none both off and on. (A variant is switched off
+ * with its stock on hand, as the Variants window always allowed: it is no
+ * longer offered, and its stock and history stay.)
+ */
+export async function assertSwitchable(db: Db, parentId: string, sw: VariantSwitch) {
+  if (!hasSwitch(sw)) return
+  if (sw.off.some((id) => sw.on.includes(id))) throw new AppError('A variant was sent to be switched both off and on. Tick or untick it once.', 400, 'SWITCH_BOTH')
+  const ids = [...sw.off, ...sw.on]
+  const mine = await db.item.count({ where: { id: { in: ids }, parentItemId: parentId } })
+  if (mine !== ids.length) throw new AppError('One of the variants to switch off or on is not one of this item’s. Open the item again and retry.', 400, 'NOT_ITS_VARIANT')
+}
+
+/** Switches a parent's variants off and on, in the transaction given; returns the ones changed. */
+export async function switchVariantsIn(tx: Prisma.TransactionClient, parentId: string, sw: VariantSwitch) {
+  await assertSwitchable(tx, parentId, sw)
+  const pick = (ids: string[], isActive: boolean) =>
+    ids.length ? tx.item.findMany({ where: { id: { in: ids }, parentItemId: parentId, isActive }, select: { id: true, code: true } }) : Promise.resolve([])
+  // Only the ones not already so: switching an inactive one off again changes nothing.
+  const [off, on] = await Promise.all([pick(sw.off, true), pick(sw.on, false)])
+  if (off.length) await tx.item.updateMany({ where: { id: { in: off.map((v) => v.id) } }, data: { isActive: false } })
+  if (on.length) await tx.item.updateMany({ where: { id: { in: on.map((v) => v.id) } }, data: { isActive: true } })
+  return { switchedOff: off, switchedOn: on }
+}
+
+/**
+ * Everything a Save on the matrix asks of a parent, in one transaction: the
+ * new variants (values ticked, cells ticked) and the ones switched off or
+ * on. A refusal in any part leaves all of it as it was.
+ */
+export async function changeVariants(parentId: string, opts: { ticked?: Record<string, string[]>; combinations?: Combination[]; switch?: VariantSwitch }) {
+  const ticked = opts.ticked ?? {}
+  const combinations = opts.combinations ?? []
+  const sw = opts.switch ?? { off: [], on: [] }
+  const toMake = Object.values(ticked).some((ids) => ids.length > 0) || combinations.length > 0
+  return prisma.$transaction(
+    async (tx) => {
+      const made = toMake || !hasSwitch(sw) ? await makeVariantsIn(tx, parentId, ticked, combinations) : null
+      const switched = await switchVariantsIn(tx, parentId, sw)
+      const parent = made?.parent ?? (await tx.item.findUniqueOrThrow({ where: { id: parentId }, select: { id: true, code: true, name: true } }))
+      return { parent, made: made?.made ?? [], already: made?.already ?? [], ...switched }
+    },
+    { timeout: 60_000, maxWait: 15_000 },
+  )
 }
 
 /**
@@ -317,7 +505,7 @@ export async function makeVariants(parentId: string, ticked: Record<string, stri
  * variants ticked on its form are saved in one (lib/itemMaster saveNewItem),
  * so a refusal here leaves no parent without its variants.
  */
-export async function makeVariantsIn(tx: Prisma.TransactionClient, parentId: string, ticked: Record<string, string[]>) {
+export async function makeVariantsIn(tx: Prisma.TransactionClient, parentId: string, ticked: Record<string, string[]>, combinations: Combination[] = []) {
   // One parent's variants are made one request at a time.
   await tx.$queryRaw`SELECT id FROM ld_erp.items WHERE id = ${parentId} FOR UPDATE`
   const parent = await tx.item.findUnique({ where: { id: parentId }, include: { buyUnits: true, category: { select: { name: true } } } })
@@ -331,38 +519,48 @@ export async function makeVariantsIn(tx: Prisma.TransactionClient, parentId: str
     throw new AppError(`${parent.category.name} has no colours or sizes set. Choose its parameters in Masters → Item Categories first.`, 400, 'NO_PARAMETERS')
   }
 
-  const existing = await tx.item.findMany({
-    where: { parentItemId: parentId },
-    select: { id: true, code: true, isActive: true, variantKey: true, parameterValues: { select: { parameterId: true, valueId: true } } },
-  })
-  // A value switched off in the Parameter Master since: still fine for the variants that already have it.
-  const valuesHeld = new Set(existing.flatMap((e) => e.parameterValues.map((v) => v.valueId)))
-  const offButHeld = await tx.parameterValue.findMany({
-    where: { id: { in: [...valuesHeld] }, isActive: false },
-    select: { id: true, name: true, code: true, sortOrder: true, parameterId: true },
-  })
-  // A parent's variants all vary by the same parameters: the first ones made decide which.
-  const used = existing.length
-    ? parameters.filter((p) => existing[0].parameterValues.some((v) => v.parameterId === p.id))
-    : parameters.filter((p) => (ticked[p.id] ?? []).length > 0)
+  const { existing, offButHeld, theirs } = await variantShapeOf(tx, parentId, parameters)
+  const asked = combinationsOf(combinations)
+  const anyTicked = Object.values(ticked).some((ids) => ids.length > 0)
+  /*
+   * The parameters its variants go by: the ones they have already; for a
+   * parent with none yet, every one its category has when combinations are
+   * sent (a cell of the matrix is a colour and a size), else the ones ticked.
+   */
+  const used = theirs ?? (asked.length ? parameters : parameters.filter((p) => (ticked[p.id] ?? []).length > 0))
   if (!used.length) throw new AppError('Tick at least one value.', 400, 'NOTHING_TICKED')
-  assertTicksFitVariants(parent.code, parameters, used, ticked)
-  // Each value ticked, checked against the master: its own parameter's, and in use.
-  const chosen = used.map((p) => {
-    const ids = [...new Set(ticked[p.id])]
-    return ids.map((id) => {
-      const v = p.values.find((x) => x.id === id) ?? offButHeld.find((x) => x.id === id && x.parameterId === p.id)
-      if (!v) throw new AppError(`One of the ${p.name.toLowerCase()}s ticked is not in the Parameter Master, or is switched off.`, 400, 'BAD_VALUE')
-      return { parameter: p, value: v }
+
+  let combos: Resolved[] = []
+  // Ticked values, as before: checked whenever they are sent, or when nothing at all is.
+  if (anyTicked || !asked.length) {
+    assertTicksFitVariants(parent.code, parameters, used, ticked)
+    // Each value ticked, checked against the master: its own parameter's, and in use.
+    const chosen = used.map((p) => {
+      const ids = [...new Set(ticked[p.id])]
+      return ids.map((id) => {
+        const v = p.values.find((x) => x.id === id) ?? offButHeld.find((x) => x.id === id && x.parameterId === p.id)
+        if (!v) throw new AppError(`One of the ${p.name.toLowerCase()}s ticked is not in the Parameter Master, or is switched off.`, 400, 'BAD_VALUE')
+        return { parameter: p, value: v }
+      })
     })
-  })
+    // Every combination: two colours × three sizes is six.
+    combos = [[]]
+    for (const list of chosen) combos = combos.flatMap((c) => list.map((v) => [...c, v]))
+  }
+  // Exactly the combinations sent, each checked whole.
+  combos.push(...resolveCombinations(parent.code, parameters, used, asked, offButHeld, existing.length > 0))
 
   // An item that already moved stock as itself would leave that stock under no colour or size.
   if (!existing.length) await assertCanBecomeParent(tx, { id: parentId, code: parent.code })
 
-  // Every combination: two colours × three sizes is six.
-  let combos: Array<Array<{ parameter: ParameterWithValues; value: ParameterWithValues['values'][number] }>> = [[]]
-  for (const list of chosen) combos = combos.flatMap((c) => list.map((v) => [...c, v]))
+  // The same combination sent twice (ticked and as a cell) is made once.
+  const seen = new Set<string>()
+  combos = combos.filter((c) => {
+    const k = variantKeyOf(c.map((x) => x.value.id))
+    if (seen.has(k)) return false
+    seen.add(k)
+    return true
+  })
 
   const keys = new Map(existing.map((e) => [e.variantKey, e]))
   const made: Array<{ id: string; code: string }> = []

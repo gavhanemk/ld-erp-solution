@@ -1615,7 +1615,14 @@ function VariantGrid({
                       const cell = cellOf(r.key, c.id)
                       return (
                         <td key={c.id} className="px-1.5 py-1.5" title={cell?.it.code}>
-                          {cell ? qtyBox(cell.it, cell.m, `${r.label} ${c.name}: quantity`) : <span className="text-muted-foreground block pt-2 text-center text-xs" title={`No variant in ${r.label} ${c.name}`}>·</span>}
+                          {/* A colour × size set picked cell by cell (2 Dec 2026) leaves gaps: a cell with no variant takes no quantity. */}
+                          {cell ? (
+                            qtyBox(cell.it, cell.m, `${r.label} ${c.name}: quantity`)
+                          ) : (
+                            <span className="text-muted-foreground block pt-2 text-center text-xs" title={`No variant in ${r.label} ${c.name}`} data-no-variant>
+                              —
+                            </span>
+                          )}
                         </td>
                       )
                     })

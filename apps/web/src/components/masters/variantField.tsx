@@ -1,6 +1,7 @@
 import type { FormField } from '@/components/masters/MasterFormDialog'
 import { ParentVariantPicker, VariantPicker } from '@/components/masters/VariantPicker'
 import { categoryHasParameters, comesInAColour, typedColourBox } from '@/components/masters/itemFormFields'
+import { changesIn } from '@/components/masters/variantCombos'
 
 /*
  * The item form's Colours & sizes (1 Dec 2026), for Masters → Items and Item
@@ -27,7 +28,13 @@ function comesInColoursOrSizes(v: Record<string, unknown>, rows: Rows) {
 }
 
 export const variantValuesField: FormField = {
-  name: 'variantValues',
+  // The colour × size cells ticked (2 Dec 2026): exactly these are made on Save (lib/variants),
+  // and the variants unticked or ticked again are switched off or on — never removed.
+  name: 'variantCombinations',
+  sendMany: (v) => {
+    const c = changesIn(v)
+    return { variantCombinations: c.add, variantSwitch: { off: c.off, on: c.on } }
+  },
   label: 'Tick the colours and sizes it comes in',
   type: 'custom',
   section: 'Colours & sizes',
@@ -35,7 +42,7 @@ export const variantValuesField: FormField = {
   render: ({ values, value, onChange, record }) =>
     // An item with variants already (2 Dec 2026): the colours and sizes it has, fixed, and new ones to add.
     values.hasVariants && !values.isVariant && record?.id ? (
-      <ParentVariantPicker key={`${String(record.id)}-${filedIn(values)}`} itemId={String(record.id)} onChange={onChange} />
+      <ParentVariantPicker key={`${String(record.id)}-${filedIn(values)}`} itemId={String(record.id)} value={value} onChange={onChange} />
     ) : (
       <VariantPicker
         key={filedIn(values)}
@@ -46,6 +53,8 @@ export const variantValuesField: FormField = {
         locked={Boolean(values.hasVariants || values.isVariant)}
         // A saved fabric's or thread's colour typed on it before, shown read-only (never on a new item).
         typedColour={values.code ? String(values.fabricColour ?? '').trim() : ''}
+        // A saved item's code, so its variants' codes can be shown before Save.
+        code={values.code ? String(values.code) : undefined}
       />
     ),
 }
