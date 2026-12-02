@@ -7,7 +7,7 @@ import { typeFitsGroup, type ItemGroup } from '@ld-erp/shared'
 import { assertUniqueFields } from './crud'
 import { assertItemStyleColorValid, rethrowItemStyleColorClash } from './itemStyleColor'
 import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory, ITEM_SHADE } from './fabric'
-import { assertCanBecomeParent, assertTickable, followParentName, makeVariants, makeVariantsIn, tickedOf } from './variants'
+import { assertCanBecomeParent, assertTickable, assertTicksFitVariants, followParentName, makeVariants, makeVariantsIn, parametersOfCategory, tickedOf } from './variants'
 import { writeAuditLog } from './audit'
 import type { AuthRequest } from '../middleware/auth'
 import { CODE_ATTEMPTS, isDuplicateCode, isGeneratedCode, nextMasterCode } from './masterCode'
@@ -138,10 +138,24 @@ export async function itemBeforeSave(
   if (before?.parentItemId) throw new AppError('A variant has no variants of its own: its colours and sizes are set on its parent.', 400, 'VARIANT_OF_VARIANT')
   if (String(out.data.type ?? before?.type ?? '') === 'FINISHED_GOOD') throw new AppError("A finished good's colours and sizes come from its style.", 400, 'FG_VARIANTS')
   if ((out.data.isActive ?? before?.isActive) === false) throw new AppError('Tick Active to make its colours and sizes.', 400, 'ITEM_INACTIVE')
-  const used = await assertTickable(prisma, String(out.data.categoryId ?? before?.categoryId ?? ''), ticked)
-  // An item saved before, ticked on its edit (1 Dec 2026): refused now, before the edit is saved, rather
-  // than by makeVariants after it, which would leave the edit made (its typed colour cleared) and no variants.
-  if (before?.id && !(await prisma.item.count({ where: { parentItemId: String(before.id) } }))) {
+  const categoryId = String(out.data.categoryId ?? before?.categoryId ?? '')
+  const used = await assertTickable(prisma, categoryId, ticked)
+  if (before?.id) {
+    /*
+     * A parent already, given new colours or sizes on its edit (2 Dec 2026): its
+     * variants all go by the same parameters, said now, before the edit is
+     * saved; and the item itself is left just as it was — its variants have
+     * their own colours already.
+     */
+    const first = await prisma.item.findFirst({ where: { parentItemId: String(before.id) }, select: { parameterValues: { select: { parameterId: true } } } })
+    if (first) {
+      const parameters = await parametersOfCategory(prisma, categoryId)
+      const theirs = parameters.filter((p) => first.parameterValues.some((v) => v.parameterId === p.id))
+      assertTicksFitVariants(String(before.code), parameters, theirs, ticked)
+      return out
+    }
+    // An item saved before, ticked on its edit (1 Dec 2026): refused now, before the edit is saved, rather
+    // than by makeVariants after it, which would leave the edit made (its typed colour cleared) and no variants.
     await assertCanBecomeParent(prisma, { id: String(before.id), code: String(before.code) })
   }
   return {

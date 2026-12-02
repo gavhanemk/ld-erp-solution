@@ -285,6 +285,24 @@ export async function assertCanBecomeParent(db: Db, item: { id: string; code: st
 }
 
 /**
+ * A parent's variants all vary by the same parameters (the first ones made
+ * decide which): a value ticked for another parameter, or none ticked for
+ * one of them, is refused.
+ */
+export function assertTicksFitVariants(code: string, parameters: ParameterWithValues[], used: ParameterWithValues[], ticked: Record<string, string[]>) {
+  const usedIds = new Set(used.map((p) => p.id))
+  for (const p of parameters) {
+    const n = (ticked[p.id] ?? []).length
+    if (n && !usedIds.has(p.id)) {
+      throw new AppError(`${code}'s variants are set up without ${p.name.toLowerCase()}, so a ${p.name.toLowerCase()} can't be added to them now.`, 400, 'PARAMETER_NOT_USED')
+    }
+    if (!n && usedIds.has(p.id)) {
+      throw new AppError(`Tick at least one ${p.name.toLowerCase()}: ${code}'s variants each have one.`, 400, 'PARAMETER_MISSING')
+    }
+  }
+}
+
+/**
  * Makes a parent's variants: one for each combination of the values ticked
  * (two colours × three sizes = six), skipping any it already has. All of
  * them or none: one transaction. Each takes the parent's name, unit, HSN,
@@ -315,27 +333,25 @@ export async function makeVariantsIn(tx: Prisma.TransactionClient, parentId: str
 
   const existing = await tx.item.findMany({
     where: { parentItemId: parentId },
-    select: { id: true, code: true, isActive: true, variantKey: true, parameterValues: { select: { parameterId: true } } },
+    select: { id: true, code: true, isActive: true, variantKey: true, parameterValues: { select: { parameterId: true, valueId: true } } },
+  })
+  // A value switched off in the Parameter Master since: still fine for the variants that already have it.
+  const valuesHeld = new Set(existing.flatMap((e) => e.parameterValues.map((v) => v.valueId)))
+  const offButHeld = await tx.parameterValue.findMany({
+    where: { id: { in: [...valuesHeld] }, isActive: false },
+    select: { id: true, name: true, code: true, sortOrder: true, parameterId: true },
   })
   // A parent's variants all vary by the same parameters: the first ones made decide which.
   const used = existing.length
     ? parameters.filter((p) => existing[0].parameterValues.some((v) => v.parameterId === p.id))
     : parameters.filter((p) => (ticked[p.id] ?? []).length > 0)
   if (!used.length) throw new AppError('Tick at least one value.', 400, 'NOTHING_TICKED')
-  for (const p of parameters) {
-    const n = (ticked[p.id] ?? []).length
-    if (n && !used.includes(p)) {
-      throw new AppError(`${parent.code}'s variants are set up without ${p.name.toLowerCase()}, so a ${p.name.toLowerCase()} can't be added to them now.`, 400, 'PARAMETER_NOT_USED')
-    }
-    if (!n && used.includes(p)) {
-      throw new AppError(`Tick at least one ${p.name.toLowerCase()}: ${parent.code}'s variants each have one.`, 400, 'PARAMETER_MISSING')
-    }
-  }
+  assertTicksFitVariants(parent.code, parameters, used, ticked)
   // Each value ticked, checked against the master: its own parameter's, and in use.
   const chosen = used.map((p) => {
     const ids = [...new Set(ticked[p.id])]
     return ids.map((id) => {
-      const v = p.values.find((x) => x.id === id)
+      const v = p.values.find((x) => x.id === id) ?? offButHeld.find((x) => x.id === id && x.parameterId === p.id)
       if (!v) throw new AppError(`One of the ${p.name.toLowerCase()}s ticked is not in the Parameter Master, or is switched off.`, 400, 'BAD_VALUE')
       return { parameter: p, value: v }
     })

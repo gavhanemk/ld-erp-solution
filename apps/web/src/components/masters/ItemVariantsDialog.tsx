@@ -53,7 +53,26 @@ const blockedText = (code: string) =>
 const ALL_MADE = 'Every combination ticked is already a variant. Tick a colour or size it does not have yet to add one, or press Close.'
 
 /** How many new codes the preview line names before it says "and N more". */
-const PREVIEW_CODES = 12
+export const PREVIEW_CODES = 12
+
+/** A variant's values as one key, in its parameters' order: how freshVariants tells it is made already. */
+export const valuesKey = (values: Record<string, { id: string } | undefined>, used: Parameter[]) => used.map((p) => values[p.id]?.id).join('+')
+
+/**
+ * Every combination of the values ticked (two colours × three sizes = six)
+ * that is not a variant yet, coded as the server codes it (lib/variants
+ * makeVariants: FAB-001/BK-24L). Nothing while a parameter has none ticked.
+ * The Variants window's "Will make" line, and the item form's (VariantPicker).
+ */
+export function freshVariants(parentCode: string, used: Parameter[], ticked: Record<string, string[]>, have: Set<string>) {
+  const lists = used.map((p) => p.values.filter((v) => (ticked[p.id] ?? []).includes(v.id)).map((v) => ({ p, v }))).filter((l) => l.length)
+  if (lists.length !== used.length || !lists.length) return []
+  let combos: Array<Array<{ p: Parameter; v: Value }>> = [[]]
+  for (const l of lists) combos = combos.flatMap((c) => l.map((x) => [...c, x]))
+  return combos
+    .filter((c) => !have.has(c.map((x) => x.v.id).join('+')))
+    .map((c) => ({ code: `${parentCode}/${c.map((x) => x.v.code).join('-')}`, words: c.map((x) => x.v.name).join(' · ') }))
+}
 
 export function ItemVariantsDialog({
   item,
@@ -113,16 +132,7 @@ export function ItemVariantsDialog({
   // Every combination ticked, and which of them are new.
   const fresh = useMemo(() => {
     if (!data) return []
-    const lists = used
-      .map((p) => p.values.filter((v) => (ticked[p.id] ?? []).includes(v.id)).map((v) => ({ p, v })))
-      .filter((l) => l.length)
-    if (lists.length !== used.length || !lists.length) return []
-    let combos: Array<Array<{ p: Parameter; v: Value }>> = [[]]
-    for (const l of lists) combos = combos.flatMap((c) => l.map((x) => [...c, x]))
-    const have = new Set(data.variants.map((v) => used.map((p) => v.values[p.id]?.id).join('+')))
-    return combos
-      .filter((c) => !have.has(c.map((x) => x.v.id).join('+')))
-      .map((c) => ({ code: `${data.parent.code}/${c.map((x) => x.v.code).join('-')}`, words: c.map((x) => x.v.name).join(' · ') }))
+    return freshVariants(data.parent.code, used, ticked, new Set(data.variants.map((v) => valuesKey(v.values, used))))
   }, [data, used, ticked])
 
   const toggle = (pid: string, vid: string) => {

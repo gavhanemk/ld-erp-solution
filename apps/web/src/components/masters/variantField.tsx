@@ -1,5 +1,5 @@
 import type { FormField } from '@/components/masters/MasterFormDialog'
-import { VariantPicker } from '@/components/masters/VariantPicker'
+import { ParentVariantPicker, VariantPicker } from '@/components/masters/VariantPicker'
 import { categoryHasParameters, comesInAColour, typedColourBox } from '@/components/masters/itemFormFields'
 
 /*
@@ -32,18 +32,22 @@ export const variantValuesField: FormField = {
   type: 'custom',
   section: 'Colours & sizes',
   showIf: comesInColoursOrSizes,
-  render: ({ values, value, onChange }) => (
-    <VariantPicker
-      key={filedIn(values)}
-      categoryId={filedIn(values)}
-      value={value}
-      onChange={onChange}
-      // A parent's or a variant's colours and sizes are in its Variants window; a plain item's are ticked here.
-      locked={Boolean(values.hasVariants || values.isVariant)}
-      // A saved fabric's or thread's colour typed on it before, shown read-only (never on a new item).
-      typedColour={values.code ? String(values.fabricColour ?? '').trim() : ''}
-    />
-  ),
+  render: ({ values, value, onChange, record }) =>
+    // An item with variants already (2 Dec 2026): the colours and sizes it has, fixed, and new ones to add.
+    values.hasVariants && !values.isVariant && record?.id ? (
+      <ParentVariantPicker key={`${String(record.id)}-${filedIn(values)}`} itemId={String(record.id)} onChange={onChange} />
+    ) : (
+      <VariantPicker
+        key={filedIn(values)}
+        categoryId={filedIn(values)}
+        value={value}
+        onChange={onChange}
+        // A variant's colours and sizes are its parent's; a plain item's are ticked here.
+        locked={Boolean(values.hasVariants || values.isVariant)}
+        // A saved fabric's or thread's colour typed on it before, shown read-only (never on a new item).
+        typedColour={values.code ? String(values.fabricColour ?? '').trim() : ''}
+      />
+    ),
 }
 
 /** The item form with Colours & sizes after its Identity panel. */
