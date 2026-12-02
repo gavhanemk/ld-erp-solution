@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
+import { EXPENSE_BILL } from '../lib/billKind'
 
 type Db = PrismaClient | Prisma.TransactionClient
 
@@ -125,7 +126,9 @@ export async function billedThisYear(
     ...(opts.excludeBillId ? { id: { not: opts.excludeBillId } } : {}),
     OR: [
       ...(opts.sectionId ? [{ tdsSectionId: opts.sectionId }] : []),
-      { lines: { none: { grnLineId: { not: null } } } },
+      // Expense bills by what was bought (lib/billKind), so a goods bill
+      // booked without its receipt does not count towards a TDS limit.
+      EXPENSE_BILL,
     ],
   }
   const agg = await db.purchaseInvoice.aggregate({

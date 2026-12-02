@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import type { Panel, ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
+import { EXPENSE_LINE, GOODS_LINE } from '../../lib/billKind'
 import {
   byMonth,
   dateRangeFilters,
@@ -123,8 +124,10 @@ export const purchasesByItem: ReportDefinition = {
     const where: Prisma.PurchaseInvoiceLineWhereInput = {
       bill: billWhere,
       ...(itemIds ? { itemId: { in: itemIds } } : {}),
-      ...(params.kind === 'GOODS' ? { grnLineId: { not: null } } : {}),
-      ...(params.kind === 'EXPENSE' ? { grnLineId: null } : {}),
+      // Goods or expenses by what was bought, not by whether a receipt was
+      // picked (lib/billKind) — the same rule as the two bill screens.
+      ...(params.kind === 'GOODS' ? { AND: [GOODS_LINE] } : {}),
+      ...(params.kind === 'EXPENSE' ? { AND: [EXPENSE_LINE] } : {}),
     }
 
     const cancelled = await tx.purchaseInvoice.count({

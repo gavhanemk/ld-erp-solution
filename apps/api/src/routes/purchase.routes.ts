@@ -68,6 +68,7 @@ import { createPaymentSchema } from '../schemas/payment.schemas'
 import { autoStickers, packDefaults, repackGrnStickers, stickersNote, trimGrnStickers, withdrawStickers } from '../services/stickers.service'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits, packLines, packQtyOf, stockRateOf, toStock } from '../services/unitQuantity.service'
 import { assertNoVariantParents } from '../lib/variants'
+import { EXPENSE_BILL, GOODS_BILL } from '../lib/billKind'
 
 const router = Router()
 const MODULE = 'purchase'
@@ -4615,7 +4616,9 @@ const billInclude = {
   lines: {
     orderBy: { sortOrder: 'asc' as const },
     include: {
-      poLine: { select: { id: true, poId: true, qty: true } },
+      // `isService` and the item's category group tell the bill window whether
+      // a bill is an expense — the same rule the lists use (lib/billKind).
+      poLine: { select: { id: true, poId: true, qty: true, po: { select: { isService: true } } } },
       // The pack the line was billed in (qty is in pieces).
       uom: { select: { id: true, symbol: true, decimalPlaces: true } },
       item: {
@@ -4627,6 +4630,7 @@ const billInclude = {
           // The bill, its list row and its print say which design and colour was billed.
           ...ITEM_SHADE,
           uom: { select: { symbol: true } },
+          category: { select: { itemGroup: true, parent: { select: { itemGroup: true } } } },
         },
       },
       grnLine: {
@@ -5113,18 +5117,13 @@ router.get('/bills', requirePermission(MODULE, 'view'), async (req, res) => {
   }
 
   /*
-   * Goods bills or expense bills. An expense bill is one with nothing
-   * received against any line — a service, rent, a service order's bill —
-   * which is what puts it on the Expenses screen rather than Purchase Bills.
+   * Goods bills or expense bills, by what was bought (see lib/billKind): a
+   * bill for goods stays on Purchase Bills even when no receipt was picked.
    * In AND, because the item filter above already speaks for `lines`.
    */
   const kind = typeof req.query.kind === 'string' ? req.query.kind : ''
   if (kind === 'expense' || kind === 'goods') {
-    where.AND = [
-      kind === 'expense'
-        ? { lines: { none: { grnLineId: { not: null } } } }
-        : { lines: { some: { grnLineId: { not: null } } } },
-    ]
+    where.AND = [kind === 'expense' ? EXPENSE_BILL : GOODS_BILL]
   }
   // Location: an id, or "none" for head office.
   const location = typeof req.query.warehouseId === 'string' ? req.query.warehouseId : ''
