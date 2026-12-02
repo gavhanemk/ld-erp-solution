@@ -497,7 +497,16 @@ export function ManufacturingOrderDialog({
                     ))}
                   </div>
                 )}
-                <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
+                {/*
+                  The sales order's grid (2 Dec 2026): six across on a wide screen,
+                  four on a laptop. The number first, as on every document; the
+                  order and the customer two wide; the notes half a row rather
+                  than stretched across the whole form.
+                */}
+                <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
+                  <Field label="MO no." icon={Hash}>
+                    <div className="form-input text-muted-foreground truncate pl-9 font-mono">{saved?.moNumber ?? numberHint(direct ? brands.find((b) => b.id === brandId) : brands.find((b) => b.name === o?.brand.name))}</div>
+                  </Field>
                   {direct ? (
                     <>
                       <Field label="Brand" icon={Tag} htmlFor="mo-brand">
@@ -554,16 +563,13 @@ export function ManufacturingOrderDialog({
                     </SmartSelect>
                   </Field>
                   )}
-                  <Field label="MO no." icon={Hash}>
-                    <div className="form-input text-muted-foreground pl-9 font-mono">{saved?.moNumber ?? numberHint(direct ? brands.find((b) => b.id === brandId) : brands.find((b) => b.name === o?.brand.name))}</div>
-                  </Field>
                   <Field label="Planned start" htmlFor="mo-start">
                     <input id="mo-start" type="date" className="form-input" value={start} onChange={(e) => setStart(e.target.value)} />
                   </Field>
                   <Field label="Planned finish" htmlFor="mo-finish">
                     <input id="mo-finish" type="date" className="form-input" value={finish} min={start || undefined} onChange={(e) => setFinish(e.target.value)} />
                   </Field>
-                  <Field label="Notes for the floor" htmlFor="mo-notes" className="sm:col-span-2 lg:col-span-5">
+                  <Field label="Notes for the floor" htmlFor="mo-notes" className="sm:col-span-2 2xl:col-span-3">
                     <input id="mo-notes" className="form-input" maxLength={1000} value={notes} placeholder="Cutting priority, special checks" onChange={(e) => setNotes(e.target.value)} />
                   </Field>
                 </div>
