@@ -3,6 +3,7 @@ import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { addDropdowns, addHowToSheet, addTemplateSheet, readSheetRows, type SheetColumn } from '../lib/sheet'
 import { createStyleSchema } from '../schemas/master.schemas'
+import { colourMaster } from '../lib/styleColours'
 
 /**
  * Styles from a spreadsheet: checked first and shown row by row, then all or
@@ -43,7 +44,7 @@ const COLUMNS: SheetColumn<Key>[] = [
   { key: 'sleeveType', head: 'Sleeve Type', width: 14, list: 'sleeves' },
   { key: 'fit', head: 'Fit', width: 12, list: 'fits' },
   { key: 'sizeGroup', head: 'Size Run', width: 22, list: 'sizeRuns' },
-  { key: 'colors', head: 'Colours', width: 30, note: 'Separated by commas: White, Sky Blue, Navy' },
+  { key: 'colors', head: 'Colours', width: 30, note: 'From Masters → Parameters → Colour, separated by commas: White, Sky Blue, Navy' },
 ]
 
 const BRANDS: Record<string, 'LD_COTTON_MILLS' | 'VHAGAR' | 'CUSTOM'> = {
@@ -60,7 +61,7 @@ const distinct = (values: Array<string | null>) =>
   [...new Map(values.filter((v): v is string => Boolean(v?.trim())).map((v) => [low(v), v.trim()])).values()].sort()
 
 async function loadMasters() {
-  const [styles, sizeGroups, brands] = await Promise.all([
+  const [styles, sizeGroups, brands, colourList] = await Promise.all([
     prisma.style.findMany({
       orderBy: { code: 'asc' },
       include: { sizeGroup: { select: { name: true } }, brand: { select: { name: true } } },
@@ -68,8 +69,11 @@ async function loadMasters() {
     prisma.sizeGroup.findMany({ where: { isActive: true }, select: { id: true, name: true } }),
     // Oldest first: the first brand of a kind stands for the kind.
     prisma.brand.findMany({ where: { isActive: true }, select: { id: true, name: true, code: true, type: true, isDefault: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
+    // A style's colours come from Masters → Parameters → Colour (2 Dec 2026); an import never adds to it.
+    colourMaster(),
   ])
-  return { styles, sizeGroups, brands }
+  const colours = colourList.values.filter((v) => v.isActive)
+  return { styles, sizeGroups, brands, colours }
 }
 
 /**
@@ -131,13 +135,14 @@ export async function buildTemplate(withCurrent: boolean): Promise<Buffer> {
       sleeves: distinct(m.styles.map((s) => s.sleeveType)),
       fits: distinct(m.styles.map((s) => s.fit)),
       sizeRuns: m.sizeGroups.map((g) => g.name).sort(),
+      colours: m.colours.map((c) => c.name),
     },
     MAX_ROWS,
   )
   addHowToSheet(wb, [
     'One row per style. Required: Style Code, Style Name and Brand.',
     'Pick Brand and Size Run from the dropdowns. Garment Type, Season, Fabric, Collar, Sleeve and Fit offer what your styles already use; a new one can be typed.',
-    'Colours go in one cell, separated by commas: White, Sky Blue, Navy.',
+    'Colours go in one cell, separated by commas: White, Sky Blue, Navy. Each must be in Masters → Parameters → Colour (the "colours" column of the Lists sheet has them); add a new one there first.',
     'A style whose code is already in the system is left as it is, and the row is skipped. Change a style on its own form.',
     'Nothing is saved until you have seen what each row will do and pressed Import. If any row has a problem, nothing is imported.',
   ])
@@ -224,6 +229,16 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
 
     const group = raw.sizeGroup ? sizeRun.get(low(raw.sizeGroup)) : undefined
     if (raw.sizeGroup && !group) problems.push(`No size run "${raw.sizeGroup}".`)
+
+    // Each colour from the Colours master, saved in its spelling; one not there is never added from a sheet.
+    const unknown = colours.filter((c) => !m.colours.some((v) => low(v.name) === low(c)))
+    if (unknown.length) {
+      const allowed = m.colours.map((v) => v.name)
+      problems.push(
+        `${unknown.map((c) => `"${c}"`).join(', ')} ${unknown.length === 1 ? 'is' : 'are'} not in the Colours master. Add ${unknown.length === 1 ? 'it' : 'them'} in Masters → Parameters → Colour first. Colours there: ${allowed.length ? allowed.join(', ') : 'none yet'}.`,
+      )
+    }
+    for (let i = 0; i < colours.length; i++) colours[i] = m.colours.find((v) => low(v.name) === low(colours[i]))?.name ?? colours[i]
 
     let gsm: number | null = null
     if (raw.gsm) {

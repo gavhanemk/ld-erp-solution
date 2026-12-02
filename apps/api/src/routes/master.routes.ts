@@ -30,6 +30,7 @@ import { auditSwitched, itemAfterSave, itemBeforeSave, itemInclude, itemUniqueSc
 import { assertNoVariantParents, changeVariants, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { styleInDevelopment } from '../lib/styleStage'
+import { colourCheck, colourMaster, resolveStyleColours, useMasterSpelling } from '../lib/styleColours'
 import {
   assertVersionFree,
   bomName,
@@ -1259,6 +1260,20 @@ router.patch('/styles/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
           'STYLE_COLOUR_IN_USE',
         )
       }
+      // A finished good is one style in one colour (2 Dec 2026): its item, stock and orders go by the colour.
+      const items = await prisma.item.findMany({
+        where: { styleId: req.params.id, OR: removed.map((c) => ({ color: { equals: c, mode: 'insensitive' as const } })) },
+        select: { code: true, color: true },
+        orderBy: { code: 'asc' },
+      })
+      if (items.length > 0) {
+        const named = items.map((i) => `${i.color} (${i.code})`).join(', ')
+        throw new AppError(
+          `${style.code} already has a finished-goods item in ${named}. Its item and stock depend on the colour, so it stays on the style.`,
+          409,
+          'STYLE_COLOUR_HAS_ITEM',
+        )
+      }
     }
   }
   next()
@@ -1289,6 +1304,56 @@ router.delete('/styles/:id', requirePermission(MODULE, 'delete'), async (req: Au
 })
 
 /**
+ * The colours a style can be given: the Parameter Master's Colour list
+ * (2 Dec 2026), switched-on values in the master's order. Under Styles, so
+ * the style form reads it with Styles access alone.
+ */
+router.get('/styles/colours', requirePermission(MODULE, 'view'), async (req, res) => {
+  const { parameterId, values } = await colourMaster()
+  // With a style: the colours its finished-goods items are in, which stay on it.
+  const styleId = typeof req.query.styleId === 'string' ? req.query.styleId : ''
+  const items = styleId
+    ? await prisma.item.findMany({ where: { styleId, color: { not: null } }, select: { code: true, color: true }, orderBy: { code: 'asc' } })
+    : []
+  res.json({
+    success: true,
+    data: {
+      parameterId,
+      values: values.filter((v) => v.isActive),
+      // Switched off: a style colour spelt so is "in the master, switched off", not unknown.
+      switchedOff: values.filter((v) => !v.isActive).map((v) => v.name),
+      items: items.map((i) => ({ code: i.code, color: i.color as string })),
+    },
+  })
+})
+
+/**
+ * Style colours not spelt as the Colours master spells them, with the styles
+ * using each and the master value it differs from only by case or spaces.
+ * A preview: nothing is changed.
+ */
+router.get('/styles/colour-check', requirePermission(MODULE, 'view'), async (_req, res) => {
+  res.json({ success: true, data: await colourCheck() })
+})
+
+/**
+ * "Use Black": one style colour renamed to the master's spelling, on every
+ * style that has it, with their finished-goods items and BOMs, together.
+ * Only when pressed, and only for a case-or-spaces difference.
+ */
+router.post('/styles/colour-check/use', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const body = z.object({ colour: z.string().min(1).max(50), valueId: z.string().min(1) }).parse(req.body ?? {})
+  const done = await useMasterSpelling(body.colour, body.valueId)
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'StyleColour', entityId: `COLOUR-${body.valueId}`, before: { colour: body.colour }, after: done })
+  const also = [done.items ? `${done.items} finished-goods ${done.items === 1 ? 'item' : 'items'}` : '', done.boms ? `${done.boms} ${done.boms === 1 ? 'BOM' : 'BOMs'}` : ''].filter(Boolean)
+  res.json({
+    success: true,
+    message: `"${done.colour}" is now "${done.to}" on ${done.styles.join(', ')}${also.length ? `, with ${also.join(' and ')}` : ''}.`,
+    data: done,
+  })
+})
+
+/**
  * The code a new style would get, shown on the form while it is filled in:
  * brand, garment type and season decide it. The code given on save is worked
  * out again then, so two people adding a shirt at once still get two codes.
@@ -1315,7 +1380,11 @@ router.use(
     include: { sizeGroup: { select: { id: true, name: true } }, brand: { select: { id: true, name: true } } },
     // The brand picked decides the kind (LD Cotton Mills, VHAGAR, Custom),
     // which labels, prices and reports go by. A style must have one or the other.
-    beforeSave: async (data, before) => {
+    beforeSave: async (input, before) => {
+      // Colours from the Colours master, in its spelling; one the style already had may stay as it is.
+      const data = Array.isArray(input.colors)
+        ? { ...input, colors: await resolveStyleColours(input.colors as string[], (before?.colors as string[] | undefined) ?? []) }
+        : input
       if (typeof data.brandId === 'string' && data.brandId) {
         const brand = await prisma.brand.findUnique({ where: { id: data.brandId }, select: { type: true, isActive: true } })
         if (!brand) throw new AppError('That brand is not in the Brands master.', 400, 'BRAND_NOT_FOUND')

@@ -6,6 +6,7 @@ import { StyleBarcodesDialog } from '@/components/masters/StyleBarcodesDialog'
 import { ActiveBadge, MasterTable, type Column, type FilterDef } from '@/components/masters/MasterTable'
 import { BRAND_LABEL, styleFormFields } from '@/components/masters/styleFormFields'
 import { ImportStylesDialog } from '@/components/masters/ImportStylesDialog'
+import { StyleColourCheck } from '@/components/masters/StyleColourCheck'
 import { STYLE_STAGES, STYLE_STAGE_LABEL, type StyleStage } from '@ld-erp/shared'
 
 interface Style {
@@ -153,6 +154,8 @@ export default function StylesPage() {
   // Bumped after an import, so the list and its filter counts reload.
   const [refreshKey, setRefreshKey] = useState(0)
   const [barcodesFor, setBarcodesFor] = useState<string | null>(null)
+  // Bumped when a style is saved, so the colour check reads the styles again.
+  const [checkKey, setCheckKey] = useState(0)
 
   // The retail barcodes of a style's colours and sizes, one press from its row.
   const columns = useMemo<Column<Style>[]>(
@@ -193,6 +196,9 @@ export default function StylesPage() {
         searchPlaceholder="Search style code, name, season, fabric..."
         emptyMessage="No styles yet. Add a style, then build its bill of materials."
         refreshKey={refreshKey}
+        onChanged={() => setCheckKey((k) => k + 1)}
+        // Style colours typed before they came from the Colours master: listed, changed only on a press.
+        subHeader={<StyleColourCheck key={checkKey} onChanged={() => setRefreshKey((k) => k + 1)} />}
         actions={
           <button type="button" className="btn-secondary" onClick={() => setImporting(true)}>
             <FileSpreadsheet size={16} /> Import
@@ -201,7 +207,13 @@ export default function StylesPage() {
       />
       {barcodesFor && <StyleBarcodesDialog styleId={barcodesFor} onClose={() => setBarcodesFor(null)} />}
       {importing && (
-        <ImportStylesDialog onClose={() => setImporting(false)} onImported={() => setRefreshKey((k) => k + 1)} />
+        <ImportStylesDialog
+          onClose={() => setImporting(false)}
+          onImported={() => {
+            setRefreshKey((k) => k + 1)
+            setCheckKey((k) => k + 1)
+          }}
+        />
       )}
     </>
   )
