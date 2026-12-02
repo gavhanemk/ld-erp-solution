@@ -1,8 +1,9 @@
 'use client'
 
-import { useState } from 'react'
-import { ListPlus, Loader2, X } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { ListPlus, Loader2, Maximize2, Ruler, Scissors, Shirt, Undo2, X, type LucideIcon } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
+import { cn } from '@/lib/utils'
 import { ActiveBadge, MasterTable, type Column } from '@/components/masters/MasterTable'
 import { RETURN_REASON_TYPES, returnReasonFields } from '@/components/purchase/returnReasons'
 import { styleListFields } from '@/components/masters/styleFormFields'
@@ -35,6 +36,9 @@ interface ListDef {
   fields: FormField[]
   /** A list the styles use: offers "Add values already used on styles". */
   styles?: boolean
+  /** The tile's icon and its one line: where the list is offered. */
+  icon: LucideIcon
+  hint: string
 }
 
 const LISTS: ListDef[] = [
@@ -44,6 +48,8 @@ const LISTS: ListDef[] = [
     entity: 'Return reason',
     note: 'Offered on the return challan and the quality check. Material returned, Material damaged, Rejected on quality and Wrong material sent are always there; add your own here, or with "+ Add new" in those dropdowns.',
     fields: returnReasonFields,
+    icon: Undo2,
+    hint: 'Return challan and QC',
   },
   {
     key: 'GARMENT_TYPE',
@@ -52,6 +58,8 @@ const LISTS: ListDef[] = [
     note: 'Offered as Garment Type on the style form. The short code goes into new style codes (LD-SH-2606); codes already given never change. Renaming one renames it on its styles.',
     fields: styleListFields('GARMENT_TYPE', 'Garment type', 'Kurta'),
     styles: true,
+    icon: Shirt,
+    hint: 'Style form · gives the style code',
   },
   {
     key: 'COLLAR_TYPE',
@@ -60,6 +68,8 @@ const LISTS: ListDef[] = [
     note: 'Offered as Collar Type on the style form. Renaming one renames it on its styles; switching one off only stops it being offered.',
     fields: styleListFields('COLLAR_TYPE', 'Collar type', 'Cutaway'),
     styles: true,
+    icon: Scissors,
+    hint: 'Style form · construction',
   },
   {
     key: 'SLEEVE_TYPE',
@@ -68,6 +78,8 @@ const LISTS: ListDef[] = [
     note: 'Offered as Sleeve Type on the style form. Renaming one renames it on its styles; switching one off only stops it being offered.',
     fields: styleListFields('SLEEVE_TYPE', 'Sleeve type', 'Full sleeve'),
     styles: true,
+    icon: Ruler,
+    hint: 'Style form · construction',
   },
   {
     key: 'FIT',
@@ -76,6 +88,8 @@ const LISTS: ListDef[] = [
     note: 'Offered as Fit on the style form. Renaming one renames it on its styles; switching one off only stops it being offered.',
     fields: styleListFields('FIT', 'Fit', 'Slim'),
     styles: true,
+    icon: Maximize2,
+    hint: 'Style form · construction',
   },
 ]
 
@@ -99,33 +113,70 @@ const columnsFor = (l: ListDef): Column<DropdownValue>[] => [
 export default function DropdownListsPage() {
   const [tab, setTab] = useState(LISTS[0].key)
   const [refreshKey, setRefreshKey] = useState(0)
+  // How many switched-on values each list has, for its tile.
+  const [counts, setCounts] = useState<Record<string, number>>({})
   const list = LISTS.find((l) => l.key === tab) ?? LISTS[0]
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Lists">
-        {LISTS.map((l) => (
-          <button
-            key={l.key}
-            type="button"
-            role="tab"
-            aria-selected={l.key === tab}
-            onClick={() => setTab(l.key)}
-            className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-              l.key === tab
-                ? 'border-primary/30 bg-primary/10 text-primary'
-                : 'border-border text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            {l.label}
-          </button>
-        ))}
-        <p className="text-muted-foreground basis-full text-xs">{list.note}</p>
-      </div>
 
+  const loadCounts = useCallback(async () => {
+    const pairs = await Promise.all(
+      LISTS.map(async (l) => {
+        try {
+          const r = await api.get<{ pagination: { total: number } }>(`/masters/dropdown-values?list=${l.key}&active=true&limit=1`, { fresh: true })
+          return [l.key, r.pagination.total] as const
+        } catch {
+          return [l.key, -1] as const
+        }
+      }),
+    )
+    setCounts(Object.fromEntries(pairs.filter(([, n]) => n >= 0)))
+  }, [])
+  useEffect(() => {
+    void loadCounts()
+  }, [loadCounts, refreshKey])
+
+  // One tile per list, as on Parameters; the list picked shows below them.
+  const tiles = (
+    <div className="glass-card space-y-4 p-4">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3" role="tablist" aria-label="Lists">
+        {LISTS.map((l) => {
+          const on = l.key === tab
+          const Icon = l.icon
+          return (
+            <button
+              key={l.key}
+              type="button"
+              role="tab"
+              aria-selected={on}
+              onClick={() => setTab(l.key)}
+              className={cn(
+                'flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors',
+                on ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary',
+              )}
+            >
+              <span className={cn('rounded-lg p-2', on ? 'bg-primary/15 text-primary' : 'bg-secondary text-muted-foreground')}>
+                <Icon size={18} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className={cn('block text-sm font-semibold', on ? 'text-primary' : 'text-foreground')}>{l.label}</span>
+                <span className="text-muted-foreground block truncate text-xs">{l.hint}</span>
+              </span>
+              <span className={cn('text-lg font-semibold tabular-nums', on ? 'text-primary' : 'text-foreground')} title="Values switched on">
+                {counts[l.key] ?? '…'}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+      <p className="text-muted-foreground text-xs">{list.note}</p>
       {list.styles && (
         <UsedOnStyles key={`used-${list.key}`} list={list.key} plural={list.label.toLowerCase()} onAdded={() => setRefreshKey((k) => k + 1)} />
       )}
+    </div>
+  )
 
+  // A short list of a few columns: centred at a set width, as Parameters is.
+  return (
+    <div className="mx-auto w-full max-w-5xl">
       <MasterTable<DropdownValue>
         key={`table-${list.key}`}
         title="Dropdown Lists"
@@ -137,6 +188,8 @@ export default function DropdownListsPage() {
         formColumns={list.key === 'RETURN_REASON' ? 4 : 3}
         defaultSort="label"
         refreshKey={refreshKey}
+        onChanged={() => void loadCounts()}
+        subHeader={tiles}
         searchPlaceholder={`Search ${list.label.toLowerCase()}...`}
         emptyMessage={
           list.key === 'RETURN_REASON'
@@ -197,7 +250,7 @@ function UsedOnStyles({ list, plural, onAdded }: { list: string; plural: string;
   }
 
   return (
-    <div className="glass-card space-y-2 p-3" data-testid="used-on-styles">
+    <div className="border-border space-y-2 border-t pt-3" data-testid="used-on-styles">
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={look} disabled={busy}>
           {busy && !missing ? <Loader2 size={14} className="animate-spin" /> : <ListPlus size={14} />}
