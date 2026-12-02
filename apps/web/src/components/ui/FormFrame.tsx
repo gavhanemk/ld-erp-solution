@@ -35,6 +35,7 @@ export function FormFrame({
   busy = false,
   width = 'max-w-5xl',
   primaryInHeader = true,
+  layer = 'z-50',
   children,
 }: {
   icon: LucideIcon
@@ -53,6 +54,12 @@ export function FormFrame({
   width?: string
   /** False keeps the main button in the footer only, for a window busy enough without it twice. */
   primaryInHeader?: boolean
+  /**
+   * How high it sits. A window opened over a window that is not a FormFrame
+   * (the packing window over Stickers ready, itself z-50) says z-[60], so it
+   * is not drawn underneath it.
+   */
+  layer?: string
   children: React.ReactNode
 }) {
   // Escape closes this form only — not the windows behind it.
@@ -73,7 +80,7 @@ export function FormFrame({
   }, [])
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
+    <div className={`fixed inset-0 ${layer} flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3`}>
       <div
         ref={cardRef}
         className={`glass-card po-form flex max-h-full w-full ${width} flex-col self-center overflow-hidden`}

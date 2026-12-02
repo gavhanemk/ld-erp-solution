@@ -1,10 +1,10 @@
 'use client'
 
 import { useState, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
-import { ClipboardPaste, Loader2, Package, Printer, X } from 'lucide-react'
+import { Boxes, ClipboardPaste, Loader2, Package, Printer } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { useEscape } from '@/lib/useEscape'
+import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { PACK_TYPES, parseSizes, qtyText, splitEvenly } from './packageTypes'
@@ -200,18 +200,14 @@ export function PackagingEditor({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-foreground text-sm font-medium">Packed in</span>
-        <SmartSelect id={`${idPrefix}-type`} className="form-input h-9 w-36" value={value.type} onChange={(e) => set({ type: e.target.value })} aria-label="What each package is">
-          {PACK_TYPES.map((p) => (
-            <option key={p.value} value={p.value}>
-              {cap(p.many)}
-            </option>
-          ))}
-        </SmartSelect>
-      </div>
-
-      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="How it is packed">
+      {/* Each box named above it, as on the New Item form (2 Dec 2026): how it
+        is packed first, then what in and how many, the box that asks the
+        number appearing under the choice that needs it. */}
+      <div>
+        <span className="form-label" id={`${idPrefix}-method`}>
+          How it is packed
+        </span>
+        <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-labelledby={`${idPrefix}-method`}>
         {PACK_METHODS.filter((m) => !methods || methods.includes(m.value)).map((m) => (
           <button
             key={m.value}
@@ -227,23 +223,50 @@ export function PackagingEditor({
             {m.label}
           </button>
         ))}
+        </div>
+        <p className="form-help">{hint}</p>
       </div>
-      <p className="text-muted-foreground text-xs">{hint}</p>
 
-      {value.method === 'EQUAL' && (
-        <label className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="text-foreground">Into</span>
-          <StepInput id={`${idPrefix}-count`} className="form-input h-9 w-24 text-right" value={value.count} onValueChange={(v) => set({ count: v })} min={0} max={1000} aria-label={`Into how many ${n.many}`} autoFocus />
-          <span className="text-foreground">{n.many}</span>
-        </label>
-      )}
-      {value.method === 'EACH' && (
-        <label className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="text-foreground">Each {n.one} holds</span>
-          <StepInput id={`${idPrefix}-each`} decimals={places > 0} className="form-input h-9 w-28 text-right" value={value.each} onValueChange={(v) => set({ each: v })} aria-label={`What one ${n.one} holds`} autoFocus />
-          <span className="text-foreground">{unit}</span>
-        </label>
-      )}
+      <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+        <div className="min-w-0">
+          <label className="form-label" htmlFor={`${idPrefix}-type`}>
+            Packed in
+          </label>
+          <SmartSelect id={`${idPrefix}-type`} className="form-input w-full" value={value.type} onChange={(e) => set({ type: e.target.value })} aria-label="What each package is">
+            {PACK_TYPES.map((p) => (
+              <option key={p.value} value={p.value}>
+                {cap(p.many)}
+              </option>
+            ))}
+          </SmartSelect>
+        </div>
+        {value.method === 'EQUAL' && (
+          <div className="min-w-0">
+            <label className="form-label" htmlFor={`${idPrefix}-count`}>
+              Into how many {n.many}
+              <span className="ml-0.5 text-red-400">*</span>
+            </label>
+            <StepInput id={`${idPrefix}-count`} className="form-input w-full text-right" value={value.count} onValueChange={(v) => set({ count: v })} min={0} max={1000} aria-label={`Into how many ${n.many}`} autoFocus />
+          </div>
+        )}
+        {value.method === 'EACH' && (
+          <div className="min-w-0">
+            <label className="form-label" htmlFor={`${idPrefix}-each`}>
+              Each {n.one} holds ({unit})
+              <span className="ml-0.5 text-red-400">*</span>
+            </label>
+            <StepInput id={`${idPrefix}-each`} decimals={places > 0} className="form-input w-full text-right" value={value.each} onValueChange={(v) => set({ each: v })} aria-label={`What one ${n.one} holds`} autoFocus />
+          </div>
+        )}
+        {value.method === 'LATER' && countForLater && (
+          <div className="min-w-0">
+            <label className="form-label" htmlFor={`${idPrefix}-later-count`}>
+              How many {n.many}, if known
+            </label>
+            <StepInput id={`${idPrefix}-later-count`} className="form-input w-full text-right" value={value.count} onValueChange={(v) => set({ count: v })} min={0} max={1000} aria-label={`How many ${n.many} there are`} />
+          </div>
+        )}
+      </div>
       {value.method === 'LIST' && (
         <div className="space-y-2">
           <div className="flex justify-end">
@@ -277,12 +300,6 @@ export function PackagingEditor({
           )}
           <PackageRows rows={value.rows} onChange={(rows) => set({ rows })} unit={unit} idPrefix={idPrefix} noteLabel={noteLabel} max={1000} />
         </div>
-      )}
-      {value.method === 'LATER' && countForLater && (
-        <label className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="text-foreground">How many {n.many}, if known</span>
-          <StepInput id={`${idPrefix}-later-count`} className="form-input h-9 w-24 text-right" value={value.count} onValueChange={(v) => set({ count: v })} min={0} max={1000} aria-label={`How many ${n.many} there are`} />
-        </label>
       )}
 
       <PackSummary plan={plan} type={value.type} unit={unit} total={total} tried={tried} />
@@ -370,28 +387,41 @@ export function PackagingDialog({
     if (plan.problem) return setTried(true)
     then(plan, value)
   }
-  useEscape(() => {
-    if (!busy) onClose()
-  })
 
-  return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm sm:left-[var(--sidebar-current-width)]">
-      <div className={cn('glass-card flex max-h-full w-full flex-col overflow-hidden', value.method === 'LIST' ? 'max-w-2xl' : 'max-w-xl')} role="dialog" aria-modal="true" aria-labelledby="packaging-title">
-        <div className="flex items-start gap-3 p-5 pb-3">
-          <span className="bg-primary/10 text-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-lg">
-            <Package size={20} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <h2 id="packaging-title" className="text-foreground text-lg font-semibold">
-              {title}
-            </h2>
-            <p className="text-muted-foreground mt-0.5 text-sm">{subtitle}</p>
-          </div>
-          <button type="button" className="text-muted-foreground hover:text-foreground" onClick={onClose} aria-label="Close" disabled={busy}>
-            <X size={18} />
+  // The frame every form sits in (2 Dec 2026), the New Item form's: the title
+  // bar, the body in a section, and Cancel and the main button in the footer.
+  // Over the Stickers window (z-50) when opened from it, so a layer above.
+  return (
+    <FormFrame
+      layer="z-[60]"
+      icon={Package}
+      title={title}
+      subtitle={subtitle}
+      width={value.method === 'LIST' ? 'max-w-2xl' : 'max-w-xl'}
+      primaryInHeader={false}
+      error={error}
+      busy={busy}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
+            Cancel
           </button>
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-2">
+          {onSaveAndPrint && plan.qtys.length > 0 && (
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => save(onSaveAndPrint)}>
+              <Printer size={15} /> Save &amp; print
+            </button>
+          )}
+        </>
+      }
+      primary={
+        <button type="button" className="btn-primary" disabled={busy} onClick={() => save(onSave)}>
+          {busy && <Loader2 size={15} className="animate-spin" />}
+          {saveLabel(plan)}
+        </button>
+      }
+    >
+      <Section icon={Boxes} title="Packages">
           <PackagingEditor
             value={value}
             onChange={(v) => {
@@ -408,28 +438,7 @@ export function PackagingDialog({
             countForLater={countForLater}
             laterText={laterText}
           />
-          {error && (
-            <p className="mt-2 text-sm text-red-400" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
-        <div className="flex flex-wrap justify-end gap-2 p-5">
-          <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          {onSaveAndPrint && plan.qtys.length > 0 && (
-            <button type="button" className="btn-secondary" disabled={busy} onClick={() => save(onSaveAndPrint)}>
-              <Printer size={15} /> Save &amp; print
-            </button>
-          )}
-          <button type="button" className="btn-primary" disabled={busy} onClick={() => save(onSave)}>
-            {busy && <Loader2 size={15} className="animate-spin" />}
-            {saveLabel(plan)}
-          </button>
-        </div>
-      </div>
-    </div>,
-    document.body,
+      </Section>
+    </FormFrame>
   )
 }
