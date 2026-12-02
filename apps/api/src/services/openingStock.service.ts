@@ -69,7 +69,7 @@ export const KIND_LABEL: Record<OsKind, string> = { FG: 'Finished Goods', SFG: '
  * stock, the company's for no brand, which is what every row was before.
  */
 const BRAND_NOTE =
-  'Optional. One of our own brands (Masters → In House Brands), when this stock is already that brand’s: it comes in assigned to it. Empty: central stock, for any brand to use.'
+  'Optional — most rows leave it empty (central stock, for any brand to use). Fill it only when this stock already belongs to one of our own brands, as set up in Masters → In House Brands (LD Cotton Mills, Vhagar…). Customer brands are not used here.'
 
 /*
  * A customer's material kept in our store for job work (1 Dec 2026): theirs,
@@ -117,7 +117,7 @@ export const OS_COLUMNS: SheetColumn<OsKey>[] = [
   // Added at the end (27 Nov 2026), so a sheet made from an older template still reads.
   { key: 'designNo', head: 'Design No.', width: 12, note: DESIGN_NOTE },
   // And after it (28 Nov 2026), for the same reason.
-  { key: 'brand', head: 'Brand', width: 16, list: 'brands', note: BRAND_NOTE },
+  { key: 'brand', head: 'Own Brand', aka: ['Brand'], width: 16, list: 'brands', note: BRAND_NOTE },
   // And after that (1 Dec 2026).
   { key: 'customer', head: 'Customer', width: 22, list: 'customers', note: CUSTOMER_NOTE },
 ]
@@ -134,7 +134,7 @@ export const TYPE_COLUMNS: Record<OsKind, SheetColumn<OsKey>[]> = {
     { key: 'location', head: 'Location', width: 22, list: 'stores', note: 'Optional. Empty: the finished goods store.' },
     { key: 'status', head: 'Stock Status', width: 12, list: 'statuses', note: 'Optional. OK, Hold, Rejected or B-Grade. Empty is OK.' },
     { key: 'remarks', head: 'Remarks', width: 24, note: 'Optional.' },
-    { key: 'brand', head: 'Brand', width: 16, list: 'brands', note: BRAND_NOTE },
+    { key: 'brand', head: 'Own Brand', aka: ['Brand'], width: 16, list: 'brands', note: BRAND_NOTE },
     { key: 'customer', head: 'Customer', width: 22, list: 'customers', note: CUSTOMER_NOTE },
   ],
   SFG: [
@@ -150,7 +150,7 @@ export const TYPE_COLUMNS: Record<OsKind, SheetColumn<OsKey>[]> = {
     { key: 'bundle', head: 'Batch / Bundle Reference', width: 20, note: 'Optional.' },
     { key: 'status', head: 'Stock Status', width: 12, list: 'statuses', note: 'Optional. OK, Hold, Rejected or B-Grade. Empty is OK.' },
     { key: 'remarks', head: 'Remarks', width: 24, note: 'Optional.' },
-    { key: 'brand', head: 'Brand', width: 16, list: 'brands', note: BRAND_NOTE },
+    { key: 'brand', head: 'Own Brand', aka: ['Brand'], width: 16, list: 'brands', note: BRAND_NOTE },
     { key: 'customer', head: 'Customer', width: 22, list: 'customers', note: CUSTOMER_NOTE },
   ],
   RM: [
@@ -176,7 +176,7 @@ export const TYPE_COLUMNS: Record<OsKind, SheetColumn<OsKey>[]> = {
     { key: 'designNo', head: 'Design No.', width: 12, note: DESIGN_NOTE },
     { key: 'colour', head: 'Colour', width: 12, note: COLOUR_NOTE },
     // And after them (28 Nov 2026).
-    { key: 'brand', head: 'Brand', width: 16, list: 'brands', note: BRAND_NOTE },
+    { key: 'brand', head: 'Own Brand', aka: ['Brand'], width: 16, list: 'brands', note: BRAND_NOTE },
     // And after that (1 Dec 2026): a variant's size, and whose material it is.
     { key: 'size', head: 'Size', width: 8, note: VARIANT_SIZE_NOTE },
     { key: 'customer', head: 'Customer', width: 22, list: 'customers', note: CUSTOMER_NOTE },
@@ -621,6 +621,86 @@ export async function parameterOrder(categoryIds: string[]) {
   return new Map(ids.map((id, i) => [id, lists[i].map((p) => p.id)]))
 }
 
+/**
+ * What has to be in the masters before a kind's stock can be entered, said
+ * the same way on the screen (the readiness check) and in the template.
+ */
+const BEFORE_YOU_START: Partial<Record<OsKind, string[]>> = {
+  FG: [
+    'BEFORE YOU START: every style must already be in Masters → Styles, with its colours and size run. The Lists sheet shows the styles there now; an empty list means none have been made yet.',
+    'Own Brand is optional: leave it empty for ordinary stock. Your own brands come from Masters → In House Brands (customer brands are not used here).',
+  ],
+  SFG: [
+    'BEFORE YOU START — three things, in this order:',
+    '   (a) the style is in Masters → Styles, with its colours and size run;',
+    '   (b) the style has a route in Masters → Routings: the processes it goes through (Cutting → Stitching → Finishing…). The pieces can only be at a process on that route;',
+    '   (c) optional: your own brands in Masters → In House Brands, if some stock already belongs to one brand.',
+    'The Lists sheet shows what is there now, with each style’s route; an empty list means none have been made yet. Only a few lines? Add them by hand instead: Inventory → Opening Stock → Add by hand → Semi Finished Goods.',
+  ],
+}
+
+/** Each style's route as process names in order, or null for a style with none: what its pieces may be at. */
+async function routesOfStyles(styles: Array<{ id: string; category: string | null }>) {
+  const tracked = await trackedRoutings(prisma, styles)
+  return new Map(
+    styles.map((st) => {
+      const t = tracked.get(st.id)
+      if (!t) return [st.id, null] as const
+      const seen = new Map<string, string>()
+      for (const step of t.routing.steps) if (!seen.has(step.departmentId)) seen.set(step.departmentId, step.department.name)
+      return [st.id, [...seen.values()]] as const
+    }),
+  )
+}
+
+/**
+ * Whether the masters a kind needs are in place: styles, their routes, our own
+ * brands. Shown above the template and the hand entry so nobody fills a sheet
+ * that every row of would be refused.
+ */
+export async function readiness() {
+  const [styles, brands] = await Promise.all([
+    prisma.style.findMany({ where: { isActive: true }, select: { id: true, code: true, name: true, category: true, sizeGroupId: true, colors: true }, orderBy: { code: 'asc' } }),
+    prisma.brand.findMany({ where: { isActive: true, type: { not: 'CUSTOM' } }, select: { name: true }, orderBy: { name: 'asc' } }),
+  ])
+  const routes = await routesOfStyles(styles)
+  const unrouted = styles.filter((st) => !routes.get(st.id))
+  const incomplete = styles.filter((st) => !st.sizeGroupId || st.colors.length === 0)
+  return {
+    styles: styles.length,
+    routed: styles.length - unrouted.length,
+    unrouted: unrouted.slice(0, 12).map((st) => st.code),
+    unroutedCount: unrouted.length,
+    incomplete: incomplete.slice(0, 12).map((st) => st.code),
+    incompleteCount: incomplete.length,
+    brands: brands.map((b) => b.name),
+  }
+}
+
+/** The Lists sheet's headings: what each list is and where it comes from; an empty one says so. */
+const LIST_HEADS: Record<string, [string, string]> = {
+  styles: ['Styles', 'Masters → Styles'],
+  processes: ['Processes', 'Masters → Routings'],
+  brands: ['Own brands (optional)', 'Masters → In House Brands'],
+  customers: ['Customers', 'Masters → Customers'],
+  stores: ['Stores', 'Masters → Warehouses'],
+  locations: ['Locations', 'Masters → Warehouses'],
+  materials: ['Material categories', 'Masters → Item Categories'],
+  assetCategories: ['Asset categories', 'Masters → Item Categories'],
+  assetPlaces: ['Stores and departments', 'Masters → Warehouses / Departments'],
+  units: ['Units', 'Masters → Units'],
+  statuses: ['Stock statuses', ''],
+  packTypes: ['Package types', ''],
+}
+const listHeads = (lists: Record<string, string[]>) =>
+  Object.fromEntries(
+    Object.entries(lists).map(([key, values]) => {
+      const [name, from] = LIST_HEADS[key] ?? [key, '']
+      if (!from) return [key, name]
+      return [key, values.length ? `${name} — from ${from}` : `${name} — NONE YET: add them in ${from} first`]
+    }),
+  )
+
 const HOW_TO: Record<OsKind, string[]> = {
   FG: [
     'One row per style, colour and size. Style / Article No. and Colour find the finished item; Item Code may be left empty.',
@@ -700,9 +780,19 @@ async function buildKindTemplate(kind: OsKind): Promise<Buffer> {
     customers: m.customers.map((c) => c.name).sort(),
   }
   const used = new Set(columns.map((c) => c.list).filter(Boolean) as string[])
-  addDropdowns(wb, sheet, columns, Object.fromEntries(Object.entries(all).filter(([k]) => used.has(k))), MAX_ROWS)
+  const lists = Object.fromEntries(Object.entries(all).filter(([k]) => used.has(k)))
+  const heads = listHeads(lists)
+  // Semi-finished pieces can only be at a process on their style's route: each style's, to read off.
+  if (kind === 'SFG') {
+    const active = m.styles.filter((st) => st.isActive).sort((a, b) => a.code.localeCompare(b.code))
+    const routes = await routesOfStyles(active.map((st) => ({ id: st.id, category: st.category })))
+    lists.routes = active.map((st) => `${st.code}: ${routes.get(st.id)?.join(' → ') ?? 'NO ROUTE YET — set one in Masters → Routings'}`)
+    heads.routes = active.length ? 'Each style’s route — its pieces can be at these processes only' : 'Each style’s route — no styles yet'
+  }
+  addDropdowns(wb, sheet, columns, lists, MAX_ROWS, heads)
   addExampleRow(sheet, columns, EXAMPLES[kind])
   addHowToSheet(wb, [
+    ...(BEFORE_YOU_START[kind] ?? []),
     'Columns marked * must be filled; every other column is optional.',
     'Row 2 (in grey) is an example, and is not brought in. Add your stock from row 3 on, or delete row 2 first.',
     ...HOW_TO[kind],

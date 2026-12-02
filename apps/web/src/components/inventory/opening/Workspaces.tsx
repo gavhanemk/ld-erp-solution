@@ -265,7 +265,12 @@ export function FinishedGoods({ garments, onChange, ...shared }: Shared & { garm
           </FormField>
         </div>
       </AddSection>
-      {garments.length === 0 && <Empty icon={Shirt} title="No styles yet" text="Pick a style above to enter its finished pieces: a box for each of its colours and sizes." />}
+      {garments.length === 0 &&
+        (options.styles.length === 0 ? (
+          <Empty icon={Shirt} title="No styles in Masters yet" text="Make the styles first in Masters → Styles (see Before you start above), then come back and pick one here." />
+        ) : (
+          <Empty icon={Shirt} title="Nothing added yet" text="Pick a style above to enter its finished pieces: a box for each of its colours and sizes." />
+        ))}
       {garments.map((g) => {
         const st = options.styles.find((x) => x.id === g.styleId)
         if (!st) return null
@@ -341,7 +346,7 @@ export function SemiFinished({ garments, onChange, ...shared }: Shared & { garme
         footer={
           <>
             {style && !style.route && (
-              <p className="flex flex-wrap items-center gap-x-2 text-sm text-amber-600">
+              <p className="warn-text flex flex-wrap items-center gap-x-2 text-sm">
                 {style.code} has no route yet, so where its pieces can be is not known. Set one up, then reload.
                 <a className="text-primary inline-flex items-center gap-1 font-medium hover:underline" href="/masters/routings" target="_blank" rel="noreferrer">
                   Open Routings <ExternalLink size={12} />
@@ -421,7 +426,12 @@ export function SemiFinished({ garments, onChange, ...shared }: Shared & { garme
           </div>
         </div>
       </AddSection>
-      {garments.length === 0 && <Empty icon={Factory} title="No styles yet" text="Pick a style and the process its pieces are at: a box for each of its colours and sizes." />}
+      {garments.length === 0 &&
+        (options.styles.length === 0 ? (
+          <Empty icon={Factory} title="No styles in Masters yet" text="Make the styles first in Masters → Styles, then give each a route in Masters → Routings (see Before you start above). Then pick a style and process here." />
+        ) : (
+          <Empty icon={Factory} title="Nothing added yet" text="Pick a style and the process its pieces are at: a box for each of its colours and sizes." />
+        ))}
       {garments.map((g) => {
         const st = options.styles.find((x) => x.id === g.styleId)
         const p = options.processes.find((x) => x.id === g.processId) ?? st?.route?.find((x) => x.id === g.processId)
