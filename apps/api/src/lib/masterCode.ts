@@ -1,4 +1,7 @@
+import type { Prisma } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
+
+type Db = Prisma.TransactionClient | typeof prisma
 
 /**
  * Makes up the short code a master record is known by.
@@ -46,10 +49,10 @@ export const CODE_ATTEMPTS = 5
  * unique and correct and would still make the list harder to read, so the
  * category's own name decides the prefix.
  */
-export async function itemPrefix(categoryId: unknown): Promise<string> {
+export async function itemPrefix(categoryId: unknown, db: Db = prisma): Promise<string> {
   if (typeof categoryId !== 'string' || !categoryId) return PREFIX.item
 
-  const category = await prisma.itemCategory.findUnique({
+  const category = await db.itemCategory.findUnique({
     where: { id: categoryId },
     select: { name: true },
   })
@@ -202,16 +205,18 @@ export async function nextMasterCode(
   model: string,
   data: Record<string, unknown> = {},
   attempt = 0,
+  /** A transaction open on the save, where the codes it reads are the ones it will meet (lib/itemMaster). */
+  db: Db = prisma,
 ): Promise<string> {
   if (model === 'department') return nextDepartmentCode(data.name, attempt)
   if (model === 'style') return nextStyleCode(data, attempt)
 
-  const prefix = model === 'item' ? await itemPrefix(data.categoryId) : PREFIX[model]
+  const prefix = model === 'item' ? await itemPrefix(data.categoryId, db) : PREFIX[model]
   if (!prefix) {
     throw new Error(`No code prefix is set up for ${model}`)
   }
 
-  const delegate = prisma[model as 'customer'] as unknown as {
+  const delegate = db[model as 'customer'] as unknown as {
     findMany: (args: unknown) => Promise<Array<{ code: string }>>
   }
 
@@ -288,7 +293,7 @@ export async function withGeneratedCode<T>(
 }
 
 /** Prisma's unique-constraint error, but only when it is the code that clashed. */
-function isDuplicateCode(err: unknown): boolean {
+export function isDuplicateCode(err: unknown): boolean {
   const e = err as { code?: string; meta?: { target?: unknown } }
   if (e?.code !== 'P2002') return false
   const target = e.meta?.target

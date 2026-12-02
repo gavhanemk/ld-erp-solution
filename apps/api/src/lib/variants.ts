@@ -285,113 +285,133 @@ export async function assertCanBecomeParent(db: Db, item: { id: string; code: st
 }
 
 /**
+ * A parent's variants all vary by the same parameters (the first ones made
+ * decide which): a value ticked for another parameter, or none ticked for
+ * one of them, is refused.
+ */
+export function assertTicksFitVariants(code: string, parameters: ParameterWithValues[], used: ParameterWithValues[], ticked: Record<string, string[]>) {
+  const usedIds = new Set(used.map((p) => p.id))
+  for (const p of parameters) {
+    const n = (ticked[p.id] ?? []).length
+    if (n && !usedIds.has(p.id)) {
+      throw new AppError(`${code}'s variants are set up without ${p.name.toLowerCase()}, so a ${p.name.toLowerCase()} can't be added to them now.`, 400, 'PARAMETER_NOT_USED')
+    }
+    if (!n && usedIds.has(p.id)) {
+      throw new AppError(`Tick at least one ${p.name.toLowerCase()}: ${code}'s variants each have one.`, 400, 'PARAMETER_MISSING')
+    }
+  }
+}
+
+/**
  * Makes a parent's variants: one for each combination of the values ticked
  * (two colours × three sizes = six), skipping any it already has. All of
  * them or none: one transaction. Each takes the parent's name, unit, HSN,
  * rate, sticker settings and buying units; its stock levels are its own.
  */
 export async function makeVariants(parentId: string, ticked: Record<string, string[]>) {
-  return prisma.$transaction(
-    async (tx) => {
-      // One parent's variants are made one request at a time.
-      await tx.$queryRaw`SELECT id FROM ld_erp.items WHERE id = ${parentId} FOR UPDATE`
-      const parent = await tx.item.findUnique({ where: { id: parentId }, include: { buyUnits: true, category: { select: { name: true } } } })
-      if (!parent) throw new AppError('That item does not exist.', 404, 'NOT_FOUND')
-      if (parent.parentItemId) throw new AppError(`${parent.code} is a variant itself: its colours and sizes are set on its parent.`, 400, 'VARIANT_OF_VARIANT')
-      if (parent.type === 'FINISHED_GOOD') throw new AppError("A finished good's colours and sizes come from its style.", 400, 'FG_VARIANTS')
-      if (!parent.isActive) throw new AppError(`${parent.code} is switched off. Switch it on first.`, 400, 'ITEM_INACTIVE')
+  return prisma.$transaction((tx) => makeVariantsIn(tx, parentId, ticked), { timeout: 60_000, maxWait: 15_000 })
+}
 
-      const parameters = await parametersOfCategory(tx, parent.categoryId)
-      if (!parameters.length) {
-        throw new AppError(`${parent.category.name} has no colours or sizes set. Choose its parameters in Masters → Item Categories first.`, 400, 'NO_PARAMETERS')
-      }
+/**
+ * makeVariants inside a transaction already open: a new item and the
+ * variants ticked on its form are saved in one (lib/itemMaster saveNewItem),
+ * so a refusal here leaves no parent without its variants.
+ */
+export async function makeVariantsIn(tx: Prisma.TransactionClient, parentId: string, ticked: Record<string, string[]>) {
+  // One parent's variants are made one request at a time.
+  await tx.$queryRaw`SELECT id FROM ld_erp.items WHERE id = ${parentId} FOR UPDATE`
+  const parent = await tx.item.findUnique({ where: { id: parentId }, include: { buyUnits: true, category: { select: { name: true } } } })
+  if (!parent) throw new AppError('That item does not exist.', 404, 'NOT_FOUND')
+  if (parent.parentItemId) throw new AppError(`${parent.code} is a variant itself: its colours and sizes are set on its parent.`, 400, 'VARIANT_OF_VARIANT')
+  if (parent.type === 'FINISHED_GOOD') throw new AppError("A finished good's colours and sizes come from its style.", 400, 'FG_VARIANTS')
+  if (!parent.isActive) throw new AppError(`${parent.code} is switched off. Switch it on first.`, 400, 'ITEM_INACTIVE')
 
-      const existing = await tx.item.findMany({
-        where: { parentItemId: parentId },
-        select: { id: true, code: true, isActive: true, variantKey: true, parameterValues: { select: { parameterId: true } } },
-      })
-      // A parent's variants all vary by the same parameters: the first ones made decide which.
-      const used = existing.length
-        ? parameters.filter((p) => existing[0].parameterValues.some((v) => v.parameterId === p.id))
-        : parameters.filter((p) => (ticked[p.id] ?? []).length > 0)
-      if (!used.length) throw new AppError('Tick at least one value.', 400, 'NOTHING_TICKED')
-      for (const p of parameters) {
-        const n = (ticked[p.id] ?? []).length
-        if (n && !used.includes(p)) {
-          throw new AppError(`${parent.code}'s variants are set up without ${p.name.toLowerCase()}, so a ${p.name.toLowerCase()} can't be added to them now.`, 400, 'PARAMETER_NOT_USED')
-        }
-        if (!n && used.includes(p)) {
-          throw new AppError(`Tick at least one ${p.name.toLowerCase()}: ${parent.code}'s variants each have one.`, 400, 'PARAMETER_MISSING')
-        }
-      }
-      // Each value ticked, checked against the master: its own parameter's, and in use.
-      const chosen = used.map((p) => {
-        const ids = [...new Set(ticked[p.id])]
-        return ids.map((id) => {
-          const v = p.values.find((x) => x.id === id)
-          if (!v) throw new AppError(`One of the ${p.name.toLowerCase()}s ticked is not in the Parameter Master, or is switched off.`, 400, 'BAD_VALUE')
-          return { parameter: p, value: v }
-        })
-      })
+  const parameters = await parametersOfCategory(tx, parent.categoryId)
+  if (!parameters.length) {
+    throw new AppError(`${parent.category.name} has no colours or sizes set. Choose its parameters in Masters → Item Categories first.`, 400, 'NO_PARAMETERS')
+  }
 
-      // An item that already moved stock as itself would leave that stock under no colour or size.
-      if (!existing.length) await assertCanBecomeParent(tx, { id: parentId, code: parent.code })
+  const existing = await tx.item.findMany({
+    where: { parentItemId: parentId },
+    select: { id: true, code: true, isActive: true, variantKey: true, parameterValues: { select: { parameterId: true, valueId: true } } },
+  })
+  // A value switched off in the Parameter Master since: still fine for the variants that already have it.
+  const valuesHeld = new Set(existing.flatMap((e) => e.parameterValues.map((v) => v.valueId)))
+  const offButHeld = await tx.parameterValue.findMany({
+    where: { id: { in: [...valuesHeld] }, isActive: false },
+    select: { id: true, name: true, code: true, sortOrder: true, parameterId: true },
+  })
+  // A parent's variants all vary by the same parameters: the first ones made decide which.
+  const used = existing.length
+    ? parameters.filter((p) => existing[0].parameterValues.some((v) => v.parameterId === p.id))
+    : parameters.filter((p) => (ticked[p.id] ?? []).length > 0)
+  if (!used.length) throw new AppError('Tick at least one value.', 400, 'NOTHING_TICKED')
+  assertTicksFitVariants(parent.code, parameters, used, ticked)
+  // Each value ticked, checked against the master: its own parameter's, and in use.
+  const chosen = used.map((p) => {
+    const ids = [...new Set(ticked[p.id])]
+    return ids.map((id) => {
+      const v = p.values.find((x) => x.id === id) ?? offButHeld.find((x) => x.id === id && x.parameterId === p.id)
+      if (!v) throw new AppError(`One of the ${p.name.toLowerCase()}s ticked is not in the Parameter Master, or is switched off.`, 400, 'BAD_VALUE')
+      return { parameter: p, value: v }
+    })
+  })
 
-      // Every combination: two colours × three sizes is six.
-      let combos: Array<Array<{ parameter: ParameterWithValues; value: ParameterWithValues['values'][number] }>> = [[]]
-      for (const list of chosen) combos = combos.flatMap((c) => list.map((v) => [...c, v]))
+  // An item that already moved stock as itself would leave that stock under no colour or size.
+  if (!existing.length) await assertCanBecomeParent(tx, { id: parentId, code: parent.code })
 
-      const keys = new Map(existing.map((e) => [e.variantKey, e]))
-      const made: Array<{ id: string; code: string }> = []
-      const already: Array<{ id: string; code: string; isActive: boolean }> = []
-      for (const combo of combos) {
-        const key = variantKeyOf(combo.map((c) => c.value.id))
-        const had = keys.get(key)
-        if (had) {
-          already.push({ id: had.id, code: had.code, isActive: had.isActive })
-          continue
-        }
-        const code = `${parent.code}/${combo.map((c) => c.value.code).join('-')}`
-        const clash = await tx.item.findUnique({ where: { code }, select: { id: true } })
-        if (clash) throw new AppError(`Code ${code} is already another item's. Change a value's code in the Parameter Master.`, 409, 'CODE_TAKEN')
-        const of = (paramCode: string) => combo.find((c) => c.parameter.code === paramCode)?.value.name ?? null
-        const v = await tx.item.create({
-          data: {
-            code,
-            name: parent.name,
-            description: parent.description,
-            type: parent.type,
-            categoryId: parent.categoryId,
-            uomId: parent.uomId,
-            departmentId: parent.departmentId,
-            hsnCode: parent.hsnCode,
-            taxRateId: parent.taxRateId,
-            tdsSectionId: parent.tdsSectionId,
-            standardRate: parent.standardRate,
-            designNo: parent.designNo,
-            // Copied from its values, so every screen that shows an item's colour shows these.
-            color: of('COLOUR') ?? parent.color,
-            size: of('SIZE'),
-            imageUrl: parent.imageUrl,
-            packType: parent.packType,
-            packQty: parent.packQty,
-            contentQty: parent.contentQty,
-            contentUnit: parent.contentUnit,
-            labelCopies: parent.labelCopies,
-            decimalPlaces: parent.decimalPlaces,
-            parentItemId: parent.id,
-            variantKey: key,
-            parameterValues: { create: combo.map((c) => ({ parameterId: c.parameter.id, valueId: c.value.id })) },
-            buyUnits: { create: parent.buyUnits.map((u) => ({ uomId: u.uomId, factor: u.factor, isDefault: u.isDefault })) },
-          },
-          select: { id: true, code: true },
-        })
-        made.push(v)
-      }
-      return { parent: { id: parent.id, code: parent.code, name: parent.name }, made, already }
-    },
-    { timeout: 60_000, maxWait: 15_000 },
-  )
+  // Every combination: two colours × three sizes is six.
+  let combos: Array<Array<{ parameter: ParameterWithValues; value: ParameterWithValues['values'][number] }>> = [[]]
+  for (const list of chosen) combos = combos.flatMap((c) => list.map((v) => [...c, v]))
+
+  const keys = new Map(existing.map((e) => [e.variantKey, e]))
+  const made: Array<{ id: string; code: string }> = []
+  const already: Array<{ id: string; code: string; isActive: boolean }> = []
+  for (const combo of combos) {
+    const key = variantKeyOf(combo.map((c) => c.value.id))
+    const had = keys.get(key)
+    if (had) {
+      already.push({ id: had.id, code: had.code, isActive: had.isActive })
+      continue
+    }
+    const code = `${parent.code}/${combo.map((c) => c.value.code).join('-')}`
+    const clash = await tx.item.findUnique({ where: { code }, select: { id: true } })
+    if (clash) throw new AppError(`Code ${code} is already another item's. Change a value's code in the Parameter Master.`, 409, 'CODE_TAKEN')
+    const of = (paramCode: string) => combo.find((c) => c.parameter.code === paramCode)?.value.name ?? null
+    const v = await tx.item.create({
+      data: {
+        code,
+        name: parent.name,
+        description: parent.description,
+        type: parent.type,
+        categoryId: parent.categoryId,
+        uomId: parent.uomId,
+        departmentId: parent.departmentId,
+        hsnCode: parent.hsnCode,
+        taxRateId: parent.taxRateId,
+        tdsSectionId: parent.tdsSectionId,
+        standardRate: parent.standardRate,
+        designNo: parent.designNo,
+        // Copied from its values, so every screen that shows an item's colour shows these.
+        color: of('COLOUR') ?? parent.color,
+        size: of('SIZE'),
+        imageUrl: parent.imageUrl,
+        packType: parent.packType,
+        packQty: parent.packQty,
+        contentQty: parent.contentQty,
+        contentUnit: parent.contentUnit,
+        labelCopies: parent.labelCopies,
+        decimalPlaces: parent.decimalPlaces,
+        parentItemId: parent.id,
+        variantKey: key,
+        parameterValues: { create: combo.map((c) => ({ parameterId: c.parameter.id, valueId: c.value.id })) },
+        buyUnits: { create: parent.buyUnits.map((u) => ({ uomId: u.uomId, factor: u.factor, isDefault: u.isDefault })) },
+      },
+      select: { id: true, code: true },
+    })
+    made.push(v)
+  }
+  return { parent: { id: parent.id, code: parent.code, name: parent.name }, made, already }
 }
 
 /** A parent renamed: its variants carry its name, so they follow. */
@@ -406,4 +426,37 @@ export async function followValueName(db: Db, valueId: string) {
   const field = v.parameter.code === 'COLOUR' ? 'color' : v.parameter.code === 'SIZE' ? 'size' : null
   if (!field) return
   await db.item.updateMany({ where: { parameterValues: { some: { valueId } } }, data: { [field]: v.name } })
+}
+
+/**
+ * A value's short code made from its name, when none is typed (1 Dec 2026,
+ * the owner: "keep short code optional"): one word gives its first three
+ * letters (Black → BLA, 24L → 24L), several give the first letter of each,
+ * a number kept whole (Sky Blue → SB, 58 inch → 58I). Capitals and digits
+ * only, at most 12, as a typed code must be.
+ */
+export function valueCodeFrom(name: string): string {
+  const words = name.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean)
+  const stem =
+    words.length === 1 ? words[0].slice(0, 3) : words.map((w) => (/^\d/.test(w) ? w.match(/^\d+/)![0] : w[0])).join('')
+  return (stem || 'V').slice(0, 9)
+}
+
+/**
+ * The code for a new value of a parameter: made from its name, with 2, 3…
+ * on the end when another value of that parameter has it already (Black →
+ * BLA, Blue → BLU, Blanket → BLA2). Read from the values themselves; the
+ * database keeps a parameter's codes unique, so two saves at the same instant
+ * cannot both keep one.
+ */
+export async function nextValueCode(db: Db, parameterId: string, name: string): Promise<string> {
+  const stem = valueCodeFrom(name)
+  const taken = new Set(
+    (await db.parameterValue.findMany({ where: { parameterId, code: { startsWith: stem, mode: 'insensitive' } }, select: { code: true } })).map((v) =>
+      v.code.toUpperCase(),
+    ),
+  )
+  let code = stem
+  for (let n = 2; taken.has(code); n += 1) code = `${stem}${n}`.slice(0, 12)
+  return code
 }

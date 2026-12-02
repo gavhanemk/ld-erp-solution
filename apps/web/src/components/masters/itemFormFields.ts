@@ -2,6 +2,18 @@ import type { FormField } from '@/components/masters/MasterFormDialog'
 import { createUomFrom, QTY_PLACES_OPTIONS } from '@/components/masters/uomFormFields'
 import { createHsnFrom } from '@/components/masters/hsnFormFields'
 import { groupOfType } from '@ld-erp/shared'
+import { masterResource } from '@/lib/api'
+
+/** An item's main category and sub-category, from the category it is filed under. */
+type CategoryRow = { name?: string; parent?: { name?: string } | null } | null | undefined
+const mainOf = (r: Record<string, unknown>) => {
+  const c = r.category as CategoryRow
+  return String(c?.parent?.name ?? c?.name ?? '')
+}
+const subOf = (r: Record<string, unknown>) => {
+  const c = r.category as CategoryRow
+  return c?.parent ? String(c.name ?? '') : ''
+}
 
 /*
  * The Items master's form, in one place: Masters → Items shows it, and a BOM
@@ -112,9 +124,42 @@ export const itemFormFields: FormField[] = [
     // finished good of a similar name.
     duplicateCheck: {
       resource: 'items',
+      // Parent and stand-alone items only: a variant is its parent's colour or size, not another item.
       paramsFrom: (v) => {
         const categoryId = (v.subCategoryId || v.mainCategoryId) as string | undefined
-        return categoryId ? { categoryId } : null
+        return categoryId ? { categoryId, variants: 'false' } : null
+      },
+      // Editing an item never warns about its own variants, its parent or its siblings.
+      familyKey: 'parentItemId',
+      // On Save: the look-alike's details beside the form's, and its colours and sizes (1 Dec 2026).
+      confirm: {
+        compare: [
+          { label: 'Category', existing: (r) => mainOf(r), typed: 'mainCategoryId' },
+          { label: 'Subcategory', existing: (r) => subOf(r), typed: 'subCategoryId' },
+          { label: 'Unit of measure', existing: (r) => String((r.uom as { name?: string } | null)?.name ?? ''), typed: 'uomId' },
+          { label: 'Standard rate', existing: (r) => (r.standardRate == null ? '' : String(Number(r.standardRate))), typed: 'standardRate', number: true },
+          { label: 'HSN code', existing: (r) => String(r.hsnCode ?? ''), typed: 'hsnCode', raw: true },
+          { label: 'Description', existing: (r) => String(r.description ?? ''), typed: 'description' },
+        ],
+        extra: async (r) => {
+          const count = Number((r._count as { variants?: number } | undefined)?.variants ?? 0)
+          if (!count) return null
+          const res = await masterResource<Record<string, unknown>>('items').list({ parentItemId: String(r.id), limit: 200 })
+          const rows = (res as { data?: Record<string, unknown>[] }).data ?? []
+          const colours = [...new Set(rows.map((x) => String(x.color ?? '')).filter(Boolean))]
+          const sizes = [...new Set(rows.map((x) => String(x.size ?? '')).filter(Boolean))]
+          return [`${count} variant${count === 1 ? '' : 's'}`, colours.length && `Colours: ${colours.join(', ')}`, sizes.length && `Sizes: ${sizes.join(', ')}`]
+            .filter(Boolean)
+            .join(' · ')
+        },
+        // The server's own rule (lib/itemMaster itemUniqueScope): the same name is the same item
+        // unless the design number or colour differs — a finished good by its name alone.
+        identical: (r, v) => {
+          const t = (x: unknown) => String(x ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+          if (t(r.name) !== t(v.name)) return false
+          if (String(r.type ?? '') === 'FINISHED_GOOD') return true
+          return t(r.designNo) === t(v.designNo) && t(r.color) === t(v.color) && !t(r.size)
+        },
       },
     },
   },

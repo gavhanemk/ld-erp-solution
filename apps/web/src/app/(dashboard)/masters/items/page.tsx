@@ -9,7 +9,7 @@ import { ImportItemsDialog } from '@/components/masters/ImportItemsDialog'
 import { BuyUnitsDialog, type BuyUnit } from '@/components/masters/BuyUnitsDialog'
 import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
-import { ActiveBadge, MasterTable, type Column, type FilterDef } from '@/components/masters/MasterTable'
+import { ActiveBadge, MasterTable, type Column, type FilterDef, type SubRows } from '@/components/masters/MasterTable'
 import type { FormField } from '@/components/masters/MasterFormDialog'
 import { ITEM_TYPE_LABEL as TYPE_LABEL, itemFormFields } from '@/components/masters/itemFormFields'
 import { withVariantPicker } from '@/components/masters/variantField'
@@ -112,6 +112,30 @@ interface GroupTree {
 /** Filed on the main category itself, with sub-categories there to pick: the chip for those. */
 const DIRECT = 'direct'
 
+/*
+ * One row per item (the owner, 1 Dec 2026: "only one item row, under that
+ * their colour variants"): the list asks for parents and plain items only,
+ * and a parent opens to show its variants beneath it. Export still has every
+ * variant on a line of its own.
+ */
+const PARENTS_ONLY = { variants: 'false' }
+
+/** What a parent says itself, by which the search may have found it rather than by one of its variants. */
+const ownText = (i: Item) =>
+  [i.name, i.code, i.hsnCode, i.designNo, i.color, i.category?.name, i.category?.parent?.name, i.department?.name, i.uom?.name]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+
+const variantRows: SubRows<Item> = {
+  count: (i) => i._count?.variants ?? 0,
+  query: (i) => ({ parentItemId: i.id, sort: 'code', order: 'asc' }),
+  // Found by a variant's code, colour or size, not by anything of its own: opened, to show which.
+  openWhen: (i, q) => !ownText(i).includes(q.trim().toLowerCase()),
+  label: (i, open) => `${open ? 'Hide' : 'Show'} the variants of ${i.code}`,
+  emptyText: (activeOnly) => (activeOnly ? 'No active variants. Untick Active only to see the switched-off ones.' : 'No variants.'),
+}
+
 const muted = <span className="text-muted-foreground">—</span>
 
 /** The list's columns for one tab: a type only where a tab takes several, a style only for finished goods. */
@@ -134,7 +158,8 @@ function columnsFor(
       className: 'min-w-56 font-medium',
       // A fabric is one design and colour per item: said under its name, so
       // the several items of one fabric can be told apart. A parent shows how
-      // many variants it has, which opens them; a variant names its parent.
+      // many variants it has, which opens its Variants window; its variants
+      // are listed under it (1 Dec 2026), each with its colour and size.
       render: (i: Item) => {
         const shade = !i.style && (i.designNo || i.color || i.size) ? itemShade(i) : ''
         const variants = i._count?.variants ?? 0
@@ -153,16 +178,7 @@ function columnsFor(
                 </button>
               )}
             </div>
-            {(shade || i.parentItem) && (
-              <div className="text-muted-foreground text-xs font-normal">
-                {shade}
-                {i.parentItem && (
-                  <>
-                    {shade ? ' · ' : ''}variant of <span className="font-mono text-teal-400">{i.parentItem.code}</span>
-                  </>
-                )}
-              </div>
-            )}
+            {shade && <div className="text-muted-foreground text-xs font-normal">{shade}</div>}
           </div>
         )
       },
@@ -438,7 +454,8 @@ function Items() {
   useEffect(() => {
     let alive = true
     api
-      .get<{ data: { groups: GroupTree[] } }>(`/masters/items/groups?active=${activeOnly}`)
+      // Counted as the list shows them: a parent once, its variants under it.
+      .get<{ data: { groups: GroupTree[] } }>(`/masters/items/groups?active=${activeOnly}&variants=false`)
       .then((r) => alive && setTree(r.data.groups))
       .catch(() => alive && setTree([]))
     return () => {
@@ -609,10 +626,14 @@ function Items() {
         formFields={formFields}
         formColumns={4}
         filters={filters}
+        listOnlyFilters={PARENTS_ONLY}
+        subRows={variantRows}
         refreshKey={refreshKey}
         onChanged={() => setTreeKey((k) => k + 1)}
-        // A new item in a category with colours and sizes goes straight on to its variants.
+        // A new item in a category with colours and sizes, saved with none ticked, goes on to its
+        // Variants window. Saved with them ticked, its variants are made already and listed under it.
         onCreated={async (row) => {
+          if ((row._count?.variants ?? 0) > 0) return
           try {
             const r = await api.get<{ data: { parameters: unknown[] } }>(`/masters/items/${row.id}/variants`)
             if (r.data.parameters.length) setVariantsOf({ id: row.id })
@@ -631,7 +652,7 @@ function Items() {
         }
         filterDefs={filterDefs}
         defaultSort="name"
-        searchPlaceholder="Search name, code, HSN, category, process..."
+        searchPlaceholder="Search name, code, colour, HSN, category, process..."
         emptyMessage={EMPTY[tab]}
       />
       {packsOf && (

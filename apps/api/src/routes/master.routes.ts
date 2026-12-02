@@ -26,8 +26,8 @@ import { findHsn, loadHsnIndex, withHsnRates } from '../lib/hsn'
 import { hsnUses } from '../lib/hsnUses'
 import { AppError } from '../middleware/errorHandler'
 import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
-import { itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS } from '../lib/itemMaster'
-import { assertNoVariantParents, ensureStandardParameters, followValueName, makeVariants, parametersOfCategory, variantsOf } from '../lib/variants'
+import { itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
+import { assertNoVariantParents, ensureStandardParameters, followValueName, makeVariants, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { styleInDevelopment } from '../lib/styleStage'
 import {
@@ -813,7 +813,7 @@ router.post('/items/import', requirePermission(MODULE, 'create'), async (req: Au
  * counted. Ahead of the CRUD, whose GET /:id would take "groups" for an id.
  */
 router.get('/items/groups', requirePermission(MODULE, 'view'), async (req, res) => {
-  const data = await itemGroupTree({ activeOnly: req.query.active === 'true' })
+  const data = await itemGroupTree({ activeOnly: req.query.active === 'true', parentsOnly: req.query.variants === 'false' })
   res.json({ success: true, data })
 })
 
@@ -827,8 +827,12 @@ const parameterBody = z.object({
 })
 const valueBody = z.object({
   name: z.string().trim().min(1, 'Give it a name').max(50),
-  // Goes into each variant's code (BUT-005/BK-24L): short, no spaces or slashes.
-  code: z.string().trim().min(1, 'Give it a code').max(12).regex(/^[A-Za-z0-9.]+$/, 'Letters, numbers and a dot only'),
+  // Goes into each variant's code (BUT-005/BK-24L): short, no spaces or slashes. Left empty
+  // (the owner, 1 Dec 2026: "keep short code optional"), one is made from the name (nextValueCode).
+  code: z.preprocess(
+    (v) => (typeof v === 'string' && !v.trim() ? undefined : v ?? undefined),
+    z.string().trim().max(12, 'At most 12 letters').regex(/^[A-Za-z0-9.]+$/, 'Letters, numbers and a dot only').optional(),
+  ),
   sortOrder: z.coerce.number().int().min(0).max(9999).optional(),
 })
 
@@ -884,7 +888,7 @@ router.post('/parameters/:id/values', requirePermission(MODULE, 'create'), async
   const body = valueBody.parse(req.body ?? {})
   const parameter = await prisma.parameter.findUnique({ where: { id: req.params.id }, include: { _count: { select: { values: true } } } })
   if (!parameter) throw new AppError('That parameter does not exist.', 404, 'NOT_FOUND')
-  const code = body.code.toUpperCase()
+  const code = body.code ? body.code.toUpperCase() : await nextValueCode(prisma, parameter.id, body.name)
   const clash = await prisma.parameterValue.findFirst({
     where: { parameterId: parameter.id, OR: [{ name: { equals: body.name, mode: 'insensitive' } }, { code: { equals: code, mode: 'insensitive' } }] },
   })
@@ -944,6 +948,8 @@ router.use(
       delete out.parameterId
       if (typeof out.code === 'string') out.code = out.code.toUpperCase()
       if (typeof out.name === 'string' && (!before || out.name.toLowerCase() !== String(before.name).toLowerCase())) await valueClash(parameterId, 'name', out.name, before?.id as string | undefined)
+      // A new value with no code typed: one made from its name, never one its parameter already has.
+      if (!before && !out.code) out.code = await nextValueCode(prisma, parameterId, String(out.name ?? ''))
       if (typeof out.code === 'string' && (!before || out.code !== String(before.code).toUpperCase())) await valueClash(parameterId, 'code', out.code, before?.id as string | undefined)
       if (!before) {
         out.parameterId = parameterId
@@ -1090,6 +1096,16 @@ router.use(
     beforeSave: itemBeforeSave,
     // A parent renamed passes its name to its variants.
     afterSave: itemAfterSave,
+    // A new item and the colours ticked on its form: both saved, or neither, and never twice (lib/itemMaster).
+    create: async ({ data, input, assertUnique }) => {
+      const out = await saveNewItem(data, input.variantValues, assertUnique)
+      return { created: out.item, alsoMade: out.variants.map((v) => ({ id: v.id, after: v })) }
+    },
+    // With only parents listed (`variants=false`), a parent is found by its variants' codes, colours and sizes.
+    searchAlso: (q, query) =>
+      query.variants === 'false'
+        ? [{ variants: { some: { OR: ['code', 'color', 'size'].map((f) => ({ [f]: { contains: q, mode: 'insensitive' } })) } } }]
+        : [],
     // The list as a sheet: a variant with its parent's code, colour and size (itemImport).
     exportSheet: {
       fileName: 'items',

@@ -42,6 +42,8 @@ export type CmKey =
   | 'note'
   | 'itemCode'
   | 'itemName'
+  | 'colour'
+  | 'size'
   | 'challanQty'
   | 'arrivedQty'
   | 'rejectedQty'
@@ -64,6 +66,9 @@ export const CM_COLUMNS: SheetColumn<CmKey>[] = [
   { key: 'note', head: 'Note', width: 26 },
   { key: 'itemCode', head: 'Item Code *', width: 16, list: 'items', note: 'The item code. The name beside it is only for reading.' },
   { key: 'itemName', head: 'Item Name', width: 30 },
+  // An item with colour and size variants (1 Dec 2026): its code (or name) with these says which variant came.
+  { key: 'colour', head: 'Colour', width: 14, note: "For an item that comes in colours: which colour arrived. With the item's code (or name) it finds that colour; or give the colour's own Item Code." },
+  { key: 'size', head: 'Size', width: 10, note: 'For an item that comes in sizes too: which size arrived, with its Colour.' },
   { key: 'challanQty', head: 'Their Challan Qty', width: 12, note: 'What their challan says. Empty means the same as arrived.' },
   { key: 'arrivedQty', head: 'Arrived Qty *', width: 12, note: 'What actually came off the lorry. This is what goes into stock.' },
   { key: 'rejectedQty', head: 'Rejected Qty', width: 12, note: 'Of what arrived, how much failed the check. It stays in their stock, flagged to go back. Empty means none.' },
@@ -99,7 +104,7 @@ function parseQty(v?: string): number | null {
 export function cmRow(r: Record<string, unknown>, l: Record<string, unknown>): Record<CmKey, string | number> {
   const text = (v: unknown) => (v === null || v === undefined ? '' : String(v))
   const nameOf = (v: unknown) => text((v as { name?: string } | null)?.name)
-  const item = l.item as { code: string; name: string }
+  const item = l.item as { code: string; name: string; color?: string | null; size?: string | null; parentItemId?: string | null }
   return {
     customer: nameOf(r.customer),
     store: nameOf(r.warehouse),
@@ -115,6 +120,9 @@ export function cmRow(r: Record<string, unknown>, l: Record<string, unknown>): R
     note: text(r.notes),
     itemCode: item.code,
     itemName: item.name,
+    // A variant's colour and size beside its own code, for reading; its code alone already says which.
+    colour: item.parentItemId ? text(item.color) : '',
+    size: item.parentItemId ? text(item.size) : '',
     challanQty: Number(l.challanQty),
     arrivedQty: Number(l.receivedQty),
     rejectedQty: Number(l.rejectedQty ?? 0),
@@ -134,7 +142,7 @@ export async function buildTemplate(withCurrent: boolean): Promise<Buffer> {
       include: {
         customer: { select: { name: true } },
         warehouse: { select: { name: true } },
-        lines: { include: { item: { select: { code: true, name: true } } } },
+        lines: { include: { item: { select: { code: true, name: true, color: true, size: true, parentItemId: true } } } },
       },
     })
     for (const r of receipts) for (const l of r.lines) sheet.addRow(cmRow(r as never, l as never))
@@ -142,8 +150,8 @@ export async function buildTemplate(withCurrent: boolean): Promise<Buffer> {
   const [customers, stores, items] = await Promise.all([
     prisma.customer.findMany({ where: { isActive: true }, select: { name: true }, orderBy: { name: 'asc' } }),
     prisma.warehouse.findMany({ where: { isActive: true }, select: { name: true }, orderBy: { name: 'asc' } }),
-    // A parent is received as one of its colours and sizes, so the dropdown offers those, not it.
-    prisma.item.findMany({ where: { isActive: true, variants: { none: {} } }, select: { code: true }, orderBy: { code: 'asc' } }),
+    // Every item code: a parent's with its Colour and Size, or the variant's own.
+    prisma.item.findMany({ where: { isActive: true }, select: { code: true }, orderBy: { code: 'asc' } }),
   ])
   addDropdowns(
     wb,
@@ -155,6 +163,7 @@ export async function buildTemplate(withCurrent: boolean): Promise<Buffer> {
   addHowToSheet(wb, [
     'One row per item that arrived. Several rows for the same customer, store, day and challan number make one receipt.',
     'Required: Customer, Store, Item Code and Arrived Qty. Pick Customer, Store and Item Code from the dropdowns.',
+    "An item that comes in colours and sizes: give its Item Code with the Colour (and Size) that arrived, one row per colour; or the variant's own Item Code.",
     'Arrived Qty is what goes into stock, under the customer\'s name and with no value to us. Their Challan Qty is what their paperwork says; the difference shows as short or excess.',
     'A challan already booked for that customer is skipped, not booked twice.',
     'Nothing is saved until you have seen what each row will do and pressed Import. If any row has a problem, nothing is imported.',
@@ -221,7 +230,7 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>) {
   // Several items can share a name (Cotton Twill in 1164 Navy and 1165 Black):
   // a row naming one without its code is asked which, never given one of them.
   const itemsByName = new Map<string, typeof items>()
-  for (const i of items) if (!variantsOf.has(i.id)) itemsByName.set(key(i.name), [...(itemsByName.get(key(i.name)) ?? []), i])
+  for (const i of items) itemsByName.set(key(i.name), [...(itemsByName.get(key(i.name)) ?? []), i])
   const bookedAs = new Map(booked.map((b) => [`${b.customerId}|${key(b.challanNumber)}`, b.grnNumber]))
 
   type Group = {
@@ -238,8 +247,20 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>) {
     const problems: string[] = []
     const customer = customerBy.get(key(raw.customer))
     const store = storeBy.get(key(raw.store))
-    const named = !raw.itemCode && raw.itemName ? (itemsByName.get(key(raw.itemName)) ?? []) : []
-    const item = raw.itemCode ? itemByCode.get(key(raw.itemCode)) : named.length === 1 ? named[0] : undefined
+    // A name its variants share is the parent's: its Colour and Size then say which.
+    const byName = !raw.itemCode && raw.itemName ? (itemsByName.get(key(raw.itemName)) ?? []) : []
+    const parentNamed = byName.filter((i) => variantsOf.has(i.id))
+    const named =
+      parentNamed.length === 1 && byName.every((i) => i.id === parentNamed[0].id || i.parentItemId === parentNamed[0].id)
+        ? parentNamed
+        : byName.filter((i) => !variantsOf.has(i.id))
+    const picked = raw.itemCode ? itemByCode.get(key(raw.itemCode)) : named.length === 1 ? named[0] : undefined
+    // A parent with its Colour and Size: the variant of that colour and size (1 Dec 2026).
+    const colourText = (raw.colour ?? '').trim()
+    const sizeText = (raw.size ?? '').trim()
+    const fits = (v: (typeof items)[number]) => (!colourText || key(v.color) === key(colourText)) && (!sizeText || key(v.size) === key(sizeText))
+    const fitting = picked && variantsOf.has(picked.id) && (colourText || sizeText) ? (variantsOf.get(picked.id) ?? []).filter((v) => v.isActive && fits(v)) : []
+    const item = fitting.length === 1 ? fitting[0] : picked
     const receivedOn = parseDay(raw.receivedOn)
     const challanDate = parseDay(raw.challanDate)
     const gateEntryDate = parseDay(raw.gateEntryDate)
@@ -259,8 +280,24 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>) {
       problems.push(`${named.length} items are called ${raw.itemName} (${which.slice(0, 4).join('; ')}${which.length > 4 ? '; …' : ''}). Put the Item Code to say which one.`)
     } else if (!item) problems.push(`No item with code "${raw.itemCode ?? raw.itemName}".`)
     else if (variantsOf.has(item.id)) {
-      const which = (variantsOf.get(item.id) ?? []).filter((v) => v.isActive).map((v) => [v.code, itemShadeText(v)].filter(Boolean).join(' '))
-      problems.push(`${item.code} comes in colours and sizes: put the Item Code of the one that arrived${which.length ? ` (${which.slice(0, 4).join('; ')}${which.length > 4 ? '; …' : ''})` : ''}.`)
+      const active = (variantsOf.get(item.id) ?? []).filter((v) => v.isActive)
+      const which = active.map((v) => [v.code, itemShadeText(v)].filter(Boolean).join(' '))
+      // Named as the row names it: its code, or (a row giving only the name) its name.
+      const what = raw.itemCode ? item.code : `"${item.name}"`
+      const given = [colourText, sizeText].filter(Boolean).join(' ')
+      const list = which.length ? ` (${which.slice(0, 4).join('; ')}${which.length > 4 ? '; …' : ''})` : ''
+      if (!given) problems.push(`${what} comes in colours and sizes: put the Item Code of the one that arrived${list}, or its Colour and Size.`)
+      else if (fitting.length > 1) {
+        const open = [!colourText && active.some((v) => v.color) ? 'Colour' : null, !sizeText && active.some((v) => v.size) ? 'Size' : null].filter(Boolean)
+        problems.push(`${what} has ${fitting.length} variants in ${given} (${fitting.map((v) => v.code).slice(0, 6).join(', ')}): give its ${open.join(' and ') || "variant's Item Code"} too.`)
+      } else {
+        const has = which.length ? ` It has: ${which.slice(0, 6).join('; ')}${which.length > 6 ? '; …' : ''}.` : ''
+        problems.push(`${what} does not come in ${given}.${has} Make it in the item's Variants window (Items & Products) first, or fix the row.`)
+      }
+    } else if (item.parentItemId && (colourText || sizeText) && !fits(item)) {
+      problems.push(`${item.code} is ${itemShadeText(item) || 'another variant'}, not ${[colourText, sizeText].filter(Boolean).join(' ')}. Put the right Item Code, or leave Colour and Size empty.`)
+    } else if (!item.parentItemId && (colourText || sizeText) && !variantsOf.has(item.id) && ((colourText && key(item.color) !== key(colourText)) || (sizeText && key(item.size) !== key(sizeText)))) {
+      problems.push(`${item.code} does not come in colours or sizes${itemShadeText(item) ? ` (it is ${itemShadeText(item)})` : ''}: leave Colour and Size empty.`)
     }
     if (receivedOn === 'bad') problems.push(`Received On "${raw.receivedOn}" is not a date. Write it as 2026-09-29.`)
     if (challanDate === 'bad') problems.push(`Their Challan Date "${raw.challanDate}" is not a date.`)

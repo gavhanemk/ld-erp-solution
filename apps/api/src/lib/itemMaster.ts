@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { createItemSchema } from '../schemas/master.schemas'
@@ -6,10 +7,10 @@ import { typeFitsGroup, type ItemGroup } from '@ld-erp/shared'
 import { assertUniqueFields } from './crud'
 import { assertItemStyleColorValid, rethrowItemStyleColorClash } from './itemStyleColor'
 import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory, ITEM_SHADE } from './fabric'
-import { assertCanBecomeParent, assertTickable, followParentName, makeVariants, tickedOf } from './variants'
+import { assertCanBecomeParent, assertTickable, assertTicksFitVariants, followParentName, makeVariants, makeVariantsIn, parametersOfCategory, tickedOf } from './variants'
 import { writeAuditLog } from './audit'
 import type { AuthRequest } from '../middleware/auth'
-import { isGeneratedCode, withGeneratedCode } from './masterCode'
+import { CODE_ATTEMPTS, isDuplicateCode, isGeneratedCode, nextMasterCode } from './masterCode'
 
 /**
  * The item master's own rules for adding an item, in one place: Masters →
@@ -137,10 +138,24 @@ export async function itemBeforeSave(
   if (before?.parentItemId) throw new AppError('A variant has no variants of its own: its colours and sizes are set on its parent.', 400, 'VARIANT_OF_VARIANT')
   if (String(out.data.type ?? before?.type ?? '') === 'FINISHED_GOOD') throw new AppError("A finished good's colours and sizes come from its style.", 400, 'FG_VARIANTS')
   if ((out.data.isActive ?? before?.isActive) === false) throw new AppError('Tick Active to make its colours and sizes.', 400, 'ITEM_INACTIVE')
-  const used = await assertTickable(prisma, String(out.data.categoryId ?? before?.categoryId ?? ''), ticked)
-  // An item saved before, ticked on its edit (1 Dec 2026): refused now, before the edit is saved, rather
-  // than by makeVariants after it, which would leave the edit made (its typed colour cleared) and no variants.
-  if (before?.id && !(await prisma.item.count({ where: { parentItemId: String(before.id) } }))) {
+  const categoryId = String(out.data.categoryId ?? before?.categoryId ?? '')
+  const used = await assertTickable(prisma, categoryId, ticked)
+  if (before?.id) {
+    /*
+     * A parent already, given new colours or sizes on its edit (2 Dec 2026): its
+     * variants all go by the same parameters, said now, before the edit is
+     * saved; and the item itself is left just as it was — its variants have
+     * their own colours already.
+     */
+    const first = await prisma.item.findFirst({ where: { parentItemId: String(before.id) }, select: { parameterValues: { select: { parameterId: true } } } })
+    if (first) {
+      const parameters = await parametersOfCategory(prisma, categoryId)
+      const theirs = parameters.filter((p) => first.parameterValues.some((v) => v.parameterId === p.id))
+      assertTicksFitVariants(String(before.code), parameters, theirs, ticked)
+      return out
+    }
+    // An item saved before, ticked on its edit (1 Dec 2026): refused now, before the edit is saved, rather
+    // than by makeVariants after it, which would leave the edit made (its typed colour cleared) and no variants.
     await assertCanBecomeParent(prisma, { id: String(before.id), code: String(before.code) })
   }
   return {
@@ -246,9 +261,52 @@ export function itemUniqueScope(data: Record<string, unknown>, before?: Record<s
 }
 
 /**
- * After an item is saved: a parent renamed passes its name to its variants,
+ * Saves a new item and the variants ticked on its form together, or neither
+ * (1 Dec 2026, the owner: "no duplicate rows"). One transaction: a refusal
+ * while making the variants (a code another item has) leaves no parent
+ * without its variants. One new item at a time, behind a lock: a second Save
+ * of the same item — a double click, a retry after a slow answer — waits for
+ * the first and then meets it in the name check, rather than both passing
+ * the check together and making two. A code somebody else took first (an
+ * import running) is stepped past, as withGeneratedCode does. Returns the
+ * item as the master sends it, with its variants counted, and the variants
+ * made, for their audit rows.
+ */
+export async function saveNewItem(
+  data: Record<string, unknown>,
+  variantValues: unknown,
+  /** The name check, read through the transaction it is given. */
+  assertUnique: (db: Prisma.TransactionClient) => Promise<void>,
+) {
+  const ticked = tickedOf(variantValues)
+  for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt += 1) {
+    try {
+      const out = await prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ld_erp.items.create')::bigint)`
+          await assertUnique(tx)
+          const code = data.code ?? (isGeneratedCode('item') ? await nextMasterCode('item', data, attempt, tx) : undefined)
+          const item = await tx.item.create({ data: { ...data, code } as never, select: { id: true } })
+          const made = Object.keys(ticked).length ? (await makeVariantsIn(tx, item.id, ticked)).made : []
+          return { id: item.id, made }
+        },
+        { timeout: 60_000, maxWait: 15_000 },
+      )
+      const item = await prisma.item.findUniqueOrThrow({ where: { id: out.id }, include: itemInclude })
+      return { item, variants: out.made.map((v) => ({ ...v, parentItemId: out.id })) }
+    } catch (err) {
+      // Only a code taken by a save outside the lock is worth another try; anything else is the person's to see.
+      if (data.code || !isDuplicateCode(err)) throw err
+    }
+  }
+  throw new AppError(`Could not find a free item code after ${CODE_ATTEMPTS} tries. Nothing was saved: save again.`, 409, 'CODE_BUSY')
+}
+
+/**
+ * After an item is edited: a parent renamed passes its name to its variants,
  * and the colours and sizes ticked on its form become its variants, each with
- * its own audit row, as the Variants window makes them.
+ * its own audit row, as the Variants window makes them. (A new item's are
+ * made with it, in saveNewItem.)
  */
 export async function itemAfterSave(saved: Record<string, any>, input: Record<string, unknown>, before: Record<string, unknown> | undefined, req: AuthRequest) {
   if (before && saved.name !== before.name && !saved.parentItemId) await followParentName(prisma, String(saved.id), String(saved.name))
@@ -266,7 +324,8 @@ export async function itemAfterSave(saved: Record<string, any>, input: Record<st
  * item as the master returns it; the caller writes the masters audit row.
  */
 export async function createItemRecord(raw: unknown, opts: { types?: readonly string[] } = {}) {
-  const parsed = createItemSchema.parse(raw) as Record<string, unknown>
+  // A material added in passing is one colour and size, never a parent: colours ticked are for Masters → Items.
+  const { variantValues: _ticked, ...parsed } = createItemSchema.parse(raw) as Record<string, unknown>
   const { data, onSaveError } = await itemBeforeSave(parsed)
   // Checked once the category has decided the type: a fabric's name is unique per design and colour.
   await assertUniqueFields('item', ITEM_UNIQUE_FIELDS, data, undefined, undefined, itemUniqueScope(data))
@@ -278,11 +337,8 @@ export async function createItemRecord(raw: unknown, opts: { types?: readonly st
       'ITEM_TYPE_NOT_ALLOWED',
     )
   try {
-    if (isGeneratedCode('item') && !data.code)
-      return await withGeneratedCode('item', data, (withCode) =>
-        prisma.item.create({ data: withCode as never, include: itemInclude }),
-      )
-    return await prisma.item.create({ data: data as never, include: itemInclude })
+    // Checked again inside saveNewItem's lock, where a second quick-add of the same name cannot pass with it.
+    return (await saveNewItem(data, undefined, (tx) => assertUniqueFields('item', ITEM_UNIQUE_FIELDS, data, undefined, undefined, itemUniqueScope(data), tx))).item
   } catch (err) {
     onSaveError(err)
     throw err
