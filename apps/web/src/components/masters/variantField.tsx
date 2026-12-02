@@ -33,7 +33,7 @@ export const variantValuesField: FormField = {
   name: 'variantCombinations',
   sendMany: (v) => {
     const c = changesIn(v)
-    return { variantCombinations: c.add, variantSwitch: { off: c.off, on: c.on } }
+    return { variantCombinations: c.add, variantSwitch: { off: c.off, on: c.on }, variantExtend: c.extend ?? null }
   },
   label: 'Tick the colours and sizes it comes in',
   type: 'custom',

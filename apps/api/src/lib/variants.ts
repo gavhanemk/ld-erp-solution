@@ -480,21 +480,121 @@ export async function switchVariantsIn(tx: Prisma.TransactionClient, parentId: s
 }
 
 /**
- * Everything a Save on the matrix asks of a parent, in one transaction: the
- * new variants (values ticked, cells ticked) and the ones switched off or
- * on. A refusal in any part leaves all of it as it was.
+ * A parameter added to the variants a parent has (2 Dec 2026, the owner:
+ * BUT-001 was made by size only, then needed colours too): { [colourId]:
+ * whiteId } — the one value its variants made so far are of that parameter.
+ * Each is given it, keeping its record, stock and history; its code is made
+ * again as a new one's would be (BUT-001/14L → BUT-001/WH-14L) unless it was
+ * changed by hand.
  */
-export async function changeVariants(parentId: string, opts: { ticked?: Record<string, string[]>; combinations?: Combination[]; switch?: VariantSwitch }) {
+export type Extension = Record<string, string>
+
+/** What was sent as an extension, cleaned: one non-empty value id per parameter id. */
+export function extensionOf(sent: unknown): Extension {
+  if (!sent || typeof sent !== 'object' || Array.isArray(sent)) return {}
+  return Object.fromEntries(
+    Object.entries(sent as Record<string, unknown>).filter((e): e is [string, string] => e[0].length > 0 && typeof e[1] === 'string' && e[1].length > 0),
+  )
+}
+export const hasExtension = (e: Extension) => Object.keys(e).length > 0
+
+/**
+ * Checks an extension before anything is saved, and works out what it does:
+ * each parameter its category's and not one its variants go by yet, each
+ * value its own parameter's and switched on, and the parent with variants to
+ * give it to. Returns each variant's new key, code, colour and size.
+ */
+export async function planExtension(db: Db, parentId: string, extension: Extension) {
+  const parent = await db.item.findUnique({ where: { id: parentId }, select: { id: true, code: true, categoryId: true, parentItemId: true } })
+  if (!parent) throw new AppError('That item does not exist.', 404, 'NOT_FOUND')
+  if (parent.parentItemId) throw new AppError(`${parent.code} is a variant itself: its colours and sizes are set on its parent.`, 400, 'VARIANT_OF_VARIANT')
+  const parameters = await parametersOfCategory(db, parent.categoryId)
+  const existing = await db.item.findMany({
+    where: { parentItemId: parentId },
+    orderBy: { code: 'asc' },
+    select: { id: true, code: true, color: true, size: true, parameterValues: { select: { parameterId: true, valueId: true, value: { select: { code: true } } } } },
+  })
+  if (!existing.length) throw new AppError(`${parent.code} has no variants yet to give a colour or size to. Tick its cells instead.`, 400, 'NO_VARIANTS_TO_EXTEND')
+  const added = Object.entries(extension).map(([pid, vid]) => {
+    const p = parameters.find((x) => x.id === pid)
+    if (!p) throw new AppError("This category doesn't come in one of the parameters sent. Set its colours and sizes in Masters → Item Categories.", 400, 'PARAMETER_NOT_ON_CATEGORY')
+    if (existing.some((e) => e.parameterValues.some((v) => v.parameterId === pid))) {
+      throw new AppError(`${parent.code}'s variants have a ${p.name.toLowerCase()} already.`, 400, 'PARAMETER_ALREADY_USED')
+    }
+    const v = p.values.find((x) => x.id === vid)
+    if (!v) throw new AppError(`The ${p.name.toLowerCase()} picked is not in the Parameter Master, or is switched off.`, 400, 'BAD_VALUE')
+    return { parameter: p, value: v }
+  })
+  // In the category's order, as makeVariants codes a variant.
+  const order = (pid: string) => {
+    const i = parameters.findIndex((p) => p.id === pid)
+    return i < 0 ? parameters.length : i
+  }
+  const sorted = <T extends { parameterId: string }>(xs: T[]) => [...xs].sort((a, b) => order(a.parameterId) - order(b.parameterId))
+  const madeCode = (vals: Array<{ code: string }>) => `${parent.code}/${vals.map((v) => v.code).join('-')}`
+  return {
+    parent,
+    added,
+    variants: existing.map((e) => {
+      const had = e.parameterValues.map((v) => ({ parameterId: v.parameterId, valueId: v.valueId, code: v.value.code }))
+      const all = sorted([...had, ...added.map((a) => ({ parameterId: a.parameter.id, valueId: a.value.id, code: a.value.code }))])
+      const of = (paramCode: string) => added.find((x) => x.parameter.code === paramCode)?.value.name
+      return {
+        id: e.id,
+        code: e.code,
+        // A code changed by hand is left as it is.
+        newCode: e.code === madeCode(sorted(had)) ? madeCode(all) : e.code,
+        variantKey: variantKeyOf(all.map((v) => v.valueId)),
+        color: of('COLOUR') ?? e.color,
+        size: of('SIZE') ?? e.size,
+      }
+    }),
+  }
+}
+
+/** Gives a parent's variants the values sent, in the transaction given; returns the ones changed. */
+export async function extendVariantsIn(tx: Prisma.TransactionClient, parentId: string, extension: Extension) {
+  if (!hasExtension(extension)) return []
+  await tx.$queryRaw`SELECT id FROM ld_erp.items WHERE id = ${parentId} FOR UPDATE`
+  const plan = await planExtension(tx, parentId, extension)
+  // "White", "White · 24L": what each was given, for the message and its audit row.
+  const given = plan.added.map((a) => a.value.name).join(' · ')
+  const out: Array<{ id: string; code: string; newCode: string; given: string }> = []
+  for (const v of plan.variants) {
+    if (v.newCode !== v.code) {
+      const clash = await tx.item.findFirst({ where: { code: v.newCode, NOT: { id: v.id } }, select: { id: true } })
+      if (clash) throw new AppError(`Code ${v.newCode} is already another item's. Change a value's code in the Parameter Master.`, 409, 'CODE_TAKEN')
+    }
+    await tx.itemParameterValue.createMany({ data: plan.added.map((a) => ({ itemId: v.id, parameterId: a.parameter.id, valueId: a.value.id })) })
+    await tx.item.update({ where: { id: v.id }, data: { code: v.newCode, variantKey: v.variantKey, color: v.color, size: v.size } })
+    out.push({ id: v.id, code: v.code, newCode: v.newCode, given })
+  }
+  return out
+}
+
+/**
+ * Everything a Save on the matrix asks of a parent, in one transaction: a
+ * colour or size given to the variants it has (`extend`), the new variants
+ * (values ticked, cells ticked) and the ones switched off or on. A refusal in
+ * any part leaves all of it as it was.
+ */
+export async function changeVariants(
+  parentId: string,
+  opts: { ticked?: Record<string, string[]>; combinations?: Combination[]; switch?: VariantSwitch; extend?: Extension },
+) {
   const ticked = opts.ticked ?? {}
   const combinations = opts.combinations ?? []
   const sw = opts.switch ?? { off: [], on: [] }
+  const extend = opts.extend ?? {}
   const toMake = Object.values(ticked).some((ids) => ids.length > 0) || combinations.length > 0
   return prisma.$transaction(
     async (tx) => {
-      const made = toMake || !hasSwitch(sw) ? await makeVariantsIn(tx, parentId, ticked, combinations) : null
+      // First, so the new cells are checked against the parameters its variants go by after it.
+      const extended = await extendVariantsIn(tx, parentId, extend)
+      const made = toMake || (!hasSwitch(sw) && !extended.length) ? await makeVariantsIn(tx, parentId, ticked, combinations) : null
       const switched = await switchVariantsIn(tx, parentId, sw)
       const parent = made?.parent ?? (await tx.item.findUniqueOrThrow({ where: { id: parentId }, select: { id: true, code: true, name: true } }))
-      return { parent, made: made?.made ?? [], already: made?.already ?? [], ...switched }
+      return { parent, extended, made: made?.made ?? [], already: made?.already ?? [], ...switched }
     },
     { timeout: 60_000, maxWait: 15_000 },
   )
@@ -657,4 +757,69 @@ export async function nextValueCode(db: Db, parameterId: string, name: string): 
   let code = stem
   for (let n = 2; taken.has(code); n += 1) code = `${stem}${n}`.slice(0, 12)
   return code
+}
+
+/** "purchase_order_lines" → "purchase order lines"; "stock_ledger" → "stock ledger entries" */
+const tableWords = (t: string) => {
+  const w = t.replace(/_/g, ' ')
+  return /s$/.test(w) ? w : `${w} entries`
+}
+
+/**
+ * Every row anywhere that points at an item, counted by table: what keeps a
+ * variant from being deleted. Read from the database's own foreign keys, so a
+ * table added later is counted without this list being kept up. Its own buy
+ * units and colour/size values go with it, so they are left out.
+ */
+export async function usesOfItem(db: Db, itemId: string) {
+  const links = await db.$queryRaw<Array<{ tbl: string; col: string }>>`
+    SELECT c.conrelid::regclass::text AS tbl, a.attname AS col
+    FROM pg_constraint c
+    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+    WHERE c.contype = 'f' AND c.confrelid = 'ld_erp.items'::regclass`
+  const out: Array<{ table: string; count: number }> = []
+  for (const l of links) {
+    const table = l.tbl.replace(/^ld_erp\./, '').replace(/"/g, '')
+    if (table === 'item_units' || table === 'item_parameter_values') continue
+    // Names from the database's own catalogue, quoted: never from the request.
+    const [row] = await db.$queryRawUnsafe<Array<{ n: bigint }>>(`SELECT count(*) AS n FROM ld_erp."${table}" WHERE "${l.col.replace(/"/g, '')}" = $1`, itemId)
+    const n = Number(row?.n ?? 0)
+    if (n > 0) {
+      const had = out.find((o) => o.table === table)
+      if (had) had.count += n
+      else out.push({ table, count: n })
+    }
+  }
+  return out
+}
+
+/**
+ * Deletes a variant for good (2 Dec 2026, the owner: "give delete option also
+ * so user can delete variants"): only one never used — no stock, no document,
+ * no BOM, nothing anywhere pointing at it — so no history is lost. One that is
+ * used is refused, named where, and can still be switched off.
+ */
+export async function deleteVariant(parentId: string, variantId: string) {
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$queryRaw`SELECT id FROM ld_erp.items WHERE id = ${parentId} FOR UPDATE`
+      const v = await tx.item.findUnique({
+        where: { id: variantId },
+        select: { id: true, code: true, name: true, parentItemId: true, isActive: true, variantKey: true, color: true, size: true },
+      })
+      if (!v || v.parentItemId !== parentId) throw new AppError('That variant is not one of this item’s. Open the item again and retry.', 404, 'NOT_ITS_VARIANT')
+      const uses = await usesOfItem(tx, variantId)
+      if (uses.length) {
+        const words = uses.map((u) => `${u.count} ${tableWords(u.table)}`)
+        throw new AppError(
+          `${v.code} is used (${words.join(', ')}), so it can’t be deleted — its history must stay. Switch it off instead.`,
+          409,
+          'VARIANT_IN_USE',
+        )
+      }
+      await tx.item.delete({ where: { id: variantId } })
+      return v
+    },
+    { timeout: 30_000, maxWait: 15_000 },
+  )
 }

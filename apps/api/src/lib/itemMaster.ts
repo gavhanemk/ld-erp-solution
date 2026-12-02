@@ -15,10 +15,14 @@ import {
   assertTicksFitVariants,
   changeVariants,
   combinationsOf,
+  extensionOf,
   followParentName,
+  hasExtension,
   hasSwitch,
   makeVariantsIn,
   parametersOfCategory,
+  planExtension,
+  resolveCombinations,
   switchOf,
   tickedOf,
 } from './variants'
@@ -145,7 +149,7 @@ export async function itemBeforeSave(
   data: Record<string, unknown>,
   before?: Record<string, unknown>,
 ): Promise<{ data: Record<string, unknown>; onSaveError: (err: unknown) => void }> {
-  const { variantValues, variantCombinations, variantSwitch, ...rest } = data
+  const { variantValues, variantCombinations, variantSwitch, variantExtend, ...rest } = data
   const out = await itemRules(rest, before)
   const ticked = tickedOf(variantValues)
   // The cells ticked on the colour × size matrix (2 Dec 2026): exactly those are made.
@@ -159,6 +163,24 @@ export async function itemBeforeSave(
   if (hasSwitch(sw)) {
     if (!before?.id) throw new AppError('A new item has no variants to switch off or on yet.', 400, 'NOTHING_TO_SWITCH')
     await assertSwitchable(prisma, String(before.id), sw)
+  }
+  /*
+   * A colour or size given to the variants it has (2 Dec 2026: made by size
+   * only, now in colours too). Checked now, with the new cells against the
+   * parameters its variants go by after it, so a refusal leaves the edit unsaved.
+   */
+  const extend = extensionOf(variantExtend)
+  if (hasExtension(extend)) {
+    if (!before?.id) throw new AppError('A new item has no variants to give a colour or size to yet.', 400, 'NOTHING_TO_EXTEND')
+    const plan = await planExtension(prisma, String(before.id), extend)
+    if (Object.keys(ticked).length) throw new AppError('Tick the new colours and sizes as cells on the matrix.', 400, 'TICKED_WITH_EXTEND')
+    if (combos.length) {
+      const parameters = await parametersOfCategory(prisma, String(out.data.categoryId ?? before.categoryId ?? ''))
+      const first = await prisma.item.findFirst({ where: { parentItemId: String(before.id) }, select: { parameterValues: { select: { parameterId: true } } } })
+      const goBy = new Set([...(first?.parameterValues.map((v) => v.parameterId) ?? []), ...plan.added.map((a) => a.parameter.id)])
+      resolveCombinations(String(before.code), parameters, parameters.filter((p) => goBy.has(p.id)), combos, [], true)
+    }
+    return out
   }
   if (!Object.keys(ticked).length && !combos.length) return out
   if (before?.parentItemId) throw new AppError('A variant has no variants of its own: its colours and sizes are set on its parent.', 400, 'VARIANT_OF_VARIANT')
@@ -347,11 +369,18 @@ export async function itemAfterSave(saved: Record<string, any>, input: Record<st
   const ticked = tickedOf(input.variantValues)
   const combos = combinationsOf(input.variantCombinations)
   const sw = switchOf(input.variantSwitch)
-  if (!Object.keys(ticked).length && !combos.length && !hasSwitch(sw)) return
-  // The new ones made and the ones unticked or ticked again switched, together or not at all.
-  const out = await changeVariants(String(saved.id), { ticked, combinations: combos, switch: sw })
+  const extend = extensionOf(input.variantExtend)
+  if (!Object.keys(ticked).length && !combos.length && !hasSwitch(sw) && !hasExtension(extend)) return
+  // The colour given to the ones it has, the new ones made and the ones unticked or ticked again switched, together or not at all.
+  const out = await changeVariants(String(saved.id), { ticked, combinations: combos, switch: sw, extend })
+  await auditExtended(req, out)
   for (const v of out.made) await writeAuditLog(req, { module: 'masters', action: 'CREATE', entityType: 'Item', entityId: v.id, after: { ...v, parentItemId: out.parent.id } })
   await auditSwitched(req, out)
+}
+
+/** An audit row for each variant given a colour or size it had none of (its code made again with it). */
+export async function auditExtended(req: AuthRequest, out: { extended: Array<{ id: string; code: string; newCode: string; given: string }> }) {
+  for (const v of out.extended) await writeAuditLog(req, { module: 'masters', action: 'UPDATE', entityType: 'Item', entityId: v.id, before: { code: v.code }, after: { code: v.newCode, given: v.given } })
 }
 
 /** An audit row for each variant switched off or on, as its own edit would write. */

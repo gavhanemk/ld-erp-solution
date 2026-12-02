@@ -322,7 +322,7 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
               </button>
             )}
             {hasChanges(value) && (
-              <button type="button" className="btn-ghost h-8 px-2.5 text-xs" onClick={() => onChange(NO_CHANGES)} title="Untick every new cell and undo every switch off or on">
+              <button type="button" className="btn-ghost h-8 px-2.5 text-xs" onClick={() => onChange({ ...NO_CHANGES, ...(value.extend ? { extend: value.extend } : {}) })} title="Untick every new cell and undo every switch off or on">
                 Clear changes
               </button>
             )}
