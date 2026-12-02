@@ -789,7 +789,7 @@ export function QuotationDialog({
                   <Field label="Type" htmlFor="qt-type">
                     <SmartSelect id="qt-type" className="form-input" value={isJobWork ? 'job' : 'own'} onChange={(e) => setIsJobWork(e.target.value === 'job')}>
                       <option value="own">Own order</option>
-                      <option value="job">Job work (customer&apos;s fabric)</option>
+                      <option value="job">Job work</option>
                     </SmartSelect>
                   </Field>
                   <Field label="Valid until" htmlFor="qt-valid">

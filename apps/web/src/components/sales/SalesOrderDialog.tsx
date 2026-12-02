@@ -1567,6 +1567,20 @@ export function SalesOrderDialog({
     </button>
   )
 
+  // Placed by the order type in Basic Details (2 Dec 2026): beside the buyer's PO on an own order, by the addresses on job work.
+  const salespersonField = (
+    <Field label="Salesperson" icon={UserRound} htmlFor="so-salesperson">
+      <input
+        id="so-salesperson"
+        className="form-input pl-9"
+        value={salesperson}
+        maxLength={120}
+        placeholder="Who took the order"
+        onChange={(e) => setSalesperson(e.target.value)}
+      />
+    </Field>
+  )
+
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
       <div
@@ -1626,7 +1640,20 @@ export function SalesOrderDialog({
             <>
               {/* 1 — Who the order is from, what it answers to, where it goes. */}
               <Section icon={FileText} title="Basic Details">
-                <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
+                {/*
+                  Six across on a wide screen, four on a laptop (2 Dec 2026), each box as wide as
+                  what it holds: the customer and the two addresses two wide, the
+                  rest one. Rows fill exactly for both kinds of order:
+                    own:  order no · date · customer · brand · type
+                          PO no · PO date · delivery · salesperson · broker · brokerage
+                          ship to · bill to · reference
+                    job:  the same first row
+                          our trims · PO no · PO date · delivery · broker · brokerage
+                          ship to · bill to · salesperson · reference
+                  It was five across, with the salesperson stretched over a whole
+                  row on job work and each address over four of the five.
+                */}
+                <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
                   <Field label="Order no." icon={Hash} htmlFor="so-number">
                     <input
                       id="so-number"
@@ -1645,7 +1672,7 @@ export function SalesOrderDialog({
                       onChange={(e) => setOrderDate(e.target.value || today())}
                     />
                   </Field>
-                  <Field label="Customer" icon={User} htmlFor="so-customer" required>
+                  <Field label="Customer" icon={User} htmlFor="so-customer" required className="sm:col-span-2">
                     <SmartSelect
                       id="so-customer"
                       className="form-input pl-9"
@@ -1711,7 +1738,7 @@ export function SalesOrderDialog({
                       }}
                     >
                       <option value="own">Own order</option>
-                      <option value="job">Job work (customer&apos;s fabric)</option>
+                      <option value="job">Job work</option>
                     </SmartSelect>
                   </Field>
                   {isJobWork && (
@@ -1736,7 +1763,30 @@ export function SalesOrderDialog({
                       </SmartSelect>
                     </Field>
                   )}
-
+                  <Field label="Buyer PO no." icon={FileText} htmlFor="so-po">
+                    <input
+                      id="so-po"
+                      className="form-input pl-9"
+                      value={poRef}
+                      maxLength={60}
+                      placeholder="As on the buyer's PO"
+                      onChange={(e) => setPoRef(e.target.value)}
+                    />
+                  </Field>
+                  <Field label="Buyer PO date" htmlFor="so-po-date">
+                    <input id="so-po-date" type="date" className="form-input" value={poDate} onChange={(e) => setPoDate(e.target.value)} />
+                  </Field>
+                  <Field label="Shipment / delivery date" htmlFor="so-delivery">
+                    <input
+                      id="so-delivery"
+                      type="date"
+                      className="form-input"
+                      value={deliveryDate}
+                      min={orderDate || undefined}
+                      onChange={(e) => setDeliveryDate(e.target.value)}
+                    />
+                  </Field>
+                  {!isJobWork && salespersonField}
                   <Field label="Broker" icon={Handshake} htmlFor="so-broker">
                     <SmartSelect id="so-broker" className="form-input pl-9" value={brokerId} onChange={(e) => pickBroker(e.target.value)}>
                       <option value="">Direct (no broker)</option>
@@ -1762,32 +1812,7 @@ export function SalesOrderDialog({
                       }}
                     />
                   </Field>
-                  <Field label="Buyer PO no." icon={FileText} htmlFor="so-po">
-                    <input
-                      id="so-po"
-                      className="form-input pl-9"
-                      value={poRef}
-                      maxLength={60}
-                      placeholder="As on the buyer's PO"
-                      onChange={(e) => setPoRef(e.target.value)}
-                    />
-                  </Field>
-                  <Field label="Buyer PO date" htmlFor="so-po-date">
-                    <input id="so-po-date" type="date" className="form-input" value={poDate} onChange={(e) => setPoDate(e.target.value)} />
-                  </Field>
-                  {/* Job work has one field more above, so the salesperson takes the row to itself; an own order's fills the row. */}
-                  <Field label="Salesperson" icon={UserRound} htmlFor="so-salesperson" className={isJobWork ? 'lg:col-span-5' : ''}>
-                    <input
-                      id="so-salesperson"
-                      className="form-input pl-9"
-                      value={salesperson}
-                      maxLength={120}
-                      placeholder="Who took the order"
-                      onChange={(e) => setSalesperson(e.target.value)}
-                    />
-                  </Field>
-
-                  <Field label="Ship to (deliver to)" icon={MapPin} htmlFor="so-address" className="sm:col-span-2 lg:col-span-4">
+                  <Field label="Ship to (deliver to)" icon={MapPin} htmlFor="so-address" className="sm:col-span-2">
                     <input
                       id="so-address"
                       className="form-input pl-9"
@@ -1800,18 +1825,7 @@ export function SalesOrderDialog({
                       }}
                     />
                   </Field>
-                  <Field label="Shipment / delivery date" htmlFor="so-delivery">
-                    <input
-                      id="so-delivery"
-                      type="date"
-                      className="form-input"
-                      value={deliveryDate}
-                      min={orderDate || undefined}
-                      onChange={(e) => setDeliveryDate(e.target.value)}
-                    />
-                  </Field>
-
-                  <Field label="Bill to" icon={Receipt} htmlFor="so-billing" className="sm:col-span-2 lg:col-span-4">
+                  <Field label="Bill to" icon={Receipt} htmlFor="so-billing" className="sm:col-span-2">
                     <input
                       id="so-billing"
                       className="form-input pl-9"
@@ -1824,7 +1838,8 @@ export function SalesOrderDialog({
                       }}
                     />
                   </Field>
-                  <Field label="Reference" icon={Hash} htmlFor="so-reference">
+                  {isJobWork && salespersonField}
+                  <Field label="Reference" icon={Hash} htmlFor="so-reference" className={isJobWork ? '' : '2xl:col-span-2'}>
                     <input
                       id="so-reference"
                       className="form-input pl-9"
