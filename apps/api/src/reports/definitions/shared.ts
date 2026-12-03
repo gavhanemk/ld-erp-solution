@@ -53,6 +53,15 @@ export async function itemAndVariants(tx: Prisma.TransactionClient, itemId: stri
 }
 
 /**
+ * A filter's day in India time (3 Dec 2026). The live API runs on UTC, where a
+ * bare "2026-12-02T00:00:00" is 05:30 in India: anything booked between
+ * midnight and 05:30 IST fell on the previous day. With +05:30 the day is
+ * India's on any server.
+ */
+export const istDayStart = (ymd: string) => new Date(`${ymd}T00:00:00+05:30`)
+export const istDayEnd = (ymd: string) => new Date(`${ymd}T23:59:59.999+05:30`)
+
+/**
  * A day range, inclusive at both ends.
  *
  * `to` is pushed to the last millisecond of its day. Read as midnight it
@@ -60,8 +69,8 @@ export async function itemAndVariants(tx: Prisma.TransactionClient, itemId: stri
  * for "up to the 22nd" gets the 22nd missing with nothing to say so.
  */
 export function dayRange(params: ReportParams): { gte?: Date; lte?: Date } | undefined {
-  const from = params.from ? new Date(`${params.from}T00:00:00`) : undefined
-  const to = params.to ? new Date(`${params.to}T23:59:59.999`) : undefined
+  const from = params.from ? istDayStart(params.from) : undefined
+  const to = params.to ? istDayEnd(params.to) : undefined
   if (!from && !to) return undefined
   return { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) }
 }

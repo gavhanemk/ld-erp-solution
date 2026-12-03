@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client'
 import type { Panel, ReportDefinition } from '../types'
-import { byMonth, dateRangeFilters, periodLabel, round2, shadeColumns, sumByItem } from './shared'
+import { byMonth, dateRangeFilters, istDayEnd, istDayStart, periodLabel, round2, shadeColumns, sumByItem } from './shared'
 import {
   BUCKET_LABEL,
   BUCKET_TONE,
@@ -94,8 +94,8 @@ export const stockMovement: ReportDefinition = {
   },
 
   async run({ tx, params, rowCap }) {
-    const from = params.from ? new Date(`${params.from}T00:00:00`) : new Date(0)
-    const to = params.to ? new Date(`${params.to}T23:59:59.999`) : new Date()
+    const from = params.from ? istDayStart(params.from) : new Date(0)
+    const to = params.to ? istDayEnd(params.to) : new Date()
     const owners = ownershipsOf(params)
     const [cats, kinds] = await Promise.all([loadCategories(tx), loadItemKinds(tx)])
     const catIds = cats.under(params.categoryId)

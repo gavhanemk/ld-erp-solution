@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import type { Panel, ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
-import { dateRangeFilters, periodLabel, round2, shadeColumns, shadeOf } from './shared'
+import { dateRangeFilters, istDayEnd, istDayStart, periodLabel, round2, shadeColumns, shadeOf } from './shared'
 import { daysBetween, pctOf, rupees } from './inventory-shared'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
@@ -93,8 +93,8 @@ export const jobWorkPending: ReportDefinition = {
   },
 
   async run({ tx, params, rowCap }) {
-    const from = params.from ? new Date(`${params.from}T00:00:00`) : undefined
-    const to = params.to ? new Date(`${params.to}T23:59:59.999`) : undefined
+    const from = params.from ? istDayStart(params.from) : undefined
+    const to = params.to ? istDayEnd(params.to) : undefined
     const now = new Date()
     // Late from the day after it was due, on the Indian calendar.
     const day = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })

@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import type { ReportFilter, ReportParams, Tone } from '../types'
+import { istDayEnd } from './shared'
 
 /*
  * What the inventory reports share: their filters, how a ledger row is named,
@@ -66,7 +67,7 @@ export function ownershipsOf(params: ReportParams): Array<'OWNED' | 'CUSTOMER_OW
 
 /** The last instant of the "as on" day, or now. */
 export function asOnEnd(params: ReportParams): Date {
-  return params.asOn ? new Date(`${params.asOn}T23:59:59.999`) : new Date()
+  return params.asOn ? istDayEnd(params.asOn) : new Date()
 }
 
 const DAY = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium' })
