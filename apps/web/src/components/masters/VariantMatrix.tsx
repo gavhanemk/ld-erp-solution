@@ -274,34 +274,63 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
     return { ...base, add }
   }
 
+  /**
+   * Variants it has among these cells, switched off (on = false) or back on
+   * (on = true) on Save — never removed: a whole colour or size unticked or
+   * ticked again in its dropdown (3 Dec 2026, the owner: "user is not able to
+   * untick from dropdown").
+   */
+  const withHeld = (base: VariantChanges, cells: Array<[string, string]>, on: boolean): VariantChanges => {
+    let off = base.off
+    let onIds = base.on
+    for (const [r, c] of cells) {
+      const h = held.get(at(r, c))
+      if (!h) continue
+      if (h.isActive) {
+        off = off.filter((id) => id !== h.id)
+        if (!on) off = [...off, h.id]
+      } else {
+        onIds = onIds.filter((id) => id !== h.id)
+        if (on) onIds = [...onIds, h.id]
+      }
+    }
+    return { ...base, off, on: onIds }
+  }
+
   // A chip is ticked while its colour (or size) is on the grid with a cell ticked, or has no other side to tick yet.
   const rowTicked = (r: string) => rowIds.includes(r) && (!cols.length || cols.some((c) => cellOn(r, c.id)))
   const colTicked = (c: string) => colIds.includes(c) && (!rows.length || rows.some((r) => cellOn(r.id, c)))
 
-  /** A colour ticked: on the grid, with a variant in every size ticked. Unticked: every cell of it unticked. */
+  /**
+   * A colour ticked: on the grid, with a new variant in every size ticked and
+   * its own variants switched back on. Unticked: its new cells untaken and its
+   * own variants switched off on Save.
+   */
   const toggleRow = (r: string) => {
     if (readOnly) return
+    const every = cols.map((c): [string, string] => [r, c.id])
     if (rowTicked(r)) {
-      const next = withCells(value, cols.map((c) => [r, c.id]), false)
+      const next = withHeld(withCells(value, every, false), every, false)
       // One with nothing made in it leaves the grid; one with variants stays, shown as switched off.
       if (!heldRows.has(r)) setRowIds((ids) => ids.filter((x) => x !== r))
       onChange({ ...next, add: next.add.filter((c) => c[rowP.id] !== r || heldRows.has(r)) })
       return
     }
     setRowIds((ids) => (ids.includes(r) ? ids : [...ids, r]))
-    onChange(withCells(value, cols.filter((c) => colTicked(c.id)).map((c) => [r, c.id]), true))
+    onChange(withHeld(withCells(value, cols.filter((c) => colTicked(c.id)).map((c) => [r, c.id]), true), every, true))
   }
   /** A size ticked or unticked, the same way. */
   const toggleCol = (c: string) => {
     if (readOnly) return
+    const every = rows.map((r): [string, string] => [r.id, c])
     if (colTicked(c)) {
-      const next = withCells(value, rows.map((r) => [r.id, c]), false)
+      const next = withHeld(withCells(value, every, false), every, false)
       if (!heldCols.has(c)) setColIds((ids) => ids.filter((x) => x !== c))
       onChange({ ...next, add: next.add.filter((x) => x[colP.id] !== c || heldCols.has(c)) })
       return
     }
     setColIds((ids) => (ids.includes(c) ? ids : [...ids, c]))
-    onChange(withCells(value, rows.filter((r) => rowTicked(r.id)).map((r) => [r.id, c]), true))
+    onChange(withHeld(withCells(value, rows.filter((r) => rowTicked(r.id)).map((r) => [r.id, c]), true), every, true))
   }
 
   // ← → ↑ ↓ move between the cells; Space ticks (the box's own).
@@ -329,7 +358,7 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
           parameter={rowP}
           values={lists[rowP.id] ?? []}
           isTicked={rowTicked}
-          isLocked={(id) => heldRows.has(id)}
+          isMade={(id) => heldRows.has(id)}
           onToggle={toggleRow}
           readOnly={readOnly}
           mayAdd={mayAddValues}
@@ -343,7 +372,7 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
           parameter={colP}
           values={lists[colP.id] ?? []}
           isTicked={colTicked}
-          isLocked={(id) => heldCols.has(id)}
+          isMade={(id) => heldCols.has(id)}
           onToggle={toggleCol}
           readOnly={readOnly}
           mayAdd={mayAddValues}
@@ -411,7 +440,11 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
                           data-held={h.isActive ? 'on' : 'off'}
                           data-change={change ?? undefined}
                         >
-                          {isOn ? <Check size={15} className="mx-auto opacity-60" aria-label={`${label}: made`} /> : <span className="text-[10px] font-medium">off</span>}
+                          {isOn ? (
+                            <Check size={15} className="mx-auto opacity-60" aria-label={`${label}: made`} />
+                          ) : (
+                            <span className={`text-[10px] font-medium ${change === 'off' ? 'text-red-400' : ''}`}>{change === 'off' ? 'off on save' : 'off'}</span>
+                          )}
                         </td>
                       )
                     }
@@ -636,14 +669,15 @@ function HeldList({
  * One parameter's values as a form field (3 Dec 2026, the owner: "when there
  * are more than 50 colours the page will look a mess"): the ones picked as
  * tags in the box; the box opens a list to search and tick, picked ones at the
- * top, with "+ New" at its foot. A value with variants already made is fixed
- * here: those are switched off or deleted in the list of its variants.
+ * top, with "+ New" at its foot. A value with variants already made is
+ * marked "made": unticked, its variants are switched off on Save (ticked
+ * again, back on); a single one is switched off or deleted in the list.
  */
 function ValuePicker({
   parameter,
   values,
   isTicked,
-  isLocked,
+  isMade,
   onToggle,
   readOnly,
   mayAdd,
@@ -652,7 +686,7 @@ function ValuePicker({
   parameter: Parameter
   values: Value[]
   isTicked: (id: string) => boolean
-  isLocked: (id: string) => boolean
+  isMade: (id: string) => boolean
   onToggle: (id: string) => void
   readOnly: boolean
   mayAdd: boolean
@@ -708,11 +742,11 @@ function ValuePicker({
         {picked.slice(0, TAGS).map((v) => (
           <span key={v.id} className="border-primary/30 bg-primary/10 text-foreground inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs">
             {v.name}
-            {!readOnly && !isLocked(v.id) && (
+            {!readOnly && (
               <button
                 type="button"
                 aria-label={`Remove ${v.name}`}
-                title={`Remove ${v.name} from this item`}
+                title={isMade(v.id) ? `Untick ${v.name}: its variants are switched off when you save` : `Remove ${v.name} from this item`}
                 className="text-muted-foreground hover:text-foreground"
                 onClick={(e) => {
                   e.stopPropagation()
@@ -745,23 +779,22 @@ function ValuePicker({
           <ul role="listbox" aria-multiselectable="true" aria-label={`${parameter.name}s`} className="max-h-64 overflow-y-auto p-1">
             {ordered.map((v) => {
               const on = isTicked(v.id)
-              const locked = isLocked(v.id)
+              const made = isMade(v.id)
               return (
                 <li key={v.id}>
                   <button
                     type="button"
                     role="option"
                     aria-selected={on}
-                    disabled={locked}
                     onClick={() => onToggle(v.id)}
-                    title={locked ? `${v.name} has variants made — switch them off or delete them in the list below` : undefined}
-                    className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm ${locked ? 'cursor-default' : 'hover:bg-secondary'}`}
+                    title={made ? (on ? `Untick to switch ${v.name}'s variants off when you save` : `Tick to switch ${v.name}'s variants back on when you save`) : undefined}
+                    className="hover:bg-secondary flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm"
                   >
-                    <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${on ? 'border-primary bg-primary text-primary-foreground' : 'border-border'} ${locked ? 'opacity-60' : ''}`}>
+                    <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${on ? 'border-primary bg-primary text-primary-foreground' : 'border-border'}`}>
                       {on && <Check size={11} />}
                     </span>
                     <span className="text-foreground min-w-0 flex-1 truncate">{v.name}</span>
-                    {locked && <span className="text-muted-foreground text-[10px]">made</span>}
+                    {made && <span className="text-muted-foreground text-[10px]">made</span>}
                     <span className="text-muted-foreground font-mono text-[10px]">{v.code}</span>
                   </button>
                 </li>
