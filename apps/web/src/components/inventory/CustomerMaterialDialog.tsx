@@ -423,8 +423,8 @@ export function CustomerMaterialDialog({
 
   /**
    * The item picked on a line. A parent turns it into a group with a row for
-   * each of its colours, quantities empty — anything already typed is kept on
-   * the first; a plain item keeps one line, and the typed figures with it.
+   * each of its colours, every row empty; a plain item keeps one line, and
+   * the typed figures with it.
    */
   const pickItem = (e: number, itemId: string, place?: { main: string; sub: string } | null) =>
     setEntries((prev) =>
@@ -434,8 +434,8 @@ export function CustomerMaterialDialog({
         const kept = x.lines.find(typedOn) ?? x.lines[0] ?? emptyLine()
         const vs = itemId ? variantsOf(itemId) : []
         if (vs.length) {
-          const rows = vs.map((v, k) => (k === 0 && typedOn(kept) ? { ...kept, itemId: v.id } : emptyLine(v.id)))
-          return { ...x, ...at, itemId, group: true, lines: rows }
+          // Every colour row starts empty: nothing typed is moved onto a colour (3 Dec 2026).
+          return { ...x, ...at, itemId, group: true, lines: vs.map((v) => emptyLine(v.id)) }
         }
         return { ...x, ...at, itemId, group: false, lines: [{ ...kept, itemId }] }
       }),
@@ -1041,13 +1041,18 @@ export function CustomerMaterialDialog({
 
                     /** A line's challan, received, short/excess, rate and lot cells. */
                     const qtyCells = (l: Line, j: number, no: string, uom: string) => {
+                      // Nothing is typed against a line until its item (or colour) is picked.
+                      const ready = !!l.itemId
+                      const notYet = ready ? undefined : x.group ? 'Pick the colour first' : 'Pick the item first'
                       const qtyInput = (field: 'challanQty' | 'receivedQty', label: string) => (
                         <div className="relative">
                           <StepInput
-                            className="form-input h-9 pl-2 pr-9 text-right tabular-nums"
+                            className="form-input h-9 pl-2 pr-9 text-right tabular-nums disabled:cursor-not-allowed disabled:opacity-50"
                             decimals
                             value={l[field]}
                             onValueChange={(v) => setLine(e, j, { [field]: v })}
+                            disabled={!ready}
+                            title={notYet}
                             aria-label={`${label} on line ${no}`}
                           />
                           {uom && (
@@ -1072,11 +1077,12 @@ export function CustomerMaterialDialog({
                               <span className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs">₹</span>
                               <StepInput
                                 decimals
-                                className={`form-input h-9 pl-6 text-right tabular-nums placeholder:text-muted-foreground/60 ${uom ? 'pr-14' : ''}`}
+                                className={`form-input h-9 pl-6 text-right tabular-nums placeholder:text-muted-foreground/60 disabled:cursor-not-allowed disabled:opacity-50 ${uom ? 'pr-14' : ''}`}
                                 value={l.declaredUnitValue}
                                 onValueChange={(v) => setLine(e, j, { declaredUnitValue: v })}
                                 placeholder="e.g. 95"
-                                title={RATE_HELP}
+                                disabled={!ready}
+                                title={notYet ?? RATE_HELP}
                                 aria-label={`Rate on their challan, line ${no}`}
                                 aria-describedby="cgrn-rate-help"
                               />
@@ -1089,11 +1095,12 @@ export function CustomerMaterialDialog({
                           </td>
                           <td>
                             <input
-                              className="form-input h-9 placeholder:text-muted-foreground/60"
+                              className="form-input h-9 placeholder:text-muted-foreground/60 disabled:cursor-not-allowed disabled:opacity-50"
                               value={l.markings}
                               onChange={(ev) => setLine(e, j, { markings: ev.target.value })}
                               placeholder="e.g. Lot 7"
-                              title={LOT_HELP}
+                              disabled={!ready}
+                              title={notYet ?? LOT_HELP}
                               aria-label={`Lot or marking on line ${no}`}
                               aria-describedby="cgrn-lot-help"
                             />
