@@ -23,7 +23,8 @@ import {
 import { api, ApiError, can, type Paginated } from '@/lib/api'
 import { cn, formatDate, formatRupees } from '@/lib/utils'
 import { useAppSettings } from '@/lib/appSettings'
-import { useEscape } from '@/lib/useEscape'
+import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 import { BomFormDialog, type Bom } from '@/components/masters/BomFormDialog'
 import { BomDetail } from '@/components/masters/BomDetail'
 import { BomReviewDialog } from '@/components/masters/BomReviewDialog'
@@ -668,16 +669,12 @@ function CopyBomDialog({ source, onClose, onCopied }: CopyProps) {
     setError(null)
   }, [source])
 
-  // Escape closes this window only — not the ones behind it.
-  useEscape(onClose, Boolean(source))
-
   if (!source) return null
 
   const colours = source.style?.colors ?? []
   const sameColour = (colour || null) === (source.color ?? null)
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const submit = async () => {
     setError(null)
 
     if (sameColour && !version.trim()) {
@@ -700,39 +697,35 @@ function CopyBomDialog({ source, onClose, onCopied }: CopyProps) {
     }
   }
 
+  // The frame and section every form wears (3 Dec 2026), the New Item form's.
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 backdrop-blur-sm p-4 sm:p-8">
-      <div className="glass-card w-full max-w-md my-auto" role="dialog" aria-modal="true">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-border">
-          <h2 className="text-lg font-semibold text-foreground">Copy BOM</h2>
-          <button onClick={onClose} className="btn-ghost p-2" aria-label="Close">
-            <X size={18} />
-          </button>
-        </div>
-
-        <form onSubmit={submit} className="px-6 py-5 space-y-4">
-          <p className="text-sm text-muted-foreground">
-            From {bomLabel(source)}. Every component, rate and size quantity is carried over, and
-            the copy starts as a draft.
-          </p>
-
-          {error && (
-            <div className="flex items-start gap-3 p-3 rounded-lg border border-red-500/40 bg-red-500/5">
-              <AlertCircle size={16} className="text-red-400 mt-0.5 shrink-0" />
-              <p className="text-sm text-red-400">{error}</p>
-            </div>
-          )}
-
-          <div>
+    <FormFrame
+      icon={Copy}
+      title="Copy BOM"
+      subtitle={`From ${bomLabel(source)}. Every component, rate and size quantity is carried over, and the copy starts as a draft.`}
+      width="max-w-2xl"
+      error={error}
+      busy={saving}
+      onClose={onClose}
+      footer={
+        <button type="button" onClick={onClose} className="btn-secondary" disabled={saving}>
+          Cancel
+        </button>
+      }
+      primary={
+        <button type="button" className="btn-primary" disabled={saving} onClick={() => void submit()}>
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Copy size={15} />}
+          Copy BOM
+        </button>
+      }
+    >
+      <Section icon={Copy} title="Copy to">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+          <div className="min-w-0">
             <label className="form-label" htmlFor="copy-colour">
               Colour
             </label>
-            <SmartSelect
-              id="copy-colour"
-              className="form-input"
-              value={colour}
-              onChange={(e) => setColour(e.target.value)}
-            >
+            <SmartSelect id="copy-colour" className="form-input" value={colour} onChange={(e) => setColour(e.target.value)}>
               {!source.color && <option value="">Colour not set</option>}
               {colours.map((c) => (
                 <option key={c} value={c}>
@@ -740,14 +733,13 @@ function CopyBomDialog({ source, onClose, onCopied }: CopyProps) {
                 </option>
               ))}
             </SmartSelect>
-            <p className="text-xs text-muted-foreground mt-1">
+            <p className="form-help">
               {colours.length === 0
                 ? 'This style has no colours listed, so the copy can only be a new version.'
                 : 'For another colour, usually only the fabric needs changing afterwards.'}
             </p>
           </div>
-
-          <div>
+          <div className="min-w-0">
             <label className="form-label" htmlFor="copy-version">
               Version
             </label>
@@ -759,18 +751,8 @@ function CopyBomDialog({ source, onClose, onCopied }: CopyProps) {
               placeholder={sameColour ? 'For example 1.1' : `Blank keeps v${source.version}`}
             />
           </div>
-
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-border">
-            <button type="button" onClick={onClose} className="btn-secondary" disabled={saving}>
-              Cancel
-            </button>
-            <button type="submit" className="btn-primary" disabled={saving}>
-              {saving && <Loader2 size={15} className="animate-spin" />}
-              Copy BOM
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+        </div>
+      </Section>
+    </FormFrame>
   )
 }
