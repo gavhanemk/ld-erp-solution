@@ -15,7 +15,7 @@ const ALL_HEADS = [
   'Opening Date', 'Process', 'Department / Location', 'Order No.', 'Style / Article No.', 'Item Code', 'Item Description', 'Item Category', 'Fabric / Material',
   'Colour', 'Size', 'Lot / Batch / Roll No.', 'Bundle / Barcode No.', 'UOM', 'Opening Qty', 'Unit Rate', 'Opening Value', 'Stock Status', 'Remarks', 'HSN Code', 'GST %', 'Design No.',
   // Multi-brand phase 5 (28 Nov 2026).
-  'Brand',
+  'Own Brand',
   // Whose material it is (1 Dec 2026): empty is our own.
   'Customer',
 ]
