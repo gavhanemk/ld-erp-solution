@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Check, Loader2, Plus, Trash2 } from 'lucide-react'
+import { AlertCircle, Ban, Check, Loader2, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { FormFrame } from '@/components/ui/FormFrame'
 import { api, apiErrorMessage } from '@/lib/api'
 import {
   cartesian,
@@ -215,7 +216,7 @@ function Preview({
  * Colour × Size
  * ------------------------------------------------------------------------- */
 
-function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, lists, fresh, added, offs, ons, onDelete }: Shared) {
+function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, lists, fresh, added, offs, ons, onDelete, showHas, toggleHeld }: Shared) {
   // Sizes across, colours down; with neither called Size, the first parameter down.
   const colP = parameters.find((p) => p.code === 'SIZE') ?? parameters[1]
   const rowP = parameters.find((p) => p !== colP)!
@@ -259,28 +260,18 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
     return h.isActive ? change !== 'off' : change === 'on'
   }
   /**
-   * These cells ticked or unticked, in one change: a new cell is made or not;
-   * a variant it has is switched off (unticked) or back on (ticked) on Save —
-   * never removed.
+   * New cells ticked or unticked, in one change. The grid only adds (3 Dec
+   * 2026, the owner: "this ui is confusing"): a variant it has is left as it
+   * is here, and switched off or deleted in the list under the grid.
    */
   const withCells = (base: VariantChanges, cells: Array<[string, string]>, on: boolean): VariantChanges => {
     let add = base.add
-    let off = base.off
-    let onIds = base.on
     for (const [r, c] of cells) {
-      const h = held.get(at(r, c))
-      if (!h) {
-        add = add.filter((x) => keyOf(x) !== at(r, c))
-        if (on) add = [...add, { [rowP.id]: r, [colP.id]: c }]
-      } else if (h.isActive) {
-        off = off.filter((id) => id !== h.id)
-        if (!on) off = [...off, h.id]
-      } else {
-        onIds = onIds.filter((id) => id !== h.id)
-        if (on) onIds = [...onIds, h.id]
-      }
+      if (held.has(at(r, c))) continue
+      add = add.filter((x) => keyOf(x) !== at(r, c))
+      if (on) add = [...add, { [rowP.id]: r, [colP.id]: c }]
     }
-    return { ...base, add, off, on: onIds }
+    return { ...base, add }
   }
 
   // A chip is ticked while its colour (or size) is on the grid with a cell ticked, or has no other side to tick yet.
@@ -330,21 +321,6 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
 
   const changed = value.add.length + value.off.length + value.on.length > 0
 
-  // Delete for good: the variant whose bin was pressed, waiting for Yes; and why one was refused.
-  const [confirming, setConfirming] = useState<string | null>(null)
-  const [deleting, setDeleting] = useState(false)
-  const [refused, setRefused] = useState<string | null>(null)
-  const remove = async (h: HeldVariant) => {
-    if (!onDelete) return
-    setDeleting(true)
-    setRefused(null)
-    const why = await onDelete(h)
-    setDeleting(false)
-    setConfirming(null)
-    if (why) setRefused(why)
-    // Gone: nothing is left to switch off or on for it.
-    else onChange({ ...value, off: value.off.filter((x) => x !== h.id), on: value.on.filter((x) => x !== h.id) })
-  }
 
   return (
     <div className="border-border space-y-3 rounded-lg border p-3" role="group" aria-label={`${rowP.name} × ${colP.name}`}>
@@ -386,11 +362,24 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
                     const change = h ? changeOf(h, value) : null
                     const isOn = cellOn(r.id, c.id)
                     const label = `${r.name}, ${c.name}`
+                    if (h) {
+                      return (
+                        <td
+                          key={c.id}
+                          className="border-border text-muted-foreground border-l px-2 py-2 text-center"
+                          title={`${h.code}: already made — switch it off or delete it in the list below`}
+                          data-held={h.isActive ? 'on' : 'off'}
+                          data-change={change ?? undefined}
+                        >
+                          {isOn ? <Check size={15} className="mx-auto opacity-60" aria-label={`${label}: made`} /> : <span className="text-[10px] font-medium">off</span>}
+                        </td>
+                      )
+                    }
                     return (
                       <td
                         key={c.id}
-                        className={`border-border border-l px-2 py-1.5 text-center align-top ${h && !isOn ? 'opacity-50' : ''} ${(!h && isOn) || change === 'on' ? 'bg-primary/5' : ''}`}
-                        title={h ? heldTitle(h, change) : `${label}${isOn ? ': made on save' : ''}`}
+                        className={`border-border border-l px-2 py-1.5 text-center align-top ${isOn ? 'bg-primary/5' : ''}`}
+                        title={`${label}${isOn ? ': made on save' : ''}`}
                       >
                         <label className={`inline-flex flex-col items-center gap-0.5 ${readOnly ? 'cursor-default' : 'cursor-pointer'}`}>
                           <input
@@ -400,46 +389,11 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
                             disabled={readOnly}
                             aria-label={label}
                             data-cell={`${ri}-${ci}`}
-                            data-held={h ? (h.isActive ? 'on' : 'off') : undefined}
-                            data-change={change ?? undefined}
                             onChange={(e) => onChange(withCells(value, [[r.id, c.id]], e.target.checked))}
                             onKeyDown={(e) => move(e, ri, ci)}
                           />
-                          {h ? (
-                            <span className={`text-muted-foreground max-w-[9rem] truncate font-mono text-[10px] leading-tight ${change === 'off' ? 'line-through' : ''}`}>{h.code}</span>
-                          ) : (
-                            isOn && <span className="text-primary text-[10px] font-medium leading-tight">new</span>
-                          )}
-                          {change === 'off' && <span className="text-[10px] font-medium leading-tight text-red-400">switch off</span>}
-                          {change === 'on' && <span className="text-primary text-[10px] font-medium leading-tight">switch on</span>}
-                          {h && !h.isActive && !change && <span className="text-[10px] font-medium leading-tight">off</span>}
+                          {isOn && <span className="text-primary text-[10px] font-medium leading-tight">new</span>}
                         </label>
-                        {h && onDelete && !readOnly && (
-                          confirming === h.id ? (
-                            <div className="mt-0.5 flex items-center justify-center gap-1 text-[10px]">
-                              <span className="text-red-400">Delete?</span>
-                              <button type="button" className="font-medium text-red-400 hover:underline" disabled={deleting} onClick={() => void remove(h)}>
-                                {deleting ? '…' : 'Yes'}
-                              </button>
-                              <button type="button" className="text-muted-foreground hover:underline" disabled={deleting} onClick={() => setConfirming(null)}>
-                                No
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              className="text-muted-foreground mt-0.5 block w-full hover:text-red-400"
-                              title={`Delete ${h.code} for good (this item only; only if never used)`}
-                              aria-label={`Delete ${h.code}`}
-                              onClick={() => {
-                                setRefused(null)
-                                setConfirming(h.id)
-                              }}
-                            >
-                              <Trash2 size={11} className="mx-auto" />
-                            </button>
-                          )
-                        )}
                       </td>
                     )
                   })}
@@ -469,20 +423,159 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
           </button>
         )}
       </div>
-      {refused && (
-        <p className="flex items-start gap-1.5 text-xs text-red-400" role="alert">
-          <AlertCircle size={13} className="mt-px shrink-0" /> {refused}
-        </p>
-      )}
       {fresh.length > 0 && (
         <p className="text-muted-foreground text-xs">
           New: <span className="text-primary font-mono">{named(fresh.map((f) => f.code))}</span>
         </p>
       )}
-      {offs.length > 0 && (
-        <p className="text-muted-foreground text-xs">
-          Switched off on save (stock and history stay): <span className="font-mono text-red-400">{codesOf(offs)}</span>
-        </p>
+      {showHas && variants.length > 0 && (
+        <HeldList rowP={rowP} colP={colP} variants={variants} value={value} onChange={onChange} readOnly={readOnly} toggleHeld={toggleHeld} onDelete={onDelete} />
+      )}
+    </div>
+  )
+}
+
+/**
+ * The variants an item has, under its grid (3 Dec 2026): one row each, with
+ * Switch off / Switch on (done on Save; stock and history stay) and, for an
+ * Admin, Delete for good — asked in a window first, and refused by the server
+ * for one ever used. The colour and size stay in Masters → Parameters.
+ */
+function HeldList({
+  rowP,
+  colP,
+  variants,
+  value,
+  onChange,
+  readOnly,
+  toggleHeld,
+  onDelete,
+}: {
+  rowP: Parameter
+  colP: Parameter
+  variants: HeldVariant[]
+  value: VariantChanges
+  onChange: (next: VariantChanges) => void
+  readOnly: boolean
+  toggleHeld: (v: HeldVariant) => void
+  onDelete?: (v: HeldVariant) => Promise<string | null>
+}) {
+  const [asking, setAsking] = useState<HeldVariant | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [refused, setRefused] = useState<string | null>(null)
+  const sorted = [...variants].sort((a, b) => a.code.localeCompare(b.code))
+
+  const remove = async () => {
+    if (!asking || !onDelete) return
+    setDeleting(true)
+    setRefused(null)
+    const why = await onDelete(asking)
+    setDeleting(false)
+    if (why) {
+      setRefused(why)
+      return
+    }
+    // Gone: nothing is left to switch off or on for it.
+    onChange({ ...value, off: value.off.filter((x) => x !== asking.id), on: value.on.filter((x) => x !== asking.id) })
+    setAsking(null)
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <p className="text-muted-foreground text-xs font-semibold uppercase tracking-wide">Its variants</p>
+      <div className="border-border overflow-x-auto rounded-lg border">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>{rowP.name}</th>
+              <th>{colP.name}</th>
+              <th>Status</th>
+              {!readOnly && <th className="text-right">Actions</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((v) => {
+              const change = changeOf(v, value)
+              const status = change === 'off' ? 'Switches off on save' : change === 'on' ? 'Switches on on save' : v.isActive ? 'Active' : 'Switched off'
+              return (
+                <tr key={v.id} className={v.isActive && change !== 'off' ? undefined : 'opacity-60'}>
+                  <td className="whitespace-nowrap font-mono text-xs">{v.code}</td>
+                  <td className="whitespace-nowrap">{v.values[rowP.id]?.name ?? '—'}</td>
+                  <td className="whitespace-nowrap">{v.values[colP.id]?.name ?? '—'}</td>
+                  <td className={`whitespace-nowrap text-xs ${change === 'off' ? 'text-red-400' : change === 'on' ? 'text-primary' : ''}`}>{status}</td>
+                  {!readOnly && (
+                    <td className="whitespace-nowrap text-right">
+                      <button
+                        type="button"
+                        className="btn-ghost h-7 gap-1 px-2 text-xs"
+                        onClick={() => toggleHeld(v)}
+                        title={change ? 'Undo' : v.isActive ? `Switch ${v.code} off when you save: no longer offered; its stock and history stay` : `Switch ${v.code} back on when you save`}
+                      >
+                        {change ? (
+                          <>
+                            <RotateCcw size={12} /> Undo
+                          </>
+                        ) : v.isActive ? (
+                          <>
+                            <Ban size={12} /> Switch off
+                          </>
+                        ) : (
+                          <>
+                            <RotateCcw size={12} /> Switch on
+                          </>
+                        )}
+                      </button>
+                      {onDelete && (
+                        <button
+                          type="button"
+                          className="btn-ghost h-7 gap-1 px-2 text-xs text-red-400"
+                          onClick={() => {
+                            setRefused(null)
+                            setAsking(v)
+                          }}
+                          title={`Delete ${v.code} for good`}
+                        >
+                          <Trash2 size={12} /> Delete
+                        </button>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+      {asking && (
+        <FormFrame
+          icon={Trash2}
+          title="Delete variant"
+          subtitle={asking.code}
+          width="max-w-md"
+          layer="z-[60]"
+          busy={deleting}
+          error={refused}
+          onClose={() => setAsking(null)}
+          primaryInHeader={false}
+          primary={
+            <button type="button" className="btn-danger" onClick={() => void remove()} disabled={deleting}>
+              {deleting ? <Loader2 size={15} className="animate-spin" /> : <Trash2 size={15} />} Delete
+            </button>
+          }
+          footer={
+            <button type="button" className="btn-secondary" onClick={() => setAsking(null)} disabled={deleting}>
+              Cancel
+            </button>
+          }
+        >
+          <p className="text-sm">
+            Delete <span className="font-mono font-medium">{asking.code}</span> ({asking.values[rowP.id]?.name} · {asking.values[colP.id]?.name}) from this item for good?
+          </p>
+          <p className="text-muted-foreground text-sm">
+            {asking.values[rowP.id]?.name} and {asking.values[colP.id]?.name} stay in Masters → Parameters for other items. A variant that has stock, documents or a BOM can’t be deleted — switch it off instead.
+          </p>
+        </FormFrame>
       )}
     </div>
   )
