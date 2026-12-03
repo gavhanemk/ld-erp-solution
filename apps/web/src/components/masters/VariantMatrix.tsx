@@ -297,14 +297,19 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
     return { ...base, off, on: onIds }
   }
 
-  // A chip is ticked while its colour (or size) is on the grid with a cell ticked, or has no other side to tick yet.
-  const rowTicked = (r: string) => rowIds.includes(r) && (!cols.length || cols.some((c) => cellOn(r, c.id)))
-  const colTicked = (c: string) => colIds.includes(c) && (!rows.length || rows.some((r) => cellOn(r.id, c)))
+  /**
+   * Picked: on the grid. A new colour (or size) is picked with its boxes empty
+   * (3 Dec 2026, the owner: "when user added only colour then only colour
+   * should get added in matrix, then user will select sizes"); one with
+   * variants made reads as unpicked once all of them are (to be) switched off.
+   */
+  const rowTicked = (r: string) => rowIds.includes(r) && (!heldRows.has(r) || !cols.length || cols.some((c) => cellOn(r, c.id)))
+  const colTicked = (c: string) => colIds.includes(c) && (!heldCols.has(c) || !rows.length || rows.some((r) => cellOn(r.id, c)))
 
   /**
-   * A colour ticked: on the grid, with a new variant in every size ticked and
-   * its own variants switched back on. Unticked: its new cells untaken and its
-   * own variants switched off on Save.
+   * A colour picked: on the grid with its boxes empty, to tick the sizes it
+   * comes in; its own variants, if it has any, switched back on. Unpicked: its
+   * new boxes untaken and its own variants switched off on Save.
    */
   const toggleRow = (r: string) => {
     if (readOnly) return
@@ -317,7 +322,7 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
       return
     }
     setRowIds((ids) => (ids.includes(r) ? ids : [...ids, r]))
-    onChange(withHeld(withCells(value, cols.filter((c) => colTicked(c.id)).map((c) => [r, c.id]), true), every, true))
+    if (heldRows.has(r)) onChange(withHeld(value, every, true))
   }
   /** A size ticked or unticked, the same way. */
   const toggleCol = (c: string) => {
@@ -330,7 +335,7 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
       return
     }
     setColIds((ids) => (ids.includes(c) ? ids : [...ids, c]))
-    onChange(withHeld(withCells(value, rows.filter((r) => rowTicked(r.id)).map((r) => [r.id, c]), true), every, true))
+    if (heldCols.has(c)) onChange(withHeld(value, every, true))
   }
 
   // ← → ↑ ↓ move between the cells; Space ticks (the box's own).
@@ -365,7 +370,6 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
           onAdded={(v) => {
             added(rowP, v)
             setRowIds((ids) => (ids.includes(v.id) ? ids : [...ids, v.id]))
-            onChange(withCells(value, cols.filter((c) => colTicked(c.id)).map((c) => [v.id, c.id]), true))
           }}
         />
         <ValuePicker
@@ -379,7 +383,6 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
           onAdded={(v) => {
             added(colP, v)
             setColIds((ids) => (ids.includes(v.id) ? ids : [...ids, v.id]))
-            onChange(withCells(value, rows.filter((r) => rowTicked(r.id)).map((r) => [r.id, v.id]), true))
           }}
         />
       </div>
@@ -480,6 +483,14 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
           Pick the {lower(rowP)}s and {lower(colP)}s it comes in above.
         </p>
       )}
+      {!readOnly && rows.length > 0 && cols.length > 0 && (() => {
+        const bare = rows.filter((r) => !heldRows.has(r.id) && !cols.some((c) => cellOn(r.id, c.id))).map((r) => r.name)
+        return bare.length ? (
+          <p className="text-xs text-amber-500">
+            Tick the {lower(colP)}s {named(bare)} {bare.length === 1 ? 'comes' : 'come'} in — nothing is made for {bare.length === 1 ? 'it' : 'them'} until a box is ticked.
+          </p>
+        ) : null
+      })()}
       {fresh.length > 0 && (
         <p className="text-muted-foreground text-xs">
           New on save: <span className="text-primary font-mono">{named(fresh.map((f) => f.code))}</span>
