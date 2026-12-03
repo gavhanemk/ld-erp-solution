@@ -36,7 +36,6 @@ export function VariantExtend({
 }) {
   if (!unused.length || !variants.length) return null
   const n = variants.length
-  const them = n === 1 ? 'it' : 'them'
   const renamed = variants
     .map((v) => ({ from: v.code, to: extended.find((x) => x.id === v.id)?.code ?? v.code }))
     .filter((r) => r.from !== r.to)
@@ -49,8 +48,7 @@ export function VariantExtend({
           return (
             <div key={p.id} className="border-border space-y-2 rounded-lg border border-dashed p-3 text-sm">
               <p>
-                Its {n} {n === 1 ? 'variant has' : 'variants have'} no {word} yet. To add {word}s, first pick the {word} {n === 1 ? 'it is' : 'they are'}:
-                {' '}{them} keep{n === 1 ? 's' : ''} {n === 1 ? 'its' : 'their'} stock and history, and new {word}s can then be ticked beside {them}.
+                Its {n} {n === 1 ? 'variant has' : 'variants have'} no {word} yet. Pick the {word} {n === 1 ? 'it is' : 'they are'} to start adding {word}s.
               </p>
               {!readOnly && (
                 <div className="flex flex-wrap items-center gap-2">
@@ -78,14 +76,12 @@ export function VariantExtend({
         return (
           <div key={p.id} className="border-primary/30 bg-primary/5 flex items-start justify-between gap-3 rounded-lg border p-3 text-sm">
             <p>
-              Its {n === 1 ? 'variant is' : `${n} variants are`} <span className="font-medium">{name}</span>: {n === 1 ? 'it is' : 'they are'} given that {word}{' '}
-              {madeWhen}
+              Existing {n === 1 ? 'variant is' : 'variants are'} <span className="font-medium">{name}</span>
               {renamed.length > 0 && (
-                <>
-                  {' '}— {named(renamed.map((r) => `${r.from} → ${r.to}`), PREVIEW_CODES)}
-                </>
+                <span className="text-muted-foreground">
+                  {' '}— {named(renamed.map((r) => r.to), PREVIEW_CODES)}
+                </span>
               )}
-              . Tick other {word}s on the grid below.
             </p>
             {!readOnly && (
               <button
