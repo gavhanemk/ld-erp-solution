@@ -189,6 +189,22 @@ const placeOf = (it: ItemOption) => {
   if (!c) return { main: '', sub: '' }
   return c.parentId || c.parent ? { main: c.parent?.id ?? c.parentId ?? '', sub: c.id } : { main: c.id, sub: '' }
 }
+/** "Raw Materials › Fabric": an item's main category and sub-category, for its group and caption. */
+const categoryPath = (it: ItemOption) => {
+  const c = it.category
+  if (!c) return 'No category'
+  return c.parent ? `${c.parent.name} › ${c.name}` : c.name
+}
+
+/** Items under their category headings, the headings in name order. */
+function groupByCategory(list: ItemOption[]): Array<[string, ItemOption[]]> {
+  const m = new Map<string, ItemOption[]>()
+  for (const it of list) {
+    const path = categoryPath(it)
+    m.set(path, [...(m.get(path) ?? []), it])
+  }
+  return [...m.entries()].sort(([a], [b]) => a.localeCompare(b))
+}
 const fmt = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 3 })
 const num = (v: string) => Number(v) || 0
 
@@ -470,39 +486,13 @@ export function CustomerMaterialDialog({
     }
   }
 
-  /** Main categories that have at least one item. */
-  const mainCategories = useMemo(() => {
-    const m = new Map<string, string>()
-    for (const it of items) {
-      const c = it.category
-      if (!c) continue
-      const main = c.parent ?? (c.parentId ? null : c)
-      if (main) m.set(main.id, main.name)
-    }
-    return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
-  }, [items])
-
-  /** Sub-categories under a main category that have items. */
-  const subCategoriesOf = (mainId: string) => {
-    const m = new Map<string, string>()
-    for (const it of items) {
-      const c = it.category
-      if (c && (c.parent?.id ?? c.parentId) === mainId) m.set(c.id, c.name)
-    }
-    return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
-  }
-
   /**
-   * Items matching the line's category and sub-category, where chosen: plain
-   * items and parents, not each variant — a parent's colours are its rows.
-   * (A variant already on the line stays offered, should its parent be off.)
+   * The items a line offers: plain items and parents, not each variant — a
+   * parent's colours are its rows. (A variant already on the line stays
+   * offered, should its parent be off.) Every category: the one search box
+   * finds by category too.
    */
-  const itemsFor = (x: Entry) =>
-    items.filter((it) => {
-      if (it.parentItemId && it.id !== x.itemId) return false
-      const p = placeOf(it)
-      return (!x.categoryId || p.main === x.categoryId) && (!x.subCategoryId || p.sub === x.subCategoryId)
-    })
+  const itemsFor = (x: Entry) => items.filter((it) => !it.parentItemId || it.id === x.itemId)
 
   /**
    * What stops the receipt being saved, said with the screen's own line
@@ -901,7 +891,6 @@ export function CustomerMaterialDialog({
                   {entries.map((x, e) => {
                     const n = e + 1
                     const item = items.find((it) => it.id === x.itemId)
-                    const subs = x.categoryId ? subCategoriesOf(x.categoryId) : []
                     const choices = itemsFor(x)
                     const vs = x.group ? variantsOf(x.itemId) : []
                     // What a row picks: "colour", "size", or "colour / size" when the variants have both.
@@ -910,55 +899,14 @@ export function CustomerMaterialDialog({
                     const rowWord = hasColour && hasSize ? 'colour / size' : hasSize ? 'size' : 'colour'
 
                     const picker = (
-                      /* Category and sub-category narrow the item list, as on the old form. */
+                      /*
+                       * One search box for the item (3 Dec 2026): it finds by code, name
+                       * or category, the list grouped under each category; the chosen
+                       * item's category is shown under it.
+                       */
                       <td>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <SmartSelect
-                            className="form-input h-8 text-[13px]"
-                            value={x.categoryId}
-                            onChange={(ev) => {
-                              const categoryId = ev.target.value
-                              const keep = item && (!categoryId || placeOf(item).main === categoryId)
-                              if (keep) setEntry(e, { categoryId, subCategoryId: '' })
-                              else {
-                                setEntry(e, { categoryId, subCategoryId: '' })
-                                pickItem(e, '')
-                              }
-                            }}
-                            disabled={loadingLists}
-                            aria-label={`Category on line ${n}`}
-                          >
-                            <option value="">All categories</option>
-                            {mainCategories.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.name}
-                              </option>
-                            ))}
-                          </SmartSelect>
-                          <SmartSelect
-                            className="form-input h-8 text-[13px]"
-                            value={x.subCategoryId}
-                            onChange={(ev) => {
-                              const subCategoryId = ev.target.value
-                              const keep = item && (!subCategoryId || placeOf(item).sub === subCategoryId)
-                              setEntry(e, { subCategoryId })
-                              if (!keep) pickItem(e, '')
-                            }}
-                            disabled={!x.categoryId || subs.length === 0}
-                            aria-label={`Sub-category on line ${n}`}
-                          >
-                            <option value="">
-                              {!x.categoryId ? 'Sub-category' : subs.length ? 'All sub-categories' : 'No sub-categories'}
-                            </option>
-                            {subs.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.name}
-                              </option>
-                            ))}
-                          </SmartSelect>
-                        </div>
                         <SmartSelect
-                          className="form-input mt-1.5 h-9"
+                          className="form-input h-9"
                           value={x.itemId}
                           onChange={(ev) => {
                             const picked = items.find((it) => it.id === ev.target.value)
@@ -968,18 +916,23 @@ export function CustomerMaterialDialog({
                           disabled={loadingLists}
                           aria-label={`Item on line ${n}`}
                         >
-                          <option value="">Choose an item… ({choices.length})</option>
-                          {choices.map((it) => {
-                            const its = variantsOf(it.id)
-                            return (
-                              <option key={it.id} value={it.id} data-sub={its.length ? `${comesIn(its)} — a row each` : itemShade(it) || undefined}>
-                                {it.code ? `${it.code} · ` : ''}
-                                {it.name}
-                                {its.length ? ` · ${comesIn(its)}` : ''}
-                              </option>
-                            )
-                          })}
+                          <option value="">Search an item by code, name or category… ({choices.length})</option>
+                          {groupByCategory(choices).map(([path, its]) => (
+                            <optgroup key={path} label={path}>
+                              {its.map((it) => {
+                                const vs = variantsOf(it.id)
+                                return (
+                                  <option key={it.id} value={it.id} data-sub={vs.length ? `${comesIn(vs)} — a row each` : itemShade(it) || undefined}>
+                                    {it.code ? `${it.code} · ` : ''}
+                                    {it.name}
+                                    {vs.length ? ` · ${comesIn(vs)}` : ''}
+                                  </option>
+                                )
+                              })}
+                            </optgroup>
+                          ))}
                         </SmartSelect>
+                        {item && <p className="text-muted-foreground mt-1 truncate text-[11px]">{categoryPath(item)}</p>}
                       </td>
                     )
 
