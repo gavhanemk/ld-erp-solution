@@ -1,6 +1,5 @@
 'use client'
 
-import { Plus, X } from 'lucide-react'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { named, PREVIEW_CODES, type HeldVariant, type Parameter } from '@/components/masters/variantCombos'
 
@@ -39,65 +38,42 @@ export function VariantExtend({
   const renamed = variants
     .map((v) => ({ from: v.code, to: extended.find((x) => x.id === v.id)?.code ?? v.code }))
     .filter((r) => r.from !== r.to)
+  // A plain field like the form's others (3 Dec 2026): the value they are, or not set yet.
   return (
-    <div className="space-y-2">
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
       {unused.map((p) => {
         const word = p.name.toLowerCase()
         const picked = value[p.id] ?? ''
-        if (!picked) {
-          return (
-            <div key={p.id} className="border-border space-y-2 rounded-lg border border-dashed p-3 text-sm">
-              <p>
-                Its {n} {n === 1 ? 'variant has' : 'variants have'} no {word} yet. Pick the {word} {n === 1 ? 'it is' : 'they are'} to start adding {word}s.
-              </p>
-              {!readOnly && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <Plus size={14} className="text-primary shrink-0" />
-                  <SmartSelect
-                    className="form-input h-9 w-56 px-2 py-0 text-sm"
-                    aria-label={`The ${word} its variants are`}
-                    value=""
-                    onChange={(e) => e.target.value && onChange({ ...value, [p.id]: e.target.value })}
-                  >
-                    <option value="">Add {word} — {n === 1 ? 'it is' : 'they are'}…</option>
-                    {p.values.map((x) => (
-                      <option key={x.id} value={x.id}>
-                        {x.name}
-                      </option>
-                    ))}
-                  </SmartSelect>
-                  {!p.values.length && <span className="text-muted-foreground text-xs">No {word}s in Masters → Parameters yet.</span>}
-                </div>
-              )}
-            </div>
-          )
-        }
-        const name = p.values.find((x) => x.id === picked)?.name ?? picked
+        const id = `extend-${p.id}`
         return (
-          <div key={p.id} className="border-primary/30 bg-primary/5 flex items-start justify-between gap-3 rounded-lg border p-3 text-sm">
-            <p>
-              Existing {n === 1 ? 'variant is' : 'variants are'} <span className="font-medium">{name}</span>
-              {renamed.length > 0 && (
-                <span className="text-muted-foreground">
-                  {' '}— {named(renamed.map((r) => r.to), PREVIEW_CODES)}
-                </span>
-              )}
+          <div key={p.id}>
+            <label className="form-label" htmlFor={id}>
+              {p.name} of its {n} existing {n === 1 ? 'variant' : 'variants'}
+            </label>
+            <SmartSelect
+              id={id}
+              className="form-input"
+              value={picked}
+              disabled={readOnly}
+              onChange={(e) => {
+                const next = { ...value }
+                if (e.target.value) next[p.id] = e.target.value
+                else delete next[p.id]
+                onChange(next)
+              }}
+            >
+              <option value="">Not set</option>
+              {p.values.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name}
+                </option>
+              ))}
+            </SmartSelect>
+            <p className="form-help">
+              {picked
+                ? `${madeWhen === 'when you save' ? 'On save' : 'When saved'} they become ${named(renamed.map((r) => r.to), PREVIEW_CODES) || 'coded with it'}.`
+                : `They have no ${word} yet. Set it to add more ${word}s.`}
             </p>
-            {!readOnly && (
-              <button
-                type="button"
-                className="text-muted-foreground hover:text-foreground shrink-0"
-                title={`Don’t add ${word}`}
-                aria-label={`Don’t add ${word}`}
-                onClick={() => {
-                  const next = { ...value }
-                  delete next[p.id]
-                  onChange(next)
-                }}
-              >
-                <X size={15} />
-              </button>
-            )}
           </div>
         )
       })}
