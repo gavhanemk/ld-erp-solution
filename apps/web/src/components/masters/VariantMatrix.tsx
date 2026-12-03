@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Ban, Check, Loader2, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { AlertCircle, Ban, Check, ChevronDown, Loader2, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { api, apiErrorMessage } from '@/lib/api'
 import {
@@ -324,25 +324,65 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
 
   return (
     <div className="border-border space-y-3 rounded-lg border p-3" role="group" aria-label={`${rowP.name} × ${colP.name}`}>
-      <ValueChips parameter={rowP} values={lists[rowP.id] ?? []} isTicked={rowTicked} onToggle={toggleRow} readOnly={readOnly} mayAdd={mayAddValues} onAdded={(v) => {
-        added(rowP, v)
-        setRowIds((ids) => (ids.includes(v.id) ? ids : [...ids, v.id]))
-        onChange(withCells(value, cols.filter((c) => colTicked(c.id)).map((c) => [v.id, c.id]), true))
-      }} />
-      <ValueChips parameter={colP} values={lists[colP.id] ?? []} isTicked={colTicked} onToggle={toggleCol} readOnly={readOnly} mayAdd={mayAddValues} onAdded={(v) => {
-        added(colP, v)
-        setColIds((ids) => (ids.includes(v.id) ? ids : [...ids, v.id]))
-        onChange(withCells(value, rows.filter((r) => rowTicked(r.id)).map((r) => [r.id, v.id]), true))
-      }} />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <ValuePicker
+          parameter={rowP}
+          values={lists[rowP.id] ?? []}
+          isTicked={rowTicked}
+          isLocked={(id) => heldRows.has(id)}
+          onToggle={toggleRow}
+          readOnly={readOnly}
+          mayAdd={mayAddValues}
+          onAdded={(v) => {
+            added(rowP, v)
+            setRowIds((ids) => (ids.includes(v.id) ? ids : [...ids, v.id]))
+            onChange(withCells(value, cols.filter((c) => colTicked(c.id)).map((c) => [v.id, c.id]), true))
+          }}
+        />
+        <ValuePicker
+          parameter={colP}
+          values={lists[colP.id] ?? []}
+          isTicked={colTicked}
+          isLocked={(id) => heldCols.has(id)}
+          onToggle={toggleCol}
+          readOnly={readOnly}
+          mayAdd={mayAddValues}
+          onAdded={(v) => {
+            added(colP, v)
+            setColIds((ids) => (ids.includes(v.id) ? ids : [...ids, v.id]))
+            onChange(withCells(value, rows.filter((r) => rowTicked(r.id)).map((r) => [r.id, v.id]), true))
+          }}
+        />
+      </div>
 
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-muted-foreground text-xs font-semibold uppercase tracking-wide">Combinations</p>
+        <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 text-xs" aria-live="polite">
+          <span className="tabular-nums">
+            {variants.length} made · {fresh.length} new on save
+            {offs.length ? ` · ${offs.length} to switch off` : ''}
+            {ons.length ? ` · ${ons.length} to switch on` : ''}
+          </span>
+          {changed && !readOnly && (
+            <button
+              type="button"
+              className="text-primary hover:underline"
+              onClick={() => onChange({ ...NO_CHANGES, ...(value.extend ? { extend: value.extend } : {}) })}
+              title="Undo every tick and untick made here"
+            >
+              Undo changes
+            </button>
+          )}
+        </div>
+      </div>
       {rows.length > 0 && cols.length > 0 ? (
-        // The grid scrolls in its own box on a narrow screen; the page never does.
-        <div className="border-border max-w-full overflow-x-auto rounded-lg border">
-          <table ref={table} className="text-sm" aria-label={`${rowP.name} × ${colP.name}`}>
-            <thead>
-              <tr className="bg-muted/40">
+        // Scrolls in its own box, both ways, under a header that stays; the page never does.
+        <div className="border-border max-h-[19rem] max-w-full overflow-auto rounded-lg border">
+          <table ref={table} className="w-full text-sm" aria-label={`${rowP.name} × ${colP.name}`}>
+            <thead className="bg-muted sticky top-0 z-10">
+              <tr>
                 <th scope="col" className="text-muted-foreground px-3 py-2 text-left text-xs font-medium">
-                  {rowP.name} / {colP.name}
+                  {rowP.name}
                 </th>
                 {cols.map((c) => (
                   <th key={c.id} scope="col" className="border-border text-foreground min-w-[5.5rem] whitespace-nowrap border-l px-2 py-2 text-center text-sm font-medium">
@@ -403,29 +443,13 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
           </table>
         </div>
       ) : (
-        <p className="text-muted-foreground text-sm">Tick the {lower(rowP)}s and {lower(colP)}s it comes in.</p>
+        <p className="border-border text-muted-foreground rounded-lg border border-dashed px-3 py-4 text-center text-sm">
+          Pick the {lower(rowP)}s and {lower(colP)}s it comes in above.
+        </p>
       )}
-
-      <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" aria-live="polite">
-        <span className="tabular-nums">
-          {variants.length} made · {fresh.length} new on save
-          {offs.length ? ` · ${offs.length} to switch off` : ''}
-          {ons.length ? ` · ${ons.length} to switch on` : ''}
-        </span>
-        {changed && !readOnly && (
-          <button
-            type="button"
-            className="text-primary hover:underline"
-            onClick={() => onChange({ ...NO_CHANGES, ...(value.extend ? { extend: value.extend } : {}) })}
-            title="Undo every tick and untick made here"
-          >
-            Undo changes
-          </button>
-        )}
-      </div>
       {fresh.length > 0 && (
         <p className="text-muted-foreground text-xs">
-          New: <span className="text-primary font-mono">{named(fresh.map((f) => f.code))}</span>
+          New on save: <span className="text-primary font-mono">{named(fresh.map((f) => f.code))}</span>
         </p>
       )}
       {showHas && variants.length > 0 && (
@@ -463,7 +487,11 @@ function HeldList({
   const [asking, setAsking] = useState<HeldVariant | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [refused, setRefused] = useState<string | null>(null)
-  const sorted = [...variants].sort((a, b) => a.code.localeCompare(b.code))
+  const [query, setQuery] = useState('')
+  const q = query.trim().toLowerCase()
+  const sorted = [...variants]
+    .sort((a, b) => a.code.localeCompare(b.code))
+    .filter((v) => !q || [v.code, v.values[rowP.id]?.name, v.values[colP.id]?.name].some((x) => (x ?? '').toLowerCase().includes(q)))
 
   const remove = async () => {
     if (!asking || !onDelete) return
@@ -482,10 +510,26 @@ function HeldList({
 
   return (
     <div className="space-y-1.5">
-      <p className="text-muted-foreground text-xs font-semibold uppercase tracking-wide">Its variants</p>
-      <div className="border-border overflow-x-auto rounded-lg border">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-muted-foreground text-xs font-semibold uppercase tracking-wide">
+          Its variants <span className="font-normal normal-case tracking-normal">({variants.length})</span>
+        </p>
+        {variants.length > 6 && (
+          <div className="relative w-full sm:w-64">
+            <Search size={13} className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={`Search code, ${lower(rowP)} or ${lower(colP)}…`}
+              aria-label="Search its variants"
+              className="form-input h-9 py-0 pl-8 text-sm"
+            />
+          </div>
+        )}
+      </div>
+      <div className="border-border max-h-[18rem] overflow-auto rounded-lg border">
         <table className="data-table">
-          <thead>
+          <thead className="bg-muted sticky top-0 z-10">
             <tr>
               <th>Code</th>
               <th>{rowP.name}</th>
@@ -495,6 +539,13 @@ function HeldList({
             </tr>
           </thead>
           <tbody>
+            {sorted.length === 0 && (
+              <tr>
+                <td colSpan={readOnly ? 4 : 5} className="text-muted-foreground py-6 text-center text-sm">
+                  No variant matches “{query}”.
+                </td>
+              </tr>
+            )}
             {sorted.map((v) => {
               const change = changeOf(v, value)
               const status = change === 'off' ? 'Switches off on save' : change === 'on' ? 'Switches on on save' : v.isActive ? 'Active' : 'Switched off'
@@ -581,11 +632,18 @@ function HeldList({
   )
 }
 
-/** One parameter's values as chips: ticked ones are on the grid; "+ New" adds one to the Parameter Master. */
-function ValueChips({
+/**
+ * One parameter's values as a form field (3 Dec 2026, the owner: "when there
+ * are more than 50 colours the page will look a mess"): the ones picked as
+ * tags in the box; the box opens a list to search and tick, picked ones at the
+ * top, with "+ New" at its foot. A value with variants already made is fixed
+ * here: those are switched off or deleted in the list of its variants.
+ */
+function ValuePicker({
   parameter,
   values,
   isTicked,
+  isLocked,
   onToggle,
   readOnly,
   mayAdd,
@@ -594,56 +652,157 @@ function ValueChips({
   parameter: Parameter
   values: Value[]
   isTicked: (id: string) => boolean
+  isLocked: (id: string) => boolean
   onToggle: (id: string) => void
   readOnly: boolean
   mayAdd: boolean
   onAdded: (v: Value) => void
 }) {
-  const [adding, setAdding] = useState(false)
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [adding, setAdding] = useState<string | null>(null)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const away = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', away)
+    return () => document.removeEventListener('mousedown', away)
+  }, [open])
   const word = lower(parameter)
+  const picked = values.filter((v) => isTicked(v.id))
+  const q = query.trim().toLowerCase()
+  const shown = values.filter((v) => !q || v.name.toLowerCase().includes(q) || v.code.toLowerCase().includes(q))
+  // The picked ones first, so they are easy to find and untick.
+  const ordered = [...shown.filter((v) => isTicked(v.id)), ...shown.filter((v) => !isTicked(v.id))]
+  const TAGS = 6
+  const close = (e: React.KeyboardEvent) => {
+    if (e.key !== 'Escape') return
+    // Only the list closes, never the window it sits in.
+    e.stopPropagation()
+    setOpen(false)
+  }
+
   return (
-    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-3">
-      <p className="text-muted-foreground w-16 shrink-0 pt-1.5 text-xs font-semibold uppercase tracking-wide">{parameter.name}s</p>
-      <div className="min-w-0 flex-1 space-y-2">
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label={`${parameter.name}s`}>
-          {values.map((v) => {
-            const on = isTicked(v.id)
-            return (
+    <div ref={box} className="relative">
+      <p className="form-label">{parameter.name}s</p>
+      <div
+        role="button"
+        tabIndex={readOnly ? -1 : 0}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`${parameter.name}s: ${picked.map((v) => v.name).join(', ') || 'none picked'}`}
+        onClick={() => !readOnly && setOpen((o) => !o)}
+        onKeyDown={(e) => {
+          if (readOnly) return
+          if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+            e.preventDefault()
+            setOpen(true)
+          }
+          close(e)
+        }}
+        className={`form-input relative flex min-h-[2.625rem] flex-wrap items-center gap-1.5 py-1.5 pr-9 ${readOnly ? 'cursor-default' : 'cursor-pointer'}`}
+      >
+        {picked.length === 0 && <span className="text-muted-foreground">Pick {word}s…</span>}
+        {picked.slice(0, TAGS).map((v) => (
+          <span key={v.id} className="border-primary/30 bg-primary/10 text-foreground inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs">
+            {v.name}
+            {!readOnly && !isLocked(v.id) && (
               <button
-                key={v.id}
                 type="button"
-                aria-pressed={on}
-                aria-disabled={readOnly || undefined}
-                onClick={() => onToggle(v.id)}
-                title={on ? `Untick ${v.name}` : `Tick ${v.name}`}
-                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm transition-colors ${
-                  on ? 'border-primary bg-primary/10 text-foreground' : 'border-border text-muted-foreground hover:border-primary/40'
-                }`}
+                aria-label={`Remove ${v.name}`}
+                title={`Remove ${v.name} from this item`}
+                className="text-muted-foreground hover:text-foreground"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onToggle(v.id)
+                }}
               >
-                {on && <Check size={12} className="text-primary" />}
-                {v.name}
+                <X size={11} />
               </button>
-            )
-          })}
-          {mayAdd && !readOnly && !adding && (
-            <button type="button" className="btn-ghost text-primary h-8 gap-1 px-2 text-xs" onClick={() => setAdding(true)} title={`Add a ${word} to Masters → Parameters`}>
-              <Plus size={12} /> New {word}
-            </button>
-          )}
-          {values.length === 0 && !mayAdd && <p className="text-muted-foreground text-sm">No {word}s in Masters → Parameters yet.</p>}
+            )}
+          </span>
+        ))}
+        {picked.length > TAGS && <span className="text-muted-foreground text-xs">+{picked.length - TAGS} more</span>}
+        <ChevronDown size={15} className="text-muted-foreground pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
+      </div>
+
+      {open && (
+        <div className="bg-popover border-border absolute left-0 right-0 z-30 mt-1 rounded-lg border shadow-lg">
+          <div className="border-border flex items-center gap-2 border-b px-2.5 py-2">
+            <Search size={13} className="text-muted-foreground" />
+            <input
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={close}
+              placeholder={`Search ${values.length} ${word}s…`}
+              aria-label={`Search ${word}s`}
+              className="text-foreground placeholder:text-muted-foreground flex-1 bg-transparent text-sm focus:outline-none"
+            />
+          </div>
+          <ul role="listbox" aria-multiselectable="true" aria-label={`${parameter.name}s`} className="max-h-64 overflow-y-auto p-1">
+            {ordered.map((v) => {
+              const on = isTicked(v.id)
+              const locked = isLocked(v.id)
+              return (
+                <li key={v.id}>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={on}
+                    disabled={locked}
+                    onClick={() => onToggle(v.id)}
+                    title={locked ? `${v.name} has variants made — switch them off or delete them in the list below` : undefined}
+                    className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm ${locked ? 'cursor-default' : 'hover:bg-secondary'}`}
+                  >
+                    <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${on ? 'border-primary bg-primary text-primary-foreground' : 'border-border'} ${locked ? 'opacity-60' : ''}`}>
+                      {on && <Check size={11} />}
+                    </span>
+                    <span className="text-foreground min-w-0 flex-1 truncate">{v.name}</span>
+                    {locked && <span className="text-muted-foreground text-[10px]">made</span>}
+                    <span className="text-muted-foreground font-mono text-[10px]">{v.code}</span>
+                  </button>
+                </li>
+              )
+            })}
+            {ordered.length === 0 && <li className="text-muted-foreground px-2 py-3 text-center text-xs">No {word} matches “{query}”.</li>}
+          </ul>
+          <div className="border-border flex items-center justify-between gap-2 border-t px-2.5 py-1.5">
+            <span className="text-muted-foreground text-[11px]">{picked.length} picked</span>
+            {mayAdd && !readOnly && (
+              <button
+                type="button"
+                className="text-primary flex items-center gap-1 text-xs font-medium hover:underline"
+                onClick={() => {
+                  setAdding(query.trim())
+                  setOpen(false)
+                }}
+              >
+                <Plus size={12} /> New {word}
+                {query.trim() ? ` “${query.trim()}”` : ''}
+              </button>
+            )}
+          </div>
         </div>
-        {adding && (
+      )}
+
+      {adding !== null && (
+        <div className="mt-2">
           <NewValueBox
             parameter={parameter}
+            initialName={adding}
             onAdded={(v) => {
               onAdded(v)
-              setAdding(false)
+              setAdding(null)
+              setQuery('')
             }}
-            onCancel={() => setAdding(false)}
-            note={`Added to Masters → Parameters, and ticked here.`}
+            onCancel={() => setAdding(null)}
+            note="Added to Masters → Parameters, and picked here."
           />
-        )}
-      </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -844,13 +1003,16 @@ export function NewValueBox({
   onAdded,
   onCancel,
   note,
+  initialName = '',
 }: {
   parameter: Parameter
   onAdded: (v: Value) => void
   onCancel: () => void
   note?: string
+  /** The name searched for, to start with. */
+  initialName?: string
 }) {
-  const [name, setName] = useState('')
+  const [name, setName] = useState(initialName)
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
