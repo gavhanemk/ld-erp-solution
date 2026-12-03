@@ -39,7 +39,7 @@ interface RoutingOption {
   code: string
   name: string
   version: number
-  applies: 'STYLE' | 'CATEGORY' | 'ANY'
+  applies: 'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY'
   category: string | null
   style: { code: string } | null
   problem: string | null
@@ -275,7 +275,7 @@ export function StagesDialog({
       ? `From routing ${flow.mo.routing.code} — ${flow.mo.routing.name} (version ${flow.mo.routing.version}).`
       : null
     : routing
-      ? `${routing.applies === 'STYLE' ? `The routing for style ${routing.style?.code}` : routing.applies === 'CATEGORY' ? `The routing for ${routing.category} styles` : 'A routing for any style'}.`
+      ? `${routing.applies === 'STYLE' ? `The routing for style ${routing.style?.code}` : routing.applies === 'ASSIGNED' ? 'The routing chosen for this style' : routing.applies === 'CATEGORY' ? `The routing for ${routing.category} styles` : 'A routing for any style'}.`
       : null
 
   return (
@@ -319,7 +319,7 @@ export function StagesDialog({
                     key={r.id}
                     value={r.id}
                     disabled={!!r.problem}
-                    data-sub={r.problem ?? `${r.applies === 'STYLE' ? `For style ${r.style?.code}` : r.applies === 'CATEGORY' ? `For every ${r.category} style` : 'For any style'} · ${r.steps.length} stages`}
+                    data-sub={r.problem ?? `${r.applies === 'STYLE' ? `For style ${r.style?.code}` : r.applies === 'ASSIGNED' ? 'Chosen for this style' : r.applies === 'CATEGORY' ? `For every ${r.category} style` : 'For any style'} · ${r.steps.length} stages`}
                   >
                     {r.code} — {r.name}
                   </option>

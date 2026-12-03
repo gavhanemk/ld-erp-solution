@@ -11,6 +11,9 @@ import { createRouting, deleteRouting, bomFabrics, fabricStock, routingInclude, 
 import { similarRoutings } from '../services/routingSimilarity.service'
 import { styleOrderStages } from '../services/styleOrders.service'
 import { routingsByStyle } from '../services/routingOverview.service'
+import { assertAssignable, garmentTypes } from '../services/garmentType.service'
+import * as routingImport from '../services/routingImport.service'
+import { trackedRoutings } from '../services/styleTrack.service'
 import { deletedRoutings, restoreRouting } from '../services/routingRestore.service'
 import { buildTemplate, itemWorkbook, newCounts, planImport, readSheet, runImport } from '../services/itemImport.service'
 import * as categoryImport from '../services/categoryImport.service'
@@ -1418,6 +1421,53 @@ router.get('/styles/next-code', requirePermission(MODULE, 'create'), async (req,
   })
 })
 
+/**
+ * The garment types in use, one per type however it was spelled, with the
+ * routing a style of that type follows. Shaped as a master list, so the Style
+ * form suggests from it.
+ */
+router.get('/garment-types', requirePermission(MODULE, 'view'), async (_req, res) => {
+  const data = await garmentTypes(prisma)
+  res.json({ success: true, data, pagination: { page: 1, limit: data.length, total: data.length, pages: 1 } })
+})
+
+const routingChoice = {
+  id: true,
+  code: true,
+  name: true,
+  styleId: true,
+  category: true,
+  isActive: true,
+  version: true,
+  updatedAt: true,
+  steps: { orderBy: { sequence: 'asc' as const }, select: { operation: { select: { name: true } } } },
+} satisfies Prisma.RoutingSelect
+const choiceOf = (r: Prisma.RoutingGetPayload<{ select: typeof routingChoice }>) => ({
+  id: r.id,
+  code: r.code,
+  name: r.name,
+  category: r.category,
+  isActive: r.isActive,
+  version: r.version,
+  updatedAt: r.updatedAt,
+  steps: r.steps.map((s) => s.operation.name),
+})
+
+/**
+ * The routings the Style form shows: the style's own, and every shared one
+ * (for a garment type, or any style) it could follow. Which one it follows
+ * is worked out on the form as the garment type is typed — own, then the one
+ * chosen, then its garment type's, then any style's (trackedRoutings).
+ */
+router.get('/styles/routing-choices', requirePermission(MODULE, 'view'), async (req, res) => {
+  const styleId = typeof req.query.styleId === 'string' ? req.query.styleId : ''
+  const [own, shared] = await Promise.all([
+    styleId ? prisma.routing.findMany({ where: { styleId, isActive: true }, select: routingChoice, orderBy: { updatedAt: 'desc' } }) : Promise.resolve([]),
+    prisma.routing.findMany({ where: { styleId: null }, select: routingChoice, orderBy: [{ category: 'asc' }, { updatedAt: 'desc' }] }),
+  ])
+  res.json({ success: true, data: { own: own.map(choiceOf), shared: shared.map(choiceOf) } })
+})
+
 router.use(
   '/styles',
   crudRouter({
@@ -1444,6 +1494,8 @@ router.use(
       // Garment, collar, sleeve and fit from Dropdown Lists, and the fabric from
       // Raw Materials → Fabric; a word the style already had may stay (lib/styleLists).
       const data = await resolveStyleFabric(await resolveStyleLists(coloured, before), before)
+      // A routing chosen for the style must be a shared one, in use.
+      if (typeof data.assignedRoutingId === 'string' && data.assignedRoutingId) await assertAssignable(prisma, data.assignedRoutingId)
       if (typeof data.brandId === 'string' && data.brandId) {
         const brand = await prisma.brand.findUnique({ where: { id: data.brandId }, select: { type: true, isActive: true } })
         if (!brand) throw new AppError('That brand is not in the Brands master.', 400, 'BRAND_NOT_FOUND')
@@ -3148,6 +3200,135 @@ router.get('/routings/by-style', requirePermission(MODULE, 'view'), async (req, 
 })
 
 /** Routings deleted and not brought back, from their copies in the audit log. */
+/**
+ * Every production style with the routing it follows and the one chosen for
+ * it, for "Assign to styles" on Routings.
+ */
+router.get('/routings/assignments', requirePermission(MODULE, 'view'), async (_req, res) => {
+  const styles = await prisma.style.findMany({
+    where: { isActive: true, stage: 'PRODUCTION' },
+    select: { id: true, code: true, name: true, category: true, assignedRoutingId: true, assignedRouting: { select: { code: true, name: true, isActive: true } } },
+    orderBy: { code: 'asc' },
+  })
+  const follows = await trackedRoutings(prisma, styles)
+  res.json({
+    success: true,
+    data: styles.map((s) => {
+      const f = follows.get(s.id)
+      return {
+        id: s.id,
+        code: s.code,
+        name: s.name,
+        category: s.category,
+        assignedRoutingId: s.assignedRoutingId,
+        assigned: s.assignedRouting,
+        follows: f ? { id: f.routing.id, code: f.routing.code, name: f.routing.name, applies: f.applies } : null,
+      }
+    }),
+  })
+})
+
+const assignSchema = z.object({
+  /** The shared routing to follow; null clears the choice, so each goes back to its garment type's. */
+  routingId: z.string().min(1).nullable(),
+  styleIds: z.array(z.string().min(1)).min(1, 'Tick at least one style').max(2000),
+})
+
+/** Chooses one shared routing for many styles at once, or clears the choice. */
+router.post('/routings/assign', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const { routingId, styleIds } = assignSchema.parse(req.body)
+  const done = await prisma.$transaction(async (tx) => {
+    const routing = routingId ? await assertAssignable(tx, routingId) : null
+    const before = await tx.style.findMany({ where: { id: { in: styleIds } }, select: { id: true, code: true, assignedRoutingId: true } })
+    if (before.length !== new Set(styleIds).size) throw new AppError('One of the styles is no longer there. Reload and try again.', 400, 'STYLE_NOT_FOUND')
+    const changed = before.filter((s) => s.assignedRoutingId !== (routing?.id ?? null))
+    if (changed.length) await tx.style.updateMany({ where: { id: { in: changed.map((s) => s.id) } }, data: { assignedRoutingId: routing?.id ?? null } })
+    return { routing, changed }
+  })
+  for (const s of done.changed) {
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'UPDATE',
+      entityType: 'Style',
+      entityId: s.id,
+      before: { code: s.code, assignedRoutingId: s.assignedRoutingId },
+      after: { code: s.code, assignedRoutingId: done.routing?.id ?? null },
+    })
+  }
+  const n = done.changed.length
+  res.json({
+    success: true,
+    message: !n
+      ? 'Nothing to change: those styles already follow it.'
+      : done.routing
+        ? `${n} ${n === 1 ? 'style now follows' : 'styles now follow'} ${done.routing.name} (${done.routing.code}). Orders already planned keep their own steps.`
+        : `${n} ${n === 1 ? 'style goes' : 'styles go'} back to ${n === 1 ? 'its' : 'their'} garment type's routing.`,
+  })
+})
+
+// ─── Routings and style choices, in and out of Excel (2 Dec 2026) ───────
+const xlsx = (res: import('express').Response, name: string, buffer: Buffer) => {
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  res.setHeader('Content-Disposition', `attachment; filename="${name}"`)
+  res.send(buffer)
+}
+const routingImportBody = z.object({
+  fileName: z.string().min(1).max(200),
+  file: z.string().min(1, 'Choose a file'),
+  confirm: z.boolean().optional(),
+  /** For each routing or style already there: Update it, or Skip it. */
+  decisions: z.record(z.string().max(300), z.enum(['UPDATE', 'SKIP'])).optional(),
+})
+
+router.get('/routings/import-template', requirePermission(MODULE, 'create'), async (_req, res) => {
+  xlsx(res, 'routings-import-template.xlsx', await routingImport.buildTemplate())
+})
+
+router.get('/routings/export', requirePermission(MODULE, 'view'), async (req, res) => {
+  const ids = typeof req.query.ids === 'string' && req.query.ids ? req.query.ids.split(',') : undefined
+  xlsx(res, 'routings.xlsx', await routingImport.exportRoutings(ids))
+})
+
+router.post('/routings/import', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const { fileName, file, confirm, decisions } = routingImportBody.parse(req.body)
+  const plans = await routingImport.planImport(await routingImport.readSheet(Buffer.from(file, 'base64'), fileName))
+  const count = (s: string) => plans.filter((p) => p.status === s).length
+  const summary = { routings: plans.length, new: count('NEW'), update: count('UPDATE'), skipped: count('SAME'), problems: count('ERROR') }
+  // As every sheet import answers: a row per routing (its first sheet row), "No change" ones marked skipped.
+  if (!confirm) return res.json({ success: true, data: { summary, rows: plans.map((p) => ({ ...routingImport.shown(p), row: p.rows[0], skipped: p.status === 'SAME' })) } })
+  const done = await routingImport.runImport(plans, decisions ?? {}, req.user!.id)
+  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'RoutingImport', entityId: `IMPORT-${Date.now()}`, after: { fileName, ...done } })
+  const parts = [
+    done.made.length ? `${done.made.length} new` : null,
+    done.updated.length ? `${done.updated.length} updated` : null,
+    done.skipped.length ? `${done.skipped.length} skipped` : null,
+  ].filter(Boolean)
+  res.status(201).json({ success: true, message: parts.length ? `Routings: ${parts.join(', ')}.` : 'Nothing to change: every routing is already as the sheet says.', data: done })
+})
+
+router.get('/routings/style-template', requirePermission(MODULE, 'view'), async (req, res) => {
+  const withCurrent = req.query.withCurrent === 'true'
+  xlsx(res, withCurrent ? 'style-routings.xlsx' : 'style-routings-template.xlsx', await routingImport.mappingWorkbook(withCurrent))
+})
+
+router.post('/routings/style-import', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const { fileName, file, confirm, decisions } = routingImportBody.parse(req.body)
+  const plans = await routingImport.planMapping(await routingImport.readMappingSheet(Buffer.from(file, 'base64'), fileName))
+  const count = (s: string) => plans.filter((p) => p.status === s).length
+  const summary = { rows: plans.length, new: count('NEW'), change: count('CHANGE') + count('CLEAR'), skipped: count('SAME'), problems: count('ERROR') }
+  if (!confirm) return res.json({ success: true, data: { summary, rows: plans.map((p) => ({ ...routingImport.shownMapping(p), skipped: p.status === 'SAME' })) } })
+  const done = await routingImport.runMapping(plans, decisions ?? {})
+  for (const p of done.changed) {
+    await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'Style', entityId: p.styleId!, before: { code: p.style, assignedRouting: p.from }, after: { code: p.style, assignedRouting: p.to } })
+  }
+  const n = done.changed.length
+  res.status(201).json({
+    success: true,
+    message: n || done.skipped.length ? `${n} ${n === 1 ? 'style' : 'styles'} updated${done.skipped.length ? `, ${done.skipped.length} skipped` : ''}.` : 'Nothing to change: every style already follows what the sheet says.',
+    data: { changed: n, skipped: done.skipped },
+  })
+})
+
 router.get('/routings/deleted', requirePermission(MODULE, 'view'), async (_req, res) => {
   res.json({ success: true, data: await deletedRoutings(prisma) })
 })

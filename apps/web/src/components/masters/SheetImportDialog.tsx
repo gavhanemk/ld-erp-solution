@@ -36,6 +36,12 @@ export interface SheetImportConfig<R extends SheetRowPlan, S extends SheetSummar
   toDo: (s: S) => string[]
   /** What was made, from the confirmed import's data, for the done view. */
   created: (data: unknown) => Array<{ code?: string; name: string }>
+  /**
+   * Rows that would change something already there ask first: the key their
+   * choice is sent under, or null for a row that needs none. Each is Update
+   * or Skip; Import waits until every one is chosen (routings, 2 Dec 2026).
+   */
+  decide?: (r: R) => string | null
 }
 
 /** A template, fetched with the sign-in token and handed to the browser as a file. */
@@ -92,6 +98,7 @@ export function SheetImportDialog<R extends SheetRowPlan, S extends SheetSummary
   const [summary, setSummary] = useState<S | null>(null)
   const [rows, setRows] = useState<R[]>([])
   const [onlyProblems, setOnlyProblems] = useState(false)
+  const [decisions, setDecisions] = useState<Record<string, 'UPDATE' | 'SKIP'>>({})
   const [done, setDone] = useState<{ message: string; created: Array<{ code?: string; name: string }> } | null>(
     null,
   )
@@ -116,6 +123,7 @@ export function SheetImportDialog<R extends SheetRowPlan, S extends SheetSummary
     setSummary(null)
     setRows([])
     setDone(null)
+    setDecisions({})
     try {
       const data = await asBase64(picked)
       setFile({ name: picked.name, data })
@@ -142,6 +150,7 @@ export function SheetImportDialog<R extends SheetRowPlan, S extends SheetSummary
         fileName: file.name,
         file: file.data,
         confirm: true,
+        ...(config.decide ? { decisions } : {}),
       })
       setDone({ message: res.message, created: config.created(res.data) })
       onImported(res.data)
@@ -153,7 +162,9 @@ export function SheetImportDialog<R extends SheetRowPlan, S extends SheetSummary
   }
 
   const toDo = summary ? config.toDo(summary) : []
-  const ready = Boolean(summary && summary.problems === 0 && toDo.length > 0 && !done)
+  const asks = config.decide ? rows.map((r) => config.decide!(r)).filter((k): k is string => Boolean(k)) : []
+  const undecided = asks.filter((k) => !decisions[k]).length
+  const ready = Boolean(summary && summary.problems === 0 && toDo.length > 0 && !done && undecided === 0)
   const shown = rows.filter((r) => !r.skipped && (!onlyProblems || r.problems.length > 0))
   const Icon = config.icon ?? FileSpreadsheet
 
@@ -171,6 +182,8 @@ export function SheetImportDialog<R extends SheetRowPlan, S extends SheetSummary
       {importing ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />}
       {summary && summary.problems > 0
         ? 'Fix the problems to import'
+        : undecided > 0
+          ? `Choose Update or Skip for ${undecided} ${undecided === 1 ? 'row' : 'rows'}`
         : summary && toDo.length > 0
           ? `Import ${toDo.join(' and ')}`
           : summary
@@ -317,6 +330,7 @@ export function SheetImportDialog<R extends SheetRowPlan, S extends SheetSummary
                           {c.head}
                         </th>
                       ))}
+                      {config.decide && <th style={{ width: 170 }}>Already there</th>}
                       <th>Problem</th>
                     </tr>
                   </thead>
@@ -329,12 +343,36 @@ export function SheetImportDialog<R extends SheetRowPlan, S extends SheetSummary
                             {c.cell(r)}
                           </td>
                         ))}
+                        {config.decide && (
+                          <td className="px-3 py-2">
+                            {(() => {
+                              const k = config.decide!(r)
+                              if (!k) return null
+                              return (
+                                <div className="flex gap-1" role="radiogroup" aria-label={`Row ${r.row}: update or skip`}>
+                                  {(['UPDATE', 'SKIP'] as const).map((v) => (
+                                    <button
+                                      key={v}
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={decisions[k] === v}
+                                      className={decisions[k] === v ? 'btn-primary h-7 px-2 text-xs' : 'btn-secondary h-7 px-2 text-xs'}
+                                      onClick={() => setDecisions((d) => ({ ...d, [k]: v }))}
+                                    >
+                                      {v === 'UPDATE' ? 'Update' : 'Skip'}
+                                    </button>
+                                  ))}
+                                </div>
+                              )
+                            })()}
+                          </td>
+                        )}
                         <td className="px-3 py-2 text-xs text-red-500">{r.problems.join(' ')}</td>
                       </tr>
                     ))}
                     {shown.length === 0 && (
                       <tr>
-                        <td colSpan={config.columns.length + 2} className="text-muted-foreground px-3 py-6 text-center text-sm">
+                        <td colSpan={config.columns.length + 2 + (config.decide ? 1 : 0)} className="text-muted-foreground px-3 py-6 text-center text-sm">
                           {rows.length > 0 ? 'Every row is already in the system. Nothing to import.' : 'No rows to show.'}
                         </td>
                       </tr>

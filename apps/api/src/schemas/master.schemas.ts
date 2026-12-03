@@ -437,6 +437,8 @@ export const createStyleSchema = z.object({
       (list) => new Set(list.map((c) => c.toLowerCase())).size === list.length,
       'A colour is listed twice. Each colour once, however it is capitalised.',
     ),
+  // A shared routing the style follows in place of its garment type's (2 Dec 2026). Empty: its garment type's.
+  assignedRoutingId: z.string().min(1).optional().nullable(),
   techPackUrl: z.string().url().optional().nullable(),
   imageUrl: z.string().url().optional().nullable(),
   // The retail label: MRP inclusive of all taxes, what it is made of, and its

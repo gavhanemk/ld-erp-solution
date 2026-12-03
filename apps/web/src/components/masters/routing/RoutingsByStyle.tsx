@@ -53,7 +53,7 @@ import { DeletedRoutings } from './DeletedRoutings'
  * deleting are the same calls the "All routings" tab makes.
  */
 
-type Applies = 'STYLE' | 'CATEGORY' | 'ANY'
+type Applies = 'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY'
 type Show = 'ALL' | 'OWN' | 'SHARED' | 'NONE' | 'ON_ORDERS'
 
 interface StyleRouting {
@@ -151,6 +151,7 @@ function linesOf(g: StyleGroup): Line[] {
 /** "Shared by every Shirt style" — whom a routing is for, when it is not made for the style it sits beside. */
 function sharedText(r: StyleRouting) {
   if (r.otherStyle) return `Made for ${r.otherStyle}`
+  if (r.applies === 'ASSIGNED') return `Chosen for this style${r.category ? ` — the ${r.category} routing` : ''}`
   if (r.applies === 'CATEGORY') return `Shared by every ${r.category} style`
   if (r.applies === 'ANY') return 'Shared by any style'
   return null

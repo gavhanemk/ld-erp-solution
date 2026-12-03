@@ -855,6 +855,7 @@ export function savedChargeConfig(c: { taxSnapshot?: unknown; amount: unknown; g
 export * from './quantity'
 export * from './bomComparison'
 export * from './routingComparison'
+export * from './garment'
 export * from './itemGroups'
 export * from './similarName'
 

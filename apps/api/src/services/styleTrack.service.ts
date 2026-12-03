@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
+import { sameGarment } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { stepFigures } from './floor.service'
@@ -66,7 +67,7 @@ export const trackRoutingSelect = {
 } satisfies Prisma.RoutingSelect
 
 type TrackRouting = Prisma.RoutingGetPayload<{ select: typeof trackRoutingSelect }>
-export type Applies = 'STYLE' | 'CATEGORY' | 'ANY'
+export type Applies = 'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY'
 
 /** A step across all the style's orders: the floor's own word for each order, put together. */
 export type StepState = 'NOT_STARTED' | 'IN_PROGRESS' | 'DONE' | 'SKIPPED'
@@ -86,26 +87,38 @@ export function withOccurrence<T extends { operationId: string }>(steps: T[]): A
 }
 
 /**
- * Which routing a style follows: its own, then its category's, then one for
- * any style — the same order an order's stages are offered in. Several of the
- * same kind: the one changed most recently, with how many others there are so
- * the page can say so.
+ * Which routing a style follows: its own, then the shared one chosen for it
+ * (Style.assignedRoutingId), then its garment type's ("Shirt" and "Shirts"
+ * are one type), then one for any style — the same order an order's stages
+ * are offered in. Several of the same kind: the one changed most recently,
+ * with how many others there are so the page can say so. A chosen routing
+ * switched off is passed over, as if none were chosen.
  */
 export async function trackedRoutings(db: Db, styles: Array<{ id: string; category: string | null }>) {
   const ids = styles.map((s) => s.id)
-  const routings = await db.routing.findMany({
-    where: { isActive: true, OR: [{ styleId: { in: ids } }, { styleId: null }] },
-    select: trackRoutingSelect,
-    orderBy: { updatedAt: 'desc' },
-  })
+  const [routings, chosen] = await Promise.all([
+    db.routing.findMany({
+      where: { isActive: true, OR: [{ styleId: { in: ids } }, { styleId: null }] },
+      select: trackRoutingSelect,
+      orderBy: { updatedAt: 'desc' },
+    }),
+    db.style.findMany({ where: { id: { in: ids } }, select: { id: true, assignedRoutingId: true } }),
+  ])
+  const chosenOf = new Map(chosen.map((s) => [s.id, s.assignedRoutingId]))
   const out = new Map<string, { routing: TrackRouting; applies: Applies; alternatives: number } | null>()
   for (const s of styles) {
     const own = routings.filter((r) => r.styleId === s.id)
-    const cat = s.category?.trim()
-      ? routings.filter((r) => !r.styleId && r.category?.trim().toLowerCase() === s.category!.trim().toLowerCase())
-      : []
+    const pick = chosenOf.get(s.id)
+    const assigned = pick ? routings.filter((r) => r.id === pick && !r.styleId) : []
+    const cat = routings.filter((r) => !r.styleId && sameGarment(r.category, s.category))
     const any = routings.filter((r) => !r.styleId && !r.category?.trim())
-    const [pool, applies]: [TrackRouting[], Applies] = own.length ? [own, 'STYLE'] : cat.length ? [cat, 'CATEGORY'] : [any, 'ANY']
+    const [pool, applies]: [TrackRouting[], Applies] = own.length
+      ? [own, 'STYLE']
+      : assigned.length
+        ? [assigned, 'ASSIGNED']
+        : cat.length
+          ? [cat, 'CATEGORY']
+          : [any, 'ANY']
     out.set(s.id, pool.length ? { routing: pool[0], applies, alternatives: pool.length - 1 } : null)
   }
   return out

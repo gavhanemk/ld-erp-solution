@@ -4,6 +4,7 @@ import { WASH_CARE } from '@/components/packages/WashCare'
 import { NextStyleCode } from '@/components/masters/NextStyleCode'
 import { StyleColourPicker } from '@/components/masters/StyleColourPicker'
 import { StyleFabricPicker } from '@/components/masters/StyleFabricPicker'
+import { StyleRoutingField } from '@/components/masters/StyleRoutingField'
 
 /*
  * The style form, shared by Masters → Styles and by "Add new style" on a
@@ -168,5 +169,14 @@ export const styleFormFields: FormField[] = [
     span: 3,
     options: WASH_CARE,
     help: 'Tick the symbols to print on the retail tag',
+  },
+  // Which routing it follows: its garment type's unless another is chosen; a copy to change for this style alone.
+  {
+    name: 'assignedRoutingId',
+    label: 'Routing',
+    type: 'custom',
+    section: 'Routing',
+    nullWhenEmpty: true,
+    render: (p) => createElement(StyleRoutingField, p),
   },
 ]

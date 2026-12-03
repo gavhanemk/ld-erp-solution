@@ -51,13 +51,15 @@ type RoutingRow = Prisma.RoutingGetPayload<{ select: typeof routingSelect }>
 
 const appliesOf = (r: { styleId: string | null; category: string | null }): Applies => (r.styleId ? 'STYLE' : r.category?.trim() ? 'CATEGORY' : 'ANY')
 
-function shape(r: RoutingRow, styleId: string, takesNew: string | null) {
+function shape(r: RoutingRow, style: { id: string; assignedRoutingId: string | null }, takesNew: string | null) {
+  const styleId = style.id
   return {
     id: r.id,
     code: r.code,
     name: r.name,
     version: r.version,
-    applies: appliesOf(r),
+    // Chosen for this style (Style.assignedRoutingId), whatever it was made for.
+    applies: !r.styleId && style.assignedRoutingId === r.id ? ('ASSIGNED' as Applies) : appliesOf(r),
     category: r.category,
     /** Made for another style: only here because one of this style's orders was given it. */
     otherStyle: r.styleId && r.styleId !== styleId ? (r.style?.code ?? null) : null,
@@ -97,7 +99,7 @@ export async function routingsByStyle(db: Db, opts: { q?: string; show?: string;
           }
         : {}),
     },
-    select: { id: true, code: true, name: true, category: true, brandType: true },
+    select: { id: true, code: true, name: true, category: true, brandType: true, assignedRoutingId: true },
     orderBy: { code: 'asc' },
   })
   const ids = styles.map((s) => s.id)
@@ -175,7 +177,7 @@ export async function routingsByStyle(db: Db, opts: { q?: string; show?: string;
     return {
       style: r.style,
       kind: r.kind,
-      routings: shownIds.map((id) => known.get(id)).filter((x): x is RoutingRow => !!x).map((x) => shape(x, r.style.id, takesNew)),
+      routings: shownIds.map((id) => known.get(id)).filter((x): x is RoutingRow => !!x).map((x) => shape(x, r.style, takesNew)),
       orders,
     }
   })

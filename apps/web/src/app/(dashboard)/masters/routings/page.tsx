@@ -1,8 +1,11 @@
 'use client'
 
-import { useState } from 'react'
-import { AlertCircle, ListOrdered, Plus, RefreshCw, Shirt } from 'lucide-react'
-import { can } from '@/lib/api'
+import { useEffect, useState } from 'react'
+import { AlertCircle, FileSpreadsheet, ListOrdered, Plus, RefreshCw, Shirt, Users } from 'lucide-react'
+import { api, apiErrorMessage, can } from '@/lib/api'
+import { ActionMenu } from '@/components/tables/ActionMenu'
+import { RoutingAssignDialog } from '@/components/masters/routing/RoutingAssignDialog'
+import { ImportRoutingsDialog } from '@/components/masters/routing/ImportRoutingsDialog'
 import { cn } from '@/lib/utils'
 import { RoutingFormDialog, type Routing } from '@/components/masters/RoutingFormDialog'
 import { RoutingList } from '@/components/masters/routing/RoutingList'
@@ -25,8 +28,24 @@ export default function RoutingsPage() {
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
-  // preset: a new routing begun from a style with none, made for that style.
-  const [dialog, setDialog] = useState<{ open: boolean; record: Routing | null; preset?: { styleId: string } | null }>({ open: false, record: null })
+  // preset: a new routing begun from a style with none, made for that style;
+  // with `from`, a copy of another routing to change for that style alone.
+  const [dialog, setDialog] = useState<{ open: boolean; record: Routing | null; preset?: { styleId?: string; from?: Routing | null } | null }>({ open: false, record: null })
+  const [assigning, setAssigning] = useState(false)
+  const [importing, setImporting] = useState<'routings' | 'styles' | null>(null)
+
+  // "Customise for this style" on the Style form: ?customise=<routing>&style=<style> opens a copy of that routing for the style.
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search)
+    const from = p.get('customise')
+    const styleId = p.get('style')
+    if (!from || !styleId) return
+    window.history.replaceState(null, '', window.location.pathname)
+    api
+      .get<{ data: Routing }>(`/masters/routings/${from}`)
+      .then((r) => setDialog({ open: true, record: null, preset: { styleId, from: r.data } }))
+      .catch((err) => setError(apiErrorMessage(err, 'That routing could not be opened to copy.')))
+  }, [])
 
   const tabs = [
     { key: 'styles' as const, label: 'By style', icon: Shirt },
@@ -44,6 +63,18 @@ export default function RoutingsPage() {
           <button className="btn-ghost" onClick={() => setReloadKey((k) => k + 1)} aria-label="Refresh">
             <RefreshCw size={15} />
           </button>
+          {can('masters', 'edit') && (
+            <button className="btn-secondary" onClick={() => setAssigning(true)}>
+              <Users size={15} /> <span className="hidden sm:inline">Assign to styles</span>
+            </button>
+          )}
+          <ActionMenu
+            label="Excel import and export"
+            items={[
+              { key: 'routings', label: 'Routings — import or export (Excel)', icon: <FileSpreadsheet size={14} />, onClick: () => setImporting('routings') },
+              { key: 'styles', label: 'Which style follows which — import or export (Excel)', icon: <Shirt size={14} />, onClick: () => setImporting('styles') },
+            ]}
+          />
           {can('masters', 'create') && (
             <button className="btn-primary" onClick={() => setDialog({ open: true, record: null })}>
               <Plus size={15} /> <span className="hidden sm:inline">New routing</span>
@@ -101,6 +132,17 @@ export default function RoutingsPage() {
         A manufacturing order takes the steps of the routing marked &quot;New orders take this&quot; once its materials are issued, and can change them for itself.
         Changing a routing makes a new version for orders to come; orders already running keep theirs. A style&apos;s page shows each step and where its orders stand.
       </p>
+
+      {assigning && (
+        <RoutingAssignDialog
+          onClose={() => setAssigning(false)}
+          onSaved={(m) => {
+            setMessage(m)
+            setReloadKey((k) => k + 1)
+          }}
+        />
+      )}
+      {importing && <ImportRoutingsDialog kind={importing} onClose={() => setImporting(null)} onImported={() => setReloadKey((k) => k + 1)} />}
 
       <RoutingFormDialog
         open={dialog.open}

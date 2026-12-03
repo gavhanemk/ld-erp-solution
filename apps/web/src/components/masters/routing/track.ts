@@ -13,7 +13,7 @@ import type { Routing } from '@/components/masters/RoutingFormDialog'
 
 export type StepState = 'NOT_STARTED' | 'IN_PROGRESS' | 'DONE' | 'SKIPPED'
 export type StyleState = 'NO_ROUTING' | 'NOT_STARTED' | 'IN_PROGRESS' | 'DONE'
-export type Applies = 'STYLE' | 'CATEGORY' | 'ANY'
+export type Applies = 'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY'
 
 export interface Overall {
   state: StyleState

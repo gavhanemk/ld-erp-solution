@@ -94,6 +94,7 @@ const SECTION_ICONS: Record<string, LucideIcon> = {
   'Commission & Notes': Percent,
   'Workstation': Tag,
   Style: Tag,
+  Routing: Route,
 }
 
 /** Fields per row by screen width. Written out whole so Tailwind keeps them. */

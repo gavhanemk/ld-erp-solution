@@ -356,7 +356,7 @@ export function SemiFinished({ garments, onChange, ...shared }: Shared & { garme
             )}
             {style?.route && (
               <p className="text-muted-foreground text-xs">
-                {style.code}&apos;s route{style.routeFrom?.applies === 'CATEGORY' ? ' (its category’s)' : style.routeFrom?.applies === 'ANY' ? ' (the one for any style)' : ''}:{' '}
+                {style.code}&apos;s route{style.routeFrom?.applies === 'CATEGORY' ? ' (its garment type’s)' : style.routeFrom?.applies === 'ASSIGNED' ? ' (the one chosen for it)' : style.routeFrom?.applies === 'ANY' ? ' (the one for any style)' : ''}:{' '}
                 {style.route.map((p) => p.name).join(' → ')}. Only these processes can hold its pieces.
               </p>
             )}
