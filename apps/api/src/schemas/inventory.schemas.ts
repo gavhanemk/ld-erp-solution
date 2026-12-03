@@ -461,15 +461,26 @@ export const createCustomerGrnSchema = z
             .nullable(),
           /**
            * Roll by roll, where the customer's rolls carry barcodes of their
-           * own: each roll's barcode, metres, design and lot. Optional; when
-           * given, the rolls add up to what was received on the line, and each
-           * gets a sticker of its own with its barcode on approval.
+           * own: each roll's barcode, metres, design and lot. Optional, and
+           * since 3 Dec 2026 nothing on a roll is required at receiving. With
+           * every roll's metres given, the rolls add up to what was received
+           * and each gets a sticker of its own on approval (its barcode, where
+           * given); otherwise the line gets the usual stickers, split later.
            */
           rolls: z
             .array(
               z.object({
-                barcode: z.string().trim().min(1, 'Enter the roll’s barcode').max(60, 'That barcode is too long'),
-                meters: z.coerce.number().positive('A roll has some metres').max(99999),
+                barcode: z
+                  .string()
+                  .trim()
+                  .max(60, 'That barcode is too long')
+                  .optional()
+                  .nullable()
+                  .transform((v) => v || null),
+                meters: z.preprocess(
+                  (v) => (v === '' || v === undefined ? null : v),
+                  z.coerce.number().positive('A roll has some metres').max(99999).nullable(),
+                ),
                 designNo: z.string().trim().max(60).optional().nullable(),
                 lotNo: z.string().trim().max(50).optional().nullable(),
               }),
@@ -487,8 +498,9 @@ export const createCustomerGrnSchema = z
     const barcodes = new Map<string, number>()
     data.lines.forEach((line, i) => {
       if (line.rolls.length) {
-        const total = Math.round(line.rolls.reduce((s, r) => s + r.meters, 0) * 1000) / 1000
-        if (Math.abs(total - line.receivedQty) > 0.0005) {
+        // The total is checked only when every roll's metres are given.
+        const total = Math.round(line.rolls.reduce((s, r) => s + (r.meters ?? 0), 0) * 1000) / 1000
+        if (line.rolls.every((r) => r.meters != null) && Math.abs(total - line.receivedQty) > 0.0005) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             path: ['lines', i, 'rolls'],
@@ -496,6 +508,7 @@ export const createCustomerGrnSchema = z
           })
         }
         line.rolls.forEach((r, j) => {
+          if (!r.barcode) return
           const key = r.barcode.trim().toUpperCase()
           if (barcodes.has(key)) {
             ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines', i, 'rolls', j, 'barcode'], message: `Roll ${r.barcode} is entered twice.` })

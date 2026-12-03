@@ -294,7 +294,9 @@ async function whatCameIn(data: InwardQuery): Promise<Came[]> {
  * carrying the customer's own barcode and the roll's metres, with its design
  * and lot as the note — so scanning their barcode finds the roll. A line with
  * part of it rejected keeps the usual stickers: which rolls were rejected is
- * not recorded, so its rolls cannot be told apart.
+ * not recorded, so its rolls cannot be told apart. Since 3 Dec 2026 a roll may
+ * be listed without its barcode (it gets our own code) or its metres (then the
+ * whole line keeps the usual stickers, to be split into rolls in the store).
  */
 async function withCustomerRolls(grnId: string, came: Came[]) {
   const lines = await prisma.customerGRNLine.findMany({
@@ -310,19 +312,20 @@ async function withCustomerRolls(grnId: string, came: Came[]) {
   const taken = new Set(
     (
       await prisma.stockPackage.findMany({
-        where: { barcode: { in: lines.flatMap((l) => l.rolls.map((r) => r.barcode)) } },
+        where: { barcode: { in: lines.flatMap((l) => l.rolls.map((r) => r.barcode).filter((b): b is string => !!b)) } },
         select: { barcode: true },
       })
     ).map((p) => p.barcode),
   )
   for (const line of lines) {
     if (Number(line.rejectedQty) > 0) continue
+    if (line.rolls.some((r) => r.meters == null)) continue
     const c = came.find((x) => x.itemId === line.itemId && (x.grade ?? 'A') === 'A')
     if (!c) continue
     c.packType = 'ROLL'
     c.packQtys = line.rolls.map((r) => Number(r.meters))
     c.packNotes = line.rolls.map((r) => [r.designNo && `Design ${r.designNo}`, r.lotNo && `Lot ${r.lotNo}`].filter(Boolean).join(' · '))
-    c.barcodesEach = line.rolls.map((r) => (taken.has(r.barcode) ? null : r.barcode))
+    c.barcodesEach = line.rolls.map((r) => (!r.barcode || taken.has(r.barcode) ? null : r.barcode))
   }
 }
 

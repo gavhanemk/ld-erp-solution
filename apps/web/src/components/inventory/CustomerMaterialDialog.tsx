@@ -176,7 +176,7 @@ interface Saved {
     markings: string | null
     declaredUnitValue?: string | number | null
     batchNumber?: string | null
-    rolls?: Array<{ barcode: string; meters: string | number; designNo: string | null; lotNo: string | null }>
+    rolls?: Array<{ barcode: string | null; meters: string | number | null; designNo: string | null; lotNo: string | null }>
   }>
 }
 
@@ -188,6 +188,22 @@ const placeOf = (it: ItemOption) => {
   const c = it.category
   if (!c) return { main: '', sub: '' }
   return c.parentId || c.parent ? { main: c.parent?.id ?? c.parentId ?? '', sub: c.id } : { main: c.id, sub: '' }
+}
+/** "Raw Materials › Fabric": an item's main category and sub-category, for its group and caption. */
+const categoryPath = (it: ItemOption) => {
+  const c = it.category
+  if (!c) return 'No category'
+  return c.parent ? `${c.parent.name} › ${c.name}` : c.name
+}
+
+/** Items under their category headings, the headings in name order. */
+function groupByCategory(list: ItemOption[]): Array<[string, ItemOption[]]> {
+  const m = new Map<string, ItemOption[]>()
+  for (const it of list) {
+    const path = categoryPath(it)
+    m.set(path, [...(m.get(path) ?? []), it])
+  }
+  return [...m.entries()].sort(([a], [b]) => a.localeCompare(b))
 }
 const fmt = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 3 })
 const num = (v: string) => Number(v) || 0
@@ -357,8 +373,8 @@ export function CustomerMaterialDialog({
             declaredUnitValue: l.declaredUnitValue == null ? '' : String(Number(l.declaredUnitValue)),
             batchNumber: l.batchNumber ?? '',
             rolls: (l.rolls ?? []).map((r) => ({
-              barcode: r.barcode,
-              meters: String(Number(r.meters)),
+              barcode: r.barcode ?? '',
+              meters: r.meters == null ? '' : String(Number(r.meters)),
               designNo: r.designNo ?? '',
               lotNo: r.lotNo ?? '',
             })),
@@ -423,8 +439,8 @@ export function CustomerMaterialDialog({
 
   /**
    * The item picked on a line. A parent turns it into a group with a row for
-   * each of its colours, quantities empty — anything already typed is kept on
-   * the first; a plain item keeps one line, and the typed figures with it.
+   * each of its colours, every row empty; a plain item keeps one line, and
+   * the typed figures with it.
    */
   const pickItem = (e: number, itemId: string, place?: { main: string; sub: string } | null) =>
     setEntries((prev) =>
@@ -434,8 +450,8 @@ export function CustomerMaterialDialog({
         const kept = x.lines.find(typedOn) ?? x.lines[0] ?? emptyLine()
         const vs = itemId ? variantsOf(itemId) : []
         if (vs.length) {
-          const rows = vs.map((v, k) => (k === 0 && typedOn(kept) ? { ...kept, itemId: v.id } : emptyLine(v.id)))
-          return { ...x, ...at, itemId, group: true, lines: rows }
+          // Every colour row starts empty: nothing typed is moved onto a colour (3 Dec 2026).
+          return { ...x, ...at, itemId, group: true, lines: vs.map((v) => emptyLine(v.id)) }
         }
         return { ...x, ...at, itemId, group: false, lines: [{ ...kept, itemId }] }
       }),
@@ -452,39 +468,31 @@ export function CustomerMaterialDialog({
   )
   const filled = numbered.filter((n) => n.itemId && num(n.line.receivedQty) > 0)
 
-  /** Main categories that have at least one item. */
-  const mainCategories = useMemo(() => {
-    const m = new Map<string, string>()
-    for (const it of items) {
-      const c = it.category
-      if (!c) continue
-      const main = c.parent ?? (c.parentId ? null : c)
-      if (main) m.set(main.id, main.name)
+  /** What is being handed over, shown on the QC question: what was received, a total per unit. */
+  const handOverSummary = () => {
+    const byUnit = new Map<string, number>()
+    for (const n of filled) {
+      const it = items.find((x) => x.id === n.itemId)
+      const parent = entries[n.e].group ? items.find((x) => x.id === entries[n.e].itemId) : undefined
+      const unit = it?.uom?.symbol ?? parent?.uom?.symbol ?? ''
+      byUnit.set(unit, (byUnit.get(unit) ?? 0) + num(n.line.receivedQty))
     }
-    return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
-  }, [items])
-
-  /** Sub-categories under a main category that have items. */
-  const subCategoriesOf = (mainId: string) => {
-    const m = new Map<string, string>()
-    for (const it of items) {
-      const c = it.category
-      if (c && (c.parent?.id ?? c.parentId) === mainId) m.set(c.id, c.name)
+    return {
+      customer: customers.find((c) => c.id === customerId)?.name ?? '',
+      challan: challanNumber.trim(),
+      store: warehouses.find((w) => w.id === warehouseId)?.name ?? '',
+      lines: filled.length,
+      received: [...byUnit].map(([u, q]) => `${fmt(q)}${u ? ` ${u}` : ''}`),
     }
-    return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
   }
 
   /**
-   * Items matching the line's category and sub-category, where chosen: plain
-   * items and parents, not each variant — a parent's colours are its rows.
-   * (A variant already on the line stays offered, should its parent be off.)
+   * The items a line offers: plain items and parents, not each variant — a
+   * parent's colours are its rows. (A variant already on the line stays
+   * offered, should its parent be off.) Every category: the one search box
+   * finds by category too.
    */
-  const itemsFor = (x: Entry) =>
-    items.filter((it) => {
-      if (it.parentItemId && it.id !== x.itemId) return false
-      const p = placeOf(it)
-      return (!x.categoryId || p.main === x.categoryId) && (!x.subCategoryId || p.sub === x.subCategoryId)
-    })
+  const itemsFor = (x: Entry) => items.filter((it) => !it.parentItemId || it.id === x.itemId)
 
   /**
    * What stops the receipt being saved, said with the screen's own line
@@ -508,15 +516,17 @@ export function CustomerMaterialDialog({
     // is asked for rather than copied from what was measured.
     const noChallan = filled.find((n) => !(num(n.line.challanQty) > 0))
     if (noChallan) return `Line ${noChallan.no}${noChallan.what}: enter the quantity on their challan, so a shortage shows.`
-    // Rolls, where listed: each with its barcode and metres, adding up to what arrived.
+    // Rolls, where listed: nothing on a roll is required at receiving (3 Dec
+    // 2026) — barcodes and stickers come after QC. Metres typed must be a
+    // real figure, and when every roll has them they add up to what arrived.
     for (const { e, j, line: l, no, what } of filled) {
       const rolls = l.rolls.filter(isFilled)
-      const bad = rolls.findIndex((r) => !r.barcode.trim() || !(Number(r.meters) > 0))
+      const bad = rolls.findIndex((r) => r.meters.trim() !== '' && !(Number(r.meters) > 0))
       if (bad >= 0) {
         setLine(e, j, { rollsOpen: true })
-        return `Line ${no}${what}, roll ${bad + 1}: enter its barcode and metres, or remove it.`
+        return `Line ${no}${what}, roll ${bad + 1}: its metres should be more than 0. Correct it, or leave it empty.`
       }
-      if (rolls.length && Math.abs(rollsTotal(rolls) - num(l.receivedQty)) > 0.0005) {
+      if (rolls.length && rolls.every((r) => r.meters.trim() !== '') && Math.abs(rollsTotal(rolls) - num(l.receivedQty)) > 0.0005) {
         setLine(e, j, { rollsOpen: true })
         return `Line ${no}${what}: the rolls add up to ${rollsTotal(rolls)}, but ${num(l.receivedQty)} is entered as received. Make the two agree.`
       }
@@ -569,8 +579,8 @@ export function CustomerMaterialDialog({
             declaredUnitValue: num(l.declaredUnitValue) > 0 ? num(l.declaredUnitValue) : null,
             batchNumber: l.batchNumber || null,
             rolls: l.rolls.filter(isFilled).map((r) => ({
-              barcode: r.barcode.trim(),
-              meters: Number(r.meters),
+              barcode: r.barcode.trim() || null,
+              meters: r.meters.trim() ? Number(r.meters) : null,
               designNo: r.designNo.trim() || null,
               lotNo: r.lotNo.trim() || null,
             })),
@@ -881,7 +891,6 @@ export function CustomerMaterialDialog({
                   {entries.map((x, e) => {
                     const n = e + 1
                     const item = items.find((it) => it.id === x.itemId)
-                    const subs = x.categoryId ? subCategoriesOf(x.categoryId) : []
                     const choices = itemsFor(x)
                     const vs = x.group ? variantsOf(x.itemId) : []
                     // What a row picks: "colour", "size", or "colour / size" when the variants have both.
@@ -890,55 +899,14 @@ export function CustomerMaterialDialog({
                     const rowWord = hasColour && hasSize ? 'colour / size' : hasSize ? 'size' : 'colour'
 
                     const picker = (
-                      /* Category and sub-category narrow the item list, as on the old form. */
+                      /*
+                       * One search box for the item (3 Dec 2026): it finds by code, name
+                       * or category, the list grouped under each category; the chosen
+                       * item's category is shown under it.
+                       */
                       <td>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <SmartSelect
-                            className="form-input h-8 text-[13px]"
-                            value={x.categoryId}
-                            onChange={(ev) => {
-                              const categoryId = ev.target.value
-                              const keep = item && (!categoryId || placeOf(item).main === categoryId)
-                              if (keep) setEntry(e, { categoryId, subCategoryId: '' })
-                              else {
-                                setEntry(e, { categoryId, subCategoryId: '' })
-                                pickItem(e, '')
-                              }
-                            }}
-                            disabled={loadingLists}
-                            aria-label={`Category on line ${n}`}
-                          >
-                            <option value="">All categories</option>
-                            {mainCategories.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.name}
-                              </option>
-                            ))}
-                          </SmartSelect>
-                          <SmartSelect
-                            className="form-input h-8 text-[13px]"
-                            value={x.subCategoryId}
-                            onChange={(ev) => {
-                              const subCategoryId = ev.target.value
-                              const keep = item && (!subCategoryId || placeOf(item).sub === subCategoryId)
-                              setEntry(e, { subCategoryId })
-                              if (!keep) pickItem(e, '')
-                            }}
-                            disabled={!x.categoryId || subs.length === 0}
-                            aria-label={`Sub-category on line ${n}`}
-                          >
-                            <option value="">
-                              {!x.categoryId ? 'Sub-category' : subs.length ? 'All sub-categories' : 'No sub-categories'}
-                            </option>
-                            {subs.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.name}
-                              </option>
-                            ))}
-                          </SmartSelect>
-                        </div>
                         <SmartSelect
-                          className="form-input mt-1.5 h-9"
+                          className="form-input h-9"
                           value={x.itemId}
                           onChange={(ev) => {
                             const picked = items.find((it) => it.id === ev.target.value)
@@ -948,18 +916,23 @@ export function CustomerMaterialDialog({
                           disabled={loadingLists}
                           aria-label={`Item on line ${n}`}
                         >
-                          <option value="">Choose an item… ({choices.length})</option>
-                          {choices.map((it) => {
-                            const its = variantsOf(it.id)
-                            return (
-                              <option key={it.id} value={it.id} data-sub={its.length ? `${comesIn(its)} — a row each` : itemShade(it) || undefined}>
-                                {it.code ? `${it.code} · ` : ''}
-                                {it.name}
-                                {its.length ? ` · ${comesIn(its)}` : ''}
-                              </option>
-                            )
-                          })}
+                          <option value="">Search an item by code, name or category… ({choices.length})</option>
+                          {groupByCategory(choices).map(([path, its]) => (
+                            <optgroup key={path} label={path}>
+                              {its.map((it) => {
+                                const vs = variantsOf(it.id)
+                                return (
+                                  <option key={it.id} value={it.id} data-sub={vs.length ? `${comesIn(vs)} — a row each` : itemShade(it) || undefined}>
+                                    {it.code ? `${it.code} · ` : ''}
+                                    {it.name}
+                                    {vs.length ? ` · ${comesIn(vs)}` : ''}
+                                  </option>
+                                )
+                              })}
+                            </optgroup>
+                          ))}
                         </SmartSelect>
+                        {item && <p className="text-muted-foreground mt-1 truncate text-[11px]">{categoryPath(item)}</p>}
                       </td>
                     )
 
@@ -1039,13 +1012,18 @@ export function CustomerMaterialDialog({
 
                     /** A line's challan, received, short/excess, rate and lot cells. */
                     const qtyCells = (l: Line, j: number, no: string, uom: string) => {
+                      // Nothing is typed against a line until its item (or colour) is picked.
+                      const ready = !!l.itemId
+                      const notYet = ready ? undefined : x.group ? 'Pick the colour first' : 'Pick the item first'
                       const qtyInput = (field: 'challanQty' | 'receivedQty', label: string) => (
                         <div className="relative">
                           <StepInput
-                            className="form-input h-9 pl-2 pr-9 text-right tabular-nums"
+                            className="form-input h-9 pl-2 pr-9 text-right tabular-nums disabled:cursor-not-allowed disabled:opacity-50"
                             decimals
                             value={l[field]}
                             onValueChange={(v) => setLine(e, j, { [field]: v })}
+                            disabled={!ready}
+                            title={notYet}
                             aria-label={`${label} on line ${no}`}
                           />
                           {uom && (
@@ -1070,11 +1048,12 @@ export function CustomerMaterialDialog({
                               <span className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs">₹</span>
                               <StepInput
                                 decimals
-                                className={`form-input h-9 pl-6 text-right tabular-nums placeholder:text-muted-foreground/60 ${uom ? 'pr-14' : ''}`}
+                                className={`form-input h-9 pl-6 text-right tabular-nums placeholder:text-muted-foreground/60 disabled:cursor-not-allowed disabled:opacity-50 ${uom ? 'pr-14' : ''}`}
                                 value={l.declaredUnitValue}
                                 onValueChange={(v) => setLine(e, j, { declaredUnitValue: v })}
                                 placeholder="e.g. 95"
-                                title={RATE_HELP}
+                                disabled={!ready}
+                                title={notYet ?? RATE_HELP}
                                 aria-label={`Rate on their challan, line ${no}`}
                                 aria-describedby="cgrn-rate-help"
                               />
@@ -1087,11 +1066,12 @@ export function CustomerMaterialDialog({
                           </td>
                           <td>
                             <input
-                              className="form-input h-9 placeholder:text-muted-foreground/60"
+                              className="form-input h-9 placeholder:text-muted-foreground/60 disabled:cursor-not-allowed disabled:opacity-50"
                               value={l.markings}
                               onChange={(ev) => setLine(e, j, { markings: ev.target.value })}
                               placeholder="e.g. Lot 7"
-                              title={LOT_HELP}
+                              disabled={!ready}
+                              title={notYet ?? LOT_HELP}
                               aria-label={`Lot or marking on line ${no}`}
                               aria-describedby="cgrn-lot-help"
                             />
@@ -1265,6 +1245,7 @@ export function CustomerMaterialDialog({
       {asking && (
         <HandOverQcPrompt
           grnNumber={saved?.grnNumber ?? null}
+          summary={handOverSummary()}
           canQcNow={canQcNow}
           whyNot={whyNotQcNow}
           busy={handing}
