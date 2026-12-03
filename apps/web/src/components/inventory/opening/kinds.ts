@@ -72,7 +72,7 @@ export interface StyleOption {
   sizes: Array<{ id: string; code: string }>
   /** The processes on its route, in order; null when it has none. */
   route: Array<{ id: string; name: string }> | null
-  routeFrom: { applies: 'STYLE' | 'CATEGORY' | 'ANY'; code: string } | null
+  routeFrom: { applies: 'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY'; code: string } | null
   /** The finished-goods sub-categories (Shirts, Trousers…) its items are filed under. */
   subCategories?: string[]
 }

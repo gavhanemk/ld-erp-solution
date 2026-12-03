@@ -35,7 +35,7 @@ interface RoutingChoice {
   version: number
   style: { code: string; name: string } | null
   category: string | null
-  applies: 'STYLE' | 'CATEGORY' | 'ANY'
+  applies: 'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY'
   problem: string | null
   steps: number
 }
@@ -485,6 +485,7 @@ export function RouteTab({
 
 const APPLIES: Record<RoutingChoice['applies'], (r: RoutingChoice) => string> = {
   STYLE: (r) => `For ${r.style?.code ?? 'this style'} only`,
+  ASSIGNED: () => 'Chosen for this style',
   CATEGORY: (r) => `For ${r.category ?? 'one category of'} styles`,
   ANY: () => 'For any style',
 }

@@ -17,6 +17,8 @@ export interface SheetColumn<K extends string = string> {
   list?: string
   /** A comment on the header cell. */
   note?: string
+  /** Older headings this column was called, still read from a sheet made before it was renamed. */
+  aka?: string[]
 }
 
 /** A cell as text, whatever Excel stored: a number, rich text, a formula's result. */
@@ -66,13 +68,16 @@ export function addDropdowns(
   columns: SheetColumn[],
   lists: Record<string, string[]>,
   rows: number,
+  /** The heading each list is shown under on the Lists sheet, in place of its key. */
+  heads: Record<string, string> = {},
 ) {
   const listSheet = wb.addWorksheet('Lists')
   const where: Record<string, string> = {}
   Object.entries(lists).forEach(([key, values], i) => {
     const col = listSheet.getColumn(i + 1)
-    col.width = 26
-    listSheet.getCell(1, i + 1).value = key
+    col.width = heads[key] ? 34 : 26
+    listSheet.getCell(1, i + 1).value = heads[key] ?? key
+    if (heads[key]) listSheet.getCell(1, i + 1).alignment = { wrapText: true, vertical: 'top' }
     listSheet.getCell(1, i + 1).font = { bold: true }
     values.forEach((v, r) => (listSheet.getCell(r + 2, i + 1).value = v))
     where[key] = `Lists!$${col.letter}$2:$${col.letter}$${Math.max(2, values.length + 1)}`
@@ -122,7 +127,7 @@ export async function readSheetRows<K extends string>(
   if (!sheet) throw new AppError('That file has no sheet in it.', 400, 'BAD_FILE')
 
   const norm = (s: string) => s.replace(/\*/g, '').trim().toLowerCase()
-  const byHead = new Map(opts.columns.map((c) => [norm(c.head), c.key]))
+  const byHead = new Map(opts.columns.flatMap((c) => [c.head, ...(c.aka ?? [])].map((h) => [norm(h), c.key] as const)))
   const colKey = new Map<number, K>()
   sheet.getRow(1).eachCell((cell, col) => {
     const key = byHead.get(norm(cellText(cell.value)))

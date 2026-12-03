@@ -25,6 +25,7 @@ import { api, ApiError, can, tokens } from '@/lib/api'
 import { cn, newRequestId } from '@/lib/utils'
 import { KINDS, money, num, todayInIndia, type Kind } from '@/components/inventory/opening/kinds'
 import { Banner, ChoiceCard, DoneCard, PageHead, Panel, StatTile, Stats } from '@/components/inventory/opening/Frame'
+import { Readiness } from '@/components/inventory/opening/Readiness'
 import { StickersReady } from '@/components/packages/StickersReady'
 import { PackagingDialog, packInputOf, packValueOf, type PackInputBody } from '@/components/packages/PackagingEditor'
 import { useQtyRules } from '@/lib/qtyRules'
@@ -132,21 +133,21 @@ const COLUMNS: Record<Choice, Array<[string, boolean]>> = {
     ['Opening Date', true], ['Process', false], ['Department / Location', false], ['Order No.', false], ['Style / Article No.', false], ['Item Code', false],
     ['Item Description', true], ['Item Category', false], ['Fabric / Material', false], ['Colour', false], ['Size', false], ['Lot / Batch / Roll No.', false],
     ['Bundle / Barcode No.', false], ['UOM', false], ['Opening Qty', true], ['Unit Rate', false], ['Opening Value', false], ['Stock Status', false], ['Remarks', false],
-    ['HSN Code', false], ['GST %', false], ['Design No.', false], ['Brand', false], ['Customer', false],
+    ['HSN Code', false], ['GST %', false], ['Design No.', false], ['Own Brand', false], ['Customer', false],
   ],
   FG: [
     ['Style / Article No.', true], ['Item Code', false], ['Colour', true], ['Size', true], ['Opening Quantity', true], ['Rate Per Piece', false], ['Location', false],
-    ['Stock Status', false], ['Remarks', false], ['Brand', false], ['Customer', false],
+    ['Stock Status', false], ['Remarks', false], ['Own Brand', false], ['Customer', false],
   ],
   SFG: [
     ['Style / Article No.', true], ['Process', true], ['Colour', true], ['Size', true], ['Opening Quantity', true], ['Rate / Valuation', false], ['Department', false],
-    ['Location', false], ['Order Reference', false], ['Batch / Bundle Reference', false], ['Stock Status', false], ['Remarks', false], ['Brand', false], ['Customer', false],
+    ['Location', false], ['Order Reference', false], ['Batch / Bundle Reference', false], ['Stock Status', false], ['Remarks', false], ['Own Brand', false], ['Customer', false],
   ],
   RM: [
     ['Material Category', false], ['Item Code', false], ['Item Name', true], ['Lot / Batch / Roll Number', false], ['Bundle / Barcode Number', false], ['UOM', false],
     ['Opening Quantity', true], ['Unit Rate', false], ['Location', false], ['Package Type', false], ['Package Count', false], ['Qty per Package', false],
     ['Package Quantities', false], ['Package References', false], ['Stock Status', false], ['Remarks', false], ['HSN Code', false], ['GST %', false],
-    ['Design No.', false], ['Colour', false], ['Brand', false], ['Size', false], ['Customer', false],
+    ['Design No.', false], ['Colour', false], ['Own Brand', false], ['Size', false], ['Customer', false],
   ],
   FA: [
     ['Asset Category', false], ['Item Code', false], ['Item Name', true], ['Serial Numbers', false], ['Quantity', true], ['Cost Each', false], ['Location', false],
@@ -381,6 +382,9 @@ function ImportOpeningStock() {
       {/* 2. Template, date and upload; then 3. the rows. */}
       {choice && !done && (
         <>
+          {(choice === 'SFG' || choice === 'FG') && !summary && (
+            <Readiness kind={choice} other={{ href: `/inventory/opening-stock/new?type=${choice}`, label: 'Only a few lines? Add them by hand instead →' }} />
+          )}
           <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_19rem]">
             <Panel icon={FileSpreadsheet} title="Prepare and upload the sheet" description="Three steps: the template, then the date, then the filled sheet." label="Template and upload">
               <div className="divide-border divide-y">
@@ -488,7 +492,7 @@ function ImportOpeningStock() {
                 <Tip icon={ShieldCheck}>Nothing is brought in until every row is right. Rows to correct are shown with what is wrong.</Tip>
                 <Tip icon={Layers}>Up to 3,000 rows per upload. A bigger stock goes in several uploads.</Tip>
               </ul>
-              <Link href="/inventory/opening-stock/new" className="text-primary border-border mt-5 flex items-center gap-1.5 border-t pt-4 text-xs font-semibold hover:underline">
+              <Link href={`/inventory/opening-stock/new${choice !== 'ALL' ? `?type=${choice}` : ''}`} className="text-primary border-border mt-5 flex items-center gap-1.5 border-t pt-4 text-xs font-semibold hover:underline">
                 <PenLine size={13} /> Only a few lines? Add them by hand
               </Link>
             </Panel>

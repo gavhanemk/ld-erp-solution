@@ -94,6 +94,7 @@ const SECTION_ICONS: Record<string, LucideIcon> = {
   'Commission & Notes': Percent,
   'Workstation': Tag,
   Style: Tag,
+  Routing: Route,
 }
 
 /** Fields per row by screen width. Written out whole so Tailwind keeps them. */
@@ -133,6 +134,15 @@ export interface FormField {
      * now. How a sub-category list shows only the chosen category's children.
      */
     filter?: (row: Record<string, unknown>, values: Record<string, unknown>) => boolean
+    /** More of the query the list is read with: `{ list: 'COLLAR_TYPE' }` for one Dropdown List. */
+    params?: Record<string, string>
+    /**
+     * A saved value its list does not have (typed before the list existed) is
+     * still shown as the current choice, marked with `label`, with `help` under
+     * it, and kept on save unless another is picked. A value the list has in
+     * other capitals or spacing is shown, and saved, as the list spells it.
+     */
+    unlisted?: { label: string; help: (value: string) => string }
   }
   /**
    * Offers "Add new …" in an optionsFrom select, for a choice that is not in
@@ -498,6 +508,27 @@ export function MasterFormDialog<T extends { id: string }>({
     })
   }, [open, remoteRows, fields])
 
+  // A saved word its list spells otherwise ("shirt", "Slim  fit") is shown,
+  // and saved, as the list spells it (see optionsFrom.unlisted).
+  useEffect(() => {
+    if (!open) return
+    const loose = (v: unknown) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+    setValues((v) => {
+      let next: Record<string, unknown> | null = null
+      for (const f of fields) {
+        if (!f.optionsFrom?.unlisted) continue
+        const current = v[f.name]
+        const rows = remoteRows[f.name]
+        if (typeof current !== 'string' || !current || !rows) continue
+        const { valueKey = 'id' } = f.optionsFrom
+        if (rows.some((r) => String(r[valueKey]) === current)) continue
+        const hit = rows.find((r) => loose(r[valueKey]) === loose(current))
+        if (hit) next = { ...(next ?? v), [f.name]: String(hit[valueKey]) }
+      }
+      return next ?? v
+    })
+  }, [open, remoteRows, fields])
+
   useEffect(() => {
     if (!open) return
 
@@ -514,6 +545,7 @@ export function MasterFormDialog<T extends { id: string }>({
           ).list({
             limit: 200,
             active: true,
+            ...(f.optionsFrom?.params ?? {}),
           })) as Paginated<Record<string, unknown>>
           return [f.name, res.data] as const
         } catch {
@@ -655,13 +687,29 @@ export function MasterFormDialog<T extends { id: string }>({
     if (!f.optionsFrom) return f.options
     const rows = remoteRows[f.name]
     if (!rows) return undefined
-    const { valueKey = 'id', labelKey = 'name', filter } = f.optionsFrom
-    return rows
+    const { valueKey = 'id', labelKey = 'name', filter, unlisted } = f.optionsFrom
+    const options = rows
       .filter((row) => !filter || filter(row, values))
       .map((row) => ({
         value: String(row[valueKey] ?? ''),
         label: String(row[labelKey] ?? row[valueKey] ?? ''),
       }))
+    // A saved word the list does not have stays the current choice, marked.
+    const current = String(values[f.name] ?? '')
+    if (unlisted && current && !options.some((o) => o.value === current)) {
+      options.push({ value: current, label: `${current} (${unlisted.label})` })
+    }
+    return options
+  }
+
+  /** The note under a select whose saved word is not in its list (optionsFrom.unlisted). */
+  const unlistedHelp = (f: FormField): string | null => {
+    const u = f.optionsFrom?.unlisted
+    const rows = remoteRows[f.name]
+    const current = String(values[f.name] ?? '')
+    if (!u || !rows || !current) return null
+    const { valueKey = 'id' } = f.optionsFrom!
+    return rows.some((r) => String(r[valueKey]) === current) ? null : u.help(current)
   }
 
   const set = (name: string, value: unknown) => {
@@ -1066,7 +1114,7 @@ export function MasterFormDialog<T extends { id: string }>({
                     field={{
                       ...f,
                       label: f.labelFor?.(values) ?? f.label,
-                      help: f.helpFor?.(values) ?? f.help,
+                      help: unlistedHelp(f) ?? f.helpFor?.(values) ?? f.help,
                       emptyLabel: f.emptyLabelFor?.(values) ?? f.emptyLabel,
                     }}
                     readout={

@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
+import { canonicalGarment } from './garmentType.service'
 import type { z } from 'zod'
 import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
@@ -40,7 +41,7 @@ export const routingInclude = {
       contractor: { select: { id: true, name: true } },
     },
   },
-  _count: { select: { mos: true, boms: true } },
+  _count: { select: { mos: true, boms: true, assignedStyles: true } },
 } satisfies Prisma.RoutingInclude
 
 // ─── Fabric ───────────────────────────────────────────────────
@@ -324,7 +325,8 @@ export async function createRouting(tx: Tx, data: CreateRouting, userId: string)
     throw new AppError('The source routing changed since your preview. Open it again before copying.', 409, 'SOURCE_CHANGED')
   }
   const styleId = data.styleId || null
-  const category = styleId ? null : data.category?.trim() || null
+  // One spelling per garment type: "Shirts" is saved as the "Shirt" the styles already use.
+  const category = styleId ? null : await canonicalGarment(tx, data.category)
   await assertRoutingRefsExist(tx, data.steps, styleId)
   if (data.fabricItemId) await assertFabric(tx, data.fabricItemId)
   const warnings = await checkRouteSteps(tx, ordered(data.steps))
@@ -361,7 +363,7 @@ export async function updateRouting(tx: Tx, id: string, data: UpdateRouting, use
 
   // Style or category: setting one clears the other.
   const styleId = data.styleId !== undefined ? data.styleId || null : data.category?.trim() ? null : before.styleId
-  const category = styleId ? null : data.category !== undefined ? data.category?.trim() || null : before.category
+  const category = styleId ? null : data.category !== undefined ? await canonicalGarment(tx, data.category) : before.category
   let warnings: string[] = []
   if (data.steps) {
     await assertRoutingRefsExist(tx, data.steps, styleId)
@@ -425,6 +427,14 @@ export async function deleteRouting(tx: Tx, id: string) {
     before._count.mos ? `${before._count.mos} manufacturing ${before._count.mos === 1 ? 'order' : 'orders'}` : null,
     before._count.boms ? `${before._count.boms} ${before._count.boms === 1 ? 'BOM' : 'BOMs'}` : null,
   ].filter(Boolean)
+  // Styles chosen to follow it would quietly fall back to their garment type's.
+  if (before._count.assignedStyles) {
+    throw new AppError(
+      `${before.name} cannot be deleted: ${before._count.assignedStyles} ${before._count.assignedStyles === 1 ? 'style follows' : 'styles follow'} it by choice. Assign ${before._count.assignedStyles === 1 ? 'it' : 'them'} another routing first (Routings → Assign to styles), or stop using it instead.`,
+      409,
+      'ROUTING_ASSIGNED',
+    )
+  }
   if (uses.length) {
     throw new AppError(
       `${before.name} cannot be deleted: ${uses.join(' and ')} ${before._count.mos + before._count.boms === 1 ? 'uses' : 'use'} it. Stop using it instead — they keep it, and new orders no longer get it.`,

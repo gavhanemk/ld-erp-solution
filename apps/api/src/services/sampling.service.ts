@@ -6,6 +6,7 @@ import { nextDocumentNumber } from '../lib/docNumber'
 import { ITEM_SHADE } from '../lib/fabric'
 import { pickAVariantText, variantParentsAmong, type VariantParent } from '../lib/variants'
 import { CODE_ATTEMPTS, nextStyleCode } from '../lib/masterCode'
+import { listSpelling } from '../lib/styleLists'
 import { MAX_FILE_BYTES, MAX_FILES_PER_DOCUMENT, removeObject, statObject } from '../lib/storage'
 import { lockedBalanceOf, recordMovement, transferStock } from './stock.service'
 import { packageRule, positionOf } from './package.service'
@@ -1035,6 +1036,8 @@ async function createDevelopmentStyle(
     brandType: Prisma.StyleCreateInput['brandType']
   }
 ) {
+  // The garment in Masters → Dropdown Lists' spelling when the list has it (2 Dec 2026); a new word is kept as typed.
+  data = { ...data, category: await listSpelling('GARMENT_TYPE', data.category, tx) }
   for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
     const code = await nextStyleCode(data, attempt)
     const savepoint = `sample_style_${++savepoints}`
@@ -2029,7 +2032,7 @@ export async function actOnSample(
         where: { id: style.id },
         data: {
           ...(d.name !== undefined ? { name: d.name } : {}),
-          ...(d.category !== undefined ? { category: d.category || null } : {}),
+          ...(d.category !== undefined ? { category: await listSpelling('GARMENT_TYPE', d.category || null, tx) } : {}),
           ...(d.season !== undefined ? { season: d.season || null } : {}),
           ...(d.colors ? { colors: d.colors } : {}),
           ...(d.sizeGroupId !== undefined ? { sizeGroupId: d.sizeGroupId } : {}),

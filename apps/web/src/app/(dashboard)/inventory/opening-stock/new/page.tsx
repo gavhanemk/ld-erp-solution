@@ -8,6 +8,7 @@ import { api, ApiError, can } from '@/lib/api'
 import { cn, newRequestId } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { KINDS, kindOf, money, num, STATUSES, todayInIndia, cellKey, styleRows, type FormOptions, type Kind } from '@/components/inventory/opening/kinds'
+import { Readiness } from '@/components/inventory/opening/Readiness'
 import { FinishedGoods, RawMaterials, SemiFinished, stockQtyOfLot, type Garment, type Material } from '@/components/inventory/opening/Workspaces'
 import { packInputOf } from '@/components/packages/PackagingEditor'
 import { Banner, ChoiceCard, DoneCard, FormField, PageHead, Panel, StatTile, Stats } from '@/components/inventory/opening/Frame'
@@ -470,6 +471,10 @@ function AddOpeningStock() {
             >
               Your unsaved {k?.label.toLowerCase()} entry is back, as you left it.
             </Banner>
+          )}
+
+          {step === 'enter' && (kind === 'SFG' || kind === 'FG') && (
+            <Readiness kind={kind} other={{ href: `/inventory/opening-stock/import?type=${kind}`, label: 'A lot to enter? Import it from Excel instead →' }} />
           )}
 
           {step === 'review' && plan && (

@@ -1335,6 +1335,8 @@ model Item {
   parentItemId String?
   parentItem   Item?        @relation("ItemVariants", fields: [parentItemId], references: [id], onDelete: Restrict)
   variants     Item[]       @relation("ItemVariants")
+  /// Styles made of this fabric (Style.fabricItemId).
+  fabricStyles Style[] @relation("StyleFabric")
   /// Its parameter values as one key (their ids, sorted), so a parent never
   /// has the same colour and size twice.
   variantKey   String?
@@ -1449,6 +1451,10 @@ model Style {
   sleeveType  String?
   fit         String?
   fabricType  String?
+  /// The fabric item it is made of (Raw Materials → Fabric), picked on the
+  /// form; fabricType keeps the name as typed on styles from before.
+  fabricItemId String?
+  fabricItem   Item?     @relation("StyleFabric", fields: [fabricItemId], references: [id], onDelete: SetNull)
   gsm         Int?
   /// The size run this style is made in. Replaces a free-text array that let
   /// "XL" and "xl" exist side by side and silently stop reconciling.
@@ -1474,7 +1480,13 @@ model Style {
 
   boms     BOM[]
   moLines  MOLine[]
-  routings Routing[]
+  routings Routing[] @relation("RoutingStyle")
+  /// A shared routing (one made for a garment type, or for any style) this
+  /// style follows in place of its garment type's — chosen on the style or
+  /// assigned in bulk (2 Dec 2026). A routing made for the style itself still
+  /// comes first. Cleared if that routing is deleted.
+  assignedRoutingId String?
+  assignedRouting   Routing? @relation("StyleAssignedRouting", fields: [assignedRoutingId], references: [id], onDelete: SetNull)
   items    Item[]
   poLines  PurchaseOrderLine[]
   stepRuns StyleStepRun[]
@@ -1483,6 +1495,8 @@ model Style {
   @@index([code])
   @@index([brandId])
   @@index([stage])
+  @@index([fabricItemId])
+  @@index([assignedRoutingId])
   mrLines MaterialRequisitionLine[] @relation("MRLineStyle")
   @@map("styles")
 }
@@ -5989,7 +6003,7 @@ model Routing {
   code         String   @unique
   name         String
   styleId      String?
-  style        Style?   @relation(fields: [styleId], references: [id], onDelete: Restrict)
+  style        Style?   @relation("RoutingStyle", fields: [styleId], references: [id], onDelete: Restrict)
   /// A style category (Style.category) this routing serves, when it is not
   /// for one style.
   category     String?
@@ -6019,6 +6033,8 @@ model Routing {
   boms     BOM[]
   mos      ManufacturingOrder[]
   stepRuns StyleStepRun[]
+  /// Styles that follow this routing by choice (Style.assignedRoutingId).
+  assignedStyles Style[] @relation("StyleAssignedRouting")
 
   @@index([styleId])
   @@index([fabricItemId])

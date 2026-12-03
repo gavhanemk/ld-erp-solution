@@ -1082,7 +1082,7 @@ export async function customerTrace(id: string) {
 export async function styleTrace(id: string) {
   const s = await prisma.style.findUnique({
     where: { id },
-    select: { id: true, code: true, name: true, imageUrl: true, mrp: true, composition: true, fabricType: true, category: true, season: true, colors: true },
+    select: { id: true, code: true, name: true, imageUrl: true, mrp: true, composition: true, fabricType: true, fabricItem: { select: { name: true } }, category: true, season: true, colors: true },
   })
   if (!s) throw new AppError('That style does not exist', 404, 'NOT_FOUND')
   const lines = await prisma.mOLine.findMany({
@@ -1112,7 +1112,8 @@ export async function styleTrace(id: string) {
   }
   const orders = [...byMo.values()]
   return {
-    style: { ...s, mrp: s.mrp == null ? null : n(s.mrp) },
+    // The linked fabric item's name over a typed one (2 Dec 2026).
+    style: { ...s, fabricType: s.fabricItem?.name ?? s.fabricType, mrp: s.mrp == null ? null : n(s.mrp) },
     figures: {
       orders: orders.length,
       planned: orders.reduce((t, o) => t + o.qty, 0),

@@ -18,6 +18,7 @@ import { NewItemDialog, type NewItem } from '@/components/purchase/NewItemDialog
 import { RoutingReusePanel, type RoutingReuseHandle } from './RoutingReusePanel'
 import { fetchEveryPage } from '@/lib/export'
 import { itemShade, type ShadeFields } from '@/lib/items'
+import { garmentKey } from '@ld-erp/shared'
 
 /**
  * A routing: the ordered path a garment takes through the factory.
@@ -180,7 +181,7 @@ const skipOf = (s: Skip | null | undefined): Skip => (s && s !== 'NEVER' ? 'WITH
 
 const APPLIES: Array<{ value: Applies; label: string }> = [
   { value: 'STYLE', label: 'One style' },
-  { value: 'CATEGORY', label: 'A category' },
+  { value: 'CATEGORY', label: 'A garment type' },
   { value: 'ANY', label: 'Any style' },
 ]
 
@@ -260,6 +261,21 @@ export function RoutingFormDialog({
   const [applies, setApplies] = useState<Applies>('STYLE')
   const [styleId, setStyleId] = useState('')
   const [category, setCategory] = useState('')
+  // The garment types in use (GET /masters/garment-types), one per type however it was spelled.
+  const [garmentNames, setGarmentNames] = useState<string[]>([])
+  useEffect(() => {
+    if (!open) return
+    let alive = true
+    api
+      .get<{ data: Array<{ name: string }> }>('/masters/garment-types')
+      .then((r) => alive && setGarmentNames(r.data.map((t) => t.name)))
+      .catch(() => {
+        // Then the list is the styles' own garment types, as before.
+      })
+    return () => {
+      alive = false
+    }
+  }, [open])
   const [notes, setNotes] = useState('')
   const [isActive, setIsActive] = useState(true)
   const [rows, setRows] = useState<Row[]>([blank()])
@@ -401,7 +417,15 @@ export function RoutingFormDialog({
     for (const p of bomFab.pairs) m.set(p.fabricItemId, (m.get(p.fabricItemId) ?? new Set<string>()).add(p.styleId))
     return m
   }, [bomFab])
-  const categories = useMemo(() => [...new Set(styles.map((s) => s.category?.trim()).filter(Boolean) as string[])].sort(), [styles])
+  // One entry per garment type ("Shirt" and "Shirts" are one), with one typed in here for a type no style has yet.
+  const categories = useMemo(() => {
+    const byKey = new Map<string, string>()
+    for (const name of [...garmentNames, ...styles.map((s) => s.category?.trim() ?? ''), category.trim()]) {
+      const k = garmentKey(name)
+      if (k && !byKey.has(k)) byKey.set(k, name)
+    }
+    return [...byKey.values()].sort((a, b) => a.localeCompare(b))
+  }, [garmentNames, styles, category])
 
   if (!open) return null
 
@@ -514,7 +538,7 @@ export function RoutingFormDialog({
     : applies === 'STYLE' && !styleId
       ? 'Pick the style it is for.'
       : applies === 'CATEGORY' && !category.trim()
-        ? 'Say which category of styles it is for.'
+        ? 'Say which garment type it is the routing for.'
         : rows.some((r) => !r.operationId)
           ? 'Pick a process on every step, or take the empty step off.'
           : kinds[0] !== 'CUTTING'
@@ -779,20 +803,26 @@ export function RoutingFormDialog({
             {applies === 'CATEGORY' && (
               <label className="block" data-routing-missing={missing.category}>
                 <span className="form-label">
-                  Category <Req />
+                  Garment type <Req />
                 </span>
-                <SmartSelect className={cn('form-input', bad(missing.category))} value={category} onChange={(e) => setCategory(e.target.value)}>
-                  <option value="">Pick the category…</option>
+                <SmartSelect
+                  className={cn('form-input', bad(missing.category))}
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  onCreate={(typed) => typed.trim() && setCategory(typed.trim())}
+                  createNoun="garment type"
+                >
+                  <option value="">Pick the garment type…</option>
                   {categories.map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>
                   ))}
                 </SmartSelect>
-                {missing.category && <Missing>Pick the category of styles it is for.</Missing>}
+                {missing.category && <Missing>Pick the garment type it is the routing for (Shirt, Trouser…).</Missing>}
               </label>
             )}
-            {applies === 'ANY' && <p className="text-muted-foreground pt-6 text-xs">Followed by any style that has no routing of its own and none for its category.</p>}
+            {applies === 'ANY' && <p className="text-muted-foreground pt-6 text-xs">Followed by any style that has no routing of its own and none for its garment type.</p>}
           </div>
           <div className="lg:col-span-3">
           <label className="block">

@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient, ProcessKind, StepExecution, StepSkip } from '@prisma/client'
 import { z } from 'zod'
 import { AppError } from '../middleware/errorHandler'
+import { sameGarment } from '@ld-erp/shared'
 import { lockMo } from './wip.service'
 
 /**
@@ -145,16 +146,16 @@ export const isCheck = (s: { isQcStep: boolean; kind: ProcessKind }) => s.isQcSt
  * neither makes any. Null when it fits, else why not.
  */
 export function routingProblem(
-  routing: { styleId: string | null; category: string | null; style?: { code: string } | null },
-  styles: Array<{ id: string; code: string; category: string | null }>,
+  routing: { id?: string; styleId: string | null; category: string | null; style?: { code: string } | null },
+  styles: Array<{ id: string; code: string; category: string | null; assignedRoutingId?: string | null }>,
 ): string | null {
   if (routing.styleId) {
     const other = styles.find((s) => s.id !== routing.styleId)
     return other ? `It is for ${routing.style?.code ?? 'another style'} only, and this order also makes ${other.code}.` : null
   }
   if (routing.category?.trim()) {
-    const want = routing.category.trim().toLowerCase()
-    const other = styles.find((s) => (s.category ?? '').trim().toLowerCase() !== want)
+    // A style chosen to follow this routing fits it whatever its garment type.
+    const other = styles.find((s) => !(routing.id && s.assignedRoutingId === routing.id) && !sameGarment(s.category, routing.category))
     return other ? `It is for ${routing.category} styles, and ${other.code} is ${other.category ? `a ${other.category}` : 'not filed under a category'}.` : null
   }
   return null
@@ -197,18 +198,20 @@ const routingSelect = {
  * does not fit, when it does not, so the form can say so.
  */
 export async function routingsFor(db: Db, styleIds: string[]) {
-  const styles = await db.style.findMany({ where: { id: { in: styleIds } }, select: { id: true, code: true, category: true } })
+  const styles = await db.style.findMany({ where: { id: { in: styleIds } }, select: { id: true, code: true, category: true, assignedRoutingId: true } })
   const routings = await db.routing.findMany({
     where: { isActive: true, OR: [{ styleId: { in: styleIds } }, { styleId: null }] },
     select: routingSelect,
     orderBy: { code: 'asc' },
   })
-  const rank = (r: { styleId: string | null; category: string | null }) => (r.styleId ? 0 : r.category?.trim() ? 1 : 2)
+  // Chosen for every style of the order: offered right after the style's own.
+  const chosen = (r: { id: string; styleId: string | null }) => !r.styleId && styles.length > 0 && styles.every((s) => s.assignedRoutingId === r.id)
+  const rank = (r: { id: string; styleId: string | null; category: string | null }) => (r.styleId ? 0 : chosen(r) ? 1 : r.category?.trim() ? 2 : 3)
   // The first that fits is the one an order is offered: the style's own, then its category's, then any
   // style's — and of several of a kind the one changed last, as Masters → Routings marks "In use"
   // (trackedRoutings). It was the lowest code until 9 Nov 2026, so an older routing beat a newer one.
   return routings
-    .map((r) => ({ ...r, problem: routingProblem(r, styles), applies: r.styleId ? 'STYLE' : r.category?.trim() ? 'CATEGORY' : 'ANY' }))
+    .map((r) => ({ ...r, problem: routingProblem(r, styles), applies: r.styleId ? 'STYLE' : chosen(r) ? 'ASSIGNED' : r.category?.trim() ? 'CATEGORY' : 'ANY' }))
     .sort((a, b) => Number(!!a.problem) - Number(!!b.problem) || rank(a) - rank(b) || b.updatedAt.getTime() - a.updatedAt.getTime() || a.code.localeCompare(b.code))
 }
 
@@ -232,7 +235,7 @@ export async function checkRouteSteps(db: Db, steps: Array<{ operationId: string
 
 /** The styles an order makes, for choosing its routing. */
 export async function stylesOfMo(db: Db, moId: string) {
-  const lines = await db.mOLine.findMany({ where: { moId }, select: { style: { select: { id: true, code: true, category: true } } } })
+  const lines = await db.mOLine.findMany({ where: { moId }, select: { style: { select: { id: true, code: true, category: true, assignedRoutingId: true } } } })
   const seen = new Map(lines.map((l) => [l.style.id, l.style]))
   return [...seen.values()]
 }

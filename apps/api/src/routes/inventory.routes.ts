@@ -7084,6 +7084,11 @@ router.post('/opening-stock/import/report', requirePermission(MODULE, 'create'),
  * Trousers…) its items are filed under, so the screens can narrow the styles
  * to one; ?subCategory=<id> gives only that sub-category's styles.
  */
+// What has to be in the masters before semi-finished or finished stock can be entered.
+router.get('/opening-stock/readiness', requirePermission(MODULE, 'view'), async (_req, res) => {
+  res.json({ success: true, data: await openingStock.readiness() })
+})
+
 router.get('/opening-stock/form', requirePermission(MODULE, 'view'), async (req, res) => {
   const [processes, stores, styles, sizeGroups, categories, items] = await Promise.all([
     processLadder(),
