@@ -128,6 +128,32 @@ interface Shared {
 
 const lower = (p: Parameter) => p.name.toLowerCase()
 
+/** A combination ticked and not made yet, as a row of its variants list. */
+interface Pending {
+  key: string
+  code: string
+  values: Record<string, Value | undefined>
+  combo: Combination
+}
+/**
+ * The combinations ticked that it does not have, coded as the server will
+ * code them (BUT-001/14L-YL), each once: listed with its variants as "New ·
+ * made on save" (3 Dec 2026, the owner: users would think nothing happened).
+ */
+function pendingOf(parentCode: string | null, parameters: Parameter[], add: Combination[], have: Set<string>, lookup: (p: Parameter, id: string) => Value | undefined): Pending[] {
+  const out: Pending[] = []
+  const seen = new Set<string>()
+  for (const combo of add) {
+    const key = comboKey(combo, parameters)
+    if (have.has(key) || seen.has(key)) continue
+    const vals = parameters.map((p) => lookup(p, combo[p.id]))
+    if (vals.some((v) => !v)) continue
+    seen.add(key)
+    out.push({ key, code: `${parentCode ?? '…'}/${vals.map((v) => v!.code).join('-')}`, values: Object.fromEntries(parameters.map((p, i) => [p.id, vals[i]])), combo })
+  }
+  return out
+}
+
 /** What a cell or chip of a variant it has says, by what Save will do with it. */
 const heldTitle = (v: HeldVariant, change: 'off' | 'on' | null) =>
   change === 'off'
@@ -216,7 +242,7 @@ function Preview({
  * Colour × Size
  * ------------------------------------------------------------------------- */
 
-function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, lists, fresh, added, offs, ons, onDelete, showHas, toggleHeld }: Shared) {
+function Grid({ parentCode, parameters, variants, value, onChange, readOnly, mayAddValues, lists, lookup, have, fresh, added, offs, ons, onDelete, showHas, toggleHeld }: Shared) {
   // Sizes across, colours down; with neither called Size, the first parameter down.
   const colP = parameters.find((p) => p.code === 'SIZE') ?? parameters[1]
   const rowP = parameters.find((p) => p !== colP)!
@@ -499,8 +525,19 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
           New on save: <span className="text-primary font-mono">{named(fresh.map((f) => f.code))}</span>
         </p>
       )}
-      {showHas && variants.length > 0 && (
-        <HeldList rowP={rowP} colP={colP} variants={variants} value={value} onChange={onChange} readOnly={readOnly} toggleHeld={toggleHeld} onDelete={onDelete} />
+      {showHas && (variants.length > 0 || fresh.length > 0) && (
+        <HeldList
+          rowP={rowP}
+          colP={colP}
+          variants={variants}
+          pending={pendingOf(parentCode, parameters, value.add, have, lookup)}
+          onRemovePending={(combo) => onChange({ ...value, add: value.add.filter((c) => comboKey(c, parameters) !== comboKey(combo, parameters)) })}
+          value={value}
+          onChange={onChange}
+          readOnly={readOnly}
+          toggleHeld={toggleHeld}
+          onDelete={onDelete}
+        />
       )}
     </div>
   )
@@ -516,6 +553,8 @@ function HeldList({
   rowP,
   colP,
   variants,
+  pending,
+  onRemovePending,
   value,
   onChange,
   readOnly,
@@ -526,6 +565,9 @@ function HeldList({
   /** The second parameter, when its variants go by two (Colour and Size). */
   colP?: Parameter
   variants: HeldVariant[]
+  /** Ticked and not made yet: listed first as "New · made on save". */
+  pending: Pending[]
+  onRemovePending: (combo: Combination) => void
   value: VariantChanges
   onChange: (next: VariantChanges) => void
   readOnly: boolean
@@ -540,6 +582,9 @@ function HeldList({
   const sorted = [...variants]
     .sort((a, b) => a.code.localeCompare(b.code))
     .filter((v) => !q || [v.code, v.values[rowP.id]?.name, colP ? v.values[colP.id]?.name : ''].some((x) => (x ?? '').toLowerCase().includes(q)))
+  const newOnes = pending.filter(
+    (n) => !q || [n.code, n.values[rowP.id]?.name, colP ? n.values[colP.id]?.name : ''].some((x) => (x ?? '').toLowerCase().includes(q)),
+  )
   // "WHITE · 14L", or just "14L"
   const words = (v: HeldVariant) => [v.values[rowP.id]?.name, colP ? v.values[colP.id]?.name : undefined].filter(Boolean).join(' · ')
 
@@ -562,9 +607,13 @@ function HeldList({
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-muted-foreground text-xs font-semibold uppercase tracking-wide">
-          Its variants <span className="font-normal normal-case tracking-normal">({variants.length})</span>
+          Its variants{' '}
+          <span className="font-normal normal-case tracking-normal">
+            ({variants.length}
+            {pending.length ? ` + ${pending.length} new` : ''})
+          </span>
         </p>
-        {variants.length > 6 && (
+        {variants.length + pending.length > 6 && (
           <div className="relative w-full sm:w-64">
             <Search size={13} className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
@@ -589,7 +638,22 @@ function HeldList({
             </tr>
           </thead>
           <tbody>
-            {sorted.length === 0 && (
+            {newOnes.map((n) => (
+              <tr key={`new-${n.key}`} className="bg-primary/5">
+                <td className="text-primary whitespace-nowrap font-mono text-xs">{n.code}</td>
+                <td className="whitespace-nowrap">{n.values[rowP.id]?.name ?? '—'}</td>
+                {colP && <td className="whitespace-nowrap">{n.values[colP.id]?.name ?? '—'}</td>}
+                <td className="text-primary whitespace-nowrap text-xs font-medium">New · made on save</td>
+                {!readOnly && (
+                  <td className="whitespace-nowrap text-right">
+                    <button type="button" className="btn-ghost h-7 gap-1 px-2 text-xs" onClick={() => onRemovePending(n.combo)} title={`Don’t make ${n.code}`}>
+                      <X size={12} /> Remove
+                    </button>
+                  </td>
+                )}
+              </tr>
+            ))}
+            {sorted.length === 0 && newOnes.length === 0 && (
               <tr>
                 <td colSpan={(readOnly ? 3 : 4) + (colP ? 1 : 0)} className="text-muted-foreground py-6 text-center text-sm">
                   No variant matches “{query}”.
@@ -861,7 +925,7 @@ function ValuePicker({
  * One parameter: a chip per value, each one variant
  * ------------------------------------------------------------------------- */
 
-function Chips({ parameters, variants, value, onChange, readOnly, mayAddValues, lists, fresh, added, showHas, offs, ons, toggleHeld, onDelete }: Shared) {
+function Chips({ parentCode, parameters, variants, value, onChange, readOnly, mayAddValues, lists, lookup, have, fresh, added, showHas, offs, ons, toggleHeld, onDelete }: Shared) {
   // Laid out as the colour × size grid is (3 Dec 2026, the owner: "open in a more structured way"):
   // a dropdown field to pick from, a line of what Save does, and its variants listed under.
   const p = parameters[0]
@@ -926,8 +990,18 @@ function Chips({ parameters, variants, value, onChange, readOnly, mayAddValues, 
           New on save: <span className="text-primary font-mono">{named(fresh.map((f) => f.code))}</span>
         </p>
       )}
-      {showHas && variants.length > 0 && (
-        <HeldList rowP={p} variants={variants} value={value} onChange={onChange} readOnly={readOnly} toggleHeld={toggleHeld} onDelete={onDelete} />
+      {showHas && (variants.length > 0 || fresh.length > 0) && (
+        <HeldList
+          rowP={p}
+          variants={variants}
+          pending={pendingOf(parentCode, parameters, value.add, have, lookup)}
+          onRemovePending={(combo) => onChange({ ...value, add: value.add.filter((c) => c[p.id] !== combo[p.id]) })}
+          value={value}
+          onChange={onChange}
+          readOnly={readOnly}
+          toggleHeld={toggleHeld}
+          onDelete={onDelete}
+        />
       )}
     </div>
   )
