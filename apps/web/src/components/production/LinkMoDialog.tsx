@@ -1,11 +1,11 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { Link2, Loader2 } from 'lucide-react'
+import { ClipboardList, Link2, Loader2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
-import { useEscape } from '@/lib/useEscape'
+import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 
 /** A sales order a direct manufacturing order can be made for: it has every style and colour the MO makes. */
@@ -28,10 +28,6 @@ export function LinkMoDialog({ moId, moNumber, onCancel, onLinked }: { moId: str
   const [soId, setSoId] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  useEscape(() => {
-    if (!busy) onCancel()
-  }, true)
-
   useEffect(() => {
     api
       .get<{ data: Linkable[] }>(`/production/orders/${moId}/linkable`)
@@ -56,17 +52,35 @@ export function LinkMoDialog({ moId, moNumber, onCancel, onLinked }: { moId: str
   }
 
   const picked = orders?.find((o) => o.id === soId)
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => !busy && onCancel()}>
-      <div className="glass-card w-full max-w-md p-5" role="dialog" aria-modal="true" aria-labelledby="link-mo-title" onClick={(e) => e.stopPropagation()}>
-        <h2 id="link-mo-title" className="text-foreground text-base font-semibold">
-          Make {moNumber} for a sales order
-        </h2>
-        <p className="text-muted-foreground mt-1 text-sm">
+  // The frame and section every form wears (3 Dec 2026), the New Item form's.
+  // Opened over the MO's own window, so a layer above it.
+  return (
+    <FormFrame
+      layer="z-[60]"
+      icon={Link2}
+      title="Link to a sales order"
+      subtitle={`Make ${moNumber} for a sales order`}
+      width="max-w-2xl"
+      error={error}
+      busy={busy}
+      onClose={onCancel}
+      footer={
+        <button type="button" className="btn-secondary" onClick={onCancel} disabled={busy}>
+          Cancel
+        </button>
+      }
+      primary={
+        <button type="button" className="btn-primary" onClick={() => void link()} disabled={!soId || busy}>
+          {busy ? <Loader2 size={15} className="animate-spin" /> : <Link2 size={15} />} Make it for this order
+        </button>
+      }
+    >
+      <Section icon={ClipboardList} title="Sales order">
+        <p className="text-muted-foreground mb-3 text-sm">
           Its lines go on the order&apos;s lines of the same items, it takes the order&apos;s brand, and pieces already tagged are kept for the order. Anything made beyond what the order still needs goes to stock.
         </p>
-        <label className="mt-4 block" htmlFor="link-mo-so">
-          <span className="form-label">Sales order</span>
+        <label className="form-label" htmlFor="link-mo-so">
+          Sales order
         </label>
         {orders === null ? (
           <div className="skeleton h-10 w-full rounded-lg" />
@@ -82,18 +96,8 @@ export function LinkMoDialog({ moId, moNumber, onCancel, onLinked }: { moId: str
         ) : (
           <p className="text-muted-foreground text-sm">No open sales order has every style and colour {moNumber} makes.</p>
         )}
-        {picked && <p className="text-muted-foreground mt-2 text-xs">From then on it shows {picked.customer}, under {picked.brand}.</p>}
-        {error && <p className="text-destructive mt-3 text-sm">{error}</p>}
-        <div className="mt-5 flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onCancel} disabled={busy}>
-            Cancel
-          </button>
-          <button type="button" className="btn-primary" onClick={() => void link()} disabled={!soId || busy}>
-            {busy ? <Loader2 size={15} className="animate-spin" /> : <Link2 size={15} />} Make it for this order
-          </button>
-        </div>
-      </div>
-    </div>,
-    document.body
+        {picked && <p className="form-help">From then on it shows {picked.customer}, under {picked.brand}.</p>}
+      </Section>
+    </FormFrame>
   )
 }
