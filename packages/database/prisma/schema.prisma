@@ -4203,9 +4203,11 @@ model CustomerGRNRoll {
   id        String          @id @default(cuid())
   lineId    String
   line      CustomerGRNLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
-  /// The customer's own barcode on the roll (C73142477).
-  barcode   String
-  meters    Decimal         @db.Decimal(10, 3)
+  /// The customer's own barcode on the roll (C73142477). Optional since
+  /// 3 Dec 2026: receiving asks only what came; a roll without one gets our
+  /// own sticker on approval, or is split into rolls in the store.
+  barcode   String?
+  meters    Decimal?        @db.Decimal(10, 3)
   designNo  String?
   lotNo     String?
   sortOrder Int             @default(0)

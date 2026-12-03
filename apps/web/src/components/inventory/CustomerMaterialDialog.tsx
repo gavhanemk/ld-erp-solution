@@ -176,7 +176,7 @@ interface Saved {
     markings: string | null
     declaredUnitValue?: string | number | null
     batchNumber?: string | null
-    rolls?: Array<{ barcode: string; meters: string | number; designNo: string | null; lotNo: string | null }>
+    rolls?: Array<{ barcode: string | null; meters: string | number | null; designNo: string | null; lotNo: string | null }>
   }>
 }
 
@@ -357,8 +357,8 @@ export function CustomerMaterialDialog({
             declaredUnitValue: l.declaredUnitValue == null ? '' : String(Number(l.declaredUnitValue)),
             batchNumber: l.batchNumber ?? '',
             rolls: (l.rolls ?? []).map((r) => ({
-              barcode: r.barcode,
-              meters: String(Number(r.meters)),
+              barcode: r.barcode ?? '',
+              meters: r.meters == null ? '' : String(Number(r.meters)),
               designNo: r.designNo ?? '',
               lotNo: r.lotNo ?? '',
             })),
@@ -508,15 +508,17 @@ export function CustomerMaterialDialog({
     // is asked for rather than copied from what was measured.
     const noChallan = filled.find((n) => !(num(n.line.challanQty) > 0))
     if (noChallan) return `Line ${noChallan.no}${noChallan.what}: enter the quantity on their challan, so a shortage shows.`
-    // Rolls, where listed: each with its barcode and metres, adding up to what arrived.
+    // Rolls, where listed: nothing on a roll is required at receiving (3 Dec
+    // 2026) — barcodes and stickers come after QC. Metres typed must be a
+    // real figure, and when every roll has them they add up to what arrived.
     for (const { e, j, line: l, no, what } of filled) {
       const rolls = l.rolls.filter(isFilled)
-      const bad = rolls.findIndex((r) => !r.barcode.trim() || !(Number(r.meters) > 0))
+      const bad = rolls.findIndex((r) => r.meters.trim() !== '' && !(Number(r.meters) > 0))
       if (bad >= 0) {
         setLine(e, j, { rollsOpen: true })
-        return `Line ${no}${what}, roll ${bad + 1}: enter its barcode and metres, or remove it.`
+        return `Line ${no}${what}, roll ${bad + 1}: its metres should be more than 0. Correct it, or leave it empty.`
       }
-      if (rolls.length && Math.abs(rollsTotal(rolls) - num(l.receivedQty)) > 0.0005) {
+      if (rolls.length && rolls.every((r) => r.meters.trim() !== '') && Math.abs(rollsTotal(rolls) - num(l.receivedQty)) > 0.0005) {
         setLine(e, j, { rollsOpen: true })
         return `Line ${no}${what}: the rolls add up to ${rollsTotal(rolls)}, but ${num(l.receivedQty)} is entered as received. Make the two agree.`
       }
@@ -569,8 +571,8 @@ export function CustomerMaterialDialog({
             declaredUnitValue: num(l.declaredUnitValue) > 0 ? num(l.declaredUnitValue) : null,
             batchNumber: l.batchNumber || null,
             rolls: l.rolls.filter(isFilled).map((r) => ({
-              barcode: r.barcode.trim(),
-              meters: Number(r.meters),
+              barcode: r.barcode.trim() || null,
+              meters: r.meters.trim() ? Number(r.meters) : null,
               designNo: r.designNo.trim() || null,
               lotNo: r.lotNo.trim() || null,
             })),

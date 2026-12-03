@@ -3693,8 +3693,8 @@ function customerGrnLine(l: ReturnType<typeof createCustomerGrnSchema.parse>['li
     rolls: l.rolls?.length
       ? {
           create: l.rolls.map((r, i) => ({
-            barcode: r.barcode.trim(),
-            meters: r.meters,
+            barcode: r.barcode?.trim() || null,
+            meters: r.meters ?? null,
             designNo: r.designNo?.trim() || null,
             lotNo: r.lotNo?.trim() || null,
             sortOrder: i,
@@ -3711,10 +3711,11 @@ function customerGrnLine(l: ReturnType<typeof createCustomerGrnSchema.parse>['li
  */
 async function checkRollBarcodes(
   tx: Prisma.TransactionClient,
-  data: { customerId: string; lines: Array<{ rolls?: Array<{ barcode: string }> }> },
+  data: { customerId: string; lines: Array<{ rolls?: Array<{ barcode?: string | null }> }> },
   exceptGrnId: string | null,
 ) {
-  const barcodes = data.lines.flatMap((l) => (l.rolls ?? []).map((r) => r.barcode.trim()))
+  // Rolls listed without a barcode have nothing to compare.
+  const barcodes = data.lines.flatMap((l) => (l.rolls ?? []).map((r) => r.barcode?.trim() ?? '')).filter(Boolean)
   if (!barcodes.length) return
   const clash = await tx.customerGRNRoll.findFirst({
     where: {
@@ -4623,7 +4624,7 @@ router.post('/customer-grn/:id/correct', requirePermission(MODULE, 'edit'), asyn
           markings: l.markings,
           rolls: rollsOf
             .filter((r) => r.lineId === l.id)
-            .map((r) => ({ barcode: r.barcode, meters: Number(r.meters), designNo: r.designNo, lotNo: r.lotNo })),
+            .map((r) => ({ barcode: r.barcode, meters: r.meters == null ? null : Number(r.meters), designNo: r.designNo, lotNo: r.lotNo })),
         })),
       })
       const copy = await createCustomerGrn(tx, draft, userId, 'DRAFT', { correctionOfId: was.id })
@@ -5084,8 +5085,9 @@ async function traceRoll(tx: Prisma.TransactionClient, packageId: string) {
   })
   if (!grn) return none
   const code = pkg.barcode ?? origin.barcode
-  const line = grn.lines.find((l) => l.id === origin.sourceLineId) ?? grn.lines.find((l) => l.rolls.some((r) => r.barcode === code)) ?? grn.lines[0]
-  const roll = grn.lines.flatMap((l) => l.rolls).find((r) => r.barcode === code) ?? null
+  // A roll listed without a barcode is never matched by an empty one.
+  const line = grn.lines.find((l) => l.id === origin.sourceLineId) ?? grn.lines.find((l) => l.rolls.some((r) => !!code && r.barcode === code)) ?? grn.lines[0]
+  const roll = grn.lines.flatMap((l) => l.rolls).find((r) => !!code && r.barcode === code) ?? null
   return {
     pkg,
     grn: { id: grn.id, grnNumber: grn.grnNumber, challanNumber: grn.challanNumber, challanDate: grn.challanDate, receiptDate: grn.receiptDate },
@@ -5722,14 +5724,15 @@ router.get('/job-work/rolls', requirePermission(MODULE, 'view'), async (req, res
 
   const rolls = pkgs.map((p) => {
     let grn: { id: string; grnNumber: string; challanNumber: string | null; challanDate: Date | null } | null = null
-    let roll: { barcode: string; designNo: string | null; lotNo: string | null } | null = null
+    let roll: { barcode: string | null; designNo: string | null; lotNo: string | null } | null = null
     let value: number | null = null
     if (straight(p)) {
       const g = grnOf.get(p.sourceId!)
       if (g) {
         grn = g
-        const line = g.lines.find((l) => l.rolls.some((r) => r.barcode === p.barcode)) ?? g.lines[0]
-        roll = g.lines.flatMap((l) => l.rolls).find((r) => r.barcode === p.barcode) ?? null
+        // A roll listed without a barcode is never matched by an empty one.
+        const line = g.lines.find((l) => l.rolls.some((r) => !!p.barcode && r.barcode === p.barcode)) ?? g.lines[0]
+        roll = g.lines.flatMap((l) => l.rolls).find((r) => !!p.barcode && r.barcode === p.barcode) ?? null
         value = line?.declaredUnitValue == null ? null : Number(line.declaredUnitValue)
       }
     } else {
