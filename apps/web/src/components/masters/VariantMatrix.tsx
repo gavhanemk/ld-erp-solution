@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Check, Loader2, Plus } from 'lucide-react'
+import { AlertCircle, Check, Loader2, Plus, Trash2 } from 'lucide-react'
 import { api, apiErrorMessage } from '@/lib/api'
 import {
   cartesian,
@@ -54,6 +54,7 @@ export function VariantMatrix({
   mayAddValues = false,
   madeWhen = 'when you save',
   showHas = true,
+  onDelete,
 }: {
   /** The item's code, for the preview; null for an item not saved yet. */
   parentCode: string | null
@@ -72,6 +73,13 @@ export function VariantMatrix({
   madeWhen?: string
   /** "Has 4." before the preview: left out where its variants are listed just below (the Variants window). */
   showHas?: boolean
+  /**
+   * Deletes one of its variants for good (3 Dec 2026, the owner: "delete
+   * variant for only this item"): a bin under each one it has, on the grid.
+   * Resolves to the reason it was refused, or null once deleted. Left out,
+   * no bin is shown.
+   */
+  onDelete?: (v: HeldVariant) => Promise<string | null>
 }) {
   // Values added to the Parameter Master from here, by parameter, until the host reloads.
   const [extra, setExtra] = useState<Record<string, Value[]>>({})
@@ -90,7 +98,7 @@ export function VariantMatrix({
     else onChange({ ...value, on: value.on.includes(v.id) ? value.on.filter((x) => x !== v.id) : [...value.on, v.id] })
   }
 
-  const shared = { parentCode, parameters, variants, value, onChange, readOnly, mayAddValues, lists, lookup, have, fresh, added, madeWhen, showHas, offs, ons, toggleHeld }
+  const shared = { parentCode, parameters, variants, value, onChange, readOnly, mayAddValues, lists, lookup, have, fresh, added, madeWhen, showHas, offs, ons, toggleHeld, onDelete }
   if (parameters.length === 2) return <Grid {...shared} />
   if (parameters.length === 1) return <Chips {...shared} />
   return <ManyChips {...shared} />
@@ -114,6 +122,7 @@ interface Shared {
   offs: HeldVariant[]
   ons: HeldVariant[]
   toggleHeld: (v: HeldVariant) => void
+  onDelete?: (v: HeldVariant) => Promise<string | null>
 }
 
 const lower = (p: Parameter) => p.name.toLowerCase()
@@ -206,7 +215,7 @@ function Preview({
  * Colour × Size
  * ------------------------------------------------------------------------- */
 
-function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, lists, fresh, added, offs, ons }: Shared) {
+function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, lists, fresh, added, offs, ons, onDelete }: Shared) {
   // Sizes across, colours down; with neither called Size, the first parameter down.
   const colP = parameters.find((p) => p.code === 'SIZE') ?? parameters[1]
   const rowP = parameters.find((p) => p !== colP)!
@@ -321,6 +330,22 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
 
   const changed = value.add.length + value.off.length + value.on.length > 0
 
+  // Delete for good: the variant whose bin was pressed, waiting for Yes; and why one was refused.
+  const [confirming, setConfirming] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [refused, setRefused] = useState<string | null>(null)
+  const remove = async (h: HeldVariant) => {
+    if (!onDelete) return
+    setDeleting(true)
+    setRefused(null)
+    const why = await onDelete(h)
+    setDeleting(false)
+    setConfirming(null)
+    if (why) setRefused(why)
+    // Gone: nothing is left to switch off or on for it.
+    else onChange({ ...value, off: value.off.filter((x) => x !== h.id), on: value.on.filter((x) => x !== h.id) })
+  }
+
   return (
     <div className="border-border space-y-3 rounded-lg border p-3" role="group" aria-label={`${rowP.name} × ${colP.name}`}>
       <ValueChips parameter={rowP} values={lists[rowP.id] ?? []} isTicked={rowTicked} onToggle={toggleRow} readOnly={readOnly} mayAdd={mayAddValues} onAdded={(v) => {
@@ -389,6 +414,32 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
                           {change === 'on' && <span className="text-primary text-[10px] font-medium leading-tight">switch on</span>}
                           {h && !h.isActive && !change && <span className="text-[10px] font-medium leading-tight">off</span>}
                         </label>
+                        {h && onDelete && !readOnly && (
+                          confirming === h.id ? (
+                            <div className="mt-0.5 flex items-center justify-center gap-1 text-[10px]">
+                              <span className="text-red-400">Delete?</span>
+                              <button type="button" className="font-medium text-red-400 hover:underline" disabled={deleting} onClick={() => void remove(h)}>
+                                {deleting ? '…' : 'Yes'}
+                              </button>
+                              <button type="button" className="text-muted-foreground hover:underline" disabled={deleting} onClick={() => setConfirming(null)}>
+                                No
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="text-muted-foreground mt-0.5 block w-full hover:text-red-400"
+                              title={`Delete ${h.code} for good (this item only; only if never used)`}
+                              aria-label={`Delete ${h.code}`}
+                              onClick={() => {
+                                setRefused(null)
+                                setConfirming(h.id)
+                              }}
+                            >
+                              <Trash2 size={11} className="mx-auto" />
+                            </button>
+                          )
+                        )}
                       </td>
                     )
                   })}
@@ -418,6 +469,11 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
           </button>
         )}
       </div>
+      {refused && (
+        <p className="flex items-start gap-1.5 text-xs text-red-400" role="alert">
+          <AlertCircle size={13} className="mt-px shrink-0" /> {refused}
+        </p>
+      )}
       {fresh.length > 0 && (
         <p className="text-muted-foreground text-xs">
           New: <span className="text-primary font-mono">{named(fresh.map((f) => f.code))}</span>

@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { Palette } from 'lucide-react'
-import { api, apiErrorMessage, can } from '@/lib/api'
+import { api, apiErrorMessage, can, currentUser } from '@/lib/api'
+import { isAdminRole } from '@/lib/access'
 import { ItemVariantsDialog } from '@/components/masters/ItemVariantsDialog'
 import { VariantExtend } from '@/components/masters/VariantExtend'
 import { VariantMatrix } from '@/components/masters/VariantMatrix'
@@ -203,6 +204,18 @@ export function ParentVariantPicker({ itemId, value, onChange }: { itemId: strin
   const used = shape.goBy
   const unused = data.parameters.filter((p) => !data.variants.some((v) => v.values[p.id]))
 
+  const mayDelete = can('masters', 'delete') && isAdminRole(currentUser()?.role)
+  /** Deletes one of its variants for good; resolves to why it was refused, or null. Read again after. */
+  const deleteVariant = async (v: HeldVariant) => {
+    try {
+      await api.delete(`/masters/items/${itemId}/variants/${v.id}`)
+      setReload((n) => n + 1)
+      return null
+    } catch (err) {
+      return apiErrorMessage(err, 'That variant could not be deleted.')
+    }
+  }
+
   const variantsWindow = windowOpen && (
     <ItemVariantsDialog
       item={{ id: itemId }}
@@ -257,6 +270,8 @@ export function ParentVariantPicker({ itemId, value, onChange }: { itemId: strin
           value={changes}
           onChange={(next) => onChange(hasChanges(next) ? next : '')}
           mayAddValues={can('masters', 'create')}
+          // Admin only (3 Dec 2026): a variant of this item deleted for good, if never used; the master's colours and sizes stay.
+          onDelete={mayDelete ? deleteVariant : undefined}
         />
       )}
       <div className="px-1">{windowLink}</div>
