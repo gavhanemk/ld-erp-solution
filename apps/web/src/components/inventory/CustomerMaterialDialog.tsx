@@ -452,6 +452,24 @@ export function CustomerMaterialDialog({
   )
   const filled = numbered.filter((n) => n.itemId && num(n.line.receivedQty) > 0)
 
+  /** What is being handed over, shown on the QC question: what was received, a total per unit. */
+  const handOverSummary = () => {
+    const byUnit = new Map<string, number>()
+    for (const n of filled) {
+      const it = items.find((x) => x.id === n.itemId)
+      const parent = entries[n.e].group ? items.find((x) => x.id === entries[n.e].itemId) : undefined
+      const unit = it?.uom?.symbol ?? parent?.uom?.symbol ?? ''
+      byUnit.set(unit, (byUnit.get(unit) ?? 0) + num(n.line.receivedQty))
+    }
+    return {
+      customer: customers.find((c) => c.id === customerId)?.name ?? '',
+      challan: challanNumber.trim(),
+      store: warehouses.find((w) => w.id === warehouseId)?.name ?? '',
+      lines: filled.length,
+      received: [...byUnit].map(([u, q]) => `${fmt(q)}${u ? ` ${u}` : ''}`),
+    }
+  }
+
   /** Main categories that have at least one item. */
   const mainCategories = useMemo(() => {
     const m = new Map<string, string>()
@@ -1274,6 +1292,7 @@ export function CustomerMaterialDialog({
       {asking && (
         <HandOverQcPrompt
           grnNumber={saved?.grnNumber ?? null}
+          summary={handOverSummary()}
           canQcNow={canQcNow}
           whyNot={whyNotQcNow}
           busy={handing}
