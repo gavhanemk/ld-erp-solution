@@ -219,7 +219,7 @@ export function ParentVariantPicker({ itemId, value, onChange }: { itemId: strin
       <button type="button" className="text-primary hover:underline" onClick={() => setWindowOpen(true)}>
         Open its Variants window
       </button>{' '}
-      to see their stock; untick one above to switch it off when you save.
+      to see their stock.
     </p>
   )
 

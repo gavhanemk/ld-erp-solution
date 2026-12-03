@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Check, CheckCheck, Loader2, Plus, X } from 'lucide-react'
+import { AlertCircle, Check, Loader2, Plus } from 'lucide-react'
 import { api, apiErrorMessage } from '@/lib/api'
 import {
   cartesian,
@@ -206,7 +206,7 @@ function Preview({
  * Colour × Size
  * ------------------------------------------------------------------------- */
 
-function Grid({ parentCode, parameters, variants, value, onChange, readOnly, mayAddValues, lists, fresh, added, madeWhen, showHas, offs, ons, toggleHeld }: Shared) {
+function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, lists, fresh, added, offs, ons }: Shared) {
   // Sizes across, colours down; with neither called Size, the first parameter down.
   const colP = parameters.find((p) => p.code === 'SIZE') ?? parameters[1]
   const rowP = parameters.find((p) => p !== colP)!
@@ -225,7 +225,7 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
   }, [variants, rowP.id, colP.id])
   const ticked = new Set(value.add.filter((c) => c[rowP.id] && c[colP.id]).map(keyOf))
 
-  // Rows and columns shown: what its variants have and what is ticked, plus any added here.
+  // Rows and columns shown: what its variants have and what is ticked, plus any ticked on the chips.
   const seed = (p: Parameter) => [
     ...new Set([...variants.map((v) => v.values[p.id]?.id), ...value.add.map((c) => c[p.id])].filter((x): x is string => Boolean(x))),
   ]
@@ -242,41 +242,66 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
   const heldRows = new Set(variants.map((v) => v.values[rowP.id]?.id))
   const heldCols = new Set(variants.map((v) => v.values[colP.id]?.id))
 
-  // A new item starts with both pickers open: there is nothing on the grid yet.
-  const [addingRows, setAddingRows] = useState(!readOnly && rowIds.length === 0)
-  const [addingCols, setAddingCols] = useState(!readOnly && colIds.length === 0)
-
+  /** A cell ticked: a variant it has while in use (or to be switched back on), a new one while ticked. */
+  const cellOn = (r: string, c: string) => {
+    const h = held.get(at(r, c))
+    if (!h) return ticked.has(at(r, c))
+    const change = changeOf(h, value)
+    return h.isActive ? change !== 'off' : change === 'on'
+  }
   /**
-   * Ticks (or unticks) the new cells among these. Ticking also keeps any it
-   * has that were unticked here; it never switches back on one switched off
-   * before (that is ticked by itself), nor does unticking switch any off.
+   * These cells ticked or unticked, in one change: a new cell is made or not;
+   * a variant it has is switched off (unticked) or back on (ticked) on Save —
+   * never removed.
    */
-  const setCells = (cells: Array<[string, string]>, on: boolean) => {
-    const these = new Set(cells.map(([r, c]) => at(r, c)))
-    const rest = value.add.filter((c) => !these.has(keyOf(c)))
-    const kept = cells.map(([r, c]) => held.get(at(r, c))?.id).filter((x): x is string => Boolean(x))
-    onChange(
-      on
-        ? { ...value, add: [...rest, ...cells.filter(([r, c]) => !held.has(at(r, c))).map(([r, c]) => ({ [rowP.id]: r, [colP.id]: c }))], off: value.off.filter((id) => !kept.includes(id)) }
-        : { ...value, add: rest },
-    )
+  const withCells = (base: VariantChanges, cells: Array<[string, string]>, on: boolean): VariantChanges => {
+    let add = base.add
+    let off = base.off
+    let onIds = base.on
+    for (const [r, c] of cells) {
+      const h = held.get(at(r, c))
+      if (!h) {
+        add = add.filter((x) => keyOf(x) !== at(r, c))
+        if (on) add = [...add, { [rowP.id]: r, [colP.id]: c }]
+      } else if (h.isActive) {
+        off = off.filter((id) => id !== h.id)
+        if (!on) off = [...off, h.id]
+      } else {
+        onIds = onIds.filter((id) => id !== h.id)
+        if (on) onIds = [...onIds, h.id]
+      }
+    }
+    return { ...base, add, off, on: onIds }
   }
-  const open = (cells: Array<[string, string]>) => cells.filter(([r, c]) => !held.has(at(r, c)))
-  const allOn = (cells: Array<[string, string]>) => open(cells).length > 0 && open(cells).every(([r, c]) => ticked.has(at(r, c)))
-  const rowCells = (r: string): Array<[string, string]> => cols.map((c) => [r, c.id])
-  const colCells = (c: string): Array<[string, string]> => rows.map((r) => [r.id, c])
-  const everyCell = rows.flatMap((r) => rowCells(r.id))
 
-  const addRow = (id: string) => setRowIds((ids) => (ids.includes(id) ? ids : [...ids, id]))
-  const addCol = (id: string) => setColIds((ids) => (ids.includes(id) ? ids : [...ids, id]))
-  // A row or column with nothing made in it can be taken off the grid again; its ticks go with it.
-  const dropRow = (id: string) => {
-    setRowIds((ids) => ids.filter((x) => x !== id))
-    onChange({ ...value, add: value.add.filter((c) => c[rowP.id] !== id) })
+  // A chip is ticked while its colour (or size) is on the grid with a cell ticked, or has no other side to tick yet.
+  const rowTicked = (r: string) => rowIds.includes(r) && (!cols.length || cols.some((c) => cellOn(r, c.id)))
+  const colTicked = (c: string) => colIds.includes(c) && (!rows.length || rows.some((r) => cellOn(r.id, c)))
+
+  /** A colour ticked: on the grid, with a variant in every size ticked. Unticked: every cell of it unticked. */
+  const toggleRow = (r: string) => {
+    if (readOnly) return
+    if (rowTicked(r)) {
+      const next = withCells(value, cols.map((c) => [r, c.id]), false)
+      // One with nothing made in it leaves the grid; one with variants stays, shown as switched off.
+      if (!heldRows.has(r)) setRowIds((ids) => ids.filter((x) => x !== r))
+      onChange({ ...next, add: next.add.filter((c) => c[rowP.id] !== r || heldRows.has(r)) })
+      return
+    }
+    setRowIds((ids) => (ids.includes(r) ? ids : [...ids, r]))
+    onChange(withCells(value, cols.filter((c) => colTicked(c.id)).map((c) => [r, c.id]), true))
   }
-  const dropCol = (id: string) => {
-    setColIds((ids) => ids.filter((x) => x !== id))
-    onChange({ ...value, add: value.add.filter((c) => c[colP.id] !== id) })
+  /** A size ticked or unticked, the same way. */
+  const toggleCol = (c: string) => {
+    if (readOnly) return
+    if (colTicked(c)) {
+      const next = withCells(value, rows.map((r) => [r.id, c]), false)
+      if (!heldCols.has(c)) setColIds((ids) => ids.filter((x) => x !== c))
+      onChange({ ...next, add: next.add.filter((x) => x[colP.id] !== c || heldCols.has(c)) })
+      return
+    }
+    setColIds((ids) => (ids.includes(c) ? ids : [...ids, c]))
+    onChange(withCells(value, rows.filter((r) => rowTicked(r.id)).map((r) => [r.id, c]), true))
   }
 
   // ← → ↑ ↓ move between the cells; Space ticks (the box's own).
@@ -294,83 +319,20 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
     }
   }
 
-  const has = showHas && variants.length ? (
-    <span className="text-foreground font-medium">
-      Has {variants.length}
-      {variants.some((v) => !v.isActive) ? ` (${variants.filter((v) => !v.isActive).length} switched off)` : ''}.{' '}
-    </span>
-  ) : null
-  const nothing = !rows.length || !cols.length
-    ? `Add the ${lower(rowP)}s and ${lower(colP)}s it comes in, then tick each combination to make.`
-    : variants.length
-      ? `Tick a cell it doesn’t have yet to add that ${lower(rowP)} and ${lower(colP)}; untick one it has to switch it off.`
-      : `Nothing ticked: saved as one item with no ${lower(rowP)}s or ${lower(colP)}s. Tick a cell for each combination it comes in.`
+  const changed = value.add.length + value.off.length + value.on.length > 0
 
   return (
     <div className="border-border space-y-3 rounded-lg border p-3" role="group" aria-label={`${rowP.name} × ${colP.name}`}>
-      {!readOnly && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            {rows.length > 0 && cols.length > 0 && (
-              <button
-                type="button"
-                className="btn-secondary h-8 gap-1.5 px-3 text-xs"
-                onClick={() => setCells(everyCell, true)}
-                title={`Tick every ${lower(rowP)} in every ${lower(colP)} shown; a variant switched off before stays off until its own cell is ticked`}
-              >
-                <CheckCheck size={13} /> Select all combinations
-              </button>
-            )}
-            {hasChanges(value) && (
-              <button type="button" className="btn-ghost h-8 px-2.5 text-xs" onClick={() => onChange({ ...NO_CHANGES, ...(value.extend ? { extend: value.extend } : {}) })} title="Untick every new cell and undo every switch off or on">
-                Clear changes
-              </button>
-            )}
-            <span className="text-muted-foreground text-xs tabular-nums" aria-live="polite">
-              {fresh.length} new ticked{variants.length ? ` · ${variants.length} made` : ''}
-              {offs.length ? ` · ${offs.length} to switch off` : ''}
-              {ons.length ? ` · ${ons.length} to switch on` : ''}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-1">
-            <button type="button" className="btn-ghost text-primary h-8 gap-1 px-2 text-xs" aria-expanded={addingRows} onClick={() => setAddingRows((x) => !x)}>
-              <Plus size={13} /> {rowP.name}
-            </button>
-            <button type="button" className="btn-ghost text-primary h-8 gap-1 px-2 text-xs" aria-expanded={addingCols} onClick={() => setAddingCols((x) => !x)}>
-              <Plus size={13} /> {colP.name}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {addingRows && (
-        <AddValues
-          parameter={rowP}
-          where="row"
-          candidates={(lists[rowP.id] ?? []).filter((v) => !rowIds.includes(v.id))}
-          mayAdd={mayAddValues}
-          onPick={(v) => addRow(v.id)}
-          onNew={(v) => {
-            added(rowP, v)
-            addRow(v.id)
-          }}
-          onDone={() => setAddingRows(false)}
-        />
-      )}
-      {addingCols && (
-        <AddValues
-          parameter={colP}
-          where="column"
-          candidates={(lists[colP.id] ?? []).filter((v) => !colIds.includes(v.id))}
-          mayAdd={mayAddValues}
-          onPick={(v) => addCol(v.id)}
-          onNew={(v) => {
-            added(colP, v)
-            addCol(v.id)
-          }}
-          onDone={() => setAddingCols(false)}
-        />
-      )}
+      <ValueChips parameter={rowP} values={lists[rowP.id] ?? []} isTicked={rowTicked} onToggle={toggleRow} readOnly={readOnly} mayAdd={mayAddValues} onAdded={(v) => {
+        added(rowP, v)
+        setRowIds((ids) => (ids.includes(v.id) ? ids : [...ids, v.id]))
+        onChange(withCells(value, cols.filter((c) => colTicked(c.id)).map((c) => [v.id, c.id]), true))
+      }} />
+      <ValueChips parameter={colP} values={lists[colP.id] ?? []} isTicked={colTicked} onToggle={toggleCol} readOnly={readOnly} mayAdd={mayAddValues} onAdded={(v) => {
+        added(colP, v)
+        setColIds((ids) => (ids.includes(v.id) ? ids : [...ids, v.id]))
+        onChange(withCells(value, rows.filter((r) => rowTicked(r.id)).map((r) => [r.id, v.id]), true))
+      }} />
 
       {rows.length > 0 && cols.length > 0 ? (
         // The grid scrolls in its own box on a narrow screen; the page never does.
@@ -379,215 +341,160 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
             <thead>
               <tr className="bg-muted/40">
                 <th scope="col" className="text-muted-foreground px-3 py-2 text-left text-xs font-medium">
-                  {rowP.name} \ {colP.name}
+                  {rowP.name} / {colP.name}
                 </th>
-                {cols.map((c) => {
-                  const cells = colCells(c.id)
-                  const on = allOn(cells)
-                  return (
-                    <th key={c.id} scope="col" className="border-border min-w-[5.5rem] border-l px-2 py-1.5 text-center align-top font-medium">
-                      <div className="text-foreground whitespace-nowrap text-sm">{c.name}</div>
-                      {c.code.toLowerCase() !== c.name.toLowerCase() && <div className="text-muted-foreground font-mono text-[10px] font-normal">{c.code}</div>}
-                      {!readOnly && (
-                        <div className="mt-0.5 flex items-center justify-center gap-0.5">
-                          {open(cells).length > 0 && (
-                            <button
-                              type="button"
-                              className={`btn-ghost h-6 px-1 py-0 ${on ? 'text-primary' : 'text-muted-foreground'}`}
-                              aria-pressed={on}
-                              aria-label={`${on ? 'Untick' : 'Tick'} every ${lower(rowP)} in ${c.name}`}
-                              title={`${on ? 'Untick' : 'Tick'} every ${lower(rowP)} in ${c.name}`}
-                              onClick={() => setCells(cells, !on)}
-                            >
-                              <CheckCheck size={13} />
-                            </button>
-                          )}
-                          {!heldCols.has(c.id) && (
-                            <button
-                              type="button"
-                              className="btn-ghost text-muted-foreground h-6 px-1 py-0"
-                              aria-label={`Take ${c.name} off the grid`}
-                              title={`Take ${c.name} off the grid (nothing is made in it)`}
-                              onClick={() => dropCol(c.id)}
-                            >
-                              <X size={12} />
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </th>
-                  )
-                })}
+                {cols.map((c) => (
+                  <th key={c.id} scope="col" className="border-border text-foreground min-w-[5.5rem] whitespace-nowrap border-l px-2 py-2 text-center text-sm font-medium">
+                    {c.name}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
-              {rows.map((r, ri) => {
-                const cells = rowCells(r.id)
-                const on = allOn(cells)
-                return (
-                  <tr key={r.id} className="border-border border-t">
-                    <th scope="row" className="px-3 py-1.5 text-left font-medium">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-foreground whitespace-nowrap">{r.name}</span>
-                        {r.code.toLowerCase() !== r.name.toLowerCase() && <span className="text-muted-foreground font-mono text-[10px] font-normal">{r.code}</span>}
-                        {!readOnly && (
-                          <span className="ml-auto flex items-center gap-0.5 pl-1">
-                            {open(cells).length > 0 && (
-                              <button
-                                type="button"
-                                className={`btn-ghost h-6 px-1 py-0 ${on ? 'text-primary' : 'text-muted-foreground'}`}
-                                aria-pressed={on}
-                                aria-label={`${on ? 'Untick' : 'Tick'} every ${lower(colP)} for ${r.name}`}
-                                title={`${on ? 'Untick' : 'Tick'} every ${lower(colP)} for ${r.name}`}
-                                onClick={() => setCells(cells, !on)}
-                              >
-                                <CheckCheck size={13} />
-                              </button>
-                            )}
-                            {!heldRows.has(r.id) && (
-                              <button
-                                type="button"
-                                className="btn-ghost text-muted-foreground h-6 px-1 py-0"
-                                aria-label={`Take ${r.name} off the grid`}
-                                title={`Take ${r.name} off the grid (nothing is made in it)`}
-                                onClick={() => dropRow(r.id)}
-                              >
-                                <X size={12} />
-                              </button>
-                            )}
-                          </span>
-                        )}
-                      </div>
-                    </th>
-                    {cols.map((c, ci) => {
-                      const h = held.get(at(r.id, c.id))
-                      const change = h ? changeOf(h, value) : null
-                      // A variant it has is ticked while it is (or will be) in use.
-                      const isOn = h ? (h.isActive ? change !== 'off' : change === 'on') : ticked.has(at(r.id, c.id))
-                      const label = `${r.name}, ${c.name}`
-                      return (
-                        <td
-                          key={c.id}
-                          className={`border-border border-l px-2 py-1.5 text-center align-top ${h && !isOn ? 'opacity-50' : ''} ${(!h && isOn) || change === 'on' ? 'bg-primary/5' : ''}`}
-                          title={h ? heldTitle(h, change) : `${label}${isOn ? ': made on save' : ''}`}
-                        >
-                          <label className={`inline-flex flex-col items-center gap-0.5 ${readOnly ? 'cursor-default' : 'cursor-pointer'}`}>
-                            <input
-                              type="checkbox"
-                              className="accent-primary h-4 w-4"
-                              checked={isOn}
-                              disabled={readOnly}
-                              aria-label={label}
-                              data-cell={`${ri}-${ci}`}
-                              data-held={h ? (h.isActive ? 'on' : 'off') : undefined}
-                              data-change={change ?? undefined}
-                              onChange={(e) => (h ? toggleHeld(h) : setCells([[r.id, c.id]], e.target.checked))}
-                              onKeyDown={(e) => move(e, ri, ci)}
-                            />
-                            {h ? (
-                              <span className={`text-muted-foreground max-w-[9rem] truncate font-mono text-[10px] leading-tight ${change === 'off' ? 'line-through' : ''}`}>
-                                {h.code}
-                                {!h.isActive && !change && <span className="ml-1 font-sans font-medium">off</span>}
-                              </span>
-                            ) : (
-                              isOn && <span className="text-primary text-[10px] font-medium leading-tight">new</span>
-                            )}
-                            {change === 'off' && <span className="text-[10px] font-medium leading-tight text-red-400">switch off</span>}
-                            {change === 'on' && <span className="text-primary text-[10px] font-medium leading-tight">switch on</span>}
-                          </label>
-                        </td>
-                      )
-                    })}
-                  </tr>
-                )
-              })}
+              {rows.map((r, ri) => (
+                <tr key={r.id} className="border-border border-t">
+                  <th scope="row" className="text-foreground whitespace-nowrap px-3 py-1.5 text-left font-medium">
+                    {r.name}
+                  </th>
+                  {cols.map((c, ci) => {
+                    const h = held.get(at(r.id, c.id))
+                    const change = h ? changeOf(h, value) : null
+                    const isOn = cellOn(r.id, c.id)
+                    const label = `${r.name}, ${c.name}`
+                    return (
+                      <td
+                        key={c.id}
+                        className={`border-border border-l px-2 py-1.5 text-center align-top ${h && !isOn ? 'opacity-50' : ''} ${(!h && isOn) || change === 'on' ? 'bg-primary/5' : ''}`}
+                        title={h ? heldTitle(h, change) : `${label}${isOn ? ': made on save' : ''}`}
+                      >
+                        <label className={`inline-flex flex-col items-center gap-0.5 ${readOnly ? 'cursor-default' : 'cursor-pointer'}`}>
+                          <input
+                            type="checkbox"
+                            className="accent-primary h-4 w-4"
+                            checked={isOn}
+                            disabled={readOnly}
+                            aria-label={label}
+                            data-cell={`${ri}-${ci}`}
+                            data-held={h ? (h.isActive ? 'on' : 'off') : undefined}
+                            data-change={change ?? undefined}
+                            onChange={(e) => onChange(withCells(value, [[r.id, c.id]], e.target.checked))}
+                            onKeyDown={(e) => move(e, ri, ci)}
+                          />
+                          {h ? (
+                            <span className={`text-muted-foreground max-w-[9rem] truncate font-mono text-[10px] leading-tight ${change === 'off' ? 'line-through' : ''}`}>{h.code}</span>
+                          ) : (
+                            isOn && <span className="text-primary text-[10px] font-medium leading-tight">new</span>
+                          )}
+                          {change === 'off' && <span className="text-[10px] font-medium leading-tight text-red-400">switch off</span>}
+                          {change === 'on' && <span className="text-primary text-[10px] font-medium leading-tight">switch on</span>}
+                          {h && !h.isActive && !change && <span className="text-[10px] font-medium leading-tight">off</span>}
+                        </label>
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
       ) : (
-        <div className="border-border text-muted-foreground rounded-lg border border-dashed px-3 py-4 text-center text-sm">
-          {!rows.length && !cols.length
-            ? `No ${lower(rowP)}s or ${lower(colP)}s on the grid yet.`
-            : !rows.length
-              ? `Add a ${lower(rowP)} to start the grid.`
-              : `Add a ${lower(colP)} to start the grid.`}
-        </div>
+        <p className="text-muted-foreground text-sm">Tick the {lower(rowP)}s and {lower(colP)}s it comes in.</p>
       )}
 
-      <div className="border-border/70 border-t pt-2.5">
-        <Preview fresh={fresh} parentCode={parentCode} has={has} nothing={nothing} madeWhen={madeWhen} offs={offs} ons={ons} />
+      <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" aria-live="polite">
+        <span className="tabular-nums">
+          {variants.length} made · {fresh.length} new on save
+          {offs.length ? ` · ${offs.length} to switch off` : ''}
+          {ons.length ? ` · ${ons.length} to switch on` : ''}
+        </span>
+        {changed && !readOnly && (
+          <button
+            type="button"
+            className="text-primary hover:underline"
+            onClick={() => onChange({ ...NO_CHANGES, ...(value.extend ? { extend: value.extend } : {}) })}
+            title="Undo every tick and untick made here"
+          >
+            Undo changes
+          </button>
+        )}
       </div>
+      {fresh.length > 0 && (
+        <p className="text-muted-foreground text-xs">
+          New: <span className="text-primary font-mono">{named(fresh.map((f) => f.code))}</span>
+        </p>
+      )}
+      {offs.length > 0 && (
+        <p className="text-muted-foreground text-xs">
+          Switched off on save (stock and history stay): <span className="font-mono text-red-400">{codesOf(offs)}</span>
+        </p>
+      )}
     </div>
   )
 }
 
-/** Values to add as rows or columns: the Parameter Master's not on the grid yet, or a new one. */
-function AddValues({
+/** One parameter's values as chips: ticked ones are on the grid; "+ New" adds one to the Parameter Master. */
+function ValueChips({
   parameter,
-  where,
-  candidates,
+  values,
+  isTicked,
+  onToggle,
+  readOnly,
   mayAdd,
-  onPick,
-  onNew,
-  onDone,
+  onAdded,
 }: {
   parameter: Parameter
-  where: 'row' | 'column'
-  candidates: Value[]
+  values: Value[]
+  isTicked: (id: string) => boolean
+  onToggle: (id: string) => void
+  readOnly: boolean
   mayAdd: boolean
-  onPick: (v: Value) => void
-  onNew: (v: Value) => void
-  onDone: () => void
+  onAdded: (v: Value) => void
 }) {
-  const [newOpen, setNewOpen] = useState(false)
+  const [adding, setAdding] = useState(false)
   const word = lower(parameter)
   return (
-    <div className="border-border bg-muted/20 rounded-lg border p-2.5" role="group" aria-label={`Add ${word}s`}>
-      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-muted-foreground text-xs font-semibold uppercase tracking-wide">
-          Add {word}s <span className="font-normal normal-case tracking-normal">— each a {where}, nothing ticked</span>
-        </p>
-        <div className="flex items-center gap-1">
-          {mayAdd && !newOpen && (
-            <button type="button" className="btn-ghost text-primary h-6 gap-1 px-1.5 py-0 text-xs" onClick={() => setNewOpen(true)} title={`Add a ${word} to Masters → Parameters`}>
+    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-3">
+      <p className="text-muted-foreground w-16 shrink-0 pt-1.5 text-xs font-semibold uppercase tracking-wide">{parameter.name}s</p>
+      <div className="min-w-0 flex-1 space-y-2">
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label={`${parameter.name}s`}>
+          {values.map((v) => {
+            const on = isTicked(v.id)
+            return (
+              <button
+                key={v.id}
+                type="button"
+                aria-pressed={on}
+                aria-disabled={readOnly || undefined}
+                onClick={() => onToggle(v.id)}
+                title={on ? `Untick ${v.name}` : `Tick ${v.name}`}
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm transition-colors ${
+                  on ? 'border-primary bg-primary/10 text-foreground' : 'border-border text-muted-foreground hover:border-primary/40'
+                }`}
+              >
+                {on && <Check size={12} className="text-primary" />}
+                {v.name}
+              </button>
+            )
+          })}
+          {mayAdd && !readOnly && !adding && (
+            <button type="button" className="btn-ghost text-primary h-8 gap-1 px-2 text-xs" onClick={() => setAdding(true)} title={`Add a ${word} to Masters → Parameters`}>
               <Plus size={12} /> New {word}
             </button>
           )}
-          <button type="button" className="btn-ghost h-6 px-1.5 py-0 text-xs" onClick={onDone}>
-            Done
-          </button>
+          {values.length === 0 && !mayAdd && <p className="text-muted-foreground text-sm">No {word}s in Masters → Parameters yet.</p>}
         </div>
+        {adding && (
+          <NewValueBox
+            parameter={parameter}
+            onAdded={(v) => {
+              onAdded(v)
+              setAdding(false)
+            }}
+            onCancel={() => setAdding(false)}
+            note={`Added to Masters → Parameters, and ticked here.`}
+          />
+        )}
       </div>
-      {newOpen && (
-        <NewValueBox
-          parameter={parameter}
-          onAdded={(v) => {
-            onNew(v)
-            setNewOpen(false)
-          }}
-          onCancel={() => setNewOpen(false)}
-          note={`Added to Masters → Parameters for every item, and put on the grid as a ${where} with nothing ticked.`}
-        />
-      )}
-      {candidates.length ? (
-        <div className="flex flex-wrap gap-1.5">
-          {candidates.map((v) => (
-            <button
-              key={v.id}
-              type="button"
-              onClick={() => onPick(v)}
-              title={`Add ${v.name} (${v.code}) as a ${where}`}
-              className="border-border text-muted-foreground hover:border-primary/40 hover:text-foreground flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm transition-colors"
-            >
-              <Plus size={11} />
-              {v.name}
-              <span className="font-mono text-[10px]">{v.code}</span>
-            </button>
-          ))}
-        </div>
-      ) : (
-        <p className="text-muted-foreground text-sm">Every {word} in Masters → Parameters is on the grid.</p>
-      )}
     </div>
   )
 }
