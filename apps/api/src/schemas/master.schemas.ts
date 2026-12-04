@@ -315,6 +315,8 @@ export const createItemSchema = z
       (v) => (v === '' ? null : v),
       z.enum(['BOX', 'ROLL', 'CARTON', 'BAG', 'BUNDLE', 'PACKET', 'OTHER']).optional().nullable(),
     ),
+    // That package as picked from Units of Measure ("Lump"); packType is worked out from it on save.
+    packUnit: z.preprocess((v) => (v === '' ? null : v), z.string().trim().max(50).optional().nullable()),
     packQty: nonNegativeDecimal,
     // What one unit holds, printed on its stickers: a box of 144 pcs.
     contentQty: nonNegativeDecimal,
@@ -822,6 +824,8 @@ export const createItemCategorySchema = z.object({
   // what one package usually is. A sub-category follows its main category.
   trackPackages: z.boolean().optional(),
   packType: z.enum(['BOX', 'ROLL', 'CARTON', 'BAG', 'BUNDLE', 'PACKET', 'OTHER']).optional().nullable(),
+  // That package as picked from Units of Measure ("Lump"); packType is worked out from it on save.
+  packUnit: z.preprocess((v) => (v === '' ? null : v), z.string().trim().max(50).optional().nullable()),
   // Which tab of Items & Products a main category is under. A sub-category
   // takes its main category's, whatever is sent.
   itemGroup: z.enum(['RAW_MATERIALS', 'SEMI_FINISHED', 'FINISHED_GOODS', 'FIXED_ASSETS', 'EXPENSES']).optional(),

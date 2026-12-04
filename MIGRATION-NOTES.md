@@ -7,6 +7,25 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 4 Dec 2026 — Packages from Units of Measure: four units, and items and categories
+
+**Migrations:** `20261204120000_pack_units_in_uom_master`, `20261204130000_pack_unit_on_items`
+**Branch:** `feat/pack-units-in-uom-master`
+**What they change:**
+- Rows only: Bundle (bdl), Carton (ctn), Bag (bag) and Packet (pkt) added to
+  `uom`, whole numbers (decimalPlaces 0). One already there under the same
+  name, its plural or the same symbol (any case) is skipped.
+- Two nullable text columns, `items.packUnit` and `item_categories.packUnit`:
+  the Sticker package / Usual package picked from Units of Measure. Filled in
+  from `packType` where it is Roll, Box, Carton, Bag, Bundle or Packet; "Other"
+  stays blank. Nothing else touched.
+**Status: applied to the shared database on 4 Dec 2026, before merging**
+(`prisma migrate deploy` from a clean copy of the branch; status after: up to
+date). All four units added; `packUnit` filled in on 2 items and 5
+categories. Tested first on the local test database.
+
+---
+
 ## 4 Dec 2026 — Receive goods: the "Packed as" unit's name
 
 **Migration:** `20261204100000_pack_unit_name`

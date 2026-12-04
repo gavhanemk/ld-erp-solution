@@ -411,7 +411,7 @@ interface Resolved {
   existingId?: string
   stock?: { warehouseId: string; qty: number; rate: number }
   /** An item already in the system: how it comes packed, from this row. */
-  packUpdate?: { packType?: PackType; packQty?: number }
+  packUpdate?: { packType?: PackType; packUnit?: string | null; packQty?: number }
   /**
    * A variant to be made (1 Dec 2026): the parent it goes under — `parentId`
    * for one already in the system, else the parent this sheet makes, by its
@@ -749,7 +749,8 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
     const packQty = num(raw.packQty)
     if (packQty !== undefined && (Number.isNaN(packQty) || !(packQty > 0))) problems.push(`Qty per Sticker "${raw.packQty}" has to be a number more than nought.`)
     const pack = {
-      ...(packType ? { packType } : {}),
+      // The unit's name goes with it, so the item's form shows the same: "Box"; "Other" has none.
+      ...(packType ? { packType, packUnit: packType === 'OTHER' ? null : PACK_LABEL[packType] } : {}),
       ...(packQty !== undefined && packQty > 0 ? { packQty } : {}),
     }
     const packBad = Boolean(raw.packType && !packType) || (packQty !== undefined && (Number.isNaN(packQty) || !(packQty > 0)))
@@ -849,7 +850,7 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
       if (!existing.isActive) problems.push(`${existing.code} is deactivated. Reactivate it first to add stock.`)
       // Only what differs from the item is set.
       const change = {
-        ...(pack.packType && pack.packType !== existing.packType ? { packType: pack.packType } : {}),
+        ...(pack.packType && pack.packType !== existing.packType ? { packType: pack.packType, packUnit: pack.packUnit } : {}),
         ...(pack.packQty && pack.packQty !== Number(existing.packQty ?? 0) ? { packQty: pack.packQty } : {}),
       }
       if (Object.keys(change).length) {

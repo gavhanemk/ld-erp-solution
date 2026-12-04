@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 import { ITEM_GROUP_TYPES } from '@ld-erp/shared'
 import { api, ApiError, can, currentUser, masterResource, type Paginated } from '@/lib/api'
+import { createUomFrom, packUnitOptions } from '@/components/masters/uomFormFields'
 import { isAdminRole } from '@/lib/access'
 import { cn } from '@/lib/utils'
 import { ActiveBadge } from '@/components/masters/MasterTable'
@@ -87,6 +88,8 @@ interface Category {
   isActive: boolean
   trackPackages?: boolean
   packType?: string | null
+  /** That package as picked from Units of Measure ("Lump"). */
+  packUnit?: string | null
   /** The colours and sizes its items' variants are made by (Masters → Parameters). */
   parameters?: Array<{ parameter: { id: string; name: string; code: string } }>
 }
@@ -154,19 +157,13 @@ const categoryFields: FormField[] = [
     placeholder: 'QR sticker on each package',
     help: 'Stickers are made after every inward of items filed here.',
   },
+  // From Units of Measure, with "Add new unit"; kept by the unit's name.
   {
-    name: 'packType',
+    name: 'packUnit',
     label: 'Usual package',
     type: 'select',
-    options: [
-      { value: 'ROLL', label: 'Roll' },
-      { value: 'BOX', label: 'Box' },
-      { value: 'CARTON', label: 'Carton' },
-      { value: 'BAG', label: 'Bag' },
-      { value: 'BUNDLE', label: 'Bundle' },
-      { value: 'PACKET', label: 'Packet' },
-      { value: 'OTHER', label: 'Other' },
-    ],
+    optionsFrom: packUnitOptions,
+    createFrom: createUomFrom,
     showIf: (v) => Boolean(v.trackPackages),
     help: 'What one package of these items usually is. It can be changed when the stickers are made.',
   },

@@ -124,7 +124,8 @@ interface OrderLine {
     category?: { id: string; name: string; parent?: { id: string; name: string } | null } | null
   } & ShadeFields
   /** Its stickers by the item's rule: whether it gets any, what one package is, how much one holds. */
-  pack?: { tracked: boolean; packType: string; perPack: number | null } | null
+  /** packUnit: the unit's name its item or category picked for that package ("Lump"). */
+  pack?: { tracked: boolean; packType: string; packUnit?: string | null; perPack: number | null } | null
 }
 
 interface OrderDetail extends OrderOption {
@@ -243,9 +244,12 @@ function PackedAs({
   const qtys = packQtysOf(alloc, places)
   const total = round3(qtys.reduce((sum, q) => sum + q, 0))
   const type = alloc.packType || pack?.packType || 'BUNDLE'
-  // The unit shown: the one picked, else the master's unit for the type, else the type's own name.
+  // The unit shown: the one picked, else the item's usual one, else the master's unit for the type, else the type's own name.
   const packUnit =
-    alloc.packUnit || (type !== 'OTHER' ? units.find((u) => packTypeOfUnit(u.name) === type)?.name : undefined) || typeName(type)
+    alloc.packUnit ||
+    (type === pack?.packType ? pack?.packUnit : undefined) ||
+    (type !== 'OTHER' ? units.find((u) => packTypeOfUnit(u.name) === type)?.name : undefined) ||
+    typeName(type)
   const unitChoices = units.some((u) => u.name === packUnit) ? units.map((u) => u.name) : [packUnit, ...units.map((u) => u.name)]
   const pickUnit = (name: string) => onChange({ packUnit: name, packType: packTypeOfUnit(name) })
   const mismatch = alloc.exact && qtys.length > 0 && Math.abs(total - received) > 0.0005
@@ -1695,6 +1699,9 @@ export function ReceiveGoodsDialog({
         const packQtys = line.pack?.tracked === false ? [] : packQtysOf(alloc, qtyRules.places(typedIn(line, alloc)))
         // A note on each package, lined up with its size.
         const packNotes = alloc.exact ? packQtys.map((_, i) => (alloc.notes?.[i] ?? '').trim()) : []
+        const packType = alloc.packType || line.pack?.packType || 'BUNDLE'
+        // The unit picked, else the item's usual one when it came packed that way.
+        const packUnit = alloc.packUnit || (packType === line.pack?.packType ? line.pack?.packUnit : null)
         return {
           poLineId: line.id,
           warehouseId: alloc.warehouseId,
@@ -1704,8 +1711,8 @@ export function ReceiveGoodsDialog({
           batchNumber: text(alloc.lot ?? ''),
           ...(packQtys.length
             ? {
-                packType: alloc.packType || line.pack?.packType || 'BUNDLE',
-                ...(alloc.packUnit ? { packUnit: alloc.packUnit } : {}),
+                packType,
+                ...(packUnit ? { packUnit } : {}),
                 packQtys,
                 ...(packNotes.some(Boolean) ? { packNotes } : {}),
               }
