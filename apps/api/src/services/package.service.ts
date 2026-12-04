@@ -443,6 +443,8 @@ export async function createPackages(
   input: {
     spot: StockSpot
     packType: PackType
+    /** The unit its receipt named ("Lump"), printed in place of packType's word. */
+    packUnit?: string | null
     qtys: number[]
     /** A note for each package, in the order of `qtys`; `notes` where it has none. */
     notesEach?: Array<string | null>
@@ -515,6 +517,7 @@ export async function createPackages(
         ownership: input.spot.ownership,
         ownerCustomerId: input.spot.ownerCustomerId,
         packType: input.packType,
+        packUnit: input.packUnit || null,
         initialQty: q,
         qty: q,
         lotNo: input.lotNo || null,
@@ -557,6 +560,8 @@ type Splittable = {
   ownership: StockOwnership
   ownerCustomerId: string | null
   packType: PackType
+  /** Its parts keep the unit's name ("Lump") when the caller read it. */
+  packUnit?: string | null
   lotNo: string | null
   rack: string | null
   sourceId: string | null
@@ -595,6 +600,7 @@ export async function splitOff(
   const from = {
     spot: { itemId: pkg.itemId, warehouseId: pkg.warehouseId, ownership: pkg.ownership, ownerCustomerId: pkg.ownerCustomerId },
     packType: pkg.packType,
+    packUnit: pkg.packUnit ?? null,
     lotNo: pkg.lotNo,
     rack: pkg.rack,
     sourceType: 'SPLIT' as const,
@@ -691,6 +697,7 @@ export async function cutOffForMove(
   const [part] = await createPackages(tx, {
     spot: { itemId: pkg.itemId, warehouseId: pkg.warehouseId, ownership: pkg.ownership, ownerCustomerId: pkg.ownerCustomerId },
     packType: pkg.packType,
+    packUnit: pkg.packUnit ?? null,
     qtys: [t],
     lotNo: pkg.lotNo,
     rack: pkg.rack,

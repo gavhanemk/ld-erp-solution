@@ -457,6 +457,7 @@ interface EditingGrn {
     rejectedQty: string | number
     batchNumber?: string | null
     packType?: string | null
+    packUnit?: string | null
     packQtys?: Array<string | number>
     packNotes?: string[]
   }>
@@ -1346,6 +1347,7 @@ export function ReceiveGoodsDialog({
             loose,
             lot: l.batchNumber ?? '',
             packType: l.packType ?? '',
+            packUnit: l.packUnit ?? '',
             packs: packQtys.length && !exact ? String(packQtys.length) : '',
             exact,
             sizes: exact ? packQtys.join(', ') : '',
@@ -1701,7 +1703,12 @@ export function ReceiveGoodsDialog({
           ...(line.uomId ? { inStockUnit: !!alloc.loose } : {}),
           batchNumber: text(alloc.lot ?? ''),
           ...(packQtys.length
-            ? { packType: alloc.packType || line.pack?.packType || 'BUNDLE', packQtys, ...(packNotes.some(Boolean) ? { packNotes } : {}) }
+            ? {
+                packType: alloc.packType || line.pack?.packType || 'BUNDLE',
+                ...(alloc.packUnit ? { packUnit: alloc.packUnit } : {}),
+                packQtys,
+                ...(packNotes.some(Boolean) ? { packNotes } : {}),
+              }
             : {}),
         }
       }),

@@ -724,6 +724,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
           id: r.id,
           code: r.code,
           packType: r.packType,
+          packUnit: r.packUnit,
           qty: Number(r.qty),
           unit: r.item.uom?.symbol ?? '',
           // What is inside, when the item says: 2 box of 144 is 288 pcs.
@@ -1581,6 +1582,7 @@ router.post('/:id/split', requirePermission(MODULE, 'edit'), async (req: AuthReq
       const children = await createPackages(tx, {
         spot: { itemId: pkg.itemId, warehouseId: pkg.warehouseId, ownership: pkg.ownership, ownerCustomerId: pkg.ownerCustomerId },
         packType: pkg.packType,
+        packUnit: pkg.packUnit,
         qtys: left > 0.0005 ? [...data.qtys, left] : data.qtys,
         lotNo: pkg.lotNo,
         rack: pkg.rack,

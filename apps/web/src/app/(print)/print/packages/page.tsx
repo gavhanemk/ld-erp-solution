@@ -13,6 +13,8 @@ interface Label extends ShadeFields {
   id: string
   code: string
   packType: string
+  /** The unit picked from Units of Measure ("Lump"), printed for OTHER packs. */
+  packUnit?: string | null
   qty: number
   unit: string
   /** What is inside, when the item says: 288 pcs in 2 box. */
@@ -185,7 +187,7 @@ function Sticker({
           </span>
         )}
         <span className="pk-tag" style={{ fontSize: d.tag }}>
-          {packLabel(p.packType).toUpperCase()}
+          {(p.packType === 'OTHER' && p.packUnit ? p.packUnit : packLabel(p.packType)).toUpperCase()}
           {p.seq && shows(t, 'packNo') ? ` ${p.seq.n}/${p.seq.of}` : ''}
         </span>
       </div>

@@ -7,6 +7,22 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 4 Dec 2026 — Receive goods: the "Packed as" unit's name
+
+**Migration:** `20261204100000_pack_unit_name`
+**Branch:** `feat/pack-unit-name`
+**What it changes:** two new nullable text columns, `grn_lines.packUnit` and
+`stock_packages.packUnit`, holding the unit picked from Units of Measure
+("Lump") so the GRN print and the stickers can print it. No default, no
+index, no existing row touched (`ADD COLUMN IF NOT EXISTS`). Safe on a live
+database.
+**Status: applied to the shared database on 4 Dec 2026, before merging**
+(`prisma migrate deploy`; status after: 158 of 158, up to date). The API
+selects these columns and Render does not migrate on deploy, so this had to
+come first. Tested first on the local test database.
+
+---
+
 ## 1 Dec 2026 — Sampling: material "From our store"
 
 **Migration:** `20261201140000_sample_material_from_store`
