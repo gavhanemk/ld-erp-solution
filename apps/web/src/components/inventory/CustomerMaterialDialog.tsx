@@ -220,10 +220,11 @@ const RIGHT: CSSProperties = { textAlign: 'right' }
 function ShortExcess({ challan, received, unit }: { challan: number; received: number; unit: string }) {
   if (!(challan > 0) || !(received > 0)) return <span className="text-muted-foreground">—</span>
   const diff = Math.round((received - challan) * 1000) / 1000
-  if (diff === 0) return <span className="text-muted-foreground">matches</span>
+  // Shown as the app's tags (3 Dec 2026): green matches, amber short, teal excess.
+  if (diff === 0) return <span className="badge-success">matches</span>
   return (
-    <span className={`font-medium ${diff < 0 ? 'text-red-500' : 'text-foreground'}`} title={diff < 0 ? 'Short of their challan' : 'More than their challan'}>
-      {`${diff < 0 ? '−' : '+'}${fmt(Math.abs(diff))} ${unit}`.trim()}
+    <span className={diff < 0 ? 'badge-warning' : 'badge-info'} title={diff < 0 ? 'Short of their challan' : 'More than their challan'}>
+      {`${diff < 0 ? 'short' : 'excess'} ${fmt(Math.abs(diff))} ${unit}`.trim()}
     </span>
   )
 }
@@ -468,23 +469,34 @@ export function CustomerMaterialDialog({
   )
   const filled = numbered.filter((n) => n.itemId && num(n.line.receivedQty) > 0)
 
-  /** What is being handed over, shown on the QC question: what was received, a total per unit. */
-  const handOverSummary = () => {
-    const byUnit = new Map<string, number>()
-    for (const n of filled) {
+  /**
+   * The receipt's totals, one per unit — never metres and pieces added
+   * together: what their challans say and what was received, over every line
+   * with an item and a figure.
+   */
+  const totalsByUnit = () => {
+    const byUnit = new Map<string, { challan: number; received: number }>()
+    for (const n of numbered) {
+      if (!n.itemId || !(num(n.line.challanQty) > 0 || num(n.line.receivedQty) > 0)) continue
       const it = items.find((x) => x.id === n.itemId)
       const parent = entries[n.e].group ? items.find((x) => x.id === entries[n.e].itemId) : undefined
       const unit = it?.uom?.symbol ?? parent?.uom?.symbol ?? ''
-      byUnit.set(unit, (byUnit.get(unit) ?? 0) + num(n.line.receivedQty))
+      const t = byUnit.get(unit) ?? { challan: 0, received: 0 }
+      byUnit.set(unit, { challan: t.challan + num(n.line.challanQty), received: t.received + num(n.line.receivedQty) })
     }
-    return {
-      customer: customers.find((c) => c.id === customerId)?.name ?? '',
-      challan: challanNumber.trim(),
-      store: warehouses.find((w) => w.id === warehouseId)?.name ?? '',
-      lines: filled.length,
-      received: [...byUnit].map(([u, q]) => `${fmt(q)}${u ? ` ${u}` : ''}`),
-    }
+    return [...byUnit].map(([unit, t]) => ({ unit, ...t }))
   }
+
+  /** What is being handed over, shown on the QC question: what was received, a total per unit. */
+  const handOverSummary = () => ({
+    customer: customers.find((c) => c.id === customerId)?.name ?? '',
+    challan: challanNumber.trim(),
+    store: warehouses.find((w) => w.id === warehouseId)?.name ?? '',
+    lines: filled.length,
+    received: totalsByUnit()
+      .filter((t) => t.received > 0)
+      .map((t) => `${fmt(t.received)}${t.unit ? ` ${t.unit}` : ''}`),
+  })
 
   /**
    * The items a line offers: plain items and parents, not each variant — a
@@ -854,12 +866,12 @@ export function CustomerMaterialDialog({
                 <colgroup>
                   <col style={{ width: 48 }} />
                   <col />
-                  <col style={{ width: 124 }} />
-                  <col style={{ width: 124 }} />
-                  <col style={{ width: 108 }} />
-                  <col style={{ width: 164 }} />
-                  <col style={{ width: 128 }} />
                   <col style={{ width: 112 }} />
+                  <col style={{ width: 112 }} />
+                  <col style={{ width: 120 }} />
+                  <col style={{ width: 164 }} />
+                  <col style={{ width: 116 }} />
+                  <col style={{ width: 96 }} />
                 </colgroup>
                 <thead>
                   <tr>
@@ -1109,8 +1121,7 @@ export function CustomerMaterialDialog({
                       const uom = item?.uom?.symbol ?? ''
                       return (
                         <Fragment key={x.key}>
-                          {/* Level with the item box: the category boxes above it are only its filter. */}
-                          <tr data-grid-row className="align-bottom" style={l.rollsOpen ? joined : undefined}>
+                          <tr data-grid-row className="align-top" style={l.rollsOpen ? joined : undefined}>
                             {numberCell(String(n))}
                             {picker}
                             {qtyCells(l, 0, String(n), uom)}
@@ -1126,9 +1137,10 @@ export function CustomerMaterialDialog({
                     const total = (f: 'challanQty' | 'receivedQty') => x.lines.reduce((s, l) => s + num(l[f]), 0)
                     const totalCell = (v: number) => (
                       <td>
-                        <div className="text-foreground flex h-9 items-center justify-end whitespace-nowrap pr-2 text-sm font-medium tabular-nums" title="The rows below, added up">
+                        <div className="text-foreground flex h-9 items-center justify-end whitespace-nowrap pr-2 text-sm font-semibold tabular-nums" title="The rows below, added up">
                           {v ? `${fmt(v)} ${parentUom}`.trim() : <span className="text-muted-foreground font-normal">—</span>}
                         </div>
+                        <p className="text-muted-foreground mt-1 pr-2 text-right text-[11px]">Total</p>
                       </td>
                     )
                     // The colours on its rows: each offered once, and "Add" only while one is left.
@@ -1138,7 +1150,7 @@ export function CustomerMaterialDialog({
                     const guide = <span aria-hidden className="border-primary/30 pointer-events-none absolute bottom-0 left-5 top-0 border-l" />
                     return (
                       <Fragment key={x.key}>
-                        <tr data-grid-row className="align-bottom" style={joined}>
+                        <tr data-grid-row className="align-top" style={joined}>
                           {numberCell(String(n))}
                           {picker}
                           {totalCell(total('challanQty'))}
@@ -1159,7 +1171,7 @@ export function CustomerMaterialDialog({
                           const lastRow = j === x.lines.length - 1 && !free
                           return (
                             <Fragment key={l.key}>
-                              <tr data-grid-row className="align-top" style={lastRow && !l.rollsOpen ? undefined : joined}>
+                              <tr data-grid-row className="bg-secondary/40 align-top" style={lastRow && !l.rollsOpen ? undefined : joined}>
                                 {numberCell(no)}
                                 <td className="relative">
                                   {guide}
@@ -1197,7 +1209,7 @@ export function CustomerMaterialDialog({
                           )
                         })}
                         {free && (
-                          <tr>
+                          <tr className="bg-secondary/40">
                             <td />
                             <td colSpan={7} className="relative pt-0">
                               {guide}
@@ -1216,6 +1228,36 @@ export function CustomerMaterialDialog({
                     )
                   })}
                 </tbody>
+                {/* The receipt's totals under the table: one figure per unit, never mixed. */}
+                {(() => {
+                  const totals = totalsByUnit()
+                  if (!totals.length) return null
+                  const stack = (f: (t: (typeof totals)[number]) => ReactNode) => (
+                    <div className="space-y-1">
+                      {totals.map((t) => (
+                        <div key={t.unit} className="flex h-6 items-center justify-end whitespace-nowrap tabular-nums">
+                          {f(t)}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                  return (
+                    <tfoot>
+                      <tr className="border-border bg-secondary/60 border-t-2 align-top text-sm font-semibold [&>td]:px-2 [&>td]:py-2.5">
+                        <td />
+                        <td className="text-foreground">
+                          <div className="flex h-6 items-center">
+                            Total · {filled.length} {filled.length === 1 ? 'line' : 'lines'}
+                          </div>
+                        </td>
+                        <td className="pr-4">{stack((t) => `${fmt(t.challan)} ${t.unit}`.trim())}</td>
+                        <td className="pr-4">{stack((t) => `${fmt(t.received)} ${t.unit}`.trim())}</td>
+                        <td className="text-xs font-normal">{stack((t) => <ShortExcess challan={t.challan} received={t.received} unit={t.unit} />)}</td>
+                        <td colSpan={3} />
+                      </tr>
+                    </tfoot>
+                  )
+                })()}
               </table>
             </div>
             <p className="text-muted-foreground mt-2.5 text-xs leading-relaxed">
