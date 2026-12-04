@@ -10,54 +10,36 @@ import { assertAssignable, garmentTypes } from './garmentType.service'
 import { trackedRoutings } from './styleTrack.service'
 
 /*
- * Routings and which style follows which, in and out of Excel (2 Dec 2026).
+ * Routings and which style follows which, in and out of Excel (2–3 Dec 2026).
  *
- * A routing sheet has one row per step; the rows of one routing share its
- * code (or, for a new one, its name). Every routing is checked first and
- * shown as New, Update or No change; one already there is changed only when
- * Update is picked for it, never silently. Saving runs every routing through
- * the same createRouting / updateRouting the form uses, in one transaction:
- * one refusal and nothing is saved.
+ * A routing sheet has one row per step. Whom the routing is for is said by
+ * Garment Type (a template every style of that type follows, or "Any
+ * style") and/or Style Code (a routing for that one style); the rows that say
+ * the same make one routing, in Step No. order. Name and code are given by
+ * the system. A routing already there for the same garment type or style is
+ * shown as Update, to choose Update or Skip; nothing is changed silently.
+ * Saving runs every routing through the same createRouting / updateRouting
+ * the form uses, in one transaction: one refusal and nothing is saved.
  */
 
 export const MAX_ROWS = 3000
+const ANY = 'Any style'
 
-type Key =
-  | 'code'
-  | 'name'
-  | 'garment'
-  | 'style'
-  | 'active'
-  | 'step'
-  | 'process'
-  | 'department'
-  | 'doneAt'
-  | 'unit'
-  | 'contractor'
-  | 'smv'
-  | 'rate'
-  | 'qc'
-  | 'skip'
-  | 'instructions'
+type Key = 'garment' | 'style' | 'step' | 'process' | 'doneAt' | 'unit' | 'contractor' | 'smv' | 'rate' | 'qc' | 'skip'
 type Raw = Partial<Record<Key, string>>
 
 const COLUMNS: SheetColumn<Key>[] = [
-  { key: 'code', head: 'Routing Code', width: 16, note: 'Optional for a new routing (the ERP gives one: RT-SHIRT). Give an existing code to update that routing. Every row of one routing carries the same code or, if empty, the same name.' },
-  { key: 'name', head: 'Routing Name *', width: 26, note: 'Shirt standard, Trouser with washing…' },
-  { key: 'garment', head: 'Garment Type', width: 16, list: 'garments', note: 'The garment type it is the template for (Shirt, Trouser…): every style of that type follows it, unless it has its own. Leave empty with Style Code empty for a routing any style may follow.' },
-  { key: 'style', head: 'Style Code', width: 16, list: 'styles', note: 'Only for a routing made for one style. Not together with Garment Type.' },
-  { key: 'active', head: 'Offered on New Orders', width: 12, list: 'yesNo', note: 'Yes or No. Empty is Yes.' },
-  { key: 'step', head: 'Step No. *', width: 9, note: '1, 2, 3… the order the garment moves. The first step is cutting.' },
-  { key: 'process', head: 'Process *', width: 18, list: 'processes', note: 'As in Masters → Processes.' },
-  { key: 'department', head: 'Department', width: 16, list: 'departments', note: "Optional: the process's own department." },
+  { key: 'garment', head: 'Garment Type', width: 16, list: 'garments', note: 'For a template every style of this type follows (Shirt, Trouser…), or "Any style". With a Style Code too, it must be that style’s garment type.' },
+  { key: 'style', head: 'Style Code', width: 16, list: 'styles', note: 'For a routing for this one style only. Leave empty for a garment-type template.' },
+  { key: 'step', head: 'Step No.', width: 9, note: 'Optional. Empty: the steps go in the Step order set in Routing Masters → Processes (the number before each process). Fill it only for a routing that goes in a different order — then on every row of that routing.' },
+  { key: 'process', head: 'Process *', width: 20, list: 'processes', note: 'Pick from the list. The number is its Step order in Routing Masters → Processes.' },
   { key: 'doneAt', head: 'Done At', width: 13, list: 'doneAt', note: "Our floor, or Outside unit (job work). Empty: the process's usual." },
-  { key: 'unit', head: 'Line / Unit', width: 16, list: 'units', note: 'Optional: a line or workstation of that department.' },
-  { key: 'contractor', head: 'Contractor', width: 18, list: 'contractors', note: 'Optional: one who takes on this process.' },
-  { key: 'smv', head: 'Minutes / Piece', width: 11, note: 'Optional: standard minutes for one piece.' },
-  { key: 'rate', head: 'Rate / Piece', width: 10, note: 'Optional.' },
-  { key: 'qc', head: 'QC Step', width: 8, list: 'yesNo', note: 'Yes for a quality check. Empty is No.' },
+  { key: 'unit', head: 'Line / Unit', width: 18, list: 'units', note: "Optional: a line or unit of the process's department." },
+  { key: 'contractor', head: 'Contractor', width: 20, list: 'contractors', note: 'Optional: one who takes on this process.' },
+  { key: 'smv', head: 'Minutes / Piece', width: 12, note: 'Optional: standard minutes for one piece.' },
+  { key: 'rate', head: 'Rate / Piece', width: 11, note: 'Optional.' },
+  { key: 'qc', head: 'QC Step', width: 9, list: 'yesNo', note: 'Yes for a quality check. Empty is No.' },
   { key: 'skip', head: 'Skipping', width: 14, list: 'skips', note: 'Never (empty), Optional, or With approval: who may leave it out of an order.' },
-  { key: 'instructions', head: 'Instructions', width: 28, note: 'Optional: for the floor.' },
 ]
 
 const DONE_AT: Record<string, 'IN_HOUSE' | 'OUTSOURCED'> = {
@@ -77,7 +59,7 @@ const SKIPS: Record<string, 'OPTIONAL' | 'WITH_APPROVAL' | 'NEVER'> = {
   'never skipped': 'NEVER',
   optional: 'OPTIONAL',
   'with approval': 'WITH_APPROVAL',
-  'with_approval': 'WITH_APPROVAL',
+  with_approval: 'WITH_APPROVAL',
   approval: 'WITH_APPROVAL',
 }
 const SKIP_LABEL = { NEVER: 'Never', OPTIONAL: 'Optional', WITH_APPROVAL: 'With approval' } as const
@@ -96,8 +78,8 @@ const existingSelect = {
   isActive: true,
   isLocked: true,
   version: true,
-  notes: true,
-  style: { select: { code: true } },
+  updatedAt: true,
+  style: { select: { code: true, category: true } },
   steps: {
     orderBy: { sequence: 'asc' as const },
     select: {
@@ -113,7 +95,6 @@ const existingSelect = {
       skip: true,
       instructions: true,
       operation: { select: { name: true } },
-      department: { select: { name: true } },
       workstation: { select: { name: true } },
       contractor: { select: { name: true } },
     },
@@ -122,29 +103,42 @@ const existingSelect = {
 type Existing = Prisma.RoutingGetPayload<{ select: typeof existingSelect }>
 
 async function loadMasters() {
-  const [operations, departments, workstations, contractors, styles, routings] = await Promise.all([
-    prisma.operation.findMany({ select: { id: true, name: true, code: true, kind: true, departmentId: true, defaultExecution: true, isActive: true }, orderBy: { sortOrder: 'asc' } }),
-    prisma.department.findMany({ select: { id: true, name: true } }),
+  const [operations, workstations, contractors, styles, routings, types] = await Promise.all([
+    prisma.operation.findMany({ select: { id: true, name: true, code: true, kind: true, departmentId: true, defaultExecution: true, isActive: true }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] }),
     prisma.workstation.findMany({ select: { id: true, name: true, departmentId: true, isActive: true } }),
     prisma.contractor.findMany({ select: { id: true, name: true, operationIds: true, isActive: true } }),
-    prisma.style.findMany({ select: { id: true, code: true, stage: true, isActive: true } }),
-    prisma.routing.findMany({ select: existingSelect, orderBy: { code: 'asc' } }),
+    prisma.style.findMany({ select: { id: true, code: true, stage: true, isActive: true, category: true } }),
+    // In use only, the one changed last first: the one each style follows (trackedRoutings).
+    prisma.routing.findMany({ where: { isActive: true }, select: existingSelect, orderBy: { updatedAt: 'desc' } }),
+    garmentTypes(prisma),
   ])
-  return { operations, departments, workstations, contractors, styles, routings }
+  // Each process's number in the Step order (Routing Masters → Processes): "1 Cutting", "2 Stitching".
+  const position = new Map(operations.filter((o) => o.isActive).map((o, i) => [o.id, i + 1]))
+  return { operations, workstations, contractors, styles, routings, types, position }
 }
+
+/** A process as the sheet's list shows it: its Step order number, then its name. */
+const numbered = (m: { position: Map<string, number> }, op: { id: string; name: string }) => (m.position.has(op.id) ? `${m.position.get(op.id)} ${op.name}` : op.name)
 type Masters = Awaited<ReturnType<typeof loadMasters>>
 
-/** A routing as sheet rows, one per step: what the export writes and what the import reads back the same. */
-function rowsOf(r: Existing): Raw[] {
+/** The routing in use for each garment type, style and "any style": the one changed last, as a new order takes it. */
+function current(m: Masters) {
+  const out = new Map<string, Existing>()
+  for (const r of m.routings) {
+    const k = r.styleId ? `style:${r.styleId}` : r.category?.trim() ? `type:${garmentKey(r.category)}` : 'any'
+    if (!out.has(k)) out.set(k, r)
+  }
+  return out
+}
+
+/** A routing as sheet rows, one per step: what the export writes and the import reads back the same. */
+function rowsOf(m: Masters, r: Existing): Raw[] {
+  const garment = r.styleId ? (r.style?.category ?? '') : r.category?.trim() ? r.category : ANY
   return r.steps.map((s) => ({
-    code: r.code,
-    name: r.name,
-    garment: r.category ?? '',
+    garment,
     style: r.style?.code ?? '',
-    active: r.isActive ? 'Yes' : 'No',
     step: String(s.sequence),
-    process: s.operation.name,
-    department: s.department.name,
+    process: numbered(m, { id: s.operationId, name: s.operation.name }),
     doneAt: DONE_AT_LABEL[s.execution],
     unit: s.workstation?.name ?? '',
     contractor: s.contractor?.name ?? '',
@@ -152,68 +146,66 @@ function rowsOf(r: Existing): Raw[] {
     rate: s.ratePerPiece == null ? '' : String(Number(s.ratePerPiece)),
     qc: s.isQcStep ? 'Yes' : '',
     skip: s.skip === 'NEVER' ? '' : SKIP_LABEL[s.skip],
-    instructions: s.instructions ?? '',
   }))
 }
 
-async function workbook(rows: Raw[], m: Masters) {
+async function workbook(m: Masters, routings: Existing[]) {
   const wb = new ExcelJS.Workbook()
   const sheet = addTemplateSheet(wb, 'Routings', COLUMNS)
-  for (const r of rows) sheet.addRow(COLUMNS.map((c) => r[c.key] ?? ''))
-  const types = await garmentTypes(prisma)
+  for (const r of routings) for (const row of rowsOf(m, r)) sheet.addRow(COLUMNS.map((c) => row[c.key] ?? ''))
   addDropdowns(
     wb,
     sheet,
     COLUMNS,
     {
-      garments: types.map((t) => t.name),
+      garments: [...m.types.map((t) => t.name), ANY],
       styles: m.styles.filter((s) => s.isActive && s.stage === 'PRODUCTION').map((s) => s.code).sort(),
-      processes: m.operations.filter((o) => o.isActive).map((o) => o.name),
-      departments: sorted(m.departments.map((d) => d.name)),
+      processes: m.operations.filter((o) => o.isActive).map((o) => numbered(m, o)),
+      doneAt: ['Our floor', 'Outside unit'],
       units: sorted(m.workstations.filter((w) => w.isActive).map((w) => w.name)),
       contractors: sorted(m.contractors.filter((c) => c.isActive).map((c) => c.name)),
-      doneAt: ['Our floor', 'Outside unit'],
-      skips: ['Never', 'Optional', 'With approval'],
       yesNo: ['Yes', 'No'],
+      skips: ['Never', 'Optional', 'With approval'],
     },
     MAX_ROWS,
     {
-      garments: types.length ? 'Garment types — from your styles and routings' : 'Garment types — none yet: type a new one',
-      styles: 'Styles — from Masters → Styles',
-      processes: 'Processes — from Masters → Processes',
-      departments: 'Departments',
+      garments: 'Garment types — from your styles and routings (a new one can be typed)',
+      styles: 'Style codes — from Masters → Styles',
+      processes: 'Processes — in their Step order (Routing Masters → Processes)',
+      doneAt: 'Done at',
       units: 'Lines / units — from Masters → Workstations',
       contractors: 'Contractors — from Routing Masters',
-      doneAt: 'Done at',
-      skips: 'Skipping',
       yesNo: 'Yes / No',
+      skips: 'Skipping',
     },
   )
   addHowToSheet(wb, [
-    'One row per step. The rows of one routing carry the same Routing Code — or, for a new routing without a code, the same Routing Name.',
-    'A garment-type routing is a template: fill Garment Type (Shirt, Trouser…) and every style of that type follows it, unless the style has a routing of its own or another one chosen for it.',
-    'Leave Garment Type and Style Code both empty for a routing any style may follow. Fill Style Code only for a routing made for one style.',
-    'Step No. gives the order the garment moves: 1, 2, 3… The first step must be a cutting process, and there is only one cutting step.',
-    'Process must be in Masters → Processes. Department may be left empty: the process’s own. A Line / Unit must be one of that department’s; a Contractor must take on that process.',
-    'Done At: Our floor, or Outside unit (job work). Empty: what the process usually is.',
-    'Skipping: Never (empty), Optional (anyone recording production may leave it out, with a reason), or With approval (a production manager).',
-    'Updating: give the code of a routing already in the ERP (the export shows them). Nothing already there is changed without your say: the check lists it as Update, and you choose Update or Skip for each.',
-    'Changing the steps of a routing makes its next version. Orders already planned keep the steps they were given. A locked routing (orders running) is not changed: unlock it first, or Skip it.',
-    'Nothing is saved until every routing is right, and then all of them are saved together.',
+    'One row per step. The rows with the same Garment Type and Style Code make one routing.',
+    'Pick the processes the garment goes through. The number before each process is its Step order, set in Routing Masters → Processes: the steps are put in that order for you, whatever order the rows are in.',
+    'Step No. is optional: fill it only for a routing that goes in a different order from the Step order — and then on every row of that routing.',
+    'Garment Type only (Shirt, Trouser…): a template every style of that type follows, unless the style has its own routing. "Any style": the routing for styles with nothing else.',
+    'Style Code: a routing for that one style only. Garment Type may be filled too; it must then be that style’s garment type.',
+    'The first step must be a cutting process, and there is only one cutting step.',
+    "Done At, Line / Unit, Contractor, Minutes, Rate, QC Step and Skipping are optional. Empty Done At is the process's usual; a Line / Unit must be one of the process's department; a Contractor must take on that process.",
+    'Routing name and code are given by the system (Shirt standard, RT-SHIRT). Rename it in Routings any time.',
+    'A garment type or style that already has a routing is shown as Update: you choose Update or Skip for each. Nothing already there is changed without your say.',
+    'Orders already planned keep the steps they were given; changing a routing makes its next version. A locked routing (orders running) is not changed: unlock it first, or Skip it.',
+    'Nothing is saved until every row is right, and then all routings are saved together.',
     `Up to ${MAX_ROWS} rows per upload.`,
   ])
   return Buffer.from(await wb.xlsx.writeBuffer())
 }
 
 export async function buildTemplate() {
-  return workbook([], await loadMasters())
+  return workbook(await loadMasters(), [])
 }
 
-/** Every routing, or the ones asked for, as the import reads them. */
+/** The routing in use for each garment type, style and "any style" — or the ones asked for — as the import reads them. */
 export async function exportRoutings(ids?: string[]) {
   const m = await loadMasters()
-  const pick = ids?.length ? m.routings.filter((r) => ids.includes(r.id)) : m.routings
-  return workbook(pick.flatMap(rowsOf), m)
+  const name = (r: Existing) => (r.styleId ? (r.style?.code ?? '') : r.category ?? ANY)
+  const all = [...current(m).values()].sort((a, b) => Number(!!a.styleId) - Number(!!b.styleId) || name(a).localeCompare(name(b)))
+  return workbook(m, ids?.length ? all.filter((r) => ids.includes(r.id)) : all)
 }
 
 type StepPlan = {
@@ -245,18 +237,18 @@ export type RoutingPlan = {
 
 type Planned = RoutingPlan & {
   existingId: string | null
-  body: { code?: string; name: string; styleId: string | null; category: string | null; isActive: boolean; steps: StepPlan[] } | null
+  body: { name: string; styleId: string | null; category: string | null; isActive: boolean; steps: StepPlan[] } | null
 }
 
-const signature = (steps: Array<Omit<StepPlan, 'smv' | 'ratePerPiece'> & { smv: unknown; ratePerPiece: unknown }>) =>
+const signature = (steps: Array<{ sequence: number; operationId: string; departmentId: string; workstationId: string | null; contractorId: string | null; smv: unknown; ratePerPiece: unknown; isQcStep: boolean; execution: string; skip: string }>) =>
   JSON.stringify(
     [...steps]
       .sort((a, b) => a.sequence - b.sequence)
-      .map((s) => [s.sequence, s.operationId, s.departmentId, s.workstationId ?? null, s.contractorId ?? null, s.smv == null ? null : Number(s.smv), s.ratePerPiece == null ? null : Number(s.ratePerPiece), s.isQcStep, s.execution, s.skip, s.instructions ?? null]),
+      .map((s) => [s.sequence, s.operationId, s.departmentId, s.workstationId ?? null, s.contractorId ?? null, s.smv == null ? null : Number(s.smv), s.ratePerPiece == null ? null : Number(s.ratePerPiece), s.isQcStep, s.execution, s.skip]),
   )
 
 export async function readSheet(file: Buffer, fileName: string) {
-  return readSheetRows(file, fileName, { columns: COLUMNS, sheetName: 'Routings', mustHave: 'name', mustHaveLabel: 'Routing Name', maxRows: MAX_ROWS })
+  return readSheetRows(file, fileName, { columns: COLUMNS, sheetName: 'Routings', mustHave: 'process', mustHaveLabel: 'Process', maxRows: MAX_ROWS })
 }
 
 /** Every routing on the sheet, checked against the masters and the routings already there. */
@@ -264,84 +256,78 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
   const m = await loadMasters()
   const opByName = new Map<string, (typeof m.operations)[number]>()
   for (const o of m.operations) {
-    opByName.set(low(o.name), o)
     opByName.set(low(o.code), o)
+    opByName.set(low(o.name), o)
+    opByName.set(low(numbered(m, o)), o)
   }
-  const deptByName = new Map(m.departments.map((d) => [low(d.name), d]))
-  const deptName = new Map(m.departments.map((d) => [d.id, d.name]))
   const styleByCode = new Map(m.styles.map((s) => [low(s.code), s]))
-  const byCode = new Map(m.routings.map((r) => [low(r.code), r]))
-  // Each garment type in the spelling already used ("Shirts" → "Shirt"), as saving will store it.
-  const spelling = new Map((await garmentTypes(prisma)).map((t) => [t.key, t.name]))
+  const spelling = new Map(m.types.map((t) => [t.key, t.name]))
+  const inUse = current(m)
 
-  // Group the rows: by code, else by name.
-  const groups = new Map<string, Array<{ row: number; raw: Raw }>>()
+  // Whom each row is for; the rows that say the same make one routing.
+  type Target = { key: string; styleId: string | null; category: string | null; appliesTo: string; name: string; problem: string | null }
+  const targetOf = (row: number, raw: Raw): Target => {
+    const g = (raw.garment ?? '').trim()
+    const s = (raw.style ?? '').trim()
+    if (s) {
+      const st = styleByCode.get(low(s))
+      if (!st) return { key: `row:${row}`, styleId: null, category: null, appliesTo: `Style ${s}`, name: `${s} routing`, problem: `Row ${row}: no style "${s}" in Masters → Styles.` }
+      let problem: string | null = null
+      if (st.stage === 'DEVELOPMENT') problem = `Row ${row}: ${st.code} is still in sampling; it gets its route at handover.`
+      else if (g && low(g) !== low(ANY) && garmentKey(g) !== garmentKey(st.category)) problem = `Row ${row}: ${st.code} is a ${st.category ?? 'style with no garment type'}, not ${g}. Correct the Garment Type, or leave it empty.`
+      return { key: `style:${st.id}`, styleId: st.id, category: null, appliesTo: `Style ${st.code}`, name: `${st.code} routing`, problem }
+    }
+    if (!g) return { key: `row:${row}`, styleId: null, category: null, appliesTo: '—', name: '—', problem: `Row ${row}: fill Garment Type (or "Any style"), or Style Code.` }
+    if (low(g) === low(ANY) || low(g) === 'any') return { key: 'any', styleId: null, category: null, appliesTo: 'Any style', name: 'Standard routing (any style)', problem: null }
+    // Garment types have no numbers: a code there is a style in the wrong column.
+    if (/\d/.test(g)) return { key: `row:${row}`, styleId: null, category: null, appliesTo: g, name: g, problem: `Row ${row}: "${g}" looks like a style code — put it under Style Code.` }
+    const category = spelling.get(garmentKey(g)) ?? g
+    return { key: `type:${garmentKey(g)}`, styleId: null, category, appliesTo: `Every ${category} style`, name: `${category} standard`, problem: null }
+  }
+
+  const groups = new Map<string, { target: Target; rows: Array<{ row: number; raw: Raw }> }>()
   for (const r of rows) {
-    const key = r.raw.code?.trim() ? `code:${low(r.raw.code)}` : `name:${low(r.raw.name)}`
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key)!.push(r)
+    const t = targetOf(r.row, r.raw)
+    if (!groups.has(t.key)) groups.set(t.key, { target: t, rows: [] })
+    groups.get(t.key)!.rows.push(r)
   }
 
   const plans: Planned[] = []
-  for (const [key, list] of groups) {
+  for (const [key, { target, rows: list }] of groups) {
     const problems: string[] = []
-    const first = list[0].raw
-    const name = (first.name ?? '').trim()
-    const code = first.code?.trim() ? first.code.trim().toUpperCase() : null
-    const rowNos = list.map((r) => r.row)
-    // One routing, one name and one target: a row that says otherwise is a slip.
-    for (const r of list.slice(1)) {
-      for (const k of ['name', 'garment', 'style', 'active'] as const) {
-        if (low(r.raw[k]) !== low(first[k])) problems.push(`Row ${r.row}: ${COLUMNS.find((c) => c.key === k)!.head.replace(' *', '')} is "${r.raw[k] ?? ''}", but row ${list[0].row} of the same routing says "${first[k] ?? ''}".`)
-      }
+    for (const r of list) {
+      const t = targetOf(r.row, r.raw)
+      if (t.problem) problems.push(t.problem)
     }
-    if (!name) problems.push(`Row ${list[0].row}: give the Routing Name.`)
 
-    // Whom it is for.
-    const garment = (first.garment ?? '').trim()
-    const styleText = (first.style ?? '').trim()
-    let styleId: string | null = null
-    if (garment && styleText) problems.push(`Row ${list[0].row}: a routing is for a garment type or for one style, not both.`)
-    if (styleText) {
-      const st = styleByCode.get(low(styleText))
-      if (!st) problems.push(`Row ${list[0].row}: no style "${styleText}" in Masters → Styles.`)
-      else if (st.stage === 'DEVELOPMENT') problems.push(`Row ${list[0].row}: ${st.code} is still in sampling; it gets its route at handover.`)
-      else styleId = st.id
-    }
-    const category = styleText ? null : garment ? (spelling.get(garmentKey(garment)) ?? garment) : null
-    const appliesTo = styleText ? `Style ${styleText}` : category ? `Every ${category} style` : 'Any style'
-    if (first.active && !yes(first.active) && !no(first.active)) problems.push(`Row ${list[0].row}: Offered on New Orders is Yes or No.`)
-    const active = !no(first.active)
-
-    // The steps.
     const steps: StepPlan[] = []
+    const names: string[] = []
     const seen = new Set<number>()
-    for (const { row, raw } of list) {
-      const seq = Number((raw.step ?? '').trim())
-      if (!Number.isInteger(seq) || seq < 1) {
-        problems.push(`Row ${row}: Step No. is a whole number, 1 or more.`)
-        continue
+    // Step No. on every row of the routing, or on none (then the Step order decides).
+    const numberedRows = list.filter((r) => (r.raw.step ?? '').trim()).length
+    const byStepNo = numberedRows === list.length
+    if (numberedRows && !byStepNo) problems.push(`${target.appliesTo}: Step No. is filled on ${numberedRows} of its ${list.length} rows. Fill it on every row of this routing, or leave it empty on all of them.`)
+    for (const [index, { row, raw }] of list.entries()) {
+      const seq = byStepNo ? Number((raw.step ?? '').trim()) : index + 1
+      if (byStepNo) {
+        if (!Number.isInteger(seq) || seq < 1) {
+          problems.push(`Row ${row}: Step No. is a whole number, 1 or more.`)
+          continue
+        }
+        if (seen.has(seq)) problems.push(`Row ${row}: step ${seq} is given twice for ${target.appliesTo.toLowerCase()}.`)
+        seen.add(seq)
       }
-      if (seen.has(seq)) problems.push(`Row ${row}: step ${seq} is given twice.`)
-      seen.add(seq)
-      const op = opByName.get(low(raw.process))
+      const op = opByName.get(low(raw.process)) ?? opByName.get(low((raw.process ?? '').replace(/^\s*\d+\s*[.)-]?\s+/, '')))
       if (!op) {
         problems.push(`Row ${row}: ${raw.process?.trim() ? `no process "${raw.process.trim()}" in Masters → Processes` : 'give the Process'}.`)
         continue
       }
       if (!op.isActive) problems.push(`Row ${row}: ${op.name} is switched off in Masters → Processes.`)
-      let departmentId = op.departmentId
-      if (raw.department?.trim()) {
-        const d = deptByName.get(low(raw.department))
-        if (!d) problems.push(`Row ${row}: no department "${raw.department.trim()}".`)
-        else if (d.id !== op.departmentId) problems.push(`Row ${row}: ${op.name} is a ${deptName.get(op.departmentId) ?? 'different'} process, not ${d.name}. Leave Department empty, or pick the process's own.`)
-        else departmentId = d.id
-      }
       let workstationId: string | null = null
       if (raw.unit?.trim()) {
-        const w = m.workstations.find((x) => low(x.name) === low(raw.unit) && x.departmentId === departmentId) ?? m.workstations.find((x) => low(x.name) === low(raw.unit))
+        const w = m.workstations.find((x) => low(x.name) === low(raw.unit) && x.departmentId === op.departmentId) ?? m.workstations.find((x) => low(x.name) === low(raw.unit))
         if (!w) problems.push(`Row ${row}: no line or unit "${raw.unit.trim()}".`)
-        else if (w.departmentId !== departmentId) problems.push(`Row ${row}: ${w.name} is not a ${deptName.get(departmentId)} line.`)
+        else if (w.departmentId !== op.departmentId) problems.push(`Row ${row}: ${w.name} is not a line of ${op.name}'s department.`)
         else workstationId = w.id
       }
       let contractorId: string | null = null
@@ -360,8 +346,6 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
         }
         return n
       }
-      const smv = num(raw.smv, 'Minutes / Piece', 999)
-      const rate = num(raw.rate, 'Rate / Piece', 100000)
       let execution = op.defaultExecution
       if (raw.doneAt?.trim()) {
         const e = DONE_AT[low(raw.doneAt)]
@@ -378,64 +362,56 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
       steps.push({
         sequence: seq,
         operationId: op.id,
-        departmentId,
+        departmentId: op.departmentId,
         workstationId,
         contractorId,
-        smv,
-        ratePerPiece: rate,
+        smv: num(raw.smv, 'Minutes / Piece', 999),
+        ratePerPiece: num(raw.rate, 'Rate / Piece', 100000),
         isQcStep: yes(raw.qc),
         execution,
         skip,
-        instructions: raw.instructions?.trim() || null,
+        instructions: null,
       })
+      names.push(op.name)
     }
-    steps.sort((a, b) => a.sequence - b.sequence)
+    if (byStepNo) steps.sort((a, b) => a.sequence - b.sequence)
+    else {
+      // The Step order of Routing Masters → Processes; the same process twice keeps its rows' order.
+      const at = (s: StepPlan) => m.position.get(s.operationId) ?? Number.MAX_SAFE_INTEGER
+      steps.sort((a, b) => at(a) - at(b) || a.sequence - b.sequence)
+      steps.forEach((s, i) => (s.sequence = i + 1))
+    }
     const opOf = new Map(m.operations.map((o) => [o.id, o]))
     if (steps.length) {
-      if (opOf.get(steps[0].operationId)?.kind !== 'CUTTING') problems.push(`${name || 'This routing'}: the first step must be a cutting process — that is where the pieces are made.`)
-      if (steps.filter((s) => opOf.get(s.operationId)?.kind === 'CUTTING').length > 1) problems.push(`${name || 'This routing'}: only one cutting step; the pieces are cut once.`)
+      if (opOf.get(steps[0].operationId)?.kind !== 'CUTTING') problems.push(`${target.appliesTo}: the first step must be a cutting process — that is where the pieces are made.`)
+      if (steps.filter((s) => opOf.get(s.operationId)?.kind === 'CUTTING').length > 1) problems.push(`${target.appliesTo}: only one cutting step; the pieces are cut once.`)
     }
 
-    // Already there? By code; a new one without a code, by its name and whom it is for.
-    let existing: Existing | null = code ? (byCode.get(low(code)) ?? null) : null
-    if (!existing && !code) {
-      existing =
-        m.routings.find(
-          (r) => low(r.name) === low(name) && (r.styleId ?? null) === styleId && garmentKey(r.category) === garmentKey(category),
-        ) ?? null
+    // The routing already in use for it: kept its name, its instructions where the step stays.
+    const existing = key.startsWith('row:') ? null : (inUse.get(key) ?? null)
+    if (existing) {
+      for (const s of steps) s.instructions = existing.steps.find((x) => x.sequence === s.sequence && x.operationId === s.operationId)?.instructions ?? null
     }
-    if (!existing && code) {
-      const sameName = m.routings.find((r) => low(r.name) === low(name) && (r.styleId ?? null) === styleId && garmentKey(r.category) === garmentKey(category))
-      if (sameName) problems.push(`${name}: ${sameName.code} already has this name for ${appliesTo.toLowerCase()}. Put its code (${sameName.code}) to update it, or give this one another name.`)
-    }
-
-    const body = { ...(code && !existing ? { code } : {}), name, styleId, category, isActive: active, steps }
-    // The same checks the form's save makes, in its words.
+    const body = { name: existing?.name ?? target.name, styleId: target.styleId, category: target.category, isActive: existing?.isActive ?? true, steps }
     const parsed = createRoutingSchema.safeParse(body)
-    if (!parsed.success) for (const i of parsed.error.issues) problems.push(`${name || 'This routing'}: ${i.message}`)
+    if (!parsed.success && !problems.length) for (const i of parsed.error.issues) problems.push(`${target.appliesTo}: ${i.message}`)
 
     let status: RoutingPlan['status'] = problems.length ? 'ERROR' : existing ? 'UPDATE' : 'NEW'
     if (existing && !problems.length) {
-      const same =
-        existing.name === name &&
-        (existing.styleId ?? null) === styleId &&
-        (existing.category ?? null) === category &&
-        existing.isActive === active &&
-        signature(existing.steps) === signature(steps)
-      if (same) status = 'SAME'
-      else if (existing.isLocked && signature(existing.steps) !== signature(steps)) {
-        problems.push(`${existing.code} is locked: orders are running against it. Unlock it in Routings to change its steps, or choose Skip.`)
+      if (signature(existing.steps) === signature(steps)) status = 'SAME'
+      else if (existing.isLocked) {
+        problems.push(`${existing.code} is locked — orders are running against it. Unlock it in Routings to change its steps, or Skip it.`)
         status = 'ERROR'
       }
     }
 
     plans.push({
       key,
-      rows: rowNos,
-      code: existing?.code ?? code,
-      name,
-      appliesTo,
-      active,
+      rows: list.map((r) => r.row),
+      code: existing?.code ?? null,
+      name: body.name,
+      appliesTo: target.appliesTo,
+      active: body.isActive,
       steps: steps.map((s) => opOf.get(s.operationId)?.name ?? '?'),
       status,
       existing: existing ? { code: existing.code, name: existing.name, version: existing.version, locked: existing.isLocked } : null,
@@ -443,18 +419,6 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
       existingId: existing?.id ?? null,
       body: problems.length ? null : body,
     })
-  }
-
-  // Two routings on the sheet that land on the same one in the ERP.
-  const hits = new Map<string, Planned[]>()
-  for (const p of plans) if (p.existingId) hits.set(p.existingId, [...(hits.get(p.existingId) ?? []), p])
-  for (const list of hits.values()) {
-    if (list.length < 2) continue
-    for (const p of list) {
-      p.problems.push(`Rows ${list.map((x) => x.rows[0]).join(' and ')} are both ${p.existing!.code}: keep one.`)
-      p.status = 'ERROR'
-      p.body = null
-    }
   }
   return plans
 }

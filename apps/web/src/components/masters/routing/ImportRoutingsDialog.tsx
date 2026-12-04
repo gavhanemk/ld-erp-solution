@@ -30,12 +30,12 @@ const STATUS = { NEW: 'New', UPDATE: 'Update?', SAME: 'No change', ERROR: '—' 
 const routingsConfig: SheetImportConfig<RoutingRow, RoutingSummary> = {
   icon: Route,
   title: 'Import routings',
-  subtitle: 'One row per step. Garment-type templates (Shirt, Trouser…), routings for any style, or for one style.',
+  subtitle: 'One row per step. Garment Type for a template (Shirt, Trouser… or Any style), Style Code for one style. Name and code are given by the system.',
   importPath: '/masters/routings/import',
   templatePath: (current) => (current ? '/masters/routings/export' : '/masters/routings/import-template'),
   templates: {
-    blank: { title: 'Blank template', text: 'For new routings: dropdowns for processes, departments, lines, contractors and garment types, and how to fill it.' },
-    current: { title: 'Export your routings', text: 'Every routing with its steps, as the import reads them. Change it and upload it back: each change is shown for you to Update or Skip.' },
+    blank: { title: 'Blank template', text: 'Garment Type, Style Code, process, line, contractor and the rest picked from lists, with how to fill it.' },
+    current: { title: 'Export your routings', text: 'The routing in use for each garment type and style, a row per step. Change it and upload it back: each change is shown for you to Update or Skip.' },
   },
   columns: [
     {
