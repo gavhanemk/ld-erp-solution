@@ -3,8 +3,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ExternalLink, Route } from 'lucide-react'
 import { sameGarment } from '@ld-erp/shared'
-import { api } from '@/lib/api'
+import { api, apiErrorMessage, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
+import { ReasonDialog } from '@/components/ui/ReasonDialog'
 
 interface Choice {
   id: string
@@ -38,6 +39,11 @@ export function StyleRoutingField({
   const styleId = typeof record?.id === 'string' ? record.id : ''
   const [data, setData] = useState<{ own: Choice[]; shared: Choice[] } | null>(null)
   const [failed, setFailed] = useState(false)
+  const [reload, setReload] = useState(0)
+  // Two routings of its own in use: the one to keep, asked before the others stop.
+  const [keeping, setKeeping] = useState<Choice | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -48,7 +54,23 @@ export function StyleRoutingField({
     return () => {
       alive = false
     }
-  }, [styleId])
+  }, [styleId, reload])
+
+  const keepOnly = async (keep: Choice) => {
+    const others = (data?.own ?? []).filter((r) => r.id !== keep.id)
+    setBusy(true)
+    setNote(null)
+    try {
+      for (const r of others) await api.patch(`/masters/routings/${r.id}`, { isActive: false })
+      setNote({ ok: true, text: `${keep.code} is now this style's routing. ${others.map((r) => r.code).join(', ')} ${others.length === 1 ? 'is' : 'are'} no longer offered on new orders; switch back on in Routings any time.` })
+      setReload((n) => n + 1)
+    } catch (err) {
+      setNote({ ok: false, text: apiErrorMessage(err, 'The other routings could not be stopped.') })
+    } finally {
+      setBusy(false)
+      setKeeping(null)
+    }
+  }
 
   const garment = typeof values.category === 'string' ? values.category : ''
   const chosenId = typeof value === 'string' ? value : ''
@@ -101,10 +123,45 @@ export function StyleRoutingField({
         <p className="warn-text text-xs">{view.chosen.code}, chosen for this style, is no longer offered on new orders, so the style follows {view.follows ? view.follows.r.code : 'none'} instead.</p>
       )}
       {view.own && (
-        <p className="text-muted-foreground text-xs">
-          A routing made for this style comes first. The choice below is used only if that one is stopped.
-          {data!.own.length > 1 ? ` It has ${data!.own.length} of its own in use; the one changed last is followed.` : ''}
-        </p>
+        <p className="text-muted-foreground text-xs">A routing made for this style comes first. The choice below is used only if that one is stopped.</p>
+      )}
+      {data!.own.length > 1 && (
+        <div className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+          <p className="warn-text text-xs font-medium">
+            This style has {data!.own.length} routings of its own in use. New orders take {data!.own[0].code}, the one changed last. Keep one, so there is no doubt which:
+          </p>
+          <ul className="space-y-1.5">
+            {data!.own.map((r, i) => (
+              <li key={r.id} className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-foreground font-semibold">{r.code}</span>
+                <span className="text-foreground">— {r.name}</span>
+                {i === 0 && <span className="badge-success">new orders take this</span>}
+                <span className="text-muted-foreground min-w-0 flex-1 basis-60">{r.steps.join(' → ')}</span>
+                {can('masters', 'edit') && (
+                  <button type="button" className="btn-secondary h-7 px-2 text-xs" disabled={busy} onClick={() => setKeeping(r)}>
+                    Keep this one
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {note && <p className={note.ok ? 'text-primary text-xs' : 'text-xs text-red-500'}>{note.text}</p>}
+      {keeping && (
+        <ReasonDialog
+          title={`Keep ${keeping.code} only?`}
+          description={`${data!.own
+            .filter((r) => r.id !== keeping.id)
+            .map((r) => r.code)
+            .join(', ')} will no longer be offered on new orders. Orders that already have their steps keep them, and it can be switched back on in Routings.`}
+          confirmLabel={`Keep ${keeping.code}`}
+          cancelLabel="Not now"
+          requireReason={false}
+          busy={busy}
+          onConfirm={() => void keepOnly(keeping)}
+          onCancel={() => setKeeping(null)}
+        />
       )}
       {development && <p className="text-muted-foreground text-xs">The style is still in sampling: its routing is settled at handover.</p>}
 

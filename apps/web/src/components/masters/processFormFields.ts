@@ -49,7 +49,7 @@ export const processFormFields: FormField[] = [
   },
   { name: 'smv', label: 'Standard minutes (SMV)', type: 'number', section: 'How it is recorded', placeholder: '12.5', min: 0, max: 999 },
   { name: 'jobWorkRate', label: 'Outside rate per piece (₹)', type: 'number', section: 'How it is recorded', placeholder: '6', min: 0, help: 'What a unit is usually paid; a job work order can agree another' },
-  { name: 'sortOrder', label: 'Position in pickers', type: 'number', section: 'How it is recorded', placeholder: '10', min: 0, max: 999 },
+  { name: 'sortOrder', label: 'Step order', type: 'number', section: 'How it is recorded', placeholder: '10', min: 0, max: 999, help: 'Where it comes in a routing: lower comes first (Cutting before Stitching). Lists and the routing Excel follow it' },
   { name: 'instructions', label: 'Standing instructions', type: 'textarea', section: 'Instructions', rows: 2, placeholder: 'Check shade against the approved swatch before washing' },
   { name: 'isActive', label: 'Active', type: 'checkbox', placeholder: 'Offered on routings', section: 'Instructions' },
 ]
