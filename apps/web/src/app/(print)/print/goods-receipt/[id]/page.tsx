@@ -86,7 +86,7 @@ interface GrnLine {
   warehouse: { name: string } | null
   poLine: { description: string | null; hsnCode: string | null } | null
   /** How it came packed: one sticker per roll, bale or box. */
-  packs: { count: number; packType: string; sizes: number[] } | null
+  packs: { count: number; packType: string; packUnit?: string | null; sizes: number[] } | null
 }
 
 const PACK_WORD: Record<string, [string, string]> = {
@@ -98,8 +98,9 @@ const PACK_WORD: Record<string, [string, string]> = {
   PACKET: ['packet', 'packets'],
   OTHER: ['package', 'packages'],
 }
-/** "5 rolls", "1 roll". */
-const packsText = (count: number, type: string) => `${count} ${(PACK_WORD[type] ?? PACK_WORD.OTHER)[count === 1 ? 0 : 1]}`
+/** "5 rolls", "1 roll"; a unit named on the receipt for any other kind: "5 Lump". */
+const packsText = (count: number, type: string, unit?: string | null) =>
+  type === 'OTHER' && unit ? `${count} ${unit}` : `${count} ${(PACK_WORD[type] ?? PACK_WORD.OTHER)[count === 1 ? 0 : 1]}`
 
 interface Payload {
   company: Record<string, string | null>
@@ -254,7 +255,7 @@ export default function PrintGoodsReceipt() {
             {/* How many rolls (or bales, boxes) it came in, and each one's size. */}
             {line.packs && (
               <SubLine>
-                <strong>{packsText(line.packs.count, line.packs.packType)}</strong>
+                <strong>{packsText(line.packs.count, line.packs.packType, line.packs.packUnit)}</strong>
                 {line.packs.count > 1 ? `: ${line.packs.sizes.map((q) => qty(q)).join(', ')} ${line.item.uom?.symbol ?? ''}` : ''}
               </SubLine>
             )}

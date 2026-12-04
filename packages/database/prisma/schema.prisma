@@ -3230,6 +3230,9 @@ model GRNLine {
   /// quantity in order. Its stickers are made one a package, from these.
   /// Empty: the item's own sticker rule.
   packType     PackType?
+  /// The unit picked from Units of Measure ("Lump"), printed in place of
+  /// packType's own word. Empty: packType's word. Its rules stay packType's.
+  packUnit     String?
   packQtys     Decimal[]          @default([]) @db.Decimal(10, 3)
   /// A note on each of those packages, in the same order, "" for none:
   /// "short width", "torn bag". Kept on each package's sticker record.
@@ -7462,6 +7465,8 @@ model StockPackage {
   ownerCustomerId String?
   ownerCustomer   Customer?      @relation("CustomerPackages", fields: [ownerCustomerId], references: [id])
   packType        PackType       @default(BOX)
+  /// The unit its receipt named ("Lump"), printed in place of packType's word.
+  packUnit        String?
   /// What it held when it was labelled, and what it holds now.
   initialQty      Decimal        @db.Decimal(10, 3)
   qty             Decimal        @db.Decimal(10, 3)

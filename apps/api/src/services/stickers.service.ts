@@ -136,10 +136,11 @@ export async function labelGroup(
   let sourceType: PackageSource = source.type
   let sourceId = source.id
   let sourceRef = source.ref
+  let packUnit: string | null = null
   if (g.grnLineId) {
     const line = await tx.gRNLine.findUnique({
       where: { id: g.grnLineId },
-      select: { grnId: true, itemId: true, warehouseId: true, acceptedQty: true, grn: { select: { grnNumber: true } } },
+      select: { grnId: true, itemId: true, warehouseId: true, acceptedQty: true, packType: true, packUnit: true, grn: { select: { grnNumber: true } } },
     })
     if (!line || line.itemId !== g.itemId || line.warehouseId !== g.warehouseId) {
       throw new AppError('That GRN line is not for this item in this store.', 400, 'WRONG_LINE')
@@ -154,10 +155,13 @@ export async function labelGroup(
     sourceType = 'GRN'
     sourceId = line.grnId
     sourceRef = line.grn.grnNumber
+    // Packed as the receipt said: its stickers carry the unit's name ("Lump").
+    if (line.packType === g.packType) packUnit = line.packUnit
   }
   const created = await createPackages(tx, {
     spot,
     packType: g.packType,
+    packUnit,
     qtys: g.qtys,
     notesEach: g.notesEach,
     barcodesEach: g.barcodesEach,
@@ -660,6 +664,7 @@ export async function restickStickers(
       initialQty: true,
       status: true,
       packType: true,
+      packUnit: true,
       lotNo: true,
       rack: true,
       notes: true,
@@ -717,10 +722,13 @@ export async function restickStickers(
     )
   }
 
+  // The unit's name stays while the kind of package does; a new kind prints its own word.
+  const packUnit = !packType || packType === first.packType ? first.packUnit : null
   // The new stickers first, so each old one can say what replaced it.
   const created = wanted.length ? await createPackages(tx, {
     spot,
     packType: packType ?? first.packType,
+    packUnit,
     qtys: wanted,
     notesEach: notes,
     lotNo: first.lotNo,
@@ -763,7 +771,7 @@ export async function restickStickers(
     const line = await tx.gRNLine.findUnique({ where: { id: first.grnLineId }, select: { acceptedQty: true } })
     const others = await tx.stockPackage.count({ where: { grnLineId: first.grnLineId, status: { not: 'VOID' }, id: { notIn: created.map((c) => c.id) } } })
     if (line && !others && Math.abs(Number(line.acceptedQty) - sum) <= 0.0005) {
-      await tx.gRNLine.update({ where: { id: first.grnLineId }, data: { packQtys: wanted, packType: packType ?? first.packType, packNotes: notes?.some((n) => n.trim()) ? wanted.map((_, n) => notes[n]?.trim() ?? '') : [] } })
+      await tx.gRNLine.update({ where: { id: first.grnLineId }, data: { packQtys: wanted, packType: packType ?? first.packType, packUnit, packNotes: notes?.some((n) => n.trim()) ? wanted.map((_, n) => notes[n]?.trim() ?? '') : [] } })
       // And the item keeps it, where it has no qty per sticker yet.
       await learnPackSize(tx, first.itemId, wanted, packType ?? first.packType)
     }

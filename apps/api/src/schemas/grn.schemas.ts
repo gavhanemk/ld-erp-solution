@@ -37,6 +37,8 @@ const lineSchema = z.object({
   // How it came packed: 5 bundles of 100 — each package's quantity, in order.
   // One sticker is made for each.
   packType: z.enum(['BOX', 'ROLL', 'CARTON', 'BAG', 'BUNDLE', 'PACKET', 'OTHER']).optional().nullable(),
+  // The unit picked from Units of Measure ("Lump"), printed in place of packType's word.
+  packUnit: z.string().trim().max(50).optional().nullable(),
   packQtys: z
     .array(z.number().positive('A package cannot be empty').max(9_999_999))
     .max(1000, 'That is more than 1,000 packages on one line')

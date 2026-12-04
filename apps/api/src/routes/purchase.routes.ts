@@ -3094,6 +3094,7 @@ interface GrnLineInput {
   rejectedQty?: number
   batchNumber?: string | null
   packType?: PackType | null
+  packUnit?: string | null
   packQtys?: number[]
   packNotes?: string[]
 }
@@ -3201,6 +3202,7 @@ function prepareGrnLines(
       batchNumber: line.batchNumber?.trim() || null,
       // "5 bundles of 100": a sticker each when it is saved.
       packType: packQtys.length ? (line.packType ?? null) : null,
+      packUnit: packQtys.length && line.packType ? line.packUnit?.trim() || null : null,
       packQtys,
       packNotes: notes.some(Boolean) ? notes : [],
       orderedQty: ordered,
@@ -3513,12 +3515,12 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
   // arrived; one cut from another later is not one either.
   const stickers = await prisma.stockPackage.findMany({
     where: { grnLineId: { in: grn.lines.map((l) => l.id) }, parentId: null, status: { not: 'VOID' } },
-    select: { grnLineId: true, packType: true, initialQty: true },
+    select: { grnLineId: true, packType: true, packUnit: true, initialQty: true },
     orderBy: { code: 'asc' },
   })
   const packsOf = (lineId: string) => {
     const mine = stickers.filter((p) => p.grnLineId === lineId)
-    return mine.length ? { count: mine.length, packType: mine[0].packType, sizes: mine.map((p) => Number(p.initialQty)) } : null
+    return mine.length ? { count: mine.length, packType: mine[0].packType, packUnit: mine[0].packUnit, sizes: mine.map((p) => Number(p.initialQty)) } : null
   }
 
   /*
@@ -3630,6 +3632,7 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
             rejectedQty: true,
             batchNumber: true,
             packType: true,
+            packUnit: true,
             packQtys: true,
           },
         },
@@ -3802,6 +3805,7 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
             acceptedQty: p.accepted,
             batchNumber: p.batchNumber,
             packType: p.packType,
+            packUnit: p.packUnit,
             packQtys: p.packQtys,
             packNotes: p.packNotes,
             uomId: p.uomId,
@@ -4119,6 +4123,7 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
           acceptedQty: p.accepted,
           batchNumber: p.batchNumber,
           packType: p.packType,
+          packUnit: p.packUnit,
           packQtys: p.packQtys,
           packNotes: p.packNotes,
           uomId: p.uomId,
@@ -4134,6 +4139,10 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       else if (p.packQtys.length && (old.packNotes ?? []).join('\u0001') !== p.packNotes.join('\u0001')) {
         const made = await tx.stockPackage.findMany({ where: { grnLineId: old.id, sourceType: 'GRN', status: { not: 'VOID' } }, orderBy: { code: 'asc' }, select: { id: true } })
         for (const [i, pk] of made.entries()) await tx.stockPackage.update({ where: { id: pk.id }, data: { notes: p.packNotes[i] || null } })
+      }
+      // Only the unit's name changed ("Lump" to "Drum"): its stickers take the new name.
+      if (p.packQtys.length && !repacked.includes(old.id) && (old.packUnit ?? null) !== p.packUnit) {
+        await tx.stockPackage.updateMany({ where: { grnLineId: old.id, status: { not: 'VOID' } }, data: { packUnit: p.packUnit } })
       }
       // Its stickers carry the share the corrected line is on.
       if ((old.brandId ?? null) !== share) {
@@ -4183,6 +4192,7 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
               acceptedQty: p.accepted,
               batchNumber: p.batchNumber,
               packType: p.packType,
+              packUnit: p.packUnit,
               packQtys: p.packQtys,
               packNotes: p.packNotes,
               uomId: p.uomId,
