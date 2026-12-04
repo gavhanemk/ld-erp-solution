@@ -19,8 +19,10 @@ import {
   Equal,
   PencilLine,
   Archive,
+  Trash2,
 } from 'lucide-react'
-import { api, ApiError, can, type Paginated } from '@/lib/api'
+import { api, ApiError, can, currentUser, type Paginated } from '@/lib/api'
+import { isAdminRole } from '@/lib/access'
 import { cn, formatDate, formatRupees } from '@/lib/utils'
 import { useAppSettings } from '@/lib/appSettings'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -195,6 +197,14 @@ export default function BomPage() {
     )
       return
     void act(() => api.delete(`/masters/bom/${bom.id}`))
+  }
+
+  // Delete for good: an Admin's or Super Admin's, and only a BOM nothing uses (the server checks and says what does).
+  const mayDeleteForGood = can('masters', 'delete') && isAdminRole(currentUser()?.role)
+  const removeBom = (bom: Bom) => {
+    const label = bomLabel(bom)
+    if (!confirm(`Delete ${label} for good?\n\nIts lines go with it. A BOM an order or MO uses can't be deleted — stop offering it instead.`)) return
+    void act(() => api.delete(`/masters/bom/${bom.id}?permanent=true`))
   }
 
   const empty = !error && boms && boms.length === 0
@@ -440,6 +450,7 @@ export default function BomPage() {
                         onApprove={() => approve(bom)}
                         onCopy={() => copy(bom)}
                         onRetire={() => retire(bom)}
+                        onDelete={mayDeleteForGood ? () => removeBom(bom) : undefined}
                       />
                     </Fragment>
                   )
@@ -527,6 +538,8 @@ interface LineProps {
   onApprove: () => void
   onCopy: () => void
   onRetire: () => void
+  /** Delete for good; left out for anyone but an Admin or Super Admin. */
+  onDelete?: () => void
   /** The first line in the list: the one Tab lands on. */
   first?: boolean
 }
@@ -536,7 +549,7 @@ interface LineProps {
  * means, its figures, who approved it, and what can be done to it. Opened,
  * the full detail sits under it.
  */
-function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, onCopy, onRetire, first }: LineProps) {
+function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, onCopy, onRetire, onDelete, first }: LineProps) {
   const status = STATUS[bom.status] ?? STATUS.DRAFT
   const material = num(bom.totalCost)
   const cost = bom.costPerPiece != null ? num(bom.costPerPiece) : material + num(bom.labourCost) + num(bom.overheadCost)
@@ -551,6 +564,7 @@ function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, 
     ...(bom.status !== 'OBSOLETE' || bom.isActive
       ? [{ key: 'retire', label: 'Stop offering', icon: <Ban size={14} />, onClick: onRetire, danger: true }]
       : []),
+    ...(onDelete ? [{ key: 'delete', label: 'Delete for good', icon: <Trash2 size={14} />, onClick: onDelete, danger: true }] : []),
   ]
 
   return (

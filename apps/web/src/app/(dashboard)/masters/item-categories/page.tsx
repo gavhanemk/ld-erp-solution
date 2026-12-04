@@ -27,7 +27,8 @@ import {
   Palette,
 } from 'lucide-react'
 import { ITEM_GROUP_TYPES } from '@ld-erp/shared'
-import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
+import { api, ApiError, can, currentUser, masterResource, type Paginated } from '@/lib/api'
+import { isAdminRole } from '@/lib/access'
 import { cn } from '@/lib/utils'
 import { ActiveBadge } from '@/components/masters/MasterTable'
 import { MasterFormDialog, type FormField } from '@/components/masters/MasterFormDialog'
@@ -367,7 +368,8 @@ function ItemCategories() {
   const [importing, setImporting] = useState(false)
   const mayCreate = can('masters', 'create')
   const mayEdit = can('masters', 'edit')
-  const mayDelete = can('masters', 'delete')
+  // Delete for good is an Admin's or Super Admin's (3 Dec 2026); everyone else deactivates.
+  const mayDelete = can('masters', 'delete') && isAdminRole(currentUser()?.role)
 
   const deactivate = async (c: Category) => {
     if (

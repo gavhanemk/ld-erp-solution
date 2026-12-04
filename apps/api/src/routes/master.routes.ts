@@ -12,6 +12,7 @@ import { similarRoutings } from '../services/routingSimilarity.service'
 import { styleOrderStages } from '../services/styleOrders.service'
 import { routingsByStyle } from '../services/routingOverview.service'
 import { assertAssignable, garmentTypes } from '../services/garmentType.service'
+import { tableOf, usesOfRecord } from '../lib/recordUses'
 import * as routingImport from '../services/routingImport.service'
 import { trackedRoutings } from '../services/styleTrack.service'
 import { deletedRoutings, restoreRouting } from '../services/routingRestore.service'
@@ -3388,6 +3389,10 @@ router.patch('/routings/:id', requirePermission(MODULE, 'edit'), async (req: Aut
  * is stopped instead (PATCH isActive: false), which the list offers beside it.
  */
 router.delete('/routings/:id', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res) => {
+  // Delete for good is an Admin's or Super Admin's (3 Dec 2026); anyone may stop using one.
+  if (!req.user?.superAdmin && !isAdmin(req.user)) {
+    throw new AppError('Only an Admin or Super Admin can delete a routing for good. Stop using it instead.', 403, 'ADMIN_ONLY')
+  }
   const { before, message } = await prisma.$transaction((tx) => deleteRouting(tx, req.params.id), ROUTING_TX)
 
   await writeAuditLog(req, {
@@ -4482,6 +4487,26 @@ router.delete('/bom/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
     include: { style: { select: { code: true } } },
   })
   if (!before) throw new AppError('BOM not found', 404, 'NOT_FOUND')
+
+  /*
+   * Deleted for good (3 Dec 2026, the owner: delete on every master, Admin
+   * and Super Admin only): only a BOM nothing points at — no order, MO or
+   * costing (lib/recordUses); its own lines go with it. One in use is refused,
+   * saying what uses it, and can be retired instead.
+   */
+  if (req.query.permanent === 'true') {
+    if (!req.user?.superAdmin && !isAdmin(req.user)) {
+      throw new AppError('Only an Admin or Super Admin can delete a BOM for good. Stop offering it instead.', 403, 'ADMIN_ONLY')
+    }
+    const uses = await usesOfRecord(prisma, tableOf('bOM') ?? 'boms', before.id)
+    const name = `${before.style.code}${before.color ? ` ${before.color}` : ''} v${before.version}`
+    if (uses.length) {
+      throw new AppError(`${name} is used by ${uses.map((u) => u.label).join(', ')}, so it can't be deleted. Stop offering it instead.`, 409, 'IN_USE')
+    }
+    await prisma.bOM.delete({ where: { id: before.id } })
+    await writeAuditLog(req, { module: MODULE, action: 'DELETE', entityType: 'BOM', entityId: before.id, before, after: { deleted: true } })
+    return res.json({ success: true, message: `${name} deleted.` })
+  }
 
   // Retiring is both halves at once: it stops being offered, and it stops being
   // the version an order is costed against.

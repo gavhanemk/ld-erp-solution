@@ -114,6 +114,38 @@ async function main() {
     check('3. (no buyer login given: non-admin case not run)', true)
   }
 
+  // ── 4. Bill of Materials: one nothing uses deleted; one an MO uses refused ──
+  const style = await prisma.style.findFirst({ where: { NOT: { brand: { name: { contains: 'VHAGAR', mode: 'insensitive' } } } }, select: { id: true, code: true } })
+  if (style) {
+    const bom = await prisma.bOM.create({ data: { styleId: style.id, version: `ZZ${run}`, color: `ZZTEST ${run}` }, select: { id: true } })
+    const del = await call(admin, 'DELETE', `/masters/bom/${bom.id}?permanent=true`)
+    const gone = await prisma.bOM.findUnique({ where: { id: bom.id } })
+    check(`4. a BOM nothing uses (${style.code} ZZTEST) is deleted for good by an Admin`, okay(del) && !gone, [del.status, del.body])
+  } else {
+    check('4. (no style on the demo to make a BOM for)', true)
+  }
+  const usedBom = await prisma.mOLine.findFirst({ where: { bomId: { not: null } }, select: { bomId: true } })
+  if (usedBom?.bomId) {
+    const del = await call(admin, 'DELETE', `/masters/bom/${usedBom.bomId}?permanent=true`)
+    const still = await prisma.bOM.findUnique({ where: { id: usedBom.bomId }, select: { id: true } })
+    check('   a BOM an MO uses is refused (409), named, and kept', del.status === 409 && /used by/.test(del.body?.message ?? '') && !!still, [del.status, del.body?.message])
+  } else {
+    check('   (no BOM used by an MO on the demo to try)', true)
+  }
+
+  // ── 5. Not an Admin: no BOM or routing deleted for good ──
+  if (E2E_BUYER_EMAIL && E2E_BUYER_PASSWORD) {
+    const buyer = await login(E2E_BUYER_EMAIL, E2E_BUYER_PASSWORD)
+    const anyBom = await prisma.bOM.findFirst({ select: { id: true } })
+    const anyRouting = await prisma.routing.findFirst({ select: { id: true } })
+    if (buyer && anyBom && anyRouting) {
+      const b = await call(buyer, 'DELETE', `/masters/bom/${anyBom.id}?permanent=true`)
+      const r = await call(buyer, 'DELETE', `/masters/routings/${anyRouting.id}`)
+      const kept = (await prisma.bOM.count({ where: { id: anyBom.id } })) + (await prisma.routing.count({ where: { id: anyRouting.id } }))
+      check('5. a non-admin is refused (403) on a BOM and a routing; both stay', b.status === 403 && r.status === 403 && kept === 2, [b.status, b.body?.message, r.status, r.body?.message])
+    }
+  }
+
   console.log(`\n${pass} passed, ${fail} failed (run ${run})`)
   if (fail) process.exitCode = 1
 }
