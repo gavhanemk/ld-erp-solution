@@ -2,9 +2,10 @@ import { Router } from 'express'
 import { ZodError, type ZodTypeAny } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
-import { requirePermission, type AuthRequest } from '../middleware/auth'
+import { isAdmin, requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from './audit'
 import { isGeneratedCode, withGeneratedCode } from './masterCode'
+import { tableOf, usesOfRecord } from './recordUses'
 
 export interface CrudOptions {
   /** Prisma delegate name, e.g. 'customer' for prisma.customer. */
@@ -518,10 +519,38 @@ export function crudRouter(options: CrudOptions): Router {
     res.json({ success: true, data: updated })
   })
 
+  /**
+   * Deleting for good is an Admin's or Super Admin's (3 Dec 2026, the owner:
+   * "this option will only have to role accesses admin and superadmin");
+   * everyone else deactivates.
+   */
+  const assertMayDelete = (req: AuthRequest) => {
+    if (!req.user?.superAdmin && !isAdmin(req.user)) {
+      throw new AppError(`Only an Admin or Super Admin can delete a ${entityType.toLowerCase()} for good. Deactivate it instead.`, 403, 'ADMIN_ONLY')
+    }
+  }
+
   /** What links to a record, counted, with what deleting it does to each. */
   const usesOf = async (id: string) => {
     if (!permanentDelete) {
-      throw new AppError(`${entityType} records are deactivated, never deleted`, 400, 'NO_PERMANENT_DELETE')
+      /*
+       * No list of its links kept by hand: every row anywhere pointing at it
+       * (lib/recordUses) stops the delete, named — "3 purchase order lines".
+       */
+      const table = tableOf(model)
+      if (!table) throw new AppError(`${entityType} records are deactivated, never deleted`, 400, 'NO_PERMANENT_DELETE')
+      const found = await delegate().findUnique({ where: { id }, select: { id: true } })
+      if (!found) throw new AppError(`${entityType} not found`, 404, 'NOT_FOUND')
+      return (await usesOfRecord(prisma, table, id)).map((u) => ({
+        one: u.label,
+        many: u.label,
+        then: 'refuse' as const,
+        key: u.table,
+        count: u.count,
+        label: u.label,
+        model: undefined as string | undefined,
+        field: undefined as string | undefined,
+      }))
     }
     const row = await delegate().findUnique({
       where: { id },
@@ -542,6 +571,7 @@ export function crudRouter(options: CrudOptions): Router {
    * to move them. Registered as /:id/delete-check, clear of /:id.
    */
   router.get('/:id/delete-check', requirePermission(module, 'delete'), async (req: AuthRequest, res) => {
+    assertMayDelete(req)
     const uses = await usesOf(req.params.id)
     res.json({
       success: true,
@@ -567,6 +597,7 @@ export function crudRouter(options: CrudOptions): Router {
     // A master with no active flag can only ever be deleted, so every delete
     // of one goes through the same checks.
     if (req.query.permanent === 'true' || (!softDelete && permanentDelete)) {
+      assertMayDelete(req)
       const uses = await usesOf(req.params.id)
       const blocking = uses.filter((u) => u.then === 'refuse')
       if (blocking.length) {

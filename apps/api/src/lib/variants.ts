@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
+import { usesOfRecord } from './recordUses'
 
 /*
  * Item variants and the Parameter Master (30 Nov 2026).
@@ -759,39 +760,12 @@ export async function nextValueCode(db: Db, parameterId: string, name: string): 
   return code
 }
 
-/** "purchase_order_lines" → "purchase order lines"; "stock_ledger" → "stock ledger entries" */
-const tableWords = (t: string) => {
-  const w = t.replace(/_/g, ' ')
-  return /s$/.test(w) ? w : `${w} entries`
-}
-
 /**
  * Every row anywhere that points at an item, counted by table: what keeps a
- * variant from being deleted. Read from the database's own foreign keys, so a
- * table added later is counted without this list being kept up. Its own buy
- * units and colour/size values go with it, so they are left out.
+ * variant from being deleted (lib/recordUses — its own buy units and
+ * colour/size values go with it).
  */
-export async function usesOfItem(db: Db, itemId: string) {
-  const links = await db.$queryRaw<Array<{ tbl: string; col: string }>>`
-    SELECT c.conrelid::regclass::text AS tbl, a.attname AS col
-    FROM pg_constraint c
-    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
-    WHERE c.contype = 'f' AND c.confrelid = 'ld_erp.items'::regclass`
-  const out: Array<{ table: string; count: number }> = []
-  for (const l of links) {
-    const table = l.tbl.replace(/^ld_erp\./, '').replace(/"/g, '')
-    if (table === 'item_units' || table === 'item_parameter_values') continue
-    // Names from the database's own catalogue, quoted: never from the request.
-    const [row] = await db.$queryRawUnsafe<Array<{ n: bigint }>>(`SELECT count(*) AS n FROM ld_erp."${table}" WHERE "${l.col.replace(/"/g, '')}" = $1`, itemId)
-    const n = Number(row?.n ?? 0)
-    if (n > 0) {
-      const had = out.find((o) => o.table === table)
-      if (had) had.count += n
-      else out.push({ table, count: n })
-    }
-  }
-  return out
-}
+export const usesOfItem = (db: Db, itemId: string) => usesOfRecord(db, 'items', itemId)
 
 /**
  * Deletes a variant for good (2 Dec 2026, the owner: "give delete option also
@@ -810,7 +784,7 @@ export async function deleteVariant(parentId: string, variantId: string) {
       if (!v || v.parentItemId !== parentId) throw new AppError('That variant is not one of this item’s. Open the item again and retry.', 404, 'NOT_ITS_VARIANT')
       const uses = await usesOfItem(tx, variantId)
       if (uses.length) {
-        const words = uses.map((u) => `${u.count} ${tableWords(u.table)}`)
+        const words = uses.map((u) => u.label)
         throw new AppError(
           `${v.code} is used (${words.join(', ')}), so it can’t be deleted — its history must stay. Switch it off instead.`,
           409,

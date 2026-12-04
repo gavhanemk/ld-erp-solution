@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowRight, Ban, History, Layers, Lock, Pencil, RotateCcw, Search, Trash2, Unlock } from 'lucide-react'
-import { api, ApiError, can, type Paginated } from '@/lib/api'
+import { api, ApiError, can, currentUser, type Paginated } from '@/lib/api'
+import { isAdminRole } from '@/lib/access'
 import type { Routing } from '@/components/masters/RoutingFormDialog'
 import { Pagination } from '@/components/tables/Pagination'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -81,7 +82,8 @@ export function RoutingList({ reloadKey, onEdit, onMessage, onError }: { reloadK
     }
   }
   const mayEdit = can('masters', 'edit')
-  const mayDelete = can('masters', 'delete')
+  // Delete for good is an Admin's or Super Admin's (3 Dec 2026).
+  const mayDelete = can('masters', 'delete') && isAdminRole(currentUser()?.role)
 
   /** Why a routing cannot be deleted, if it cannot: what uses it. */
   const usedBy = (r: Routing) => {

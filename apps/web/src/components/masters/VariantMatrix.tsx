@@ -128,6 +128,32 @@ interface Shared {
 
 const lower = (p: Parameter) => p.name.toLowerCase()
 
+/** A combination ticked and not made yet, as a row of its variants list. */
+interface Pending {
+  key: string
+  code: string
+  values: Record<string, Value | undefined>
+  combo: Combination
+}
+/**
+ * The combinations ticked that it does not have, coded as the server will
+ * code them (BUT-001/14L-YL), each once: listed with its variants as "New ·
+ * made on save" (3 Dec 2026, the owner: users would think nothing happened).
+ */
+function pendingOf(parentCode: string | null, parameters: Parameter[], add: Combination[], have: Set<string>, lookup: (p: Parameter, id: string) => Value | undefined): Pending[] {
+  const out: Pending[] = []
+  const seen = new Set<string>()
+  for (const combo of add) {
+    const key = comboKey(combo, parameters)
+    if (have.has(key) || seen.has(key)) continue
+    const vals = parameters.map((p) => lookup(p, combo[p.id]))
+    if (vals.some((v) => !v)) continue
+    seen.add(key)
+    out.push({ key, code: `${parentCode ?? '…'}/${vals.map((v) => v!.code).join('-')}`, values: Object.fromEntries(parameters.map((p, i) => [p.id, vals[i]])), combo })
+  }
+  return out
+}
+
 /** What a cell or chip of a variant it has says, by what Save will do with it. */
 const heldTitle = (v: HeldVariant, change: 'off' | 'on' | null) =>
   change === 'off'
@@ -216,7 +242,7 @@ function Preview({
  * Colour × Size
  * ------------------------------------------------------------------------- */
 
-function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, lists, fresh, added, offs, ons, onDelete, showHas, toggleHeld }: Shared) {
+function Grid({ parentCode, parameters, variants, value, onChange, readOnly, mayAddValues, lists, lookup, have, fresh, added, offs, ons, onDelete, showHas, toggleHeld }: Shared) {
   // Sizes across, colours down; with neither called Size, the first parameter down.
   const colP = parameters.find((p) => p.code === 'SIZE') ?? parameters[1]
   const rowP = parameters.find((p) => p !== colP)!
@@ -486,8 +512,11 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
       {!readOnly && rows.length > 0 && cols.length > 0 && (() => {
         const bare = rows.filter((r) => !heldRows.has(r.id) && !cols.some((c) => cellOn(r.id, c.id))).map((r) => r.name)
         return bare.length ? (
-          <p className="text-xs text-amber-500">
-            Tick the {lower(colP)}s {named(bare)} {bare.length === 1 ? 'comes' : 'come'} in — nothing is made for {bare.length === 1 ? 'it' : 'them'} until a box is ticked.
+          <p className="border-border bg-muted/40 text-foreground flex items-start gap-2 rounded-lg border px-3 py-2 text-sm">
+            <AlertCircle size={15} className="mt-0.5 shrink-0 text-amber-500" />
+            <span>
+              Tick the {lower(colP)}s for <span className="font-medium">{named(bare)}</span> in the grid above. Nothing is made for {bare.length === 1 ? 'it' : 'them'} until a box is ticked.
+            </span>
           </p>
         ) : null
       })()}
@@ -496,8 +525,19 @@ function Grid({ parameters, variants, value, onChange, readOnly, mayAddValues, l
           New on save: <span className="text-primary font-mono">{named(fresh.map((f) => f.code))}</span>
         </p>
       )}
-      {showHas && variants.length > 0 && (
-        <HeldList rowP={rowP} colP={colP} variants={variants} value={value} onChange={onChange} readOnly={readOnly} toggleHeld={toggleHeld} onDelete={onDelete} />
+      {showHas && (variants.length > 0 || fresh.length > 0) && (
+        <HeldList
+          rowP={rowP}
+          colP={colP}
+          variants={variants}
+          pending={pendingOf(parentCode, parameters, value.add, have, lookup)}
+          onRemovePending={(combo) => onChange({ ...value, add: value.add.filter((c) => comboKey(c, parameters) !== comboKey(combo, parameters)) })}
+          value={value}
+          onChange={onChange}
+          readOnly={readOnly}
+          toggleHeld={toggleHeld}
+          onDelete={onDelete}
+        />
       )}
     </div>
   )
@@ -513,6 +553,8 @@ function HeldList({
   rowP,
   colP,
   variants,
+  pending,
+  onRemovePending,
   value,
   onChange,
   readOnly,
@@ -520,8 +562,12 @@ function HeldList({
   onDelete,
 }: {
   rowP: Parameter
-  colP: Parameter
+  /** The second parameter, when its variants go by two (Colour and Size). */
+  colP?: Parameter
   variants: HeldVariant[]
+  /** Ticked and not made yet: listed first as "New · made on save". */
+  pending: Pending[]
+  onRemovePending: (combo: Combination) => void
   value: VariantChanges
   onChange: (next: VariantChanges) => void
   readOnly: boolean
@@ -535,7 +581,12 @@ function HeldList({
   const q = query.trim().toLowerCase()
   const sorted = [...variants]
     .sort((a, b) => a.code.localeCompare(b.code))
-    .filter((v) => !q || [v.code, v.values[rowP.id]?.name, v.values[colP.id]?.name].some((x) => (x ?? '').toLowerCase().includes(q)))
+    .filter((v) => !q || [v.code, v.values[rowP.id]?.name, colP ? v.values[colP.id]?.name : ''].some((x) => (x ?? '').toLowerCase().includes(q)))
+  const newOnes = pending.filter(
+    (n) => !q || [n.code, n.values[rowP.id]?.name, colP ? n.values[colP.id]?.name : ''].some((x) => (x ?? '').toLowerCase().includes(q)),
+  )
+  // "WHITE · 14L", or just "14L"
+  const words = (v: HeldVariant) => [v.values[rowP.id]?.name, colP ? v.values[colP.id]?.name : undefined].filter(Boolean).join(' · ')
 
   const remove = async () => {
     if (!asking || !onDelete) return
@@ -556,15 +607,19 @@ function HeldList({
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-muted-foreground text-xs font-semibold uppercase tracking-wide">
-          Its variants <span className="font-normal normal-case tracking-normal">({variants.length})</span>
+          Its variants{' '}
+          <span className="font-normal normal-case tracking-normal">
+            ({variants.length}
+            {pending.length ? ` + ${pending.length} new` : ''})
+          </span>
         </p>
-        {variants.length > 6 && (
+        {variants.length + pending.length > 6 && (
           <div className="relative w-full sm:w-64">
             <Search size={13} className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={`Search code, ${lower(rowP)} or ${lower(colP)}…`}
+              placeholder={colP ? `Search code, ${lower(rowP)} or ${lower(colP)}…` : `Search code or ${lower(rowP)}…`}
               aria-label="Search its variants"
               className="form-input h-9 py-0 pl-8 text-sm"
             />
@@ -577,15 +632,30 @@ function HeldList({
             <tr>
               <th>Code</th>
               <th>{rowP.name}</th>
-              <th>{colP.name}</th>
+              {colP && <th>{colP.name}</th>}
               <th>Status</th>
               {!readOnly && <th className="text-right">Actions</th>}
             </tr>
           </thead>
           <tbody>
-            {sorted.length === 0 && (
+            {newOnes.map((n) => (
+              <tr key={`new-${n.key}`} className="bg-primary/5">
+                <td className="text-primary whitespace-nowrap font-mono text-xs">{n.code}</td>
+                <td className="whitespace-nowrap">{n.values[rowP.id]?.name ?? '—'}</td>
+                {colP && <td className="whitespace-nowrap">{n.values[colP.id]?.name ?? '—'}</td>}
+                <td className="text-primary whitespace-nowrap text-xs font-medium">New · made on save</td>
+                {!readOnly && (
+                  <td className="whitespace-nowrap text-right">
+                    <button type="button" className="btn-ghost h-7 gap-1 px-2 text-xs" onClick={() => onRemovePending(n.combo)} title={`Don’t make ${n.code}`}>
+                      <X size={12} /> Remove
+                    </button>
+                  </td>
+                )}
+              </tr>
+            ))}
+            {sorted.length === 0 && newOnes.length === 0 && (
               <tr>
-                <td colSpan={readOnly ? 4 : 5} className="text-muted-foreground py-6 text-center text-sm">
+                <td colSpan={(readOnly ? 3 : 4) + (colP ? 1 : 0)} className="text-muted-foreground py-6 text-center text-sm">
                   No variant matches “{query}”.
                 </td>
               </tr>
@@ -597,7 +667,7 @@ function HeldList({
                 <tr key={v.id} className={v.isActive && change !== 'off' ? undefined : 'opacity-60'}>
                   <td className="whitespace-nowrap font-mono text-xs">{v.code}</td>
                   <td className="whitespace-nowrap">{v.values[rowP.id]?.name ?? '—'}</td>
-                  <td className="whitespace-nowrap">{v.values[colP.id]?.name ?? '—'}</td>
+                  {colP && <td className="whitespace-nowrap">{v.values[colP.id]?.name ?? '—'}</td>}
                   <td className={`whitespace-nowrap text-xs ${change === 'off' ? 'text-red-400' : change === 'on' ? 'text-primary' : ''}`}>{status}</td>
                   {!readOnly && (
                     <td className="whitespace-nowrap text-right">
@@ -665,10 +735,10 @@ function HeldList({
           }
         >
           <p className="text-sm">
-            Delete <span className="font-mono font-medium">{asking.code}</span> ({asking.values[rowP.id]?.name} · {asking.values[colP.id]?.name}) from this item for good?
+            Delete <span className="font-mono font-medium">{asking.code}</span> ({words(asking)}) from this item for good?
           </p>
           <p className="text-muted-foreground text-sm">
-            {asking.values[rowP.id]?.name} and {asking.values[colP.id]?.name} stay in Masters → Parameters for other items. A variant that has stock, documents or a BOM can’t be deleted — switch it off instead.
+            {colP ? `${asking.values[rowP.id]?.name} and ${asking.values[colP.id]?.name} stay` : `${asking.values[rowP.id]?.name} stays`} in Masters → Parameters for other items. A variant that has stock, documents or a BOM can’t be deleted — switch it off instead.
           </p>
         </FormFrame>
       )}
@@ -855,11 +925,10 @@ function ValuePicker({
  * One parameter: a chip per value, each one variant
  * ------------------------------------------------------------------------- */
 
-function Chips({ parentCode, parameters, variants, value, onChange, readOnly, mayAddValues, lists, fresh, added, madeWhen, showHas, offs, ons, toggleHeld }: Shared) {
+function Chips({ parentCode, parameters, variants, value, onChange, readOnly, mayAddValues, lists, lookup, have, fresh, added, showHas, offs, ons, toggleHeld, onDelete }: Shared) {
+  // Laid out as the colour × size grid is (3 Dec 2026, the owner: "open in a more structured way"):
+  // a dropdown field to pick from, a line of what Save does, and its variants listed under.
   const p = parameters[0]
-  const word = lower(p)
-  const [adding, setAdding] = useState(false)
-  const newButton = useRef<HTMLButtonElement>(null)
   // Its variant of each value (by one parameter, one variant a value).
   const held = new Map<string, HeldVariant>()
   for (const v of variants) {
@@ -873,101 +942,67 @@ function Chips({ parentCode, parameters, variants, value, onChange, readOnly, ma
     const change = changeOf(h, value)
     return h.isActive ? change !== 'off' : change === 'on'
   }
+  /** A value picked is one new variant; one it has is switched off (unpicked) or back on, on Save. */
   const toggle = (id: string) => {
     if (readOnly) return
     const h = held.get(id)
     if (h) return toggleHeld(h)
     onChange({ ...value, add: ticked.has(id) ? value.add.filter((c) => c[p.id] !== id) : [...value.add, { [p.id]: id }] })
   }
-  const chips = lists[p.id] ?? []
-  const names = variants.map((v) => `${v.values[p.id]?.name ?? '—'}${v.isActive ? '' : ' (switched off)'}`)
-  const count = chips.filter((v) => isOn(v.id)).length
+  const changed = value.add.length + value.off.length + value.on.length > 0
 
   return (
-    <div className="border-border space-y-3 rounded-lg border p-3">
-      <div>
-        <div className="mb-1.5 flex flex-wrap items-center gap-2">
-          <p className="text-muted-foreground text-xs font-semibold uppercase tracking-wide">{p.name}</p>
-          {mayAddValues && !readOnly && !adding && (
-            <button
-              ref={newButton}
-              type="button"
-              className="btn-ghost text-primary h-6 gap-1 px-1.5 py-0 text-xs"
-              onClick={() => setAdding(true)}
-              title={`Add a ${word} to Masters → Parameters and tick it here`}
-            >
-              <Plus size={12} /> New {word}
-            </button>
-          )}
-          <span className={`ml-auto text-xs tabular-nums ${count ? 'text-foreground' : 'text-muted-foreground'}`}>{count} ticked</span>
-        </div>
-        {adding && (
-          <NewValueBox
-            parameter={p}
-            onAdded={(v) => {
-              added(p, v)
-              onChange({ ...value, add: [...value.add.filter((c) => c[p.id] !== v.id), { [p.id]: v.id }] })
-              setAdding(false)
-              requestAnimationFrame(() => newButton.current?.focus())
-            }}
-            onCancel={() => {
-              setAdding(false)
-              requestAnimationFrame(() => newButton.current?.focus())
-            }}
-          />
-        )}
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label={p.name}>
-          {chips.map((v) => {
-            const h = held.get(v.id)
-            const change = h ? changeOf(h, value) : null
-            const on = isOn(v.id)
-            return (
-              <button
-                key={v.id}
-                type="button"
-                aria-pressed={on}
-                aria-disabled={readOnly || undefined}
-                data-held={h ? (h.isActive ? 'on' : 'off') : undefined}
-                data-change={change ?? undefined}
-                onClick={() => toggle(v.id)}
-                title={h ? heldTitle(h, change) : `${v.name} (${v.code})`}
-                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm transition-colors ${
-                  on ? 'border-primary bg-primary/10 text-foreground' : 'border-border text-muted-foreground hover:border-primary/40'
-                } ${h && !on ? 'opacity-50' : ''}`}
-              >
-                {on && <Check size={12} className="text-primary" />}
-                <span className={change === 'off' ? 'line-through' : undefined}>{v.name}</span>
-                <span className="text-muted-foreground font-mono text-[10px]">{v.code}</span>
-                {change === 'off' && <span className="text-[10px] font-medium text-red-400">switch off</span>}
-                {change === 'on' && <span className="text-primary text-[10px] font-medium">switch on</span>}
-                {h && !h.isActive && !change && <span className="text-[10px] font-medium">off</span>}
-              </button>
-            )
-          })}
-          {chips.length === 0 && <p className="text-muted-foreground text-sm">No {word}s in Masters → Parameters yet.</p>}
-        </div>
-      </div>
-      <div className="border-border/70 border-t pt-2.5">
-        <Preview
-          fresh={fresh}
-          parentCode={parentCode}
-          madeWhen={madeWhen}
-          has={
-            showHas && variants.length ? (
-              <>
-                <span className="text-foreground font-medium">Has {variants.length}:</span> {named(names)}.{' '}
-              </>
-            ) : null
-          }
-          offs={offs}
-          ons={ons}
-          nothing={
-            variants.length
-              ? `Nothing new to make — tick a ${word} it doesn’t have yet.`
-              : `Leave them all unticked for one item with no ${word}s. Each ${word} ticked is one variant.`
-          }
+    <div className="border-border space-y-3 rounded-lg border p-3" role="group" aria-label={`${p.name}s`}>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <ValuePicker
+          parameter={p}
+          values={lists[p.id] ?? []}
+          isTicked={isOn}
+          isMade={(id) => held.has(id)}
+          onToggle={toggle}
+          readOnly={readOnly}
+          mayAdd={mayAddValues}
+          onAdded={(v) => {
+            added(p, v)
+            onChange({ ...value, add: [...value.add.filter((c) => c[p.id] !== v.id), { [p.id]: v.id }] })
+          }}
         />
       </div>
+      <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 text-xs" aria-live="polite">
+        <span className="tabular-nums">
+          {variants.length} made · {fresh.length} new on save
+          {offs.length ? ` · ${offs.length} to switch off` : ''}
+          {ons.length ? ` · ${ons.length} to switch on` : ''}
+        </span>
+        {changed && !readOnly && (
+          <button
+            type="button"
+            className="text-primary hover:underline"
+            onClick={() => onChange({ ...NO_CHANGES, ...(value.extend ? { extend: value.extend } : {}) })}
+            title="Undo every pick and unpick made here"
+          >
+            Undo changes
+          </button>
+        )}
+      </div>
+      {fresh.length > 0 && (
+        <p className="text-muted-foreground text-xs">
+          New on save: <span className="text-primary font-mono">{named(fresh.map((f) => f.code))}</span>
+        </p>
+      )}
+      {showHas && (variants.length > 0 || fresh.length > 0) && (
+        <HeldList
+          rowP={p}
+          variants={variants}
+          pending={pendingOf(parentCode, parameters, value.add, have, lookup)}
+          onRemovePending={(combo) => onChange({ ...value, add: value.add.filter((c) => c[p.id] !== combo[p.id]) })}
+          value={value}
+          onChange={onChange}
+          readOnly={readOnly}
+          toggleHeld={toggleHeld}
+          onDelete={onDelete}
+        />
+      )}
     </div>
   )
 }
