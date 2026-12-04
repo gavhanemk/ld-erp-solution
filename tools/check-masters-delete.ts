@@ -59,7 +59,7 @@ async function main() {
   const run = randomUUID().slice(0, 4).toUpperCase()
 
   // ── 1. Unused masters: deleted for good ──
-  const cust = await call(admin, 'POST', '/masters/customers', { name: `ZZTEST Delete Customer ${run}` })
+  const cust = await call(admin, 'POST', '/masters/customers', { name: `ZZTEST Delete Customer ${run}`, type: 'DOMESTIC' })
   const sup = await call(admin, 'POST', '/masters/suppliers', { name: `ZZTEST Delete Supplier ${run}` })
   const uom = await prisma.uOM.findFirst({ where: { symbol: { in: ['pcs', 'PCS', 'Pcs'] } }, select: { id: true } })
   const cat = await prisma.itemCategory.findFirst({ where: { name: 'Trims & Accessories', isActive: true, parentId: { not: null } }, select: { id: true } })
@@ -97,7 +97,7 @@ async function main() {
   // ── 3. Not an Admin: refused; plain DELETE still deactivates ──
   if (E2E_BUYER_EMAIL && E2E_BUYER_PASSWORD) {
     const buyer = await login(E2E_BUYER_EMAIL, E2E_BUYER_PASSWORD)
-    const c2 = await call(admin, 'POST', '/masters/customers', { name: `ZZTEST Delete Customer B ${run}` })
+    const c2 = await call(admin, 'POST', '/masters/customers', { name: `ZZTEST Delete Customer B ${run}`, type: 'DOMESTIC' })
     const id = c2.body?.data?.id
     if (buyer && id) {
       const chk = await call(buyer, 'GET', `/masters/customers/${id}/delete-check`)
