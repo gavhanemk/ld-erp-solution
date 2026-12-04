@@ -498,13 +498,40 @@ export function CustomerMaterialDialog({
       .map((t) => `${fmt(t.received)}${t.unit ? ` ${t.unit}` : ''}`),
   })
 
+  /** Main categories that have at least one item. */
+  const mainCategories = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const it of items) {
+      const c = it.category
+      if (!c) continue
+      const main = c.parent ?? (c.parentId ? null : c)
+      if (main) m.set(main.id, main.name)
+    }
+    return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
+  }, [items])
+
+  /** Sub-categories under a main category that have items. */
+  const subCategoriesOf = (mainId: string) => {
+    const m = new Map<string, string>()
+    for (const it of items) {
+      const c = it.category
+      if (c && (c.parent?.id ?? c.parentId) === mainId) m.set(c.id, c.name)
+    }
+    return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
+  }
+
   /**
-   * The items a line offers: plain items and parents, not each variant — a
-   * parent's colours are its rows. (A variant already on the line stays
-   * offered, should its parent be off.) Every category: the one search box
-   * finds by category too.
+   * Items matching the line's category and sub-category, where chosen: plain
+   * items and parents, not each variant — a parent's colours are its rows.
+   * (A variant already on the line stays offered, should its parent be off.)
+   * Category and sub-category came back on 4 Dec 2026 at the owner's request.
    */
-  const itemsFor = (x: Entry) => items.filter((it) => !it.parentItemId || it.id === x.itemId)
+  const itemsFor = (x: Entry) =>
+    items.filter((it) => {
+      if (it.parentItemId && it.id !== x.itemId) return false
+      const p = placeOf(it)
+      return (!x.categoryId || p.main === x.categoryId) && (!x.subCategoryId || p.sub === x.subCategoryId)
+    })
 
   /**
    * What stops the receipt being saved, said with the screen's own line
@@ -910,15 +937,58 @@ export function CustomerMaterialDialog({
                     const hasSize = vs.some((v) => v.size)
                     const rowWord = hasColour && hasSize ? 'colour / size' : hasSize ? 'size' : 'colour'
 
+                    const subs = x.categoryId ? subCategoriesOf(x.categoryId) : []
                     const picker = (
                       /*
-                       * One search box for the item (3 Dec 2026): it finds by code, name
-                       * or category, the list grouped under each category; the chosen
-                       * item's category is shown under it.
+                       * Category and sub-category narrow the item list, as on the old form
+                       * (back on 4 Dec 2026); the item box still searches by code, name or
+                       * category, its list grouped under each category.
                        */
                       <td>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <SmartSelect
+                            className="form-input h-8 text-[13px]"
+                            value={x.categoryId}
+                            onChange={(ev) => {
+                              const categoryId = ev.target.value
+                              const keep = item && (!categoryId || placeOf(item).main === categoryId)
+                              setEntry(e, { categoryId, subCategoryId: '' })
+                              if (!keep) pickItem(e, '')
+                            }}
+                            disabled={loadingLists}
+                            aria-label={`Category on line ${n}`}
+                          >
+                            <option value="">All categories</option>
+                            {mainCategories.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </SmartSelect>
+                          <SmartSelect
+                            className="form-input h-8 text-[13px]"
+                            value={x.subCategoryId}
+                            onChange={(ev) => {
+                              const subCategoryId = ev.target.value
+                              const keep = item && (!subCategoryId || placeOf(item).sub === subCategoryId)
+                              setEntry(e, { subCategoryId })
+                              if (!keep) pickItem(e, '')
+                            }}
+                            disabled={!x.categoryId || subs.length === 0}
+                            aria-label={`Sub-category on line ${n}`}
+                          >
+                            <option value="">
+                              {!x.categoryId ? 'Sub-category' : subs.length ? 'All sub-categories' : 'No sub-categories'}
+                            </option>
+                            {subs.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </SmartSelect>
+                        </div>
                         <SmartSelect
-                          className="form-input h-9"
+                          className="form-input mt-1.5 h-9"
                           value={x.itemId}
                           onChange={(ev) => {
                             const picked = items.find((it) => it.id === ev.target.value)
@@ -928,7 +998,7 @@ export function CustomerMaterialDialog({
                           disabled={loadingLists}
                           aria-label={`Item on line ${n}`}
                         >
-                          <option value="">Search an item by code, name or category… ({choices.length})</option>
+                          <option value="">Choose an item… ({choices.length})</option>
                           {groupByCategory(choices).map(([path, its]) => (
                             <optgroup key={path} label={path}>
                               {its.map((it) => {
@@ -944,7 +1014,6 @@ export function CustomerMaterialDialog({
                             </optgroup>
                           ))}
                         </SmartSelect>
-                        {item && <p className="text-muted-foreground mt-1 truncate text-[11px]">{categoryPath(item)}</p>}
                       </td>
                     )
 
@@ -1121,7 +1190,8 @@ export function CustomerMaterialDialog({
                       const uom = item?.uom?.symbol ?? ''
                       return (
                         <Fragment key={x.key}>
-                          <tr data-grid-row className="align-top" style={l.rollsOpen ? joined : undefined}>
+                          {/* Level with the item box: the category boxes above it are only its filter. */}
+                          <tr data-grid-row className="align-bottom" style={l.rollsOpen ? joined : undefined}>
                             {numberCell(String(n))}
                             {picker}
                             {qtyCells(l, 0, String(n), uom)}
@@ -1137,10 +1207,11 @@ export function CustomerMaterialDialog({
                     const total = (f: 'challanQty' | 'receivedQty') => x.lines.reduce((s, l) => s + num(l[f]), 0)
                     const totalCell = (v: number) => (
                       <td>
+                        {/* "Total" above the figure, level with the category boxes; the figure level with the item box. */}
+                        <p className="text-muted-foreground mb-1.5 flex h-8 items-end justify-end pr-2 text-[11px]">Total</p>
                         <div className="text-foreground flex h-9 items-center justify-end whitespace-nowrap pr-2 text-sm font-semibold tabular-nums" title="The rows below, added up">
                           {v ? `${fmt(v)} ${parentUom}`.trim() : <span className="text-muted-foreground font-normal">—</span>}
                         </div>
-                        <p className="text-muted-foreground mt-1 pr-2 text-right text-[11px]">Total</p>
                       </td>
                     )
                     // The colours on its rows: each offered once, and "Add" only while one is left.
@@ -1150,7 +1221,7 @@ export function CustomerMaterialDialog({
                     const guide = <span aria-hidden className="border-primary/30 pointer-events-none absolute bottom-0 left-5 top-0 border-l" />
                     return (
                       <Fragment key={x.key}>
-                        <tr data-grid-row className="align-top" style={joined}>
+                        <tr data-grid-row className="align-bottom" style={joined}>
                           {numberCell(String(n))}
                           {picker}
                           {totalCell(total('challanQty'))}
