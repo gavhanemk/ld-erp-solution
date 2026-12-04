@@ -1,5 +1,5 @@
 import type { FormField } from '@/components/masters/MasterFormDialog'
-import { createUomFrom, QTY_PLACES_OPTIONS } from '@/components/masters/uomFormFields'
+import { createUomFrom, packUnitOptions, QTY_PLACES_OPTIONS } from '@/components/masters/uomFormFields'
 import { createHsnFrom } from '@/components/masters/hsnFormFields'
 import { groupOfType } from '@ld-erp/shared'
 import { masterResource } from '@/lib/api'
@@ -306,19 +306,13 @@ export const itemFormFields: FormField[] = [
   { name: 'maxStock', label: 'Maximum Stock', type: 'number', section: 'Costing & Stock' },
   // How its QR stickers start out after an inward. The sticker window can
   // change them, and its "Remember" tick saves the change back here.
+  // From Units of Measure, with "Add new unit"; kept by the unit's name.
   {
-    name: 'packType',
+    name: 'packUnit',
     label: 'Sticker package',
     type: 'select',
-    options: [
-      { value: 'ROLL', label: 'Roll' },
-      { value: 'BOX', label: 'Box' },
-      { value: 'CARTON', label: 'Carton' },
-      { value: 'BAG', label: 'Bag' },
-      { value: 'BUNDLE', label: 'Bundle' },
-      { value: 'PACKET', label: 'Packet' },
-      { value: 'OTHER', label: 'Other' },
-    ],
+    optionsFrom: packUnitOptions,
+    createFrom: createUomFrom,
     noneLabel: 'As the category says',
     section: 'Costing & Stock',
     showIf: (v) => v.group !== 'FINISHED_GOODS',

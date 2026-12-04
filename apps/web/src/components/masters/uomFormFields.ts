@@ -51,3 +51,17 @@ export const createUomFrom: FormField['createFrom'] = {
   title: 'Unit of measure',
   noun: 'unit',
 }
+
+/**
+ * A package picked from Units of Measure and kept by its name ("Lump"): an
+ * item's Sticker package, a category's Usual package. The kind of package
+ * (Roll, Box … or any other) follows from the name when it is saved.
+ */
+export const packUnitOptions: FormField['optionsFrom'] = {
+  resource: 'uoms',
+  valueKey: 'name',
+  unlisted: {
+    label: 'not in Units of Measure',
+    help: (v) => `"${v}" is not in Units of Measure. It stays as it is; pick one from the list to change it.`,
+  },
+}

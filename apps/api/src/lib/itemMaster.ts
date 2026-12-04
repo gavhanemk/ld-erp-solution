@@ -3,6 +3,7 @@ import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { createItemSchema } from '../schemas/master.schemas'
 import { assertItemFitsCategory, groupOfCategory } from '../services/itemGroups.service'
+import { packUnitOnSave } from '../services/package.service'
 import { typeFitsGroup, type ItemGroup } from '@ld-erp/shared'
 import { assertUniqueFields } from './crud'
 import { assertItemStyleColorValid, rethrowItemStyleColorClash } from './itemStyleColor'
@@ -150,7 +151,8 @@ export async function itemBeforeSave(
   before?: Record<string, unknown>,
 ): Promise<{ data: Record<string, unknown>; onSaveError: (err: unknown) => void }> {
   const { variantValues, variantCombinations, variantSwitch, variantExtend, ...rest } = data
-  const out = await itemRules(rest, before)
+  // "Sticker package" picked from Units of Measure: its kind follows from the unit's name.
+  const out = await itemRules(packUnitOnSave(rest, before), before)
   const ticked = tickedOf(variantValues)
   // The cells ticked on the colour × size matrix (2 Dec 2026): exactly those are made.
   const combos = combinationsOf(variantCombinations)

@@ -13,6 +13,7 @@ import {
   round3,
   stickerDefaultsFrom,
   suggestQtys,
+  unitOfPackType,
   type PackageSource,
 } from './package.service'
 
@@ -113,7 +114,10 @@ export async function labelGroup(
   source: { type: InwardSource | 'STOCK'; id: string | null; ref: string | null },
   userId: string | null,
 ) {
-  const item = await tx.item.findUnique({ where: { id: g.itemId }, select: { name: true, categoryId: true, uom: { select: { symbol: true } } } })
+  const item = await tx.item.findUnique({
+    where: { id: g.itemId },
+    select: { name: true, categoryId: true, packType: true, packUnit: true, packQty: true, uom: { select: { symbol: true, name: true } } },
+  })
   if (!item) throw new AppError('That item does not exist', 404, 'NOT_FOUND')
   const rule = await packageRule(tx, item.categoryId)
   if (!rule.tracked) {
@@ -158,6 +162,11 @@ export async function labelGroup(
     // Packed as the receipt said: its stickers carry the unit's name ("Lump").
     if (line.packType === g.packType) packUnit = line.packUnit
   }
+  // Else packed as the item usually is: the unit's name its item or category picked.
+  if (!packUnit) {
+    const usual = stickerDefaultsFrom(item, rule)
+    if (usual.packType === g.packType) packUnit = usual.packUnit
+  }
   const created = await createPackages(tx, {
     spot,
     packType: g.packType,
@@ -181,7 +190,10 @@ export async function labelGroup(
   if (g.remember) {
     const head = g.qtys.slice(0, -1)
     const same = head.every((q) => q === g.qtys[0]) && g.qtys[g.qtys.length - 1] <= g.qtys[0]
-    await tx.item.update({ where: { id: g.itemId }, data: { packType: g.packType, packQty: same && g.qtys.length > 1 ? g.qtys[0] : null } })
+    await tx.item.update({
+      where: { id: g.itemId },
+      data: { packType: g.packType, packUnit: packUnit ?? unitOfPackType(g.packType), packQty: same && g.qtys.length > 1 ? g.qtys[0] : null },
+    })
   }
   return created
 }
@@ -191,13 +203,13 @@ export async function labelGroup(
  * last one — as its own qty per sticker and pack type, where it has none
  * yet. What the item already has is never changed: that is set on purpose.
  */
-export async function learnPackSize(tx: Prisma.TransactionClient, itemId: string, qtys: number[], packType: PackType) {
+export async function learnPackSize(tx: Prisma.TransactionClient, itemId: string, qtys: number[], packType: PackType, packUnit?: string | null) {
   if (qtys.length < 2) return
   const first = qtys[0]
   const same = qtys.slice(0, -1).every((q) => q === first) && qtys[qtys.length - 1] <= first
   if (!same || !(first > 0)) return
   await tx.item.updateMany({ where: { id: itemId, packQty: null }, data: { packQty: first } })
-  await tx.item.updateMany({ where: { id: itemId, packType: null }, data: { packType } })
+  await tx.item.updateMany({ where: { id: itemId, packType: null }, data: { packType, packUnit: packUnit || unitOfPackType(packType) } })
 }
 
 /** The number printed on a sticker for the document its stock came in on. */
@@ -493,7 +505,11 @@ export async function autoStickers(query: InwardQuery, userId: string | null): P
           // "10 packets of 50" typed on the receipt, for an item with no qty
           // per sticker yet: the item keeps it, so the next receipt of it is
           // stickered a packet each by itself.
-          if (t.learnPack) await learnPackSize(tx, t.itemId, t.qtys, t.packType)
+          if (t.learnPack) {
+            // With the unit's name the receipt gave it ("Lump"), when it was packed as that.
+            const line = t.grnLineId ? await tx.gRNLine.findUnique({ where: { id: t.grnLineId }, select: { packType: true, packUnit: true } }) : null
+            await learnPackSize(tx, t.itemId, t.qtys, t.packType, line?.packType === t.packType ? line.packUnit : null)
+          }
         }
         return all
       },
@@ -573,14 +589,14 @@ export async function packDefaults(itemIds: string[]) {
   const [items, ruleOf] = await Promise.all([
     prisma.item.findMany({
       where: { id: { in: ids } },
-      select: { id: true, categoryId: true, packType: true, packQty: true, uom: { select: { symbol: true, name: true } } },
+      select: { id: true, categoryId: true, packType: true, packUnit: true, packQty: true, uom: { select: { symbol: true, name: true } } },
     }),
     packageRules(prisma),
   ])
   return new Map(
     items.map((i) => {
       const d = stickerDefaultsFrom(i, ruleOf(i.categoryId))
-      return [i.id, { tracked: d.tracked, packType: d.packType, perPack: d.perPack }]
+      return [i.id, { tracked: d.tracked, packType: d.packType, packUnit: d.packUnit, perPack: d.perPack }]
     }),
   )
 }
@@ -773,7 +789,7 @@ export async function restickStickers(
     if (line && !others && Math.abs(Number(line.acceptedQty) - sum) <= 0.0005) {
       await tx.gRNLine.update({ where: { id: first.grnLineId }, data: { packQtys: wanted, packType: packType ?? first.packType, packUnit, packNotes: notes?.some((n) => n.trim()) ? wanted.map((_, n) => notes[n]?.trim() ?? '') : [] } })
       // And the item keeps it, where it has no qty per sticker yet.
-      await learnPackSize(tx, first.itemId, wanted, packType ?? first.packType)
+      await learnPackSize(tx, first.itemId, wanted, packType ?? first.packType, packUnit)
     }
   }
   return { created, before: list.map((p) => p.code), unit, leftLoose }

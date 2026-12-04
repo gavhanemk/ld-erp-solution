@@ -1221,6 +1221,8 @@ model ItemCategory {
   trackPackages Boolean   @default(true)
   /// What one package of these items usually is: a roll of fabric, a box of tape.
   packType      PackType?
+  /// That package as picked from Units of Measure ("Lump"); packType follows from it.
+  packUnit      String?
   /// Which tab of Items & Products it is under. Set on a main category; a
   /// sub-category always carries its main category's, kept equal on save.
   itemGroup     ItemGroup @default(RAW_MATERIALS)
@@ -1347,6 +1349,8 @@ model Item {
   /// category's pack type, and one sticker per unit for a unit that is itself
   /// a package (roll, box) or one for the whole quantity otherwise.
   packType     PackType?
+  /// That package as picked from Units of Measure ("Lump"); packType follows from it.
+  packUnit     String?
   packQty      Decimal?     @db.Decimal(10, 3)
   /// What one unit of it holds, for its stickers: a box of buttons is 144
   /// pcs, a roll of tape 65 m. Stock is still counted in the item's own unit;

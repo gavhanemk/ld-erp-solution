@@ -19,6 +19,7 @@ import { deletedRoutings, restoreRouting } from '../services/routingRestore.serv
 import { buildTemplate, itemWorkbook, newCounts, planImport, readSheet, runImport } from '../services/itemImport.service'
 import * as categoryImport from '../services/categoryImport.service'
 import { categoryGroupOnSave, groupOfCategory, itemGroupTree } from '../services/itemGroups.service'
+import { packUnitOnSave } from '../services/package.service'
 import * as styleImport from '../services/styleImport.service'
 import * as customerImport from '../services/customerImport.service'
 import * as supplierImport from '../services/supplierImport.service'
@@ -2353,7 +2354,8 @@ router.use(
     // A main category's tab is picked or follows from its name; a sub-category
     // takes its main category's. Changing it moves the sub-categories along,
     // and is refused while items filed there would not fit the new tab.
-    beforeSave: async (data, before) => ({ data: await categoryGroupOnSave(data, before) }),
+    // "Usual package" picked from Units of Measure: its kind follows from the unit's name.
+    beforeSave: async (data, before) => ({ data: await categoryGroupOnSave(packUnitOnSave(data, before), before) }),
     filters: {
       // A main category, with everything under it.
       categoryId: {

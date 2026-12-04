@@ -206,10 +206,37 @@ export async function positionOf(tx: Prisma.TransactionClient, spot: StockSpot) 
   }
 }
 
-/** oneEach: a fixed asset — always tagged, one tag (sticker) for each unit. */
-type PackageRule = { tracked: boolean; packType: PackType | null; category: string; oneEach?: boolean }
+/**
+ * A package picked from Units of Measure, and the kind it is: Roll, Box,
+ * Carton, Bag, Bundle and Packet keep their own rules, anything else ("Lump")
+ * is OTHER. The same table as the screens' (web components/packages/packUnits.ts).
+ */
+const PACK_OF_UNIT: Record<string, PackType> = {
+  roll: 'ROLL', rolls: 'ROLL', box: 'BOX', boxes: 'BOX', carton: 'CARTON', cartons: 'CARTON',
+  bag: 'BAG', bags: 'BAG', bundle: 'BUNDLE', bundles: 'BUNDLE', packet: 'PACKET', packets: 'PACKET',
+}
+export const packTypeOfUnit = (name: string): PackType => PACK_OF_UNIT[name.trim().toLowerCase()] ?? 'OTHER'
+/** The unit's name a kind of package goes by when none was picked: BOX → "Box"; OTHER has none. */
+export const unitOfPackType = (t: PackType | null | undefined) => (t && t !== 'OTHER' ? t.charAt(0) + t.slice(1).toLowerCase() : null)
 
-type RuleCategory = { id: string; name: string; parentId: string | null; trackPackages: boolean; packType: PackType | null; itemGroup: string | null }
+/**
+ * An item's "Sticker package" or a category's "Usual package" as the form
+ * sends it: the unit's name, with packType worked out from it. Untouched when
+ * not sent. Blank where it was blank before changes nothing, so an old
+ * "Other" with no unit's name keeps working as it did.
+ */
+export function packUnitOnSave(data: Record<string, unknown>, before?: Record<string, unknown>) {
+  if (data.packUnit === undefined) return data
+  const unit = typeof data.packUnit === 'string' ? data.packUnit.trim() : ''
+  if (unit) return { ...data, packUnit: unit, packType: packTypeOfUnit(unit) }
+  if (before && !before.packUnit) return { ...data, packUnit: null }
+  return { ...data, packUnit: null, packType: null }
+}
+
+/** oneEach: a fixed asset — always tagged, one tag (sticker) for each unit. */
+type PackageRule = { tracked: boolean; packType: PackType | null; packUnit?: string | null; category: string; oneEach?: boolean }
+
+type RuleCategory = { id: string; name: string; parentId: string | null; trackPackages: boolean; packType: PackType | null; packUnit: string | null; itemGroup: string | null }
 /** Whether a category is under Fixed Assets: its own group or any above it. */
 function underFixedAssets(byId: Map<string, RuleCategory>, categoryId: string) {
   for (let c = byId.get(categoryId), i = 0; c && i < 10; c = c.parentId ? byId.get(c.parentId) : undefined, i++) {
@@ -223,7 +250,7 @@ function underFixedAssets(byId: Map<string, RuleCategory>, categoryId: string) {
  * items: one query rather than one an item.
  */
 export async function packageRules(tx: Prisma.TransactionClient): Promise<(categoryId: string) => PackageRule> {
-  const all = await tx.itemCategory.findMany({ select: { id: true, name: true, parentId: true, trackPackages: true, packType: true, itemGroup: true } })
+  const all = await tx.itemCategory.findMany({ select: { id: true, name: true, parentId: true, trackPackages: true, packType: true, packUnit: true, itemGroup: true } })
   const byId = new Map<string, RuleCategory>(all.map((c) => [c.id, c]))
   const memo = new Map<string, PackageRule>()
   return (categoryId) => {
@@ -232,18 +259,20 @@ export async function packageRules(tx: Prisma.TransactionClient): Promise<(categ
     let c = byId.get(categoryId)
     const own = c?.name ?? ''
     let packType: PackType | null = null
+    let packUnit: string | null = null
     let rule: PackageRule = { tracked: false, packType: null, category: own }
     for (let i = 0; c && i < 10; i++) {
-      packType ??= c.packType
+      // The unit's name from the same category the kind of package came from.
+      if (!packType && c.packType) [packType, packUnit] = [c.packType, c.packUnit]
       if (c.trackPackages) {
-        rule = { tracked: true, packType: packType ?? null, category: own }
+        rule = { tracked: true, packType: packType ?? null, packUnit, category: own }
         break
       }
       c = c.parentId ? byId.get(c.parentId) : undefined
     }
-    if (!rule.tracked) rule = { tracked: false, packType, category: own }
+    if (!rule.tracked) rule = { tracked: false, packType, packUnit, category: own }
     // A fixed asset is tagged one by one, whatever the category's switch says.
-    if (underFixedAssets(byId, categoryId)) rule = { tracked: true, packType: rule.packType ?? 'OTHER', category: own, oneEach: true }
+    if (underFixedAssets(byId, categoryId)) rule = { tracked: true, packType: rule.packType ?? 'OTHER', packUnit: rule.packUnit, category: own, oneEach: true }
     memo.set(categoryId, rule)
     return rule
   }
@@ -303,23 +332,26 @@ export async function packageRule(
   tx: Prisma.TransactionClient,
   categoryId: string,
 ): Promise<PackageRule> {
-  const all = await tx.itemCategory.findMany({ select: { id: true, name: true, parentId: true, trackPackages: true, packType: true, itemGroup: true } })
+  const all = await tx.itemCategory.findMany({ select: { id: true, name: true, parentId: true, trackPackages: true, packType: true, packUnit: true, itemGroup: true } })
   const byId = new Map<string, RuleCategory>(all.map((c) => [c.id, c]))
   let c = byId.get(categoryId)
   // A fixed asset is tagged one by one, whatever the category's switch says.
   if (underFixedAssets(byId, categoryId)) {
     let type: PackType | null = null
-    for (let k = byId.get(categoryId), i = 0; k && i < 10 && !type; k = k.parentId ? byId.get(k.parentId) : undefined, i++) type = k.packType
-    return { tracked: true, packType: type ?? 'OTHER', category: c?.name ?? '', oneEach: true }
+    let unit: string | null = null
+    for (let k = byId.get(categoryId), i = 0; k && i < 10 && !type; k = k.parentId ? byId.get(k.parentId) : undefined, i++) [type, unit] = [k.packType, k.packUnit]
+    return { tracked: true, packType: type ?? 'OTHER', packUnit: unit, category: c?.name ?? '', oneEach: true }
   }
   const own = c?.name ?? ''
   let packType: PackType | null = null
+  let packUnit: string | null = null
   for (let i = 0; c && i < 10; i++) {
-    packType ??= c.packType
-    if (c.trackPackages) return { tracked: true, packType: packType ?? null, category: own }
+    // The unit's name from the same category the kind of package came from.
+    if (!packType && c.packType) [packType, packUnit] = [c.packType, c.packUnit]
+    if (c.trackPackages) return { tracked: true, packType: packType ?? null, packUnit, category: own }
     c = c.parentId ? byId.get(c.parentId) : undefined
   }
-  return { tracked: false, packType, category: own }
+  return { tracked: false, packType, packUnit, category: own }
 }
 
 /** Units that are themselves a package: 12 rolls are 12 stickers, not one. */
@@ -342,8 +374,9 @@ const UNIT_PACK: Array<[RegExp, PackType]> = [
  * kilos, pieces — one sticker for the lot, which the person splits if it came
  * in several. The window always lets them change it.
  */
-type StickerItem = { categoryId: string; packType: PackType | null; packQty: Prisma.Decimal | number | null; uom: { symbol: string; name?: string | null } | null }
-export type StickerDefaults = { packType: PackType; perPack: number | null; tracked: boolean; category: string }
+type StickerItem = { categoryId: string; packType: PackType | null; packUnit?: string | null; packQty: Prisma.Decimal | number | null; uom: { symbol: string; name?: string | null } | null }
+/** packUnit: the unit's name picked for that package on the item or its category ("Lump"), if any. */
+export type StickerDefaults = { packType: PackType; packUnit: string | null; perPack: number | null; tracked: boolean; category: string }
 
 export async function stickerDefaults(tx: Prisma.TransactionClient, item: StickerItem): Promise<StickerDefaults> {
   return stickerDefaultsFrom(item, await packageRule(tx, item.categoryId))
@@ -354,10 +387,17 @@ export function stickerDefaultsFrom(item: StickerItem, rule: PackageRule): Stick
   const unit = [item.uom?.symbol, item.uom?.name].map((u) => (u ?? '').trim().toLowerCase())
   const byUnit = UNIT_PACK.find(([re]) => unit.some((u) => re.test(u)))?.[1] ?? null
   const remembered = item.packQty != null && Number(item.packQty) > 0 ? Number(item.packQty) : null
+  // The unit's name goes with the kind of package it was picked for: the item's own, else its category's.
+  const unitOf = (t: PackType) => (item.packType ? (item.packUnit ?? null) : t === rule.packType ? (rule.packUnit ?? null) : null)
   // A fixed asset: one tag for each machine, computer or chair.
-  if (rule.oneEach) return { packType: item.packType ?? rule.packType ?? 'OTHER', perPack: 1, tracked: true, category: rule.category }
+  if (rule.oneEach) {
+    const packType = item.packType ?? rule.packType ?? 'OTHER'
+    return { packType, packUnit: unitOf(packType), perPack: 1, tracked: true, category: rule.category }
+  }
+  const packType = item.packType ?? (byUnit && byUnit !== 'OTHER' ? byUnit : null) ?? rule.packType ?? byUnit ?? 'BOX'
   return {
-    packType: item.packType ?? (byUnit && byUnit !== 'OTHER' ? byUnit : null) ?? rule.packType ?? byUnit ?? 'BOX',
+    packType,
+    packUnit: unitOf(packType),
     perPack: remembered ?? (byUnit ? 1 : null),
     tracked: rule.tracked,
     category: rule.category,
