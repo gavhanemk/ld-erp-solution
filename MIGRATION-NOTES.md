@@ -16,10 +16,10 @@ Delete an entry once its branch is merged and everybody has pulled.
 ("Lump") so the GRN print and the stickers can print it. No default, no
 index, no existing row touched (`ADD COLUMN IF NOT EXISTS`). Safe on a live
 database.
-**Status: not applied to the shared database.** Apply with
-`prisma migrate deploy` before the pull request is merged: the API selects
-these columns, and Render does not migrate on deploy. Tested on the local
-test database (158 of 158, up to date).
+**Status: applied to the shared database on 4 Dec 2026, before merging**
+(`prisma migrate deploy`; status after: 158 of 158, up to date). The API
+selects these columns and Render does not migrate on deploy, so this had to
+come first. Tested first on the local test database.
 
 ---
 
