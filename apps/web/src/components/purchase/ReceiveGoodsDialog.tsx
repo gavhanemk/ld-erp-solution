@@ -23,10 +23,14 @@ import {
   api,
   apiErrorMessage,
   ApiError,
+  can,
   masterResource,
   type Paginated,
   type Single,
 } from '@/lib/api'
+import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
+import { uomFormFields } from '@/components/masters/uomFormFields'
+import { addPackUnit, packTypeOfUnit, usePackUnits, type PackUnit } from '@/components/packages/packUnits'
 import {
   Section,
   addressLine,
@@ -144,6 +148,8 @@ interface Alloc {
   /** How it came packed: "5" bundles, split evenly — or each one's size typed. */
   packs?: string
   packType?: string
+  /** The unit picked from Units of Measure: "Lump". Its rules are packType's. */
+  packUnit?: string
   exact?: boolean
   sizes?: string
   /** A note on each of those packages, in the same order: "short width". */
@@ -178,6 +184,11 @@ const PACK_ONE: Record<string, string> = {
 /** "5 rolls", "1 roll". */
 const packWord = (type: string, n: number) =>
   `${n} ${n === 1 ? (PACK_ONE[type] ?? 'package') : (PACK_NOUNS.find((x) => x.value === type)?.label ?? 'Packages').toLowerCase()}`
+/** A type's name when the Units of Measure master has no unit for it yet: "Bundle". */
+const typeName = (type: string) => {
+  const one = PACK_ONE[type] ?? 'package'
+  return one[0].toUpperCase() + one.slice(1)
+}
 
 /**
  * The packages a store row came in, as quantities — a sticker each. "5" of
@@ -219,6 +230,9 @@ function PackedAs({
 }) {
   // The Package sizes window, open over the receipt.
   const [sizing, setSizing] = useState(false)
+  // "Add new unit" typed here: the Unit of Measure form, open over the receipt.
+  const [newUnit, setNewUnit] = useState<string | null>(null)
+  const units = usePackUnits()
   const places = useQtyRules().places(typedIn(line, alloc))
   const pack = line.pack
   if (pack && !pack.tracked) {
@@ -229,6 +243,11 @@ function PackedAs({
   const qtys = packQtysOf(alloc, places)
   const total = round3(qtys.reduce((sum, q) => sum + q, 0))
   const type = alloc.packType || pack?.packType || 'BUNDLE'
+  // The unit shown: the one picked, else the master's unit for the type, else the type's own name.
+  const packUnit =
+    alloc.packUnit || (type !== 'OTHER' ? units.find((u) => packTypeOfUnit(u.name) === type)?.name : undefined) || typeName(type)
+  const unitChoices = units.some((u) => u.name === packUnit) ? units.map((u) => u.name) : [packUnit, ...units.map((u) => u.name)]
+  const pickUnit = (name: string) => onChange({ packUnit: name, packType: packTypeOfUnit(name) })
   const mismatch = alloc.exact && qtys.length > 0 && Math.abs(total - received) > 0.0005
   const count = <b className="text-foreground font-semibold">{packWord(type, qtys.length)}</b>
   const noted = alloc.exact ? (alloc.notes ?? []).filter((n) => n.trim()).length : 0
@@ -282,14 +301,16 @@ function PackedAs({
         )}
         <SmartSelect
           className={alloc.exact ? 'form-input h-9 w-full' : 'form-input h-9 min-w-0 flex-1'}
-          value={type}
-          onChange={(e) => onChange({ packType: e.target.value })}
+          value={packUnit}
+          onChange={(e) => pickUnit(e.target.value)}
           disabled={disabled}
           aria-label={`What one package of ${line.item.name} is`}
+          onCreate={can('masters', 'create') ? (typed) => setNewUnit(typed) : undefined}
+          createNoun="unit"
         >
-          {PACK_NOUNS.map((n) => (
-            <option key={n.value} value={n.value}>
-              {n.label}
+          {unitChoices.map((n) => (
+            <option key={n} value={n}>
+              {n}
             </option>
           ))}
         </SmartSelect>
@@ -318,8 +339,8 @@ function PackedAs({
           item={nameWithShade(line.item)}
           unit={unit}
           received={received}
-          packType={type}
-          packNouns={PACK_NOUNS}
+          packType={packUnit}
+          packNouns={unitChoices.map((n) => ({ value: n, label: n }))}
           perPack={pack?.perPack ?? null}
           places={places}
           initial={qtys.map((q, i) => ({ qty: String(q), note: alloc.exact ? (alloc.notes?.[i] ?? '') : '' }))}
@@ -329,13 +350,29 @@ function PackedAs({
               exact: true,
               sizes: r.rows.map((x) => x.qty).join(', '),
               notes: r.rows.map((x) => x.note),
-              packType: r.packType,
+              packUnit: r.packType,
+              packType: packTypeOfUnit(r.packType),
               ...(r.received != null ? { received: String(r.received) } : {}),
             })
             setSizing(false)
           }}
         />
       )}
+      {/* A unit not in the list, added to Masters → Units of Measure and picked here. */}
+      <MasterFormDialog<PackUnit>
+        open={newUnit !== null}
+        onClose={() => setNewUnit(null)}
+        onSaved={() => {}}
+        onCreated={(row) => {
+          addPackUnit(row)
+          pickUnit(row.name)
+        }}
+        resource="uoms"
+        fields={uomFormFields}
+        initialValues={newUnit ? { name: newUnit } : undefined}
+        title="Unit of measure"
+        stacked
+      />
     </div>
   )
 }
