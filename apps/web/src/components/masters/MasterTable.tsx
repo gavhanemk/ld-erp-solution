@@ -17,7 +17,8 @@ import {
   Download,
   Loader2,
 } from 'lucide-react'
-import { api, ApiError, masterResource, tokens, type ListParams, type Paginated } from '@/lib/api'
+import { api, ApiError, currentUser, masterResource, tokens, type ListParams, type Paginated } from '@/lib/api'
+import { isAdminRole } from '@/lib/access'
 import { MasterFormDialog, type FormField } from './MasterFormDialog'
 import { FilterMenu, type FilterChoice } from './FilterMenu'
 import { DeleteDialog } from './DeleteDialog'
@@ -113,9 +114,9 @@ interface MasterTableProps<T> {
   /** Singular noun used in the dialog heading, e.g. "Customer". */
   entityName?: string
   /**
-   * Offers a permanent Delete beside Deactivate. The route must allow it (the
-   * crudRouter's `permanentDelete`); the box then says what it would clear
-   * or move, and asks where, before anything is done.
+   * No longer needed (3 Dec 2026): every master offers Delete beside
+   * Deactivate to an Admin or Super Admin. The box says what would be cleared
+   * or moved, or what uses it, before anything is done.
    */
   allowDelete?: boolean
   /** What the delete box tells the person to do about what stops a delete. */
@@ -229,6 +230,8 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
   const client = useMemo(() => masterResource<T>(resource), [resource])
   // Editable through the generic form, or through the page's own forms for both.
   const editable = Boolean(formFields?.length || (onNew && onEdit))
+  // Delete for good, on every master, is an Admin's or Super Admin's (3 Dec 2026); the server refuses one in use, saying where.
+  const mayDelete = isAdminRole(currentUser()?.role)
   const singular = entityName ?? title.replace(/s$/, '')
 
   // Typing shouldn't fire a request per keystroke.
@@ -623,7 +626,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
                 <Ban size={14} />
               </button>
             )}
-            {allowDelete && (
+            {mayDelete && (
               <button
                 className="btn-ghost p-1.5 text-red-500"
                 title={`Delete ${singular.toLowerCase()} permanently`}
