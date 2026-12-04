@@ -1,9 +1,10 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { Split, X } from 'lucide-react'
+import { ListChecks, NotebookPen, Split, Tag, X } from 'lucide-react'
 import { api, apiErrorMessage } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { MultiFilter } from '@/components/ui/MultiFilter'
@@ -150,12 +151,14 @@ export function AllocationRuleDialog({
         </button>
       }
       footer={
-        <button type="button" className="btn-ghost" onClick={onClose} disabled={busy}>
+        <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
           Cancel
         </button>
       }
       footerNote={problem ? <span className="text-amber-600">{problem}</span> : rule ? 'A run not yet posted that used the old rule will need working out again.' : undefined}
     >
+      {/* In titled cards (4 Dec 2026), as the New Item form's. */}
+      <Section icon={Split} title="Rule">
       <div className="grid gap-4 sm:grid-cols-[1fr_200px_110px]">
         <label className="block">
           <span className="form-label">Name</span>
@@ -176,8 +179,10 @@ export function AllocationRuleDialog({
           <StepInput className="form-input" value={sortOrder} onValueChange={setSortOrder} min={0} max={9999} aria-label="Order" />
         </label>
       </div>
-      <p className="text-muted-foreground -mt-2 text-xs">{BASIS_HINT[basis]}</p>
+      <p className="form-help">{BASIS_HINT[basis]}</p>
+      </Section>
 
+      <Section icon={ListChecks} title="What it covers">
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
           <div className="flex items-center justify-between gap-2">
@@ -199,17 +204,19 @@ export function AllocationRuleDialog({
           {chips(departmentIds, deptName, (id) => setDepartmentIds(departmentIds.filter((x) => x !== id)), 'None ticked: any department.')}
         </div>
       </div>
+      </Section>
 
+      <Section icon={Tag} title="Brands that share">
       <div>
         <div className="flex items-center justify-between gap-2">
-          <span className="form-label mb-0">Brands that share</span>
+          <span className="form-label mb-0">Brands</span>
           <MultiFilter label="Brands" options={choices.brands.map((b) => ({ value: b.id, label: b.name }))} selected={brandIds} onChange={setBrandIds} />
         </div>
         {chips(brandIds, brandName, (id) => setBrandIds(brandIds.filter((x) => x !== id)), `None ticked: every own brand in use (${choices.brands.map((b) => b.name).join(', ') || 'none'}).`)}
       </div>
 
       {fixed && (
-        <div className="border-border rounded-lg border">
+        <div className="border-border mt-3 rounded-lg border">
           <table className="data-table table-compact w-full">
             <thead>
               <tr>
@@ -247,6 +254,9 @@ export function AllocationRuleDialog({
         </div>
       )}
 
+      </Section>
+
+      <Section icon={NotebookPen} title="Note">
       <div className="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
         <label className="block">
           <span className="form-label">Note</span>
@@ -257,9 +267,10 @@ export function AllocationRuleDialog({
           In use
         </label>
       </div>
-      <p className="text-muted-foreground text-xs">
+      <p className="form-help">
         Each shared expense goes to the first rule in order that covers its ledger and department. Stock purchases are never shared: stock stays central until it moves to a brand.
       </p>
+      </Section>
     </FormFrame>
   )
 }
