@@ -19,10 +19,10 @@ Delete an entry once its branch is merged and everybody has pulled.
   the Sticker package / Usual package picked from Units of Measure. Filled in
   from `packType` where it is Roll, Box, Carton, Bag, Bundle or Packet; "Other"
   stays blank. Nothing else touched.
-**Status: not applied to the shared database.** Apply with
-`prisma migrate deploy` before the pull request is merged: the API selects
-these columns, and Render does not migrate on deploy. Tested on the local
-test database.
+**Status: applied to the shared database on 4 Dec 2026, before merging**
+(`prisma migrate deploy` from a clean copy of the branch; status after: up to
+date). All four units added; `packUnit` filled in on 2 items and 5
+categories. Tested first on the local test database.
 
 ---
 
