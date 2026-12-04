@@ -220,10 +220,11 @@ const RIGHT: CSSProperties = { textAlign: 'right' }
 function ShortExcess({ challan, received, unit }: { challan: number; received: number; unit: string }) {
   if (!(challan > 0) || !(received > 0)) return <span className="text-muted-foreground">—</span>
   const diff = Math.round((received - challan) * 1000) / 1000
-  if (diff === 0) return <span className="text-muted-foreground">matches</span>
+  // Shown as the app's tags (3 Dec 2026): green matches, amber short, teal excess.
+  if (diff === 0) return <span className="badge-success">matches</span>
   return (
-    <span className={`font-medium ${diff < 0 ? 'text-red-500' : 'text-foreground'}`} title={diff < 0 ? 'Short of their challan' : 'More than their challan'}>
-      {`${diff < 0 ? '−' : '+'}${fmt(Math.abs(diff))} ${unit}`.trim()}
+    <span className={diff < 0 ? 'badge-warning' : 'badge-info'} title={diff < 0 ? 'Short of their challan' : 'More than their challan'}>
+      {`${diff < 0 ? 'short' : 'excess'} ${fmt(Math.abs(diff))} ${unit}`.trim()}
     </span>
   )
 }
@@ -468,31 +469,69 @@ export function CustomerMaterialDialog({
   )
   const filled = numbered.filter((n) => n.itemId && num(n.line.receivedQty) > 0)
 
-  /** What is being handed over, shown on the QC question: what was received, a total per unit. */
-  const handOverSummary = () => {
-    const byUnit = new Map<string, number>()
-    for (const n of filled) {
+  /**
+   * The receipt's totals, one per unit — never metres and pieces added
+   * together: what their challans say and what was received, over every line
+   * with an item and a figure.
+   */
+  const totalsByUnit = () => {
+    const byUnit = new Map<string, { challan: number; received: number }>()
+    for (const n of numbered) {
+      if (!n.itemId || !(num(n.line.challanQty) > 0 || num(n.line.receivedQty) > 0)) continue
       const it = items.find((x) => x.id === n.itemId)
       const parent = entries[n.e].group ? items.find((x) => x.id === entries[n.e].itemId) : undefined
       const unit = it?.uom?.symbol ?? parent?.uom?.symbol ?? ''
-      byUnit.set(unit, (byUnit.get(unit) ?? 0) + num(n.line.receivedQty))
+      const t = byUnit.get(unit) ?? { challan: 0, received: 0 }
+      byUnit.set(unit, { challan: t.challan + num(n.line.challanQty), received: t.received + num(n.line.receivedQty) })
     }
-    return {
-      customer: customers.find((c) => c.id === customerId)?.name ?? '',
-      challan: challanNumber.trim(),
-      store: warehouses.find((w) => w.id === warehouseId)?.name ?? '',
-      lines: filled.length,
-      received: [...byUnit].map(([u, q]) => `${fmt(q)}${u ? ` ${u}` : ''}`),
+    return [...byUnit].map(([unit, t]) => ({ unit, ...t }))
+  }
+
+  /** What is being handed over, shown on the QC question: what was received, a total per unit. */
+  const handOverSummary = () => ({
+    customer: customers.find((c) => c.id === customerId)?.name ?? '',
+    challan: challanNumber.trim(),
+    store: warehouses.find((w) => w.id === warehouseId)?.name ?? '',
+    lines: filled.length,
+    received: totalsByUnit()
+      .filter((t) => t.received > 0)
+      .map((t) => `${fmt(t.received)}${t.unit ? ` ${t.unit}` : ''}`),
+  })
+
+  /** Main categories that have at least one item. */
+  const mainCategories = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const it of items) {
+      const c = it.category
+      if (!c) continue
+      const main = c.parent ?? (c.parentId ? null : c)
+      if (main) m.set(main.id, main.name)
     }
+    return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
+  }, [items])
+
+  /** Sub-categories under a main category that have items. */
+  const subCategoriesOf = (mainId: string) => {
+    const m = new Map<string, string>()
+    for (const it of items) {
+      const c = it.category
+      if (c && (c.parent?.id ?? c.parentId) === mainId) m.set(c.id, c.name)
+    }
+    return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
   }
 
   /**
-   * The items a line offers: plain items and parents, not each variant — a
-   * parent's colours are its rows. (A variant already on the line stays
-   * offered, should its parent be off.) Every category: the one search box
-   * finds by category too.
+   * Items matching the line's category and sub-category, where chosen: plain
+   * items and parents, not each variant — a parent's colours are its rows.
+   * (A variant already on the line stays offered, should its parent be off.)
+   * Category and sub-category came back on 4 Dec 2026 at the owner's request.
    */
-  const itemsFor = (x: Entry) => items.filter((it) => !it.parentItemId || it.id === x.itemId)
+  const itemsFor = (x: Entry) =>
+    items.filter((it) => {
+      if (it.parentItemId && it.id !== x.itemId) return false
+      const p = placeOf(it)
+      return (!x.categoryId || p.main === x.categoryId) && (!x.subCategoryId || p.sub === x.subCategoryId)
+    })
 
   /**
    * What stops the receipt being saved, said with the screen's own line
@@ -854,12 +893,12 @@ export function CustomerMaterialDialog({
                 <colgroup>
                   <col style={{ width: 48 }} />
                   <col />
-                  <col style={{ width: 124 }} />
-                  <col style={{ width: 124 }} />
-                  <col style={{ width: 108 }} />
-                  <col style={{ width: 164 }} />
-                  <col style={{ width: 128 }} />
                   <col style={{ width: 112 }} />
+                  <col style={{ width: 112 }} />
+                  <col style={{ width: 120 }} />
+                  <col style={{ width: 164 }} />
+                  <col style={{ width: 116 }} />
+                  <col style={{ width: 96 }} />
                 </colgroup>
                 <thead>
                   <tr>
@@ -898,15 +937,58 @@ export function CustomerMaterialDialog({
                     const hasSize = vs.some((v) => v.size)
                     const rowWord = hasColour && hasSize ? 'colour / size' : hasSize ? 'size' : 'colour'
 
+                    const subs = x.categoryId ? subCategoriesOf(x.categoryId) : []
                     const picker = (
                       /*
-                       * One search box for the item (3 Dec 2026): it finds by code, name
-                       * or category, the list grouped under each category; the chosen
-                       * item's category is shown under it.
+                       * Category and sub-category narrow the item list, as on the old form
+                       * (back on 4 Dec 2026); the item box still searches by code, name or
+                       * category, its list grouped under each category.
                        */
                       <td>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <SmartSelect
+                            className="form-input h-8 text-[13px]"
+                            value={x.categoryId}
+                            onChange={(ev) => {
+                              const categoryId = ev.target.value
+                              const keep = item && (!categoryId || placeOf(item).main === categoryId)
+                              setEntry(e, { categoryId, subCategoryId: '' })
+                              if (!keep) pickItem(e, '')
+                            }}
+                            disabled={loadingLists}
+                            aria-label={`Category on line ${n}`}
+                          >
+                            <option value="">All categories</option>
+                            {mainCategories.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </SmartSelect>
+                          <SmartSelect
+                            className="form-input h-8 text-[13px]"
+                            value={x.subCategoryId}
+                            onChange={(ev) => {
+                              const subCategoryId = ev.target.value
+                              const keep = item && (!subCategoryId || placeOf(item).sub === subCategoryId)
+                              setEntry(e, { subCategoryId })
+                              if (!keep) pickItem(e, '')
+                            }}
+                            disabled={!x.categoryId || subs.length === 0}
+                            aria-label={`Sub-category on line ${n}`}
+                          >
+                            <option value="">
+                              {!x.categoryId ? 'Sub-category' : subs.length ? 'All sub-categories' : 'No sub-categories'}
+                            </option>
+                            {subs.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </SmartSelect>
+                        </div>
                         <SmartSelect
-                          className="form-input h-9"
+                          className="form-input mt-1.5 h-9"
                           value={x.itemId}
                           onChange={(ev) => {
                             const picked = items.find((it) => it.id === ev.target.value)
@@ -916,7 +998,7 @@ export function CustomerMaterialDialog({
                           disabled={loadingLists}
                           aria-label={`Item on line ${n}`}
                         >
-                          <option value="">Search an item by code, name or category… ({choices.length})</option>
+                          <option value="">Choose an item… ({choices.length})</option>
                           {groupByCategory(choices).map(([path, its]) => (
                             <optgroup key={path} label={path}>
                               {its.map((it) => {
@@ -932,7 +1014,6 @@ export function CustomerMaterialDialog({
                             </optgroup>
                           ))}
                         </SmartSelect>
-                        {item && <p className="text-muted-foreground mt-1 truncate text-[11px]">{categoryPath(item)}</p>}
                       </td>
                     )
 
@@ -1126,7 +1207,9 @@ export function CustomerMaterialDialog({
                     const total = (f: 'challanQty' | 'receivedQty') => x.lines.reduce((s, l) => s + num(l[f]), 0)
                     const totalCell = (v: number) => (
                       <td>
-                        <div className="text-foreground flex h-9 items-center justify-end whitespace-nowrap pr-2 text-sm font-medium tabular-nums" title="The rows below, added up">
+                        {/* "Total" above the figure, level with the category boxes; the figure level with the item box. */}
+                        <p className="text-muted-foreground mb-1.5 flex h-8 items-end justify-end pr-2 text-[11px]">Total</p>
+                        <div className="text-foreground flex h-9 items-center justify-end whitespace-nowrap pr-2 text-sm font-semibold tabular-nums" title="The rows below, added up">
                           {v ? `${fmt(v)} ${parentUom}`.trim() : <span className="text-muted-foreground font-normal">—</span>}
                         </div>
                       </td>
@@ -1159,7 +1242,7 @@ export function CustomerMaterialDialog({
                           const lastRow = j === x.lines.length - 1 && !free
                           return (
                             <Fragment key={l.key}>
-                              <tr data-grid-row className="align-top" style={lastRow && !l.rollsOpen ? undefined : joined}>
+                              <tr data-grid-row className="bg-secondary/40 align-top" style={lastRow && !l.rollsOpen ? undefined : joined}>
                                 {numberCell(no)}
                                 <td className="relative">
                                   {guide}
@@ -1197,7 +1280,7 @@ export function CustomerMaterialDialog({
                           )
                         })}
                         {free && (
-                          <tr>
+                          <tr className="bg-secondary/40">
                             <td />
                             <td colSpan={7} className="relative pt-0">
                               {guide}
@@ -1216,6 +1299,36 @@ export function CustomerMaterialDialog({
                     )
                   })}
                 </tbody>
+                {/* The receipt's totals under the table: one figure per unit, never mixed. */}
+                {(() => {
+                  const totals = totalsByUnit()
+                  if (!totals.length) return null
+                  const stack = (f: (t: (typeof totals)[number]) => ReactNode) => (
+                    <div className="space-y-1">
+                      {totals.map((t) => (
+                        <div key={t.unit} className="flex h-6 items-center justify-end whitespace-nowrap tabular-nums">
+                          {f(t)}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                  return (
+                    <tfoot>
+                      <tr className="border-border bg-secondary/60 border-t-2 align-top text-sm font-semibold [&>td]:px-2 [&>td]:py-2.5">
+                        <td />
+                        <td className="text-foreground">
+                          <div className="flex h-6 items-center">
+                            Total · {filled.length} {filled.length === 1 ? 'line' : 'lines'}
+                          </div>
+                        </td>
+                        <td className="pr-4">{stack((t) => `${fmt(t.challan)} ${t.unit}`.trim())}</td>
+                        <td className="pr-4">{stack((t) => `${fmt(t.received)} ${t.unit}`.trim())}</td>
+                        <td className="text-xs font-normal">{stack((t) => <ShortExcess challan={t.challan} received={t.received} unit={t.unit} />)}</td>
+                        <td colSpan={3} />
+                      </tr>
+                    </tfoot>
+                  )
+                })()}
               </table>
             </div>
             <p className="text-muted-foreground mt-2.5 text-xs leading-relaxed">
