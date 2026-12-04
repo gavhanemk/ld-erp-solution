@@ -1,12 +1,12 @@
 'use client'
 
 import { useEffect, useId, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { AlertCircle, X } from 'lucide-react'
+import { AlertCircle, Percent, Receipt } from 'lucide-react'
 import type { ChargeTaxCategory, ChargeTaxSnapshot } from '@ld-erp/shared'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
-import { useEscape } from '@/lib/useEscape'
+import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from './Section'
 import type { HsnOption } from './TaxBreakdown'
 import { configFromDraft, draftFromConfig, taxDraftProblem, type ChargeTaxDraft } from './chargeRules'
 
@@ -64,7 +64,6 @@ export function ChargeTaxDialog({
     // Only on opening: the draft must not follow the charge while it is being edited.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
-  useEscape(onClose, open)
   if (!open) return null
 
   const set = (patch: Partial<ChargeTaxDraft>) => setDraft((d) => ({ ...d, ...patch }))
@@ -72,82 +71,94 @@ export function ChargeTaxDialog({
   const next = configFromDraft(config, draft, hsnOptions)
   const shown = draft.mode === 'HSN' && !draft.hsnCodeId ? null : preview(next)
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
-      onClick={onClose}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="glass-card flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="border-border flex shrink-0 items-start justify-between gap-3 border-b px-4 py-3">
-          <div className="min-w-0">
-            <h3 id={titleId} className="text-foreground text-sm font-semibold">
-              Change tax on {name}
-            </h3>
-            <p className="text-muted-foreground mt-0.5 text-xs">
-              This document only. Masters → Charges is not changed.
-            </p>
-          </div>
-          <button type="button" onClick={onClose} className="btn-ghost shrink-0 p-1.5" aria-label="Close">
-            <X size={16} />
+  // The frame and sections every form wears (3 Dec 2026), the New Item form's.
+  // Opened over the order or bill form, so a layer above it.
+  return (
+    <FormFrame
+      layer="z-[60]"
+      icon={Receipt}
+      title={`Change tax on ${name}`}
+      subtitle="This document only. Masters → Charges is not changed."
+      width="max-w-2xl"
+      onClose={onClose}
+      footer={
+        <>
+          {canReset && (
+            <button type="button" className="btn-ghost mr-auto text-xs" onClick={onReset}>
+              Undo this change
+            </button>
+          )}
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
           </button>
+        </>
+      }
+      primary={
+        <button
+          type="button"
+          className="btn-primary"
+          onClick={() => {
+            setTried(true)
+            if (!problem) onApply(next)
+          }}
+        >
+          Apply
+        </button>
+      }
+    >
+      <Section icon={Receipt} title="GST from">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-labelledby={titleId}>
+          <span id={titleId} className="sr-only">
+            GST from
+          </span>
+          {MODES.map((m) => (
+            <label
+              key={m.value}
+              className={`flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2.5 ${
+                draft.mode === m.value ? 'border-primary/50 bg-primary/5' : 'border-border'
+              }`}
+            >
+              <input
+                type="radio"
+                name={`${titleId}-mode`}
+                className="mt-0.5"
+                checked={draft.mode === m.value}
+                onChange={() =>
+                    set({
+                      mode: m.value,
+                      // Nothing is chosen for the person: a code is picked, and a
+                      // charge without GST is classed, by them — never defaulted.
+                      hsnCodeId: m.value === 'HSN' ? draft.hsnCodeId : null,
+                      taxCategory:
+                        m.value === 'NONE'
+                          ? draft.taxCategory === 'TAXABLE'
+                            ? 'UNSPECIFIED'
+                            : draft.taxCategory
+                          : draft.mode === 'NONE'
+                            ? 'UNSPECIFIED'
+                            : draft.taxCategory,
+                    })
+                  }
+              />
+              <span>
+                <span className="text-foreground block text-sm font-medium">{m.label}</span>
+                <span className="text-muted-foreground block text-xs">{m.hint}</span>
+              </span>
+            </label>
+          ))}
         </div>
+      </Section>
 
-        <div className="flex-1 space-y-3 overflow-y-auto p-4 text-sm">
-          <fieldset>
-            <legend className="form-label">GST from</legend>
-            <div className="grid gap-1.5">
-              {MODES.map((m) => (
-                <label
-                  key={m.value}
-                  className={`flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-2 ${
-                    draft.mode === m.value ? 'border-primary/50 bg-primary/5' : 'border-border'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name={`${titleId}-mode`}
-                    className="mt-0.5"
-                    checked={draft.mode === m.value}
-                    onChange={() =>
-                      set({
-                        mode: m.value,
-                        // Nothing is chosen for the person: a code is picked, and a
-                        // charge without GST is classed, by them — never defaulted.
-                        hsnCodeId: m.value === 'HSN' ? draft.hsnCodeId : null,
-                        taxCategory:
-                          m.value === 'NONE'
-                            ? draft.taxCategory === 'TAXABLE'
-                              ? 'UNSPECIFIED'
-                              : draft.taxCategory
-                            : draft.mode === 'NONE'
-                              ? 'UNSPECIFIED'
-                              : draft.taxCategory,
-                      })
-                    }
-                  />
-                  <span>
-                    <span className="text-foreground block text-sm">{m.label}</span>
-                    <span className="text-muted-foreground block text-xs">{m.hint}</span>
-                  </span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-
+      <Section icon={Percent} title="Rate and classification">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
           {draft.mode === 'HSN' && (
-            <div>
+            <div className="min-w-0">
               <label className="form-label" htmlFor={`${titleId}-hsn`}>
                 HSN / SAC code
               </label>
               <SmartSelect
                 id={`${titleId}-hsn`}
-                className="form-input h-9 w-full text-sm"
+                className="form-input w-full"
                 value={draft.hsnCodeId ?? ''}
                 onChange={(e) => set({ hsnCodeId: e.target.value || null })}
                 aria-label="HSN / SAC code"
@@ -163,7 +174,7 @@ export function ChargeTaxDialog({
           )}
 
           {draft.mode === 'MANUAL' && (
-            <div>
+            <div className="min-w-0">
               <label className="form-label" htmlFor={`${titleId}-rate`}>
                 GST %
               </label>
@@ -171,7 +182,7 @@ export function ChargeTaxDialog({
                 id={`${titleId}-rate`}
                 decimals
                 max={100}
-                className="form-input h-9 w-28 text-right"
+                className="form-input w-full text-right"
                 value={String(draft.ownRate)}
                 onValueChange={(v) => set({ ownRate: Number(v) || 0 })}
               />
@@ -179,16 +190,16 @@ export function ChargeTaxDialog({
           )}
 
           {draft.mode !== 'NONE' && (
-            <div>
+            <div className="min-w-0">
               <span className="form-label">The amount typed is</span>
-              <div className="border-border flex w-fit overflow-hidden rounded-lg border" role="group">
+              <div className="border-border flex h-[2.625rem] w-fit overflow-hidden rounded-lg border" role="group">
                 {(['EXCLUSIVE', 'INCLUSIVE'] as const).map((t) => (
                   <button
                     key={t}
                     type="button"
                     aria-pressed={draft.treatment === t}
                     onClick={() => set({ treatment: t })}
-                    className={`px-3 py-1.5 text-xs font-medium ${
+                    className={`px-4 text-sm font-medium ${
                       draft.treatment === t
                         ? 'bg-primary/15 text-primary'
                         : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
@@ -201,80 +212,56 @@ export function ChargeTaxDialog({
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="form-label" htmlFor={`${titleId}-cat`}>
-                Classification
-              </label>
-              <select
-                id={`${titleId}-cat`}
-                className="form-input h-9"
-                value={draft.taxCategory}
-                onChange={(e) => set({ taxCategory: e.target.value as ChargeTaxCategory })}
-              >
-                {draft.taxCategory === 'UNSPECIFIED' && <option value="UNSPECIFIED">Choose…</option>}
-                {CATEGORIES.map((c) => (
-                  <option key={c.value} value={c.value}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="form-label" htmlFor={`${titleId}-reason`}>
-                Reason<span className="ml-0.5 text-red-500">*</span>
-              </label>
-              <input
-                id={`${titleId}-reason`}
-                className="form-input h-9"
-                placeholder="e.g. freight on the supplier’s own bill"
-                value={draft.reason}
-                onChange={(e) => set({ reason: e.target.value })}
-              />
-            </div>
+          <div className="min-w-0">
+            <label className="form-label" htmlFor={`${titleId}-cat`}>
+              Classification
+            </label>
+            <select
+              id={`${titleId}-cat`}
+              className="form-input"
+              value={draft.taxCategory}
+              onChange={(e) => set({ taxCategory: e.target.value as ChargeTaxCategory })}
+            >
+              {draft.taxCategory === 'UNSPECIFIED' && <option value="UNSPECIFIED">Choose…</option>}
+              {CATEGORIES.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
           </div>
+          <div className="min-w-0">
+            <label className="form-label" htmlFor={`${titleId}-reason`}>
+              Reason<span className="ml-0.5 text-red-500">*</span>
+            </label>
+            <input
+              id={`${titleId}-reason`}
+              className="form-input"
+              placeholder="e.g. freight on the supplier’s own bill"
+              value={draft.reason}
+              onChange={(e) => set({ reason: e.target.value })}
+            />
+          </div>
+        </div>
 
-          <p className="border-border/60 bg-secondary/40 rounded-lg border px-3 py-2 text-xs tabular-nums">
-            {shown ? (
-              <>
-                New tax: <span className="text-foreground font-medium">{shown.rate}</span> ·{' '}
-                <span className="text-foreground font-medium">₹{inr(shown.tax)}</span>
-              </>
-            ) : (
-              'Pick a code to see the new tax.'
-            )}
+        <p className="border-border/60 bg-secondary/40 mt-3 rounded-lg border px-3 py-2 text-sm tabular-nums">
+          {shown ? (
+            <>
+              New tax: <span className="text-foreground font-semibold">{shown.rate}</span> ·{' '}
+              <span className="text-foreground font-semibold">₹{inr(shown.tax)}</span>
+            </>
+          ) : (
+            'Pick a code to see the new tax.'
+          )}
+        </p>
+
+        {tried && problem && (
+          <p className="warn-text mt-2 flex items-start gap-1.5 text-xs" role="alert">
+            <AlertCircle size={13} className="mt-px shrink-0" />
+            {problem}
           </p>
-
-          {tried && problem && (
-            <p className="warn-text flex items-start gap-1.5 text-xs" role="alert">
-              <AlertCircle size={13} className="mt-px shrink-0" />
-              {problem}
-            </p>
-          )}
-        </div>
-
-        <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-4 py-3">
-          {canReset && (
-            <button type="button" className="btn-ghost mr-auto text-xs" onClick={onReset}>
-              Undo this change
-            </button>
-          )}
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn-primary"
-            onClick={() => {
-              setTried(true)
-              if (!problem) onApply(next)
-            }}
-          >
-            Apply
-          </button>
-        </div>
-      </div>
-    </div>,
-    document.body
+        )}
+      </Section>
+    </FormFrame>
   )
 }

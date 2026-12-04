@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Loader2, Receipt } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 import { StepInput } from '@/components/ui/StepInput'
 import type { JobWorkReturn } from './types'
 
@@ -58,7 +59,9 @@ export function ReturnBillDialog({ vendor, ret, onClose, onSaved }: { vendor: st
       onClose={onClose}
       busy={saving}
     >
-      <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+      {/* In a titled card (4 Dec 2026), as the New Item form's. */}
+      <Section icon={Receipt} title="Bill">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
         <label className="block">
           <span className="form-label">Bill no.</span>
           <input className="form-input" value={billNo} maxLength={60} onChange={(e) => setBillNo(e.target.value)} />
@@ -76,7 +79,8 @@ export function ReturnBillDialog({ vendor, ret, onClose, onSaved }: { vendor: st
           <StepInput decimals className="form-input text-right tabular-nums" value={rate} onValueChange={setRate} aria-label="Rate per piece" />
         </label>
       </div>
-      <p className="text-muted-foreground text-xs">The bill itself is booked in Purchase → Purchase Bills; this ties it to the work it pays for.</p>
+      <p className="form-help">The bill itself is booked in Purchase → Purchase Bills; this ties it to the work it pays for.</p>
+      </Section>
     </FormFrame>
   )
 }

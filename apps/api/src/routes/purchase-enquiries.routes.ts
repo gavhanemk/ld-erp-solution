@@ -1,3 +1,4 @@
+import { istDayEnd, istDayStart } from '../reports/definitions/shared'
 import { packLines, resolvePacks, toStock } from '../services/unitQuantity.service'
 import { fitsPlaces, placesMessage } from '@ld-erp/shared'
 import { Router } from 'express'
@@ -293,8 +294,8 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
     ...(q.from || q.to
       ? {
           enquiryDate: {
-            ...(q.from ? { gte: new Date(q.from + 'T00:00:00') } : {}),
-            ...(q.to ? { lte: new Date(q.to + 'T23:59:59.999') } : {}),
+            ...(q.from ? { gte: istDayStart(q.from) } : {}),
+            ...(q.to ? { lte: istDayEnd(q.to) } : {}),
           },
         }
       : {}),

@@ -1,3 +1,4 @@
+import { istDayEnd, istDayStart } from '../reports/definitions/shared'
 import { assertQtyFitsUnits } from '../services/unitQuantity.service'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -217,8 +218,8 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
     ...(q.from || q.to
       ? {
           noteDate: {
-            ...(q.from ? { gte: new Date(`${q.from}T00:00:00`) } : {}),
-            ...(q.to ? { lte: new Date(`${q.to}T23:59:59.999`) } : {}),
+            ...(q.from ? { gte: istDayStart(q.from) } : {}),
+            ...(q.to ? { lte: istDayEnd(q.to) } : {}),
           },
         }
       : {}),

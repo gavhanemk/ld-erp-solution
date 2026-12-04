@@ -1,10 +1,10 @@
 'use client'
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { AlertCircle, CalendarCheck, FileSpreadsheet, FolderTree, History, Info, Loader2, Lock, Pencil, Plus, ReceiptText, RefreshCw, Scale, Search, Trash2, Wallet, X } from 'lucide-react'
+import { AlertCircle, CalendarCheck, FileSpreadsheet, FolderTree, History, Info, Loader2, Lock, Pencil, Plus, ReceiptText, RefreshCw, Scale, Search, Trash2, Wallet } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
-import { useEscape } from '@/lib/useEscape'
+import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { LedgerDialog } from '@/components/accounts/LedgerDialog'
 import { OpeningBalancesImport, OpeningBillsImport } from '@/components/accounts/OpeningImports'
@@ -658,9 +658,6 @@ function GroupDialog({
   const [parentId, setParentId] = useState(startParent)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  useEscape(() => {
-    if (!saving) onClose()
-  })
 
   const save = async () => {
     setSaving(true)
@@ -677,27 +674,37 @@ function GroupDialog({
     }
   }
 
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={onClose}>
-      <div className="glass-card w-full max-w-md" role="dialog" aria-modal="true" aria-labelledby="grp-title" onClick={(e) => e.stopPropagation()}>
-        <div className="border-border flex items-center justify-between border-b px-5 py-3.5">
-          <h2 id="grp-title" className="text-foreground text-lg font-semibold">
-            {group ? `Group: ${group.name}` : 'New group'}
-          </h2>
-          <button onClick={onClose} className="btn-ghost p-2" aria-label="Close">
-            <X size={18} />
-          </button>
-        </div>
-        <div className="space-y-3 px-5 py-4">
-          {error && <p className="text-destructive text-sm">{error}</p>}
-          <div>
+  // The frame and section every form wears (3 Dec 2026), the New Item form's.
+  return (
+    <FormFrame
+      icon={FolderTree}
+      title={group ? `Group: ${group.name}` : 'New group'}
+      subtitle="Nothing is saved until you press Save"
+      width="max-w-2xl"
+      error={error}
+      busy={saving}
+      onClose={onClose}
+      footer={
+        <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
+          Cancel
+        </button>
+      }
+      primary={
+        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || name.trim().length < 2 || (!group?.systemKey && !parentId)}>
+          {saving ? <Loader2 size={15} className="animate-spin" /> : null} Save group
+        </button>
+      }
+    >
+      <Section icon={FolderTree} title="Group">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+          <div className="min-w-0">
             <label className="form-label" htmlFor="grp-name">
               Name<span className="text-destructive ml-0.5">*</span>
             </label>
             <input id="grp-name" className="form-input" maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />
           </div>
           {!group?.systemKey && (
-            <div>
+            <div className="min-w-0">
               <label className="form-label" htmlFor="grp-parent">
                 Under<span className="text-destructive ml-0.5">*</span>
               </label>
@@ -713,20 +720,11 @@ function GroupDialog({
                     </Fragment>
                   ))}
               </SmartSelect>
-              <p className="text-muted-foreground mt-1 text-[11px]">A group holds the same kind of ledgers as the group it sits under.</p>
+              <p className="form-help">A group holds the same kind of ledgers as the group it sits under.</p>
             </div>
           )}
         </div>
-        <div className="border-border flex justify-end gap-2 border-t px-5 py-3">
-          <button className="btn-ghost" onClick={onClose} disabled={saving}>
-            Cancel
-          </button>
-          <button className="btn-primary" onClick={() => void save()} disabled={saving || name.trim().length < 2 || (!group?.systemKey && !parentId)} data-hotkey="save">
-            {saving ? <Loader2 size={15} className="animate-spin" /> : null} Save group
-          </button>
-        </div>
-      </div>
-    </div>,
-    document.body,
+      </Section>
+    </FormFrame>
   )
 }

@@ -1,12 +1,12 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { HandCoins, Loader2, Wand2 } from 'lucide-react'
+import { FileText, HandCoins, Loader2, Wand2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { formatDate, formatRupees } from '@/lib/utils'
-import { useEscape } from '@/lib/useEscape'
 import { StepInput } from '@/components/ui/StepInput'
+import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 const inr = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -41,10 +41,6 @@ export function ApplyCreditDialog({ note, onClose, onSaved }: { note: CreditToAp
   const [amounts, setAmounts] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  useEscape(() => {
-    if (!saving) onClose()
-  })
-
   useEffect(() => {
     let alive = true
     api
@@ -106,99 +102,89 @@ export function ApplyCreditDialog({ note, onClose, onSaved }: { note: CreditToAp
     }
   }
 
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => !saving && onClose()}>
-      <div
-        className="glass-card flex max-h-[90vh] w-full max-w-2xl flex-col p-5"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="apply-credit-title"
-        onClick={(e) => e.stopPropagation()}
+  // The frame and section every form wears (4 Dec 2026), the New Item form's.
+  return (
+    <FormFrame
+      icon={HandCoins}
+      title={`Apply credit from ${note.noteNumber}`}
+      subtitle={`${formatRupees(note.held)} is held for ${note.customerName}. Set it against invoices they still owe: each owes that much less.`}
+      width="max-w-3xl"
+      error={error}
+      busy={saving}
+      onClose={onClose}
+      footerNote={
+        <>
+          Applied <span className="text-foreground font-medium tabular-nums">{formatRupees(applied)}</span> · still held{' '}
+          <span className={`font-medium tabular-nums ${left < 0 ? 'text-destructive' : 'text-foreground'}`}>{formatRupees(Math.max(0, left))}</span>
+        </>
+      }
+      footer={
+        <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
+          Cancel
+        </button>
+      }
+      primary={
+        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || loading || !!blocker} title={blocker ?? undefined}>
+          {saving && <Loader2 size={15} className="animate-spin" />}
+          Apply credit
+        </button>
+      }
+    >
+      <Section
+        icon={FileText}
+        title="Invoices still owed"
+        actions={
+          invoices.length > 0 && (
+            <button type="button" className="btn-secondary h-8 text-xs" onClick={oldestFirst} disabled={saving}>
+              <Wand2 size={14} /> Oldest first
+            </button>
+          )
+        }
       >
-        <div className="flex items-start gap-3">
-          <div className="bg-primary/10 border-primary/20 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border">
-            <HandCoins size={18} className="text-primary" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <h2 id="apply-credit-title" className="text-foreground text-base font-semibold">
-              Apply credit from {note.noteNumber}
-            </h2>
-            <p className="text-muted-foreground mt-1 text-sm">
-              {formatRupees(note.held)} is held for {note.customerName}. Set it against invoices they still owe: each owes that much less.
-            </p>
-          </div>
-        </div>
-
-        <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
-          {loading ? (
-            <div className="skeleton h-24 w-full rounded-lg" />
-          ) : invoices.length === 0 ? (
-            <p className="text-muted-foreground text-sm">Nothing is owed by {note.customerName} now. The credit stays held for their next invoice.</p>
-          ) : (
-            <div className="border-border overflow-x-auto rounded-lg border">
-              <table className="data-table w-full min-w-[520px]">
-                <thead>
-                  <tr className="bg-secondary">
-                    <th>Invoice</th>
-                    <th>Due</th>
-                    <th style={{ textAlign: 'right' }}>Still owed</th>
-                    <th style={{ textAlign: 'right' }}>Credit ₹</th>
+        {loading ? (
+          <div className="skeleton h-24 w-full rounded-lg" />
+        ) : invoices.length === 0 ? (
+          <p className="text-muted-foreground text-sm">Nothing is owed by {note.customerName} now. The credit stays held for their next invoice.</p>
+        ) : (
+          <div className="border-border overflow-x-auto rounded-lg border">
+            <table className="data-table w-full min-w-[520px]">
+              <thead>
+                <tr className="bg-secondary">
+                  <th>Invoice</th>
+                  <th>Due</th>
+                  <th style={{ textAlign: 'right' }}>Still owed</th>
+                  <th style={{ textAlign: 'right' }}>Credit ₹</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.inv.id}>
+                    <td className="whitespace-nowrap">
+                      <span className="text-foreground font-mono text-xs font-semibold">{r.inv.invoiceNumber}</span>
+                      <div className="text-muted-foreground text-[11px]">{formatDate(r.inv.invoiceDate)}</div>
+                    </td>
+                    <td className="whitespace-nowrap text-xs">
+                      {r.inv.dueDate ? formatDate(r.inv.dueDate) : '—'}
+                      {r.inv.daysOverdue > 0 && <div className="text-destructive text-[11px] font-medium">{r.inv.daysOverdue} days late</div>}
+                    </td>
+                    <td className="text-right font-semibold tabular-nums">{inr(r.owed)}</td>
+                    <td className="w-32 text-right">
+                      <StepInput
+                        decimals
+                        className={`form-input h-8 w-28 px-2 text-right text-xs tabular-nums ${r.over ? 'border-destructive/60' : ''}`}
+                        value={amounts[r.inv.id] ?? ''}
+                        placeholder="0.00"
+                        onValueChange={(v) => setAmounts((s) => ({ ...s, [r.inv.id]: v }))}
+                        aria-label={`Credit against ${r.inv.invoiceNumber}`}
+                      />
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {rows.map((r) => (
-                    <tr key={r.inv.id}>
-                      <td className="whitespace-nowrap">
-                        <span className="text-foreground font-mono text-xs font-semibold">{r.inv.invoiceNumber}</span>
-                        <div className="text-muted-foreground text-[11px]">{formatDate(r.inv.invoiceDate)}</div>
-                      </td>
-                      <td className="whitespace-nowrap text-xs">
-                        {r.inv.dueDate ? formatDate(r.inv.dueDate) : '—'}
-                        {r.inv.daysOverdue > 0 && <div className="text-destructive text-[11px] font-medium">{r.inv.daysOverdue} days late</div>}
-                      </td>
-                      <td className="text-right font-semibold tabular-nums">{inr(r.owed)}</td>
-                      <td className="w-32 text-right">
-                        <StepInput
-                          decimals
-                          className={`form-input h-8 w-28 px-2 text-right text-xs tabular-nums ${r.over ? 'border-destructive/60' : ''}`}
-                          value={amounts[r.inv.id] ?? ''}
-                          placeholder="0.00"
-                          onValueChange={(v) => setAmounts((s) => ({ ...s, [r.inv.id]: v }))}
-                          aria-label={`Credit against ${r.inv.invoiceNumber}`}
-                        />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-
-        {error && <p className="text-destructive mt-3 text-sm">{error}</p>}
-
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-          <div className="text-muted-foreground text-xs">
-            Applied <span className="text-foreground font-medium tabular-nums">{formatRupees(applied)}</span> · still held{' '}
-            <span className={`font-medium tabular-nums ${left < 0 ? 'text-destructive' : 'text-foreground'}`}>{formatRupees(Math.max(0, left))}</span>
+                ))}
+              </tbody>
+            </table>
           </div>
-          <div className="flex gap-2">
-            {invoices.length > 0 && (
-              <button type="button" className="btn-secondary" onClick={oldestFirst} disabled={saving}>
-                <Wand2 size={14} /> Oldest first
-              </button>
-            )}
-            <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
-              Cancel
-            </button>
-            <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || loading || !!blocker} title={blocker ?? undefined}>
-              {saving && <Loader2 size={15} className="animate-spin" />}
-              Apply credit
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>,
-    document.body
+        )}
+      </Section>
+    </FormFrame>
   )
 }

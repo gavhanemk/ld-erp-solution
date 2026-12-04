@@ -1,3 +1,4 @@
+import { istDayEnd, istDayStart } from '../reports/definitions/shared'
 import { chargeEntryFields, resolveChargeConfigurations, type ChargeResolveOptions } from '../services/chargeConfiguration'
 import { chargeSnapshot, type ChargeTaxSnapshot } from '@ld-erp/shared'
 import { userCan } from '../middleware/auth'
@@ -1019,8 +1020,8 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
    */
   if (from || to) {
     const range: Prisma.DateTimeFilter = {}
-    if (from) range.gte = new Date(`${from}T00:00:00`)
-    if (to) range.lte = new Date(`${to}T23:59:59.999`)
+    if (from) range.gte = istDayStart(from)
+    if (to) range.lte = istDayEnd(to)
     where.poDate = range
   }
   if (q) {
@@ -3374,8 +3375,8 @@ router.get('/grn', requirePermission(MODULE, 'view'), async (req, res) => {
    */
   if (from || to) {
     const range: Prisma.DateTimeFilter = {}
-    if (from) range.gte = new Date(`${from}T00:00:00`)
-    if (to) range.lte = new Date(`${to}T23:59:59.999`)
+    if (from) range.gte = istDayStart(from)
+    if (to) range.lte = istDayEnd(to)
     where.grnDate = range
   }
   if (q) {
@@ -5111,8 +5112,8 @@ router.get('/bills', requirePermission(MODULE, 'view'), async (req, res) => {
   // day so a bill booked that afternoon is not quietly dropped from it.
   if (from || to) {
     const range: Prisma.DateTimeFilter = {}
-    if (from) range.gte = new Date(`${from}T00:00:00`)
-    if (to) range.lte = new Date(`${to}T23:59:59.999`)
+    if (from) range.gte = istDayStart(from)
+    if (to) range.lte = istDayEnd(to)
     where.billDate = range
   }
 

@@ -1,3 +1,4 @@
+import { istDayEnd, istDayStart } from '../reports/definitions/shared'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits } from '../services/unitQuantity.service'
 import { Router } from 'express'
 import type { Prisma } from '@prisma/client'
@@ -185,10 +186,10 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
     ...(q.from || q.to
       ? {
           returnDate: {
-            ...(q.from ? { gte: new Date(q.from + 'T00:00:00') } : {}),
+            ...(q.from ? { gte: istDayStart(q.from) } : {}),
             // The end of the day asked for, not its first instant — a return
             // at four in the afternoon on the 19th belongs to the 19th.
-            ...(q.to ? { lte: new Date(q.to + 'T23:59:59.999') } : {}),
+            ...(q.to ? { lte: istDayEnd(q.to) } : {}),
           },
         }
       : {}),

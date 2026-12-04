@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import type { Panel, ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
-import { byMonth, dateRangeFilters, periodLabel, round2, rowItemLabel, shadeColumns, shadeOf, topWithRest } from './shared'
+import { byMonth, dateRangeFilters, istDayEnd, istDayStart, periodLabel, round2, rowItemLabel, shadeColumns, shadeOf, topWithRest } from './shared'
 import { categoryFilter, loadCategories, pctOf, rupees, warehouseFilter } from './inventory-shared'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
@@ -69,8 +69,8 @@ export const stockCountVariance: ReportDefinition = {
   },
 
   async run({ tx, params, rowCap }) {
-    const from = params.from ? new Date(`${params.from}T00:00:00`) : undefined
-    const to = params.to ? new Date(`${params.to}T23:59:59.999`) : undefined
+    const from = params.from ? istDayStart(params.from) : undefined
+    const to = params.to ? istDayEnd(params.to) : undefined
     const cats = await loadCategories(tx)
     const catIds = cats.under(params.categoryId)
 

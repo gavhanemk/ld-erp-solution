@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import type { Panel, ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
-import { dateRangeFilters, itemAndVariants, itemFilter, periodLabel, round2, rowItemLabel, shadeColumns, shadeOf } from './shared'
+import { dateRangeFilters, istDayEnd, istDayStart, itemAndVariants, itemFilter, periodLabel, round2, rowItemLabel, shadeColumns, shadeOf } from './shared'
 import {
   BUCKET_LABEL,
   BUCKET_TONE,
@@ -76,8 +76,8 @@ export const itemStockLedger: ReportDefinition = {
   },
 
   async run({ tx, params, rowCap }) {
-    const from = params.from ? new Date(`${params.from}T00:00:00`) : undefined
-    const to = params.to ? new Date(`${params.to}T23:59:59.999`) : undefined
+    const from = params.from ? istDayStart(params.from) : undefined
+    const to = params.to ? istDayEnd(params.to) : undefined
     const owners = ownershipsOf(params)
     const cats = await loadCategories(tx)
     const catIds = cats.under(params.categoryId)

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { ArrowRight, Send } from 'lucide-react'
 import { api, type Paginated } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { SendOnDialog } from './SendOnDialog'
 import { sendsFromHand, useJobCard } from './useFlow'
@@ -57,7 +58,9 @@ export function NewTransferDialog({ onClose, onSaved }: { onClose: () => void; o
       footerNote={jobCardId && d && !senders.length ? <span className="warn-text">Nothing on this job card is ready to send on.</span> : undefined}
       onClose={onClose}
     >
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {/* In a titled card (4 Dec 2026), as the New Item form's. */}
+      <Section icon={Send} title="Transfer">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
         <label className="block">
           <span className="form-label">Job card</span>
           <SmartSelect className="form-input" value={jobCardId} onChange={(e) => setJobCardId(e.target.value)}>
@@ -82,10 +85,11 @@ export function NewTransferDialog({ onClose, onSaved }: { onClose: () => void; o
         </label>
       </div>
       {from && from.next && (
-        <p className="text-muted-foreground text-xs">
+        <p className="form-help">
           From {from.name} they go to {from.next.name}, the next stage of the route.
         </p>
       )}
+      </Section>
     </FormFrame>
   )
 }
