@@ -366,8 +366,11 @@ export interface FormField {
 interface MasterFormDialogProps<T> {
   open: boolean
   onClose: () => void
-  /** Called after a successful save so the list can refresh. */
-  onSaved: () => void
+  /**
+   * Called after a successful save so the list can refresh, with the server's
+   * notice when the save reached other records (a rename on styles).
+   */
+  onSaved: (notice?: string) => void
   resource: string
   fields: FormField[]
   /** Present when editing; absent when creating. */
@@ -875,14 +878,15 @@ export function MasterFormDialog<T extends { id: string }>({
 
     try {
       const payload = buildPayload()
+      let notice: string | undefined
       if (isEdit && record) {
-        await client.update(record.id, payload as Partial<T>)
+        notice = (await client.update(record.id, payload as Partial<T>))?.notice
       } else {
         const created = await client.create(payload as Partial<T>)
         const row = (created as { data?: T })?.data
         if (row && onCreated) onCreated(row)
       }
-      onSaved()
+      onSaved(notice)
       onClose()
     } catch (err) {
       if (err instanceof ApiError) {

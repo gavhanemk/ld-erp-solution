@@ -2188,6 +2188,8 @@ router.patch('/dropdown-values/:id', requirePermission(MODULE, 'edit'), async (r
   res.json({
     success: true,
     message: said.length ? said.join(' ') : 'Wash care saved.',
+    // For the screen, only when styles followed: the Dropdown Lists page shows it after the form closes.
+    ...(said.length ? { notice: said.join(' ') } : {}),
     data: { ...updated, stylesRenamed: renamedOn },
   })
 })

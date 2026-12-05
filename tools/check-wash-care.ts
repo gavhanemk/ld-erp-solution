@@ -146,6 +146,9 @@ async function main() {
       okay(symbol) && /^Symbol changed\./.test(symbol.body?.message ?? '') && (symbol.body?.message ?? '').includes(S.code) && symbol.body?.data?.behavesAs === 'NO_WASH',
       [symbol.status, symbol.body?.message, symbol.body?.data?.behavesAs],
     )
+    check('…and gives it as a notice for the screen', (symbol.body?.notice ?? '').includes(S.code) && symbol.body?.notice === symbol.body?.message, symbol.body?.notice)
+    const quiet = await call('PATCH', `/masters/dropdown-values/${wring.body.data.id}`, { sortOrder: 7 })
+    check('…a save no style sees gives no notice', okay(quiet) && quiet.body?.notice === undefined, [quiet.status, quiet.body?.notice])
     const other = await add('WASH_CARE', `ZZTEST Other ${run}`, null)
     const clash = await call('PATCH', `/masters/dropdown-values/${wring.body.data.id}`, { label: `zztest other ${run.toLowerCase()}` })
     check('a rename onto another wash care is refused', clash.status === 409, [clash.status, clash.body?.message])
