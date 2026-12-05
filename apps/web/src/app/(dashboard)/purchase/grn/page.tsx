@@ -1233,25 +1233,15 @@ export default function GoodsReceiptPage() {
             {grn.po.poNumber}
           </a>
         )
-      case 'lot': {
-        // The receipt's own lot. Each material's lot under it (…-L004-01-…)
-        // is on its line, under "Show items". A receipt from before lots were
-        // numbered shows what its lines carry, three and how many more.
-        if (grn.lotNo) return <span className="font-mono text-xs">{grn.lotNo}</span>
-        const lots = [...new Set(grn.lines.map((l) => l.batchNumber).filter((v): v is string => !!v))]
-        if (!lots.length) return <span className="text-muted-foreground">—</span>
-        const shown = lots.slice(0, 3)
-        return (
-          <span className="inline-flex flex-col items-start font-mono text-xs" title={lots.join('\n')}>
-            {shown.map((lot) => (
-              <span key={lot}>{lot}</span>
-            ))}
-            {lots.length > shown.length && (
-              <span className="text-muted-foreground font-sans">+{lots.length - shown.length} more</span>
-            )}
-          </span>
+      case 'lot':
+        // The receipt's own lot, one line, so every row stays one row high.
+        // Each material's lot under it (…-L004-01-…) is in its own column in
+        // "What arrived". Every receipt has one since the 5 Dec 2026 backfill.
+        return grn.lotNo ? (
+          <span className="whitespace-nowrap font-mono text-xs">{grn.lotNo}</span>
+        ) : (
+          <span className="text-muted-foreground">—</span>
         )
-      }
       case 'supplier':
         return <div className="max-w-[15rem] truncate text-sm">{grn.po.supplier?.name ?? '—'}</div>
       case 'challanNo':
@@ -2373,6 +2363,11 @@ export default function GoodsReceiptPage() {
                                   <span className="font-mono">{l.item.code}</span>
                                   {l.warehouse?.name && <> · {l.warehouse.name}</>}
                                 </p>
+                                {l.batchNumber && (
+                                  <p className="text-muted-foreground mt-0.5 truncate text-[10px]">
+                                    Lot <span className="text-foreground font-mono">{l.batchNumber}</span>
+                                  </p>
+                                )}
                                 <div className="mt-2 grid grid-cols-4 gap-2 text-xs">
                                   {[
                                     ['Ordered', Number(l.orderedQty ?? 0)],
@@ -2404,7 +2399,9 @@ export default function GoodsReceiptPage() {
                     header so reaching it never means scrolling past fifty
                     rows first. What actually shows is the Columns button's
                     job, not the window's. */}
-                  <ScrollableTable>
+                  {/* A size container, so "What arrived" can be exactly as
+                    wide as the list on screen (100cqw). */}
+                  <ScrollableTable className="[container-type:inline-size]">
                     <table className="data-table min-w-full">
                       <thead>
                         <tr className="bg-secondary" ref={receiptHeadRow}>
@@ -2498,87 +2495,51 @@ export default function GoodsReceiptPage() {
 
                               {expanded && (
                                 <tr>
-                                  {/* Stops at the last data column — Files — rather
-                                    than running under Actions as well.
-
-                                    Actions is a sticky column pinned to the right
-                                    edge, and a panel spreading beneath it put the
-                                    detail of one receipt under the buttons of the row
-                                    above it. The blank cell below keeps that column's
-                                    own background and left border unbroken down the
-                                    expanded row, so the column reads as continuous
-                                    instead of as a hole. */}
-                                  <td
-                                    colSpan={shownReceiptCols.length + 1 - frozenCols.length}
-                                    className="bg-secondary/40 !px-2 !pb-2 !pt-0"
-                                  >
-                                    {/* The cell's own width, which is now the data
-                                      columns and nothing else.
-
-                                      It used to be pinned to `100cqw` — the width
-                                      actually on screen — because the cell spanned
-                                      every column including the sticky Actions one
-                                      and grew with the sideways scroll. Capping it
-                                      there was tried again here and is worse than it
-                                      looks: the sub-table has nine columns of its
-                                      own, and squeezing them into the visible width
-                                      puts the last two underneath the sticky Actions
-                                      cell, where they cannot be scrolled into view at
-                                      all. Following the cell instead, the panel is as
-                                      wide as the columns it belongs to; when those
-                                      scroll, it scrolls with them like every other
-                                      row on the screen. */}
-                                    <div className="w-full">
+                                  {/* One cell across every column, the pinned ones
+                                    included, holding a panel exactly as wide as the
+                                    list on screen (100cqw of the scroll box) and
+                                    held at its left edge (sticky). So it fills the
+                                    whole width, with nothing left blank under Status
+                                    to Actions and nothing hidden beneath them, and it
+                                    stays put when the list is scrolled sideways. This
+                                    row has no pinned cells of its own, so nothing
+                                    sits on top of it. A panel wider than the screen
+                                    scrolls inside itself. */}
+                                  <td colSpan={shownReceiptCols.length + 2} className="bg-secondary/40 !p-0">
+                                    <div className="sticky left-0 px-2 pb-2" style={{ width: '100cqw' }}>
                                       <RowPanel
                                         icon={FileText}
                                         title="What arrived"
                                         note={`${grn.lines.length} ${
                                           grn.lines.length === 1 ? 'line' : 'lines'
-                                        } on ${grn.grnNumber}`}
+                                        } on ${grn.grnNumber}${grn.lotNo ? ` · lot ${grn.lotNo}` : ''}`}
                                       >
-                                        {/* Full width, with the share of it each column
-                                      gets written down.
+                                        {/* A sheet: one fact per column, ruled like a
+                                      spreadsheet, every cell one line high. The
+                                      material's lot has its own column instead of
+                                      riding under the item's name, and the unit its
+                                      own, so the four quantity columns hold bare
+                                      figures that line up under their headings.
 
-                                      This table used to size to its own content, to
-                                      avoid the other failure: stretch nine columns to
-                                      fill a wide card with no instructions and the
-                                      browser hands the slack out between all of them,
-                                      so every figure drifts away from its heading.
-                                      Sizing to content cured that but moved the whole
-                                      surplus to one place — about two fifths of the
-                                      card left blank down the right, which is what it
-                                      looked like and what it was.
-
-                                      Neither is necessary once the widths are stated.
-                                      `table-fixed` makes this colgroup the only vote,
-                                      the percentages add to 100, and the item gets the
-                                      quarter it needs while the figures keep the narrow
-                                      columns that hold them under their own headings.
-
-                                      The `[&_th]`/`[&_td]` padding overrides went with
-                                      it: they existed to stop content-sized columns
-                                      touching, and `.subtable`'s own padding is tuned
-                                      for exactly this — a table that fills its row.
-
-                                      Matches the Waiting tab's panel above, which has
-                                      been `w-full table-fixed` all along. */}
-                                        <table className="subtable w-full table-fixed">
-                                          <colgroup>
-                                            <col style={{ width: '25%' }} />
-                                            <col style={{ width: '6%' }} />
-                                            <col style={{ width: '14%' }} />
-                                            <col style={{ width: '8%' }} />
-                                            <col style={{ width: '8%' }} />
-                                            <col style={{ width: '8%' }} />
-                                            <col style={{ width: '9%' }} />
-                                            <col style={{ width: '10%' }} />
-                                            <col style={{ width: '12%' }} />
-                                          </colgroup>
+                                      Columns size to what they hold, and the space
+                                      left over is shared out, so a lot number, an
+                                      item name or a store is never cut short on a
+                                      wide screen; fixed shares cut them whichever
+                                      way they were set, since names and lots vary in
+                                      length. Only the free-text columns have a
+                                      ceiling (cut with "…", whole on hover). On a
+                                      narrow screen the panel scrolls sideways. */}
+                                        <table className="subtable subtable-grid w-full">
                                           <thead className="sticky top-0 z-10">
                                             <tr>
+                                              <th className="text-right">#</th>
                                               <th>Item</th>
+                                              <th>Variant</th>
+                                              <th>Item code</th>
+                                              <th>Lot No.</th>
                                               <th>HSN</th>
                                               <th>Store</th>
+                                              <th>Unit</th>
                                               <th className="text-right">Ordered</th>
                                               <th className="text-right">Received</th>
                                               <th className="text-right">Rejected</th>
@@ -2588,60 +2549,51 @@ export default function GoodsReceiptPage() {
                                             </tr>
                                           </thead>
                                           <tbody>
-                                            {grn.lines.map((l) => {
-                                              const unit = l.item.uom?.symbol ?? ''
+                                            {grn.lines.map((l, n) => {
+                                              const shade = itemShade(l.item)
+                                              // The values alone ("1630A", "Black · 24L"); the
+                                              // labelled text is the hover.
+                                              const variant = shade
+                                                .split(' · ')
+                                                .map((part) => part.replace(/^[^:]+:\s*/, ''))
+                                                .join(' · ')
+                                              const none = <span className="text-muted-foreground">—</span>
                                               return (
                                                 <tr key={l.id}>
-                                                  <td>
-                                                    <div className="text-foreground">
+                                                  <td className="text-muted-foreground w-px text-right tabular-nums">{n + 1}</td>
+                                                  <td className="text-foreground font-medium">
+                                                    <div className="max-w-[22rem] truncate" title={l.item.name}>
                                                       {l.item.name}
                                                     </div>
-                                                    {itemShade(l.item) && (
-                                                      <div className="text-muted-foreground text-[10px]">
-                                                        {itemShade(l.item)}
-                                                      </div>
-                                                    )}
-                                                    <div className="text-muted-foreground font-mono text-[10px]">
-                                                      {l.item.code}
-                                                      {l.batchNumber
-                                                        ? ` · lot ${l.batchNumber}`
-                                                        : ''}
+                                                  </td>
+                                                  <td>
+                                                    <div className="max-w-[14rem] truncate" title={shade || undefined}>
+                                                      {variant || none}
                                                     </div>
                                                   </td>
-                                                  <td className="font-mono text-xs">
-                                                    {l.item.hsnCode || (
-                                                      <span className="text-muted-foreground">
-                                                        —
-                                                      </span>
-                                                    )}
+                                                  <td className="font-mono">{l.item.code}</td>
+                                                  <td className="text-foreground font-mono">{l.batchNumber || none}</td>
+                                                  <td className="font-mono">{l.item.hsnCode || none}</td>
+                                                  <td>
+                                                    <div className="max-w-[14rem] truncate" title={l.warehouse.name}>
+                                                      {l.warehouse.name}
+                                                    </div>
                                                   </td>
-                                                  <td>{l.warehouse.name}</td>
-                                                  <td className="text-right tabular-nums">
-                                                    {qty(l.orderedQty)} {unit}
-                                                  </td>
-                                                  <td className="text-right tabular-nums">
-                                                    {qty(l.receivedQty)} {unit}
-                                                  </td>
+                                                  <td className="text-muted-foreground">{l.item.uom?.symbol ?? ''}</td>
+                                                  <td className="text-right tabular-nums">{qty(l.orderedQty)}</td>
+                                                  <td className="text-right tabular-nums">{qty(l.receivedQty)}</td>
                                                   <td className="text-right tabular-nums">
                                                     {Number(l.rejectedQty) > 0 ? (
-                                                      <span className="text-red-400">
-                                                        {qty(l.rejectedQty)} {unit}
-                                                      </span>
+                                                      <span className="text-red-500">{qty(l.rejectedQty)}</span>
                                                     ) : (
-                                                      <span className="text-muted-foreground">
-                                                        —
-                                                      </span>
+                                                      none
                                                     )}
                                                   </td>
-                                                  <td className="text-right tabular-nums">
-                                                    {qty(l.acceptedQty)} {unit}
+                                                  <td className="text-foreground text-right font-medium tabular-nums">
+                                                    {qty(l.acceptedQty)}
                                                   </td>
-                                                  <td className="text-right tabular-nums">
-                                                    {money(l.unitRate)}
-                                                  </td>
-                                                  <td className="text-right tabular-nums">
-                                                    {money(l.amount)}
-                                                  </td>
+                                                  <td className="text-right tabular-nums">{money(l.unitRate)}</td>
+                                                  <td className="text-right tabular-nums">{money(l.amount)}</td>
                                                 </tr>
                                               )
                                             })}
@@ -2668,16 +2620,6 @@ export default function GoodsReceiptPage() {
                                       </RowPanel>
                                     </div>
                                   </td>
-                                  {/* The pinned columns (Status, Billing, Files)
-                                    and Actions, left empty. Same sticky position,
-                                    background and left border as the row above, so
-                                    they carry straight down past the panel rather
-                                    than stopping short of it. */}
-                                  {frozenCols.map((c) => {
-                                    const pin = frozenCell(c.key, 'bg-card')!
-                                    return <td key={c.key} className={pin.className} style={pin.style} />
-                                  })}
-                                  <td className="border-border bg-card sticky right-0 z-10 border-l" />
                                 </tr>
                               )}
                             </Fragment>
