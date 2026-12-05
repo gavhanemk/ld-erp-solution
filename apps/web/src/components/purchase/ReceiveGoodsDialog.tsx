@@ -144,7 +144,7 @@ interface Alloc {
   key: string
   warehouseId: string
   received: string
-  /** The supplier's lot or batch, printed on the stickers. */
+  /** The row's material lot, given by the server on save (never typed), printed on the stickers. */
   lot?: string
   /** How it came packed: "5" bundles, split evenly — or each one's size typed. */
   packs?: string
@@ -538,6 +538,26 @@ function OverNote({ extra, unit, wellOver }: { extra: number; unit: string; well
   )
 }
 
+/**
+ * A row's lot number: never typed. The server gives it when the receipt is
+ * saved and never changes it (lib/lotNumber on the API): the receipt gets a
+ * lot, P015-G042-L001-26-27, and each material on it one under that,
+ * P015-G042-L001-01-26-27. A new row shows "Auto on save"; a saved one its lot.
+ */
+function LotNo({ lot, label }: { lot?: string; label: string }) {
+  return (
+    <input
+      className="form-input text-muted-foreground h-9 w-full cursor-default px-2 font-mono text-[11px]"
+      value={lot ?? ''}
+      readOnly
+      tabIndex={-1}
+      placeholder="Auto on save"
+      title={lot || 'Given automatically when the receipt is saved'}
+      aria-label={label}
+    />
+  )
+}
+
 /** A stable empty list, so a line with no rows yet does not defeat the memo below. */
 const NO_ALLOCS: Alloc[] = []
 
@@ -715,15 +735,7 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
               <QtyProblem className="text-right" text={qtyRules.placesProblem(alloc.received, typedIn(line, alloc))} />
             </td>
             <td>
-              <input
-                className="form-input h-9"
-                value={alloc.lot ?? ''}
-                onChange={(e) => setAlloc(line.id, alloc.key, { lot: e.target.value })}
-                disabled={done}
-                maxLength={50}
-                placeholder="Lot"
-                aria-label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`}
-              />
+              <LotNo lot={alloc.lot} label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`} />
             </td>
             <td>
               <PackedAs line={line} alloc={alloc} disabled={done} onChange={(patch) => setAlloc(line.id, alloc.key, patch)} />
@@ -934,15 +946,7 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
               </div>
               <div className="space-y-1">
                 <label className={fieldLabel}>Lot no</label>
-                <input
-                  className="form-input h-9 w-full"
-                  value={alloc.lot ?? ''}
-                  onChange={(e) => setAlloc(line.id, alloc.key, { lot: e.target.value })}
-                  disabled={done}
-                  maxLength={50}
-                  placeholder="Lot"
-                  aria-label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`}
-                />
+                <LotNo lot={alloc.lot} label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`} />
               </div>
             </div>
             <div className="space-y-1">
@@ -1708,7 +1712,7 @@ export function ReceiveGoodsDialog({
           // In the order's pack, or loose in pieces; the server turns it into pieces.
           receivedQty: num(alloc.received),
           ...(line.uomId ? { inStockUnit: !!alloc.loose } : {}),
-          batchNumber: text(alloc.lot ?? ''),
+          // No lot sent: the server numbers each lot itself (lib/lotNumber).
           ...(packQtys.length
             ? {
                 packType,
@@ -2268,13 +2272,14 @@ export function ReceiveGoodsDialog({
                 {/* Nine now: the lot and how it came packed, for its stickers. */}
                 <table className="data-table table-compact w-full min-w-[1180px] table-fixed">
                   <colgroup>
-                    <col style={{ width: '22%' }} />
+                    <col style={{ width: '19%' }} />
                     <col style={{ width: '8%' }} />
                     <col style={{ width: '8%' }} />
                     <col style={{ width: '8%' }} />
                     <col style={{ width: '10%' }} />
-                    <col style={{ width: '9%' }} />
-                    <col style={{ width: '17%' }} />
+                    {/* Wide enough for a material lot: P018-G042-L001-01-26-27. */}
+                    <col style={{ width: '15%' }} />
+                    <col style={{ width: '14%' }} />
                     <col style={{ width: '14%' }} />
                     <col style={{ width: '4%' }} />
                   </colgroup>
