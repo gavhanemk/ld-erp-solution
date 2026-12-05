@@ -1,6 +1,6 @@
 'use client'
 
-import { Suspense, useEffect, useRef, useState } from 'react'
+import { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { PrintToolbar } from '@/components/print/PrintSheet'
@@ -97,11 +97,12 @@ const shortDay = (d: string) => new Date(d).toLocaleDateString('en-GB', { day: '
 // `barMin` is as short as the bars may get to leave the lines above room
 // (5 Dec 2026: the GRN line was being cut off), and `hri` the size of the
 // code printed under them, as on any retail barcode.
-type Dim = { qr: string; qrBoth: string; bar: string; barOnly: string; barMin: string; hri: string; id: string; tag: string; item: string; code: string; qty: string; unit: string; line: string; foot: string | null; gap: string }
+// `band` and `lot`: the words and the lot in a customer's band, the same size whatever the kind's font setting, so the lot always fits.
+type Dim = { qr: string; qrBoth: string; bar: string; barOnly: string; barMin: string; hri: string; id: string; tag: string; band: string; lot: string; item: string; code: string; qty: string; unit: string; line: string; foot: string | null; gap: string }
 const DIM: Record<Exclude<Layout, 'custom'>, Dim> = {
-  sheet: { qr: '23mm', qrBoth: '18mm', bar: '5.5mm', barOnly: '7mm', barMin: '4mm', hri: '6pt', id: '10.5pt', tag: '6pt', item: '8pt', code: '6.3pt', qty: '15pt', unit: '8pt', line: '6pt', foot: '5.5pt', gap: '2mm' },
-  roll: { qr: '33mm', qrBoth: '22mm', bar: '7mm', barOnly: '11mm', barMin: '5mm', hri: '7.5pt', id: '14pt', tag: '7.5pt', item: '10.5pt', code: '7.8pt', qty: '22pt', unit: '10pt', line: '7.4pt', foot: '7pt', gap: '3mm' },
-  small: { qr: '15.5mm', qrBoth: '11.5mm', bar: '4.5mm', barOnly: '6mm', barMin: '3mm', hri: '5pt', id: '8.5pt', tag: '5pt', item: '6.6pt', code: '5.4pt', qty: '11pt', unit: '6.4pt', line: '5.3pt', foot: null, gap: '1.5mm' },
+  sheet: { qr: '23mm', qrBoth: '18mm', bar: '5.5mm', barOnly: '7mm', barMin: '4mm', hri: '6pt', id: '10.5pt', tag: '6pt', band: '6pt', lot: '7pt', item: '8pt', code: '6.3pt', qty: '15pt', unit: '8pt', line: '6pt', foot: '5.5pt', gap: '2mm' },
+  roll: { qr: '33mm', qrBoth: '22mm', bar: '7mm', barOnly: '11mm', barMin: '5mm', hri: '7.5pt', id: '14pt', tag: '7.5pt', band: '7.5pt', lot: '8pt', item: '10.5pt', code: '7.8pt', qty: '22pt', unit: '10pt', line: '7.4pt', foot: '7pt', gap: '3mm' },
+  small: { qr: '15.5mm', qrBoth: '11.5mm', bar: '4.5mm', barOnly: '6mm', barMin: '3mm', hri: '5pt', id: '8.5pt', tag: '5pt', band: '4.5pt', lot: '6pt', item: '6.6pt', code: '5.4pt', qty: '11pt', unit: '6.4pt', line: '5.3pt', foot: null, gap: '1.5mm' },
 }
 
 /**
@@ -109,19 +110,61 @@ const DIM: Record<Exclude<Layout, 'custom'>, Dim> = {
  * ("PK-0175"), so it can be read and typed when it cannot be scanned. The bars
  * are as tall as the layout allows and give up height, down to `barMin`,
  * before any line above them is cut off.
+ *
+ * `first` (a customer's sticker, 5 Dec 2026): the bars give up their height
+ * well before the lines above give up any of theirs, and only then do those
+ * lines give way, so the black bands above never push the bars off the bottom.
+ * `noCode`: the code under the bars left off, the last room a sticker gives up;
+ * its header carries the same number.
  */
-function BarStrip({ text, height, d }: { text: string; height: string; d: Dim }) {
-  const hri = `${d.hri} * 1.15 + 0.5mm`
+function BarStrip({ text, height, d, first, noCode }: { text: string; height: string; d: Dim; first?: boolean; noCode?: boolean }) {
+  const hri = noCode ? '0mm' : `${d.hri} * 1.15 + 0.5mm`
   return (
-    <div className="pk-bar" style={{ flex: `0 1 calc(${height} + ${hri})`, minHeight: `calc(${d.barMin} + ${hri})` }}>
+    <div className="pk-bar" style={{ flex: `0 ${first ? 1000 : 1} calc(${height} + ${hri})`, minHeight: `calc(${d.barMin} + ${hri})` }}>
       <div className="pk-bars">
         <Code128 text={text} />
       </div>
-      <div className="pk-hri" style={{ fontSize: d.hri }}>
-        {text}
-      </div>
+      {!noCode && (
+        <div className="pk-hri" style={{ fontSize: d.hri }}>
+          {text}
+        </div>
+      )}
     </div>
   )
+}
+/** How many steps a sticker's lines give way, at most, to keep its quantity whole (see Sticker). */
+const GIVE_MOST = 6
+let inkCanvas: CanvasRenderingContext2D | null = null
+/**
+ * Where the figures of a one-line block of text end: its baseline, found from
+ * the font's own measures, and anything drawn below that. The block's box runs
+ * further down than the figures do, so its box alone would call a whole
+ * quantity cut.
+ */
+function inkOf(el: HTMLElement): { top: number; bottom: number } {
+  const r = el.getBoundingClientRect()
+  const cs = getComputedStyle(el)
+  inkCanvas ??= document.createElement('canvas').getContext('2d')
+  if (!inkCanvas) return { top: r.top, bottom: r.bottom }
+  inkCanvas.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+  const m = inkCanvas.measureText(el.textContent ?? '')
+  const up = m.fontBoundingBoxAscent
+  const down = m.fontBoundingBoxDescent
+  if (!Number.isFinite(up) || !Number.isFinite(down)) return { top: r.top, bottom: r.bottom }
+  const base = r.top + (r.height - (up + down)) / 2 + up
+  return { top: base - Math.max(0, m.actualBoundingBoxAscent), bottom: base + Math.max(0, m.actualBoundingBoxDescent) }
+}
+const inkBottom = (el: HTMLElement) => inkOf(el).bottom
+/**
+ * Whether anything on a sticker runs past its edge, where the print is cut
+ * off: the barcode, or the code under it, pushed down by the lines above
+ * (5 Dec 2026). Into the sticker's margin is still printed, so that is no cut.
+ */
+function cutAtFoot(el: HTMLElement): boolean {
+  const edge = el.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(el).borderBottomWidth) || 0)
+  let low = 0
+  for (const c of Array.from(el.children)) low = Math.max(low, c.getBoundingClientRect().bottom)
+  return low > edge + 0.5
 }
 /** A custom size takes the design of the nearest of the three. */
 const nearest = (w: number, h: number): Exclude<Layout, 'custom'> => (w * h >= 2900 ? 'roll' : w * h >= 1600 ? 'sheet' : 'small')
@@ -158,9 +201,14 @@ function Sticker({
 }) {
   const base = layout === 'custom' ? nearest(custom.w, custom.h) : layout
   const d = scaled(DIM[base], FONT[t?.font ?? 'M'])
-  const codes: Exclude<Codes, 'kind'> = chosen === 'kind' ? FROM_TEMPLATE[t?.codes ?? 'both'] : chosen
-  const roll = p.packType === 'ROLL'
   const tight = base === 'small'
+  const picked: Exclude<Codes, 'kind'> = chosen === 'kind' ? FROM_TEMPLATE[t?.codes ?? 'both'] : chosen
+  // A customer's material on the 50 × 25 label: its black band leaves no height
+  // for a QR beside the barcode, so the barcode alone is printed (5 Dec 2026),
+  // at the height it has beside a QR, so the quantity keeps its room.
+  const barInstead = tight && !!p.owner && picked === 'both'
+  const codes: Exclude<Codes, 'kind'> = barInstead ? 'bar' : picked
+  const roll = p.packType === 'ROLL'
   const qrSize = codes === 'both' ? d.qrBoth : d.qr
   // A fabric's design and colour, a thread's colour: the store picks the roll
   // or box by them, and same-name fabrics differ only there (27 Nov 2026).
@@ -174,11 +222,60 @@ function Sticker({
   // With a barcode along the bottom there is less height: one line of name
   // where the sticker is wide enough.
   const nameLines = fit || tight || codes === 'bar' || (layout === 'sheet' && codes === 'both') ? 1 : 2
+  // The quantity is never pushed off the sticker (5 Dec 2026): when it would be
+  // (two black bands and large type on a carton), the lines above it give way,
+  // least needed first, until it shows whole: the item code line, then the
+  // name's second line, then the colour line; last, the quantity moves up beside
+  // the name; and on a label with no height left even for that, the barcode
+  // drops to the height it has beside a QR, and the code printed under the
+  // bars is left off (the header carries it). A sticker that fits is drawn
+  // exactly as before. The same steps keep the barcode and the code under it
+  // on the sticker, where the bars, already as short as they go, would
+  // otherwise be pushed off its bottom edge.
+  const fitKey = `${layout}|${codes}|${t?.font ?? 'M'}|${custom.w}x${custom.h}`
+  const [room, setRoom] = useState({ key: fitKey, give: 0, hideLast: false })
+  const give = room.key === fitKey ? room.give : 0
+  const hideLast = room.key === fitKey && room.hideLast
+  const rootRef = useRef<HTMLDivElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const qtyRef = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    const body = bodyRef.current
+    const qty = qtyRef.current
+    if (!root || !body || !qty) return
+    const edge = body.getBoundingClientRect().bottom + 0.5
+    if (give < GIVE_MOST && (inkBottom(qty) > edge || cutAtFoot(root))) return setRoom({ key: fitKey, give: give + 1, hideLast: false })
+    // On a customer's sticker the lines give up height too (.pk-jw): its last line, the receipt's, is printed
+    // whole or not at all, never cut in half. The item code line, the least needed, makes room for it; no more.
+    const last = p.owner ? (body.querySelector('.pk-info')?.lastElementChild as HTMLElement | null | undefined) : null
+    const lastInk = last && !last.contains(qty) && !hideLast ? inkOf(last) : null
+    if (!lastInk || !(lastInk.top < edge - 1 && lastInk.bottom > edge)) return
+    setRoom(give < 1 ? { key: fitKey, give: 1, hideLast: false } : { key: fitKey, give, hideLast: true })
+  })
+  // Measured again once the sticker's font has loaded: the stand-in font measures differently.
+  useEffect(() => {
+    let live = true
+    document.fonts?.ready.then(() => live && setRoom({ key: fitKey, give: 0, hideLast: false }))
+    return () => {
+      live = false
+    }
+  }, [fitKey])
+  const lines = give >= 2 ? 1 : nameLines
+  const withShade = fit && give < 3
+  const besideName = give >= 4
+  const shortBar = give >= 5
+  const noCode = give >= 6
   const foot = codes === 'qr' && d.foot
   // What the kind is set to show (Stickers → Sticker settings); everything when not set.
   const codeLine = [shows(t, 'itemCode') ? p.itemCode : null, shows(t, 'style') && p.styleNo ? `Style ${p.styleNo}` : null].filter(Boolean).join(' · ')
+  // A customer's material carries its lot in the black band at the top (5 Dec
+  // 2026): always printed, on every size, ahead of the customer's name, which
+  // gives way first; on the 50 × 25 label the name moves to the header. Not
+  // again lower down. Our own stock has no band.
+  const bandLot = p.owner && p.lotNo && shows(t, 'lot') ? p.lotNo : null
   const lotLine = [
-    shows(t, 'lot') ? (p.lotNo ? `Lot ${p.lotNo}` : roll ? 'No lot' : null) : null,
+    shows(t, 'lot') && !bandLot ? (p.lotNo ? `Lot ${p.lotNo}` : roll ? 'No lot' : null) : null,
     shows(t, 'challan') && p.challanNo ? `Ch ${p.challanNo}` : null,
     shows(t, 'rack') && p.rack ? `Rack ${p.rack}` : null,
   ]
@@ -192,18 +289,43 @@ function Sticker({
   const note = shows(t, 'notes') ? p.note : null
   // A customer's material says so across the top, so it is never taken for ours.
   const where = shows(t, 'store') ? p.store : ''
+  const qtyBox = (
+    <div className="pk-qty" style={fit || besideName ? { margin: 0 } : undefined}>
+      <span ref={qtyRef} style={{ fontSize: d.qty, fontWeight: 800, lineHeight: 1 }}>
+        {roll ? p.qty.toFixed(2) : qtyText(p.qty)}
+      </span>
+      <span style={{ fontSize: d.unit, fontWeight: 700 }}>{p.unit}</span>
+      {/* What is inside: "1 box · 144 pcs". */}
+      {p.content && shows(t, 'contents') && (
+        <span style={{ fontSize: d.unit, fontWeight: 700, whiteSpace: 'nowrap' }}>
+          · {qtyText(p.content.qty)} {p.content.unit}
+        </span>
+      )}
+    </div>
+  )
   return (
-    <div className="sticker pk">
+    <div ref={rootRef} className={`sticker pk${p.owner ? ' pk-jw' : ''}${hideLast ? ' pk-lastoff' : ''}`} data-give={give || undefined}>
       {p.held && (
         <div className="pk-cust" style={{ fontSize: d.tag, fontWeight: 800, letterSpacing: '0.04em' }}>
           HOLD — REJECTED, DO NOT ISSUE
         </div>
       )}
-      {p.owner && (
-        <div className="pk-cust" style={{ fontSize: d.tag }}>
-          Job Work In · {p.owner}
-        </div>
-      )}
+      {p.owner &&
+        (bandLot ? (
+          // The lot never gives way; the customer's name does first, then "Job Work In".
+          // On the 50 × 25 label the name goes in the header instead.
+          <div className="pk-cust pk-cust-lot" style={{ fontSize: d.band }}>
+            <span className="pk-band-jw">Job Work In ·</span>
+            <span className="pk-band-lot" style={{ fontSize: d.lot }}>
+              Lot {bandLot}
+            </span>
+            {!tight && <span className="pk-band-who">· {p.owner}</span>}
+          </div>
+        ) : (
+          <div className="pk-cust" style={{ fontSize: d.tag }}>
+            Job Work In · {p.owner}
+          </div>
+        ))}
       <div className="pk-head">
         {t?.logo && logo && (
           // eslint-disable-next-line @next/next/no-img-element
@@ -215,42 +337,46 @@ function Sticker({
             {where}
           </span>
         )}
+        {tight && bandLot && (
+          // The 50 × 25 band has room only for the lot: the customer's name sits
+          // here, in the middle of the header, shortened to fit (5 Dec 2026).
+          <span className="pk-who" style={{ fontSize: d.tag }}>
+            {p.owner}
+          </span>
+        )}
         <span className="pk-tag" style={{ fontSize: d.tag }}>
           {(p.packType === 'OTHER' && p.packUnit ? p.packUnit : packLabel(p.packType)).toUpperCase()}
           {p.seq && shows(t, 'packNo') ? ` ${p.seq.n}/${p.seq.of}` : ''}
         </span>
       </div>
-      <div className="pk-body" style={{ gap: d.gap }}>
+      <div ref={bodyRef} className="pk-body" style={{ gap: d.gap }}>
         {codes !== 'bar' && (
-          <div className="pk-qr" style={{ width: qrSize }}>
-            <QrCode text={p.code} size={qrSize} />
+          // A customer's sticker has its band above: the QR fits the height left rather than being cut.
+          <div className="pk-qr" style={p.owner ? { height: '100%', maxHeight: qrSize, aspectRatio: '1 / 1' } : { width: qrSize }}>
+            <QrCode text={p.code} size={p.owner ? '100%' : qrSize} />
           </div>
         )}
         <div className="pk-info">
-          {fit ? (
+          {besideName ? (
+            <div className="pk-nameqty">
+              <div className="pk-item" style={{ fontSize: d.item, WebkitLineClamp: 1 }}>{p.item}</div>
+              {qtyBox}
+            </div>
+          ) : withShade ? (
             <div>
-              <div className="pk-item" style={{ fontSize: d.item, WebkitLineClamp: nameLines }}>{p.item}</div>
+              <div className="pk-item" style={{ fontSize: d.item, WebkitLineClamp: lines }}>{p.item}</div>
               <div style={{ fontSize: d.line, fontWeight: 600, lineHeight: lh, ...clip }}>{shade}</div>
             </div>
           ) : (
-            <div className="pk-item" style={{ fontSize: d.item, WebkitLineClamp: nameLines }}>{p.item}</div>
+            <div className="pk-item" style={{ fontSize: d.item, WebkitLineClamp: lines }}>{p.item}</div>
           )}
-          {!tight && <div style={{ fontSize: d.code, fontFamily: 'ui-monospace, monospace', lineHeight: lh, ...clip }}>{codeLine}</div>}
-          <div className="pk-qty" style={fit ? { margin: 0 } : undefined}>
-            <span style={{ fontSize: d.qty, fontWeight: 800, lineHeight: 1 }}>{roll ? p.qty.toFixed(2) : qtyText(p.qty)}</span>
-            <span style={{ fontSize: d.unit, fontWeight: 700 }}>{p.unit}</span>
-            {/* What is inside: "1 box · 144 pcs". */}
-            {p.content && shows(t, 'contents') && (
-              <span style={{ fontSize: d.unit, fontWeight: 700, whiteSpace: 'nowrap' }}>
-                · {qtyText(p.content.qty)} {p.content.unit}
-              </span>
-            )}
-          </div>
+          {!tight && give < 1 && <div style={{ fontSize: d.code, fontFamily: 'ui-monospace, monospace', lineHeight: lh, ...clip }}>{codeLine}</div>}
+          {!besideName && qtyBox}
           {tight ? (
             // Room for one line: the lot first, as it is what a roll is picked by,
             // then its design and colour; the document gives way first.
             <div style={{ fontSize: d.line, ...clip }}>
-              {p.lotNo && shows(t, 'lot') ? <b>Lot {p.lotNo} · </b> : null}
+              {p.lotNo && shows(t, 'lot') && !bandLot ? <b>Lot {p.lotNo} · </b> : null}
               {shade ? `${shade}${shows(t, 'document') ? ' · ' : ''}` : null}
               {shows(t, 'document') ? (p.grnNumber ?? day(p.date)) : null}
             </div>
@@ -268,7 +394,7 @@ function Sticker({
           )}
         </div>
       </div>
-      {codes !== 'qr' && <BarStrip text={p.code} height={codes === 'bar' ? d.barOnly : d.bar} d={d} />}
+      {codes !== 'qr' && <BarStrip text={p.code} height={codes === 'bar' && !barInstead && !shortBar ? d.barOnly : d.bar} d={d} first={!!p.owner} noCode={noCode} />}
       {foot && (
         <div className="pk-foot" style={{ fontSize: foot }}>
           {/* Who sent it, when it came from a supplier: every sticker is ours anyway. */}
@@ -502,15 +628,29 @@ function Stickers() {
         .pk-cust { flex-shrink: 0; background: #000; color: #fff; font-weight: 800; letter-spacing: .06em; text-transform: uppercase;
                    line-height: 1.3; padding: 0.2mm 1mm; margin-bottom: 0.7mm; border-radius: 0.5mm;
                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .pk-cust-lot { display: flex; align-items: center; gap: 0.35em; letter-spacing: .02em; padding-left: 0.8mm; padding-right: 0.8mm; text-overflow: clip;
+                       line-height: 1.1; /* capitals only: the band stays as tall as it was before the lot went in, so the lines below keep their room */ }
+        .pk-band-jw { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+        .pk-band-lot { flex: none; }
+        .pk-band-who { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
         .pk-tag { border: 0.25mm solid #000; border-radius: 0.6mm; padding: 0.2mm 0.8mm; font-weight: 700; letter-spacing: .06em; line-height: 1.2; }
         /* Grows into spare height; gives up height only once the bars below are as short as they go. */
         .pk-body { display: flex; flex: 1 0.01 auto; min-height: 0; align-items: center; overflow: hidden; }
+        /* A customer's sticker, under its black bands: the lines give up height once the bars are as short as they go
+           (a shrink below 1 would give up almost none of it, and the bars would be pushed off the bottom). */
+        .pk-jw .pk-body { flex: 1 1 auto; }
+        /* Its last line left off where it would be cut in half (see Sticker). */
+        .pk-lastoff .pk-info > :last-child { visibility: hidden; }
         .pk-qr { flex-shrink: 0; }
         .pk-info { min-width: 0; max-height: 100%; flex: 1; display: flex; flex-direction: column; justify-content: safe center; gap: 0.3mm; }
         .pk-info > * { flex-shrink: 0; }
         .pk-where { flex: 1; min-width: 0; text-align: right; color: #333; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .pk-who { flex: 1; min-width: 0; text-align: center; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .pk-item { font-weight: 700; line-height: 1.22; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
         .pk-qty { display: flex; align-items: baseline; gap: 1mm; margin: 0.3mm 0; }
+        .pk-nameqty { display: flex; align-items: baseline; gap: 1.5mm; min-width: 0; }
+        .pk-nameqty .pk-item { flex: 1; min-width: 0; }
+        .pk-nameqty .pk-qty { flex: none; }
         .pk-bar { display: flex; flex-direction: column; margin-top: 0.6mm; }
         .pk-bars { flex: 1 1 0; min-height: 0; }
         .pk-hri { flex-shrink: 0; margin-top: 0.5mm; text-align: center; line-height: 1.15; font-weight: 700;

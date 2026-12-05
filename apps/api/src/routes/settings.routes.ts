@@ -767,6 +767,8 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   RV: 'Receipt voucher',
   CV: 'Contra voucher',
   JV: 'Journal voucher',
+  // A Job Work In receipt's lot; its materials -01, -02 and their rolls under it (5 Dec 2026).
+  JWLOT: 'Lot number (Job Work In)',
 }
 
 /**

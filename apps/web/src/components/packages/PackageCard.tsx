@@ -635,7 +635,15 @@ function MorePanel({
         <div className="flex flex-wrap items-end gap-2">
           <label className="space-y-1 text-sm">
             <span className="form-label">Lot / roll no.</span>
-            <input className="form-input w-40" value={lot} maxLength={60} onChange={(e) => setLot(e.target.value)} aria-label="Lot" />
+            <input
+              className={`form-input ${pkg.lotLocked ? 'w-56 bg-muted font-mono text-xs' : 'w-40'}`}
+              value={lot}
+              maxLength={60}
+              onChange={(e) => setLot(e.target.value)}
+              readOnly={pkg.lotLocked}
+              title={pkg.lotLocked ? 'Given when it was received on Job Work In. It does not change.' : undefined}
+              aria-label="Lot"
+            />
           </label>
           <label className="space-y-1 text-sm">
             <span className="form-label">Package</span>

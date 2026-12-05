@@ -1,7 +1,8 @@
 'use client'
 
 import { ActiveBadge, MasterTable, type Column } from '@/components/masters/MasterTable'
-import type { FormField } from '@/components/masters/MasterFormDialog'
+// The form is shared with forms that add a store on the spot (Job Work In's Location).
+import { WAREHOUSE_KIND_LABEL as KIND_LABEL, samplingOn, warehouseFormFields as formFields } from '@/components/masters/warehouseFormFields'
 
 interface Warehouse {
   id: string
@@ -16,24 +17,6 @@ interface Warehouse {
   /** Set on a process's own floor. */
   departmentId?: string | null
 }
-
-/** What kind of place a store is: its stock is counted under this status. */
-const KIND_LABEL: Record<string, string> = {
-  GENERAL: 'General store',
-  RAW_MATERIAL: 'Raw material',
-  WIP: 'Work in progress (process floor)',
-  FINISHED_GOODS: 'Finished goods',
-  QC_HOLD: 'Held for QC',
-  REJECTED: 'Rejected',
-  SCRAP: 'Scrap',
-  JOB_WORK: 'At a job worker',
-  TRANSIT: 'In transit',
-  SAMPLE: 'Samples',
-}
-
-
-/** A sample store is offered only where sampling is switched on. */
-const samplingOn = process.env.NEXT_PUBLIC_SAMPLING_ENABLED === 'true'
 
 const columns: Column<Warehouse>[] = [
   { key: 'code', header: 'Code', sortable: true, className: 'font-mono text-xs text-teal-400' },
@@ -67,40 +50,6 @@ const columns: Column<Warehouse>[] = [
     render: (w) => <span className="text-xs">{KIND_LABEL[w.kind ?? 'GENERAL'] ?? w.kind}</span>,
   },
   { key: 'isActive', header: 'Status', render: (w) => <ActiveBadge isActive={w.isActive} /> },
-]
-
-// companyId is filled in by the API — there is only one company per install.
-const formFields: FormField[] = [
-  { name: 'code', label: 'Warehouse Code', generated: true },
-  { name: 'name', label: 'Warehouse Name', required: true, placeholder: 'Fabric Store' },
-  { name: 'address', label: 'Address', type: 'textarea', span: 2 },
-  {
-    name: 'kind',
-    label: 'Kind of store',
-    type: 'select',
-    // A sample store is set by what it holds; a process floor is always work in progress.
-    options: Object.entries(KIND_LABEL)
-      .filter(([value]) => value !== 'SAMPLE' && value !== 'WIP')
-      .map(([value, label]) => ({ value, label })),
-    valueForNew: 'GENERAL',
-    showIf: (v) => !v.departmentId && v.purpose !== 'SAMPLING',
-    help: 'What its stock counts as in the stock reports: rejected and scrap stock is never offered as available. The store stays one place for every brand.',
-  },
-  ...(samplingOn
-    ? [
-        {
-          name: 'purpose',
-          label: 'What it holds',
-          type: 'select',
-          options: [
-            { value: 'GENERAL', label: 'Bulk stock' },
-            { value: 'SAMPLING', label: 'Sample material (a sample store)' },
-          ],
-          help: 'A sample store keeps what is bought for samples apart: only sample purchases are received into it and only Sampling issues from it. A store can change over only while it is empty.',
-        } as FormField,
-      ]
-    : []),
-  { name: 'isActive', label: 'Active', type: 'checkbox', placeholder: 'Available for stock movements' },
 ]
 
 export default function WarehousesPage() {

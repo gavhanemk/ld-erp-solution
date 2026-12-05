@@ -404,6 +404,9 @@ export async function seedCore(prisma: PrismaClient) {
     { docType: 'JWR', prefix: 'JWR' },
     // A customer's own material going back to them unworked.
     { docType: 'CMR', prefix: 'CMR' },
+    // A Job Work In receipt's own lot (5 Dec 2026): JWLOT-2627-00001, its
+    // materials -01, -02 under it. A new run each year; not purchase's LOT.
+    { docType: 'JWLOT', prefix: 'JWLOT', padding: 5 },
     // Packed garments into the finished-goods store, quotations to buyers, and
     // the buyer's payment in. Each was numbered from a series nothing set up.
     { docType: 'FGR', prefix: 'FGR' },
@@ -454,7 +457,7 @@ export async function seedCore(prisma: PrismaClient) {
         companyId: company.id,
         separator: '-',
         lastNumber: 0,
-        padding: 4,
+        padding: s.padding ?? 4,
       },
     })
   }

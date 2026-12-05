@@ -28,19 +28,18 @@ import {
 } from 'lucide-react'
 import { ITEM_GROUP_TYPES } from '@ld-erp/shared'
 import { api, ApiError, can, currentUser, masterResource, type Paginated } from '@/lib/api'
-import { createUomFrom, packUnitOptions } from '@/components/masters/uomFormFields'
 import { isAdminRole } from '@/lib/access'
 import { cn } from '@/lib/utils'
 import { ActiveBadge } from '@/components/masters/MasterTable'
-import { MasterFormDialog, type FormField } from '@/components/masters/MasterFormDialog'
+import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
+// The sub-category form is shared with forms that add one on the spot (Job Work In's Sub-category).
+import { subCategoryFormFields as categoryFields } from '@/components/masters/categoryFormFields'
 import { CategoryParametersDialog } from '@/components/masters/CategoryParametersDialog'
 import { DeleteDialog } from '@/components/masters/DeleteDialog'
 import { ImportCategoriesDialog } from '@/components/masters/ImportCategoriesDialog'
 import { ITEM_TYPE_LABEL, itemFormFields } from '@/components/masters/itemFormFields'
 import { withVariantPicker } from '@/components/masters/variantField'
 import { SmartSelect } from '@/components/ui/SmartSelect'
-import { processOrChosen } from '@/components/masters/processDepartments'
-import { createHsnFrom } from '@/components/masters/hsnFormFields'
 
 /**
  * Item categories: the three categories — Raw Materials, Semi-Finished Goods
@@ -120,70 +119,6 @@ type Loaded = { rows: ItemRow[]; total: number } | 'loading' | { error: string }
 
 const rate = (n: number) =>
   `₹${n.toLocaleString('en-IN', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 })}`
-
-/** The sub-category form: the category it goes under, its name, its process, how its stock is stickered. */
-const categoryFields: FormField[] = [
-  {
-    name: 'parentId',
-    label: 'Category',
-    type: 'select',
-    required: true,
-    span: 2,
-    optionsFrom: { resource: 'item-categories', filter: (row) => !row.parentId && row.itemGroup !== 'EXPENSES' },
-    help: 'Raw Materials, Semi-Finished Goods or Finished Goods.',
-  },
-  {
-    name: 'name',
-    label: 'Subcategory name',
-    required: true,
-    span: 2,
-    help: 'For example Fabric under Raw Materials, or Shirts under Finished Goods.',
-  },
-  {
-    name: 'departmentId',
-    label: 'Process',
-    type: 'select',
-    // Processes only — not Accounts, HR & Admin or Store.
-    optionsFrom: { resource: 'departments', filter: processOrChosen('departmentId') },
-    span: 2,
-    help: 'The process that normally uses what is filed here. A new item in it starts with this.',
-  },
-  // Stock of these items is labelled with QR stickers and issued by scanning.
-  {
-    name: 'trackPackages',
-    label: 'Track by package',
-    type: 'checkbox',
-    checkedForNew: true,
-    placeholder: 'QR sticker on each package',
-    help: 'Stickers are made after every inward of items filed here.',
-  },
-  // From Units of Measure, with "Add new unit"; kept by the unit's name.
-  {
-    name: 'packUnit',
-    label: 'Usual package',
-    type: 'select',
-    optionsFrom: packUnitOptions,
-    createFrom: createUomFrom,
-    showIf: (v) => Boolean(v.trackPackages),
-    help: 'What one package of these items usually is. It can be changed when the stickers are made.',
-  },
-  {
-    name: 'hsnCode',
-    label: 'HSN Code',
-    placeholder: '52081200',
-    // Offered from the HSN list as you type, with each code's GST beside it.
-    suggestFrom: {
-      resource: 'hsn-codes',
-      valueKey: 'code',
-      label: (r) => `${String(r.description ?? '')} · GST ${Number(r.gstRate)}%`,
-      notListed: (code) => `${code} is not in Masters → HSN / SAC Codes yet, so it carries no GST rate.`,
-    },
-    createFrom: createHsnFrom,
-    showIf: (v) => Boolean(v.parentId),
-    help: 'An item made under it from an opening stock sheet takes this code, and its GST from Masters → HSN / SAC Codes.',
-  },
-  { name: 'isActive', label: 'Active', type: 'checkbox', placeholder: 'Offered when filing an item' },
-]
 
 export default function ItemCategoriesPage() {
   return (

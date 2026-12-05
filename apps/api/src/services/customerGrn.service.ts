@@ -46,7 +46,7 @@ interface GrnForStock {
   customerId: string
   warehouseId: string
   receiptDate: Date
-  lines: Array<{ id: string; itemId: string; receivedQty: Prisma.Decimal | number; rejectedQty: Prisma.Decimal | number; batchNumber: string | null }>
+  lines: Array<{ id: string; itemId: string; receivedQty: Prisma.Decimal | number; rejectedQty: Prisma.Decimal | number; batchNumber: string | null; lotId?: string | null }>
 }
 
 /**
@@ -58,13 +58,23 @@ interface GrnForStock {
  * than the item's last movement is written just after it instead of refused.
  */
 export async function postGrnStock(tx: Prisma.TransactionClient, grn: GrnForStock, customerName: string, later: boolean) {
+  // Each material's lot (JWLOT-2627-00001-02, 5 Dec 2026) is what the ledger rows
+  // carry as their lot, and so the stickers made from them. A receipt from
+  // before lots has none and keeps its own batch, as before.
+  const lotIds = grn.lines.map((l) => l.lotId).filter((x): x is string => !!x)
+  const lotOf = new Map(
+    lotIds.length ? (await tx.lot.findMany({ where: { id: { in: lotIds } }, select: { id: true, lotNumber: true } })).map((l) => [l.id, l.lotNumber]) : [],
+  )
   for (const line of grn.lines) {
     const received = Number(line.receivedQty)
     const rejected = Math.min(received, Number(line.rejectedQty))
     const accepted = round3(received - rejected)
+    const lot = line.lotId ? lotOf.get(line.lotId) : undefined
+    // A batch of their own (from an import) is kept in the note when the lot takes its place.
+    const theirs = lot && line.batchNumber ? ` (their batch ${line.batchNumber})` : ''
     const parts: Array<{ qty: number; grade: string; note: string }> = [
-      { qty: accepted, grade: 'A', note: `${grn.grnNumber}: ${customerName}` },
-      { qty: round3(rejected), grade: HELD, note: `${grn.grnNumber}: ${customerName} — rejected at receipt, held` },
+      { qty: accepted, grade: 'A', note: `${grn.grnNumber}: ${customerName}${theirs}` },
+      { qty: round3(rejected), grade: HELD, note: `${grn.grnNumber}: ${customerName}${theirs} — rejected at receipt, held` },
     ]
     for (const p of parts) {
       if (p.qty <= 0.0005) continue
@@ -80,7 +90,7 @@ export async function postGrnStock(tx: Prisma.TransactionClient, grn: GrnForStoc
         ownership: 'CUSTOMER_OWNED',
         ownerCustomerId: grn.customerId,
         grade: p.grade,
-        batchNumber: line.batchNumber,
+        batchNumber: lot ?? line.batchNumber,
         referenceType: 'CUSTOMER_GRN',
         referenceId: grn.id,
         transactionDate: grn.receiptDate,
@@ -102,6 +112,8 @@ export async function reverseGrnStock(tx: Prisma.TransactionClient, grn: { id: s
     where: { referenceId: grn.id, referenceType: { in: ['CUSTOMER_GRN', 'CUSTOMER_GRN_RELEASE'] } },
     _sum: { inQty: true, outQty: true },
   })
+  // Taken off as the lot it came in as (5 Dec 2026): a receipt holds each material once.
+  const lotOf = await lotsByItem(tx, grn.id)
   for (const r of left) {
     const qty = round3(Number(r._sum.inQty ?? 0) - Number(r._sum.outQty ?? 0))
     if (qty <= 0.0005) continue
@@ -114,6 +126,7 @@ export async function reverseGrnStock(tx: Prisma.TransactionClient, grn: { id: s
       ownership: 'CUSTOMER_OWNED',
       ownerCustomerId: grn.customerId,
       grade: r.grade,
+      batchNumber: lotOf.get(r.itemId) ?? null,
       referenceType: 'CUSTOMER_GRN_CANCELLED',
       referenceId: grn.id,
       transactionDate: new Date(),
@@ -126,6 +139,12 @@ export async function reverseGrnStock(tx: Prisma.TransactionClient, grn: { id: s
   }
 }
 
+/** Each material's lot on a receipt, by item (a receipt holds each item once); empty for one from before lots. */
+export async function lotsByItem(tx: Prisma.TransactionClient, grnId: string) {
+  const lines = await tx.customerGRNLine.findMany({ where: { grnId, lotId: { not: null } }, select: { itemId: true, lot: { select: { lotNumber: true } } } })
+  return new Map(lines.flatMap((l) => (l.lot ? [[l.itemId, l.lot.lotNumber] as const] : [])))
+}
+
 /**
  * Moves stock from one grade to the other in the same store: out of one, in
  * to the other at what it went out at. The rolls do not move — they stay on
@@ -134,7 +153,8 @@ export async function reverseGrnStock(tx: Prisma.TransactionClient, grn: { id: s
  */
 export async function regradeStock(
   tx: Prisma.TransactionClient,
-  a: StockSpot & { qty: number; from: string; to: string; referenceType: string; referenceId: string; notes: string },
+  /** `batchNumber`: the lot it is, written on both rows; none where it has none. */
+  a: StockSpot & { qty: number; from: string; to: string; referenceType: string; referenceId: string; notes: string; batchNumber?: string | null },
 ) {
   const out = await recordMovement(tx, {
     itemId: a.itemId,
@@ -145,6 +165,7 @@ export async function regradeStock(
     direction: 'OUT',
     qty: a.qty,
     grade: a.from,
+    batchNumber: a.batchNumber ?? null,
     referenceType: a.referenceType,
     referenceId: a.referenceId,
     transactionDate: new Date(),
@@ -164,6 +185,7 @@ export async function regradeStock(
     unitRate: out.unitRate,
     parts: out.parts,
     grade: a.to,
+    batchNumber: a.batchNumber ?? null,
     referenceType: a.referenceType,
     referenceId: a.referenceId,
     transactionDate: new Date(),
@@ -278,7 +300,9 @@ export async function releaseHeld(
     await tx.stockPackage.update({ where: { id: p.id }, data: { grade: 'A' } })
     await recordPackageMove(tx, { packageId: p.id, type: 'RELEASED', qty: 0, balanceAfter: p.qty, warehouseId: grn.warehouseId, referenceType: 'CUSTOMER_GRN', referenceId: grn.id, referenceNumber: grn.grnNumber, notes: reason, userId })
   }
-  await regradeStock(tx, { ...spot, qty, from: HELD, to: 'A', referenceType: 'CUSTOMER_GRN_RELEASE', referenceId: grn.id, notes })
+  // Released as the lot it is (5 Dec 2026).
+  const lot = (await tx.customerGRNLine.findUnique({ where: { id: line.id }, select: { lot: { select: { lotNumber: true } } } }))?.lot?.lotNumber ?? null
+  await regradeStock(tx, { ...spot, qty, from: HELD, to: 'A', referenceType: 'CUSTOMER_GRN_RELEASE', referenceId: grn.id, notes, batchNumber: lot })
   await tx.customerGRNLine.update({ where: { id: line.id }, data: { releasedQty: { increment: qty } } })
   return { released: qty, packages: taken.map((p) => p.code) }
 }

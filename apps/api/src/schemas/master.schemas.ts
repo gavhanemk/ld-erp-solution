@@ -1003,6 +1003,29 @@ const contractorFields = z.object({
 export const createContractorSchema = contractorFields
 export const updateContractorSchema = contractorFields.partial()
 
+/**
+ * A transporter (5 Dec 2026): who brings goods in, picked on Job Work In's
+ * Transport. Its GSTIN, or the transporter ID an e-way bill asks for when it
+ * is not registered (TRANSIN): 15 letters and digits either way.
+ */
+const transporterFields = z.object({
+  // Left out on a new record: the server makes one up (TRN-001).
+  code: code.optional(),
+  name,
+  gstin: tidyIdentifier(
+    z
+      .string()
+      .length(15, 'A GSTIN or transporter ID is exactly 15 characters — count what you have typed')
+      .regex(/^[0-9A-Z]{15}$/, 'A GSTIN or transporter ID is letters and digits only'),
+  ),
+  contactPerson: z.string().max(120).optional().nullable(),
+  phone,
+  notes: optionalText,
+  isActive,
+})
+export const createTransporterSchema = transporterFields
+export const updateTransporterSchema = transporterFields.partial()
+
 const brokerFields = z.object({
   // Left out on a new record: the server makes one up. Still validated when
   // somebody does supply one, so an imported code cannot be malformed.

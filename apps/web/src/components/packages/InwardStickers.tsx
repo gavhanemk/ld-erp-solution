@@ -40,6 +40,8 @@ export interface LabelTarget extends ShadeFields {
   owner?: string | null
   grnLineId?: string | null
   lotNo?: string | null
+  /** The lot was given at Job Work In receiving: shown, not edited. */
+  lotLocked?: boolean
   packType: string
   /** What one sticker usually holds: the item's own setting, or 1 for a roll or box. */
   perPack?: number | null
@@ -371,11 +373,13 @@ export function InwardStickers({
                   )}
                   <div className="flex flex-wrap items-end gap-3">
                     <label className="block">
-                      <span className="form-label">Lot (optional)</span>
+                      <span className="form-label">{t.lotLocked ? 'Lot' : 'Lot (optional)'}</span>
                       <input
-                        className="form-input h-10 w-40"
+                        className={`form-input h-10 ${t.lotLocked ? 'w-56 bg-muted font-mono text-xs' : 'w-40'}`}
                         value={r.lotNo}
                         onChange={(e) => edit(t.key, { lotNo: e.target.value })}
+                        readOnly={t.lotLocked}
+                        title={t.lotLocked ? 'Given when it was received. It does not change.' : undefined}
                         maxLength={50}
                         aria-label={`Lot of ${t.item}`}
                       />

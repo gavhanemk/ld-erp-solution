@@ -139,6 +139,8 @@ export interface PackageDetail {
   mergedFrom?: Array<{ id: string; code: string; initialQty: number | string }>
   /** Held: not issued until released. */
   held?: boolean
+  /** Its lot was given at Job Work In receiving: shown, not edited. */
+  lotLocked?: boolean
   /** The barcode it already carried when it came in: scanning it finds this package. */
   barcode?: string | null
   /** Printed, then changed: what changed, to print again. */

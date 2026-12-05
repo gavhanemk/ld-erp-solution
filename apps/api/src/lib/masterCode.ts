@@ -28,6 +28,7 @@ const PREFIX: Record<string, string> = {
   workstation: 'WS',
   item: 'ITM',
   contractor: 'CON',
+  transporter: 'TRN',
 }
 
 /**

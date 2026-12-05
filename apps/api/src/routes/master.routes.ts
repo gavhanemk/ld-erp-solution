@@ -68,6 +68,7 @@ import {
   createBomSchema,
   createBrandSchema,
   createBrokerSchema,
+  createTransporterSchema,
   createChargeTypeSchema,
   createCustomerSchema,
   createDepartmentSchema,
@@ -93,6 +94,7 @@ import {
   updateBomSchema,
   updateBrandSchema,
   updateBrokerSchema,
+  updateTransporterSchema,
   updateChargeTypeSchema,
   updateCompanySchema,
   updateCustomerSchema,
@@ -3139,6 +3141,29 @@ router.use(
       fileName: 'agents',
       build: (rows) => brokerImport.brokerWorkbook(rows, false),
     },
+  }),
+)
+
+/*
+ * Transporters (5 Dec 2026): who brings goods in, picked on Job Work In's
+ * Transport and added from there. A receipt keeps the one it names, so one
+ * named on any receipt is deactivated rather than deleted.
+ */
+router.use(
+  '/transporters',
+  crudRouter({
+    model: 'transporter',
+    module: MODULE,
+    entityType: 'Transporter',
+    createSchema: createTransporterSchema,
+    updateSchema: updateTransporterSchema,
+    // No two with the same name (ignoring capitals and spaces), nor the same GSTIN.
+    uniqueFields: ['name', 'gstin'],
+    searchFields: ['name', 'code', 'gstin', 'phone', 'contactPerson'],
+    sortableFields: ['name', 'code', 'createdAt'],
+    defaultSort: { field: 'name', order: 'asc' },
+    include: { _count: { select: { customerGrns: true } } },
+    permanentDelete: { customerGrns: { one: 'Job Work In receipt', many: 'Job Work In receipts', then: 'refuse' } },
   }),
 )
 
