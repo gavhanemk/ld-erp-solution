@@ -20,9 +20,13 @@ Delete an entry once its branch is merged and everybody has pulled.
   (`Machine wash 30°`), order kept; anything else kept; the same one twice
   kept once. Only styles still holding an old code are touched. Safe to run
   twice.
-**Order: deploy the code first, then migrate.** The code before this branch
-refuses names in a style's wash care; this branch's code reads the old codes
-as their names, so it runs fine before and after the migration.
+**Order: deploy the code first, then migrate straight after.** The code
+before this branch refuses names in a style's wash care; this branch's code
+reads the old codes as their names. Until the migration runs, the Wash care
+list is empty: the style form shows only the wash care a style already has,
+and a style saved then holds the names. Those still print their symbols and
+the migration leaves them as they are, but run it in the same sitting so
+nobody has to work with an empty list.
 **Status: not applied to the shared database.** Tested on the local test copy
 (`lderp_demo`): 14 rows added, styles mixing codes, names and a repeat came
 out as names in order with the repeat dropped, a second run changed nothing.

@@ -83,13 +83,27 @@ export const washCareName = (entry: string) => {
 /** Capitals and extra spaces ignored: "Do not  wring" and "DO NOT WRING" are one name. */
 export const washKey = (s: unknown) => String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
 
+// The 14 built-in names, by key, to their old codes.
+const BUILT_IN = new Map(Object.entries(OLD_WASH_CARE).map(([code, name]) => [washKey(name), code]))
+
+/**
+ * The symbol a built-in wash care always had, from its old code or its name
+ * (any capitals), or null. A style saved after the deploy but before the
+ * migration holds the names with no list yet to give their symbols.
+ */
+export const builtInSymbol = (entry: string): string | null => {
+  const t = String(entry ?? '').trim()
+  return isOldCode(t) ? t : (BUILT_IN.get(washKey(t)) ?? null)
+}
+
 /** One wash care as the tag prints it: its symbol, or its name as words. */
 export type WashLine = { label: string; symbol: string | null }
 
 /**
  * A style's wash care matched to the Wash care list, for printing: the list's
- * spelling and symbol; an old code not in the list keeps its own symbol (a
- * database not yet migrated); anything else prints as words. Once each.
+ * spelling and symbol; one of the 14 built in, not in the list (a database not
+ * yet migrated), its built-in spelling and symbol, as an old code or a name;
+ * anything else prints as words. Once each.
  */
 export function washCareLines(entries: string[], options: Array<{ label: string; behavesAs: string | null }>): WashLine[] {
   const byKey = new Map(options.map((o) => [washKey(o.label), o]))
@@ -102,7 +116,10 @@ export function washCareLines(entries: string[], options: Array<{ label: string;
     seen.add(key)
     const option = byKey.get(key)
     if (option) out.push({ label: option.label, symbol: isWashSymbol(option.behavesAs) ? option.behavesAs : null })
-    else out.push({ label: name, symbol: isOldCode(String(entry).trim()) ? String(entry).trim() : null })
+    else {
+      const builtIn = builtInSymbol(entry)
+      out.push(builtIn ? { label: OLD_WASH_CARE[builtIn], symbol: builtIn } : { label: name, symbol: null })
+    }
   }
   return out
 }

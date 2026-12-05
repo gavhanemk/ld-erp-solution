@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { Plus } from 'lucide-react'
-import { WASH_SYMBOLS, washCareName, washKey } from '@ld-erp/shared'
+import { WASH_SYMBOLS, builtInSymbol, washCareName, washKey } from '@ld-erp/shared'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { washCareFields } from '@/components/masters/washCareFields'
@@ -17,7 +17,8 @@ import { WashSymbol } from '@/components/packages/WashCare'
  *     new one; the style form keeps what was typed in it.
  *   - One switched off in the list shows only on a style that has it, marked.
  *   - A style from before may hold a name, or an old code (WASH_30), the list
- *     does not have: shown ticked, marked, and can be unticked.
+ *     does not have: shown ticked, marked, and can be unticked. One of the 14
+ *     built in (a database not yet migrated) shows its own symbol, unmarked.
  */
 
 interface Option {
@@ -89,7 +90,10 @@ export function WashCarePicker({ value, onChange }: { value: unknown; onChange: 
       <div className="flex flex-wrap gap-1.5" role="group" aria-label="Wash care" data-testid="wash-care-picker">
         {!options && !problem && <span className="text-muted-foreground text-xs">Loading wash care...</span>}
         {listed.map((o) => chip(o.id, o.label, tickedKeys.has(washKey(o.label)), o.behavesAs, o.isActive ? undefined : 'switched off'))}
-        {unlisted.map((t) => chip(`unlisted-${t}`, t, true, null, 'not in Wash care list'))}
+        {unlisted.map((t) => {
+          const builtIn = builtInSymbol(t)
+          return chip(`unlisted-${t}`, t, true, builtIn, builtIn ? undefined : 'not in Wash care list')
+        })}
         {options && mayAdd && (
           <button
             type="button"

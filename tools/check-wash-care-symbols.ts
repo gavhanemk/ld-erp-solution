@@ -4,7 +4,8 @@
  *   - 32 symbols, the 14 the retail tag has always had among them, in print order;
  *   - an old code (WASH_30) read as its name ("Machine wash 30°");
  *   - a style's names matched to the Wash care list for printing: the list's
- *     spelling and symbol, an old code's own symbol, or words;
+ *     spelling and symbol; one of the 14 built in, not in the list, its own
+ *     symbol (as an old code or a name); otherwise words;
  *   - each symbol printed once, in the standard order; no-symbol ones as words.
  *
  * From the repo root:  npx tsx tools/check-wash-care-symbols.ts
@@ -18,6 +19,7 @@ import {
   washCareLines,
   washCareName,
 } from '../packages/shared/src/washCare'
+import * as shared from '../packages/shared/src/washCare'
 
 let pass = 0
 let fail = 0
@@ -81,6 +83,25 @@ check(
   'a name the list does not have prints as words',
   same(washCareLines(['Unknown thing'], []), [{ label: 'Unknown thing', symbol: null }]),
   washCareLines(['Unknown thing'], []),
+)
+// A style saved after the deploy but before the migration: its codes became the built-in names.
+check(
+  'a built-in name with the list still empty prints its symbol, in the built-in spelling',
+  same(washCareLines(['Machine wash 30°', '  do NOT iron '], []), [
+    { label: 'Machine wash 30°', symbol: 'WASH_30' },
+    { label: 'Do not iron', symbol: 'NO_IRON' },
+  ]),
+  washCareLines(['Machine wash 30°', '  do NOT iron '], []),
+)
+check(
+  '…but a list option of that name wins, even with no symbol',
+  same(washCareLines(['Machine wash 30°'], [{ label: 'Machine wash 30°', behavesAs: null }]), [{ label: 'Machine wash 30°', symbol: null }]),
+  washCareLines(['Machine wash 30°'], [{ label: 'Machine wash 30°', behavesAs: null }]),
+)
+const builtInSymbol = (shared as Record<string, any>).builtInSymbol
+check(
+  'builtInSymbol: a built-in name or old code gives its symbol, anything else none',
+  typeof builtInSymbol === 'function' && builtInSymbol('  do NOT iron ') === 'NO_IRON' && builtInSymbol('WASH_30') === 'WASH_30' && builtInSymbol('Inside out') === null,
 )
 check(
   'the same wash care twice (old code and name) is one line',
