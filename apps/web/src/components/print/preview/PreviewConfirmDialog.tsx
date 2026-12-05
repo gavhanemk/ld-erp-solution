@@ -106,9 +106,11 @@ function PreviewWindow<T>({
 
   return createPortal(
     <div className="fixed inset-0 z-[70] flex items-stretch justify-center bg-black/70 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
+      {/* Solid, not the see-through glass card: over the dark veil a glass
+          card's white turns a dull grey (5 Dec 2026). */}
       <div
         ref={cardRef}
-        className="glass-card flex h-full w-full max-w-[920px] flex-col self-center overflow-hidden"
+        className="bg-card border-border flex h-full w-full max-w-[920px] flex-col self-center overflow-hidden rounded-xl border shadow-2xl"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -130,9 +132,9 @@ function PreviewWindow<T>({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <span className="hidden rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-700 sm:inline dark:text-amber-300">
-              Not saved yet
-            </span>
+            {/* badge-warning: amber-700 on the light theme. A `dark:` colour
+                would win there too — the page always carries `dark`. */}
+            <span className="badge-warning hidden whitespace-nowrap sm:inline-flex">Not saved yet</span>
             <button
               type="button"
               onClick={preview.back}
@@ -147,7 +149,7 @@ function PreviewWindow<T>({
         </div>
 
         {/* ── The sheet, on the print page's grey desk ── */}
-        <div className="relative min-h-0 flex-1 overflow-auto bg-[#5a5a5f] px-2 py-3 sm:px-5 sm:py-5">
+        <div className="preview-desk relative min-h-0 flex-1 overflow-auto px-2 py-3 sm:px-5 sm:py-5">
           {headerError ? (
             <Problem
               text={`The preview could not be prepared: ${headerError}`}
@@ -158,7 +160,7 @@ function PreviewWindow<T>({
               }
             />
           ) : !header ? (
-            <p className="flex items-center justify-center gap-2 py-16 text-sm text-white/85">
+            <p className="text-foreground/80 flex items-center justify-center gap-2 py-16 text-sm">
               <Loader2 size={16} className="animate-spin" /> Preparing the document…
             </p>
           ) : (
