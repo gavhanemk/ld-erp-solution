@@ -29,9 +29,12 @@ Two share a timestamp with migrations already on `main` and the shared
 database (`20261205100000_grn_lot_no`, `20261205140000_wash_care_master`).
 `prisma migrate deploy` applies them anyway, as it applies any migration not
 yet recorded; the local test database took these in mixed order.
-**Status: not yet applied to the shared database.** Apply with
-`prisma migrate deploy` from a clean copy of the branch, before merging.
-Tested on the local test database.
+**Status: applied to the shared database on 5 Dec 2026, before merging**
+(`prisma migrate deploy` from a clean copy of the branch; status after: up to
+date). Tables `transporters` and `lots` are there; JWLOT series for
+company-1, 2627, at 0. A before/after snapshot of every existing receipt,
+line, roll, number series, unit, item and customer was identical (new columns
+aside); the LOT series stays at 4. Tested first on the local test database.
 
 ---
 
