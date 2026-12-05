@@ -10,8 +10,8 @@ import { requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { ITEM_SHADE } from '../lib/fabric'
 import { assertNoVariantParents } from '../lib/variants'
-import { nextDocumentNumber } from '../lib/docNumber'
-import { reclaimDocumentNumber, releaseDocumentNumber, releasedNumber, shownNumber } from '../lib/numberSeries'
+import { nextDocumentNumber, seriesFor } from '../lib/docNumber'
+import { peekNextNumber, reclaimDocumentNumber, shownNumber, stepBackDocumentNumber } from '../lib/numberSeries'
 import { getPrintHeader } from '../lib/printData'
 import {
   MAX_FILES_PER_DOCUMENT,
@@ -401,6 +401,53 @@ router.get('/filter-options', requirePermission(MODULE, 'view'), async (_req, re
       items: items.map((i) => i.item),
       locations: locations.map((l) => l.location).filter(Boolean),
     },
+  })
+})
+
+/**
+ * The enquiries in the recycle bin, for Settings → Recycle bin (5 Dec 2026).
+ *
+ * Binned enquiries were kept but shown nowhere: the bin listed purchase orders
+ * only. Its own route, as the orders' is, so no list shows a binned enquiry by
+ * forgetting a flag. Declared before `/:id`, which would otherwise take it.
+ */
+router.get('/recycle-bin', requirePermission(MODULE, 'view'), async (_req, res) => {
+  const rows = await prisma.purchaseEnquiry.findMany({
+    where: { deletedAt: { not: null } },
+    orderBy: { deletedAt: 'desc' },
+    take: 200,
+    select: {
+      id: true,
+      enquiryNumber: true,
+      enquiryDate: true,
+      status: true,
+      deletedAt: true,
+      deletedById: true,
+      _count: { select: { lines: true } },
+      quotes: { select: { sentAt: true } },
+      purchaseOrders: { select: { poNumber: true }, orderBy: { poNumber: 'asc' } },
+    },
+  })
+  const ids = [...new Set(rows.map((r) => r.deletedById).filter(Boolean))] as string[]
+  const users = await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })
+  const nameById = new Map(users.map((u) => [u.id, u.name]))
+
+  res.json({
+    success: true,
+    data: rows.map((r) => ({
+      id: r.id,
+      enquiryNumber: shownNumber(r.enquiryNumber),
+      enquiryDate: r.enquiryDate,
+      status: r.status,
+      lineCount: r._count.lines,
+      supplierCount: r.quotes.length,
+      deletedAt: r.deletedAt,
+      deletedBy: r.deletedById ? (nameById.get(r.deletedById) ?? 'Someone since removed') : null,
+      // Gone to a supplier: deleted for good, its number is not used again.
+      wasSent: r.quotes.some((q) => q.sentAt),
+      // Orders raised from it, cancelled or binned since: it stays on record.
+      orders: r.purchaseOrders.map((o) => shownNumber(o.poNumber)),
+    })),
   })
 })
 
@@ -1281,34 +1328,40 @@ router.patch('/:id/reopen', requirePermission(MODULE, 'edit'), async (req: AuthR
 })
 
 /**
- * Into the recycle bin, not out of existence.
+ * Deleting, two ways — the screen asks which (5 Dec 2026), as it does for a
+ * purchase order (the user's rules of 27 Nov 2026):
  *
- * Marked and passed over, the same as a purchase order: the enquiry number is
- * burnt either way — the mill never reuses a document number — so destroying
- * the row would leave a gap in the series nobody can account for. A binned
- * enquiry can be put back whole.
+ * - To the recycle bin (the default): marked and passed over. It keeps its
+ *   number, so no new enquiry takes it, and it can be put back whole from
+ *   Settings → Recycle bin.
+ * - Permanently (`?permanent=1`), from the list or from the bin: gone with its
+ *   lines, suppliers' rates and files, and its number freed — when it was the
+ *   newest, the next enquiry takes that number again.
+ *
+ * Neither while an order raised from it stands (refuseIfOrdered).
  */
 router.delete('/:id', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res) => {
+  const permanent = req.query.permanent === '1' || req.query.permanent === 'true'
   const before = await prisma.purchaseEnquiry.findUnique({
     where: { id: req.params.id },
-    select: { id: true, enquiryNumber: true, deletedAt: true },
+    select: { id: true, enquiryNumber: true, enquiryDate: true, deletedAt: true },
   })
   if (!before) throw new AppError('That enquiry no longer exists', 404, 'NOT_FOUND')
-  if (before.deletedAt) {
-    throw new AppError(before.enquiryNumber + ' is already in the recycle bin.', 409, 'DELETED')
+  const number = shownNumber(before.enquiryNumber)
+
+  if (permanent) {
+    res.json({ success: true, message: await deleteEnquiryForGood(req, before) })
+    return
   }
 
+  if (before.deletedAt) {
+    throw new AppError(number + ' is already in the recycle bin.', 409, 'DELETED')
+  }
   await prisma.$transaction(async (tx) => {
     await refuseIfOrdered(tx, before, 'deleted')
-    // The newest enquiry gives its number back (27 Nov 2026; lib/numberSeries).
-    const released = await releaseDocumentNumber(tx, 'ENQ', before.enquiryNumber)
     await tx.purchaseEnquiry.update({
       where: { id: before.id },
-      data: {
-        deletedAt: new Date(),
-        deletedById: req.user!.id,
-        ...(released ? { enquiryNumber: releasedNumber(before.enquiryNumber) } : {}),
-      },
+      data: { deletedAt: new Date(), deletedById: req.user!.id },
     })
   })
 
@@ -1320,8 +1373,78 @@ router.delete('/:id', requirePermission(MODULE, 'delete'), async (req: AuthReque
     before,
   })
 
-  res.json({ success: true, message: before.enquiryNumber + ' moved to the recycle bin.' })
+  res.json({
+    success: true,
+    message: `${number} moved to the recycle bin. Its number stays reserved until it is restored or deleted permanently.`,
+  })
 })
+
+/**
+ * Removes an enquiry for good — "Delete permanently", from the enquiries list
+ * or from the recycle bin. Its lines, suppliers' quotes and file rows cascade;
+ * the files go after, best effort, as an order's do.
+ *
+ * Refused while any order raised from it is on record, cancelled or binned
+ * included: that order still names it as where its price came from. When it
+ * carried the newest number, the count steps back (lib/numberSeries) and the
+ * next enquiry takes that number — unless a supplier has had it: then the
+ * number is not used again, or two enquiries would carry it in his records.
+ * A bin row re-labelled under the earlier rule gave its number back then.
+ */
+async function deleteEnquiryForGood(
+  req: AuthRequest,
+  enquiry: { id: string; enquiryNumber: string; enquiryDate: Date; deletedAt: Date | null },
+): Promise<string> {
+  const number = shownNumber(enquiry.enquiryNumber)
+  const shown = { id: enquiry.id, enquiryNumber: number }
+  if (!enquiry.deletedAt) await refuseIfOrdered(prisma, shown, 'deleted')
+  const orders = await prisma.purchaseOrder.findMany({
+    where: { enquiryId: enquiry.id },
+    select: { poNumber: true },
+    orderBy: { poNumber: 'asc' },
+  })
+  if (orders.length) {
+    const which = orders.map((o) => shownNumber(o.poNumber)).join(', ')
+    throw new AppError(
+      `${number} cannot be deleted permanently — ${orders.length > 1 ? 'orders' : 'order'} ${which} ` +
+        `${orders.length > 1 ? 'were' : 'was'} raised from it and still ${orders.length > 1 ? 'name' : 'names'} it. ` +
+        (enquiry.deletedAt ? 'It stays in the recycle bin.' : 'Move it to the recycle bin instead.'),
+      409,
+      'ENQUIRY_ORDERED',
+    )
+  }
+
+  const [quotes, files] = await Promise.all([
+    prisma.purchaseEnquiryQuote.findMany({ where: { enquiryId: enquiry.id }, select: { sentAt: true } }),
+    prisma.purchaseEnquiryAttachment.findMany({ where: { enquiryId: enquiry.id }, select: { storagePath: true } }),
+  ])
+  const sent = quotes.some((q) => q.sentAt)
+
+  await prisma.$transaction(async (tx) => {
+    await tx.purchaseEnquiry.delete({ where: { id: enquiry.id } })
+    if (!sent && enquiry.enquiryNumber === number) await stepBackDocumentNumber(tx, 'ENQ', number)
+  })
+  for (const file of files) {
+    await removeObject(file.storagePath).catch(() => {})
+  }
+  await writeAuditLog(req, {
+    module: MODULE,
+    action: 'DELETE',
+    entityType: 'PurchaseEnquiry',
+    entityId: enquiry.id,
+    before: enquiry,
+  })
+
+  if (sent) return `${number} deleted permanently. Its number is not used again: suppliers have had it.`
+  let next: string | null = null
+  try {
+    next = await peekNextNumber(prisma, await seriesFor(prisma, 'ENQ', enquiry.enquiryDate))
+  } catch {
+    // Only the message needs it; the enquiry is gone either way.
+  }
+  if (next === number) return `${number} deleted permanently. The next enquiry takes ${number}.`
+  return `${number} deleted permanently.${next ? ` New enquiries carry on from the last number — the next is ${next}.` : ''}`
+}
 
 router.post('/:id/restore', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res) => {
   const before = await prisma.purchaseEnquiry.findUnique({

@@ -1475,7 +1475,7 @@ export default function PurchaseOrdersPage() {
 
       {deleting && (
         <DeleteOrderDialog
-          poNumber={deleting.poNumber}
+          number={deleting.poNumber}
           sent={!neverSentDraft(deleting)}
           onChoose={(choice) => void remove(deleting, choice)}
           onCancel={() => setDeleting(null)}

@@ -573,7 +573,7 @@ export default function ServiceOrdersPage() {
 
       {deleting && (
         <DeleteOrderDialog
-          poNumber={deleting.poNumber}
+          number={deleting.poNumber}
           onChoose={(choice) => {
             const po = deleting
             setDeleting(null)
