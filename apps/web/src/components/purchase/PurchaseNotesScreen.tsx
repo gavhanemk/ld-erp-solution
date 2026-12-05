@@ -896,7 +896,7 @@ function PurchaseNotesScreenInner({ moduleType }: { moduleType: NoteScreen }) {
                             {s.label}
                           </span>
                           {n.purchaseReturn && (
-                            <span className="text-primary font-mono text-[11px]">
+                            <span className="teal-ink font-mono text-[11px]">
                               from {n.purchaseReturn.returnNumber}
                             </span>
                           )}
@@ -1099,7 +1099,7 @@ function PurchaseNotesScreenInner({ moduleType }: { moduleType: NoteScreen }) {
                                 href={'/print/purchase-return/' + n.purchaseReturn.id}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="text-primary font-mono text-[11px] hover:underline"
+                                className="teal-ink font-mono text-[11px] hover:underline"
                                 title="The return challan the goods left on"
                               >
                                 from {n.purchaseReturn.returnNumber}

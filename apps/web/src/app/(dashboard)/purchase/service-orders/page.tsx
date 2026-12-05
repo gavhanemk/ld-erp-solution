@@ -390,7 +390,7 @@ export default function ServiceOrdersPage() {
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-xs font-semibold text-teal-400">{po.poNumber}</span>
+                          <span className="font-mono text-xs teal-ink">{po.poNumber}</span>
                           <span className={s.cls}>{s.label}</span>
                         </div>
                         <p className="text-foreground mt-1 font-medium">{po.supplier?.name ?? '—'}</p>
@@ -462,7 +462,7 @@ export default function ServiceOrdersPage() {
                             <Link
                               href={`/print/purchase-order/${po.id}`}
                               target="_blank"
-                              className="text-teal-400 underline-offset-2 hover:underline"
+                              className="teal-ink underline-offset-2 hover:underline"
                             >
                               {po.poNumber}
                             </Link>

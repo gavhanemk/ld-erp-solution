@@ -585,7 +585,7 @@ function SampleNote({ line }: { line: OrderLine }) {
   return (
     <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px]">
       {line.sampleMaterial && (
-        <span className="text-primary font-mono" title="Bought for this sample">
+        <span className="teal-ink font-mono" title="Bought for this sample">
           {sampleLabelOf(line.sampleMaterial, line.item.name)}
         </span>
       )}

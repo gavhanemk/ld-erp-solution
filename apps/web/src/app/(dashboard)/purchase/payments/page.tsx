@@ -224,7 +224,7 @@ function BillTrailPanel({ billNumber, po, lines }: { billNumber: string } & Bill
                       href={`/print/goods-receipt/${g.id}`}
                       target="_blank"
                       rel="noreferrer"
-                      className="font-mono text-teal-400 hover:underline"
+                      className="font-mono teal-ink hover:underline"
                       title="Open this receipt's PDF"
                     >
                       {g.grnNumber}
@@ -799,7 +799,7 @@ export default function SupplierPaymentsPage() {
                               href={`/print/purchase-bill/${b.id}`}
                               target="_blank"
                               rel="noreferrer"
-                              className="font-mono text-xs text-teal-400 underline-offset-2 hover:underline"
+                              className="font-mono text-xs teal-ink underline-offset-2 hover:underline"
                               title="Open this bill to print or save"
                             >
                               {b.billNumber}
@@ -828,7 +828,7 @@ export default function SupplierPaymentsPage() {
                               href={`/print/purchase-order/${b.po.id}`}
                               target="_blank"
                               rel="noreferrer"
-                              className="font-mono text-teal-400 underline-offset-2 hover:underline"
+                              className="font-mono teal-ink underline-offset-2 hover:underline"
                               title="Open this order to print or save"
                             >
                               {b.po.poNumber}
@@ -949,7 +949,7 @@ export default function SupplierPaymentsPage() {
                                 target="_blank"
                                 rel="noreferrer"
                                 data-row-open
-                                className="font-mono text-xs text-teal-400 hover:underline"
+                                className="font-mono text-xs teal-ink hover:underline"
                                 title="Open this bill to print or save"
                               >
                                 {b.billNumber}
@@ -966,7 +966,7 @@ export default function SupplierPaymentsPage() {
                                   href={`/print/purchase-order/${b.po.id}`}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="font-mono text-teal-400 hover:underline"
+                                  className="font-mono teal-ink hover:underline"
                                   title="Open this order to print or save"
                                 >
                                   {b.po.poNumber}
@@ -1083,7 +1083,7 @@ export default function SupplierPaymentsPage() {
                             href={`/print/purchase-bill/${p.invoice.id}`}
                             target="_blank"
                             rel="noreferrer"
-                            className="font-mono text-teal-400 underline-offset-2 hover:underline"
+                            className="font-mono teal-ink underline-offset-2 hover:underline"
                             title="Open this bill to print or save"
                           >
                             {p.invoice.billNumber}
@@ -1099,7 +1099,7 @@ export default function SupplierPaymentsPage() {
                             href={`/print/purchase-order/${p.invoice.po.id}`}
                             target="_blank"
                             rel="noreferrer"
-                            className="font-mono text-teal-400 underline-offset-2 hover:underline"
+                            className="font-mono teal-ink underline-offset-2 hover:underline"
                             title="Open this order to print or save"
                           >
                             {p.invoice.po.poNumber}
@@ -1237,7 +1237,7 @@ export default function SupplierPaymentsPage() {
                               {pOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                             </button>
                           </td>
-                          <td className="font-mono text-xs text-teal-400">{p.paymentNumber}</td>
+                          <td className="font-mono text-xs teal-ink">{p.paymentNumber}</td>
                           <td className="text-xs">{formatDate(p.paymentDate)}</td>
                           <td>
                             <div className="text-foreground max-w-[14rem] truncate">
@@ -1250,7 +1250,7 @@ export default function SupplierPaymentsPage() {
                                 href={`/print/purchase-bill/${p.invoice.id}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="font-mono text-teal-400 hover:underline"
+                                className="font-mono teal-ink hover:underline"
                                 title="Open this bill to print or save"
                               >
                                 {p.invoice.billNumber}
@@ -1265,7 +1265,7 @@ export default function SupplierPaymentsPage() {
                                 href={`/print/purchase-order/${p.invoice.po.id}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="font-mono text-teal-400 hover:underline"
+                                className="font-mono teal-ink hover:underline"
                                 title="Open this order to print or save"
                               >
                                 {p.invoice.po.poNumber}

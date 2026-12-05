@@ -3170,7 +3170,7 @@ export function PurchaseBillDialog({
                           onClick={() => setLine(index, { rateAction: 'DEBIT_NOTE' })}
                           className={`rounded-md border px-2.5 py-1.5 text-xs transition ${
                             l.rateAction === 'DEBIT_NOTE'
-                              ? 'border-teal-500/60 bg-teal-500/15 text-teal-300'
+                              ? 'border-teal-500/60 bg-teal-500/15 teal-ink'
                               : 'border-border text-muted-foreground hover:text-foreground'
                           }`}
                         >

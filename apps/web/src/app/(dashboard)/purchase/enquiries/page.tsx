@@ -709,7 +709,7 @@ export default function PurchaseEnquiriesPage() {
                               href={'/print/purchase-enquiry/' + e.id}
                               target="_blank"
                               rel="noreferrer"
-                              className="whitespace-nowrap font-mono text-xs font-semibold text-teal-400 hover:underline"
+                              className="whitespace-nowrap font-mono text-xs teal-ink hover:underline"
                               title={'Open the printed sheet for ' + e.enquiryNumber}
                             >
                               {e.enquiryNumber}
@@ -816,7 +816,7 @@ export default function PurchaseEnquiriesPage() {
                                   <Link
                                     key={po.id}
                                     href={'/purchase/orders?q=' + po.poNumber}
-                                    className="text-primary block font-mono text-[11px] hover:underline"
+                                    className="teal-ink block font-mono text-[11px] hover:underline"
                                   >
                                     {po.poNumber}
                                   </Link>
