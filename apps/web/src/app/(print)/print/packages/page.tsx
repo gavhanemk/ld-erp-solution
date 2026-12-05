@@ -110,22 +110,30 @@ const DIM: Record<Exclude<Layout, 'custom'>, Dim> = {
  * ("PK-0175"), so it can be read and typed when it cannot be scanned. The bars
  * are as tall as the layout allows and give up height, down to `barMin`,
  * before any line above them is cut off.
+ *
+ * `first` (a customer's sticker, 5 Dec 2026): the bars give up their height
+ * well before the lines above give up any of theirs, and only then do those
+ * lines give way, so the black bands above never push the bars off the bottom.
+ * `noCode`: the code under the bars left off, the last room a sticker gives up;
+ * its header carries the same number.
  */
-function BarStrip({ text, height, d }: { text: string; height: string; d: Dim }) {
-  const hri = `${d.hri} * 1.15 + 0.5mm`
+function BarStrip({ text, height, d, first, noCode }: { text: string; height: string; d: Dim; first?: boolean; noCode?: boolean }) {
+  const hri = noCode ? '0mm' : `${d.hri} * 1.15 + 0.5mm`
   return (
-    <div className="pk-bar" style={{ flex: `0 1 calc(${height} + ${hri})`, minHeight: `calc(${d.barMin} + ${hri})` }}>
+    <div className="pk-bar" style={{ flex: `0 ${first ? 1000 : 1} calc(${height} + ${hri})`, minHeight: `calc(${d.barMin} + ${hri})` }}>
       <div className="pk-bars">
         <Code128 text={text} />
       </div>
-      <div className="pk-hri" style={{ fontSize: d.hri }}>
-        {text}
-      </div>
+      {!noCode && (
+        <div className="pk-hri" style={{ fontSize: d.hri }}>
+          {text}
+        </div>
+      )}
     </div>
   )
 }
 /** How many steps a sticker's lines give way, at most, to keep its quantity whole (see Sticker). */
-const GIVE_MOST = 5
+const GIVE_MOST = 6
 let inkCanvas: CanvasRenderingContext2D | null = null
 /**
  * Where the figures of a one-line block of text end: its baseline, found from
@@ -133,17 +141,30 @@ let inkCanvas: CanvasRenderingContext2D | null = null
  * further down than the figures do, so its box alone would call a whole
  * quantity cut.
  */
-function inkBottom(el: HTMLElement): number {
+function inkOf(el: HTMLElement): { top: number; bottom: number } {
   const r = el.getBoundingClientRect()
   const cs = getComputedStyle(el)
   inkCanvas ??= document.createElement('canvas').getContext('2d')
-  if (!inkCanvas) return r.bottom
+  if (!inkCanvas) return { top: r.top, bottom: r.bottom }
   inkCanvas.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
   const m = inkCanvas.measureText(el.textContent ?? '')
   const up = m.fontBoundingBoxAscent
   const down = m.fontBoundingBoxDescent
-  if (!Number.isFinite(up) || !Number.isFinite(down)) return r.bottom
-  return r.top + (r.height - (up + down)) / 2 + up + Math.max(0, m.actualBoundingBoxDescent)
+  if (!Number.isFinite(up) || !Number.isFinite(down)) return { top: r.top, bottom: r.bottom }
+  const base = r.top + (r.height - (up + down)) / 2 + up
+  return { top: base - Math.max(0, m.actualBoundingBoxAscent), bottom: base + Math.max(0, m.actualBoundingBoxDescent) }
+}
+const inkBottom = (el: HTMLElement) => inkOf(el).bottom
+/**
+ * Whether anything on a sticker runs past its edge, where the print is cut
+ * off: the barcode, or the code under it, pushed down by the lines above
+ * (5 Dec 2026). Into the sticker's margin is still printed, so that is no cut.
+ */
+function cutAtFoot(el: HTMLElement): boolean {
+  const edge = el.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(el).borderBottomWidth) || 0)
+  let low = 0
+  for (const c of Array.from(el.children)) low = Math.max(low, c.getBoundingClientRect().bottom)
+  return low > edge + 0.5
 }
 /** A custom size takes the design of the nearest of the three. */
 const nearest = (w: number, h: number): Exclude<Layout, 'custom'> => (w * h >= 2900 ? 'roll' : w * h >= 1600 ? 'sheet' : 'small')
@@ -206,23 +227,36 @@ function Sticker({
   // least needed first, until it shows whole: the item code line, then the
   // name's second line, then the colour line; last, the quantity moves up beside
   // the name; and on a label with no height left even for that, the barcode
-  // drops to the height it has beside a QR. A sticker that fits is drawn
-  // exactly as before.
+  // drops to the height it has beside a QR, and the code printed under the
+  // bars is left off (the header carries it). A sticker that fits is drawn
+  // exactly as before. The same steps keep the barcode and the code under it
+  // on the sticker, where the bars, already as short as they go, would
+  // otherwise be pushed off its bottom edge.
   const fitKey = `${layout}|${codes}|${t?.font ?? 'M'}|${custom.w}x${custom.h}`
-  const [room, setRoom] = useState({ key: fitKey, give: 0 })
+  const [room, setRoom] = useState({ key: fitKey, give: 0, hideLast: false })
   const give = room.key === fitKey ? room.give : 0
+  const hideLast = room.key === fitKey && room.hideLast
+  const rootRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const qtyRef = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
+    const root = rootRef.current
     const body = bodyRef.current
     const qty = qtyRef.current
-    if (!body || !qty || give >= GIVE_MOST) return
-    if (inkBottom(qty) > body.getBoundingClientRect().bottom + 0.5) setRoom({ key: fitKey, give: give + 1 })
+    if (!root || !body || !qty) return
+    const edge = body.getBoundingClientRect().bottom + 0.5
+    if (give < GIVE_MOST && (inkBottom(qty) > edge || cutAtFoot(root))) return setRoom({ key: fitKey, give: give + 1, hideLast: false })
+    // On a customer's sticker the lines give up height too (.pk-jw): its last line, the receipt's, is printed
+    // whole or not at all, never cut in half. The item code line, the least needed, makes room for it; no more.
+    const last = p.owner ? (body.querySelector('.pk-info')?.lastElementChild as HTMLElement | null | undefined) : null
+    const lastInk = last && !last.contains(qty) && !hideLast ? inkOf(last) : null
+    if (!lastInk || !(lastInk.top < edge - 1 && lastInk.bottom > edge)) return
+    setRoom(give < 1 ? { key: fitKey, give: 1, hideLast: false } : { key: fitKey, give, hideLast: true })
   })
   // Measured again once the sticker's font has loaded: the stand-in font measures differently.
   useEffect(() => {
     let live = true
-    document.fonts?.ready.then(() => live && setRoom({ key: fitKey, give: 0 }))
+    document.fonts?.ready.then(() => live && setRoom({ key: fitKey, give: 0, hideLast: false }))
     return () => {
       live = false
     }
@@ -231,6 +265,7 @@ function Sticker({
   const withShade = fit && give < 3
   const besideName = give >= 4
   const shortBar = give >= 5
+  const noCode = give >= 6
   const foot = codes === 'qr' && d.foot
   // What the kind is set to show (Stickers → Sticker settings); everything when not set.
   const codeLine = [shows(t, 'itemCode') ? p.itemCode : null, shows(t, 'style') && p.styleNo ? `Style ${p.styleNo}` : null].filter(Boolean).join(' · ')
@@ -269,7 +304,7 @@ function Sticker({
     </div>
   )
   return (
-    <div className="sticker pk" data-give={give || undefined}>
+    <div ref={rootRef} className={`sticker pk${p.owner ? ' pk-jw' : ''}${hideLast ? ' pk-lastoff' : ''}`} data-give={give || undefined}>
       {p.held && (
         <div className="pk-cust" style={{ fontSize: d.tag, fontWeight: 800, letterSpacing: '0.04em' }}>
           HOLD — REJECTED, DO NOT ISSUE
@@ -359,7 +394,7 @@ function Sticker({
           )}
         </div>
       </div>
-      {codes !== 'qr' && <BarStrip text={p.code} height={codes === 'bar' && !barInstead && !shortBar ? d.barOnly : d.bar} d={d} />}
+      {codes !== 'qr' && <BarStrip text={p.code} height={codes === 'bar' && !barInstead && !shortBar ? d.barOnly : d.bar} d={d} first={!!p.owner} noCode={noCode} />}
       {foot && (
         <div className="pk-foot" style={{ fontSize: foot }}>
           {/* Who sent it, when it came from a supplier: every sticker is ours anyway. */}
@@ -601,6 +636,11 @@ function Stickers() {
         .pk-tag { border: 0.25mm solid #000; border-radius: 0.6mm; padding: 0.2mm 0.8mm; font-weight: 700; letter-spacing: .06em; line-height: 1.2; }
         /* Grows into spare height; gives up height only once the bars below are as short as they go. */
         .pk-body { display: flex; flex: 1 0.01 auto; min-height: 0; align-items: center; overflow: hidden; }
+        /* A customer's sticker, under its black bands: the lines give up height once the bars are as short as they go
+           (a shrink below 1 would give up almost none of it, and the bars would be pushed off the bottom). */
+        .pk-jw .pk-body { flex: 1 1 auto; }
+        /* Its last line left off where it would be cut in half (see Sticker). */
+        .pk-lastoff .pk-info > :last-child { visibility: hidden; }
         .pk-qr { flex-shrink: 0; }
         .pk-info { min-width: 0; max-height: 100%; flex: 1; display: flex; flex-direction: column; justify-content: safe center; gap: 0.3mm; }
         .pk-info > * { flex-shrink: 0; }
