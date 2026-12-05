@@ -124,6 +124,39 @@ async function main() {
       okay(oldCode) && JSON.stringify(oldCode.body?.data?.washCare) === JSON.stringify(['Machine wash 30°']),
       [oldCode.status, oldCode.body?.message, oldCode.body?.data?.washCare],
     )
+
+    // ── Changing an option ──
+    const S = st.body.data
+    await call('PATCH', `/masters/styles/${S.id}`, { washCare: [A] })
+    const washOf = async (id: string) => (await prisma.style.findUnique({ where: { id }, select: { washCare: true } }))?.washCare
+    const renamed = await call('PATCH', `/masters/dropdown-values/${wring.body.data.id}`, { label: `ZZTEST Never wring ${run}` })
+    check('renaming a wash care works', okay(renamed) && renamed.body?.data?.label === `ZZTEST Never wring ${run}`, [renamed.status, renamed.body?.message])
+    check('…its message names the style it is on', (renamed.body?.message ?? '').includes(S.code), renamed.body?.message)
+    check('…and the style now has the new name', JSON.stringify(await washOf(S.id)) === JSON.stringify([`ZZTEST Never wring ${run}`]), await washOf(S.id))
+    const audit = await prisma.auditLog.count({ where: { entityType: 'Style', entityId: `DROPDOWN-${wring.body.data.id}` } })
+    check('…and the change to the styles is in the audit trail', audit >= 1, audit)
+    const symbol = await call('PATCH', `/masters/dropdown-values/${wring.body.data.id}`, { behavesAs: 'NO_WASH' })
+    check(
+      'changing its symbol says which styles print the new one',
+      okay(symbol) && /^Symbol changed\./.test(symbol.body?.message ?? '') && (symbol.body?.message ?? '').includes(S.code) && symbol.body?.data?.behavesAs === 'NO_WASH',
+      [symbol.status, symbol.body?.message, symbol.body?.data?.behavesAs],
+    )
+    const other = await add('WASH_CARE', `ZZTEST Other ${run}`, null)
+    const clash = await call('PATCH', `/masters/dropdown-values/${wring.body.data.id}`, { label: `zztest other ${run.toLowerCase()}` })
+    check('a rename onto another wash care is refused', clash.status === 409, [clash.status, clash.body?.message])
+    check('…and the style is left as it was', JSON.stringify(await washOf(S.id)) === JSON.stringify([`ZZTEST Never wring ${run}`]), await washOf(S.id))
+
+    const delCheck = await call('GET', `/masters/dropdown-values/${wring.body.data.id}/delete-check`)
+    const refuse: string[] = delCheck.body?.data?.refuse ?? []
+    check('the delete check says a wash care on a style cannot go, naming it', okay(delCheck) && refuse.length === 1 && refuse[0].includes(S.code), [delCheck.status, delCheck.body?.data])
+    const del = await call('DELETE', `/masters/dropdown-values/${wring.body.data.id}?permanent=true`)
+    check('…and deleting it for good is refused', del.status === 409 && del.body?.code === 'IN_USE' && (del.body?.message ?? '').includes(S.code), [del.status, del.body?.code, del.body?.message])
+    check('…so it is still there', !!(await prisma.dropdownValue.findUnique({ where: { id: wring.body.data.id } })))
+    const switchOff = await call('DELETE', `/masters/dropdown-values/${wring.body.data.id}`)
+    const afterOff = await prisma.dropdownValue.findUnique({ where: { id: wring.body.data.id }, select: { isActive: true } })
+    check('…but it can still be switched off', okay(switchOff) && afterOff?.isActive === false, [switchOff.status, switchOff.body?.message, afterOff])
+    const delOther = await call('DELETE', `/masters/dropdown-values/${other.body.data.id}?permanent=true`)
+    check('one no style has is deleted for good', okay(delOther) && !(await prisma.dropdownValue.findUnique({ where: { id: other.body.data.id } })), [delOther.status, delOther.body?.message])
   } finally {
     // ZZTEST only: what this run made, and the styles it changed put back.
     for (const s of restore) await prisma.style.update({ where: { id: s.id }, data: { washCare: s.washCare } })

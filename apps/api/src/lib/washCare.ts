@@ -52,3 +52,39 @@ export async function resolveWashCare(
   if (problems.length) throw new AppError(problems.join(' '), 400, 'NOT_IN_WASH_CARE')
   return { ...data, washCare: out }
 }
+
+/** The styles that have this wash care (capitals and old codes ignored). */
+export async function stylesWithWashCare(label: string, db: Db = prisma) {
+  const key = washKey(label)
+  const rows = await db.style.findMany({ where: { washCare: { isEmpty: false } }, select: { id: true, code: true, washCare: true } })
+  return rows.filter((r) => r.washCare.some((e) => washKey(washCareName(e)) === key))
+}
+
+/**
+ * Saves a Wash care option and, in the same transaction, renames it on every
+ * style that has it (the style keeps the name, as with collar and fit). Says
+ * which styles were renamed, and which print a new symbol when it changed.
+ */
+export async function saveWashCareOption(id: string, data: Record<string, unknown>, before: { label: string; behavesAs: string | null }) {
+  return prisma.$transaction(async (tx) => {
+    const updated = await tx.dropdownValue.update({ where: { id }, data })
+    const styles = await stylesWithWashCare(before.label, tx)
+    let renamedOn: string[] = []
+    if (updated.label !== before.label && styles.length) {
+      const oldKey = washKey(before.label)
+      for (const s of styles) {
+        const washCare = s.washCare.map((e) => (washKey(washCareName(e)) === oldKey ? updated.label : e))
+        await tx.style.update({ where: { id: s.id }, data: { washCare } })
+      }
+      renamedOn = styles.map((s) => s.code)
+    }
+    const symbolOn = (updated.behavesAs ?? null) !== (before.behavesAs ?? null) ? styles.map((s) => s.code) : []
+    return { updated, renamedOn, symbolOn }
+  })
+}
+
+/** "LD-SH-2601, LD-SH-2602 and 3 more": at most ten codes named. */
+export const someCodes = (codes: string[]) => (codes.length > 10 ? `${codes.slice(0, 10).join(', ')} and ${codes.length - 10} more` : codes.join(', '))
+
+/** "1 style (LD-SH-2601)", "3 styles (…)". */
+export const onStyles = (codes: string[]) => `${codes.length} ${codes.length === 1 ? 'style' : 'styles'} (${someCodes(codes)})`
