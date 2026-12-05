@@ -24,7 +24,7 @@ import {
   stepBackPurchaseOrderNumber,
 } from '../lib/numberSeries'
 import { ITEM_SHADE, assertInHouseBrand, itemShadeText } from '../lib/fabric'
-import { priceNote, notedQtyByGrnLine, syncBillAdjustments } from '../services/purchaseNote.service'
+import { DOC_RULES, priceNote, notedQtyByGrnLine, syncBillAdjustments } from '../services/purchaseNote.service'
 import { syncEnquiryStatus } from '../services/purchaseEnquiry.service'
 import { amountInWords, getPrintHeader } from '../lib/printData'
 import {
@@ -699,6 +699,25 @@ async function resolveCharges(tx: Prisma.TransactionClient, charges: z.infer<typ
   if (new Set(ids).size !== ids.length) throw new AppError('Add each charge only once on an order.', 400, 'DUPLICATE_CHARGE')
   return resolveBillCharges(tx, charges.filter(c => c.amount > 0), opts)
 }
+
+/**
+ * The letterhead and template wording a purchase document prints with, for
+ * the preview a form shows before it saves (5 Dec 2026).
+ *
+ * Nothing is saved until the person has seen the document exactly as it will
+ * print, so the preview needs the same company block, title, terms and
+ * footer the printed sheet reads. Only the purchase module's own documents,
+ * and only what any purchase clerk can already see on a printed sheet.
+ */
+const PREVIEW_DOC_TYPES = new Set([
+  'ENQ', 'PO', 'GRN', 'PB', 'PRC', 'SPAY', 'QC',
+  ...Object.values(DOC_RULES).map((r) => r.series),
+])
+router.get('/print-header/:docType', requirePermission(MODULE, 'view'), async (req, res) => {
+  const docType = String(req.params.docType).toUpperCase()
+  if (!PREVIEW_DOC_TYPES.has(docType)) throw new AppError('No such purchase document', 404, 'NOT_FOUND')
+  res.json({ success: true, data: await getPrintHeader(docType) })
+})
 
 // ── Purchase orders ─────────────────────────────────────────────────────────
 
