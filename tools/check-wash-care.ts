@@ -6,6 +6,7 @@
  *     spaces) refused.
  *   - On a style, changing an option, and the tag print data: each wash care
  *     with its symbol (one ZZTEST garment is made for it, the demo has none).
+ *   - Renaming one that 50,000 styles have, within the transaction's time.
  * What it made is removed at the end, and any style it changed is put back.
  *
  * From apps/api, with the demo API running:
@@ -40,6 +41,8 @@ const okay = (r: Res) => r.status >= 200 && r.status < 300
 /** What this run made, removed at the end; styles it changed, put back as they were. */
 const made = { styles: [] as string[], values: [] as string[], item: '', mo: '', fgr: '', garment: '' }
 const restore: Array<{ id: string; washCare: string[] }> = []
+/** The codes of the many styles one run makes, removed by this prefix at the end. */
+const manyPrefix = (run: string) => `ZZTEST-MANY-${run}-`
 
 async function main() {
   const email = process.env.E2E_EMAIL
@@ -160,6 +163,33 @@ async function main() {
     const delOther = await call('DELETE', `/masters/dropdown-values/${other.body.data.id}?permanent=true`)
     check('one no style has is deleted for good', okay(delOther) && !(await prisma.dropdownValue.findUnique({ where: { id: other.body.data.id } })), [delOther.status, delOther.body?.message])
 
+    // ── Renaming one that many styles have ──
+    // Each style also holds an old code, kept as it is, and the name in other capitals and spaces.
+    const many = await add('WASH_CARE', `ZZTEST Many ${run}`, 'DRY_FLAT')
+    // Enough that one update per style would run past the 20-second transaction limit
+    // (packages/database) on this local database. On the shared one, a few hundred
+    // milliseconds away, a hundred styles or so would.
+    const MANY = 50000
+    for (let from = 0; from < MANY; from += 2000) {
+      await prisma.style.createMany({
+        data: Array.from({ length: Math.min(2000, MANY - from) }, (_, n) => ({
+          code: `${manyPrefix(run)}${from + n}`,
+          name: `ZZTEST Many ${run} ${from + n}`,
+          brandId: brand.id,
+          brandType: 'LD_COTTON_MILLS' as const,
+          washCare: ['WASH_30', `  zztest   MANY ${run.toLowerCase()} `],
+        })),
+      })
+    }
+    const plenty = await call('PATCH', `/masters/dropdown-values/${many.body?.data?.id}`, { label: `ZZTEST Plenty ${run}` })
+    check(`renaming a wash care ${MANY} styles have works`, okay(plenty) && (plenty.body?.message ?? '').includes(`${MANY} styles`), [plenty.status, plenty.body?.message])
+    const after = await prisma.style.findMany({ where: { code: { startsWith: manyPrefix(run) } }, select: { washCare: true } })
+    check(
+      '…every one of them has the new name, the old code beside it kept, in order',
+      after.length === MANY && after.every((s) => JSON.stringify(s.washCare) === JSON.stringify(['WASH_30', `ZZTEST Plenty ${run}`])),
+      after.find((s) => JSON.stringify(s.washCare) !== JSON.stringify(['WASH_30', `ZZTEST Plenty ${run}`]))?.washCare,
+    )
+
     // ── Print data ──
     // The demo has no garments: one ZZTEST piece of style S, made here and removed at the end.
     const W = (await add('WASH_CARE', `ZZTEST Words only ${run}`, '')).body?.data?.label as string
@@ -204,6 +234,7 @@ async function main() {
     }
     for (const s of restore) await prisma.style.update({ where: { id: s.id }, data: { washCare: s.washCare } })
     await prisma.style.deleteMany({ where: { id: { in: made.styles } } })
+    await prisma.style.deleteMany({ where: { code: { startsWith: manyPrefix(run) } } })
     await prisma.dropdownValue.deleteMany({ where: { id: { in: made.values } } })
   }
   console.log(`\n${pass} passed, ${fail} failed`)

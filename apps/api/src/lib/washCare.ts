@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
-import { washCareName, washKey } from '@ld-erp/shared'
+import { OLD_WASH_CARE, washCareName, washKey } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
 import { listValues } from './styleLists'
 
@@ -60,6 +60,34 @@ export async function stylesWithWashCare(label: string, db: Db = prisma) {
   return rows.filter((r) => r.washCare.some((e) => washKey(washCareName(e)) === key))
 }
 
+// washKey(washCareName(entry)) in SQL: an old code as its name, spaces
+// collapsed and trimmed, lower case.
+const OLD_CODES = JSON.stringify(OLD_WASH_CARE)
+const sqlKey = (entry: Prisma.Sql) =>
+  Prisma.sql`lower(btrim(regexp_replace(COALESCE(${OLD_CODES}::jsonb ->> btrim(${entry}), ${entry}), '[[:space:]]+', ' ', 'g')))`
+
+/**
+ * Renames a wash care on every style that has it, in one statement: the
+ * database is far away, so one update per style would run out the
+ * transaction's time on a wash care many styles have, and each style's list
+ * is rewritten from what it holds then, not from an earlier read. Order and
+ * the other entries are kept. The codes of the styles renamed.
+ */
+async function renameOnStyles(oldLabel: string, newLabel: string, tx: Prisma.TransactionClient) {
+  const e = Prisma.raw('u.e')
+  const rows = await tx.$queryRaw<{ code: string }[]>`
+    UPDATE ld_erp.styles s
+    SET "washCare" = ARRAY(
+          SELECT CASE WHEN ${sqlKey(e)} = ${washKey(oldLabel)} THEN ${newLabel} ELSE u.e END
+          FROM unnest(s."washCare") WITH ORDINALITY AS u(e, i)
+          ORDER BY u.i
+        ),
+        "updatedAt" = now()
+    WHERE EXISTS (SELECT 1 FROM unnest(s."washCare") AS u(e) WHERE ${sqlKey(e)} = ${washKey(oldLabel)})
+    RETURNING s.code`
+  return rows.map((r) => r.code).sort()
+}
+
 /**
  * Saves a Wash care option and, in the same transaction, renames it on every
  * style that has it (the style keeps the name, as with collar and fit). Says
@@ -68,17 +96,10 @@ export async function stylesWithWashCare(label: string, db: Db = prisma) {
 export async function saveWashCareOption(id: string, data: Record<string, unknown>, before: { label: string; behavesAs: string | null }) {
   return prisma.$transaction(async (tx) => {
     const updated = await tx.dropdownValue.update({ where: { id }, data })
-    const styles = await stylesWithWashCare(before.label, tx)
-    let renamedOn: string[] = []
-    if (updated.label !== before.label && styles.length) {
-      const oldKey = washKey(before.label)
-      for (const s of styles) {
-        const washCare = s.washCare.map((e) => (washKey(washCareName(e)) === oldKey ? updated.label : e))
-        await tx.style.update({ where: { id: s.id }, data: { washCare } })
-      }
-      renamedOn = styles.map((s) => s.code)
-    }
-    const symbolOn = (updated.behavesAs ?? null) !== (before.behavesAs ?? null) ? styles.map((s) => s.code) : []
+    const renamed = updated.label !== before.label
+    const newSymbol = (updated.behavesAs ?? null) !== (before.behavesAs ?? null)
+    const renamedOn = renamed ? await renameOnStyles(before.label, updated.label, tx) : []
+    const symbolOn = !newSymbol ? [] : renamed ? renamedOn : (await stylesWithWashCare(before.label, tx)).map((s) => s.code)
     return { updated, renamedOn, symbolOn }
   })
 }
