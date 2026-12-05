@@ -17,7 +17,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { api, apiErrorMessage, ApiError, can, masterResource } from '@/lib/api'
+import { amountInWords } from '@ld-erp/shared'
+import { api, apiErrorMessage, ApiError, can, currentUser, masterResource } from '@/lib/api'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
@@ -31,8 +32,17 @@ import {
   type NoteEffect,
   type NoteGst,
   type NoteIssuer,
+  type NoteLine,
   type PurchaseNote,
 } from '@/components/purchase/noteTypes'
+import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
+import {
+  NOTE_SERIES,
+  NOTE_TITLE,
+  PurchaseNoteDocument,
+  type PrintedNote,
+  type PurchaseNotePrintData,
+} from '@/components/print/docs/PurchaseNoteDocument'
 
 /** The GST treatments a note can be given, in the order they are offered. */
 const GST_CHOICES: NoteGst[] = [
@@ -219,6 +229,13 @@ interface FormLine {
   /** Set on a receipt-picked line, for the same reason `meta` is on a bill-picked one. */
   grnMeta: AdjustableGrnLine | null
 }
+
+/**
+ * Which button the preview was opened from (5 Dec 2026): "Save as draft" /
+ * "Save changes" (and Ctrl+S), or "Confirm & Post", whose save is followed by
+ * the post as one confirmed action.
+ */
+type SaveMode = 'draft' | 'post'
 
 const num = (v: unknown) => {
   const n = Number(v)
@@ -822,6 +839,10 @@ export function PurchaseNoteDialog({
     let cgst = 0
     let sgst = 0
     let igst = 0
+    // Each picked line's own figures, in `picked` order — what the loop below
+    // adds up, kept for the preview's sheet, which prints them per line as
+    // the server stores them (5 Dec 2026).
+    const lines: Array<{ taxableValue: number; cgst: number; sgst: number; igst: number; amount: number }> = []
 
     for (const l of picked) {
       const value = lineValue(l)
@@ -830,8 +851,10 @@ export function PurchaseNoteDialog({
       if (intra) {
         cgst += round2(tax / 2)
         sgst += round2(tax / 2)
+        lines.push({ taxableValue: value, cgst: round2(tax / 2), sgst: round2(tax / 2), igst: 0, amount: round2(value + round2(tax / 2) * 2) })
       } else {
         igst += tax
+        lines.push({ taxableValue: value, cgst: 0, sgst: 0, igst: tax, amount: round2(value + tax) })
       }
     }
 
@@ -851,6 +874,7 @@ export function PurchaseNoteDialog({
       roundOff: round2(total - before),
       total,
       intra,
+      lines,
     }
   }, [picked, otherCharges, discountAmount, context])
 
@@ -952,6 +976,171 @@ export function PurchaseNoteDialog({
     })),
   })
 
+  /**
+   * The note as it will print once saved: the payload `GET /purchase/notes/
+   * :id/print` sends, built from the form as it stands (5 Dec 2026).
+   *
+   * Read from `buildPayload`, so the sheet carries exactly what is about to be
+   * sent, and from `totals`, the form's own figures — the same per-line
+   * pricing `priceNote` saves on the server. What the server takes from
+   * elsewhere is taken the way it takes it: the supplier from the bill (or
+   * the receipt, with no bill), and only the fields its note include selects,
+   * so the sheet shows no more of them than the printed one does. The number
+   * is "Assigned on save" until the series gives one.
+   */
+  const buildPreview = (header: PrintHeader, mode: SaveMode): PurchaseNotePrintData => {
+    const p = buildPayload()
+    type Listed = Option & { gstin?: string | null; stateCode?: string | null }
+    const listed = (id: string) => suppliers.find((s) => s.id === id) as Listed | undefined
+    const asNoteSupplier = (s: { id: string; code?: string; name: string; gstin?: string | null }) => ({
+      id: s.id,
+      code: s.code ?? '',
+      name: s.name,
+      gstin: s.gstin ?? null,
+      stateCode: listed(s.id)?.stateCode ?? null,
+    })
+
+    const fromGrn = !p.billId && p.grnId
+    const supplier: PrintedNote['supplier'] = context
+      ? asNoteSupplier(context.bill.supplier)
+      : fromGrn && grnContext?.grn.id === p.grnId
+        ? asNoteSupplier(grnContext.po.supplier)
+        : fromGrn && record?.grn?.id === p.grnId
+          ? record.supplier
+          : record?.supplier.id === p.supplierId
+            ? record.supplier
+            : asNoteSupplier(listed(p.supplierId) ?? { id: p.supplierId, name: '' })
+
+    const poNumber =
+      p.poId == null
+        ? null
+        : [context?.bill.po, grnContext?.po, record?.po].find((o) => o?.id === p.poId)?.poNumber ?? null
+    const grnNumber =
+      p.grnId == null
+        ? null
+        : (context?.bill.receipts.find((r) => r.id === p.grnId)?.grnNumber ??
+          (grnContext?.grn.id === p.grnId ? grnContext.grn.grnNumber : null) ??
+          (record?.grn?.id === p.grnId ? record.grn.grnNumber : null))
+    const warehouse =
+      warehouses.find((w) => w.id === p.warehouseId) ??
+      (record?.warehouse && record.warehouse.id === p.warehouseId ? record.warehouse : null)
+
+    /* The item as the note include reads it: the master's row when it is in
+       the list (it carries the same Design No., Colour, Size and parameters),
+       else what the bill or receipt line said, else the saved note's own. */
+    const itemOf = (l: FormLine): NoteLine['item'] => {
+      const m = itemById.get(l.itemId)
+      if (m) {
+        return {
+          id: m.id,
+          code: m.code ?? '',
+          name: m.name,
+          uom: m.uom ? { symbol: m.uom.symbol } : null,
+          designNo: m.designNo,
+          color: m.color,
+          size: m.size,
+          styleId: m.styleId,
+          parameterValues: m.parameterValues,
+        }
+      }
+      const from = l.meta ?? l.grnMeta
+      if (from) {
+        return {
+          id: from.itemId,
+          code: from.itemCode,
+          name: from.itemName,
+          uom: from.uom ? { symbol: from.uom } : null,
+          designNo: from.designNo,
+          color: from.color,
+          size: from.size,
+          styleId: from.styleId,
+          parameterValues: from.parameterValues,
+        }
+      }
+      return record?.lines.find((rl) => rl.item.id === l.itemId)?.item ?? { id: l.itemId, code: '', name: '', uom: null }
+    }
+
+    const lines: NoteLine[] = p.lines.map((pl, i) => {
+      const l = picked[i]
+      const f = totals.lines[i]
+      const packSymbol = l.meta?.packSymbol ?? l.grnMeta?.packSymbol ?? null
+      return {
+        id: `preview-${i}`,
+        description: pl.description,
+        hsnCode: pl.hsnCode,
+        originalQty: pl.originalQty,
+        originalRate: pl.originalRate,
+        qty: pl.qty,
+        unitPrice: pl.unitPrice,
+        uomFactor: packOfLine(l),
+        uom: packSymbol ? { symbol: packSymbol } : null,
+        taxableValue: f.taxableValue,
+        gstRate: pl.gstRate,
+        cgst: f.cgst,
+        sgst: f.sgst,
+        igst: f.igst,
+        amount: f.amount,
+        remarks: pl.remarks,
+        billLineId: pl.billLineId,
+        grnLineId: pl.grnLineId,
+        item: itemOf(l),
+      }
+    })
+
+    const me = (currentUser() as { name?: string } | null)?.name
+    const note: PrintedNote = {
+      noteNumber: record?.noteNumber ?? PREVIEW_NUMBER,
+      // Confirm & Post posts it in the same action, so it prints as posted.
+      status: mode === 'post' ? 'POSTED' : (record?.status ?? 'DRAFT'),
+      issuedBy: p.issuedBy,
+      docType: p.docType,
+      reasonNote: p.reasonNote,
+      noteDate: p.noteDate,
+      supplierDocNo: p.supplierDocNo,
+      supplierDocDate: p.supplierDocDate,
+      lrNumber: p.lrNumber,
+      vehicleNo: p.vehicleNo,
+      supplier,
+      lines,
+      taxableAmount: totals.taxable,
+      cgst: totals.cgst,
+      sgst: totals.sgst,
+      igst: totals.igst,
+      otherCharges: totals.charges,
+      discountAmount: totals.discount,
+      roundOff: totals.roundOff,
+      totalAmount: totals.total,
+      notes: p.notes,
+      bill: p.billId && context ? context.bill : null,
+      po: poNumber ? { poNumber } : null,
+      grn: grnNumber ? { grnNumber } : null,
+      purchaseReturn: record?.purchaseReturn ?? null,
+      warehouse: warehouse ? { name: warehouse.name } : null,
+      // Whoever saves a new note is the one it says raised it.
+      createdBy: record ? record.createdBy : me ? { name: me } : null,
+      approvedBy: record?.approvedBy ?? null,
+    }
+
+    return {
+      ...header,
+      note,
+      reasonLabel: rule?.label ?? p.reason,
+      totalInWords: amountInWords(totals.total),
+      // As the print route decides it: the amounts first, then — with no tax
+      // on the note — the supplier's registration and the note's state split.
+      taxMode:
+        totals.igst > 0
+          ? 'IGST'
+          : totals.cgst > 0
+            ? 'CGST_SGST'
+            : !supplier.gstin
+              ? 'NONE'
+              : totals.intra
+                ? 'CGST_SGST'
+                : 'IGST',
+    }
+  }
+
   /** Creates or updates the note, then sends whatever files were chosen
    *  before it existed. Shared by "Save as draft" and "Confirm & Post" —
    *  posting is a second step on top of exactly the same save. */
@@ -963,8 +1152,25 @@ export function PurchaseNoteDialog({
     return { note: saved.data, failedFiles: failed?.failed ?? [] }
   }
 
-  const submit = async (e: React.FormEvent) => {
+  // ── Preview, then Confirm & Save (5 Dec 2026) ─────────────────────────────
+  //
+  // No button here saves straight away any more. Each runs the form's own
+  // checks and then shows the note as it will print; only Confirm & Save in
+  // that window runs the save below — and, from Confirm & Post, the post that
+  // follows it.
+  const preview = usePreviewConfirm<SaveMode>()
+
+  /** "Save as draft" / "Save changes", Ctrl+S and Enter: check, then preview. */
+  const submit = (e: React.FormEvent) => {
     e.preventDefault()
+    setError(null)
+    const problem = validate()
+    if (problem) return setError(problem)
+    preview.open('draft')
+  }
+
+  /** The draft save, as it always was. Run by Confirm & Save in the preview. */
+  const saveDraft = async () => {
     setError(null)
     const problem = validate()
     if (problem) return setError(problem)
@@ -2569,9 +2775,13 @@ export function PurchaseNoteDialog({
               >
                 Go back and edit
               </button>
+              {/* Its save goes through the preview like every save here
+                  (5 Dec 2026): Confirm & Save there saves and posts. Once
+                  the note is saved and only the post failed, Retry post
+                  posts it straight away — nothing is written again. */}
               <button
                 type="button"
-                onClick={() => void confirmAndPost()}
+                onClick={() => (postedNoteRef.current ? void confirmAndPost() : preview.open('post'))}
                 className="btn-primary"
                 disabled={posting}
               >
@@ -2582,6 +2792,27 @@ export function PurchaseNoteDialog({
           </div>
         </div>
       )}
+
+      {/* The note as it will print, over the form (and over the post panel,
+          when it came from there). Back to Edit leaves both as they were. */}
+      <PreviewConfirmDialog
+        preview={preview}
+        docName={NOTE_TITLE[docType]}
+        docType={NOTE_SERIES[docType]}
+        number={record?.noteNumber}
+        actionNote={
+          preview.value === 'post'
+            ? `${record ? `Saves ${record.noteNumber}` : 'Saves the note, giving it its number,'} and posts it: what ${supplierName} is owed changes${
+                warehouseId
+                  ? ` and the quantity leaves ${warehouses.find((w) => w.id === warehouseId)?.name ?? 'stock'}`
+                  : ''
+              }.`
+            : undefined
+        }
+        onConfirm={(mode) => (mode === 'post' ? confirmAndPost() : saveDraft())}
+      >
+        {(header, mode) => <PurchaseNoteDocument data={buildPreview(header, mode)} />}
+      </PreviewConfirmDialog>
     </>,
     document.body
   )

@@ -310,7 +310,7 @@ export function GoodsReceiptHistoryDialog({
                           href={`/print/goods-receipt/${receipt.id}`}
                           target="_blank"
                           rel="noreferrer"
-                          className="font-mono text-xs font-semibold text-teal-400 hover:underline"
+                          className="font-mono text-xs teal-ink hover:underline"
                           title={`Open the printed sheet for ${receipt.grnNumber}`}
                         >
                           {receipt.grnNumber}

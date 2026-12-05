@@ -62,7 +62,10 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
 import { priceDocument, chargeConfigOf, chargeSnapshot, savedChargeConfig, SAMPLE_OVER_REASON_MIN, type ChargeMasterConfig, type ChargeTaxSnapshot, type ChargeGstMode, type SampleNeed } from '@ld-erp/shared'
+import { amountInWords } from '@ld-erp/shared'
 import { type HsnOption } from '@/components/purchase/TaxBreakdown'
+import { PreviewConfirmDialog, PREVIEW_NUMBER, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
+import { PurchaseOrderDocument, type PurchaseOrderPrint } from '@/components/print/docs/PurchaseOrderDocument'
 
 /**
  * Raising a purchase order.
@@ -863,6 +866,12 @@ export function PurchaseOrderDialog({
   const [dragOver, setDragOver] = useState(false)
 
   const [saving, setSaving] = useState<'draft' | 'send' | 'print' | null>(null)
+  /**
+   * The order as it will print, shown before it is saved (5 Dec 2026). Every
+   * save button opens it with its own mode; only its Confirm & Save runs
+   * `save`. Up here with the other hooks, above the `return null` below.
+   */
+  const preview = usePreviewConfirm<'draft' | 'send' | 'print'>()
   /** A save was pressed on an incomplete order: say what is missing, and stay saying it. */
   const [showMissing, setShowMissing] = useState(false)
   const qtyRules = useQtyRules()
@@ -2740,6 +2749,184 @@ export function PurchaseOrderDialog({
   const destination = warehouses.find((w) => w.id === warehouseId) ?? null
 
   /**
+   * The order as GET /purchase/orders/:id/print would return it once saved,
+   * built from the form as it stands, for the preview before saving (5 Dec
+   * 2026). That endpoint is the spec, field for field.
+   *
+   * Every figure is the form's own, from priceDocument() — the sum the server
+   * saves with — so nothing is worked out twice. What the server fills in on
+   * save is filled in the way it does it: the HSN from the item master, the
+   * supplier's billing address (the one picked, else the default, else the
+   * master's own fields), each line's quantity in the item's own unit with its
+   * pack beside it, the PI number off the quote, the delivery customer's
+   * shipping address, no GST on the lines of an unregistered supplier, and the
+   * tax rows the way poTaxMode reads the saved amounts. Only rows with an item
+   * go in, as in `payload`. A new order has no number until it is written.
+   *
+   * On an edit, a supplier, item, store, customer or brand no longer in the
+   * active lists this form loads falls back to what the saved order carries.
+   */
+  const buildPreview = (header: PrintHeader): PurchaseOrderPrint => {
+    const r = totals.result
+    const round2 = (n: number) => Math.round(n * 100) / 100
+
+    const s: Partial<Option> =
+      supplier ?? (record?.supplierId === supplierId ? (record?.supplier as Partial<Option> | undefined) : undefined) ?? {}
+    const billedAt = chosenAddress ?? supplierAddresses[0]
+    const supplierAddressText =
+      (billedAt
+        ? addressLine(billedAt)
+        : [s.address, s.city, s.state, s.pincode]
+            .map((p) => p?.trim())
+            .filter(Boolean)
+            .join(', ')) || null
+
+    const unregistered = !s.gstin
+    const sheetTaxMode: PurchaseOrderPrint['taxMode'] =
+      r.igst > 0
+        ? 'IGST'
+        : r.cgst > 0
+          ? 'CGST_SGST'
+          : !s.gstin
+            ? 'NONE'
+            : !placeOfSupply || (s.stateCode || s.gstin.slice(0, 2)) === placeOfSupply
+              ? 'CGST_SGST'
+              : 'IGST'
+
+    const sheetLines = lines.flatMap((l, i): PurchaseOrderPrint['order']['lines'] => {
+      if (!l.itemId) return []
+      const it = itemById.get(l.itemId)
+      const saved = record?.lines?.find((x) => x.itemId === l.itemId) as
+        | (PoLine & { uom?: { symbol: string } | null })
+        | undefined
+      const filed = categories.find((c) => c.id === (it?.categoryId ?? it?.category?.id))
+      const parent = filed?.parentId ? categories.find((c) => c.id === filed.parentId) : null
+      const listed = it?.category as { name: string; parent?: { name: string } | null } | null | undefined
+      const category = filed
+        ? { name: filed.name, parent: parent ? { name: parent.name } : null }
+        : listed
+          ? { name: listed.name, parent: listed.parent ? { name: listed.parent.name } : null }
+          : (saved?.item?.category ?? null)
+      const pack =
+        packOf(l) ??
+        (!it && l.uomId && saved?.uomId === l.uomId && saved.uom
+          ? { symbol: saved.uom.symbol, factor: Number(saved.uomFactor) || 1 }
+          : null)
+      const factor = pack?.factor ?? 1
+      const style = l.styleId
+        ? (styles.find((x) => x.id === l.styleId) ?? record?.lines?.find((x) => x.style?.id === l.styleId)?.style ?? null)
+        : null
+      return [
+        {
+          id: `preview-${i}`,
+          description: (l.description as string)?.trim() || null,
+          styleNo: (l.styleNo as string)?.trim() || null,
+          style: style ? { code: style.code ?? '', name: style.name } : null,
+          hsnCode: (it ? it.hsnCode : saved?.item?.hsnCode) ?? null,
+          qty: String(Math.round(num(l.qty) * factor * 1000) / 1000),
+          uomFactor: factor,
+          uom: pack ? { symbol: pack.symbol } : null,
+          unitRate: String(num(l.unitRate)),
+          discount: String(lineDiscountOf(l)),
+          gstRate: String(unregistered ? 0 : num(l.gstRate)),
+          amount: String(totals.lineAmounts[i] ?? 0),
+          item: {
+            code: it?.code ?? saved?.item?.code ?? '',
+            name: it?.name ?? saved?.item?.name ?? '',
+            designNo: it ? it.designNo : saved?.item?.designNo,
+            color: it ? it.color : saved?.item?.color,
+            uom: it?.uom ?? saved?.item?.uom ?? null,
+            category,
+          },
+        },
+      ]
+    })
+
+    const store =
+      deliverTo === 'CUSTOMER' || !warehouseId
+        ? null
+        : (destination ?? (record?.deliveryWarehouseId === warehouseId ? record?.deliveryWarehouse : null) ?? null)
+    const customer =
+      deliveryCustomer ??
+      (deliverTo === 'CUSTOMER' && deliveryCustomerId && record?.deliveryCustomerId === deliveryCustomerId
+        ? (record?.deliveryCustomer as Partial<Option> | null | undefined)
+        : null) ??
+      null
+    const customerAt = deliveryCustomer
+      ? customerAddress
+      : customer
+        ? ((record as { deliveryAddress?: string | null } | null | undefined)?.deliveryAddress ?? null)
+        : null
+    const brand = brandId
+      ? (brands.find((b) => b.id === brandId) ?? (record?.brand?.id === brandId ? record?.brand : null) ?? null)
+      : null
+
+    return {
+      company: header.company,
+      template: header.template,
+      order: {
+        poNumber: record?.poNumber ?? PREVIEW_NUMBER,
+        poDate: poDate || record?.poDate || new Date().toISOString(),
+        deliveryDate: deliveryDate || null,
+        poType,
+        // An order never changes kind; a new one is what this form is raising.
+        isService: record ? Boolean(record.isService) : serviceMode,
+        // From the supplier's PI on the quote, never typed; an edit keeps its own.
+        enquiryNo: record ? record.enquiryNo : (quote?.piNumber ?? null),
+        enquiryDate: record ? record.enquiryDate : (quote?.piDate ?? null),
+        reference: reference.trim() || null,
+        supplierAddress: supplierAddressText,
+        kindAttention: kindAttention.trim() || null,
+        notes: notes.trim() || null,
+        terms: terms.trim() || null,
+        subtotal: String(round2(r.gross - r.lineDiscount)),
+        discountAmount: String(r.orderDiscount),
+        taxableAmount: String(r.goodsTaxable),
+        cgst: String(r.cgst),
+        sgst: String(r.sgst),
+        igst: String(r.igst),
+        roundOff: String(r.roundOff),
+        otherCharges: String(r.untaxedExtra),
+        // The charges `payload` sends, priced as the form priced them.
+        charges: totals.chargeRows
+          .filter((c) => c.amount > 0)
+          .map((c) => ({
+            taxSnapshot: c.priced?.taxSnapshot,
+            amount: String(c.amount),
+            gstRate: String(c.gstRate),
+            chargeType: { name: chargeTypes.find((t) => t.id === c.chargeTypeId)?.name ?? c.name },
+          })),
+        totalAmount: String(r.total),
+        supplier: {
+          name: s.name ?? '',
+          code: s.code ?? null,
+          gstin: s.gstin ?? null,
+          stateCode: s.stateCode ?? null,
+          address: s.address ?? null,
+          city: s.city ?? null,
+          state: s.state ?? null,
+          pincode: s.pincode ?? null,
+          phone: s.phone ?? null,
+          email: s.email ?? null,
+          paymentTerms: s.paymentTerms ?? null,
+          creditDays: s.creditDays ?? null,
+        } as unknown as PurchaseOrderPrint['order']['supplier'],
+        deliveryWarehouse: store ? { name: store.name, address: store.address ?? null } : null,
+        deliveryCustomer: customer
+          ? { name: customer.name ?? '', code: customer.code ?? '', gstin: customer.gstin ?? null }
+          : null,
+        deliveryAddress: customerAt,
+        brand: brand ? { name: brand.name } : null,
+        createdBy: record?.createdBy ?? null,
+        lines: sheetLines,
+      },
+      totalInWords: amountInWords(r.total),
+      taxMode: sheetTaxMode,
+      taxByRate: r.byRate,
+    }
+  }
+
+  /**
    * Rendered into `document.body` rather than where it sits in the page.
    *
    * `position: fixed` is only as good as its ancestors: a transform, a filter,
@@ -2786,9 +2973,28 @@ export function PurchaseOrderDialog({
     target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
     target?.focus({ preventScroll: true })
   }
+  // The same checks as ever; passed, the order is shown as it will print and
+  // only Confirm & Save there saves it (5 Dec 2026).
   const attempt = (mode: 'draft' | 'send' | 'print') => {
     if (incomplete) revealMissing()
-    else void save(mode)
+    else preview.open(mode)
+  }
+
+  /**
+   * What Confirm & Save does besides saving, as `save` does it: a draft or a
+   * new order is marked sent by "Confirm order" and by "Save and print"; one
+   * already with the supplier stays sent. Printing opens the saved sheet.
+   */
+  const previewNote = (mode: 'draft' | 'send' | 'print' | undefined) => {
+    const alreadySent = isEdit && record?.status !== 'DRAFT'
+    const what = isEdit && record ? record.poNumber : 'the order'
+    const numbered = isEdit ? '' : ' Its number is given when it saves.'
+    if (mode === 'send' && !alreadySent) return `Saves ${what} and marks it sent to the supplier.${numbered}`
+    if (mode === 'print')
+      return alreadySent
+        ? `Saves ${what} and opens it for printing.`
+        : `Saves ${what}, marks it sent to the supplier and opens it for printing.${numbered}`
+    return undefined
   }
 
   /*
@@ -5240,6 +5446,18 @@ export function PurchaseOrderDialog({
           }}
         />
       )}
+
+      {/* The order as it will print; Confirm & Save runs the form's own save, once. */}
+      <PreviewConfirmDialog
+        preview={preview}
+        docName={serviceMode ? 'Service Purchase Order' : 'Purchase Order'}
+        docType="PO"
+        number={record?.poNumber}
+        actionNote={previewNote(preview.value)}
+        onConfirm={(mode) => save(mode)}
+      >
+        {(header) => <PurchaseOrderDocument data={buildPreview(header)} />}
+      </PreviewConfirmDialog>
     </>,
     document.body
   )

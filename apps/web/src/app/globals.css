@@ -267,6 +267,21 @@
   .light .trend-up { @apply text-emerald-700; }
   .light .trend-down { @apply text-red-700; }
 
+  /* Teal text: document numbers and the links between documents in the
+     purchase lists (5 Dec 2026). teal-400 is pitched for the navy theme; on a
+     white card it reads at about 1.9:1 and the numbers wash out. The light
+     theme steps it to teal-700 (about 5.5:1), and it is semibold in both so
+     a small mono number holds its weight. */
+  .teal-ink { @apply font-semibold text-teal-400; }
+  .light .teal-ink { @apply text-teal-700; }
+
+  /* The desk a purchase preview's A4 sheet lies on (5 Dec 2026): the print
+     page's grey on the dark theme; a soft grey on the light one, where the
+     dark grey made the whole window look dull. The sheet's own shadow sets
+     it off either way. */
+  .preview-desk { background: #5a5a5f; }
+  .light .preview-desk { background: #e4e7ec; }
+
   /* Navigation Item */
   .nav-item {
     @apply flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium

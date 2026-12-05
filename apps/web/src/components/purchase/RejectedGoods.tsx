@@ -4,10 +4,12 @@ import { useCallback, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Link from 'next/link'
 import { AlertCircle, CheckCircle2, Loader2, PackageX, Search, Truck, Undo2, X } from 'lucide-react'
-import { api, ApiError, can } from '@/lib/api'
+import { api, ApiError, can, currentUser } from '@/lib/api'
 import { useEscape } from '@/lib/useEscape'
 import { StepInput } from '@/components/ui/StepInput'
 import { itemShade, type ShadeFields } from '@/lib/items'
+import { PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
+import { QualityCheckDocument, type QualityCheckPayload } from '@/components/print/docs/QualityCheckDocument'
 import { ReturnChallanDialog } from './ReturnChallanDialog'
 
 interface QcEvent {
@@ -323,6 +325,57 @@ function UseAfterAll({ row, onClose, onDone }: { row: RejectedRow; onClose: () =
     if (!busy) onClose()
   })
 
+  /*
+   * Use no longer saves by itself (5 Dec 2026). It checks as it always did,
+   * then shows the release on paper — rejected goods going back into good
+   * stock is a decision somebody signs for; only Confirm & Save there runs
+   * `save`, once.
+   */
+  const preview = usePreviewConfirm()
+  const review = () => {
+    if (!problem) preview.open()
+  }
+
+  /** The release, from the row on the list and what was typed here. */
+  const buildPreview = (header: PrintHeader): QualityCheckPayload => ({
+    ...header,
+    grn: {
+      grnNumber: row.grn.grnNumber,
+      grnDate: row.grn.grnDate,
+      challanNo: row.grn.challanNo,
+      poNumber: row.grn.poNumber,
+      supplier: { code: null, name: row.supplier.name },
+    },
+    qc: {
+      inspectionDate: row.checkedOn,
+      inspectedBy: row.checkedBy,
+      lines: [
+        {
+          grnLineId: row.grnLineId,
+          item: { code: row.item.code, name: row.item.name, variant: itemShade(row.item) || null },
+          unit: row.item.unit || null,
+          store: row.store.name,
+          rejectedQty: row.rejected,
+          usedQty: row.used,
+          returnedQty: row.returned,
+          heldQty: held,
+          // As the list shows it under Why; the note only when it says more.
+          reasonLabel: row.reason,
+          reason: row.note && row.note !== row.reason ? row.note : null,
+        },
+      ],
+    },
+    release: {
+      grnLineId: row.grnLineId,
+      qty: n,
+      reason: reason.trim(),
+      // The server records whoever is signed in, at the moment it is saved.
+      by: (currentUser() as { name?: string } | null)?.name ?? null,
+      at: new Date().toISOString(),
+      store: row.store.name,
+    },
+  })
+
   const save = async () => {
     if (problem) return
     setBusy(true)
@@ -376,11 +429,25 @@ function UseAfterAll({ row, onClose, onDone }: { row: RejectedRow; onClose: () =
           <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
             Not now
           </button>
-          <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy || !!problem}>
+          <button type="button" className="btn-primary" onClick={review} disabled={busy || !!problem}>
             {busy ? <Loader2 size={15} className="animate-spin" /> : <Undo2 size={15} />} Use {n > 0 ? `${qty(n)} ${row.item.unit}` : ''}
           </button>
         </div>
       </div>
+
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Release of Rejected Goods"
+        docType="QC"
+        actionNote={
+          <>
+            Saving takes it back into good stock in <span className="text-foreground font-medium">{row.store.name}</span>.
+          </>
+        }
+        onConfirm={() => save()}
+      >
+        {(header) => <QualityCheckDocument variant="release" data={buildPreview(header)} />}
+      </PreviewConfirmDialog>
     </div>,
     document.body,
   )

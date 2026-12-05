@@ -47,6 +47,46 @@ export interface PrintHeader {
     showSignature: boolean
     copies: string[]
   }
+  /** Who the supplier invoices: the purchase enquiry's Bill To box (ENQ only). */
+  billTo?: BillTo
+}
+
+/**
+ * The Bill To on a purchase enquiry (5 Dec 2026): the group's office, not the
+ * mill — the goods come to the mill (Ship to), the bill goes to Mumbai. It was
+ * written into the sheet; now it is edited in Settings → Documents and kept
+ * as an app setting, no column of its own. Until saved, the address the sheet
+ * always printed.
+ */
+export interface BillTo {
+  name: string
+  /** One line per printed line. */
+  address: string
+  gstin: string | null
+}
+
+export const PURCHASE_BILL_TO_KEY = 'purchaseBillTo'
+
+export const DEFAULT_PURCHASE_BILL_TO: BillTo = {
+  name: 'Linkd',
+  address: [
+    'Essgee Option One, 3rd Floor,',
+    'Office No. 333-338, Near Tilak Bhavan,',
+    'Opp. Indiabulls, Senapati Bapat Marg, Prabhadevi,',
+    'Mumbai - 400013',
+  ].join('\n'),
+  gstin: null,
+}
+
+export async function getPurchaseBillTo(): Promise<BillTo> {
+  const row = await prisma.appSetting.findFirst({ where: { key: PURCHASE_BILL_TO_KEY }, select: { value: true } })
+  const v = (row?.value ?? null) as Partial<BillTo> | null
+  if (!v || typeof v.name !== 'string' || !v.name.trim()) return DEFAULT_PURCHASE_BILL_TO
+  return {
+    name: v.name.trim(),
+    address: typeof v.address === 'string' ? v.address : '',
+    gstin: typeof v.gstin === 'string' && v.gstin.trim() ? v.gstin.trim() : null,
+  }
 }
 
 /**
@@ -144,6 +184,10 @@ const DEFAULT_TITLES: Record<string, string> = {
   // it is sent to them.
   VCH: 'VOUCHER',
   SOA: 'STATEMENT OF ACCOUNT',
+  // Purchase papers first drawn for the preview shown before saving (5 Dec
+  // 2026): money paid out to a supplier, and the quality check of a receipt.
+  SPAY: 'PAYMENT VOUCHER',
+  QC: 'QUALITY CHECK REPORT',
 }
 
 export async function getPrintHeader(docType: string): Promise<PrintHeader> {
@@ -201,58 +245,14 @@ export async function getPrintHeader(docType: string): Promise<PrintHeader> {
       showSignature: template?.showSignature ?? true,
       copies: template?.copies ?? [],
     },
+    // The enquiry's Bill To, from Settings → Documents (5 Dec 2026).
+    ...(docType === 'ENQ' ? { billTo: await getPurchaseBillTo() } : {}),
   }
 }
 
 /**
- * Writes a rupee amount the way an Indian invoice does — lakh and crore, not
- * millions, and always ending in "Only".
+ * Writes a rupee amount the way an Indian invoice does. Kept in @ld-erp/shared
+ * since 5 Dec 2026, so a document previewed before it is saved words its
+ * total exactly as the printed one will.
  */
-export function amountInWords(amount: number): string {
-  const ones = [
-    '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten',
-    'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen',
-    'Eighteen', 'Nineteen',
-  ]
-  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety']
-
-  const twoDigit = (n: number): string => {
-    if (n < 20) return ones[n]
-    return `${tens[Math.floor(n / 10)]}${n % 10 ? ' ' + ones[n % 10] : ''}`
-  }
-
-  const threeDigit = (n: number): string => {
-    const hundred = Math.floor(n / 100)
-    const rest = n % 100
-    return [
-      hundred ? `${ones[hundred]} Hundred` : '',
-      rest ? twoDigit(rest) : '',
-    ]
-      .filter(Boolean)
-      .join(' ')
-  }
-
-  const whole = Math.floor(Math.abs(amount))
-  const paise = Math.round((Math.abs(amount) - whole) * 100)
-
-  if (whole === 0 && paise === 0) return 'Rupees Zero Only'
-
-  // Indian grouping: crore, lakh, thousand, then the last three digits.
-  const parts: string[] = []
-  const crore = Math.floor(whole / 10000000)
-  const lakh = Math.floor((whole % 10000000) / 100000)
-  const thousand = Math.floor((whole % 100000) / 1000)
-  const remainder = whole % 1000
-
-  if (crore) parts.push(`${threeDigit(crore)} Crore`)
-  if (lakh) parts.push(`${threeDigit(lakh)} Lakh`)
-  if (thousand) parts.push(`${threeDigit(thousand)} Thousand`)
-  if (remainder) parts.push(threeDigit(remainder))
-
-  const rupees = parts.join(' ')
-  const sign = amount < 0 ? 'Minus ' : ''
-
-  return paise > 0
-    ? `${sign}Rupees ${rupees} and ${twoDigit(paise)} Paise Only`
-    : `${sign}Rupees ${rupees} Only`
-}
+export { amountInWords } from '@ld-erp/shared'

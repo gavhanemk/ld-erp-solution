@@ -406,7 +406,7 @@ export default function PurchaseReturnsPage() {
                             href={'/print/purchase-return/' + r.id}
                             target="_blank"
                             rel="noreferrer"
-                            className="font-mono text-xs font-semibold text-teal-400 underline-offset-2 hover:underline"
+                            className="font-mono text-xs teal-ink underline-offset-2 hover:underline"
                             title={'Open the gate pass for ' + r.returnNumber}
                           >
                             {r.returnNumber}
@@ -431,7 +431,7 @@ export default function PurchaseReturnsPage() {
                       <dd className="min-w-0">
                         <Link
                           href={'/purchase/bills?q=' + encodeURIComponent(r.bill.billNumber)}
-                          className="text-primary font-mono hover:underline"
+                          className="teal-ink font-mono hover:underline"
                         >
                           {r.bill.billNumber}
                         </Link>
@@ -462,7 +462,7 @@ export default function PurchaseReturnsPage() {
                             <span key={n.id} className="mr-2 inline-flex items-center gap-1.5">
                               <Link
                                 href={'/purchase/debit-notes?q=' + encodeURIComponent(n.noteNumber)}
-                                className="text-primary font-mono hover:underline"
+                                className="teal-ink font-mono hover:underline"
                               >
                                 {n.noteNumber}
                               </Link>
@@ -591,7 +591,7 @@ export default function PurchaseReturnsPage() {
                               href={'/print/purchase-return/' + r.id}
                               target="_blank"
                               rel="noreferrer"
-                              className="whitespace-nowrap font-mono text-xs font-semibold text-teal-400 hover:underline"
+                              className="whitespace-nowrap font-mono text-xs teal-ink hover:underline"
                               title={'Open the gate pass for ' + r.returnNumber}
                             >
                               {r.returnNumber}
@@ -602,7 +602,7 @@ export default function PurchaseReturnsPage() {
                           <td className="whitespace-nowrap">
                             <Link
                               href={'/purchase/bills?q=' + encodeURIComponent(r.bill.billNumber)}
-                              className="text-primary font-mono text-xs hover:underline"
+                              className="teal-ink font-mono text-xs hover:underline"
                             >
                               {r.bill.billNumber}
                             </Link>
@@ -637,7 +637,7 @@ export default function PurchaseReturnsPage() {
                                     href={
                                       '/purchase/debit-notes?q=' + encodeURIComponent(n.noteNumber)
                                     }
-                                    className="text-primary font-mono text-xs hover:underline"
+                                    className="teal-ink font-mono text-xs hover:underline"
                                   >
                                     {n.noteNumber}
                                   </Link>

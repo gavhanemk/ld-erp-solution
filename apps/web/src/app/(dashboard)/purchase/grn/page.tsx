@@ -1215,7 +1215,7 @@ export default function GoodsReceiptPage() {
             href={`/print/goods-receipt/${grn.id}`}
             target="_blank"
             rel="noreferrer"
-            className="font-mono text-xs text-teal-400 hover:underline"
+            className="font-mono text-xs teal-ink hover:underline"
             title={`Open the printed sheet for ${grn.grnNumber}`}
           >
             {grn.grnNumber}
@@ -1227,7 +1227,7 @@ export default function GoodsReceiptPage() {
             href={`/print/purchase-order/${grn.po.id}`}
             target="_blank"
             rel="noreferrer"
-            className="font-mono text-xs text-teal-400 hover:underline"
+            className="font-mono text-xs teal-ink hover:underline"
             title="Open this order's PDF"
           >
             {grn.po.poNumber}
@@ -1627,7 +1627,7 @@ export default function GoodsReceiptPage() {
                                 href={`/print/purchase-order/${po.id}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="font-mono text-xs font-semibold text-teal-400 hover:underline"
+                                className="font-mono text-xs teal-ink hover:underline"
                                 title="Open this order's PDF"
                               >
                                 {po.poNumber}
@@ -1893,7 +1893,7 @@ export default function GoodsReceiptPage() {
                                     href={`/print/purchase-order/${po.id}`}
                                     target="_blank"
                                     rel="noreferrer"
-                                    className="font-mono text-xs font-semibold text-teal-400 hover:underline"
+                                    className="font-mono text-xs teal-ink hover:underline"
                                     title="Open this order's PDF"
                                   >
                                     {po.poNumber}
@@ -2238,7 +2238,7 @@ export default function GoodsReceiptPage() {
                                 href={`/print/goods-receipt/${grn.id}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="font-mono text-xs font-semibold text-teal-400 hover:underline"
+                                className="font-mono text-xs teal-ink hover:underline"
                                 title={`Open the printed sheet for ${grn.grnNumber}`}
                               >
                                 {grn.grnNumber}
@@ -2283,7 +2283,7 @@ export default function GoodsReceiptPage() {
                               href={`/print/purchase-order/${grn.po.id}`}
                               target="_blank"
                               rel="noreferrer"
-                              className="font-mono text-teal-400 hover:underline"
+                              className="font-mono teal-ink hover:underline"
                               title="Open this order's PDF"
                             >
                               {grn.po.poNumber}

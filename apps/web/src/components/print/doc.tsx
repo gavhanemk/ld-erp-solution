@@ -3,6 +3,8 @@
 import { Fragment } from 'react'
 import { PrintToolbar } from '@/components/print/PrintSheet'
 import { SecondAddress } from '@/components/print/SecondAddress'
+import { useSheetMode } from '@/components/print/sheetMode'
+import { PREVIEW_NUMBER } from '@/components/print/preview/printHeader'
 
 /**
  * The one look every printed document shares (27 Nov 2026).
@@ -808,7 +810,8 @@ export function Signatures({
 /** A CSS string literal, safe for `content:`. */
 const cssString = (s: string) => JSON.stringify(s.replace(/[\r\n]+/g, ' '))
 
-const sheetCss = (footerLeft: string, pageMargin = '10mm 11mm 14mm 11mm') => `
+/** The paper's own rules: A4, its margins, and the footer printed in them. */
+const pageRules = (footerLeft: string, pageMargin: string) => `
 @page {
   size: A4;
   margin: ${pageMargin};
@@ -838,6 +841,15 @@ const sheetCss = (footerLeft: string, pageMargin = '10mm 11mm 14mm 11mm') => `
     padding-top: 2mm;
   }
 }
+`
+
+/**
+ * The sheet's look. `withPage` false leaves the paper's rules out: a preview
+ * is drawn over the app, and @page set from there would change how the app's
+ * own screens print.
+ */
+const sheetCss = (footerLeft: string, pageMargin = '10mm 11mm 14mm 11mm', withPage = true) => `
+${withPage ? pageRules(footerLeft, pageMargin) : ''}
 .print-toolbar {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
   width: 210mm; max-width: calc(100vw - 24px); box-sizing: border-box; margin: 0 auto 12px; padding: 8px 12px;
@@ -964,9 +976,14 @@ export function DocumentSheet({
   extraContact?: Array<[string, string | null | undefined]>
   children: React.ReactNode
 }) {
+  // In a form's preview (sheetMode): the sheet alone — no toolbar, no options,
+  // no page rules. Everything on the sheet itself is drawn the same.
+  const preview = useSheetMode() === 'preview'
   const name = company.name ?? ''
   const address = [company.address, company.city, company.state, company.pincode].filter(Boolean).join(', ')
-  const footerLeft = `${name} — ${title} ${number}`
+  // A document not yet saved has no number to put in its footer: "PAYMENT
+  // VOUCHER ASSIGNED ON SAVE" read as part of the title.
+  const footerLeft = number === PREVIEW_NUMBER ? `${name} — ${title} (number assigned on save)` : `${name} — ${title} ${number}`
   const meta = (extraMeta ?? []).filter(Boolean) as Array<[string, React.ReactNode]>
   // The six lines of the mill's own letterhead. TIN has not been issued since
   // GST and there is no field for it; it prints blank, as on the old paper.
@@ -981,9 +998,9 @@ export function DocumentSheet({
 
   return (
     <>
-      <style dangerouslySetInnerHTML={{ __html: sheetCss(footerLeft, pageMargin) }} />
-      <PrintToolbar backHref={backHref} backLabel={backLabel} copies={copies} fileName={fileName ?? number} />
-      {options && <div className="no-print doc-options">{options}</div>}
+      <style dangerouslySetInnerHTML={{ __html: sheetCss(footerLeft, pageMargin, !preview) }} />
+      {!preview && <PrintToolbar backHref={backHref} backLabel={backLabel} copies={copies} fileName={fileName ?? number} />}
+      {!preview && options && <div className="no-print doc-options">{options}</div>}
 
       <div className="doc-sheet" style={bare ? { padding: pageMargin ?? '8mm 8mm 6mm' } : undefined}>
         {!bare && (

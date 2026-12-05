@@ -28,6 +28,7 @@ import { useAppSettings } from '@/lib/appSettings'
 import { Pagination } from '@/components/tables/Pagination'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
+import { DeleteOrderDialog } from '@/components/purchase/DeleteOrderDialog'
 import { PurchaseEnquiryDialog } from '@/components/purchase/PurchaseEnquiryDialog'
 import { EnquiryCompareDialog } from '@/components/purchase/EnquiryCompareDialog'
 import { RowPanel } from '@/components/tables/RowPanel'
@@ -149,6 +150,8 @@ export default function PurchaseEnquiriesPage() {
   /** Which enquiry is open underneath its row, comparing what came back. */
   const [open, setOpen] = useState<string | null>(null)
   const [closing, setClosing] = useState<EnquiryRecord | null>(null)
+  /** The enquiry whose Delete was pressed: the window asks recycle bin or permanently. */
+  const [deleting, setDeleting] = useState<EnquiryRecord | null>(null)
   /** Which enquiry's answers are open in their own window. */
   const [comparing, setComparing] = useState<EnquiryRecord | null>(null)
 
@@ -308,8 +311,8 @@ export default function PurchaseEnquiriesPage() {
         key: 'delete',
         label: 'Delete enquiry',
         icon: <Trash2 size={15} />,
-        onClick: () =>
-          void act(e.id, () => api.delete<{ message: string }>('/purchase/enquiries/' + e.id)),
+        // Asks first: to the recycle bin, or permanently (5 Dec 2026).
+        onClick: () => setDeleting(e),
         danger: true,
         disabled: working,
       })
@@ -709,7 +712,7 @@ export default function PurchaseEnquiriesPage() {
                               href={'/print/purchase-enquiry/' + e.id}
                               target="_blank"
                               rel="noreferrer"
-                              className="whitespace-nowrap font-mono text-xs font-semibold text-teal-400 hover:underline"
+                              className="whitespace-nowrap font-mono text-xs teal-ink hover:underline"
                               title={'Open the printed sheet for ' + e.enquiryNumber}
                             >
                               {e.enquiryNumber}
@@ -816,7 +819,7 @@ export default function PurchaseEnquiriesPage() {
                                   <Link
                                     key={po.id}
                                     href={'/purchase/orders?q=' + po.poNumber}
-                                    className="text-primary block font-mono text-[11px] hover:underline"
+                                    className="teal-ink block font-mono text-[11px] hover:underline"
                                   >
                                     {po.poNumber}
                                   </Link>
@@ -969,6 +972,24 @@ export default function PurchaseEnquiriesPage() {
               api.patch<{ message: string }>('/purchase/enquiries/' + row.id + '/close', { reason })
             )
           }}
+        />
+      )}
+
+      {deleting && (
+        <DeleteOrderDialog
+          kind="enquiry"
+          number={deleting.enquiryNumber}
+          sent={deleting.quotes.some((q) => q.sentAt)}
+          onChoose={(choice) => {
+            const row = deleting
+            setDeleting(null)
+            void act(row.id, () =>
+              api.delete<{ message: string }>(
+                '/purchase/enquiries/' + row.id + (choice === 'permanent' ? '?permanent=1' : '')
+              )
+            )
+          }}
+          onCancel={() => setDeleting(null)}
         />
       )}
     </div>
