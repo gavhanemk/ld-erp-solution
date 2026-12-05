@@ -7,6 +7,28 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 5 Dec 2026 — Wash care: a list in Dropdown Lists, styles keep names
+
+**Migration:** `20261205140000_wash_care_master`
+**Branch:** `feat/wash-care-master`
+**What it changes:** rows only, no schema.
+- The 14 wash care that were built in (Machine wash 30°, Hand wash, Do not
+  iron…) added to `dropdown_values` under the list `WASH_CARE`, each with its
+  old code as the symbol it prints (`behavesAs`), in the style form's old
+  order. One already there under the same name (any case) is skipped.
+- `styles.washCare`: each old code (`WASH_30`) becomes its name
+  (`Machine wash 30°`), order kept; anything else kept; the same one twice
+  kept once. Only styles still holding an old code are touched. Safe to run
+  twice.
+**Order: deploy the code first, then migrate.** The code before this branch
+refuses names in a style's wash care; this branch's code reads the old codes
+as their names, so it runs fine before and after the migration.
+**Status: not applied to the shared database.** Tested on the local test copy
+(`lderp_demo`): 14 rows added, styles mixing codes, names and a repeat came
+out as names in order with the repeat dropped, a second run changed nothing.
+
+---
+
 ## 4 Dec 2026 — Packages from Units of Measure: four units, and items and categories
 
 **Migrations:** `20261204120000_pack_units_in_uom_master`, `20261204130000_pack_unit_on_items`
