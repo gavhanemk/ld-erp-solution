@@ -12,10 +12,21 @@ import {
   Percent,
   X,
 } from 'lucide-react'
-import { api, ApiError, masterResource } from '@/lib/api'
+import { amountInWords } from '@ld-erp/shared'
+import { api, ApiError, currentUser, masterResource } from '@/lib/api'
 import { useEscape } from '@/lib/useEscape'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
+import {
+  PREVIEW_NUMBER,
+  PreviewConfirmDialog,
+  usePreviewConfirm,
+  type PrintHeader,
+} from '@/components/print/preview'
+import {
+  SupplierPaymentDocument,
+  type SupplierPaymentPayload,
+} from '@/components/print/docs/SupplierPaymentDocument'
 
 export interface PayableBill {
   id: string
@@ -38,6 +49,14 @@ interface BankAccount {
   accountName: string
   bankName: string
   accountNumber: string
+}
+
+/** What the voucher prints about the bill and the supplier, from GET /purchase/bills/:id. */
+interface BillFacts {
+  billDate: string
+  supplierInvoiceDate: string | null
+  totalAmount: string | number
+  supplier: SupplierPaymentPayload['payment']['supplier']
 }
 
 const MODES = [
@@ -106,6 +125,10 @@ export function RecordPaymentDialog({
 
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
   const [accounts, setAccounts] = useState<BankAccount[]>([])
+  const [billFacts, setBillFacts] = useState<BillFacts | null>(null)
+
+  /** Record payment shows the voucher first; only its Confirm & Save records it (5 Dec 2026). */
+  const preview = usePreviewConfirm()
 
   // Both lists are short and rarely change, so they are fetched once and the
   // dialog opens usable even if one of them fails — a payment that cannot be
@@ -120,6 +143,24 @@ export function RecordPaymentDialog({
       if (a.status === 'fulfilled') setAccounts(a.value.data)
     })()
   }, [])
+
+  // The voucher shown before saving prints the supplier's address and the
+  // bill's date and total, which the row this was opened from does not carry
+  // (5 Dec 2026). Read for the paper only: nothing on the form depends on it,
+  // and if it fails the voucher prints dashes there rather than stopping a
+  // payment.
+  useEffect(() => {
+    let live = true
+    api
+      .get<{ data: BillFacts }>(`/purchase/bills/${bill.id}`)
+      .then((res) => {
+        if (live) setBillFacts(res.data)
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [bill.id])
 
   // Escape closes this window only — not the ones behind it.
   useEscape(onClose)
@@ -200,7 +241,11 @@ export function RecordPaymentDialog({
     })
   }
 
-  async function save() {
+  /**
+   * The form's own checks, said out loud. True when nothing is missing.
+   * Run by Record payment before the voucher is shown, and again by the save.
+   */
+  function check(): boolean {
     // A press always answers. The notice is at the top of a form that by this
     // point is usually scrolled past it, so it is said and then jumped to.
     if (missing.length) {
@@ -216,8 +261,60 @@ export function RecordPaymentDialog({
         el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
         el?.focus({ preventScroll: true })
       })
-      return
+      return false
     }
+    return true
+  }
+
+  /** Record payment: the checks, then the voucher to look over before anything is saved. */
+  function review() {
+    if (check()) preview.open()
+  }
+
+  /**
+   * The voucher as it will print, from the form as it stands — the figures
+   * the form already shows and the save sends: the amount, the deduction,
+   * and what was outstanding on the bill. The number is the series' to give
+   * when Confirm & Save records it.
+   */
+  function buildPreview(header: PrintHeader): SupplierPaymentPayload {
+    const account = accounts.find((a) => a.id === bankAccountId) ?? null
+    const place = warehouses.find((w) => w.id === warehouseId) ?? null
+    const me = currentUser() as { name?: string } | null
+    return {
+      ...header,
+      amountInWords: amountInWords(value),
+      payment: {
+        paymentNumber: PREVIEW_NUMBER,
+        paymentDate,
+        amount: value,
+        tdsAmount: tds,
+        mode,
+        referenceNo: referenceNo.trim() || null,
+        chequeNo: isCheque ? chequeNo.trim() : null,
+        chequeDate: isCheque ? chequeDate : null,
+        notes: notes.trim() || null,
+        supplier: billFacts?.supplier ?? { name: bill.supplier.name },
+        warehouse: place ? { name: place.name } : null,
+        bankAccount: account
+          ? { accountName: account.accountName, bankName: account.bankName, accountNumber: account.accountNumber }
+          : null,
+        invoice: {
+          billNumber: bill.billNumber,
+          supplierInvoiceNo: bill.supplierInvoiceNo ?? null,
+          supplierInvoiceDate: billFacts?.supplierInvoiceDate ?? null,
+          billDate: billFacts?.billDate ?? null,
+          totalAmount: billFacts?.totalAmount ?? null,
+          tdsAmount: billTds,
+          balanceBefore: owing,
+        },
+        createdBy: me?.name ? { name: me.name } : null,
+      },
+    }
+  }
+
+  async function save() {
+    if (!check()) return
 
     setBusy(true)
     setError(null)
@@ -302,7 +399,7 @@ export function RecordPaymentDialog({
             <button
               type="button"
               className="btn-primary hidden md:inline-flex"
-              onClick={save}
+              onClick={review}
               disabled={busy}
             >
               {busy ? <Loader2 size={15} className="animate-spin" /> : <IndianRupee size={15} />}
@@ -641,12 +738,23 @@ export function RecordPaymentDialog({
           <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button type="button" className="btn-primary" onClick={save} disabled={busy}>
+          <button type="button" className="btn-primary" onClick={review} disabled={busy}>
             {busy && <Loader2 size={15} className="animate-spin" />}
             Record payment
           </button>
         </div>
       </div>
+
+      {/* Over the form, which stays as typed behind it: Back to Edit returns
+        to every field, Confirm & Save runs the save above once. */}
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Supplier Payment"
+        docType="SPAY"
+        onConfirm={() => save()}
+      >
+        {(header) => <SupplierPaymentDocument data={buildPreview(header)} />}
+      </PreviewConfirmDialog>
     </div>,
     document.body
   )

@@ -4,6 +4,7 @@ import { Fragment } from 'react'
 import { PrintToolbar } from '@/components/print/PrintSheet'
 import { SecondAddress } from '@/components/print/SecondAddress'
 import { useSheetMode } from '@/components/print/sheetMode'
+import { PREVIEW_NUMBER } from '@/components/print/preview/printHeader'
 
 /**
  * The one look every printed document shares (27 Nov 2026).
@@ -980,7 +981,9 @@ export function DocumentSheet({
   const preview = useSheetMode() === 'preview'
   const name = company.name ?? ''
   const address = [company.address, company.city, company.state, company.pincode].filter(Boolean).join(', ')
-  const footerLeft = `${name} — ${title} ${number}`
+  // A document not yet saved has no number to put in its footer: "PAYMENT
+  // VOUCHER ASSIGNED ON SAVE" read as part of the title.
+  const footerLeft = number === PREVIEW_NUMBER ? `${name} — ${title} (number assigned on save)` : `${name} — ${title} ${number}`
   const meta = (extraMeta ?? []).filter(Boolean) as Array<[string, React.ReactNode]>
   // The six lines of the mill's own letterhead. TIN has not been issued since
   // GST and there is no field for it; it prints blank, as on the old paper.

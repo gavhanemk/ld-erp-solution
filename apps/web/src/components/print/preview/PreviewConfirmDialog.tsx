@@ -175,11 +175,13 @@ function PreviewWindow<T>({
         </div>
 
         {/* ── Back, or save ── */}
-        <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-4 py-3 sm:px-5">
-          <p className="text-muted-foreground mr-auto min-w-0 basis-full text-xs sm:basis-auto">
+        <div className="border-border flex shrink-0 flex-col gap-2 border-t px-4 py-3 sm:flex-row sm:items-center sm:gap-4 sm:px-5">
+          <p className="text-muted-foreground min-w-0 flex-1 text-xs">
             {note}
             <span className="hidden lg:inline"> · Ctrl+S confirms, Esc goes back.</span>
           </p>
+          {/* The two buttons stay side by side however long the note. */}
+          <div className="flex shrink-0 gap-2">
           <button
             type="button"
             className="btn-secondary flex-1 gap-1.5 sm:flex-none"
@@ -200,6 +202,7 @@ function PreviewWindow<T>({
               {busy ? 'Saving…' : 'Confirm & Save'}
             </button>
           </span>
+          </div>
         </div>
       </div>
     </div>,
@@ -256,6 +259,9 @@ function SheetFit({ children }: { children: ReactNode }) {
         style={{
           width: '210mm',
           flexShrink: 0,
+          // Its own height, never the box's: stretched to the scaled height it
+          // would be measured shorter each time and fold away to a line.
+          alignSelf: 'flex-start',
           display: 'flow-root',
           transform: fit.scale < 1 ? `scale(${fit.scale})` : undefined,
           transformOrigin: 'top center',

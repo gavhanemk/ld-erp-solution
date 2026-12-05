@@ -20,7 +20,7 @@ import {
   Truck,
   X,
 } from 'lucide-react'
-import { api, apiErrorMessage, can } from '@/lib/api'
+import { api, apiErrorMessage, can, currentUser } from '@/lib/api'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
@@ -33,6 +33,12 @@ import { NewItemDialog, type NewItem } from '@/components/purchase/NewItemDialog
 import type { EnquiryRecord } from '@/components/purchase/enquiryTypes'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
+import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
+import {
+  PurchaseEnquiryDocument,
+  type EnquiryRecipient,
+  type PurchaseEnquiryPrintData,
+} from '@/components/print/docs/PurchaseEnquiryDocument'
 
 /**
  * Raising or correcting a purchase enquiry.
@@ -56,11 +62,32 @@ import { StepInput } from '@/components/ui/StepInput'
  * system always has a document behind it.
  */
 
+/** A supplier master row; the address fields are read only by the preview's To block. */
 interface Supplier {
   id: string
   code: string
   name: string
+  phone?: string | null
+  email?: string | null
+  gstin?: string | null
+  address?: string | null
+  city?: string | null
+  state?: string | null
+  stateCode?: string | null
+  pincode?: string | null
 }
+
+/** A supplier's address row (Masters → Suppliers → addresses), the default first. */
+interface SupplierAddress {
+  address: string | null
+  city: string | null
+  state: string | null
+  stateCode: string | null
+  pincode: string | null
+}
+
+/** What the printed sheet carries that the form does not hold: whom each copy goes to, and who raised it. */
+type SheetParts = Pick<PurchaseEnquiryPrintData, 'recipients' | 'preparedBy'>
 
 interface Category {
   id: string
@@ -86,6 +113,7 @@ const withShade = (text: string, it: ShadeFields) => [text, itemShade(it)].filte
 interface Warehouse {
   id: string
   name: string
+  address?: string | null
 }
 
 /** One editable row. `id` is kept so the server can tell a correction from a swap. */
@@ -621,6 +649,168 @@ export function PurchaseEnquiryDialog({
     onSaved,
   ])
 
+  /*
+   * Preview, then Confirm & Save (5 Dec 2026). Raise enquiry / Save changes
+   * (and Ctrl+S) check the form as before, then show the requisition as it
+   * will print; only Confirm & Save in that window runs `save` above.
+   */
+  const preview = usePreviewConfirm()
+  const [sheetParts, setSheetParts] = useState<SheetParts | null>(null)
+
+  /*
+   * What the sheet needs that the form does not hold, fetched once and kept.
+   *
+   * A saved enquiry's suppliers and its author come from its own print
+   * payload — the form cannot change either — so the preview names exactly
+   * whom the printed copies will. A new one is prepared by whoever is signed
+   * in. Started when the form opens, so Save does not wait on it; a failure
+   * is not kept, and leaves a gap on the preview rather than refusing it.
+   */
+  const loads = useRef<{
+    printed?: Promise<SheetParts | null>
+    me?: Promise<SheetParts['preparedBy']>
+    addresses: Map<string, Promise<SupplierAddress | null>>
+  }>({ addresses: new Map() })
+  const recordId = record?.id
+  const loadPrinted = useCallback(() => {
+    const cache = loads.current
+    if (!recordId) return Promise.resolve(null)
+    cache.printed ??= api
+      .get<{ data: PurchaseEnquiryPrintData }>('/purchase/enquiries/' + recordId + '/print')
+      .then((res) => ({ recipients: res.data.recipients, preparedBy: res.data.preparedBy }))
+      .catch(() => {
+        cache.printed = undefined
+        return null
+      })
+    return cache.printed
+  }, [recordId])
+  const loadMe = useCallback(() => {
+    const cache = loads.current
+    cache.me ??= api
+      .get<{ user: { name: string; phone?: string | null; email?: string | null } }>('/auth/me')
+      .then((res) => ({ name: res.user.name, phone: res.user.phone ?? null, email: res.user.email ?? null }))
+      .catch(() => {
+        cache.me = undefined
+        const u = currentUser() as { name?: string; email?: string | null } | null
+        return u?.name ? { name: u.name, phone: null, email: u.email ?? null } : null
+      })
+    return cache.me
+  }, [])
+  useEffect(() => {
+    void (recordId ? loadPrinted() : loadMe())
+  }, [recordId, loadPrinted, loadMe])
+
+  /**
+   * Whom each copy goes to, and who prepared it — as the print endpoint reads
+   * them: a supplier's own address, or his default address row when he keeps
+   * it there instead.
+   */
+  const gatherSheetParts = useCallback(async (): Promise<SheetParts> => {
+    const asPrinted = (key: string, s: Supplier, alt: SupplierAddress | null): EnquiryRecipient => ({
+      quoteId: key,
+      code: s.code,
+      name: s.name,
+      phone: s.phone ?? null,
+      email: s.email ?? null,
+      gstin: s.gstin ?? null,
+      address: s.address ?? alt?.address ?? null,
+      city: s.city ?? alt?.city ?? null,
+      state: s.state ?? alt?.state ?? null,
+      stateCode: s.stateCode ?? alt?.stateCode ?? null,
+      pincode: s.pincode ?? alt?.pincode ?? null,
+    })
+    if (record) {
+      const printed = await loadPrinted()
+      if (printed) return printed
+      // Its print payload could not be had: what the form and the masters hold.
+      return {
+        recipients: record.quotes.map((q) =>
+          asPrinted(q.id, suppliers.find((s) => s.id === q.supplierId) ?? q.supplier, null)
+        ),
+        preparedBy: record.createdBy ? { name: record.createdBy.name, phone: null, email: null } : null,
+      }
+    }
+    const cache = loads.current
+    const chosen = supplierIds
+      .map((id) => suppliers.find((s) => s.id === id))
+      .filter((s): s is Supplier => Boolean(s))
+    const [recipients, preparedBy] = await Promise.all([
+      Promise.all(
+        chosen.map(async (s) => {
+          if (s.address) return asPrinted(s.id, s, null)
+          let row = cache.addresses.get(s.id)
+          if (!row) {
+            row = api
+              .get<{ data: SupplierAddress[] }>('/masters/suppliers/' + s.id + '/addresses')
+              .then((res) => res.data[0] ?? null)
+              .catch(() => {
+                cache.addresses.delete(s.id)
+                return null
+              })
+            cache.addresses.set(s.id, row)
+          }
+          return asPrinted(s.id, s, await row)
+        })
+      ),
+      loadMe(),
+    ])
+    return { recipients, preparedBy }
+  }, [record, suppliers, supplierIds, loadPrinted, loadMe])
+
+  /** Save, as the buttons and Ctrl+S press it: the form's own checks, then the preview. */
+  const opening = useRef(false)
+  const openPreview = async () => {
+    if (problems.length || opening.current) return
+    opening.current = true
+    try {
+      setSheetParts(await gatherSheetParts())
+      preview.open()
+    } finally {
+      opening.current = false
+    }
+  }
+
+  /**
+   * The form as it stands, in the shape `GET /purchase/enquiries/:id/print`
+   * returns: the lines as `save` sends them, each stored in the item's own
+   * unit with the pack it was asked in beside it (toStock on the server), the
+   * HSN off the item as the server copies it, and no number until one is given.
+   */
+  const buildPreview = (header: PrintHeader): PurchaseEnquiryPrintData => {
+    const shipTo = warehouses.find((w) => w.id === locationId)
+    return {
+      company: header.company,
+      template: header.template,
+      enquiry: {
+        enquiryNumber: record?.enquiryNumber ?? PREVIEW_NUMBER,
+        enquiryDate,
+        requiredDate: requiredDate || null,
+        reference: reference.trim() || null,
+        notes: notes.trim() || null,
+        terms: terms.trim() || null,
+        lines: lines.map((l) => {
+          const item =
+            items.find((it) => it.id === l.itemId) ?? record?.lines.find((rl) => rl.itemId === l.itemId)?.item
+          const pack = packOfLine(l)
+          const factor = pack ? Number(pack.factor) || 1 : 1
+          return {
+            id: l.key,
+            description: l.description.trim() || null,
+            hsnCode: item?.hsnCode ?? null,
+            qty: String(Math.round(num(l.qty) * factor * 1000) / 1000),
+            uomFactor: factor,
+            uom: pack ? { id: pack.uom.id, symbol: pack.uom.symbol } : null,
+            item: { ...item, code: item?.code ?? l.codeText, name: item?.name ?? '', uom: item?.uom ?? null },
+          }
+        }),
+      },
+      recipients: sheetParts?.recipients ?? [],
+      shipTo: shipTo ? { name: shipTo.name, address: shipTo.address ?? null } : null,
+      preparedBy: sheetParts?.preparedBy ?? null,
+    }
+  }
+  const copies = sheetParts?.recipients.length ?? 0
+
   /** Escape closes this window only — not the ones behind it. */
   useEscape(() => {
     if (!saving) onClose()
@@ -676,7 +866,7 @@ export function PurchaseEnquiryDialog({
             <button
               type="button"
               className="btn-primary hidden md:inline-flex"
-              onClick={save}
+              onClick={() => void openPreview()}
               disabled={saving || problems.length > 0}
             >
               {saving && <Loader2 size={15} className="animate-spin" />}
@@ -1366,7 +1556,7 @@ export function PurchaseEnquiryDialog({
             </button>
             <button
               type="button"
-              onClick={save}
+              onClick={() => void openPreview()}
               disabled={saving || problems.length > 0}
               className="btn-primary"
               data-hotkey="save"
@@ -1421,6 +1611,37 @@ export function PurchaseEnquiryDialog({
           alreadyPicked={new Set(lines.map((l) => l.mrLineId).filter(Boolean) as string[])}
         />
       )}
+
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Purchase Enquiry"
+        docType="ENQ"
+        number={record?.enquiryNumber}
+        actionNote={
+          <>
+            {record ? (
+              <>
+                Saving updates <span className="text-foreground font-medium">{record.enquiryNumber}</span>.
+              </>
+            ) : (
+              'The enquiry number is given when you save.'
+            )}
+            {copies > 1 && ` One copy for each of the ${copies} suppliers, each with his own address.`}
+          </>
+        }
+        onConfirm={() => save()}
+      >
+        {(header) => {
+          const data = buildPreview(header)
+          // Asked of several suppliers, it prints once for each, his own
+          // address in the To block: the preview shows every copy.
+          return data.recipients.length > 1 ? (
+            data.recipients.map((r) => <PurchaseEnquiryDocument key={r.quoteId} data={data} picked={r.quoteId} />)
+          ) : (
+            <PurchaseEnquiryDocument data={data} />
+          )
+        }}
+      </PreviewConfirmDialog>
     </div>,
     document.body
   )

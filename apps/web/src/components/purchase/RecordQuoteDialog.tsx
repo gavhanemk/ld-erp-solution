@@ -1,9 +1,10 @@
 'use client'
 
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { amountInWords } from '@ld-erp/shared'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, IndianRupee, Loader2, Paperclip, Receipt, X } from 'lucide-react'
-import { api, apiErrorMessage } from '@/lib/api'
+import { api, apiErrorMessage, currentUser } from '@/lib/api'
 import { itemShade } from '@/lib/items'
 import { useEscape } from '@/lib/useEscape'
 import { AttachmentsBox, type AttachmentsBoxHandle } from '@/components/purchase/AttachmentsBox'
@@ -14,6 +15,9 @@ import {
   type EnquiryQuote,
   type EnquiryRecord,
 } from '@/components/purchase/enquiryTypes'
+import { PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
+import type { EnquiryRecipient } from '@/components/print/docs/PurchaseEnquiryDocument'
+import { SupplierQuoteDocument, type SupplierQuotePrintData } from '@/components/print/docs/SupplierQuoteDocument'
 
 /**
  * Recording what one supplier came back with.
@@ -188,6 +192,113 @@ export function RecordQuoteDialog({
     }
   }, [problems, quote, enquiry, piNumber, piDate, validUntil, remark, rows, onSaved])
 
+  /*
+   * Preview, then Confirm & Save (5 Dec 2026). Record PI / Replace PI check
+   * the form as before, then show his quotation as a sheet; only Confirm &
+   * Save in that window runs `save` above.
+   */
+  const preview = usePreviewConfirm()
+
+  /*
+   * His address for the sheet's From block. The quote carries only his name,
+   * GSTIN and email; the requisition's print payload for his copy has the
+   * address it was sent to. Fetched once when the form opens; a failure is
+   * not kept, and leaves the address off the preview rather than refusing it.
+   */
+  const supplierLoad = useRef<Promise<EnquiryRecipient | null> | undefined>(undefined)
+  const loadSupplier = useCallback(() => {
+    supplierLoad.current ??= api
+      .get<{ data: { recipients: EnquiryRecipient[] } }>(
+        '/purchase/enquiries/' + enquiry.id + '/print?quote=' + encodeURIComponent(quote.id)
+      )
+      .then((res) => res.data.recipients[0] ?? null)
+      .catch(() => {
+        supplierLoad.current = undefined
+        return null
+      })
+    return supplierLoad.current
+  }, [enquiry.id, quote.id])
+  useEffect(() => {
+    void loadSupplier()
+  }, [loadSupplier])
+  const [supplier, setSupplier] = useState<EnquiryRecipient | null>(null)
+
+  /** Record PI, as the buttons press it: the form's own checks, then the preview. */
+  const opening = useRef(false)
+  const openPreview = async () => {
+    if (problems.length || opening.current) return
+    opening.current = true
+    try {
+      setSupplier(await loadSupplier())
+      preview.open()
+    } finally {
+      opening.current = false
+    }
+  }
+
+  /**
+   * His answer as it will stand once recorded: each line as `save` sends it,
+   * its amount and the total worked exactly as the form works them above.
+   */
+  const buildPreview = (header: PrintHeader): SupplierQuotePrintData => {
+    const me = currentUser() as { name?: string; email?: string | null } | null
+    return {
+      company: header.company,
+      template: header.template,
+      enquiry: {
+        enquiryNumber: enquiry.enquiryNumber,
+        enquiryDate: enquiry.enquiryDate,
+        requiredDate: enquiry.requiredDate,
+        reference: enquiry.reference,
+      },
+      supplier: supplier ?? {
+        quoteId: quote.id,
+        code: quote.supplier.code,
+        name: quote.supplier.name,
+        phone: null,
+        email: quote.supplier.email,
+        gstin: quote.supplier.gstin,
+        address: null,
+        city: null,
+        state: null,
+        stateCode: quote.supplier.stateCode,
+        pincode: null,
+      },
+      pi: {
+        number: piNumber.trim(),
+        date: piDate,
+        validUntil: validUntil || null,
+        replaces: revising ? quote.piNumber : null,
+      },
+      lines: lines.map((l) => {
+        const r = rows[l.id]
+        const quoted = r?.quotedRate === '' ? null : num(r?.quotedRate ?? '')
+        const useQty = r?.offeredQty === '' || r?.offeredQty == null ? Number(l.qty) : num(r.offeredQty)
+        return {
+          key: l.id,
+          code: l.item.code,
+          name: l.item.name,
+          shade: itemShade(l.item),
+          description: l.description,
+          hsnCode: l.hsnCode,
+          asked: Number(l.qty),
+          supplying: useQty,
+          unit: l.item.uom?.symbol ?? '',
+          quotedRate: quoted,
+          gstRate: r?.gstRate === '' ? null : num(r?.gstRate ?? ''),
+          amount: quoted == null ? null : useQty * quoted,
+          remark: r?.remark?.trim() || null,
+        }
+      }),
+      totals: { beforeTax: fromRates, priced, lines: lines.length },
+      amountInWords: fromRates > 0 ? amountInWords(fromRates) : null,
+      // The server keeps the note already on his quote when this one is
+      // emptied, so that is what the sheet will carry.
+      note: remark.trim() || quote.remark || null,
+      recordedBy: me?.name ? { name: me.name, email: me.email ?? null } : null,
+    }
+  }
+
   // Escape closes this window only — not the ones behind it.
   useEscape(() => {
     if (!saving) onClose()
@@ -224,7 +335,7 @@ export function RecordQuoteDialog({
             <button
               type="button"
               className="btn-primary"
-              onClick={save}
+              onClick={() => void openPreview()}
               disabled={saving || problems.length > 0}
             >
               {saving ? <Loader2 size={15} className="animate-spin" /> : <Receipt size={15} />}
@@ -497,7 +608,7 @@ export function RecordQuoteDialog({
             <button
               type="button"
               className="btn-primary"
-              onClick={save}
+              onClick={() => void openPreview()}
               disabled={saving || problems.length > 0}
             >
               {saving ? <Loader2 size={15} className="animate-spin" /> : <Receipt size={15} />}
@@ -506,6 +617,24 @@ export function RecordQuoteDialog({
           </div>
         </div>
       </div>
+
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Supplier Quote"
+        docType="ENQ"
+        number={revising ? quote.piNumber : undefined}
+        actionNote={
+          <>
+            Records {quote.supplier.name}&rsquo;s PI{' '}
+            <span className="text-foreground font-medium">{piNumber.trim()}</span> on{' '}
+            <span className="text-foreground font-medium">{enquiry.enquiryNumber}</span>
+            {revising && <> in place of {quote.piNumber}</>}.
+          </>
+        }
+        onConfirm={() => save()}
+      >
+        {(header) => <SupplierQuoteDocument data={buildPreview(header)} />}
+      </PreviewConfirmDialog>
     </div>,
     document.body
   )

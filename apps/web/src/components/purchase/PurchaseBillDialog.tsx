@@ -27,7 +27,9 @@ import {
   Tag,
   Copy,
 } from 'lucide-react'
-import { api, apiErrorMessage, ApiError, can, masterResource, type Paginated } from '@/lib/api'
+import { api, apiErrorMessage, ApiError, can, currentUser, masterResource, type Paginated } from '@/lib/api'
+import { PreviewConfirmDialog, usePreviewConfirm, PREVIEW_NUMBER, type PrintHeader } from '@/components/print/preview'
+import { PurchaseBillDocument, type PurchaseBillPrintData } from '@/components/print/docs/PurchaseBillDocument'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
 // The same panel the order and receipt forms are built from, so all three
@@ -42,7 +44,7 @@ import { StepInput } from '@/components/ui/StepInput'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
 import { ExpenseTdsPanel, type TdsChoice } from '@/components/purchase/ExpenseTdsPanel'
 import { type HsnOption } from '@/components/purchase/TaxBreakdown'
-import { chargeConfigOf, chargeSnapshot, savedChargeConfig, type ChargeMasterConfig, type ChargeTaxSnapshot, priceDocument, type ChargeGstMode, type GstSplit } from '@ld-erp/shared'
+import { amountInWords, chargeConfigOf, chargeSnapshot, savedChargeConfig, type ChargeMasterConfig, type ChargeTaxSnapshot, priceDocument, type ChargeGstMode, type GstSplit } from '@ld-erp/shared'
 import {
   CashPaymentSection,
   cashPaymentMissing,
@@ -647,6 +649,13 @@ export function PurchaseBillDialog({
   const [saving, setSaving] = useState(false)
   const qtyRules = useQtyRules()
   const [error, setError] = useState<string | null>(null)
+  /*
+   * Book bill / Book & pay / Save changes no longer save straight away (5 Dec
+   * 2026): the form's own checks run, then the bill is shown exactly as it will
+   * print, and only Confirm & Save there runs `save` — every path, new or edit,
+   * goods bill, expense or cash expense.
+   */
+  const preview = usePreviewConfirm()
 
   useEffect(() => {
     if (!open) return
@@ -2008,7 +2017,7 @@ export function PurchaseBillDialog({
     }
   }
 
-  const submit = async (e: React.FormEvent) => {
+  const submit = (e: React.FormEvent) => {
     e.preventDefault()
 
     /*
@@ -2032,6 +2041,13 @@ export function PurchaseBillDialog({
       return
     }
 
+    // Everything is filled in: show the bill as it will print. Confirm & Save
+    // there runs `save` below; Back to Edit leaves the form as it is.
+    preview.open()
+  }
+
+  /** The save itself, exactly as it always ran — now only from Confirm & Save. */
+  const save = async () => {
     setSaving(true)
     setError(null)
 
@@ -2102,6 +2118,171 @@ export function PurchaseBillDialog({
       setError(apiErrorMessage(err, 'Could not save. Is the API running?'))
     } finally {
       setSaving(false)
+    }
+  }
+
+  /*
+   * ── The preview (5 Dec 2026) ─────────────────────────────────────────────
+   *
+   * The bill as GET /purchase/bills/:id/print will hand it to the sheet once it
+   * is saved, built from the form as it stands and the way the server builds
+   * it on save (bookBill for a new bill or a cash expense, the PATCH for an
+   * edit). The figures are the form's own priceDocument() result — the same
+   * calculation the server books with. Only what the server alone decides
+   * waits for the save: our bill number reads "Assigned on save".
+   */
+
+  /**
+   * The order's rate in the unit the line is billed in, when the server will
+   * find this line billed at a different one — findRateVariances' own sum and
+   * tolerance. Null when it will not: a line off no receipt, no order rate, or
+   * within a paisa of it. An edit is booked as sent, never compared.
+   */
+  const orderRateIfDifferent = (l: BillLine): number | null => {
+    if (isEdit || !l.grnLineId || l.orderedRate == null) return null
+    const r2 = (n: number) => Math.round(n * 100) / 100
+    const ordered = r2((l.orderedRate / (l.pack?.factor || 1)) * (packOfLine(l)?.factor ?? 1))
+    if (ordered <= 0 || Math.abs(r2(r2(num(l.unitPrice)) - ordered)) < 0.01) return null
+    return ordered
+  }
+
+  const buildPreview = (header: PrintHeader): PurchaseBillPrintData => {
+    const round2 = (n: number) => Math.round(n * 100) / 100
+    // The charges the save sends: a type and an amount. Every line is sent.
+    const kept = charges.filter((c) => c.chargeTypeId && num(c.amount) > 0)
+    // A line taken back to the order's rate is booked at it (resolveRateVariances).
+    const rates = lines.map((l) => {
+      const ordered = orderRateIfDifferent(l)
+      return l.rateAction === 'DEBIT_NOTE' && ordered != null ? ordered : num(l.unitPrice)
+    })
+    // The form's own figures, unless the save would book something other than
+    // what is on screen — then the same calculation over what it books.
+    const asOnScreen = kept.length === charges.length && rates.every((r, i) => r === num(lines[i].unitPrice))
+    const p = asOnScreen
+      ? priced
+      : priceDocument({
+          lines: lines.map((l, i) => ({
+            qty: num(l.qty),
+            rate: rates[i],
+            discountPct: num(l.discount),
+            gstRate: num(l.gstRate),
+          })),
+          orderDiscount: num(discountAmount),
+          charges: kept.map((c, i) => ({
+            key: c.chargeTypeId || `row-${i}`,
+            amount: num(c.amount),
+            gstRate: chargeRateOf(c),
+            config: configForCharge(c),
+          })),
+          split: priceSplit,
+          reverseCharge: isReverseCharge,
+        })
+    // TDS as `totals` works it out, on what is booked.
+    const tds = asOnScreen
+      ? totals.tds
+      : tdsChoice
+        ? tdsAuto
+          ? Math.round((p.taxable * tdsRateInUse) / 100)
+          : num(tdsTyped)
+        : Math.round((p.taxable * num(tdsRate)) / 100)
+    // A cash expense is paid in the same save, for what the bill leaves after
+    // TDS, so its sheet shows nothing left to pay.
+    const paidNow = payNow && expenseMode && !isEdit
+    // The reason for a higher rate goes into the notes, as bookBill writes it.
+    const typedNotes = notes.trim() || null
+    const reason = rateVarianceReason.trim()
+    const billNotes =
+      reason && lines.some((l) => orderRateIfDifferent(l) != null)
+        ? `${typedNotes ? typedNotes + '\n' : ''}Rate agreed: ${reason}`
+        : typedNotes
+    // Names, codes and HSN from the lists the form loaded; an edit's item no
+    // longer active is still on the bill being edited.
+    const itemOf = (id: string) => itemById.get(id) ?? record?.lines?.find((r) => r.itemId === id)?.item
+    const sup = (supplier ?? record?.supplier ?? {}) as Record<string, unknown>
+    const text = (v: unknown) => (v == null || v === '' ? null : String(v))
+    const poNumber = poId ? (poNumbers.current.get(poId) ?? (record?.poId === poId ? record?.po?.poNumber : undefined)) : undefined
+    const by = isEdit ? record?.createdBy?.name : (currentUser() as { name?: string } | null)?.name
+
+    return {
+      ...header,
+      bill: {
+        billNumber: record?.billNumber ?? PREVIEW_NUMBER,
+        status: isEdit ? record?.status : undefined,
+        supplierInvoiceNo: supplierInvoiceNo.trim() || null,
+        supplierInvoiceDate: supplierInvoiceDate || null,
+        billDate,
+        dueDate: dueDate || null,
+        notes: billNotes,
+        subtotal: String(round2(p.gross - p.lineDiscount)),
+        discountAmount: String(p.orderDiscount),
+        taxableAmount: String(p.taxable),
+        cgst: String(p.cgst),
+        sgst: String(p.sgst),
+        igst: String(p.igst),
+        tdsSection: tdsChoice?.section ?? (tdsSection.trim() || null),
+        tdsAmount: String(tds),
+        isReverseCharge,
+        roundOff: String(p.roundOff),
+        totalAmount: String(p.total),
+        balanceAmount: String(paidNow ? 0 : round2(p.total - tds)),
+        supplier: Object.fromEntries(
+          ['name', 'code', 'gstin', 'stateCode', 'address', 'city', 'state', 'pincode', 'phone', 'email'].map((k) => [k, text(sup[k])])
+        ),
+        po: poNumber ? { poNumber } : null,
+        createdBy: by ? { name: by } : null,
+        lines: lines.map((l, i) => {
+          const item = itemOf(l.itemId)
+          const pack = packOfLine(l)
+          const pl = p.lines[i]
+          return {
+            id: `preview-line-${i}`,
+            description: (l.description as string)?.trim() || null,
+            hsnCode: item?.hsnCode ?? null,
+            // Stored in the item's own unit beside the pack, as the save does.
+            qty: String(pcsOf(l)),
+            uomFactor: pack?.factor ?? 1,
+            uom: pack ? { symbol: pack.symbol } : null,
+            unitPrice: String(rates[i]),
+            discount: String(num(l.discount)),
+            gstRate: String(pl.gstRate),
+            taxableValue: String(pl.taxable),
+            cgst: String(pl.cgst),
+            sgst: String(pl.sgst),
+            igst: String(pl.igst),
+            amount: String(pl.amount),
+            item: {
+              code: item?.code ?? '',
+              name: item?.name ?? '',
+              uom: item?.uom ?? null,
+              designNo: item?.designNo,
+              color: item?.color,
+              size: item?.size,
+              parameterValues: item?.parameterValues,
+              styleId: item?.styleId,
+            },
+            grnLine: l.grnLineId && l.grnNumber ? { grn: { grnNumber: l.grnNumber } } : null,
+          }
+        }),
+        charges: kept.map((c, i) => {
+          const pc = p.charges[i]
+          return {
+            id: `preview-charge-${i}`,
+            taxSnapshot: pc.taxSnapshot,
+            amount: String(pc.amount),
+            gstRate: String(pc.gstRate),
+            cgst: String(pc.cgst),
+            sgst: String(pc.sgst),
+            igst: String(pc.igst),
+            chargeType: { name: chargeTypes.find((t) => t.id === c.chargeTypeId)?.name ?? c.taxSnapshot?.name ?? 'Charge' },
+          }
+        }),
+      },
+      totalInWords: amountInWords(p.total),
+      // As the print endpoint reads it off the saved figures.
+      taxMode: p.igst > 0 ? 'IGST' : p.cgst > 0 ? 'CGST_SGST' : 'NONE',
+      // GST by rate, goods and charges together: the buckets billTaxByRate
+      // builds from the stored rows, here straight from the same pricing.
+      taxByRate: p.byRate,
     }
   }
 
@@ -2270,6 +2451,29 @@ export function PurchaseBillDialog({
             }}
           />
         )}
+
+        {/* The bill as it will print, before anything is saved. An expense
+            bill and a cash expense print on the purchase bill's own sheet. */}
+        <PreviewConfirmDialog
+          preview={preview}
+          docName={expenseMode ? 'Expense Bill' : 'Purchase Bill'}
+          docType="PB"
+          number={isEdit ? record?.billNumber : undefined}
+          actionNote={
+            payNow && expenseMode && !isEdit
+              ? 'Confirm & Save books the bill and records its payment, so it is saved as Paid. Its number is given when you save.'
+              : !isEdit &&
+                  lines.some((l) => {
+                    const ordered = l.rateAction === 'DEBIT_NOTE' ? orderRateIfDifferent(l) : null
+                    return ordered != null && num(l.unitPrice) > ordered
+                  })
+                ? 'Its number is given when you save, and a debit note for the rate difference is raised in draft.'
+                : undefined
+          }
+          onConfirm={() => save()}
+        >
+          {(header) => <PurchaseBillDocument data={buildPreview(header)} />}
+        </PreviewConfirmDialog>
 
         {/* Header — stays put while the body scrolls. */}
         <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-4 py-2.5">

@@ -13,8 +13,10 @@ import {
   Package,
   X,
 } from 'lucide-react'
-import { api, apiErrorMessage, can } from '@/lib/api'
+import { api, apiErrorMessage, can, currentUser } from '@/lib/api'
 import { useEscape } from '@/lib/useEscape'
+import { PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
+import { QualityCheckDocument, type QualityCheckPayload } from '@/components/print/docs/QualityCheckDocument'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
@@ -108,6 +110,10 @@ const num = (v: string) => {
   return Number.isFinite(n) ? n : 0
 }
 
+/** What passed on a line: what arrived less what was rejected. One rule for the form and its preview. */
+const approvedOf = (l: QcFormLine, rejectedQty: number) =>
+  Math.max(0, Number((l.receivedQty - rejectedQty).toFixed(3)))
+
 const today = () => {
   const d = new Date()
   const two = (n: number) => String(n).padStart(2, '0')
@@ -200,8 +206,63 @@ export function GrnQcDialog({
     return out
   }, [lines, rejected, reasonCodes])
 
+  /*
+   * Save QC no longer saves by itself (5 Dec 2026). It checks the form as it
+   * always did, then shows the report this check will make; only Confirm &
+   * Save there runs `save`, once.
+   */
+  const preview = usePreviewConfirm()
+  /** What stops a save: the same before the preview opens and inside the save. */
+  const blocked = () => problems.length > 0 || saving || !data
+  const review = () => {
+    if (!blocked()) preview.open()
+  }
+
+  /**
+   * The report, from the form as it stands — in the shape a printed check
+   * would come in, with the figures the form shows and sends. What is not
+   * sent is not printed: a passed line's reason, a note left on a line
+   * whose rejection was cleared.
+   */
+  const buildPreview = (header: PrintHeader): QualityCheckPayload => {
+    if (!data) throw new Error('The receipt is not loaded.')
+    const checked = lines.map((l) => {
+      const r = num(rejected[l.grnLineId] ?? '')
+      return {
+        grnLineId: l.grnLineId,
+        item: { code: l.itemCode, name: l.itemName, variant: itemShade(l) || null },
+        unit: l.uom,
+        store: l.warehouseName,
+        receivedQty: l.receivedQty,
+        approvedQty: approvedOf(l, r),
+        rejectedQty: r,
+        reasonLabel: r > 0 ? (data.reasons.find((o) => o.value === reasonCodes[l.grnLineId])?.label ?? null) : null,
+        reason: r > 0 ? reasons[l.grnLineId]?.trim() || null : null,
+      }
+    })
+    const sum = (k: 'receivedQty' | 'approvedQty' | 'rejectedQty') => checked.reduce((s, l) => s + l[k], 0)
+    return {
+      ...header,
+      grn: {
+        grnNumber: data.grn.grnNumber,
+        grnDate: data.grn.grnDate,
+        challanNo: data.grn.challanNo,
+        poNumber: data.grn.poNumber,
+        supplier: { code: data.grn.supplier.code, name: data.grn.supplier.name },
+      },
+      qc: {
+        inspectionDate,
+        // The server records whoever is signed in as the checker.
+        inspectedBy: (currentUser() as { name?: string } | null)?.name ?? null,
+        remarks: remarks.trim() || null,
+        lines: checked,
+        totals: { received: sum('receivedQty'), approved: sum('approvedQty'), rejected: sum('rejectedQty') },
+      },
+    }
+  }
+
   const save = async () => {
-    if (problems.length || saving || !data) return
+    if (blocked() || !data) return
     setSaving(true)
     setError(null)
     try {
@@ -289,7 +350,7 @@ export function GrnQcDialog({
               <button
                 type="button"
                 className="btn-primary hidden md:inline-flex"
-                onClick={() => void save()}
+                onClick={review}
                 disabled={saving || loading || problems.length > 0}
               >
                 {saving ? (
@@ -398,7 +459,7 @@ export function GrnQcDialog({
                           <div>
                             <p className={fieldLabel}>Approved</p>
                             <p className="tabular-nums text-emerald-400">
-                              {Math.max(0, Number((l.receivedQty - r).toFixed(3)))} {l.uom ?? ''}
+                              {approvedOf(l, r)} {l.uom ?? ''}
                             </p>
                           </div>
                         </div>
@@ -516,7 +577,7 @@ export function GrnQcDialog({
                               {l.receivedQty} {l.uom ?? ''}
                             </td>
                             <td className="whitespace-nowrap pt-2.5 text-right text-xs tabular-nums text-emerald-400">
-                              {Math.max(0, Number((l.receivedQty - r).toFixed(3)))} {l.uom ?? ''}
+                              {approvedOf(l, r)} {l.uom ?? ''}
                             </td>
                             <td>
                               <input
@@ -626,7 +687,7 @@ export function GrnQcDialog({
             <button
               type="button"
               className="btn-primary"
-              onClick={() => void save()}
+              onClick={review}
               disabled={saving || problems.length > 0}
             >
               {saving ? (
@@ -658,6 +719,24 @@ export function GrnQcDialog({
         title="Return reason"
         stacked
       />
+
+      {/* The check as a report, before it is recorded. A check has no number of
+          its own: it is known by the receipt it was made on. */}
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Quality Check"
+        docType="QC"
+        actionNote={
+          grn ? (
+            <>
+              Saving records this check on <span className="text-foreground font-medium">{grn.grnNumber}</span>.
+            </>
+          ) : undefined
+        }
+        onConfirm={() => save()}
+      >
+        {(header) => <QualityCheckDocument data={buildPreview(header)} />}
+      </PreviewConfirmDialog>
     </div>,
     document.body
   )
