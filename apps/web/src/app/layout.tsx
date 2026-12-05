@@ -28,8 +28,10 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
-      {/* The favicon is the LD crest: favicon.ico, icon.png and apple-icon.png
-        beside this file, which Next.js links in by itself. */}
+      {/* The favicon is the LD crest: favicon.ico and apple-icon.png beside
+        this file, which Next.js links in by itself. The tab sizes in
+        favicon.ico are the crown and shield only, so the badge is big enough
+        to read; no large icon.png, or the browser shrinks that for the tab. */}
       <head>
         <meta name="viewport" content="width=device-width, initial-scale=1" />
       </head>
