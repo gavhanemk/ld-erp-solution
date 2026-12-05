@@ -44,6 +44,8 @@ interface Payload {
     postedAt: string | null
     cancelledAt: string | null
     cancelReason: string | null
+    /** The receipt's lot, JWLOT-2627-00001. */
+    lotNo?: string | null
     customer: {
       name: string
       code: string | null
@@ -72,6 +74,8 @@ interface Payload {
       releasedQty: string
       batchNumber: string | null
       markings: string | null
+      /** This material's lot, JWLOT-2627-00001-02. */
+      lot?: { lotNumber: string } | null
       item: { code: string; name: string; uom: { symbol: string } | null } & ShadeFields
     }>
     packages: Array<{ code: string; itemId: string; qty: string; initialQty: string; grade: string; status: string }>
@@ -150,8 +154,13 @@ export default function PrintCustomerGrn() {
               <span style={CODE}>{l.item.code}</span> {l.item.name}
             </div>
             {itemShade(l.item) && <SubLine>{itemShade(l.item)}</SubLine>}
+            {l.lot && (
+              <SubLine>
+                Lot <span style={{ ...CODE, fontWeight: 700 }}>{l.lot.lotNumber}</span>
+              </SubLine>
+            )}
             {(l.batchNumber || l.markings) && (
-              <SubLine>{[l.batchNumber && `Lot ${l.batchNumber}`, l.markings].filter(Boolean).join(' · ')}</SubLine>
+              <SubLine>{[l.batchNumber && `${l.lot ? 'Their batch' : 'Lot'} ${l.batchNumber}`, l.markings].filter(Boolean).join(' · ')}</SubLine>
             )}
             {codes.length > 0 && (
               <SubLine>Stickers: {codes.map((p) => `${p.code}${p.grade === 'R' ? ' (held)' : ''}`).join(', ')}</SubLine>
@@ -234,6 +243,7 @@ export default function PrintCustomerGrn() {
         meta: [
           ['Receipt No', doc.grnNumber, true],
           ['Receipt Date', shortDate(doc.receiptDate), true],
+          !!doc.lotNo && ['Lot No', doc.lotNo, true],
           ['Their challan', refOn(doc.challanNumber, doc.challanDate), true],
           ['Their bill', refOn(doc.billNumber, doc.billDate), true],
           ['Gate entry', refOn(doc.gateEntryNumber, doc.gateEntryDate), true],

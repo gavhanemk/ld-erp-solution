@@ -64,6 +64,8 @@ const SERIES_TABLES: Record<string, Array<[delegate: string, field: string, wher
   ADJ: [['stockAdjustment', 'adjustmentNumber']],
   SC: [['stockCount', 'countNumber']],
   CGRN: [['customerGRN', 'grnNumber']],
+  // A Job Work In receipt's own lot (5 Dec 2026); its materials' lots are numbered under it.
+  JWLOT: [['customerGRN', 'lotNo']],
   CMR: [['customerMaterialReturn', 'returnNumber']],
   // One run shared by the store's challans, the floor's to a vendor and sampling's.
   JW: [['jobWorkChallan', 'challanNumber'], ['processTransfer', 'transferNumber'], ['sampleJobWork', 'number']],

@@ -36,6 +36,8 @@ interface Receipt {
   inspectedAt: string | null
   inspectionNotes: string | null
   notes: string | null
+  /** The receipt's lot, JWLOT-2627-00001. */
+  lotNo?: string | null
   lines: Array<{
     id: string
     challanQty: string | number
@@ -44,6 +46,8 @@ interface Receipt {
     rejectReason: string | null
     batchNumber: string | null
     markings: string | null
+    /** This material's lot, JWLOT-2627-00001-02. */
+    lot?: { lotNumber: string } | null
     item: { code: string; name: string; uom: { symbol: string } | null } & ShadeFields
   }>
 }
@@ -216,18 +220,19 @@ export function CustomerGrnQcDialog({
           {grn && (
             <>
               <Section icon={FileText} title="Received">
-                <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-4">
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-5">
                   <Fact label="Received on">{formatDate(grn.receiptDate)}</Fact>
                   <Fact label="By">{grn.receivedBy?.name ?? '—'}</Fact>
                   <Fact label="Their challan">{grn.challanNumber ?? '—'}</Fact>
                   <Fact label="Store">{grn.warehouse.name}</Fact>
+                  <Fact label="Receipt lot">{grn.lotNo ? <span className="font-mono text-[13px]">{grn.lotNo}</span> : '—'}</Fact>
                   {grn.notes && (
-                    <div className="col-span-2 sm:col-span-4">
+                    <div className="col-span-2 sm:col-span-5">
                       <Fact label="Receiving's note">{grn.notes}</Fact>
                     </div>
                   )}
                   {grn.status === 'INSPECTED' && grn.inspectedBy && (
-                    <div className="col-span-2 sm:col-span-4">
+                    <div className="col-span-2 sm:col-span-5">
                       <Fact label="Checked">
                         by {grn.inspectedBy.name}
                         {grn.inspectedAt ? ` on ${formatDate(grn.inspectedAt)}` : ''} — waiting for stock approval
@@ -261,9 +266,10 @@ export function CustomerGrnQcDialog({
                             <td className="min-w-[200px]">
                               <div className="text-foreground text-sm font-medium">{l.item.name}</div>
                               {itemShade(l.item) && <div className="text-muted-foreground text-xs">{itemShade(l.item)}</div>}
+                              {l.lot && <div className="font-mono text-[11px] font-semibold text-teal-600">Lot {l.lot.lotNumber}</div>}
                               <div className="text-muted-foreground font-mono text-[11px]">
                                 {l.item.code}
-                                {l.batchNumber ? ` · lot ${l.batchNumber}` : ''}
+                                {l.batchNumber ? ` · ${l.lot ? 'their batch' : 'lot'} ${l.batchNumber}` : ''}
                                 {l.markings ? ` · ${l.markings}` : ''}
                               </div>
                             </td>

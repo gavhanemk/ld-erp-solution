@@ -1257,6 +1257,7 @@ model UOM {
   billLines    PurchaseInvoiceLine[]
   returnLines  PurchaseReturnLine[]
   noteLines    PurchaseNoteLine[]
+  customerGrnLines CustomerGRNLine[]
 
   @@map("uom")
 }
@@ -1399,6 +1400,7 @@ model Item {
   reservations StockReservation[] @relation("ItemReservations")
   @@map("items")
   customerGrnLines    CustomerGRNLine[]    @relation("CustomerGRNLines")
+  lots                Lot[]
   customerReturnLines CustomerMaterialReturnLine[] @relation("CustomerReturnLines")
   jobWorkChallanLines JobWorkChallanLine[] @relation("JobWorkChallanLines")
   jobWorkReturnLines  JobWorkReturnLine[]  @relation("JobWorkReturnLines")
@@ -1720,6 +1722,7 @@ model Customer {
   creditNotes  CreditNote[]
   ownedStock   StockLedger[]  @relation("CustomerOwnedStock")
   suppliedMaterial CustomerGRN[] @relation("CustomerSuppliedMaterial")
+  lots             Lot[]
   materialReturned CustomerMaterialReturn[] @relation("CustomerMaterialReturned")
   materialRequisitionLines MaterialRequisitionLine[] @relation("CustomerMaterialRequisitionLines")
 
@@ -4142,7 +4145,21 @@ model CustomerGRN {
   billNumber      String?
   billDate        DateTime?
   vehicleNo       String?
+  /// The transporter's name as it stood on the receipt: typed on an old one,
+  /// copied from the Transport master on one picked there (5 Dec 2026), so
+  /// the print, the list and the export read it as before.
   transporter     String?
+  /// Who brought it, from the Transport master. Empty on a receipt that only
+  /// has a typed name.
+  transporterId     String?
+  transporterMaster Transporter? @relation(fields: [transporterId], references: [id], onDelete: Restrict)
+  /// The receipt's own lot (5 Dec 2026, the owner's rule): JWLOT-2627-00001,
+  /// from the JWLOT series, given on the first save and never changed. Each
+  /// material on it is an inventory lot under it, -01, -02 (Lot). Not unique:
+  /// a corrected copy carries its original's lot, as it carries its lots.
+  lotNo  String?
+  /// The last material number given under it, so one is never given twice.
+  lotSeq Int     @default(0)
   /// One store for the whole receipt: a customer's consignment is unloaded in
   /// one place.
   warehouseId     String
@@ -4191,6 +4208,7 @@ model CustomerGRN {
   @@index([customerId])
   @@index([receiptDate])
   @@index([status])
+  @@index([lotNo])
   /// Rolls of it sent on to a job worker.
   jobWorkRolls JobWorkChallanRoll[] @relation("JobWorkRollReceipt")
 
@@ -4229,7 +4247,19 @@ model CustomerGRNLine {
   /// challan that sends it on. Empty when their challan gives none — never
   /// taken as zero.
   declaredUnitValue Decimal? @db.Decimal(14, 4)
+  /// What the material came packed in, from Units of Measure (5 Dec 2026):
+  /// Roll, Box, Packet, Set. Its rolls below are one per package, each holding
+  /// what was counted in it in the item's own unit, and add up to receivedQty.
+  /// No fixed size is assumed: 40 rolls can each hold a different length.
+  packUomId String?
+  packUom   UOM?    @relation(fields: [packUomId], references: [id], onDelete: Restrict)
+  /// Its lot (5 Dec 2026), numbered on the first save and kept for good. Empty
+  /// only on receipts saved before lots. Not unique: after Cancel & correct the
+  /// cancelled original and its corrected copy point to the same lot.
+  lotId String?
+  lot   Lot?    @relation(fields: [lotId], references: [id], onDelete: Restrict)
 
+  @@index([lotId])
   @@map("customer_grn_lines")
 }
 
@@ -4250,12 +4280,19 @@ model CustomerGRNRoll {
   designNo  String?
   lotNo     String?
   sortOrder Int             @default(0)
+  /// Its number in its material's lot (5 Dec 2026), and the key made from the
+  /// two: JWLOT-2627-00001-02-03. Given by the server, kept through every re-save and a
+  /// correction, never reused when a roll is taken off. Not unique: a
+  /// corrected copy's rolls carry the same keys as the original's.
+  rollNo    Int?
+  rollKey   String?
 
   /// The job-work challans it went out on to another unit.
   jobWorkRolls JobWorkChallanRoll[]
 
   @@index([lineId])
   @@index([barcode])
+  @@index([rollKey])
   @@map("customer_grn_rolls")
 }
 
@@ -5982,6 +6019,61 @@ model Broker {
 
   @@index([code])
   @@map("brokers")
+}
+
+/// Who brings goods in (5 Dec 2026): a lorry company, a tempo owner. Picked
+/// on Job Work In's "Transport" rather than typed afresh each time, and added
+/// from there when a new one turns up at the gate.
+model Transporter {
+  id            String   @id @default(cuid())
+  code          String   @unique
+  name          String
+  /// Its GSTIN, or the transporter ID an e-way bill asks for (TRANSIN) when it
+  /// is not registered: 15 characters either way.
+  gstin         String?
+  contactPerson String?
+  phone         String?
+  notes         String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  customerGrns CustomerGRN[]
+
+  @@index([name])
+  @@map("transporters")
+}
+
+/// One material as it came in on one receipt: an inventory lot (5 Dec 2026).
+/// Numbered under its receipt's lot, JWLOT-2627-00001-01, -02, in the order
+/// the materials were first saved; never reused. Each of its rolls is keyed
+/// from it (JWLOT-2627-00001-01-03), so a roll can be traced back to the
+/// material, the receipt and the customer.
+model Lot {
+  id          String   @id @default(cuid())
+  lotNumber   String   @unique
+  itemId      String
+  item        Item     @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  /// What was received on the line it came in on.
+  qty         Decimal  @db.Decimal(10, 3)
+  rollCount   Int      @default(0)
+  /// The next roll's number. Only goes up, so a roll taken off never gives
+  /// its key to another.
+  nextRollNo  Int      @default(1)
+  /// Where it came in: 'CUSTOMER_GRN' and the receipt (the corrected copy,
+  /// after Cancel & correct).
+  sourceType  String
+  sourceId    String
+  customerId  String?
+  customer    Customer? @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  createdAt   DateTime @default(now())
+  createdById String?
+
+  customerGrnLines CustomerGRNLine[]
+
+  @@index([sourceType, sourceId])
+  @@index([itemId])
+  @@map("lots")
 }
 
 // ═══════════════════════════════════════════

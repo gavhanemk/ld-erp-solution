@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { X, Loader2, AlertCircle, Plus, Trash2, Copy, PackageOpen, FileText, Truck, Boxes, Save, Send, ScanBarcode, Info } from 'lucide-react'
+import { X, Loader2, AlertCircle, Plus, Trash2, Copy, PackageOpen, FileText, Truck, Boxes, Save, Send, Info, Layers } from 'lucide-react'
 import { api, ApiError, apiErrorMessage, can, currentUser, masterResource } from '@/lib/api'
 import { everyItem, isExpenseItem, itemShade, type ShadeFields } from '@/lib/items'
 import { useEscape } from '@/lib/useEscape'
@@ -10,9 +10,16 @@ import { useDialogFocus } from '@/lib/keys'
 import { StepInput } from '@/components/ui/StepInput'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
+import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
+import { uomFormFields } from '@/components/masters/uomFormFields'
+import { warehouseFormFields } from '@/components/masters/warehouseFormFields'
+import { transporterFormFields } from '@/components/masters/transporterFormFields'
+import { subCategoryFormFields } from '@/components/masters/categoryFormFields'
+import { itemFormFields } from '@/components/masters/itemFormFields'
+import { withVariantPicker } from '@/components/masters/variantField'
 import type { InwardRef } from '@/components/packages/InwardStickers'
-import { CustomerRollsEditor, isFilled, rollsTotal, type RollDraft } from './CustomerRollsEditor'
 import { HandOverQcPrompt } from './HandOverQcPrompt'
+import { LotConfigEditor, emptyLot, lotFromSaved, lotProblem, packsOf, unkeyed, type LotDraft } from './CustomerLotConfig'
 
 /**
  * Booking in a customer's own material.
@@ -48,6 +55,32 @@ import { HandOverQcPrompt } from './HandOverQcPrompt'
  * row is saved as that variant's own line, so it goes into the customer's
  * stock as that colour and size; a row left without a quantity is not saved.
  * Opened again, lines of one item's variants are shown together under it.
+ *
+ * In four numbered sections since 4 Dec 2026, at the owner's word: Customer
+ * Details, Inward Details, Item Details and Lot Configuration, all on one
+ * page that scrolls — tried as steps with Next first, and turned down the
+ * same day (docs/superpowers/specs/2026-12-04-job-work-in-4-step-receiving-design.md).
+ * The store is "Location", the item's unit shows in its own UOM column, and
+ * the Lot / marking box and the roll-by-roll list with their barcodes are
+ * gone from the form. A roll list or marking already on a receipt is still
+ * sent back as it was when it is saved again; Lot Configuration shows such a
+ * roll list and lets it be cleared when it no longer adds up.
+ *
+ * UOM is the item's own unit, from the Item master: every quantity on the
+ * line is in it. Another unit picked there only offers to make it the item's
+ * own in the Item master, while the item has no stock — for an item set up in
+ * the wrong unit. Customer challan no. and challan date are required.
+ *
+ * Transport is picked from Masters → Transporters (5 Dec 2026), and one not
+ * there is added from here, without closing the form. An old receipt's typed
+ * name shows as the choice until one is picked.
+ *
+ * Lot Configuration since 5 Dec 2026, at the owner's word (CustomerLotConfig):
+ * for each line, what it came packed in (Roll, Box, Packet… from Units of
+ * Measure) and a row per package with what it holds and its unique key, with
+ * tools to fill many at once. Saved as the line's packages, one each. They
+ * add up to what was received before the receipt is handed over for QC; a
+ * draft may be saved half done. The lot number and keys are the server's.
  */
 
 interface Option {
@@ -56,15 +89,36 @@ interface Option {
   code?: string
 }
 
-interface Category {
+/** What an item or category usually comes packed in (its "Usual package"): a unit's name, or the kind of package. */
+interface UsualPack {
+  packUnit?: string | null
+  packType?: string | null
+}
+
+interface Category extends UsualPack {
   id: string
   name: string
   parentId?: string | null
-  parent?: { id: string; name: string } | null
+  parent?: ({ id: string; name: string } & UsualPack) | null
+  /** Its tab of Items & Products (a main category's): a new item under it starts in it. */
+  itemGroup?: string | null
+  isActive?: boolean
 }
 
-interface ItemOption extends Option, ShadeFields {
-  uom?: { symbol: string } | null
+/** A unit of Masters → Units of Measure. */
+interface Uom {
+  id: string
+  name: string
+  symbol: string
+  isActive?: boolean
+}
+
+interface ItemOption extends Option, ShadeFields, UsualPack {
+  /** Raw material, trim, finished good…: sent back unchanged when only its unit is changed from here. */
+  type?: string
+  uom?: { id: string; symbol: string; name?: string; decimalPlaces?: number } | null
+  /** Places after the point its quantities take, where the item sets its own. */
+  decimalPlaces?: number | null
   category?: Category | null
   /** Set on a variant: the item it is a colour or size of. */
   parentItemId?: string | null
@@ -77,9 +131,9 @@ interface Line {
   itemId: string
   challanQty: string
   receivedQty: string
-  /** "Lot / marking": the lot number or marking on their rolls or bales. */
+  /** The old "Lot / marking", no longer asked for: carried so a re-save keeps it. */
   markings: string
-  /** "Rate on their challan": the value per unit their own challan gives, carried onto any job-work challan sending it on. */
+  /** "Rate on challan": the value per unit their own challan gives, carried onto any job-work challan sending it on. */
   declaredUnitValue: string
   /*
    * Not asked for on this screen, but carried: a line that has one (from a
@@ -87,9 +141,12 @@ interface Line {
    * its lines.
    */
   batchNumber: string
-  /** The customer's rolls on this line, roll by roll, when they carry barcodes. */
-  rolls: RollDraft[]
-  rollsOpen: boolean
+  /**
+   * Its Lot Configuration: what it came packed in and what each package
+   * holds. A roll list already on the line (an old receipt, a sheet import, a
+   * corrected copy) opens in it, its barcodes kept.
+   */
+  lot: LotDraft
 }
 
 /**
@@ -104,6 +161,12 @@ interface Entry {
   itemId: string
   group: boolean
   lines: Line[]
+  /**
+   * Another unit picked in the UOM box: making it the item's own, in the Item
+   * master, is being offered. Empty: the item's own unit, which every
+   * quantity on the line is in.
+   */
+  pendingUnit: string
 }
 
 let keySeq = 0
@@ -117,14 +180,16 @@ const emptyLine = (itemId = ''): Line => ({
   markings: '',
   declaredUnitValue: '',
   batchNumber: '',
-  rolls: [],
-  rollsOpen: false,
+  lot: emptyLot(),
 })
 
-const emptyEntry = (): Entry => ({ key: newKey(), categoryId: '', subCategoryId: '', itemId: '', group: false, lines: [emptyLine()] })
+/** In the item's own unit: no other offered. */
+const OWN_UNIT = { pendingUnit: '' }
+
+const emptyEntry = (): Entry => ({ key: newKey(), categoryId: '', subCategoryId: '', itemId: '', group: false, lines: [emptyLine()], ...OWN_UNIT })
 
 /** Anything typed on a line, so it is carried when the item changes rather than lost. */
-const typedOn = (l: Line) => Boolean(l.challanQty || l.receivedQty || l.markings || l.declaredUnitValue || l.rolls.length)
+const typedOn = (l: Line) => Boolean(l.challanQty || l.receivedQty || l.markings || l.declaredUnitValue || packsOf(l.lot).length)
 
 /** A variant by its values, "Black" or "Black · 18L"; one with none, by its code. */
 const variantLabel = (v: ItemOption) =>
@@ -165,6 +230,10 @@ interface Saved {
   billDate: string | null
   vehicleNo: string | null
   transporter: string | null
+  /** From the Transport master; empty on a receipt with only a typed name. */
+  transporterId?: string | null
+  /** The receipt's own lot, given on its first save; its materials' lots are under it. */
+  lotNo?: string | null
   notes: string | null
   inspectionNotes: string | null
   receivedById?: string | null
@@ -175,8 +244,18 @@ interface Saved {
     receivedQty: string | number
     markings: string | null
     declaredUnitValue?: string | number | null
+    packUomId?: string | null
     batchNumber?: string | null
-    rolls?: Array<{ barcode: string | null; meters: string | number | null; designNo: string | null; lotNo: string | null }>
+    /** Its lot, given on the first save. */
+    lot?: { lotNumber: string } | null
+    rolls?: Array<{
+      barcode: string | null
+      meters: string | number | null
+      designNo: string | null
+      lotNo: string | null
+      rollNo?: number | null
+      rollKey?: string | null
+    }>
   }>
 }
 
@@ -208,11 +287,18 @@ function groupByCategory(list: ItemOption[]): Array<[string, ItemOption[]]> {
 const fmt = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 3 })
 const num = (v: string) => Number(v) || 0
 
-/** The help on "Rate on their challan", on its heading and its box. */
+/** The help on "Rate on challan", on its heading and its box. */
 const RATE_HELP =
   "The value per unit written on the customer's challan. Used on job-work papers (ITC-04); it is not our cost and is never added to our stock value."
-/** The help on "Lot / marking". */
-const LOT_HELP = 'The lot number or marking on their rolls or bales, so the store can match them.'
+/**
+ * The fields of Customer Details and Inward Details: columns of at least
+ * 150px, as many as the window holds, so each section is one row on a laptop.
+ * Columns left over are folded away (auto-fit), so the seven fields share the
+ * row rather than leaving a third of it empty — about 225px each on a wide
+ * screen, never half of it. Labels stay on one line, so the boxes stay level.
+ */
+const FIELD_GRID =
+  'grid grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))] gap-x-3 gap-y-2 [&_.form-label]:block [&_.form-label]:truncate'
 /** A heading over figures sits right, over them: set inline, which no table rule outranks. */
 const RIGHT: CSSProperties = { textAlign: 'right' }
 
@@ -250,6 +336,34 @@ export function CustomerMaterialDialog({
     []
   )
   const [loadingLists, setLoadingLists] = useState(true)
+  /** Masters → Units of Measure, for the UOM box. */
+  const [units, setUnits] = useState<Uom[]>([])
+  /**
+   * "+ Add new unit" typed: the unit's form is open, for the UOM box of item
+   * line `entry`, or the "Packed in" box of line `pack` under Lot Configuration.
+   */
+  const [newUnit, setNewUnit] = useState<{ name: string; entry?: number; pack?: { e: number; j: number } } | null>(null)
+  /** "+ Add new location" typed in the Location box: Masters → Warehouses & Stores' form is open, with what was typed. */
+  const [newStore, setNewStore] = useState<string | null>(null)
+  /** Masters → Transporters, for the Transport box. */
+  const [transporters, setTransporters] = useState<Option[]>([])
+  /** "+ Add new transporter" typed in the Transport box: Masters → Transporters' form is open, with what was typed. */
+  const [newTransporter, setNewTransporter] = useState<string | null>(null)
+  /** Masters → Item Categories: every category and sub-category, so one with no items yet is offered too. */
+  const [categories, setCategories] = useState<Category[]>([])
+  /** "+ Add new" typed in an item line's Sub-category or Item box: that master's form is open, for this line. */
+  const [newSub, setNewSub] = useState<{ name: string; entry: number } | null>(null)
+  const [newItem, setNewItem] = useState<{ name: string; entry: number } | null>(null)
+  const mayAddMasters = can('masters', 'create')
+  // Made once: the item form takes its starting values again whenever its fields change.
+  const itemFields = useMemo(() => withVariantPicker(itemFormFields), [])
+  /** Each item's count of stock movements, to say whether its unit can still change: 'checking' while asked. */
+  const [moves, setMoves] = useState<Record<string, number | 'checking' | 'unknown'>>({})
+  /** The item line whose unit is being changed in the Item master just now. */
+  const [changingUnit, setChangingUnit] = useState<number | null>(null)
+  /** What was changed in the Item master from here, said under the items. */
+  const [notice, setNotice] = useState<string | null>(null)
+  const mayEditItems = can('masters', 'edit')
 
   const [customerId, setCustomerId] = useState('')
   const [soId, setSoId] = useState('')
@@ -262,7 +376,9 @@ export function CustomerMaterialDialog({
   const [billNumber, setBillNumber] = useState('')
   const [billDate, setBillDate] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
+  /** The transporter's name: the one picked, or the name typed on an old receipt. */
   const [transporter, setTransporter] = useState('')
+  const [transporterId, setTransporterId] = useState('')
   const [notes, setNotes] = useState('')
   const [entries, setEntries] = useState<Entry[]>([emptyEntry()])
   /** The receipt being changed, when it is one already saved. */
@@ -336,6 +452,30 @@ export function CustomerMaterialDialog({
     }
   }, [])
 
+  // The categories on their own: without them the lists come from the items alone, as before.
+  useEffect(() => {
+    api
+      .get<{ data: Category[] }>('/masters/item-categories?limit=200')
+      .then((r) => setCategories(r.data.filter((c) => c.isActive !== false)))
+      .catch(() => setCategories([]))
+  }, [])
+
+  // The transporters on their own: without them the Transport box is empty, and the rest still works.
+  useEffect(() => {
+    masterResource<Option>('transporters')
+      .list({ limit: 500, active: true })
+      .then((r) => setTransporters(r.data))
+      .catch(() => setTransporters([]))
+  }, [])
+
+  // The units on their own: without them the UOM box shows the item's unit only, and the rest still works.
+  useEffect(() => {
+    api
+      .get<{ data: Uom[] }>('/masters/uoms?limit=200')
+      .then((r) => setUnits(r.data.filter((u) => u.isActive !== false).sort((a, b) => a.symbol.localeCompare(b.symbol))))
+      .catch(() => setUnits([]))
+  }, [])
+
   useEffect(() => {
     if (!receiptId || loadingLists) return
     let cancelled = false
@@ -357,6 +497,7 @@ export function CustomerMaterialDialog({
         setBillDate(dayOf(r.billDate))
         setVehicleNo(r.vehicleNo ?? '')
         setTransporter(r.transporter ?? '')
+        setTransporterId(r.transporterId ?? '')
         setNotes(r.notes ?? '')
         // Lines of one item's colours are shown together, under that item,
         // where the first of them was; any other line stands on its own.
@@ -373,27 +514,22 @@ export function CustomerMaterialDialog({
             markings: l.markings ?? '',
             declaredUnitValue: l.declaredUnitValue == null ? '' : String(Number(l.declaredUnitValue)),
             batchNumber: l.batchNumber ?? '',
-            rolls: (l.rolls ?? []).map((r) => ({
-              barcode: r.barcode ?? '',
-              meters: r.meters == null ? '' : String(Number(r.meters)),
-              designNo: r.designNo ?? '',
-              lotNo: r.lotNo ?? '',
-            })),
-            rollsOpen: false,
+            // Its lot and packages, each with its key; a roll list's barcodes kept with their rolls.
+            lot: lotFromSaved(l.packUomId, l.lot?.lotNumber, l.rolls ?? []),
           }
           if (parent) {
             const g = groupOf.get(parent.id)
             if (g) g.lines.push(line)
             else {
               const place = placeOf(parent)
-              const e: Entry = { key: newKey(), categoryId: place.main, subCategoryId: place.sub, itemId: parent.id, group: true, lines: [line] }
+              const e: Entry = { key: newKey(), categoryId: place.main, subCategoryId: place.sub, itemId: parent.id, group: true, lines: [line], ...OWN_UNIT }
               groupOf.set(parent.id, e)
               out.push(e)
             }
             continue
           }
           const place = it ? placeOf(it) : { main: '', sub: '' }
-          out.push({ key: newKey(), categoryId: place.main, subCategoryId: place.sub, itemId: l.itemId, group: false, lines: [line] })
+          out.push({ key: newKey(), categoryId: place.main, subCategoryId: place.sub, itemId: l.itemId, group: false, lines: [line], ...OWN_UNIT })
         }
         setEntries(out.length ? out : [emptyEntry()])
       } catch (err) {
@@ -409,8 +545,11 @@ export function CustomerMaterialDialog({
     setEntries((prev) => prev.map((x, i) => (i === e ? { ...x, ...patch } : x)))
   const setLine = (e: number, j: number, patch: Partial<Line>) =>
     setEntries((prev) => prev.map((x, i) => (i === e ? { ...x, lines: x.lines.map((l, k) => (k === j ? { ...l, ...patch } : l)) } : x)))
-  /** A copy of a line without its rolls: a roll comes in once. */
-  const copyOf = (l: Line): Line => ({ ...l, key: newKey(), rolls: [], rollsOpen: false })
+  /** A copy of a line without its packages (a roll comes in once) or its lot, packed the same way. */
+  const copyOf = (l: Line): Line => ({ ...l, key: newKey(), lot: { ...emptyLot(), packUomId: l.lot.packUomId } })
+  /** A line's Lot Configuration changed. */
+  const setLot = (e: number, j: number, patch: Partial<LotDraft>) =>
+    setEntries((prev) => prev.map((x, i) => (i === e ? { ...x, lines: x.lines.map((l, k) => (k === j ? { ...l, lot: { ...l.lot, ...patch } } : l)) } : x)))
   /** A copy of an item's line, put just under it. */
   const copyEntry = (e: number) =>
     setEntries((prev) =>
@@ -438,23 +577,137 @@ export function CustomerMaterialDialog({
   }, [items])
   const variantsOf = (parentId: string) => variantsByParent.get(parentId) ?? []
 
+  /*
+   * The UOM box: the item's own unit, from its master, which every quantity
+   * on the line is in. Another unit picked there offers to make it the item's
+   * own in the Item master — for an item set up in the wrong unit — while it
+   * has never moved in stock, without closing the form. How it came packed is
+   * Lot Configuration's (5 Dec 2026): no conversion is asked here.
+   */
+  /** The item a line counts: the plain item, or the parent of its colour rows. */
+  const entryItem = (x: Entry) => items.find((it) => it.id === x.itemId)
+  /** The item's own unit, from its master. */
+  const ownUnit = (x: Entry) => entryItem(x)?.uom ?? null
+  /** The items whose unit a line's would change: the item, and its colours with it. */
+  const unitItemIds = (x: Entry) => (x.group ? [x.itemId, ...variantsOf(x.itemId).map((v) => v.id)] : [x.itemId])
+  /** Colours in units of their own, unlike their item's: left in their own units, nothing to pick. */
+  const mixedUnits = (x: Entry) => x.group && variantsOf(x.itemId).some((v) => v.uom && v.uom.id !== ownUnit(x)?.id)
+  /** The unit a row is in: the row's own (a colour's), or its item's. */
+  const rowUnit = (x: Entry, itemId: string) => items.find((it) => it.id === itemId)?.uom?.symbol ?? ownUnit(x)?.symbol ?? ''
+
+  /** Whether the line's items have ever moved in stock, asked once per item: a unit with stock in it stays. */
+  const checkMoves = (x: Entry) => {
+    for (const id of unitItemIds(x)) {
+      if (moves[id] !== undefined && moves[id] !== 'unknown') continue
+      setMoves((prev) => ({ ...prev, [id]: 'checking' }))
+      api
+        .get<{ pagination: { total: number } }>(`/inventory/ledger?itemId=${encodeURIComponent(id)}&limit=1`)
+        .then((r) => setMoves((prev) => ({ ...prev, [id]: r.pagination.total })))
+        .catch(() => setMoves((prev) => ({ ...prev, [id]: 'unknown' })))
+    }
+  }
+  /** The line's items' stock movements together: 'checking' while any is asked. */
+  const movesOf = (x: Entry): number | 'checking' | 'unknown' => {
+    const all = unitItemIds(x).map((id) => moves[id])
+    if (all.some((m) => m === undefined || m === 'checking')) return 'checking'
+    if (all.some((m) => m === 'unknown')) return 'unknown'
+    return all.reduce<number>((s, m) => s + (m as number), 0)
+  }
+
+  /** A unit picked in the UOM box: the item's own, or another, for making it the item's own in the Item master. */
+  const pickUnit = (e: number, uomId: string) => {
+    const x = entries[e]
+    if (!x) return
+    setEntry(e, { pendingUnit: !uomId || uomId === ownUnit(x)?.id ? '' : uomId })
+    if (uomId && uomId !== ownUnit(x)?.id) checkMoves(x)
+  }
+
+  /**
+   * The unit picked made the item's own, in the Item master (its colours with
+   * it), as Masters → Items would save it. Only while it has never moved in
+   * stock — asked again just before — since stock already counted in the old
+   * unit would otherwise be read in the new one.
+   */
+  const changeItemUnit = async (e: number) => {
+    const x = entries[e]
+    const item = x && entryItem(x)
+    const to = x && units.find((u) => u.id === x.pendingUnit)
+    if (!x || !item || !to) return
+    const ids = unitItemIds(x)
+    setChangingUnit(e)
+    setError(null)
+    setNotice(null)
+    let done = 0
+    try {
+      const counts = await Promise.all(
+        ids.map((id) => api.get<{ pagination: { total: number } }>(`/inventory/ledger?itemId=${encodeURIComponent(id)}&limit=1`).then((r) => r.pagination.total)),
+      )
+      setMoves((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id, k) => [id, counts[k]])) }))
+      if (counts.some((n) => n > 0)) return
+      for (const id of ids) {
+        // Its type sent as it is: a save without one works the type out again
+        // from the category, which could turn a finished good into a raw material.
+        const type = items.find((it) => it.id === id)?.type
+        await api.patch(`/masters/items/${id}`, { uomId: to.id, ...(type ? { type } : {}) })
+        done++
+      }
+      setItems((prev) => prev.map((it) => (ids.includes(it.id) ? { ...it, uom: { id: to.id, symbol: to.symbol, name: to.name } } : it)))
+      // Its own unit now: what is typed is read in it.
+      setEntries((prev) => prev.map((y) => (y.key === x.key ? { ...y, ...OWN_UNIT } : y)))
+      const colours = ids.length - 1
+      setNotice(`Saved in the Item master: ${item.code ? `${item.code} · ` : ''}${item.name}${colours ? ` and its ${colours} ${colours === 1 ? 'colour' : 'colours'}` : ''} now counted in ${to.symbol}.`)
+    } catch (err) {
+      const msg = apiErrorMessage(err, "Could not change the item's unit.")
+      setError(done ? `${msg} ${done} of ${ids.length} were changed already — check the item in Masters → Items.` : msg)
+    } finally {
+      setChangingUnit(null)
+    }
+  }
+
+  /*
+   * What a line usually comes packed in, offered in Lot Configuration until
+   * one is picked: the item's "Sticker package", its parent's for a colour,
+   * else its sub-category's then category's "Usual package" — matched to a
+   * unit of Units of Measure by name. None when nothing matches: never guessed.
+   */
+  const usualPackId = (itemId: string) => {
+    const it = items.find((x) => x.id === itemId)
+    const parent = it?.parentItemId ? items.find((x) => x.id === it.parentItemId) : undefined
+    const cat = (it ?? parent)?.category
+    const sub = cat ? (categories.find((c) => c.id === cat.id) ?? cat) : undefined
+    const main = sub?.parentId ? (categories.find((c) => c.id === sub.parentId) ?? sub.parent ?? undefined) : undefined
+    for (const p of [it, parent, sub, main]) {
+      const name = (p?.packUnit || (p?.packType && p.packType !== 'OTHER' ? p.packType : '') || '').trim().toLowerCase()
+      if (!name) continue
+      const u = units.find((x) => x.name.toLowerCase() === name || x.symbol.toLowerCase() === name)
+      if (u) return u.id
+    }
+    return ''
+  }
+  /** What a line is packed in: as picked, or its usual package. */
+  const packOf = (l: Line, itemId: string) => l.lot.packUomId || usualPackId(itemId)
+
   /**
    * The item picked on a line. A parent turns it into a group with a row for
    * each of its colours, every row empty; a plain item keeps one line, and
    * the typed figures with it.
    */
-  const pickItem = (e: number, itemId: string, place?: { main: string; sub: string } | null) =>
+  const pickItem = (e: number, itemId: string, place?: { main: string; sub: string } | null, variants?: ItemOption[]) =>
     setEntries((prev) =>
       prev.map((x, i) => {
         if (i !== e) return x
         const at = place ? { categoryId: place.main, subCategoryId: place.sub } : {}
+        // Another item starts in its own unit.
+        const unit = itemId === x.itemId ? {} : OWN_UNIT
         const kept = x.lines.find(typedOn) ?? x.lines[0] ?? emptyLine()
-        const vs = itemId ? variantsOf(itemId) : []
+        // An item just added brings its own list: this one may not have it yet.
+        const vs = variants ?? (itemId ? variantsOf(itemId) : [])
         if (vs.length) {
           // Every colour row starts empty: nothing typed is moved onto a colour (3 Dec 2026).
-          return { ...x, ...at, itemId, group: true, lines: vs.map((v) => emptyLine(v.id)) }
+          return { ...x, ...at, ...unit, itemId, group: true, lines: vs.map((v) => emptyLine(v.id)) }
         }
-        return { ...x, ...at, itemId, group: false, lines: [{ ...kept, itemId }] }
+        // Its packages stay; a lot and keys given to another item do not come with them.
+        return { ...x, ...at, ...unit, itemId, group: false, lines: [{ ...kept, itemId, lot: kept.itemId === itemId ? kept.lot : unkeyed(kept.lot) }] }
       }),
     )
 
@@ -478,9 +731,8 @@ export function CustomerMaterialDialog({
     const byUnit = new Map<string, { challan: number; received: number }>()
     for (const n of numbered) {
       if (!n.itemId || !(num(n.line.challanQty) > 0 || num(n.line.receivedQty) > 0)) continue
-      const it = items.find((x) => x.id === n.itemId)
-      const parent = entries[n.e].group ? items.find((x) => x.id === entries[n.e].itemId) : undefined
-      const unit = it?.uom?.symbol ?? parent?.uom?.symbol ?? ''
+      // In the unit typed: their challan's when one is picked.
+      const unit = rowUnit(entries[n.e], n.itemId)
       const t = byUnit.get(unit) ?? { challan: 0, received: 0 }
       byUnit.set(unit, { challan: t.challan + num(n.line.challanQty), received: t.received + num(n.line.receivedQty) })
     }
@@ -498,9 +750,15 @@ export function CustomerMaterialDialog({
       .map((t) => `${fmt(t.received)}${t.unit ? ` ${t.unit}` : ''}`),
   })
 
-  /** Main categories that have at least one item. */
+  /*
+   * Main categories and sub-categories from Masters → Item Categories (4 Dec
+   * 2026), so one with no items yet — or one just added from here — is
+   * offered, with any an item already has (one since switched off) as well.
+   * Expense heads are not material, so their category is not offered.
+   */
   const mainCategories = useMemo(() => {
     const m = new Map<string, string>()
+    for (const c of categories) if (!c.parentId && c.itemGroup !== 'EXPENSES') m.set(c.id, c.name)
     for (const it of items) {
       const c = it.category
       if (!c) continue
@@ -508,16 +766,29 @@ export function CustomerMaterialDialog({
       if (main) m.set(main.id, main.name)
     }
     return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
-  }, [items])
+  }, [items, categories])
 
-  /** Sub-categories under a main category that have items. */
+  /** Sub-categories under a main category: the master's, and any an item is filed under. */
   const subCategoriesOf = (mainId: string) => {
     const m = new Map<string, string>()
+    for (const c of categories) if (c.parentId === mainId) m.set(c.id, c.name)
     for (const it of items) {
       const c = it.category
       if (c && (c.parent?.id ?? c.parentId) === mainId) m.set(c.id, c.name)
     }
     return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  /** An item just added from here: the items are fetched again (with any colours it was given), and it is picked on its line. */
+  const itemAdded = async (e: number, id: string) => {
+    try {
+      const fresh = (await everyItem<ItemOption>({ active: true, sort: 'name', order: 'asc' }, { parents: true })).filter((it) => !isExpenseItem(it))
+      setItems(fresh)
+      const it = fresh.find((x) => x.id === id)
+      if (it) pickItem(e, id, placeOf(it), fresh.filter((v) => v.parentItemId === id).sort(byValues))
+    } catch {
+      setError('The item was saved in Masters → Items, but the list could not be fetched again. Close and open the form to pick it.')
+    }
   }
 
   /**
@@ -535,12 +806,16 @@ export function CustomerMaterialDialog({
 
   /**
    * What stops the receipt being saved, said with the screen's own line
-   * numbers — or null when it can go. A line's rolls with a problem are
-   * opened, so the problem is in view.
+   * numbers — or null when it can go. `forHandOver`: handing it over for QC,
+   * when Lot Configuration has to be complete and add up; a draft may be
+   * saved with it half done.
    */
-  const problem = (): string | null => {
+  const problem = (forHandOver: boolean): string | null => {
     if (!customerId) return 'Whose material is this?'
-    if (!warehouseId) return 'Which store did it go into?'
+    // Their challan's number and date are required (4 Dec 2026, at the owner's word).
+    if (!challanNumber.trim()) return 'Enter the customer challan no.'
+    if (!challanDate) return 'Enter the challan date.'
+    if (!warehouseId) return 'Which location did it go into?'
     // A colour row with a quantity but no colour picked: which one is asked, never guessed.
     const noColour = numbered.find((n) => entries[n.e].group && !n.itemId && num(n.line.receivedQty) > 0)
     if (noColour) return `Line ${noColour.no}: pick which colour or size it is.`
@@ -548,35 +823,33 @@ export function CustomerMaterialDialog({
     const twice = filled.find((n, k) => filled.findIndex((m) => m.itemId === n.itemId) !== k)
     if (twice) {
       const first = filled.find((m) => m.itemId === twice.itemId)!
-      return `Line ${twice.no}${twice.what}: that is already on line ${first.no}. A receipt takes each item${twice.what ? ' and colour' : ''} once — put the whole quantity on one line (its lot / marking can name both lots).`
+      return `Line ${twice.no}${twice.what}: that is already on line ${first.no}. A receipt takes each item${twice.what ? ' and colour' : ''} once — put the whole quantity on one line, or a second lot on another receipt.`
     }
     if (filled.length === 0) return 'Enter what arrived on at least one line.'
     // Their challan's figure is what any shortage is measured against, so it
     // is asked for rather than copied from what was measured.
     const noChallan = filled.find((n) => !(num(n.line.challanQty) > 0))
     if (noChallan) return `Line ${noChallan.no}${noChallan.what}: enter the quantity on their challan, so a shortage shows.`
-    // Rolls, where listed: nothing on a roll is required at receiving (3 Dec
-    // 2026) — barcodes and stickers come after QC. Metres typed must be a
-    // real figure, and when every roll has them they add up to what arrived.
-    for (const { e, j, line: l, no, what } of filled) {
-      const rolls = l.rolls.filter(isFilled)
-      const bad = rolls.findIndex((r) => r.meters.trim() !== '' && !(Number(r.meters) > 0))
-      if (bad >= 0) {
-        setLine(e, j, { rollsOpen: true })
-        return `Line ${no}${what}, roll ${bad + 1}: its metres should be more than 0. Correct it, or leave it empty.`
-      }
-      if (rolls.length && rolls.every((r) => r.meters.trim() !== '') && Math.abs(rollsTotal(rolls) - num(l.receivedQty)) > 0.0005) {
-        setLine(e, j, { rollsOpen: true })
-        return `Line ${no}${what}: the rolls add up to ${rollsTotal(rolls)}, but ${num(l.receivedQty)} is entered as received. Make the two agree.`
-      }
+    // Lot Configuration: what it came packed in and what each package holds,
+    // adding up to what was received, before it goes to QC.
+    for (const { e, line: l, itemId, no, what } of filled) {
+      const wrong = lotProblem(l.lot, units.find((u) => u.id === packOf(l, itemId)), num(l.receivedQty), rowUnit(entries[e], itemId), forHandOver)
+      if (wrong) return `Line ${no}${what}: ${wrong}. See Lot Configuration.`
     }
     return null
   }
 
+  // What is wrong is shown at the top of the page: brought into view, as the
+  // button pressed may be a long way down it.
+  const errorRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }, [error])
+
   /** The main button: checked as any save is, then QC now or later is asked before anything is handed over. */
   const handOver = () => {
     setError(null)
-    const wrong = problem()
+    const wrong = problem(true)
     if (wrong) return setError(wrong)
     setAsking(true)
   }
@@ -584,7 +857,7 @@ export function CustomerMaterialDialog({
   /** `qc`: handing over, and whether QC is to open straight after ("now"). */
   const save = async (action: 'DRAFT' | 'SUBMIT', qc?: 'now' | 'later') => {
     setError(null)
-    const wrong = problem()
+    const wrong = problem(action === 'SUBMIT')
     if (wrong) {
       setAsking(false)
       return setError(wrong)
@@ -606,6 +879,8 @@ export function CustomerMaterialDialog({
           billDate: billDate || null,
           vehicleNo: vehicleNo || null,
           transporter: transporter || null,
+          // Picked from the master: the server saves its name as the transporter too.
+          transporterId: transporterId || null,
           notes: notes || null,
           // Each colour row is its own line, on its variant — never on the parent.
           lines: filled.map(({ line: l, itemId }) => ({
@@ -617,11 +892,15 @@ export function CustomerMaterialDialog({
             // Empty when their challan gives no value — never sent as zero.
             declaredUnitValue: num(l.declaredUnitValue) > 0 ? num(l.declaredUnitValue) : null,
             batchNumber: l.batchNumber || null,
-            rolls: l.rolls.filter(isFilled).map((r) => ({
+            // Lot Configuration: what it came packed in, and each package with what it holds (a draft's may be blank).
+            packUomId: packOf(l, itemId) || null,
+            rolls: packsOf(l.lot).map((r) => ({
               barcode: r.barcode.trim() || null,
-              meters: r.meters.trim() ? Number(r.meters) : null,
+              meters: num(r.meters) > 0 ? num(r.meters) : null,
               designNo: r.designNo.trim() || null,
               lotNo: r.lotNo.trim() || null,
+              // The number it was given, so it keeps its key; the key itself is the server's.
+              rollNo: r.rollNo,
             })),
           })),
           action,
@@ -631,7 +910,11 @@ export function CustomerMaterialDialog({
         : await api.post<{ message?: string; data: { id: string; grnNumber: string; status: string } }>('/inventory/customer-grn', body)
       // Stickers are made only when it is approved into stock, after QC.
       // QC now: the page opens the QC check for it, once this window is shut.
-      onSaved(res.message ?? `${res.data.grnNumber} saved.`, undefined, qc === 'now' && canQcNow && res.data.status === 'SUBMITTED' ? { qcFor: res.data.id } : undefined)
+      onSaved(
+        res.message ?? `${res.data.grnNumber} saved.`,
+        undefined,
+        qc === 'now' && canQcNow && res.data.status === 'SUBMITTED' ? { qcFor: res.data.id } : undefined,
+      )
     } catch (err) {
       setAsking(false)
       setError(apiErrorMessage(err, 'Could not save. Try again.'))
@@ -678,7 +961,9 @@ export function CustomerMaterialDialog({
   )
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
+    // The whole width beside the sidebar (4 Dec 2026): a narrow window pushed
+    // the fields onto more rows and made the store scroll.
+    <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-1.5 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-2">
       <form
         ref={dialogRef}
         id="customer-material-form"
@@ -687,7 +972,7 @@ export function CustomerMaterialDialog({
           primaryAction()
         }}
         noValidate
-        className="glass-card po-form flex max-h-full w-full max-w-7xl flex-col self-center overflow-hidden"
+        className="glass-card po-form flex max-h-full w-full flex-col self-center overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="customer-material-title"
@@ -716,17 +1001,17 @@ export function CustomerMaterialDialog({
           </div>
         </div>
 
-        <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
+        <div className="flex-1 space-y-2.5 overflow-y-auto px-2.5 py-2.5">
           {error && (
-            <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
+            <div ref={errorRef} className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
               <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
               <p className="text-sm text-red-400">{error}</p>
             </div>
           )}
 
-          <Section icon={FileText} title="Customer & their challan">
-            <div className="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-4">
-              <label className="block min-w-0 sm:col-span-2">
+          <Section icon={FileText} title="1 · Customer Details">
+            <div className={FIELD_GRID}>
+              <label className="col-span-2 block min-w-0">
                 <span className="form-label">
                   Customer <span className="text-red-400">*</span>
                 </span>
@@ -747,7 +1032,7 @@ export function CustomerMaterialDialog({
                   ))}
                 </SmartSelect>
               </label>
-              <label className="block min-w-0 sm:col-span-2">
+              <label className="block min-w-0">
                 <span className="form-label">Against order</span>
                 <SmartSelect
                   className="form-input"
@@ -764,20 +1049,31 @@ export function CustomerMaterialDialog({
                 </SmartSelect>
               </label>
               <label className="block min-w-0">
-                <span className="form-label">Their challan (D.C.) no.</span>
+                <span className="form-label">
+                  Customer challan no. <span className="text-red-400">*</span>
+                </span>
                 <input
                   className="form-input placeholder:text-muted-foreground/60"
                   value={challanNumber}
                   onChange={(e) => setChallanNumber(e.target.value)}
                   placeholder="As on their paperwork"
+                  aria-required="true"
                 />
               </label>
               <label className="block min-w-0">
-                <span className="form-label">Their challan (D.C.) date</span>
-                <input type="date" className="form-input" value={challanDate} onChange={(e) => setChallanDate(e.target.value)} />
+                <span className="form-label">
+                  Challan date <span className="text-red-400">*</span>
+                </span>
+                <input
+                  type="date"
+                  className="form-input"
+                  value={challanDate}
+                  onChange={(e) => setChallanDate(e.target.value)}
+                  aria-required="true"
+                />
               </label>
               <label className="block min-w-0">
-                <span className="form-label">Their bill no.</span>
+                <span className="form-label">Customer bill no.</span>
                 <input
                   className="form-input placeholder:text-muted-foreground/60"
                   value={billNumber}
@@ -786,23 +1082,26 @@ export function CustomerMaterialDialog({
                 />
               </label>
               <label className="block min-w-0">
-                <span className="form-label">Their bill date</span>
+                <span className="form-label">Bill date</span>
                 <input type="date" className="form-input" value={billDate} onChange={(e) => setBillDate(e.target.value)} />
               </label>
             </div>
           </Section>
 
-          <Section icon={Truck} title="Arrival">
-            <div className="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-4">
+          <Section icon={Truck} title="2 · Inward Details">
+            <div className={FIELD_GRID}>
               <label className="block min-w-0">
                 <span className="form-label">
-                  Into which store <span className="text-red-400">*</span>
+                  Location <span className="text-red-400">*</span>
                 </span>
+                {/* Masters → Warehouses & Stores; one not on it is added there from here, and picked. */}
                 <SmartSelect
                   className="form-input"
                   value={warehouseId}
                   onChange={(e) => setWarehouseId(e.target.value)}
                   disabled={loadingLists}
+                  onCreate={can('masters', 'create') ? (typed) => setNewStore(typed) : undefined}
+                  createNoun="location"
                 >
                   <option value="">Choose…</option>
                   {warehouses.map((w) => (
@@ -840,15 +1139,34 @@ export function CustomerMaterialDialog({
               </label>
               <label className="block min-w-0">
                 <span className="form-label">Transport</span>
-                <input
-                  className="form-input placeholder:text-muted-foreground/60"
-                  value={transporter}
-                  onChange={(e) => setTransporter(e.target.value)}
-                  placeholder="Transporter's name"
-                />
+                {/* Masters → Transporters; one not on it is added there from here, and picked. */}
+                <SmartSelect
+                  className="form-input"
+                  value={transporterId}
+                  onChange={(e) => {
+                    const id = e.target.value
+                    setTransporterId(id)
+                    setTransporter(id ? (transporters.find((t) => t.id === id)?.name ?? transporter) : '')
+                  }}
+                  disabled={loadingLists}
+                  onCreate={can('masters', 'create') ? (typed) => setNewTransporter(typed) : undefined}
+                  createNoun="transporter"
+                >
+                  {/* An old receipt's typed name stays the choice until one is picked from the master. */}
+                  <option value="" data-sub={!transporterId && transporter ? 'As typed on this receipt' : undefined}>
+                    {!transporterId && transporter ? transporter : 'Choose…'}
+                  </option>
+                  {/* The one on the receipt, even when switched off in the master since. */}
+                  {transporterId && !transporters.some((t) => t.id === transporterId) && <option value={transporterId}>{transporter || 'Transporter'}</option>}
+                  {transporters.map((t) => (
+                    <option key={t.id} value={t.id} data-sub={t.code || undefined}>
+                      {t.name}
+                    </option>
+                  ))}
+                </SmartSelect>
               </label>
-              <label className="block min-w-0 sm:col-span-2">
-                <span className="form-label">Note</span>
+              <label className="block min-w-0">
+                <span className="form-label">Notes</span>
                 <input
                   className="form-input placeholder:text-muted-foreground/60"
                   value={notes}
@@ -861,7 +1179,7 @@ export function CustomerMaterialDialog({
 
           <Section
             icon={Boxes}
-            title="Items"
+            title="3 · Item Details"
             actions={
               <button
                 type="button"
@@ -875,12 +1193,9 @@ export function CustomerMaterialDialog({
               </button>
             }
           >
-            {/* What the two renamed columns mean, for the boxes under them to point at. */}
+            {/* What the rate column means, for the boxes under it to point at. */}
             <span id="cgrn-rate-help" className="sr-only">
               {RATE_HELP}
-            </span>
-            <span id="cgrn-lot-help" className="sr-only">
-              {LOT_HELP}
             </span>
             {/*
              * Fixed column widths (a colgroup under table-fixed), so a long item
@@ -889,16 +1204,16 @@ export function CustomerMaterialDialog({
              * right inline, which no table rule can override.
              */}
             <div className="-mx-4 -mt-3 overflow-x-auto">
-              <table className="line-table w-full min-w-[1040px] table-fixed text-sm [&>tbody>tr>td]:px-2 [&>tbody>tr>td]:py-2 [&>thead>tr>th]:px-2 [&_tr>*:first-child]:pl-4 [&_tr>*:last-child]:pr-4">
+              <table className="line-table w-full min-w-[1010px] table-fixed text-sm [&>tbody>tr>td]:px-2 [&>tbody>tr>td]:py-2 [&>thead>tr>th]:px-2 [&_tr>*:first-child]:pl-4 [&_tr>*:last-child]:pr-4">
                 <colgroup>
                   <col style={{ width: 48 }} />
                   <col />
                   <col style={{ width: 112 }} />
                   <col style={{ width: 112 }} />
+                  <col style={{ width: 96 }} />
                   <col style={{ width: 120 }} />
                   <col style={{ width: 164 }} />
-                  <col style={{ width: 116 }} />
-                  <col style={{ width: 96 }} />
+                  <col style={{ width: 72 }} />
                 </colgroup>
                 <thead>
                   <tr>
@@ -906,23 +1221,18 @@ export function CustomerMaterialDialog({
                     <th>Item</th>
                     <th style={RIGHT}>Challan qty</th>
                     <th style={RIGHT}>Received qty</th>
+                    <th title="The item's own unit, from the Item master: every quantity on the line is in it">UOM</th>
                     <th style={RIGHT} title="What was received against their challan">
                       Short / excess
                     </th>
                     <th style={RIGHT} title={RATE_HELP}>
                       <span className="inline-flex cursor-help items-center gap-1">
-                        Rate on their challan
-                        <Info size={12} aria-hidden className="shrink-0 opacity-60" />
-                      </span>
-                    </th>
-                    <th title={LOT_HELP}>
-                      <span className="inline-flex cursor-help items-center gap-1">
-                        Lot / marking
+                        Rate on challan
                         <Info size={12} aria-hidden className="shrink-0 opacity-60" />
                       </span>
                     </th>
                     <th>
-                      <span className="sr-only">Rolls, copy and remove</span>
+                      <span className="sr-only">Copy and remove</span>
                     </th>
                   </tr>
                 </thead>
@@ -942,12 +1252,14 @@ export function CustomerMaterialDialog({
                       /*
                        * Category and sub-category narrow the item list, as on the old form
                        * (back on 4 Dec 2026); the item box still searches by code, name or
-                       * category, its list grouped under each category.
+                       * category, its list grouped under each category. The three sit side
+                       * by side, one row a line, and wrap the item box under them only
+                       * when the window is too narrow.
                        */
                       <td>
-                        <div className="grid grid-cols-2 gap-1.5">
+                        <div className="flex flex-wrap gap-1.5">
                           <SmartSelect
-                            className="form-input h-8 text-[13px]"
+                            className="form-input h-9 w-36 text-[13px]"
                             value={x.categoryId}
                             onChange={(ev) => {
                               const categoryId = ev.target.value
@@ -966,7 +1278,7 @@ export function CustomerMaterialDialog({
                             ))}
                           </SmartSelect>
                           <SmartSelect
-                            className="form-input h-8 text-[13px]"
+                            className="form-input h-9 w-36 text-[13px]"
                             value={x.subCategoryId}
                             onChange={(ev) => {
                               const subCategoryId = ev.target.value
@@ -974,8 +1286,11 @@ export function CustomerMaterialDialog({
                               setEntry(e, { subCategoryId })
                               if (!keep) pickItem(e, '')
                             }}
-                            disabled={!x.categoryId || subs.length === 0}
+                            // Open once a category is picked, even with none under it yet: one can be added.
+                            disabled={!x.categoryId || (subs.length === 0 && !mayAddMasters)}
                             aria-label={`Sub-category on line ${n}`}
+                            onCreate={mayAddMasters && x.categoryId ? (typed) => setNewSub({ name: typed, entry: e }) : undefined}
+                            createNoun="sub-category"
                           >
                             <option value="">
                               {!x.categoryId ? 'Sub-category' : subs.length ? 'All sub-categories' : 'No sub-categories'}
@@ -986,34 +1301,36 @@ export function CustomerMaterialDialog({
                               </option>
                             ))}
                           </SmartSelect>
+                          <SmartSelect
+                            className="form-input h-9 min-w-[14rem] flex-1"
+                            value={x.itemId}
+                            onChange={(ev) => {
+                              const picked = items.find((it) => it.id === ev.target.value)
+                              // Picking an item fills in its category and sub-category.
+                              pickItem(e, ev.target.value, picked ? placeOf(picked) : null)
+                            }}
+                            disabled={loadingLists}
+                            aria-label={`Item on line ${n}`}
+                            onCreate={mayAddMasters ? (typed) => setNewItem({ name: typed, entry: e }) : undefined}
+                            createNoun="item"
+                          >
+                            <option value="">Choose an item… ({choices.length})</option>
+                            {groupByCategory(choices).map(([path, its]) => (
+                              <optgroup key={path} label={path}>
+                                {its.map((it) => {
+                                  const vs = variantsOf(it.id)
+                                  return (
+                                    <option key={it.id} value={it.id} data-sub={vs.length ? `${comesIn(vs)} — a row each` : itemShade(it) || undefined}>
+                                      {it.code ? `${it.code} · ` : ''}
+                                      {it.name}
+                                      {vs.length ? ` · ${comesIn(vs)}` : ''}
+                                    </option>
+                                  )
+                                })}
+                              </optgroup>
+                            ))}
+                          </SmartSelect>
                         </div>
-                        <SmartSelect
-                          className="form-input mt-1.5 h-9"
-                          value={x.itemId}
-                          onChange={(ev) => {
-                            const picked = items.find((it) => it.id === ev.target.value)
-                            // Picking an item fills in its category and sub-category.
-                            pickItem(e, ev.target.value, picked ? placeOf(picked) : null)
-                          }}
-                          disabled={loadingLists}
-                          aria-label={`Item on line ${n}`}
-                        >
-                          <option value="">Choose an item… ({choices.length})</option>
-                          {groupByCategory(choices).map(([path, its]) => (
-                            <optgroup key={path} label={path}>
-                              {its.map((it) => {
-                                const vs = variantsOf(it.id)
-                                return (
-                                  <option key={it.id} value={it.id} data-sub={vs.length ? `${comesIn(vs)} — a row each` : itemShade(it) || undefined}>
-                                    {it.code ? `${it.code} · ` : ''}
-                                    {it.name}
-                                    {vs.length ? ` · ${comesIn(vs)}` : ''}
-                                  </option>
-                                )
-                              })}
-                            </optgroup>
-                          ))}
-                        </SmartSelect>
                       </td>
                     )
 
@@ -1025,41 +1342,16 @@ export function CustomerMaterialDialog({
                     )
 
                     /**
-                     * The last cell of a row: its rolls with barcodes (a quantity
-                     * row only), a copy (a plain item only — a colour is on one
-                     * row only) and remove. Each in its own place, so the remove
-                     * buttons stand in one column down the table.
+                     * The last cell of a row: a copy (a plain item only — a
+                     * colour is on one row only) and remove. Each in its own
+                     * place, so the remove buttons stand in one column down
+                     * the table.
                      */
-                    const actions = (no: string, onRemove: () => void, opts: { rolls?: { line: Line; j: number; uom: string }; onCopy?: () => void } = {}) => {
-                      const r = opts.rolls
-                      const rolls = r ? r.line.rolls.filter(isFilled) : []
+                    const actions = (no: string, onRemove: () => void, opts: { onCopy?: () => void } = {}) => {
                       const slot = <span className="inline-block w-7" aria-hidden />
                       return (
                         <td>
                           <div className="flex h-9 items-center justify-end gap-0.5">
-                            {r ? (
-                              <button
-                                type="button"
-                                className={`btn-ghost relative p-1.5 ${rolls.length ? 'text-primary' : 'text-muted-foreground hover:text-primary'}`}
-                                onClick={() => setLine(e, r.j, { rollsOpen: !r.line.rollsOpen })}
-                                aria-expanded={r.line.rollsOpen}
-                                aria-label={`Rolls with barcodes on line ${no}${rolls.length ? `: ${rolls.length}` : ''}`}
-                                title={
-                                  rolls.length
-                                    ? `Rolls with barcodes: ${rolls.length} ${rolls.length === 1 ? 'roll' : 'rolls'}, ${fmt(rollsTotal(rolls))} ${r.uom}`.trim()
-                                    : "Rolls with barcodes — each roll's barcode, metres, design and lot, for the job challan"
-                                }
-                              >
-                                <ScanBarcode size={15} />
-                                {rolls.length > 0 && (
-                                  <span className="bg-primary text-primary-foreground absolute -right-1 -top-1 min-w-[16px] rounded-full px-1 text-center text-[10px] font-semibold leading-4 tabular-nums">
-                                    {rolls.length}
-                                  </span>
-                                )}
-                              </button>
-                            ) : (
-                              slot
-                            )}
                             {opts.onCopy ? (
                               <button
                                 type="button"
@@ -1091,33 +1383,134 @@ export function CustomerMaterialDialog({
                       )
                     }
 
-                    /** A line's challan, received, short/excess, rate and lot cells. */
-                    const qtyCells = (l: Line, j: number, no: string, uom: string) => {
+                    /** A colour row's unit: its item's, picked on the item's row above. */
+                    const uomCell = (uom: string) => (
+                      <td>
+                        <div className="text-muted-foreground flex h-9 items-center px-2 text-xs" title="Its own unit, from the Item master">
+                          {uom || '—'}
+                        </div>
+                      </td>
+                    )
+
+                    const own = ownUnit(x)
+                    const mixed = mixedUnits(x)
+                    /**
+                     * The UOM box on the item's row: the item's own unit, which
+                     * every quantity on it is in. Another unit picked offers to
+                     * make it the item's own in the Item master (unitStrip).
+                     */
+                    const unitPicker = (
+                      <td>
+                        <SmartSelect
+                          className="form-input h-9 px-2 text-[13px]"
+                          value={x.pendingUnit || own?.id || ''}
+                          onChange={(ev) => pickUnit(e, ev.target.value)}
+                          disabled={loadingLists || !item || !own || mixed || !mayEditItems}
+                          title={
+                            !item
+                              ? 'Pick the item first'
+                              : mixed
+                                ? 'Its colours are counted in units of their own'
+                                : `${item.code || item.name} is counted in ${own?.symbol ?? '—'} in the Item master${mayEditItems ? '; pick another to change that, while it has no stock' : ''}`
+                          }
+                          aria-label={`UOM on line ${n}`}
+                          onCreate={can('masters', 'create') && mayEditItems && item && !mixed ? (typed) => setNewUnit({ name: typed, entry: e }) : undefined}
+                          createNoun="unit"
+                        >
+                          {!own && <option value="">—</option>}
+                          {/* The item's own unit, even when it is switched off in the master. */}
+                          {own && !units.some((u) => u.id === own.id) && <option value={own.id}>{own.symbol}</option>}
+                          {units.map((u) => (
+                            <option key={u.id} value={u.id} data-sub={u.id === own?.id ? `${u.name} · the item's own` : u.name}>
+                              {u.symbol}
+                            </option>
+                          ))}
+                        </SmartSelect>
+                      </td>
+                    )
+
+                    /**
+                     * Under an item when another unit is picked in its UOM box:
+                     * make it the item's own in the Item master, or keep the
+                     * one it has. Never while it has stock in its unit.
+                     */
+                    const unitStrip = () => {
+                      const to = units.find((u) => u.id === x.pendingUnit)
+                      if (!x.pendingUnit || !item || !own || !to) return null
+                      const m = movesOf(x)
+                      const what = `${item.code || item.name}${x.group ? ' and its colours' : ''}`
+                      const keep = (
+                        <button type="button" className="btn-ghost h-7 px-2 text-xs" onClick={() => pickUnit(e, own.id)}>
+                          Keep {own.symbol}
+                        </button>
+                      )
+                      let say: ReactNode
+                      if (changingUnit === e)
+                        say = (
+                          <span className="text-muted-foreground inline-flex items-center gap-1.5">
+                            <Loader2 size={13} className="animate-spin" /> Changing in the Item master…
+                          </span>
+                        )
+                      else if (m === 'checking') say = <span className="text-muted-foreground">Checking its stock…</span>
+                      else if (m === 'unknown')
+                        say = (
+                          <>
+                            <span className="text-muted-foreground">Could not check its stock, so its unit stays {own.symbol}. Try again, or change it in Masters → Items.</span>
+                            {keep}
+                          </>
+                        )
+                      else if (m > 0)
+                        say = (
+                          <>
+                            <span className="text-muted-foreground" title={`It has ${m} stock ${m === 1 ? 'movement' : 'movements'} in ${own.symbol}; changing its unit would misread that stock.`}>
+                              {what} already has stock in {own.symbol}, so its unit stays. Say how it came packed under Lot Configuration.
+                            </span>
+                            {keep}
+                          </>
+                        )
+                      else
+                        say = (
+                          <>
+                            <span className="text-foreground">
+                              Change {what} from {own.symbol} to {to.symbol} in the Item master? The quantities on this line are then in {to.symbol}.
+                            </span>
+                            <button type="button" className="btn-primary h-7 px-2.5 text-xs" onClick={() => void changeItemUnit(e)}>
+                              Yes, change
+                            </button>
+                            {keep}
+                          </>
+                        )
+                      return (
+                        <tr className="bg-primary/5">
+                          <td />
+                          <td colSpan={7} className="!py-1.5">
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">{say}</div>
+                          </td>
+                        </tr>
+                      )
+                    }
+
+                    /** A line's challan, received, UOM, short/excess and rate cells. */
+                    const qtyCells = (l: Line, j: number, no: string, uom: string, unitCell: ReactNode = uomCell(uom)) => {
                       // Nothing is typed against a line until its item (or colour) is picked.
                       const ready = !!l.itemId
                       const notYet = ready ? undefined : x.group ? 'Pick the colour first' : 'Pick the item first'
                       const qtyInput = (field: 'challanQty' | 'receivedQty', label: string) => (
-                        <div className="relative">
-                          <StepInput
-                            className="form-input h-9 pl-2 pr-9 text-right tabular-nums disabled:cursor-not-allowed disabled:opacity-50"
-                            decimals
-                            value={l[field]}
-                            onValueChange={(v) => setLine(e, j, { [field]: v })}
-                            disabled={!ready}
-                            title={notYet}
-                            aria-label={`${label} on line ${no}`}
-                          />
-                          {uom && (
-                            <span className="text-muted-foreground pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-xs">
-                              {uom}
-                            </span>
-                          )}
-                        </div>
+                        <StepInput
+                          className="form-input h-9 px-2 text-right tabular-nums disabled:cursor-not-allowed disabled:opacity-50"
+                          decimals
+                          value={l[field]}
+                          onValueChange={(v) => setLine(e, j, { [field]: v })}
+                          disabled={!ready}
+                          title={notYet}
+                          aria-label={`${label} on line ${no}`}
+                        />
                       )
                       return (
                         <>
                           <td>{qtyInput('challanQty', 'Challan quantity')}</td>
                           <td>{qtyInput('receivedQty', 'Received quantity')}</td>
+                          {unitCell}
                           <td>
                             <div className="flex h-9 items-center justify-end whitespace-nowrap text-xs tabular-nums">
                               <ShortExcess challan={num(l.challanQty)} received={num(l.receivedQty)} unit={uom} />
@@ -1135,7 +1528,7 @@ export function CustomerMaterialDialog({
                                 placeholder="e.g. 95"
                                 disabled={!ready}
                                 title={notYet ?? RATE_HELP}
-                                aria-label={`Rate on their challan, line ${no}`}
+                                aria-label={`Rate on challan, line ${no}`}
                                 aria-describedby="cgrn-rate-help"
                               />
                               {uom && (
@@ -1145,18 +1538,6 @@ export function CustomerMaterialDialog({
                               )}
                             </div>
                           </td>
-                          <td>
-                            <input
-                              className="form-input h-9 placeholder:text-muted-foreground/60 disabled:cursor-not-allowed disabled:opacity-50"
-                              value={l.markings}
-                              onChange={(ev) => setLine(e, j, { markings: ev.target.value })}
-                              placeholder="e.g. Lot 7"
-                              disabled={!ready}
-                              title={notYet ?? LOT_HELP}
-                              aria-label={`Lot or marking on line ${no}`}
-                              aria-describedby="cgrn-lot-help"
-                            />
-                          </td>
                         </>
                       )
                     }
@@ -1164,53 +1545,36 @@ export function CustomerMaterialDialog({
                     /*
                      * Rows of one item read as one block: the rule is drawn
                      * under its last row only, not between the item and its
-                     * colours, nor above a line's open rolls.
+                     * colours.
                      */
                     const joined = { borderBottomColor: 'transparent' }
 
-                    const rollsRow = (l: Line, j: number, no: string, uom: string, style?: CSSProperties) =>
-                      l.rollsOpen && (
-                        <tr style={style}>
-                          <td />
-                          <td colSpan={7} className="pb-3">
-                            <CustomerRollsEditor
-                              rolls={l.rolls}
-                              onChange={(rolls) => setLine(e, j, { rolls })}
-                              received={num(l.receivedQty)}
-                              unit={uom}
-                              lineNo={no}
-                              onUseTotal={(total) => setLine(e, j, { receivedQty: String(total) })}
-                            />
-                          </td>
-                        </tr>
-                      )
-
                     if (!x.group) {
                       const l = x.lines[0]
-                      const uom = item?.uom?.symbol ?? ''
+                      const uom = rowUnit(x, x.itemId)
                       return (
                         <Fragment key={x.key}>
                           {/* Level with the item box: the category boxes above it are only its filter. */}
-                          <tr data-grid-row className="align-bottom" style={l.rollsOpen ? joined : undefined}>
+                          <tr data-grid-row className="align-bottom">
                             {numberCell(String(n))}
                             {picker}
-                            {qtyCells(l, 0, String(n), uom)}
-                            {actions(String(n), () => removeEntry(e), { rolls: { line: l, j: 0, uom }, onCopy: () => copyEntry(e) })}
+                            {qtyCells(l, 0, String(n), uom, unitPicker)}
+                            {actions(String(n), () => removeEntry(e), { onCopy: () => copyEntry(e) })}
                           </tr>
-                          {rollsRow(l, 0, String(n), uom)}
+                          {unitStrip()}
                         </Fragment>
                       )
                     }
 
                     // An item with colours: the item on top, its rows' totals beside it, a row per colour under it.
-                    const parentUom = item?.uom?.symbol ?? ''
+                    const parentUom = rowUnit(x, x.itemId)
                     const total = (f: 'challanQty' | 'receivedQty') => x.lines.reduce((s, l) => s + num(l[f]), 0)
                     const totalCell = (v: number) => (
                       <td>
-                        {/* "Total" above the figure, level with the category boxes; the figure level with the item box. */}
-                        <p className="text-muted-foreground mb-1.5 flex h-8 items-end justify-end pr-2 text-[11px]">Total</p>
-                        <div className="text-foreground flex h-9 items-center justify-end whitespace-nowrap pr-2 text-sm font-semibold tabular-nums" title="The rows below, added up">
-                          {v ? `${fmt(v)} ${parentUom}`.trim() : <span className="text-muted-foreground font-normal">—</span>}
+                        {/* "Total" in small type before the figure, level with the item box. */}
+                        <div className="text-foreground flex h-9 items-center justify-end gap-1.5 whitespace-nowrap pr-2 text-sm font-semibold tabular-nums" title="The rows below, added up">
+                          <span className="text-muted-foreground text-[11px] font-normal">Total</span>
+                          {v ? fmt(v) : <span className="text-muted-foreground font-normal">—</span>}
                         </div>
                       </td>
                     )
@@ -1226,31 +1590,36 @@ export function CustomerMaterialDialog({
                           {picker}
                           {totalCell(total('challanQty'))}
                           {totalCell(total('receivedQty'))}
+                          {unitPicker}
                           <td>
                             <div className="flex h-9 items-center justify-end whitespace-nowrap text-xs tabular-nums">
                               <ShortExcess challan={total('challanQty')} received={total('receivedQty')} unit={parentUom} />
                             </div>
                           </td>
                           <td />
-                          <td />
                           {actions(String(n), () => removeEntry(e))}
                         </tr>
+                        {unitStrip()}
                         {x.lines.map((l, j) => {
                           const v = items.find((it) => it.id === l.itemId)
-                          const uom = v?.uom?.symbol ?? parentUom
+                          const uom = rowUnit(x, l.itemId)
                           const no = `${n}.${j + 1}`
                           const lastRow = j === x.lines.length - 1 && !free
                           return (
                             <Fragment key={l.key}>
-                              <tr data-grid-row className="bg-secondary/40 align-top" style={lastRow && !l.rollsOpen ? undefined : joined}>
+                              <tr data-grid-row className="bg-secondary/40 align-top" style={lastRow ? undefined : joined}>
                                 {numberCell(no)}
                                 <td className="relative">
                                   {guide}
-                                  <div className="pl-5">
+                                  {/* The colour box no wider than a colour needs, its code beside it. */}
+                                  <div className="flex items-center gap-2 pl-5">
                                     <SmartSelect
-                                      className="form-input h-9"
+                                      className="form-input h-9 w-56 shrink-0"
                                       value={l.itemId}
-                                      onChange={(ev) => setLine(e, j, { itemId: ev.target.value })}
+                                      onChange={(ev) =>
+                                        // Another colour is another item: its lot and keys are its own.
+                                        setLine(e, j, { itemId: ev.target.value, lot: ev.target.value === l.itemId ? l.lot : unkeyed(l.lot) })
+                                      }
                                       aria-label={`${rowWord[0].toUpperCase()}${rowWord.slice(1)} on line ${no}`}
                                     >
                                       <option value="">Pick a {rowWord}…</option>
@@ -1266,16 +1635,15 @@ export function CustomerMaterialDialog({
                                       ))}
                                     </SmartSelect>
                                     {v?.code && (
-                                      <span className="text-muted-foreground mt-0.5 block px-1 font-mono text-[11px]" title="The variant's own code">
+                                      <span className="text-muted-foreground min-w-0 truncate font-mono text-[11px]" title="The variant's own code">
                                         {v.code}
                                       </span>
                                     )}
                                   </div>
                                 </td>
                                 {qtyCells(l, j, no, uom)}
-                                {actions(no, () => removeRow(e, j), { rolls: { line: l, j, uom } })}
+                                {actions(no, () => removeRow(e, j))}
                               </tr>
-                              {rollsRow(l, j, no, uom, lastRow ? undefined : joined)}
                             </Fragment>
                           )
                         })}
@@ -1321,20 +1689,86 @@ export function CustomerMaterialDialog({
                             Total · {filled.length} {filled.length === 1 ? 'line' : 'lines'}
                           </div>
                         </td>
-                        <td className="pr-4">{stack((t) => `${fmt(t.challan)} ${t.unit}`.trim())}</td>
-                        <td className="pr-4">{stack((t) => `${fmt(t.received)} ${t.unit}`.trim())}</td>
+                        <td className="pr-4">{stack((t) => fmt(t.challan))}</td>
+                        <td className="pr-4">{stack((t) => fmt(t.received))}</td>
+                        {/* Each total's unit in the UOM column, level with its figures. */}
+                        <td className="text-muted-foreground text-xs font-normal">
+                          <div className="space-y-1">
+                            {totals.map((t) => (
+                              <div key={t.unit} className="flex h-6 items-center">
+                                {t.unit || '—'}
+                              </div>
+                            ))}
+                          </div>
+                        </td>
                         <td className="text-xs font-normal">{stack((t) => <ShortExcess challan={t.challan} received={t.received} unit={t.unit} />)}</td>
-                        <td colSpan={3} />
+                        <td colSpan={2} />
                       </tr>
                     </tfoot>
                   )
                 })()}
               </table>
             </div>
+            {notice && (
+              <p className="mt-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-600" role="status">
+                {notice}
+              </p>
+            )}
             <p className="text-muted-foreground mt-2.5 text-xs leading-relaxed">
-              An item with colours or sizes gets a row for each; a row left empty is not saved. Rate on their challan is their
-              value per unit, for job-work papers — never our cost.
+              An item with colours or sizes gets a row for each; a row left empty is not saved. Rate on challan is their value
+              per unit, for job-work papers — never our cost. UOM is the item&apos;s own unit, from the Item master; how it came
+              packed goes under Lot Configuration.
             </p>
+          </Section>
+
+          <Section
+            icon={Layers}
+            title="4 · Lot Configuration"
+            actions={
+              saved?.lotNo ? (
+                <span className="text-muted-foreground text-xs">
+                  Receipt lot <span className="text-foreground font-mono font-semibold">{saved.lotNo}</span>
+                </span>
+              ) : (
+                <span className="text-muted-foreground text-xs italic">Receipt lot given on save</span>
+              )
+            }
+          >
+            <p className="text-muted-foreground mb-3 text-xs leading-relaxed">
+              For each line: what it came packed in, and a row per package with what it holds, in the item&apos;s own unit.
+              On the first save the receipt gets a lot, each material a lot under it (-01, -02), and each package a unique
+              key; they never change. The packages must add up to what was received before it is handed over for QC; a
+              draft can be saved half done.
+            </p>
+            {filled.length === 0 ? (
+              <p className="text-muted-foreground border-border rounded-lg border border-dashed py-6 text-center text-sm">
+                Nothing entered yet. Fill in Item Details above.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {filled.map(({ e, j, line: l, itemId, no, what }) => {
+                  const it = items.find((x) => x.id === itemId)
+                  const parent = entries[e].group ? items.find((x) => x.id === entries[e].itemId) : undefined
+                  const head = parent ?? it
+                  return (
+                    <LotConfigEditor
+                      key={l.key}
+                      no={no}
+                      title={`${head?.code ? `${head.code} · ` : ''}${head?.name ?? ''}${what}`}
+                      unit={rowUnit(entries[e], itemId)}
+                      places={it?.decimalPlaces ?? it?.uom?.decimalPlaces ?? 3}
+                      received={num(l.receivedQty)}
+                      units={units}
+                      packUomId={packOf(l, itemId)}
+                      usualPackId={usualPackId(itemId)}
+                      lot={l.lot}
+                      onChange={(patch) => setLot(e, j, patch)}
+                      onAddUnit={can('masters', 'create') ? (typed) => setNewUnit({ name: typed, pack: { e, j } }) : undefined}
+                    />
+                  )
+                })}
+              </div>
+            )}
           </Section>
 
           {saved?.inspectionNotes && (
@@ -1367,6 +1801,108 @@ export function CustomerMaterialDialog({
           onCancel={() => setAsking(false)}
         />
       )}
+
+      {/* A unit not in the list, added to Masters → Units of Measure and picked where it was typed: a line's UOM, or what it came packed in. */}
+      <MasterFormDialog<Uom>
+        open={newUnit !== null}
+        onClose={() => setNewUnit(null)}
+        onSaved={() => {}}
+        onCreated={(row) => {
+          setUnits((prev) => [...prev.filter((u) => u.id !== row.id), row].sort((a, b) => a.symbol.localeCompare(b.symbol)))
+          if (newUnit?.pack) setLot(newUnit.pack.e, newUnit.pack.j, { packUomId: row.id })
+          else if (newUnit?.entry != null) pickUnit(newUnit.entry, row.id)
+        }}
+        resource="uoms"
+        fields={uomFormFields}
+        initialValues={newUnit ? { name: newUnit.name } : undefined}
+        title="Unit of measure"
+        stacked
+      />
+
+      {/* A location not in the list, added to Masters → Warehouses & Stores as there, and picked. */}
+      <MasterFormDialog<Option & { isActive?: boolean }>
+        open={newStore !== null}
+        onClose={() => setNewStore(null)}
+        onSaved={() => {}}
+        onCreated={(row) => {
+          // A store saved switched off is in the master, but not offered for anything new.
+          if (row.isActive === false) return
+          setWarehouses((prev) => [...prev.filter((w) => w.id !== row.id), row].sort((a, b) => a.name.localeCompare(b.name)))
+          setWarehouseId(row.id)
+        }}
+        resource="warehouses"
+        fields={warehouseFormFields}
+        initialValues={newStore ? { name: newStore } : undefined}
+        title="Warehouse / store"
+        stacked
+      />
+
+      {/* A transporter not in the list, added to Masters → Transporters as there, and picked. */}
+      <MasterFormDialog<Option & { isActive?: boolean }>
+        open={newTransporter !== null}
+        onClose={() => setNewTransporter(null)}
+        onSaved={() => {}}
+        onCreated={(row) => {
+          // One saved switched off is in the master, but not offered for anything new.
+          if (row.isActive === false) return
+          setTransporters((prev) => [...prev.filter((t) => t.id !== row.id), row].sort((a, b) => a.name.localeCompare(b.name)))
+          setTransporterId(row.id)
+          setTransporter(row.name)
+        }}
+        resource="transporters"
+        fields={transporterFormFields}
+        initialValues={newTransporter ? { name: newTransporter } : undefined}
+        title="Transporter"
+        stacked
+      />
+
+      {/* A sub-category not in the list, added to Masters → Item Categories as there, under the line's category, and picked. */}
+      <MasterFormDialog<Category>
+        open={newSub !== null}
+        onClose={() => setNewSub(null)}
+        onSaved={() => {}}
+        onCreated={(row) => {
+          if (row.isActive === false || !newSub) return
+          setCategories((prev) => [...prev.filter((c) => c.id !== row.id), row])
+          const e = newSub.entry
+          // Under the category picked in its form, should that have been changed there.
+          setEntry(e, { categoryId: row.parentId ?? entries[e]?.categoryId ?? '', subCategoryId: row.id })
+          // A new sub-category has no items yet: the item picked is not in it.
+          if (entries[e]?.itemId) pickItem(e, '')
+        }}
+        resource="item-categories"
+        fields={subCategoryFormFields}
+        initialValues={newSub ? { name: newSub.name, parentId: entries[newSub.entry]?.categoryId || undefined } : undefined}
+        title="Subcategory"
+      />
+
+      {/* An item not in the list, added to Masters → Items & Products with its form, in the line's category, and picked. */}
+      <MasterFormDialog<{ id: string }>
+        open={newItem !== null}
+        onClose={() => setNewItem(null)}
+        onSaved={() => {}}
+        onCreated={(row) => {
+          if (newItem) void itemAdded(newItem.entry, row.id)
+        }}
+        resource="items"
+        fields={itemFields}
+        initialValues={
+          newItem
+            ? (() => {
+                const x = entries[newItem.entry]
+                const main = categories.find((c) => c.id === x?.categoryId)
+                return {
+                  name: newItem.name,
+                  // As Item Categories starts a new item: in the category and sub-category being looked at.
+                  ...(x?.categoryId ? { group: main?.itemGroup ?? undefined, mainCategoryId: x.categoryId } : {}),
+                  ...(x?.subCategoryId ? { subCategoryId: x.subCategoryId } : {}),
+                }
+              })()
+            : undefined
+        }
+        title="Item"
+        columns={4}
+      />
     </div>,
     document.body,
   )

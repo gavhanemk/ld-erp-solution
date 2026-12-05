@@ -70,7 +70,7 @@ import { autoStickers, stickersNote, withdrawStickers } from '../services/sticke
 import { assertOwnersFitOrder } from '../services/ownership.service'
 import { createOnce, onceFor, requestIdOf } from '../lib/onceFor'
 import { assertStoresOffer, offeredSql } from '../services/availability.service'
-import { CGRN_STATUS_LABEL, HELD, heldByLine, postGrnStock, releaseHeld, reverseGrnStock, takeHeldPackages } from '../services/customerGrn.service'
+import { CGRN_STATUS_LABEL, HELD, heldByLine, lotsByItem, postGrnStock, releaseHeld, reverseGrnStock, takeHeldPackages } from '../services/customerGrn.service'
 import { fillJobCardBlanks } from '../services/jobCard.service'
 import { assertGeneralStores } from '../lib/sampleStore'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits, assertRequisitionFitsUnits, otherUnitsOf } from '../services/unitQuantity.service'
@@ -100,11 +100,13 @@ const nameWithShade = (i: { name: string; designNo?: string | null; color?: stri
 }
 
 /** A customer's receipt's quantities, each against its item: what their challan said, what came, what was refused. */
-const customerGrnQtys = (data: { lines: Array<{ itemId: string; challanQty?: number | null; receivedQty: number; rejectedQty?: number | null }> }) =>
+const customerGrnQtys = (data: { lines: Array<{ itemId: string; challanQty?: number | null; receivedQty: number; rejectedQty?: number | null; rolls?: Array<{ meters?: number | null }> }> }) =>
   data.lines.flatMap((l) => [
     { itemId: l.itemId, qty: l.challanQty, what: 'On their challan' },
     { itemId: l.itemId, qty: l.receivedQty, what: 'Received' },
     { itemId: l.itemId, qty: l.rejectedQty, what: 'Rejected' },
+    // What one package holds is counted in the item's unit too: whole pieces in a box of pcs.
+    ...(l.rolls ?? []).map((r) => ({ itemId: l.itemId, qty: r.meters, what: 'In one package' })),
   ])
 
 const router = Router()
@@ -3567,7 +3569,14 @@ const customerGrnInclude = {
   postedBy: { select: { id: true, name: true } },
   correctionOf: { select: { id: true, grnNumber: true } },
   corrections: { select: { id: true, grnNumber: true, status: true } },
-  lines: { include: { item: itemLineSelect, rolls: { orderBy: { sortOrder: 'asc' as const } } } },
+  lines: {
+    include: {
+      item: itemLineSelect,
+      packUom: { select: { id: true, name: true, symbol: true } },
+      lot: { select: { id: true, lotNumber: true } },
+      rolls: { orderBy: { sortOrder: 'asc' as const } },
+    },
+  },
 }
 
 const jobWorkInclude = {
@@ -3615,25 +3624,37 @@ const jobWorkInclude = {
  */
 export async function createCustomerGrn(
   tx: Prisma.TransactionClient,
-  data: ReturnType<typeof createCustomerGrnSchema.parse>,
+  input: ReturnType<typeof createCustomerGrnSchema.parse>,
   userId: string | null,
   /**
    * Posted unless said otherwise, as every receipt before drafts was. The
    * import makes them INSPECTED: no QC, waiting for stock approval.
    */
   status: 'DRAFT' | 'SUBMITTED' | 'INSPECTED' | 'POSTED' = 'POSTED',
-  extra: { correctionOfId?: string } = {},
+  extra: { correctionOfId?: string; keptTransporterId?: string | null; keepLots?: KeptLots; keepReceiptLot?: ReceiptLot } = {},
 ) {
+  const data = await withTransporterName(tx, input, extra.keptTransporterId ?? null)
   const when = data.receiptDate ?? new Date()
   const { customer } = await checkCustomerGrnParties(tx, data)
   await checkRollBarcodes(tx, data, null)
+  await checkPackUnits(tx, data.lines)
   // Received by colour and size, so it can go into stock as that variant.
   await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
   // Material only: an expense head (labour, repairs) never comes in as a customer's goods.
   await assertNoExpenseItems(tx, data.lines.map((l) => l.itemId), 'Job Work In')
+  // Handed over for QC: its Lot Configuration is complete and adds up.
+  if (status === 'SUBMITTED') await assertLotsComplete(tx, data.lines)
 
   const grnNumber = await nextDocumentNumber(tx, 'CGRN', when)
   const now = new Date()
+  // The receipt's lot, each material's under it, and a key for each roll: a corrected copy keeps the original's.
+  const { lines: lotted, receipt: lot } = await withLots(tx, data.lines, {
+    customerId: data.customerId,
+    when,
+    userId,
+    keep: extra.keepLots ?? new Map(),
+    receipt: extra.keepReceiptLot ?? { lotNo: null, lotSeq: 0 },
+  })
 
   const created = await tx.customerGRN.create({
     data: {
@@ -3648,10 +3669,13 @@ export async function createCustomerGrn(
       postedById: status === 'POSTED' ? userId : null,
       inspectionNotes: data.inspectionNotes ?? null,
       correctionOfId: extra.correctionOfId ?? null,
-      lines: { create: data.lines.map(customerGrnLine) },
+      lotNo: lot.lotNo,
+      lotSeq: lot.lotSeq,
+      lines: { create: lotted.map(customerGrnLine) },
     },
     include: { lines: true },
   })
+  await lotsCameIn(tx, lotted, created.id)
 
   // Nothing reaches the books before it is posted.
   if (status === 'POSTED') await postGrnStock(tx, { ...created, receiptDate: when }, customer.name, false)
@@ -3660,6 +3684,24 @@ export async function createCustomerGrn(
     where: { id: created.id },
     include: customerGrnInclude,
   })
+}
+
+/**
+ * A transporter picked from the Transport master: it has to be there, and its
+ * name goes into the receipt's `transporter` too, so the print, the list and
+ * the export read it as they always have. A switched-off one is refused unless
+ * the receipt already names it (a draft saved again).
+ */
+async function withTransporterName<T extends { transporterId?: string | null; transporter?: string | null }>(
+  tx: Prisma.TransactionClient,
+  data: T,
+  keptId: string | null = null,
+): Promise<T> {
+  if (!data.transporterId) return { ...data, transporterId: null }
+  const t = await tx.transporter.findUnique({ where: { id: data.transporterId }, select: { id: true, name: true, isActive: true } })
+  if (!t) throw new AppError('That transporter is not in the Transport master. Pick it again from the list.', 400, 'NO_SUCH_TRANSPORTER')
+  if (!t.isActive && t.id !== keptId) throw new AppError(`${t.name} is switched off in the Transport master. Pick another, or reactivate it there.`, 400, 'TRANSPORTER_INACTIVE')
+  return { ...data, transporter: t.name }
 }
 
 /** The receipt's own details, as saved: shared by a new receipt and an edited draft. */
@@ -3676,11 +3718,130 @@ function customerGrnHeader(data: ReturnType<typeof createCustomerGrnSchema.parse
     billDate: data.billDate ?? null,
     vehicleNo: data.vehicleNo ?? null,
     transporter: data.transporter ?? null,
+    transporterId: data.transporterId ?? null,
     notes: data.notes ?? null,
   }
 }
 
-function customerGrnLine(l: ReturnType<typeof createCustomerGrnSchema.parse>['lines'][number]) {
+type CustomerGrnLineInput = ReturnType<typeof createCustomerGrnSchema.parse>['lines'][number]
+/** A line as saved: with its lot, and each roll's number and key in it. */
+type LottedLine = Omit<CustomerGrnLineInput, 'rolls'> & {
+  lotId: string
+  rolls: Array<CustomerGrnLineInput['rolls'][number] & { rollNo: number; rollKey: string }>
+}
+/** The lots a receipt's lines already have, by item: a receipt holds each item once. */
+type KeptLots = Map<string, { id: string; lotNumber: string; nextRollNo: number }>
+/** A receipt's own lot and the last material number given under it; none before its first save. */
+type ReceiptLot = { lotNo: string | null; lotSeq: number }
+
+/** A number under another: JWLOT-2627-00001 and 2 → JWLOT-2627-00001-02. */
+const under = (parent: string, n: number) => `${parent}-${String(n).padStart(2, '0')}`
+/** A roll's key: its material's lot and its number in it, JWLOT-2627-00001-02-03. */
+const rollKeyOf = under
+
+/** The lots on a receipt's lines, to be kept when it is saved again or corrected. */
+async function keptLotsOf(tx: Prisma.TransactionClient, grnId: string): Promise<KeptLots> {
+  const lines = await tx.customerGRNLine.findMany({
+    where: { grnId, lotId: { not: null } },
+    select: { itemId: true, lot: { select: { id: true, lotNumber: true, nextRollNo: true } } },
+  })
+  return new Map(lines.flatMap((l) => (l.lot ? [[l.itemId, l.lot] as const] : [])))
+}
+
+/**
+ * Lots and roll keys (5 Dec 2026, the owner's rules). The receipt has a lot
+ * of its own, JWLOT-2627-00001, from the JWLOT series (its own count, a new
+ * run each financial year, nothing to do with purchase receipts' LOT), given
+ * on its first save. Each material on it is an inventory lot under that,
+ * numbered in the order it is first saved: JWLOT-2627-00001-01, -02. Each
+ * roll of a material is keyed under its lot: JWLOT-2627-00001-02-01.
+ *
+ * A material the receipt already had keeps its lot: its rolls keep the
+ * numbers they were given, and a roll added gets the next one. A new
+ * material gets the next number under the receipt's lot. Both counts only go
+ * up (the receipt's lotSeq, the lot's nextRollNo), so nothing taken off ever
+ * gives its number to another. Nothing given here is stepped back.
+ */
+async function withLots(
+  tx: Prisma.TransactionClient,
+  lines: CustomerGrnLineInput[],
+  at: { customerId: string; when: Date; userId: string | null; keep: KeptLots; receipt: ReceiptLot },
+): Promise<{ lines: LottedLine[]; receipt: ReceiptLot }> {
+  let { lotNo, lotSeq } = at.receipt
+  const out: LottedLine[] = []
+  for (const l of lines) {
+    const kept = at.keep.get(l.itemId)
+    const rolls = l.rolls ?? []
+    if (kept) {
+      let next = kept.nextRollNo
+      const used = new Set<number>()
+      const numbered = rolls.map((r) => {
+        // A number this lot gave, once; anything else is a new roll.
+        const rollNo = r.rollNo && r.rollNo < kept.nextRollNo && !used.has(r.rollNo) ? r.rollNo : next++
+        used.add(rollNo)
+        return { ...r, rollNo, rollKey: rollKeyOf(kept.lotNumber, rollNo) }
+      })
+      await tx.lot.update({
+        where: { id: kept.id },
+        data: { qty: l.receivedQty, rollCount: rolls.length, nextRollNo: next, customerId: at.customerId },
+      })
+      out.push({ ...l, lotId: kept.id, rolls: numbered })
+      continue
+    }
+    // The receipt's lot, the first time a material needs one under it.
+    lotNo ??= await nextDocumentNumber(tx, 'JWLOT', at.when)
+    lotSeq += 1
+    const lotNumber = under(lotNo, lotSeq)
+    const lot = await tx.lot.create({
+      data: {
+        lotNumber,
+        itemId: l.itemId,
+        qty: l.receivedQty,
+        rollCount: rolls.length,
+        nextRollNo: rolls.length + 1,
+        // Set to the receipt once it is written (lotsCameIn).
+        sourceType: 'CUSTOMER_GRN',
+        sourceId: '',
+        customerId: at.customerId,
+        createdById: at.userId,
+      },
+      select: { id: true },
+    })
+    out.push({ ...l, lotId: lot.id, rolls: rolls.map((r, i) => ({ ...r, rollNo: i + 1, rollKey: rollKeyOf(lotNumber, i + 1) })) })
+  }
+  return { lines: out, receipt: { lotNo, lotSeq } }
+}
+
+/** The receipt the lots came in on: this one, now that it is written. */
+async function lotsCameIn(tx: Prisma.TransactionClient, lines: LottedLine[], grnId: string) {
+  const ids = [...new Set(lines.map((l) => l.lotId))]
+  if (ids.length) await tx.lot.updateMany({ where: { id: { in: ids } }, data: { sourceId: grnId } })
+}
+
+/**
+ * Lots no line points to any more (an item taken off a draft, a draft or a row
+ * deleted) go; their numbers are not given again. One a cancelled original
+ * still points to stays, and is traced back to that receipt.
+ */
+async function dropLooseLots(tx: Prisma.TransactionClient, lotIds: Array<string | null | undefined>) {
+  const ids = [...new Set(lotIds.filter((x): x is string => !!x))]
+  if (!ids.length) return
+  const lots = await tx.lot.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, sourceId: true, customerGrnLines: { select: { grnId: true, grn: { select: { createdAt: true } } } } },
+  })
+  for (const lot of lots) {
+    if (!lot.customerGrnLines.length) {
+      await tx.lot.delete({ where: { id: lot.id } })
+      continue
+    }
+    if (lot.customerGrnLines.some((l) => l.grnId === lot.sourceId)) continue
+    const latest = [...lot.customerGrnLines].sort((a, b) => b.grn.createdAt.getTime() - a.grn.createdAt.getTime())[0]
+    await tx.lot.update({ where: { id: lot.id }, data: { sourceId: latest.grnId } })
+  }
+}
+
+function customerGrnLine(l: LottedLine) {
   return {
     itemId: l.itemId,
     challanQty: l.challanQty,
@@ -3690,6 +3851,9 @@ function customerGrnLine(l: ReturnType<typeof createCustomerGrnSchema.parse>['li
     batchNumber: l.batchNumber ?? null,
     markings: l.markings ?? null,
     declaredUnitValue: l.declaredUnitValue ?? null,
+    // What it came packed in; its rolls are then one per package.
+    packUomId: l.packUomId || null,
+    lotId: l.lotId,
     rolls: l.rolls?.length
       ? {
           create: l.rolls.map((r, i) => ({
@@ -3698,6 +3862,8 @@ function customerGrnLine(l: ReturnType<typeof createCustomerGrnSchema.parse>['li
             designNo: r.designNo?.trim() || null,
             lotNo: r.lotNo?.trim() || null,
             sortOrder: i,
+            rollNo: r.rollNo,
+            rollKey: r.rollKey,
           })),
         }
       : undefined,
@@ -3726,6 +3892,45 @@ async function checkRollBarcodes(
   })
   if (clash) {
     throw new AppError(`Roll ${clash.barcode} is already on ${clash.line.grn.grnNumber}. A roll comes in once; check the barcode.`, 400, 'ROLL_TWICE')
+  }
+}
+
+/** What a line came packed in is a unit from Units of Measure: one that is not there is refused, not left to the database. */
+async function checkPackUnits(tx: Prisma.TransactionClient, lines: Array<{ packUomId?: string | null }>) {
+  const ids = [...new Set(lines.map((l) => l.packUomId).filter((x): x is string => !!x))]
+  if (!ids.length) return
+  const found = await tx.uOM.count({ where: { id: { in: ids } } })
+  if (found !== ids.length) throw new AppError('That package unit is not in Units of Measure. Pick it again from the list.', 400, 'NO_SUCH_UNIT')
+}
+
+/**
+ * Lot Configuration, checked when a receipt is handed over for QC (5 Dec
+ * 2026), from the form or from the list: every line that received something
+ * says what it came packed in and what each package holds, and the packages
+ * add up to exactly what was received. A draft may be saved half done.
+ */
+async function assertLotsComplete(
+  tx: Prisma.TransactionClient,
+  lines: Array<{ itemId: string; receivedQty: unknown; packUomId?: string | null; rolls?: Array<{ meters?: unknown }> | null }>,
+) {
+  const open = lines.filter((l) => Number(l.receivedQty) > 0)
+  if (!open.length) return
+  const items = await tx.item.findMany({ where: { id: { in: open.map((l) => l.itemId) } }, select: { id: true, name: true, uom: { select: { symbol: true } } } })
+  const itemOf = new Map(items.map((i) => [i.id, i]))
+  for (const l of open) {
+    const item = itemOf.get(l.itemId)
+    const name = item?.name ?? 'An item'
+    const unit = item?.uom?.symbol ?? ''
+    const rolls = l.rolls ?? []
+    const say = (m: string) => new AppError(`${name}: ${m} Fill in its Lot Configuration before handing it over for QC.`, 400, 'LOT_INCOMPLETE')
+    if (!l.packUomId) throw say('say what it came packed in (rolls, boxes, packets).')
+    if (!rolls.length) throw say('say how many packages came and what each holds.')
+    if (rolls.some((r) => r.meters == null || !(Number(r.meters) > 0))) throw say('every package needs what it holds.')
+    const total = round3(rolls.reduce((s, r) => s + Number(r.meters), 0))
+    const received = Number(l.receivedQty)
+    if (Math.abs(total - received) > 0.0005) {
+      throw say(`the packages hold ${total} ${unit}, but ${received} ${unit} was received. Make the two agree.`.replace(/ {2,}/g, ' '))
+    }
   }
 }
 
@@ -3900,7 +4105,10 @@ router.patch('/customer-grn/:id', requirePermission(MODULE, 'create'), async (re
   const before = await prisma.customerGRN.findUnique({ where: { id: req.params.id }, include: { lines: true } })
   const grn = await prisma.$transaction(async (tx) => {
     await lockRow(tx, 'customerGrn', req.params.id)
-    const was = await tx.customerGRN.findUnique({ where: { id: req.params.id }, select: { id: true, grnNumber: true, status: true, receivedById: true } })
+    const was = await tx.customerGRN.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, grnNumber: true, status: true, receivedById: true, transporterId: true, receiptDate: true, lotNo: true, lotSeq: true },
+    })
     if (!was) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
     if (was.status !== 'DRAFT' && was.status !== 'SUBMITTED') {
       throw new AppError(
@@ -3918,17 +4126,35 @@ router.patch('/customer-grn/:id', requirePermission(MODULE, 'create'), async (re
     }
     await checkCustomerGrnParties(tx, data)
     await checkRollBarcodes(tx, data, was.id)
+    await checkPackUnits(tx, data.lines)
+    const header = customerGrnHeader(await withTransporterName(tx, data, was.transporterId))
     await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
+    // Handed over now, or already waiting for QC: its Lot Configuration is complete and adds up.
+    if (was.status === 'SUBMITTED' || action === 'SUBMIT') await assertLotsComplete(tx, data.lines)
+    // Its lots stay with their items, and their rolls keep their keys.
+    const keep = await keptLotsOf(tx, was.id)
+    const { lines: lotted, receipt: lot } = await withLots(tx, data.lines, {
+      customerId: data.customerId,
+      when: data.receiptDate ?? was.receiptDate,
+      userId,
+      keep,
+      receipt: { lotNo: was.lotNo, lotSeq: was.lotSeq },
+    })
     await tx.customerGRNLine.deleteMany({ where: { grnId: was.id } })
     await tx.customerGRN.update({
       where: { id: was.id },
       data: {
-        ...customerGrnHeader(data),
+        ...header,
         ...(data.receiptDate ? { receiptDate: data.receiptDate } : {}),
         ...(action === 'SUBMIT' && was.status === 'DRAFT' ? { status: 'SUBMITTED', submittedAt: new Date(), submittedById: userId } : {}),
-        lines: { create: data.lines.map(customerGrnLine) },
+        lotNo: lot.lotNo,
+        lotSeq: lot.lotSeq,
+        lines: { create: lotted.map(customerGrnLine) },
       },
     })
+    await lotsCameIn(tx, lotted, was.id)
+    // An item taken off takes its lot with it.
+    await dropLooseLots(tx, [...keep.values()].map((l) => l.id))
     return tx.customerGRN.findUniqueOrThrow({ where: { id: was.id }, include: customerGrnInclude })
   })
 
@@ -3940,10 +4166,12 @@ router.patch('/customer-grn/:id', requirePermission(MODULE, 'create'), async (re
 router.post('/customer-grn/:id/submit', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const grn = await prisma.$transaction(async (tx) => {
     await lockRow(tx, 'customerGrn', req.params.id)
-    const was = await tx.customerGRN.findUnique({ where: { id: req.params.id }, include: { lines: true } })
+    const was = await tx.customerGRN.findUnique({ where: { id: req.params.id }, include: { lines: { include: { rolls: { select: { meters: true } } } } } })
     if (!was) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
     if (was.status !== 'DRAFT') throw new AppError(`${was.grnNumber} is ${CGRN_STATUS_LABEL[was.status]?.toLowerCase() ?? was.status}, not a draft.`, 409, 'NOT_DRAFT')
     if (!was.lines.some((l) => Number(l.receivedQty) > 0)) throw new AppError('Enter what arrived on at least one line first.', 400, 'NOTHING_RECEIVED')
+    // A draft saved half counted is finished in the form before it goes to QC.
+    await assertLotsComplete(tx, was.lines)
     return tx.customerGRN.update({
       where: { id: was.id },
       data: { status: 'SUBMITTED', submittedAt: new Date(), submittedById: req.user?.id ?? null },
@@ -4161,6 +4389,7 @@ router.get('/customer-grn/lines', requirePermission(MODULE, 'view'), async (_req
                 department: { select: { id: true, name: true } },
               },
             },
+            lot: { select: { lotNumber: true } },
           },
         },
       },
@@ -4248,6 +4477,9 @@ router.get('/customer-grn/lines', requirePermission(MODULE, 'view'), async (_req
           : 0,
       batchNumber: l.batchNumber,
       markings: l.markings,
+      /** The receipt's lot and this material's lot under it (5 Dec 2026). */
+      receiptLotNo: r.lotNo,
+      lotNumber: l.lot?.lotNumber ?? null,
     })),
   )
 
@@ -4530,7 +4762,10 @@ async function deletableCustomerGrn(tx: Prisma.TransactionClient, id: string) {
 
 /** The receipt and its rows and rolls (they go with it), and its number back when it was the newest. */
 async function deleteWholeCustomerGrn(tx: Prisma.TransactionClient, grn: { id: string; grnNumber: string }) {
+  const lots = await tx.customerGRNLine.findMany({ where: { grnId: grn.id }, select: { lotId: true } })
   await tx.customerGRN.delete({ where: { id: grn.id } })
+  // Its lots go with it, unless a cancelled original still has them.
+  await dropLooseLots(tx, lots.map((l) => l.lotId))
   // The newest receipt gives its number back, as every series does (lib/numberSeries).
   return stepBackDocumentNumber(tx, 'CGRN', grn.grnNumber)
 }
@@ -4563,6 +4798,7 @@ router.delete('/customer-grn/:id/lines/:lineId', requirePermission(MODULE, 'dele
       if (!line) throw new AppError(`That row is not on ${before.grnNumber}. It may have been deleted already.`, 404, 'NOT_FOUND')
       if (before.lines.length === 1) return { before, line, whole: true, released: await deleteWholeCustomerGrn(tx, before) }
       await tx.customerGRNLine.delete({ where: { id: line.id } })
+      await dropLooseLots(tx, [line.lotId])
       return { before, line, whole: false, released: false }
     },
     { timeout: 60_000 },
@@ -4612,6 +4848,7 @@ router.post('/customer-grn/:id/correct', requirePermission(MODULE, 'edit'), asyn
         billDate: was.billDate,
         vehicleNo: was.vehicleNo,
         transporter: was.transporter,
+        transporterId: was.transporterId,
         notes: was.notes,
         action: 'DRAFT',
         lines: was.lines.map((l) => ({
@@ -4622,12 +4859,23 @@ router.post('/customer-grn/:id/correct', requirePermission(MODULE, 'edit'), asyn
           rejectReason: l.rejectReason,
           batchNumber: l.batchNumber,
           markings: l.markings,
+          // Their challan's rate comes across too (4 Dec 2026): it was left behind before.
+          // Only a real value: the copy is checked as any receipt is, and that takes none or more than zero.
+          declaredUnitValue: Number(l.declaredUnitValue ?? 0) > 0 ? Number(l.declaredUnitValue) : null,
+          packUomId: l.packUomId,
           rolls: rollsOf
             .filter((r) => r.lineId === l.id)
-            .map((r) => ({ barcode: r.barcode, meters: r.meters == null ? null : Number(r.meters), designNo: r.designNo, lotNo: r.lotNo })),
+            .map((r) => ({ barcode: r.barcode, meters: r.meters == null ? null : Number(r.meters), designNo: r.designNo, lotNo: r.lotNo, rollNo: r.rollNo })),
         })),
       })
-      const copy = await createCustomerGrn(tx, draft, userId, 'DRAFT', { correctionOfId: was.id })
+      // The same lots and roll keys: its rolls are already labelled with them.
+      const copy = await createCustomerGrn(tx, draft, userId, 'DRAFT', {
+        correctionOfId: was.id,
+        keptTransporterId: was.transporterId,
+        keepLots: await keptLotsOf(tx, was.id),
+        // The same receipt lot, its material numbers carrying on from the original's.
+        keepReceiptLot: { lotNo: was.lotNo, lotSeq: was.lotSeq },
+      })
       return { was, copy }
     },
     { timeout: 60_000 },
@@ -4783,6 +5031,8 @@ export async function createCustomerReturn(tx: Prisma.TransactionClient, data: z
   // Rejected material goes back from the held stock, with its held stickers;
   // anything else from the usable stock, the labels window saying which rolls.
   const rejected = data.reason === 'REJECTED'
+  // Against a receipt, each material goes back as its lot there (5 Dec 2026).
+  const lotOf = data.grnId ? await lotsByItem(tx, data.grnId) : new Map<string, string>()
   for (const line of doc.lines) {
     if (rejected) {
       await takeHeldPackages(
@@ -4802,6 +5052,7 @@ export async function createCustomerReturn(tx: Prisma.TransactionClient, data: z
       ownership: 'CUSTOMER_OWNED',
       ownerCustomerId: data.customerId,
       grade: rejected ? HELD : 'A',
+      batchNumber: lotOf.get(line.itemId) ?? null,
       referenceType: 'CUSTOMER_RETURN',
       referenceId: doc.id,
       transactionDate: when,
@@ -4963,8 +5214,9 @@ router.patch(
       }
 
       // Back in the grade it left: rejected material comes back held.
+      // And as the lot it left as.
       const went = await tx.stockLedger.groupBy({
-        by: ['itemId', 'grade'],
+        by: ['itemId', 'grade', 'batchNumber'],
         where: { referenceId: before.id, referenceType: 'CUSTOMER_RETURN' },
         _sum: { outQty: true },
       })
@@ -4981,6 +5233,7 @@ router.patch(
           ownership: 'CUSTOMER_OWNED',
           ownerCustomerId: before.customerId,
           grade: w.grade,
+          batchNumber: w.batchNumber,
           referenceType: 'CUSTOMER_RETURN_CANCELLED',
           referenceId: before.id,
           transactionDate: new Date(),

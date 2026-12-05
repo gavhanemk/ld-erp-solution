@@ -424,6 +424,8 @@ export const createCustomerGrnSchema = z
     billDate: z.coerce.date().optional().nullable(),
     vehicleNo: z.string().max(20, 'That vehicle number is too long').optional().nullable(),
     transporter: z.string().max(120).optional().nullable(),
+    /** Picked from the Transport master (5 Dec 2026): its name is then saved as `transporter` too. */
+    transporterId: z.string().optional().nullable(),
     notes: z.string().max(1000).optional().nullable(),
     /**
      * What to do with it: keep it as a draft, or hand it to QC. Left out, it
@@ -460,6 +462,12 @@ export const createCustomerGrnSchema = z
             .optional()
             .nullable(),
           /**
+           * What it came packed in, from Units of Measure (5 Dec 2026): Roll,
+           * Box, Packet. Its rolls below are then one per package, each with
+           * what was counted in it, in the item's own unit.
+           */
+          packUomId: z.string().optional().nullable(),
+          /**
            * Roll by roll, where the customer's rolls carry barcodes of their
            * own: each roll's barcode, metres, design and lot. Optional, and
            * since 3 Dec 2026 nothing on a roll is required at receiving. With
@@ -483,6 +491,16 @@ export const createCustomerGrnSchema = z
                 ),
                 designNo: z.string().trim().max(60).optional().nullable(),
                 lotNo: z.string().trim().max(50).optional().nullable(),
+                /**
+                 * Its number in the line's lot, as the server gave it on an
+                 * earlier save (5 Dec 2026), so the roll keeps its key. Empty
+                 * for a roll not saved yet. The key itself is never taken
+                 * from here: the server makes it from the lot.
+                 */
+                rollNo: z.preprocess(
+                  (v) => (v === '' || v === undefined ? null : v),
+                  z.coerce.number().int().positive().max(99999).nullable(),
+                ),
               }),
             )
             .max(500, 'At most 500 rolls on one line')
@@ -498,9 +516,11 @@ export const createCustomerGrnSchema = z
     const barcodes = new Map<string, number>()
     data.lines.forEach((line, i) => {
       if (line.rolls.length) {
-        // The total is checked only when every roll's metres are given.
+        // The total is checked only when every roll's metres are given, and
+        // not on a draft (5 Dec 2026): one may be saved half counted. Handing
+        // it over for QC checks it in full (assertLotsComplete).
         const total = Math.round(line.rolls.reduce((s, r) => s + (r.meters ?? 0), 0) * 1000) / 1000
-        if (line.rolls.every((r) => r.meters != null) && Math.abs(total - line.receivedQty) > 0.0005) {
+        if (data.action !== 'DRAFT' && line.rolls.every((r) => r.meters != null) && Math.abs(total - line.receivedQty) > 0.0005) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             path: ['lines', i, 'rolls'],

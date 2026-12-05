@@ -31,11 +31,12 @@ import {
   checkFifo,
   createPackages,
   editPackage,
+  isReceivedLot,
   mergePackages,
+  scanWhere,
   cutOffForMove,
   lockPackage,
   normaliseCode,
-  scannedWhere,
   normaliseRack,
   packageRule,
   positionOf,
@@ -56,6 +57,7 @@ import {
 import { OUTWARD, OUTWARD_TYPES, loadOutward } from '../services/outward.service'
 import { INWARD_SOURCES, autoStickers, labelGroup, planStickers, restickStickers, sourceRefOf } from '../services/stickers.service'
 import { lockedBalanceOf } from '../services/stock.service'
+import { lotsByItem } from '../services/customerGrn.service'
 import { onceFor } from '../lib/onceFor'
 import { findOptions, findPackages, findSchema } from '../services/packageFind.service'
 import { fillJobCardBlanks } from '../services/jobCard.service'
@@ -271,6 +273,8 @@ async function detail(id: string) {
     mergedInto,
     mergedFrom,
     held: pkg.grade === 'R',
+    /** Its lot was given at Job Work In receiving, so it is not edited (5 Dec 2026). */
+    lotLocked: await isReceivedLot(prisma, pkg.lotNo),
     /** Printed, then changed: why its sticker no longer says what it is. */
     changedSincePrint: changed.get(pkg.id) ?? [],
     racks: racks.map((r) => r.rack),
@@ -1099,7 +1103,7 @@ router.post('/put-away', requirePermission(MODULE, 'edit'), async (req: AuthRequ
   if (!rack) throw new AppError('Type the rack first', 400, 'NO_RACK')
   const code = normaliseCode(data.code)
   const out = await prisma.$transaction(async (tx) => {
-    const found = await tx.stockPackage.findFirst({ where: scannedWhere(data.code), select: { id: true, item: { select: ITEM_SHADE } } })
+    const found = await tx.stockPackage.findFirst({ where: await scanWhere(tx, data.code), select: { id: true, item: { select: ITEM_SHADE } } })
     if (!found) throw new AppError(`No package with the code ${code}. Check the sticker, or type the number under the QR.`, 404, 'NOT_FOUND')
     const pkg = await lockPackage(tx, found.id)
     if (pkg.status !== 'IN_STOCK') {
@@ -1230,7 +1234,7 @@ router.post('/:id/edit', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 router.get('/scan/:code', requirePermission(MODULE, 'view'), async (req, res) => {
   const raw = decodeURIComponent(req.params.code)
   const code = normaliseCode(raw)
-  const pkg = await prisma.stockPackage.findFirst({ where: scannedWhere(raw), select: { id: true } })
+  const pkg = await prisma.stockPackage.findFirst({ where: await scanWhere(prisma, raw), select: { id: true } })
   if (!pkg) throw new AppError(`No package with the code ${code}. Check the sticker, or type the number under the QR.`, 404, 'NOT_FOUND')
   res.json({ success: true, data: await detail(pkg.id) })
 })
@@ -1341,7 +1345,12 @@ router.post('/batch', requirePermission(MODULE, 'create'), async (req: AuthReque
   const created = await prisma.$transaction(
     async (tx) => {
       const all = []
-      for (const g of data.groups) all.push(...(await labelGroup(tx, g, { type: data.sourceType, id: data.sourceId, ref: sourceRef }, req.user?.id ?? null)))
+      // A Job Work In receipt's material is labelled with its own lot, whatever was sent (5 Dec 2026).
+      const lotOf = data.sourceType === 'CUSTOMER_GRN' ? await lotsByItem(tx, data.sourceId) : new Map<string, string>()
+      for (const g of data.groups) {
+        const group = lotOf.has(g.itemId) ? { ...g, lotNo: lotOf.get(g.itemId) } : g
+        all.push(...(await labelGroup(tx, group, { type: data.sourceType, id: data.sourceId, ref: sourceRef }, req.user?.id ?? null)))
+      }
       return all
     },
     { timeout: 120_000, maxWait: 20_000 },

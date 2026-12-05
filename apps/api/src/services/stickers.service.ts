@@ -13,6 +13,7 @@ import {
   round3,
   stickerDefaultsFrom,
   suggestQtys,
+  packTypeOfUnit,
   unitOfPackType,
   type PackageSource,
 } from './package.service'
@@ -320,7 +321,8 @@ async function withCustomerRolls(grnId: string, came: Came[]) {
     select: {
       itemId: true,
       rejectedQty: true,
-      rolls: { orderBy: { sortOrder: 'asc' }, select: { barcode: true, meters: true, designNo: true, lotNo: true } },
+      packUom: { select: { name: true } },
+      rolls: { orderBy: { sortOrder: 'asc' }, select: { barcode: true, meters: true, designNo: true, lotNo: true, rollKey: true } },
     },
   })
   if (!lines.length) return
@@ -328,7 +330,7 @@ async function withCustomerRolls(grnId: string, came: Came[]) {
   const taken = new Set(
     (
       await prisma.stockPackage.findMany({
-        where: { barcode: { in: lines.flatMap((l) => l.rolls.map((r) => r.barcode).filter((b): b is string => !!b)) } },
+        where: { barcode: { in: lines.flatMap((l) => l.rolls.flatMap((r) => [r.barcode, r.rollKey]).filter((b): b is string => !!b)) } },
         select: { barcode: true },
       })
     ).map((p) => p.barcode),
@@ -338,10 +340,18 @@ async function withCustomerRolls(grnId: string, came: Came[]) {
     if (line.rolls.some((r) => r.meters == null)) continue
     const c = came.find((x) => x.itemId === line.itemId && (x.grade ?? 'A') === 'A')
     if (!c) continue
-    c.packType = 'ROLL'
+    // What it came packed in, where receiving said (5 Dec 2026): a box gets box stickers. Rolls before that.
+    c.packType = line.packUom ? packTypeOfUnit(line.packUom.name) : 'ROLL'
     c.packQtys = line.rolls.map((r) => Number(r.meters))
-    c.packNotes = line.rolls.map((r) => [r.designNo && `Design ${r.designNo}`, r.lotNo && `Lot ${r.lotNo}`].filter(Boolean).join(' · '))
-    c.barcodesEach = line.rolls.map((r) => (!r.barcode || taken.has(r.barcode) ? null : r.barcode))
+    // The customer's own barcode where the roll has one; otherwise its key from
+    // receiving (JWLOT-2627-00001-02-01, 5 Dec 2026), so scanning the sticker finds the
+    // roll. A key under the customer's barcode goes in the note instead.
+    const barcodeOf = (r: (typeof line.rolls)[number]) =>
+      r.barcode && !taken.has(r.barcode) ? r.barcode : r.rollKey && !taken.has(r.rollKey) ? r.rollKey : null
+    c.packNotes = line.rolls.map((r) =>
+      [r.designNo && `Design ${r.designNo}`, r.lotNo && `Lot ${r.lotNo}`, r.rollKey && barcodeOf(r) !== r.rollKey && `Key ${r.rollKey}`].filter(Boolean).join(' · '),
+    )
+    c.barcodesEach = line.rolls.map(barcodeOf)
   }
 }
 
@@ -391,6 +401,10 @@ export async function planStickers(data: InwardQuery) {
     [x.itemId, x.warehouseId, x.ownership, x.ownerCustomerId ?? '', x.grade ?? 'A', x.brandId ?? ''].join('|')
   const doneBySpot = new Map(bySpot.map((r) => [spotKey(r), Number(r._sum.initialQty ?? 0)]))
 
+  // Lots Job Work In receiving gave: shown, not edited (5 Dec 2026).
+  const wanted = [...new Set(came.map((c) => c.lotNo).filter((x): x is string => !!x))]
+  const received = new Set(wanted.length ? (await prisma.lot.findMany({ where: { lotNumber: { in: wanted } }, select: { lotNumber: true } })).map((l) => l.lotNumber) : [])
+
   const targets = []
   const untracked: Array<{ itemId: string; code: string; name: string; category: string }> = []
   for (const c of came) {
@@ -425,6 +439,7 @@ export async function planStickers(data: InwardQuery) {
       ownerCustomerId: c.ownerCustomerId,
       owner: c.ownerCustomerId ? (ownerOf.get(c.ownerCustomerId) ?? null) : null,
       lotNo: c.lotNo,
+      lotLocked: !!c.lotNo && received.has(c.lotNo),
       grnLineId: c.grnLineId,
       max,
       packType: (packs && c.packType) || d.packType,

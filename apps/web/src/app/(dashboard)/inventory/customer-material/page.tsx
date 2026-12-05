@@ -102,6 +102,10 @@ interface LineRow extends ShadeFields {
   heldQty?: number
   batchNumber: string | null
   markings: string | null
+  /** The receipt's lot, JWLOT-2627-00001. */
+  receiptLotNo?: string | null
+  /** This material's lot under it, JWLOT-2627-00001-02. */
+  lotNumber?: string | null
 }
 
 interface HeldRow extends ShadeFields {
@@ -337,7 +341,7 @@ function CustomerMaterialScreen() {
       if (!words.length) return true
       const hay = (
         isReceipt(r)
-          ? `${r.grnNumber} ${r.challanNumber ?? ''} ${r.customerName} ${r.itemCode} ${r.itemName} ${itemShade(r)} ${r.warehouseName} ${r.markings ?? ''} ${r.vehicleNo ?? ''}`
+          ? `${r.grnNumber} ${r.lotNumber ?? ''} ${r.challanNumber ?? ''} ${r.customerName} ${r.itemCode} ${r.itemName} ${itemShade(r)} ${r.warehouseName} ${r.markings ?? ''} ${r.vehicleNo ?? ''}`
           : `${r.returnNumber} ${r.grnNumber ?? ''} ${r.customerName} ${r.itemCode} ${r.itemName} ${itemShade(r)} ${r.warehouseName} ${r.reasonLabel} ${r.vehicleNo ?? ''} ${r.lrNumber ?? ''}`
       ).toLowerCase()
       return words.every((w) => hay.includes(w))
@@ -692,6 +696,7 @@ function CustomerMaterialScreen() {
       const sheet = XLSX.utils.json_to_sheet(
         shown.map((r) => ({
           Receipt: r.grnNumber,
+          'Receipt Lot': r.receiptLotNo ?? '',
           'Received On': dayKey(r.receiptDate),
           Customer: r.customerName,
           'Their Challan No': r.challanNumber ?? '',
@@ -709,6 +714,7 @@ function CustomerMaterialScreen() {
           'Design No.': itemShadeCols(r).designNo,
           Colour: itemShadeCols(r).colour,
           Size: itemShadeCols(r).size,
+          'Lot No': r.lotNumber ?? '',
           Category: r.mainCategoryName,
           'Sub Category': r.subCategoryName ?? '',
           Department: r.departmentName ?? '',
@@ -725,7 +731,7 @@ function CustomerMaterialScreen() {
           Note: r.notes ?? '',
         })),
       )
-      sheet['!cols'] = [15, 12, 26, 16, 14, 14, 20, 13, 13, 13, 13, 13, 16, 14, 30, 12, 14, 8, 18, 18, 14, 12, 12, 12, 11, 11, 7, 18, 10, 26, 18, 30].map((wch) => ({ wch }))
+      sheet['!cols'] = [15, 18, 12, 26, 16, 14, 14, 20, 13, 13, 13, 13, 13, 16, 14, 30, 12, 14, 8, 21, 18, 18, 14, 12, 12, 12, 11, 11, 7, 18, 10, 26, 18, 30].map((wch) => ({ wch }))
       const book = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(book, sheet, 'Job Work In')
       if (heldShown.length) {
@@ -1264,6 +1270,7 @@ function CustomerMaterialScreen() {
                       <th className="whitespace-nowrap">Store</th>
                       <th className="whitespace-nowrap">Code</th>
                       <th className="whitespace-nowrap">Item</th>
+                      <th className="whitespace-nowrap">Lot</th>
                       <th className="whitespace-nowrap">Category</th>
                       <th className="whitespace-nowrap">Sub-cat.</th>
                       <th className="whitespace-nowrap">Dept.</th>
@@ -1303,6 +1310,7 @@ function CustomerMaterialScreen() {
                             </Link>
                             {itemShade(r) && <div className="text-xs text-muted-foreground">{itemShade(r)}</div>}
                           </td>
+                          <td className="whitespace-nowrap font-mono text-[11px]">{r.lotNumber ?? <span className="text-muted-foreground">—</span>}</td>
                           <td className="text-xs">{r.mainCategoryName}</td>
                           <td className="text-xs">{r.subCategoryName ?? <span className="text-muted-foreground">—</span>}</td>
                           <td className="text-xs">{r.departmentName ?? <span className="text-muted-foreground">—</span>}</td>

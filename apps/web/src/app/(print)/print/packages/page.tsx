@@ -97,11 +97,12 @@ const shortDay = (d: string) => new Date(d).toLocaleDateString('en-GB', { day: '
 // `barMin` is as short as the bars may get to leave the lines above room
 // (5 Dec 2026: the GRN line was being cut off), and `hri` the size of the
 // code printed under them, as on any retail barcode.
-type Dim = { qr: string; qrBoth: string; bar: string; barOnly: string; barMin: string; hri: string; id: string; tag: string; item: string; code: string; qty: string; unit: string; line: string; foot: string | null; gap: string }
+// `band` and `lot`: the words and the lot in a customer's band, the same size whatever the kind's font setting, so the lot always fits.
+type Dim = { qr: string; qrBoth: string; bar: string; barOnly: string; barMin: string; hri: string; id: string; tag: string; band: string; lot: string; item: string; code: string; qty: string; unit: string; line: string; foot: string | null; gap: string }
 const DIM: Record<Exclude<Layout, 'custom'>, Dim> = {
-  sheet: { qr: '23mm', qrBoth: '18mm', bar: '5.5mm', barOnly: '7mm', barMin: '4mm', hri: '6pt', id: '10.5pt', tag: '6pt', item: '8pt', code: '6.3pt', qty: '15pt', unit: '8pt', line: '6pt', foot: '5.5pt', gap: '2mm' },
-  roll: { qr: '33mm', qrBoth: '22mm', bar: '7mm', barOnly: '11mm', barMin: '5mm', hri: '7.5pt', id: '14pt', tag: '7.5pt', item: '10.5pt', code: '7.8pt', qty: '22pt', unit: '10pt', line: '7.4pt', foot: '7pt', gap: '3mm' },
-  small: { qr: '15.5mm', qrBoth: '11.5mm', bar: '4.5mm', barOnly: '6mm', barMin: '3mm', hri: '5pt', id: '8.5pt', tag: '5pt', item: '6.6pt', code: '5.4pt', qty: '11pt', unit: '6.4pt', line: '5.3pt', foot: null, gap: '1.5mm' },
+  sheet: { qr: '23mm', qrBoth: '18mm', bar: '5.5mm', barOnly: '7mm', barMin: '4mm', hri: '6pt', id: '10.5pt', tag: '6pt', band: '6pt', lot: '7pt', item: '8pt', code: '6.3pt', qty: '15pt', unit: '8pt', line: '6pt', foot: '5.5pt', gap: '2mm' },
+  roll: { qr: '33mm', qrBoth: '22mm', bar: '7mm', barOnly: '11mm', barMin: '5mm', hri: '7.5pt', id: '14pt', tag: '7.5pt', band: '7.5pt', lot: '8pt', item: '10.5pt', code: '7.8pt', qty: '22pt', unit: '10pt', line: '7.4pt', foot: '7pt', gap: '3mm' },
+  small: { qr: '15.5mm', qrBoth: '11.5mm', bar: '4.5mm', barOnly: '6mm', barMin: '3mm', hri: '5pt', id: '8.5pt', tag: '5pt', band: '4.5pt', lot: '6pt', item: '6.6pt', code: '5.4pt', qty: '11pt', unit: '6.4pt', line: '5.3pt', foot: null, gap: '1.5mm' },
 }
 
 /**
@@ -158,9 +159,14 @@ function Sticker({
 }) {
   const base = layout === 'custom' ? nearest(custom.w, custom.h) : layout
   const d = scaled(DIM[base], FONT[t?.font ?? 'M'])
-  const codes: Exclude<Codes, 'kind'> = chosen === 'kind' ? FROM_TEMPLATE[t?.codes ?? 'both'] : chosen
-  const roll = p.packType === 'ROLL'
   const tight = base === 'small'
+  const picked: Exclude<Codes, 'kind'> = chosen === 'kind' ? FROM_TEMPLATE[t?.codes ?? 'both'] : chosen
+  // A customer's material on the 50 × 25 label: its black band leaves no height
+  // for a QR beside the barcode, so the barcode alone is printed (5 Dec 2026),
+  // at the height it has beside a QR, so the quantity keeps its room.
+  const barInstead = tight && !!p.owner && picked === 'both'
+  const codes: Exclude<Codes, 'kind'> = barInstead ? 'bar' : picked
+  const roll = p.packType === 'ROLL'
   const qrSize = codes === 'both' ? d.qrBoth : d.qr
   // A fabric's design and colour, a thread's colour: the store picks the roll
   // or box by them, and same-name fabrics differ only there (27 Nov 2026).
@@ -177,8 +183,13 @@ function Sticker({
   const foot = codes === 'qr' && d.foot
   // What the kind is set to show (Stickers → Sticker settings); everything when not set.
   const codeLine = [shows(t, 'itemCode') ? p.itemCode : null, shows(t, 'style') && p.styleNo ? `Style ${p.styleNo}` : null].filter(Boolean).join(' · ')
+  // A customer's material carries its lot in the black band at the top (5 Dec
+  // 2026): always printed, on every size, ahead of the customer's name, which
+  // gives way first; on the 50 × 25 label the name moves to the header. Not
+  // again lower down. Our own stock has no band.
+  const bandLot = p.owner && p.lotNo && shows(t, 'lot') ? p.lotNo : null
   const lotLine = [
-    shows(t, 'lot') ? (p.lotNo ? `Lot ${p.lotNo}` : roll ? 'No lot' : null) : null,
+    shows(t, 'lot') && !bandLot ? (p.lotNo ? `Lot ${p.lotNo}` : roll ? 'No lot' : null) : null,
     shows(t, 'challan') && p.challanNo ? `Ch ${p.challanNo}` : null,
     shows(t, 'rack') && p.rack ? `Rack ${p.rack}` : null,
   ]
@@ -199,11 +210,22 @@ function Sticker({
           HOLD — REJECTED, DO NOT ISSUE
         </div>
       )}
-      {p.owner && (
-        <div className="pk-cust" style={{ fontSize: d.tag }}>
-          Job Work In · {p.owner}
-        </div>
-      )}
+      {p.owner &&
+        (bandLot ? (
+          // The lot never gives way; the customer's name does first, then "Job Work In".
+          // On the 50 × 25 label the name goes in the header instead.
+          <div className="pk-cust pk-cust-lot" style={{ fontSize: d.band }}>
+            <span className="pk-band-jw">Job Work In ·</span>
+            <span className="pk-band-lot" style={{ fontSize: d.lot }}>
+              Lot {bandLot}
+            </span>
+            {!tight && <span className="pk-band-who">· {p.owner}</span>}
+          </div>
+        ) : (
+          <div className="pk-cust" style={{ fontSize: d.tag }}>
+            Job Work In · {p.owner}
+          </div>
+        ))}
       <div className="pk-head">
         {t?.logo && logo && (
           // eslint-disable-next-line @next/next/no-img-element
@@ -215,6 +237,13 @@ function Sticker({
             {where}
           </span>
         )}
+        {tight && bandLot && (
+          // The 50 × 25 band has room only for the lot: the customer's name sits
+          // here, in the middle of the header, shortened to fit (5 Dec 2026).
+          <span className="pk-who" style={{ fontSize: d.tag }}>
+            {p.owner}
+          </span>
+        )}
         <span className="pk-tag" style={{ fontSize: d.tag }}>
           {(p.packType === 'OTHER' && p.packUnit ? p.packUnit : packLabel(p.packType)).toUpperCase()}
           {p.seq && shows(t, 'packNo') ? ` ${p.seq.n}/${p.seq.of}` : ''}
@@ -222,8 +251,9 @@ function Sticker({
       </div>
       <div className="pk-body" style={{ gap: d.gap }}>
         {codes !== 'bar' && (
-          <div className="pk-qr" style={{ width: qrSize }}>
-            <QrCode text={p.code} size={qrSize} />
+          // A customer's sticker has its band above: the QR fits the height left rather than being cut.
+          <div className="pk-qr" style={p.owner ? { height: '100%', maxHeight: qrSize, aspectRatio: '1 / 1' } : { width: qrSize }}>
+            <QrCode text={p.code} size={p.owner ? '100%' : qrSize} />
           </div>
         )}
         <div className="pk-info">
@@ -250,7 +280,7 @@ function Sticker({
             // Room for one line: the lot first, as it is what a roll is picked by,
             // then its design and colour; the document gives way first.
             <div style={{ fontSize: d.line, ...clip }}>
-              {p.lotNo && shows(t, 'lot') ? <b>Lot {p.lotNo} · </b> : null}
+              {p.lotNo && shows(t, 'lot') && !bandLot ? <b>Lot {p.lotNo} · </b> : null}
               {shade ? `${shade}${shows(t, 'document') ? ' · ' : ''}` : null}
               {shows(t, 'document') ? (p.grnNumber ?? day(p.date)) : null}
             </div>
@@ -268,7 +298,7 @@ function Sticker({
           )}
         </div>
       </div>
-      {codes !== 'qr' && <BarStrip text={p.code} height={codes === 'bar' ? d.barOnly : d.bar} d={d} />}
+      {codes !== 'qr' && <BarStrip text={p.code} height={codes === 'bar' && !barInstead ? d.barOnly : d.bar} d={d} />}
       {foot && (
         <div className="pk-foot" style={{ fontSize: foot }}>
           {/* Who sent it, when it came from a supplier: every sticker is ours anyway. */}
@@ -502,6 +532,10 @@ function Stickers() {
         .pk-cust { flex-shrink: 0; background: #000; color: #fff; font-weight: 800; letter-spacing: .06em; text-transform: uppercase;
                    line-height: 1.3; padding: 0.2mm 1mm; margin-bottom: 0.7mm; border-radius: 0.5mm;
                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .pk-cust-lot { display: flex; align-items: center; gap: 0.35em; letter-spacing: .02em; padding-left: 0.8mm; padding-right: 0.8mm; text-overflow: clip; }
+        .pk-band-jw { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+        .pk-band-lot { flex: none; }
+        .pk-band-who { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
         .pk-tag { border: 0.25mm solid #000; border-radius: 0.6mm; padding: 0.2mm 0.8mm; font-weight: 700; letter-spacing: .06em; line-height: 1.2; }
         /* Grows into spare height; gives up height only once the bars below are as short as they go. */
         .pk-body { display: flex; flex: 1 0.01 auto; min-height: 0; align-items: center; overflow: hidden; }
@@ -509,6 +543,7 @@ function Stickers() {
         .pk-info { min-width: 0; max-height: 100%; flex: 1; display: flex; flex-direction: column; justify-content: safe center; gap: 0.3mm; }
         .pk-info > * { flex-shrink: 0; }
         .pk-where { flex: 1; min-width: 0; text-align: right; color: #333; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .pk-who { flex: 1; min-width: 0; text-align: center; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .pk-item { font-weight: 700; line-height: 1.22; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
         .pk-qty { display: flex; align-items: baseline; gap: 1mm; margin: 0.3mm 0; }
         .pk-bar { display: flex; flex-direction: column; margin-top: 0.6mm; }

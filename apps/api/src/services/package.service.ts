@@ -64,6 +64,28 @@ export function scannedWhere(raw: string): Prisma.StockPackageWhereInput {
 }
 
 /**
+ * scannedWhere, and a Job Work roll's key as well (5 Dec 2026). A roll that
+ * came with the customer's own barcode keeps that barcode on its package, and
+ * a package holds one barcode; so its key, JWLOT-2627-00001-01-03, is found
+ * through the receipt's rolls. Either one scanned finds the roll.
+ *
+ * The key is cleaned as a sticker code is (normaliseCode): typed with spaces,
+ * in small letters or inside a phone's link, it is the same key.
+ */
+export async function scanWhere(db: Pick<Prisma.TransactionClient, 'customerGRNRoll'>, raw: string): Promise<Prisma.StockPackageWhereInput> {
+  const where = scannedWhere(raw)
+  const key = normaliseCode(raw)
+  if (!key || /^PK-\d+$/.test(key)) return where
+  const rolls = await db.customerGRNRoll.findMany({
+    where: { rollKey: { equals: key, mode: 'insensitive' } },
+    select: { barcode: true, rollKey: true },
+  })
+  // The roll's package holds the customer's barcode when it came with one, else its key.
+  const theirs = [...new Set(rolls.map((r) => r.barcode ?? r.rollKey).filter((b): b is string => !!b))]
+  return theirs.length ? { OR: [...((where.OR as Prisma.StockPackageWhereInput[]) ?? []), { barcode: { in: theirs } }] } : where
+}
+
+/**
  * A rack as typed or scanned, tidied so "b-3", "B 3" and "Rack B-3" are one
  * rack: capitals, single spaces, no leading "Rack". Blank is no rack.
  */
@@ -977,6 +999,17 @@ export async function mergePackages(
 }
 
 /**
+ * Whether a lot is one Job Work In receiving gave (JWLOT-2627-00001-02, 5 Dec
+ * 2026). Such a lot is fixed for good: it is not edited on a package, and not
+ * typed onto another one. Any other lot is the store's own, as before.
+ */
+export async function isReceivedLot(db: Pick<Prisma.TransactionClient, 'lot'>, lotNo: string | null | undefined) {
+  const v = (lotNo ?? '').trim()
+  if (!v) return false
+  return !!(await db.lot.findFirst({ where: { lotNumber: { equals: v, mode: 'insensitive' } }, select: { id: true } }))
+}
+
+/**
  * A package's details put right — its lot, what kind of package it is, its
  * note — never its quantity (Correct the quantity does that, against the
  * stock). Kept in its history with what it was before; a sticker already
@@ -992,6 +1025,13 @@ export async function editPackage(
   const change: Prisma.StockPackageUpdateInput = {}
   const said: string[] = []
   if (input.lotNo !== undefined && clean(input.lotNo) !== clean(pkg.lotNo)) {
+    // A lot given at receiving stays as it was given (5 Dec 2026).
+    if (await isReceivedLot(tx, pkg.lotNo)) {
+      throw new AppError(`${pkg.code} is lot ${pkg.lotNo}, given when it was received on Job Work In. That lot does not change.`, 400, 'LOT_LOCKED')
+    }
+    if (await isReceivedLot(tx, input.lotNo)) {
+      throw new AppError(`${clean(input.lotNo)} is a lot Job Work In receiving gave to other material, so it cannot be typed onto ${pkg.code}.`, 400, 'LOT_LOCKED')
+    }
     change.lotNo = clean(input.lotNo)
     said.push(`lot ${pkg.lotNo ?? '—'} → ${clean(input.lotNo) ?? '—'}`)
   }
