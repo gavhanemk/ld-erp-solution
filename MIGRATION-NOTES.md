@@ -27,9 +27,12 @@ list is empty: the style form shows only the wash care a style already has,
 and a style saved then holds the names. Those still print their symbols and
 the migration leaves them as they are, but run it in the same sitting so
 nobody has to work with an empty list.
-**Status: not applied to the shared database.** Tested on the local test copy
-(`lderp_demo`): 14 rows added, styles mixing codes, names and a repeat came
-out as names in order with the repeat dropped, a second run changed nothing.
+**Status: applied to the shared database on 5 Dec 2026, after the code was
+live** (`prisma migrate deploy` from a clean copy of `main`; status after: up
+to date). The 14 are in the Wash care list; no style there had wash care yet,
+so no style changed. Tested first on the local test copy (`lderp_demo`): 14
+rows added, styles mixing codes, names and a repeat came out as names in order
+with the repeat dropped, a second run changed nothing.
 
 ---
 
@@ -46,13 +49,16 @@ set up after it: there every process was "Other", Cutting too, and no routing
 could be saved ("The first step is cutting.").
 **Order: any.** The code does not need it: the routing form now names the
 process that is not marked as cutting and offers to mark it.
-**Before running on the shared database,** look at the processes still
-"Other" whose name has "cutting" in it: one like "Thread cutting" (a
-finishing step) would become a cutting process. Set such a one's Kind by hand
-in Masters → Processes first; the migration then leaves it.
-**Status: not applied to the shared database.** Applied to the local test
-copy (`lderp_demo`): Cutting became cutting, the four QC processes checks,
-and Stitching, Finishing and Packing their own; the rest stayed "Other".
+**On another database,** look first at the processes still "Other" whose
+name has "cutting" in it: one like "Thread cutting" (a finishing step) would
+become a cutting process. Set such a one's Kind by hand in Masters → Processes
+first; the migration then leaves it.
+**Status: applied to the shared database on 5 Dec 2026** (the same run as wash
+care). Nothing changed there: every process already had its kind (Cutting
+cutting, the QC processes checks); Fusing, Embroidery, Kaj Button, Washing and
+Job Work stay "Other". Tested first on the local test copy (`lderp_demo`):
+Cutting became cutting, the four QC processes checks, and Stitching,
+Finishing and Packing their own; the rest stayed "Other".
 
 ---
 
