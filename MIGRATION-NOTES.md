@@ -7,6 +7,29 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 5 Dec 2026 — What each process does, from its name
+
+**Migration:** `20261205160000_process_kinds_by_name`
+**Branch:** `fix/routing-cutting-first`
+**What it changes:** rows only, no schema. `operations.kind` for the processes
+still "Other": a name with QC, quality, inspection, audit or check becomes a
+check (first, so "Cutting QC" is a check), then cutting, stitching or sewing,
+finishing, ironing or pressing, and packing. A process already given a kind by
+hand is not touched. The same rules as the 12 Oct migration, for a database
+set up after it: there every process was "Other", Cutting too, and no routing
+could be saved ("The first step is cutting.").
+**Order: any.** The code does not need it: the routing form now names the
+process that is not marked as cutting and offers to mark it.
+**Before running on the shared database,** look at the processes still
+"Other" whose name has "cutting" in it: one like "Thread cutting" (a
+finishing step) would become a cutting process. Set such a one's Kind by hand
+in Masters → Processes first; the migration then leaves it.
+**Status: not applied to the shared database.** Applied to the local test
+copy (`lderp_demo`): Cutting became cutting, the four QC processes checks,
+and Stitching, Finishing and Packing their own; the rest stayed "Other".
+
+---
+
 ## 5 Dec 2026 — Automatic lot numbers on goods received
 
 **Migrations:** `20261205100000_grn_lot_no`, `20261205110000_grn_lot_backfill`

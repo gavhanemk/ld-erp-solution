@@ -211,9 +211,22 @@ export async function seedCore(prisma: PrismaClient) {
 
   // 5b. One operation per production process, so a routing has something to
   // point at. SMVs are left blank — they are measured on the floor, not guessed.
+  // Each with what it does (5 Dec 2026): left out, every process was "Other",
+  // Cutting too, and no routing could start with cutting. Set on create only,
+  // so a kind changed by hand is not put back.
+  const kindOf: Record<string, 'CUTTING' | 'STITCHING' | 'FINISHING' | 'QC' | 'PACKING'> = {
+    CUT: 'CUTTING',
+    CUTQC: 'QC',
+    EMBQC: 'QC',
+    LINEQC: 'QC',
+    FINQC: 'QC',
+    STI: 'STITCHING',
+    FIN: 'FINISHING',
+    PKG: 'PACKING',
+  }
   const operationData = deptData
     .filter((d) => !['STR', 'ACC', 'HR'].includes(d.code))
-    .map((d) => ({ code: `OP-${d.code}`, name: d.name, deptCode: d.code, sortOrder: d.sortOrder }))
+    .map((d) => ({ code: `OP-${d.code}`, name: d.name, deptCode: d.code, sortOrder: d.sortOrder, kind: kindOf[d.code] ?? 'OTHER' }))
 
   for (const op of operationData) {
     await prisma.operation.upsert({
@@ -223,6 +236,7 @@ export async function seedCore(prisma: PrismaClient) {
         code: op.code,
         name: op.name,
         sortOrder: op.sortOrder,
+        kind: op.kind,
         departmentId: departments.get(op.deptCode)!,
       },
     })
