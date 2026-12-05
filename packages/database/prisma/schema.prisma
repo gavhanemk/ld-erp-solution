@@ -3091,6 +3091,16 @@ model GRN {
   status    GRNStatus     @default(DRAFT)
   notes     String?
 
+  /// The receipt's own lot (lib/lotNumber, 5 Dec 2026): P001-G004-L004-26-27,
+  /// given when it is saved and never changed. Each material on it is an
+  /// inventory lot under it, P001-G004-L004-01-26-27, kept on its lines'
+  /// batchNumber. Unique: no two receipts share a lot.
+  lotNo     String?       @unique
+  /// The last material number given under lotNo (the 01, 02...). Only ever
+  /// goes up, so a material taken off the receipt does not hand its number
+  /// to the next one put on.
+  lotSeq    Int           @default(0)
+
   /// The security gate's own record, written before the goods reach the store.
   /// It is the first independent trace that a delivery happened at all.
   gateEntryNo   String?
@@ -3252,6 +3262,28 @@ model GRNLine {
   brand   Brand?  @relation("GrnLineBrand", fields: [brandId], references: [id], onDelete: Restrict)
 
   @@map("grn_lines")
+}
+
+/// What the lot renumbering of 5 Dec 2026 changed (migration
+/// 20261205110000_grn_lot_backfill): each receipt's lot and each line's lot,
+/// before and after, with how many stock ledger rows and stickers were
+/// relabelled. A lot written on old paper can still be traced to the receipt.
+/// Written once and never changed; quantities were not touched.
+model LotRenumberLog {
+  id         String   @id
+  grnId      String
+  grnNumber  String
+  /// Empty for the receipt's own lot; the line's id for a line's lot.
+  grnLineId  String?
+  itemId     String?
+  oldLot     String?
+  newLot     String?
+  ledgerRows Int      @default(0)
+  stickers   Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  @@index([grnId])
+  @@map("lot_renumber_log")
 }
 
 model InwardQC {

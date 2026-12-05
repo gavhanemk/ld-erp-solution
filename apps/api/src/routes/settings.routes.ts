@@ -753,6 +753,8 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   PO: 'Purchase & service order',
   MO: 'Manufacturing order',
   GRN: 'Goods receipt',
+  // The L part of a received lot's number (lib/lotNumber): never restarts.
+  LOT: 'Lot number (goods received)',
   INV: 'Sales invoice',
   MR: 'Material requisition',
   DC: 'Delivery challan',

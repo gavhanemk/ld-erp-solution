@@ -7,6 +7,29 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 5 Dec 2026 — Automatic lot numbers on goods received
+
+**Migrations:** `20261205100000_grn_lot_no`, `20261205110000_grn_lot_backfill`
+**Branch:** `feat/auto-lot-numbers`
+**What they change:**
+- `grn.lotNo` (text, unique, nullable) and `grn.lotSeq` (int, default 0): the
+  receipt's own lot, P001-G004-L004-26-27, and the last material number given
+  under it.
+- New table `lot_renumber_log`: every lot the backfill changed, old beside new.
+- Backfill ("Replace all"): every receipt, in GRN number order from the
+  first, gets lot L001, L002…; each material on it a lot under that, -01,
+  -02, written on its lines (`grn_lines.batchNumber`), its stock ledger rows
+  (`stock_ledger.batchNumber`, referenceType GRN…) and its stickers
+  (`stock_packages.lotNo`, splits included). Labels only: no quantity, rate,
+  date, balance or row count changes. The LOT number series is set to the
+  number of receipts, so the next receipt carries on from there. Runs once:
+  does nothing if `lot_renumber_log` already has rows.
+**Status:** tested on the local test database (6 receipts → L001–L006; a
+before/after snapshot of every quantity, rate, date and balance identical; new
+receipts then got L007, L008).
+
+---
+
 ## 4 Dec 2026 — Packages from Units of Measure: four units, and items and categories
 
 **Migrations:** `20261204120000_pack_units_in_uom_master`, `20261204130000_pack_unit_on_items`
