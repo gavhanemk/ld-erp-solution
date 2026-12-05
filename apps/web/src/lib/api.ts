@@ -9,6 +9,8 @@ export interface Paginated<T> {
 export interface Single<T> {
   success: boolean
   data: T
+  /** What a save did beyond the record itself, for the screen (a rename that reached styles). */
+  notice?: string
 }
 
 export class ApiError extends Error {

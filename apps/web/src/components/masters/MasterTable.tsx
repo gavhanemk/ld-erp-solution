@@ -790,7 +790,8 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
       </div>
 
       {/* What the last delete did, in the API's words: "Embroidery QC deleted.
-        1 operation and 1 routing step moved to Embroidery." */}
+        1 operation and 1 routing step moved to Embroidery." Or what the last
+        save did beyond its own record: "Symbol changed. 2 styles print the new one: …" */}
       {notice && (
         <div className="glass-card flex items-start justify-between gap-3 border-emerald-500/40 p-4">
           <p className="text-sm text-foreground">{notice}</p>
@@ -973,7 +974,8 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
         <MasterFormDialog<T>
           open={dialogOpen}
           onClose={() => setDialogOpen(false)}
-          onSaved={() => {
+          onSaved={(notice) => {
+            if (notice) setNotice(notice)
             void load()
             onChanged?.()
           }}

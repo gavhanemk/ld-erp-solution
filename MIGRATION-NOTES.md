@@ -7,6 +7,32 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 5 Dec 2026 — Wash care: a list in Dropdown Lists, styles keep names
+
+**Migration:** `20261205140000_wash_care_master`
+**Branch:** `feat/wash-care-master`
+**What it changes:** rows only, no schema.
+- The 14 wash care that were built in (Machine wash 30°, Hand wash, Do not
+  iron…) added to `dropdown_values` under the list `WASH_CARE`, each with its
+  old code as the symbol it prints (`behavesAs`), in the style form's old
+  order. One already there under the same name (any case) is skipped.
+- `styles.washCare`: each old code (`WASH_30`) becomes its name
+  (`Machine wash 30°`), order kept; anything else kept; the same one twice
+  kept once. Only styles still holding an old code are touched. Safe to run
+  twice.
+**Order: deploy the code first, then migrate straight after.** The code
+before this branch refuses names in a style's wash care; this branch's code
+reads the old codes as their names. Until the migration runs, the Wash care
+list is empty: the style form shows only the wash care a style already has,
+and a style saved then holds the names. Those still print their symbols and
+the migration leaves them as they are, but run it in the same sitting so
+nobody has to work with an empty list.
+**Status: not applied to the shared database.** Tested on the local test copy
+(`lderp_demo`): 14 rows added, styles mixing codes, names and a repeat came
+out as names in order with the repeat dropped, a second run changed nothing.
+
+---
+
 ## 5 Dec 2026 — What each process does, from its name
 
 **Migration:** `20261205160000_process_kinds_by_name`

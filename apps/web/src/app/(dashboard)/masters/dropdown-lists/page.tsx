@@ -1,12 +1,14 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { ListPlus, Loader2, Maximize2, Ruler, Scissors, Shirt, Undo2, X, type LucideIcon } from 'lucide-react'
+import { ListPlus, Loader2, Maximize2, Ruler, Scissors, Shirt, Undo2, WashingMachine, X, type LucideIcon } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ActiveBadge, MasterTable, type Column } from '@/components/masters/MasterTable'
 import { RETURN_REASON_TYPES, returnReasonFields } from '@/components/purchase/returnReasons'
 import { styleListFields } from '@/components/masters/styleFormFields'
+import { washCareFields } from '@/components/masters/washCareFields'
+import { WashSymbol } from '@/components/packages/WashCare'
 import type { FormField } from '@/components/masters/MasterFormDialog'
 
 /**
@@ -16,7 +18,8 @@ import type { FormField } from '@/components/masters/MasterFormDialog'
  * values. Return reasons, and since 2 Dec 2026 what a style is picked out by:
  * garment type, collar, sleeve and fit, which the style form offers as
  * dropdowns. Renaming one of those renames it on the styles that have it;
- * switching one off only stops it being offered.
+ * switching one off only stops it being offered. Since 5 Dec 2026 also wash
+ * care, each with the symbol the retail tag prints for it, or none.
  */
 
 interface DropdownValue {
@@ -91,11 +94,37 @@ const LISTS: ListDef[] = [
     icon: Maximize2,
     hint: 'Style form · construction',
   },
+  {
+    key: 'WASH_CARE',
+    label: 'Wash care',
+    entity: 'Wash care',
+    note: 'Ticked on the style form and printed on the retail tag. Renaming one, or changing its symbol, changes it on its styles; one a style has cannot be deleted, only switched off.',
+    fields: washCareFields,
+    icon: WashingMachine,
+    hint: 'Style form · retail tag',
+  },
 ]
 
 const worksLike = (code: string | null) => RETURN_REASON_TYPES.find((t) => t.value === code)?.label ?? '—'
 
 const columnsFor = (l: ListDef): Column<DropdownValue>[] => [
+  // Wash care: the symbol it prints, on white as on the tag, before its name.
+  ...(l.key === 'WASH_CARE'
+    ? [
+        {
+          key: 'behavesAs',
+          header: 'Symbol',
+          render: (r: DropdownValue) =>
+            r.behavesAs ? (
+              <span className="inline-block rounded bg-white p-0.5 align-middle">
+                <WashSymbol symbol={r.behavesAs} size="22px" />
+              </span>
+            ) : (
+              <span className="text-muted-foreground text-xs">No symbol — prints the words</span>
+            ),
+        },
+      ]
+    : []),
   {
     key: 'label',
     header: l.key === 'RETURN_REASON' ? 'Reason' : l.entity,

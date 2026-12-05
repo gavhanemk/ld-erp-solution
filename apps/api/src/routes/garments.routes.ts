@@ -1,9 +1,11 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { prisma, type Prisma } from '@ld-erp/database'
+import { washCareLines } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
 import { requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
+import { washCareOptions } from '../lib/washCare'
 import { generateGarments, normaliseGarmentCode } from '../services/garment.service'
 import { addToChallan, dispatchScanned, moveGarments, removeFromChallan, requestScrap, returnGarments } from '../services/garmentMove.service'
 import { barcodesFor, skuKey } from '../services/barcode.service'
@@ -565,6 +567,9 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
         ).map((b) => [skuKey(b.itemId, b.sizeId), b.mrp == null ? null : Number(b.mrp)]),
       )
     : new Map<string, number | null>()
+  // Each wash care with the symbol its option in Masters → Dropdown Lists prints, or none.
+  const washOptions = retail || detail ? await washCareOptions() : []
+  const washOf = (g: (typeof rows)[number]) => washCareLines(g.item.style?.washCare ?? [], washOptions)
   const mfd = (d: Date) => `${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`
   res.json({
     success: true,
@@ -592,7 +597,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
                 ean: barcodes.get(skuKey(g.itemId, g.sizeId))?.ean ?? null,
                 mrp: barcodes.get(skuKey(g.itemId, g.sizeId))?.mrp ?? (g.item.style?.mrp == null ? null : Number(g.item.style.mrp)),
                 composition: g.item.style?.composition || g.item.style?.fabricType || null,
-                washCare: g.item.style?.washCare ?? [],
+                washCare: washOf(g),
                 mfd: mfd(g.fgReceipt.receiptDate),
               },
             }
@@ -627,7 +632,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
                 mrp: g.item.style?.mrp == null ? null : Number(g.item.style.mrp),
                 fabric: g.bundle?.moLine?.jobCard?.fabricQuality || g.item.style?.fabricType || null,
                 composition: g.item.style?.composition || null,
-                washCare: g.item.style?.washCare ?? [],
+                washCare: washOf(g),
                 jobCard: g.bundle?.moLine?.jobCard?.jobCardNumber ?? null,
                 bundle: g.bundle ? { code: g.bundle.code, qty: g.bundle.qty } : null,
                 packedOn: g.fgReceipt.receiptDate,

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isWashSymbol } from '@ld-erp/shared'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { RETURN_REASONS } from './purchase-return.schemas'
 
@@ -388,24 +389,6 @@ export const updateItemSchema = createItemSchema.innerType().partial()
 // Style
 // ─────────────────────────────────────────────────────────────
 
-/** The wash-care symbols a retail label can carry, in the order they are printed. */
-export const WASH_CARE = [
-  'WASH_30',
-  'WASH_40',
-  'HAND_WASH',
-  'NO_WASH',
-  'NO_BLEACH',
-  'TUMBLE_LOW',
-  'NO_TUMBLE',
-  'LINE_DRY',
-  'DRY_SHADE',
-  'IRON_LOW',
-  'IRON_MED',
-  'NO_IRON',
-  'DRY_CLEAN',
-  'NO_DRY_CLEAN',
-] as const
-
 // No `stage` here, on purpose: a style is made DEVELOPMENT only by sampling and
 // becomes PRODUCTION only when its sample is handed over, so the Styles master
 // can neither make nor promote one. Zod drops a stage sent in the body.
@@ -447,7 +430,8 @@ export const createStyleSchema = z.object({
   // wash-care symbols.
   mrp: z.union([z.number().min(0).max(9_999_999), z.string().regex(/^\d+(\.\d+)?$/)]).optional().nullable(),
   composition: z.string().trim().max(100).optional().nullable(),
-  washCare: z.array(z.enum(WASH_CARE)).default([]),
+  // Names from Masters → Dropdown Lists → Wash care, checked on save (lib/washCare).
+  washCare: z.array(z.string().trim().min(1).max(60)).max(20, 'Twenty wash care at most').default([]),
   isActive,
 })
 export const updateStyleSchema = createStyleSchema.partial()
@@ -762,10 +746,11 @@ export const updateHsnCodeSchema = hsnFields.partial().superRefine(slabBothOrNei
 // ─── Dropdown Lists ─────────────────────────────────────────────────────────
 
 /**
- * The lists Masters → Dropdown Lists keeps: return reasons, and what a style
- * is picked out by (2 Dec 2026) — garment type, collar, sleeve and fit.
+ * The lists Masters → Dropdown Lists keeps: return reasons, what a style is
+ * picked out by (2 Dec 2026) — garment type, collar, sleeve and fit — and
+ * its wash care (5 Dec 2026), each with the symbol its retail tag prints.
  */
-export const DROPDOWN_LISTS = ['RETURN_REASON', 'GARMENT_TYPE', 'COLLAR_TYPE', 'SLEEVE_TYPE', 'FIT'] as const
+export const DROPDOWN_LISTS = ['RETURN_REASON', 'GARMENT_TYPE', 'COLLAR_TYPE', 'SLEEVE_TYPE', 'FIT', 'WASH_CARE'] as const
 
 const dropdownFields = z.object({
   // Defaults to the only list there is, so a form that does not ask still
@@ -794,6 +779,13 @@ const worksLikeBuiltIn = (
   if (list === 'GARMENT_TYPE') {
     if (d.behavesAs && !/^[A-Za-z]{2,3}$/.test(d.behavesAs.trim())) {
       ctx.addIssue({ code: 'custom', path: ['behavesAs'], message: 'The short code is 2 or 3 letters: SH, TR, KUR' })
+    }
+    return
+  }
+  // A wash care's symbol (behavesAs): one of the standard set, or none — it prints as words.
+  if (list === 'WASH_CARE') {
+    if (d.behavesAs && d.behavesAs.trim() && !isWashSymbol(d.behavesAs.trim())) {
+      ctx.addIssue({ code: 'custom', path: ['behavesAs'], message: 'Pick one of the symbols, or No symbol.' })
     }
     return
   }

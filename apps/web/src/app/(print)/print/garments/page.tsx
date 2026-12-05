@@ -7,6 +7,7 @@ import { PrintToolbar } from '@/components/print/PrintSheet'
 import { QrCode } from '@/components/packages/QrCode'
 import { Code128 } from '@/components/packages/Code128'
 import { Ean13 } from '@/components/packages/Ean13'
+import { printWords, type WashLine } from '@ld-erp/shared'
 import { WashCareIcons } from '@/components/packages/WashCare'
 import { BARCODE_STICKER_CSS, BarcodeSticker, addressLines, type StickerFace } from '@/components/print/BarcodeSticker'
 
@@ -28,7 +29,7 @@ interface Label {
   challan: string | null
   printed: boolean
   /** The retail tag's lines, sent when the retail tag is chosen. */
-  retail?: { logoUrl: string | null; ean: string | null; mrp: number | null; composition: string | null; washCare: string[]; mfd: string }
+  retail?: { logoUrl: string | null; ean: string | null; mrp: number | null; composition: string | null; washCare: WashLine[]; mfd: string }
   /** The standard sticker's lines: MRP and month made. */
   standard?: { mrp: number | null; mfd: string }
   /** The full-detail tag's lines: the piece, its order, and how it was made. */
@@ -36,7 +37,8 @@ interface Label {
     mrp: number | null
     fabric: string | null
     composition: string | null
-    washCare: string[]
+    /** Each wash care with the symbol it prints, or none (words only). */
+    washCare: WashLine[]
     jobCard: string | null
     bundle: { code: string; qty: number } | null
     packedOn: string
@@ -233,8 +235,14 @@ function RetailTag({ g, maker }: { g: Label; maker: Maker }) {
             <b>Country of origin:</b> {maker.origin}
           </div>
           <div style={{ marginTop: '0.6mm' }}>
-            <WashCareIcons codes={r?.washCare ?? []} size="3.6mm" />
+            <WashCareIcons lines={r?.washCare ?? []} size="3.6mm" />
           </div>
+          {/* The wash care that has no symbol, in words. */}
+          {printWords(r?.washCare ?? []).length > 0 && (
+            <div style={{ ...tiny, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', wordBreak: 'break-word' }}>
+              {printWords(r?.washCare ?? []).join(' · ')}
+            </div>
+          )}
         </div>
       </div>
       <div className="rt-legal" style={tiny}>
@@ -363,7 +371,7 @@ function DetailTag({ g, maker }: { g: Label; maker: Maker }) {
         <div style={{ minWidth: 0, flex: 1, textAlign: 'right' }}>
           {d?.washCare.length ? (
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <WashCareIcons codes={d.washCare} size="3.4mm" />
+              <WashCareIcons lines={d.washCare} size="3.4mm" />
             </div>
           ) : null}
           <div style={{ fontSize: '4.8pt', lineHeight: 1.2, ...clip }}>

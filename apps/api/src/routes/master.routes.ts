@@ -49,6 +49,7 @@ import {
   styleFabricItems,
   usedOnStyles,
 } from '../lib/styleLists'
+import { onStyles, resolveWashCare, saveWashCareOption, someCodes, stylesWithWashCare } from '../lib/washCare'
 import {
   assertVersionFree,
   bomName,
@@ -1493,9 +1494,9 @@ router.use(
       const coloured = Array.isArray(input.colors)
         ? { ...input, colors: await resolveStyleColours(input.colors as string[], (before?.colors as string[] | undefined) ?? []) }
         : input
-      // Garment, collar, sleeve and fit from Dropdown Lists, and the fabric from
-      // Raw Materials → Fabric; a word the style already had may stay (lib/styleLists).
-      const data = await resolveStyleFabric(await resolveStyleLists(coloured, before), before)
+      // Wash care, garment, collar, sleeve and fit from Dropdown Lists, and the fabric from
+      // Raw Materials → Fabric; a word the style already had may stay (lib/washCare, lib/styleLists).
+      const data = await resolveStyleFabric(await resolveStyleLists(await resolveWashCare(coloured, before), before), before)
       // A routing chosen for the style must be a shared one, in use.
       if (typeof data.assignedRoutingId === 'string' && data.assignedRoutingId) await assertAssignable(prisma, data.assignedRoutingId)
       if (typeof data.brandId === 'string' && data.brandId) {
@@ -2152,6 +2153,76 @@ router.post('/dropdown-values/used-on-styles', requirePermission(MODULE, 'create
       : `Nothing to add: every value the styles use is already in ${plural}.`,
     data: { made },
   })
+})
+
+/*
+ * A Wash care option (5 Dec 2026): renaming it renames it on every style that
+ * has it, in the same transaction; changing its symbol changes every such
+ * style's tag, and the message names them. Anything else carries on below.
+ */
+router.patch('/dropdown-values/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res, next) => {
+  const before = await prisma.dropdownValue.findUnique({ where: { id: req.params.id } })
+  if (before?.list !== 'WASH_CARE') return next()
+  // Its list stays its list: a value never moves to another.
+  const parsed = updateDropdownValueSchema.parse({ ...(req.body ?? {}), list: before.list }) as Record<string, unknown>
+  const data = await dropdownValueOnSave(parsed, before as unknown as Record<string, unknown>)
+  delete data.list
+  const { updated, renamedOn, symbolOn } = await saveWashCareOption(before.id, data, before)
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'DropdownValue', entityId: before.id, before, after: updated })
+  if (renamedOn.length) {
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'UPDATE',
+      entityType: 'Style',
+      entityId: `DROPDOWN-${before.id}`,
+      before: { washCare: before.label, styles: renamedOn },
+      after: { washCare: updated.label, styles: renamedOn },
+    })
+  }
+  const said = [
+    renamedOn.length
+      ? `Wash care "${before.label}" is now "${updated.label}", on ${renamedOn.length} ${renamedOn.length === 1 ? 'style' : 'styles'} too: ${someCodes(renamedOn)}.`
+      : '',
+    symbolOn.length ? `Symbol changed. ${symbolOn.length} ${symbolOn.length === 1 ? 'style prints' : 'styles print'} the new one: ${someCodes(symbolOn)}.` : '',
+  ].filter(Boolean)
+  res.json({
+    success: true,
+    message: said.length ? said.join(' ') : 'Wash care saved.',
+    // For the screen, only when styles followed: the Dropdown Lists page shows it after the form closes.
+    ...(said.length ? { notice: said.join(' ') } : {}),
+    data: { ...updated, stylesRenamed: renamedOn },
+  })
+})
+
+/*
+ * Deleting a Wash care option for good while a style has it is refused,
+ * naming the styles: they keep the name as text, which the database's own
+ * links (and so the CRUD's in-use check) cannot see. Switching it off is
+ * still allowed. Anything else carries on to the CRUD, its Admin rule too.
+ */
+const washCareInUse = async (req: AuthRequest) => {
+  const value = await prisma.dropdownValue.findUnique({ where: { id: req.params.id }, select: { list: true, label: true } })
+  if (value?.list !== 'WASH_CARE') return null
+  const styles = await stylesWithWashCare(value.label)
+  return styles.length ? { label: value.label, codes: styles.map((s) => s.code) } : null
+}
+const assertAdmin = (req: AuthRequest) => {
+  if (!req.user?.superAdmin && !isAdmin(req.user)) {
+    throw new AppError('Only an Admin or Super Admin can delete a dropdownvalue for good. Deactivate it instead.', 403, 'ADMIN_ONLY')
+  }
+}
+router.get('/dropdown-values/:id/delete-check', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res, next) => {
+  const used = await washCareInUse(req)
+  if (!used) return next()
+  assertAdmin(req)
+  res.json({ success: true, data: { move: [], blank: [], refuse: [onStyles(used.codes)] } })
+})
+router.delete('/dropdown-values/:id', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res, next) => {
+  if (req.query.permanent !== 'true') return next()
+  const used = await washCareInUse(req)
+  if (!used) return next()
+  assertAdmin(req)
+  throw new AppError(`${used.label} is on ${onStyles(used.codes)}. Take it off them first, or switch it off instead.`, 409, 'IN_USE')
 })
 
 /*
