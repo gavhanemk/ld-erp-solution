@@ -1,11 +1,16 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { ExternalLink, Route } from 'lucide-react'
+import dynamic from 'next/dynamic'
+import { Copy, Loader2, Pencil, Route } from 'lucide-react'
 import { sameGarment } from '@ld-erp/shared'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
+import type { Routing } from './RoutingFormDialog'
+
+// Loaded when first opened: the routing form itself offers a new style, from this same style form.
+const RoutingFormDialog = dynamic(() => import('./RoutingFormDialog').then((m) => m.RoutingFormDialog), { ssr: false })
 
 interface Choice {
   id: string
@@ -24,6 +29,10 @@ interface Choice {
  * can be chosen without copying it; "Customise for this style" opens a copy
  * of the one it follows, to change for this style alone, the template left as
  * it is.
+ *
+ * Both open here, over the style form (5 Dec 2026), not in a new tab; and a
+ * style with a routing of its own edits that one ("Edit this style's
+ * routing"), where Customise made it a second one of its own.
  */
 export function StyleRoutingField({
   values,
@@ -44,6 +53,22 @@ export function StyleRoutingField({
   const [keeping, setKeeping] = useState<Choice | null>(null)
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null)
+  // The routing form, open over this one: this style's own to edit, or a copy for it to make.
+  const [routingForm, setRoutingForm] = useState<{ record: Routing | null; preset: { styleId: string; from: Routing } | null } | null>(null)
+  const [opening, setOpening] = useState(false)
+
+  const openRouting = async (r: Choice, edit: boolean) => {
+    setOpening(true)
+    setNote(null)
+    try {
+      const res = await api.get<{ data: Routing }>(`/masters/routings/${r.id}`)
+      setRoutingForm(edit ? { record: res.data, preset: null } : { record: null, preset: { styleId, from: res.data } })
+    } catch (err) {
+      setNote({ ok: false, text: apiErrorMessage(err, `${r.code} could not be opened.`) })
+    } finally {
+      setOpening(false)
+    }
+  }
 
   useEffect(() => {
     let alive = true
@@ -98,7 +123,9 @@ export function StyleRoutingField({
   if (!view) return <p className="text-muted-foreground text-xs">Loading the routings…</p>
 
   const development = record?.stage === 'DEVELOPMENT'
-  const customise = view.follows && styleId ? `/masters/routings?customise=${view.follows.r.id}&style=${styleId}` : null
+  // Its own routing is edited; a shared one is copied for it, the shared one left as it is.
+  const editOwn = Boolean(styleId && view.own && can('masters', 'edit'))
+  const customise = Boolean(styleId && !view.own && view.follows && can('masters', 'create'))
 
   return (
     <div className="border-border space-y-3 rounded-lg border p-3">
@@ -179,14 +206,39 @@ export function StyleRoutingField({
             ))}
           </SmartSelect>
         </label>
-        {customise ? (
-          <a className="btn-secondary h-10 text-sm" href={customise} target="_blank" rel="noreferrer">
-            Customise for this style <ExternalLink size={13} />
-          </a>
+        {editOwn ? (
+          <button type="button" className="btn-secondary h-10 text-sm" disabled={opening} onClick={() => void openRouting(view.own!, true)} title={`Change ${view.own!.code}, made for this style`}>
+            {opening ? <Loader2 size={14} className="animate-spin" /> : <Pencil size={14} />} Edit this style&apos;s routing
+          </button>
+        ) : customise ? (
+          <button
+            type="button"
+            className="btn-secondary h-10 text-sm"
+            disabled={opening}
+            onClick={() => void openRouting(view.follows!.r, false)}
+            title={`A copy of ${view.follows!.r.code}'s steps, to change for this style alone; ${view.follows!.r.code} stays as it is`}
+          >
+            {opening ? <Loader2 size={14} className="animate-spin" /> : <Copy size={14} />} Customise for this style
+          </button>
         ) : (
           !styleId && <p className="text-muted-foreground pb-2 text-xs">Save the style first to customise its routing.</p>
         )}
       </div>
+      {customise && <p className="text-muted-foreground text-xs">Customise makes a copy of {view.follows!.r.code}&apos;s steps for this style alone; {view.follows!.r.code} stays as it is for the others.</p>}
+
+      {routingForm && (
+        <RoutingFormDialog
+          open
+          layer="z-[60]"
+          record={routingForm.record}
+          preset={routingForm.preset}
+          onClose={() => setRoutingForm(null)}
+          onSaved={(message) => {
+            setNote({ ok: true, text: message })
+            setReload((n) => n + 1)
+          }}
+        />
+      )}
     </div>
   )
 }
