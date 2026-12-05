@@ -72,8 +72,8 @@ async function main() {
 
   try {
     // ── The list ──
-    const wring = await add('WASH_CARE', `ZZTEST Do not wring ${run}`, 'NO_WRING')
-    check('a wash care is added with its symbol', okay(wring) && wring.body?.data?.behavesAs === 'NO_WRING', [wring.status, wring.body?.message, wring.body?.data])
+    const wring = await add('WASH_CARE', `ZZTEST Do not wring ${run}`, 'NO_TUMBLE')
+    check('a wash care is added with its symbol', okay(wring) && wring.body?.data?.behavesAs === 'NO_TUMBLE', [wring.status, wring.body?.message, wring.body?.data])
     const words = await add('WASH_CARE', `ZZTEST Inside out ${run}`, '')
     check('…and one with no symbol, kept as none', okay(words) && words.body?.data?.behavesAs === null, [words.status, words.body?.message, words.body?.data])
     const badSymbol = await add('WASH_CARE', `ZZTEST Bad symbol ${run}`, 'NOT_A_SYMBOL')
@@ -83,7 +83,10 @@ async function main() {
         (badSymbol.body?.errors ?? []).some((e: any) => e.path?.includes('behavesAs') && /Pick one of the symbols/.test(e.message)),
       [badSymbol.status, badSymbol.body?.errors],
     )
-    const dup = await add('WASH_CARE', `  zztest   DO NOT wring ${run.toLowerCase()} `, 'NO_WRING')
+    // Only the international set: "Do not wring" has no symbol there, so it prints as words.
+    const wringSymbol = await add('WASH_CARE', `ZZTEST Wring symbol ${run}`, 'NO_WRING')
+    check('…the American "Do not wring" symbol too', wringSymbol.status === 400, [wringSymbol.status, wringSymbol.body?.message])
+    const dup = await add('WASH_CARE', `  zztest   DO NOT wring ${run.toLowerCase()} `, 'NO_TUMBLE')
     check('a duplicate name is refused, ignoring capitals and extra spaces', dup.status === 409 && dup.body?.code === 'DUPLICATE', [dup.status, dup.body?.message])
     const otherList = await add('FIT', `ZZTEST Do not wring ${run}`)
     check('…but the same word in another list is fine', okay(otherList), [otherList.status, otherList.body?.message])

@@ -57,13 +57,6 @@ function Icon({ code }: { code: string }) {
           </text>
         </>
       )
-    case 'NO_WRING':
-      return (
-        <>
-          <path d="M3 8.5 Q8 8.5 12 12 Q16 15.5 21 15.5 M3 15.5 Q8 15.5 12 12 Q16 8.5 21 8.5 M3 8.5 L3 15.5 M21 8.5 L21 15.5" {...S} />
-          {cross}
-        </>
-      )
     case 'BLEACH_ANY':
       return triangle
     case 'BLEACH_NON_CHLORINE':
@@ -81,11 +74,12 @@ function Icon({ code }: { code: string }) {
           {dot(14.2, 12)}
         </>
       )
+    // Two lines, as ISO 3758; the American set uses three.
     case 'DRIP_DRY':
       return (
         <>
           {square}
-          <path d="M8 6.5 L8 17.5 M12 6.5 L12 17.5 M16 6.5 L16 17.5" {...S} />
+          <path d="M9.5 6.5 L9.5 17.5 M14.5 6.5 L14.5 17.5" {...S} />
         </>
       )
     case 'DRY_FLAT':

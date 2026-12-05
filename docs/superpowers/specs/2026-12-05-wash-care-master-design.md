@@ -74,7 +74,7 @@ clean). The 14 keys used today keep their exact keys.
 
 | Group | Keys (★ = one of today's 14) |
 |---|---|
-| Washing | WASH_30★, WASH_30_GENTLE, WASH_30_VERY_GENTLE, WASH_40★, WASH_40_GENTLE, WASH_50, WASH_60, WASH_95, HAND_WASH★, NO_WASH★, NO_WRING |
+| Washing | WASH_30★, WASH_30_GENTLE, WASH_30_VERY_GENTLE, WASH_40★, WASH_40_GENTLE, WASH_50, WASH_60, WASH_95, HAND_WASH★, NO_WASH★ |
 | Bleaching | BLEACH_ANY, BLEACH_NON_CHLORINE, NO_BLEACH★ |
 | Tumble drying | TUMBLE_LOW★, TUMBLE_NORMAL, NO_TUMBLE★ |
 | Natural drying | LINE_DRY★, DRIP_DRY, DRY_FLAT, DRY_SHADE★ |
@@ -82,7 +82,12 @@ clean). The 14 keys used today keep their exact keys.
 | Dry cleaning | DRY_CLEAN★ (P), DRY_CLEAN_F (F), DRY_CLEAN_GENTLE (P, one bar), NO_DRY_CLEAN★, WET_CLEAN (W), NO_WET_CLEAN |
 
 Gentle = one bar under the tub/circle, very gentle = two bars, as on any
-care label. The drawings live in `WashCare.tsx` (web), extending today's
+care label.
+
+**5 Dec 2026, the owner:** only the international set (ISO 3758), 31
+symbols. NO_WRING (an American-only symbol) is taken out: "Do not wring" is
+added with no symbol and prints as words. DRIP_DRY is drawn with two
+vertical lines, as ISO, not the American three. The drawings live in `WashCare.tsx` (web), extending today's
 `Icon`.
 
 ### Data

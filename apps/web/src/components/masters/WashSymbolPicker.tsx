@@ -6,7 +6,7 @@ import { WashSymbol } from '@/components/packages/WashCare'
 
 /**
  * The symbol a Wash care option prints on the retail tag, picked from the set
- * of 32 under their headings, or none: then the tag prints its name as words.
+ * of 31 under their headings, or none: then the tag prints its name as words.
  * Each is drawn on white, as it prints.
  */
 const GROUPS = [...new Set(WASH_SYMBOLS.map((s) => s.group))] as WashSymbolGroup[]

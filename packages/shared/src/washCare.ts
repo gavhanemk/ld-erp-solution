@@ -4,9 +4,10 @@
  * or none. A style keeps the names; the retail tag prints each name's symbol,
  * and a name with no symbol as words.
  *
- * The symbols are the standard care-label ones, drawn on the web side
- * (components/packages/WashCare.tsx). This list's order is the order they
- * print in: wash, bleach, dry, iron, dry clean.
+ * The symbols are the international care-label ones (ISO 3758), drawn on the
+ * web side (components/packages/WashCare.tsx); none from the American set
+ * only, such as "Do not wring", which prints as words. This list's order is
+ * the order they print in: wash, bleach, dry, iron, dry clean.
  */
 
 export type WashSymbolGroup = 'Washing' | 'Bleaching' | 'Tumble drying' | 'Natural drying' | 'Ironing' | 'Dry cleaning'
@@ -22,7 +23,6 @@ export const WASH_SYMBOLS: ReadonlyArray<{ key: string; label: string; group: Wa
   { key: 'WASH_95', label: 'Machine wash 95°', group: 'Washing' },
   { key: 'HAND_WASH', label: 'Hand wash', group: 'Washing' },
   { key: 'NO_WASH', label: 'Do not wash', group: 'Washing' },
-  { key: 'NO_WRING', label: 'Do not wring', group: 'Washing' },
   { key: 'BLEACH_ANY', label: 'Any bleach', group: 'Bleaching' },
   { key: 'BLEACH_NON_CHLORINE', label: 'Non-chlorine bleach only', group: 'Bleaching' },
   { key: 'NO_BLEACH', label: 'Do not bleach', group: 'Bleaching' },

@@ -1,7 +1,8 @@
 /**
  * The wash-care symbol set and its name rules (5 Dec 2026), in
  * packages/shared/src/washCare.ts — no database, no API:
- *   - 32 symbols, the 14 the retail tag has always had among them, in print order;
+ *   - 31 symbols, all from the international set (ISO 3758), the 14 the retail
+ *     tag has always had among them, in print order;
  *   - an old code (WASH_30) read as its name ("Machine wash 30°");
  *   - a style's names matched to the Wash care list for printing: the list's
  *     spelling and symbol; one of the 14 built in, not in the list, its own
@@ -49,7 +50,8 @@ const TODAY = [
 
 // ── The set ──
 const keys = WASH_SYMBOLS.map((s) => s.key)
-check('32 symbols', WASH_SYMBOLS.length === 32, WASH_SYMBOLS.length)
+check('31 symbols', WASH_SYMBOLS.length === 31, WASH_SYMBOLS.length)
+check('…only the international (ISO 3758) ones: no "Do not wring", which only the American set has', !keys.includes('NO_WRING'), keys)
 check('…each key once', new Set(keys).size === keys.length)
 check('…each with a description', WASH_SYMBOLS.every((s) => s.label.trim().length > 0))
 const at = TODAY.map(([k]) => keys.indexOf(k))
@@ -61,7 +63,7 @@ check('the 14 old codes map to their names', same(Object.entries(OLD_WASH_CARE),
 // ── Names ──
 check("an old code reads as its name", washCareName('WASH_30') === 'Machine wash 30°', washCareName('WASH_30'))
 check('a name is kept, trimmed', washCareName('  Do not wring ') === 'Do not wring', washCareName('  Do not wring '))
-check('a symbol key is known', isWashSymbol('NO_WRING') && !isWashSymbol('nope') && !isWashSymbol(null))
+check('a symbol key is known', isWashSymbol('DRY_FLAT') && !isWashSymbol('nope') && !isWashSymbol(null))
 
 // ── Matching a style's wash care to the list, for the tag ──
 const thirty = { label: 'Machine wash 30°', behavesAs: 'WASH_30' }
