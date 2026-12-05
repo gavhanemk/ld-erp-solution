@@ -93,6 +93,8 @@ interface Category {
   id: string
   name: string
   parentId: string | null
+  /** Which tab of Items & Products it is under; EXPENSES for the expense heads. */
+  itemGroup?: string | null
 }
 
 /** With its Design No. and Colour: same-name fabrics differ only by these. */
@@ -344,7 +346,26 @@ export function PurchaseEnquiryDialog({
     }
   }, [])
 
-  const topCategories = useMemo(() => categories.filter((c) => !c.parentId), [categories])
+  /*
+   * The expense heads — Expenses and what is filed under it: labour, job
+   * charges, repairs (5 Dec 2026). A service bought, never material a supplier
+   * is asked to quote for, so an enquiry does not offer them, as a goods order
+   * does not. A row an older enquiry already has on one keeps it.
+   */
+  const expenseCategoryIds = useMemo(() => {
+    const heads = new Set(
+      categories
+        .filter((c) => !c.parentId && (c.itemGroup === 'EXPENSES' || /expense/i.test(c.name)))
+        .map((c) => c.id)
+    )
+    for (const c of categories) if (c.parentId && heads.has(c.parentId)) heads.add(c.id)
+    return heads
+  }, [categories])
+  const keepsExpenses = lines.some((l) => expenseCategoryIds.has(l.categoryId))
+  const topCategories = useMemo(
+    () => categories.filter((c) => !c.parentId && (keepsExpenses || !expenseCategoryIds.has(c.id))),
+    [categories, keepsExpenses, expenseCategoryIds]
+  )
   const subsOf = useCallback(
     (parentId: string) => categories.filter((c) => c.parentId === parentId),
     [categories]
@@ -388,12 +409,16 @@ export function PurchaseEnquiryDialog({
   /** Items on offer for a row, narrowed by whatever category it has chosen. */
   const itemsFor = useCallback(
     (l: Line) => {
+      // No expense heads to choose from; one already on the row stays.
+      const material = items.filter(
+        (i) => i.id === l.itemId || !expenseCategoryIds.has(i.category?.id ?? '')
+      )
       const want = l.subcategoryId || l.categoryId
-      if (!want) return items
+      if (!want) return material
       const ids = new Set([want, ...subsOf(want).map((c) => c.id)])
-      return items.filter((i) => (i.category ? ids.has(i.category.id) : false))
+      return material.filter((i) => (i.category ? ids.has(i.category.id) : false))
     },
-    [items, subsOf]
+    [items, subsOf, expenseCategoryIds]
   )
 
   /**
