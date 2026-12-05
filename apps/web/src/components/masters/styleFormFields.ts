@@ -1,10 +1,10 @@
 import { createElement } from 'react'
 import type { FormField } from '@/components/masters/MasterFormDialog'
-import { WASH_CARE } from '@/components/packages/WashCare'
 import { NextStyleCode } from '@/components/masters/NextStyleCode'
 import { StyleColourPicker } from '@/components/masters/StyleColourPicker'
 import { StyleFabricPicker } from '@/components/masters/StyleFabricPicker'
 import { StyleRoutingField } from '@/components/masters/StyleRoutingField'
+import { WashCarePicker } from '@/components/masters/WashCarePicker'
 
 /*
  * The style form, shared by Masters → Styles and by "Add new style" on a
@@ -161,14 +161,15 @@ export const styleFormFields: FormField[] = [
     help: 'Inclusive of all taxes. A size can have its own under Barcodes',
   },
   { name: 'composition', label: 'Composition', section: 'Retail Label', placeholder: '100% Cotton', span: 2, help: 'Printed on the retail tag' },
+  // From Masters → Dropdown Lists → Wash care (5 Dec 2026); "+ New wash care" adds one there without leaving the style.
   {
     name: 'washCare',
     label: 'Wash Care',
-    type: 'chips',
+    type: 'custom',
     section: 'Retail Label',
     span: 3,
-    options: WASH_CARE,
-    help: 'Tick the symbols to print on the retail tag',
+    help: 'Tick what prints on the retail tag. A wash care with no symbol prints as words',
+    render: ({ value, onChange }) => createElement(WashCarePicker, { value, onChange }),
   },
   // Which routing it follows: its garment type's unless another is chosen; a copy to change for this style alone.
   {

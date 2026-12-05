@@ -4,24 +4,9 @@ import { printSymbols, WASH_SYMBOLS, type WashLine } from '@ld-erp/shared'
  * Wash-care symbols for a retail label, in the shapes everyone knows: the tub,
  * the triangle, the square, the iron, the circle. Drawn as line SVG so they
  * print clean on a thermal label. Which one a wash care prints is set on its
- * option in Masters → Dropdown Lists → Wash care.
+ * option in Masters → Dropdown Lists → Wash care; the set and its names are
+ * WASH_SYMBOLS in @ld-erp/shared.
  */
-export const WASH_CARE: Array<{ value: string; label: string }> = [
-  { value: 'WASH_30', label: 'Machine wash 30°' },
-  { value: 'WASH_40', label: 'Machine wash 40°' },
-  { value: 'HAND_WASH', label: 'Hand wash' },
-  { value: 'NO_WASH', label: 'Do not wash' },
-  { value: 'NO_BLEACH', label: 'Do not bleach' },
-  { value: 'TUMBLE_LOW', label: 'Tumble dry low' },
-  { value: 'NO_TUMBLE', label: 'Do not tumble dry' },
-  { value: 'LINE_DRY', label: 'Line dry' },
-  { value: 'DRY_SHADE', label: 'Dry in shade' },
-  { value: 'IRON_LOW', label: 'Iron low' },
-  { value: 'IRON_MED', label: 'Iron medium' },
-  { value: 'NO_IRON', label: 'Do not iron' },
-  { value: 'DRY_CLEAN', label: 'Dry clean' },
-  { value: 'NO_DRY_CLEAN', label: 'Do not dry clean' },
-]
 
 const S = { fill: 'none', stroke: '#000', strokeWidth: 1.6, strokeLinejoin: 'round' as const, strokeLinecap: 'round' as const }
 const cross = <path d="M3 3 L21 21 M21 3 L3 21" {...S} />
