@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, CircleCheck, GripVertical, Info, ListOrdered, Loader2, Lock, Plus, Route, Save, Trash2, Truck } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, CircleCheck, GripVertical, Info, ListOrdered, Loader2, Lock, Plus, Route, Save, Scissors, Trash2, Truck } from 'lucide-react'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -217,11 +217,14 @@ export function RoutingFormDialog({
   onSaved,
   record,
   preset,
+  layer,
 }: {
   open: boolean
   onClose: () => void
   onSaved: (message: string) => void
   record?: Routing | null
+  /** Opened over another form (the Style form's Routing): drawn above it. */
+  layer?: string
   /**
    * A new routing begun from a style's page: for that style, and a copy of
    * another routing's steps to start from. Keep it in state on the caller's
@@ -533,6 +536,44 @@ export function RoutingFormDialog({
   }
 
   const kinds = rows.map((r) => opById.get(r.operationId)?.kind)
+  /*
+   * Step 1 is not a cutting process (5 Dec 2026). Said in plain words, naming
+   * the process: a database set up without the processes' kinds had Cutting
+   * itself as "Other", and the form only said "The first step is cutting."
+   * Where no process is marked as cutting yet and step 1 is plainly it, one
+   * with the right to change the masters can mark it from here.
+   */
+  const first = opById.get(rows[0]?.operationId ?? '')
+  const cutting = ops.filter((o) => o.kind === 'CUTTING')
+  const mayMark = can('masters', 'edit')
+  const markable = !cutting.length && first?.kind === 'OTHER' && !first.inactive && /cut/i.test(first.name) && mayMark ? first : null
+  const notCutFirst =
+    !first || first.kind === 'CUTTING'
+      ? null
+      : `${first.kind === 'OTHER' ? `“${first.name}” is not marked as a cutting process.` : `Step 1 is “${first.name}”, not cutting.`} A routing starts with cutting, where the pieces are made${
+          cutting.length
+            ? `: put ${cutting.map((o) => `“${o.name}”`).join(' or ')} first.`
+            : markable
+              ? '.'
+              : mayMark
+                ? ': put the cutting process first, and set its Kind to Cutting in Masters → Processes.'
+                : ': ask whoever looks after the masters to set the cutting process’s Kind to Cutting in Masters → Processes.'
+        }`
+  const [marking, setMarking] = useState(false)
+  const markCutting = async (o: Operation) => {
+    setMarking(true)
+    setError(null)
+    try {
+      await api.patch(`/masters/operations/${o.id}`, { kind: 'CUTTING' })
+      setOps((os) => os.map((x) => (x.id === o.id ? { ...x, kind: 'CUTTING' } : x)))
+      // Cutting makes the pieces, so it is never skipped.
+      setRows((rs) => rs.map((r) => (r.operationId === o.id ? { ...r, skip: 'NEVER' } : r)))
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : `Could not mark “${o.name}” as cutting. Is the API running?`)
+    } finally {
+      setMarking(false)
+    }
+  }
   const blocker = !name.trim()
     ? 'Give it a name.'
     : applies === 'STYLE' && !styleId
@@ -542,7 +583,7 @@ export function RoutingFormDialog({
         : rows.some((r) => !r.operationId)
           ? 'Pick a process on every step, or take the empty step off.'
           : kinds[0] !== 'CUTTING'
-            ? 'Start with cutting: that is where the pieces are made.'
+            ? notCutFirst ?? 'Start with cutting: that is where the pieces are made.'
             : kinds.filter((k) => k === 'CUTTING').length > 1
               ? 'Cut once: only one cutting step.'
               : null
@@ -555,14 +596,22 @@ export function RoutingFormDialog({
     style: tried && applies === 'STYLE' && !styleId,
     category: tried && applies === 'CATEGORY' && !category.trim(),
   }
+  /**
+   * Step 1 is not cutting, said in full under its row, the whole width of it.
+   * When it can be marked here it is said at once — it is not a box left to
+   * fill in — and otherwise once Save is pressed.
+   */
+  const cutNote = rows[0]?.operationId && kinds[0] !== 'CUTTING' && (tried || markable) ? notCutFirst ?? 'The first step is cutting.' : null
   /** A step's process box is wrong: none picked, the first step is not cutting, or cutting comes twice. */
   const stepProblem = (r: Row, i: number) =>
-    !tried
-      ? null
-      : !r.operationId
-        ? 'Pick a process, or take this step off.'
-        : i === 0 && kinds[0] !== 'CUTTING'
-          ? 'The first step is cutting.'
+    i === 0 && cutNote
+      ? first?.kind === 'OTHER'
+        ? 'Not marked as cutting.'
+        : 'Not a cutting process.'
+      : !tried
+        ? null
+        : !r.operationId
+          ? 'Pick a process, or take this step off.'
           : i > 0 && kinds[i] === 'CUTTING'
             ? 'Cutting is done once, as the first step.'
             : null
@@ -686,6 +735,7 @@ export function RoutingFormDialog({
             : 'The steps a garment goes through, in order. Orders take a copy when they are planned.'
       }
       width="max-w-7xl"
+      layer={layer}
       primary={
         <button
           type="button"
@@ -1126,6 +1176,17 @@ export function RoutingFormDialog({
                     </button>
                   </div>
                 </div>
+
+                {i === 0 && cutNote && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-2 pb-2 lg:pl-[3.75rem]">
+                    <p className="min-w-0 flex-1 basis-72 text-xs font-medium text-red-500">{cutNote}</p>
+                    {markable && (
+                      <button type="button" className="btn-secondary h-8 shrink-0 whitespace-nowrap px-3 text-xs" disabled={marking || saving} onClick={() => void markCutting(markable)}>
+                        {marking ? <Loader2 size={13} className="animate-spin" /> : <Scissors size={13} />} Mark “{markable.name}” as cutting
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* What the row does not show, in a line — only when there is something: a
                     department other than the process's own name, a check, instructions. */}
