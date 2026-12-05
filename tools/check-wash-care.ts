@@ -4,6 +4,8 @@
  *   - The list: Masters → Dropdown Lists → Wash care, each with a symbol or
  *     none; an unknown symbol and a duplicate name (other capitals, extra
  *     spaces) refused.
+ *   - On a style, changing an option, and the tag print data: each wash care
+ *     with its symbol (one ZZTEST garment is made for it, the demo has none).
  * What it made is removed at the end, and any style it changed is put back.
  *
  * From apps/api, with the demo API running:
@@ -36,7 +38,7 @@ async function call(method: string, path: string, body?: unknown): Promise<Res> 
 const okay = (r: Res) => r.status >= 200 && r.status < 300
 
 /** What this run made, removed at the end; styles it changed, put back as they were. */
-const made = { styles: [] as string[], values: [] as string[] }
+const made = { styles: [] as string[], values: [] as string[], item: '', mo: '', fgr: '', garment: '' }
 const restore: Array<{ id: string; washCare: string[] }> = []
 
 async function main() {
@@ -157,8 +159,49 @@ async function main() {
     check('…but it can still be switched off', okay(switchOff) && afterOff?.isActive === false, [switchOff.status, switchOff.body?.message, afterOff])
     const delOther = await call('DELETE', `/masters/dropdown-values/${other.body.data.id}?permanent=true`)
     check('one no style has is deleted for good', okay(delOther) && !(await prisma.dropdownValue.findUnique({ where: { id: other.body.data.id } })), [delOther.status, delOther.body?.message])
+
+    // ── Print data ──
+    // The demo has no garments: one ZZTEST piece of style S, made here and removed at the end.
+    const W = (await add('WASH_CARE', `ZZTEST Words only ${run}`, '')).body?.data?.label as string
+    const A2 = `ZZTEST Never wring ${run}`
+    await prisma.style.update({ where: { id: S.id }, data: { washCare: ['WASH_30', A2, W] } })
+    const like = await prisma.item.findFirst({ where: { type: 'FINISHED_GOOD' }, select: { categoryId: true, uomId: true } })
+    const store = await prisma.warehouse.findFirst({ where: { isActive: true }, select: { id: true } })
+    const me = await prisma.user.findUnique({ where: { email }, select: { id: true } })
+    if (!like || !store || !me) throw new Error('The demo needs a finished-goods item, a warehouse and the login user')
+    const item = await prisma.item.create({
+      data: { code: `ZZTEST-WC-${run}`, name: `ZZTEST Wash care piece ${run}`, type: 'FINISHED_GOOD', categoryId: like.categoryId, uomId: like.uomId, styleId: S.id },
+    })
+    made.item = item.id
+    const mo = await prisma.manufacturingOrder.create({ data: { moNumber: `ZZTEST-MO-${run}`, brandId: brand.id, createdById: me.id } })
+    made.mo = mo.id
+    const fgr = await prisma.finishedGoodsReceipt.create({
+      data: { fgrNumber: `ZZTEST-FGR-${run}`, warehouseId: store.id, createdById: me.id, moId: mo.id, lines: { create: { itemId: item.id, qty: 1, unitRate: 0, rateSource: 'ZZTEST' } } },
+      select: { id: true, lines: { select: { id: true } } },
+    })
+    made.fgr = fgr.id
+    const piece = await prisma.garment.create({
+      data: { code: `ZZTEST-${run}-1`, moId: mo.id, fgReceiptId: fgr.id, fgReceiptLineId: fgr.lines[0].id, itemId: item.id, warehouseId: store.id },
+    })
+    made.garment = piece.id
+    const labels = await call('GET', `/garments/labels?ids=${piece.id}&retail=1&detail=1`)
+    const printed = labels.body?.data?.garments?.[0]
+    const lines = [
+      { label: 'Machine wash 30°', symbol: 'WASH_30' },
+      { label: A2, symbol: 'NO_WASH' },
+      { label: W, symbol: null },
+    ]
+    check('the retail tag gets each wash care with its symbol (an old code, a list one, one with none)', okay(labels) && JSON.stringify(printed?.retail?.washCare) === JSON.stringify(lines), [labels.status, labels.body?.message, printed?.retail?.washCare])
+    check('…and the detail tag the same', okay(labels) && JSON.stringify(printed?.detail?.washCare) === JSON.stringify(lines), printed?.detail?.washCare)
   } finally {
     // ZZTEST only: what this run made, and the styles it changed put back.
+    if (made.garment) await prisma.garment.delete({ where: { id: made.garment } })
+    if (made.fgr) await prisma.finishedGoodsReceipt.delete({ where: { id: made.fgr } })
+    if (made.mo) await prisma.manufacturingOrder.delete({ where: { id: made.mo } })
+    if (made.item) {
+      await prisma.retailBarcode.deleteMany({ where: { itemId: made.item } })
+      await prisma.item.delete({ where: { id: made.item } })
+    }
     for (const s of restore) await prisma.style.update({ where: { id: s.id }, data: { washCare: s.washCare } })
     await prisma.style.deleteMany({ where: { id: { in: made.styles } } })
     await prisma.dropdownValue.deleteMany({ where: { id: { in: made.values } } })
