@@ -79,6 +79,9 @@ export async function dropdownValueOnSave(
     else if (!before || data.behavesAs !== undefined || data.label !== undefined) out.behavesAs = garmentCode(label)
   } else if (isStyleList(list)) {
     out.behavesAs = null
+  } else if (list === 'WASH_CARE' && data.behavesAs !== undefined) {
+    // Its symbol, or none (it prints as words): a blank one is none.
+    out.behavesAs = String(data.behavesAs ?? '').trim() || null
   }
   return out
 }

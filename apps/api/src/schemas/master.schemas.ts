@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isWashSymbol } from '@ld-erp/shared'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { RETURN_REASONS } from './purchase-return.schemas'
 
@@ -762,10 +763,11 @@ export const updateHsnCodeSchema = hsnFields.partial().superRefine(slabBothOrNei
 // ─── Dropdown Lists ─────────────────────────────────────────────────────────
 
 /**
- * The lists Masters → Dropdown Lists keeps: return reasons, and what a style
- * is picked out by (2 Dec 2026) — garment type, collar, sleeve and fit.
+ * The lists Masters → Dropdown Lists keeps: return reasons, what a style is
+ * picked out by (2 Dec 2026) — garment type, collar, sleeve and fit — and
+ * its wash care (5 Dec 2026), each with the symbol its retail tag prints.
  */
-export const DROPDOWN_LISTS = ['RETURN_REASON', 'GARMENT_TYPE', 'COLLAR_TYPE', 'SLEEVE_TYPE', 'FIT'] as const
+export const DROPDOWN_LISTS = ['RETURN_REASON', 'GARMENT_TYPE', 'COLLAR_TYPE', 'SLEEVE_TYPE', 'FIT', 'WASH_CARE'] as const
 
 const dropdownFields = z.object({
   // Defaults to the only list there is, so a form that does not ask still
@@ -794,6 +796,13 @@ const worksLikeBuiltIn = (
   if (list === 'GARMENT_TYPE') {
     if (d.behavesAs && !/^[A-Za-z]{2,3}$/.test(d.behavesAs.trim())) {
       ctx.addIssue({ code: 'custom', path: ['behavesAs'], message: 'The short code is 2 or 3 letters: SH, TR, KUR' })
+    }
+    return
+  }
+  // A wash care's symbol (behavesAs): one of the standard set, or none — it prints as words.
+  if (list === 'WASH_CARE') {
+    if (d.behavesAs && d.behavesAs.trim() && !isWashSymbol(d.behavesAs.trim())) {
+      ctx.addIssue({ code: 'custom', path: ['behavesAs'], message: 'Pick one of the symbols, or No symbol.' })
     }
     return
   }
