@@ -7,6 +7,34 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 5 Dec 2026 — Job Work In: Packed as, Transport master, lots and roll keys
+
+**Migrations:** `20261205100000_customer_grn_line_pack_unit`,
+`20261205120000_transport_master`, `20261205140000_customer_grn_lots`
+**Branch:** `feat/job-work-in-receiving-lots`
+**What they change** (all additive: new tables and empty columns; no existing
+row is changed):
+- `customer_grn_lines.packUomId` (nullable, → `uom`): what a line's material
+  came packed in (Roll, Box, Packet, Set).
+- New table `transporters` (the Transport master); `customer_grn.transporterId`
+  (nullable). Receipts keep the typed name in `transporter` as before.
+- New table `lots`: one inventory lot per material on a receipt.
+  `customer_grn.lotNo` / `lotSeq`, `customer_grn_lines.lotId`,
+  `customer_grn_rolls.rollNo` / `rollKey` (all nullable or default 0).
+- A `JWLOT` number series for every company that has none (prefix JWLOT,
+  padding 5, starting at 0). The `LOT` series purchase receipts use is left
+  alone. Old Job Work receipts keep their rolls as they are, with no lot.
+
+Two share a timestamp with migrations already on `main` and the shared
+database (`20261205100000_grn_lot_no`, `20261205140000_wash_care_master`).
+`prisma migrate deploy` applies them anyway, as it applies any migration not
+yet recorded; the local test database took these in mixed order.
+**Status: not yet applied to the shared database.** Apply with
+`prisma migrate deploy` from a clean copy of the branch, before merging.
+Tested on the local test database.
+
+---
+
 ## 5 Dec 2026 — Wash care: a list in Dropdown Lists, styles keep names
 
 **Migration:** `20261205140000_wash_care_master`
