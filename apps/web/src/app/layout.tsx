@@ -28,8 +28,9 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
+      {/* The favicon is the LD crest: favicon.ico, icon.png and apple-icon.png
+        beside this file, which Next.js links in by itself. */}
       <head>
-        <link rel="icon" href="/favicon.ico" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
       </head>
       <body className={`${inter.variable} font-sans antialiased`}>
