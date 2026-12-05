@@ -65,18 +65,30 @@ const PI_MUST_SHOW = [
 
 /**
  * Who the supplier invoices. The group's office, not the mill — the goods
- * come to the mill (Ship to), the bill goes to Mumbai. Not in the company
- * settings, so it lives here until it has somewhere to be edited.
+ * come to the mill (Ship to), the bill goes to Mumbai. Edited in Settings →
+ * Documents since 5 Dec 2026 and sent with the letterhead; this is what the
+ * sheet printed before, kept for a server that does not send one yet.
  */
-const BILL_TO = {
+const BILL_TO_BEFORE: EnquiryBillTo = {
   name: 'Linkd',
-  lines: [
+  address: [
     'Essgee Option One, 3rd Floor,',
     'Office No. 333-338, Near Tilak Bhavan,',
     'Opp. Indiabulls, Senapati Bapat Marg, Prabhadevi,',
     'Mumbai - 400013',
-  ],
+  ].join('\n'),
+  gstin: null,
 }
+
+/** The Bill To box: a name, the address one line per printed line, a GSTIN if there is one. */
+export interface EnquiryBillTo {
+  name: string
+  address: string
+  gstin: string | null
+}
+
+/** Letters and digits only: "LD Cotton Mills" and "L.D. COTTON MILLS" compare equal. */
+const plain = (s: string | null | undefined) => (s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '')
 
 /*
  * By SKU, as the group's sheets list them. No rate or amount — those come
@@ -133,7 +145,10 @@ export interface PurchaseEnquiryPrintData {
   template: { title: string; footerNote: string | null; showSignature: boolean } | null
   enquiry: PrintedEnquiry
   recipients: EnquiryRecipient[]
+  /** The Location picked on the enquiry (Masters → Warehouses); none means Head office. */
   shipTo: { name: string; address: string | null } | null
+  /** From Settings → Documents. */
+  billTo?: EnquiryBillTo | null
   preparedBy: { name: string; phone: string | null; email: string | null } | null
 }
 
@@ -162,6 +177,22 @@ export function PurchaseEnquiryDocument({
   const companyPlace = placeOf(co)
   const companyTax = co.gstin ? 'GSTIN ' + co.gstin + (co.stateCode ? ' · State code ' + co.stateCode : '') : null
   const supplierAddress = to ? [to.address, placeOf(to)].filter(Boolean).join(', ') : null
+
+  const billTo = data.billTo ?? BILL_TO_BEFORE
+  const billToLines = billTo.address
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+
+  // Ship to: the Location picked on the enquiry, at its address in Masters →
+  // Warehouses (the user, 5 Dec 2026). Still the company's goods, so the
+  // company's name heads it; the store's name follows only when it says more
+  // than the company's ("Fabric Godown"), as on the purchase order. A store
+  // with no address typed, or Head office, prints the company's.
+  const companyName = co.legalName || co.name
+  const storeName = data.shipTo?.name?.trim() ?? ''
+  const shipStore = storeName && !plain(co.name).includes(plain(storeName)) ? storeName : null
+  const shipAddress = data.shipTo?.address?.trim() || null
 
   const rows = e.lines.map((l, i) => {
     // Asked in the pack it is bought in: 2 box (= 40 pcs).
@@ -263,15 +294,25 @@ export function PurchaseEnquiryDocument({
 
       <BoxRow>
         <Box title="Bill to">
-          <div style={PARTY_NAME}>{BILL_TO.name}</div>
-          {BILL_TO.lines.map((line) => (
-            <div key={line}>{line}</div>
+          <div style={PARTY_NAME}>{billTo.name}</div>
+          {billToLines.map((line, i) => (
+            <div key={i}>{line}</div>
           ))}
+          {billTo.gstin && <div style={{ marginTop: '1px', ...CODE }}>GSTIN {billTo.gstin}</div>}
         </Box>
         <Box title="Ship to">
-          <div style={PARTY_NAME}>{co.legalName || co.name}</div>
-          {co.address && <div>{co.address}</div>}
-          {companyPlace && <div>{companyPlace}</div>}
+          <div style={PARTY_NAME}>
+            {companyName}
+            {shipStore && <span style={{ fontWeight: 600, textTransform: 'none' }}> · {shipStore}</span>}
+          </div>
+          {shipAddress ? (
+            shipAddress.split('\n').map((line, i) => <div key={i}>{line}</div>)
+          ) : (
+            <>
+              {co.address && <div>{co.address}</div>}
+              {companyPlace && <div>{companyPlace}</div>}
+            </>
+          )}
           {companyTax && <div style={{ marginTop: '1px', ...CODE }}>{companyTax}</div>}
         </Box>
       </BoxRow>

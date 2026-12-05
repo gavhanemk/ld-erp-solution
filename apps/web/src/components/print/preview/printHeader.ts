@@ -24,6 +24,8 @@ export interface PrintHeader {
     showSignature: boolean
     copies: string[]
   }
+  /** The purchase enquiry's Bill To, from Settings → Documents. Sent for ENQ only. */
+  billTo?: { name: string; address: string; gstin: string | null }
 }
 
 /**

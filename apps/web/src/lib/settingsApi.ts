@@ -151,6 +151,14 @@ export interface DocumentBranding {
   upiId: string | null
 }
 
+/** Who the supplier bills on a purchase enquiry (5 Dec 2026). */
+export interface PurchaseBillTo {
+  name: string
+  /** One line per printed line. */
+  address: string
+  gstin: string | null
+}
+
 export interface DocumentTemplate {
   docType: string
   label: string
@@ -300,11 +308,13 @@ export const settingsApi = {
 
   documents: {
     get: () =>
-      api.get<Single<{ branding: DocumentBranding; documents: DocumentTemplate[] }>>(
-        '/settings/documents',
-      ),
+      api.get<
+        Single<{ branding: DocumentBranding; documents: DocumentTemplate[]; purchaseBillTo: PurchaseBillTo }>
+      >('/settings/documents'),
     saveBranding: (patch: Record<string, unknown>) =>
       api.patch<{ success: boolean; message: string }>('/settings/documents/branding', patch),
+    savePurchaseBillTo: (value: PurchaseBillTo) =>
+      api.patch<Single<PurchaseBillTo> & { message: string }>('/settings/documents/purchase-bill-to', value),
     saveTemplate: (docType: string, patch: Record<string, unknown>) =>
       api.patch<Single<DocumentTemplate>>(`/settings/documents/${docType}`, patch),
   },

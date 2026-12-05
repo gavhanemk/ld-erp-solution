@@ -47,6 +47,46 @@ export interface PrintHeader {
     showSignature: boolean
     copies: string[]
   }
+  /** Who the supplier invoices: the purchase enquiry's Bill To box (ENQ only). */
+  billTo?: BillTo
+}
+
+/**
+ * The Bill To on a purchase enquiry (5 Dec 2026): the group's office, not the
+ * mill — the goods come to the mill (Ship to), the bill goes to Mumbai. It was
+ * written into the sheet; now it is edited in Settings → Documents and kept
+ * as an app setting, no column of its own. Until saved, the address the sheet
+ * always printed.
+ */
+export interface BillTo {
+  name: string
+  /** One line per printed line. */
+  address: string
+  gstin: string | null
+}
+
+export const PURCHASE_BILL_TO_KEY = 'purchaseBillTo'
+
+export const DEFAULT_PURCHASE_BILL_TO: BillTo = {
+  name: 'Linkd',
+  address: [
+    'Essgee Option One, 3rd Floor,',
+    'Office No. 333-338, Near Tilak Bhavan,',
+    'Opp. Indiabulls, Senapati Bapat Marg, Prabhadevi,',
+    'Mumbai - 400013',
+  ].join('\n'),
+  gstin: null,
+}
+
+export async function getPurchaseBillTo(): Promise<BillTo> {
+  const row = await prisma.appSetting.findFirst({ where: { key: PURCHASE_BILL_TO_KEY }, select: { value: true } })
+  const v = (row?.value ?? null) as Partial<BillTo> | null
+  if (!v || typeof v.name !== 'string' || !v.name.trim()) return DEFAULT_PURCHASE_BILL_TO
+  return {
+    name: v.name.trim(),
+    address: typeof v.address === 'string' ? v.address : '',
+    gstin: typeof v.gstin === 'string' && v.gstin.trim() ? v.gstin.trim() : null,
+  }
 }
 
 /**
@@ -205,6 +245,8 @@ export async function getPrintHeader(docType: string): Promise<PrintHeader> {
       showSignature: template?.showSignature ?? true,
       copies: template?.copies ?? [],
     },
+    // The enquiry's Bill To, from Settings → Documents (5 Dec 2026).
+    ...(docType === 'ENQ' ? { billTo: await getPurchaseBillTo() } : {}),
   }
 }
 

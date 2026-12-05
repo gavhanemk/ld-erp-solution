@@ -831,6 +831,8 @@ export function PurchaseEnquiryDialog({
       },
       recipients: sheetParts?.recipients ?? [],
       shipTo: shipTo ? { name: shipTo.name, address: shipTo.address ?? null } : null,
+      // Settings → Documents' Bill To, sent with the letterhead.
+      billTo: header.billTo ?? null,
       preparedBy: sheetParts?.preparedBy ?? null,
     }
   }
