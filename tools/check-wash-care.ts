@@ -82,6 +82,48 @@ async function main() {
     check('a duplicate name is refused, ignoring capitals and extra spaces', dup.status === 409 && dup.body?.code === 'DUPLICATE', [dup.status, dup.body?.message])
     const otherList = await add('FIT', `ZZTEST Do not wring ${run}`)
     check('…but the same word in another list is fine', okay(otherList), [otherList.status, otherList.body?.message])
+
+    // ── On a style ──
+    const A = wring.body?.data?.label as string
+    const brand = await prisma.brand.findFirst({ where: { isActive: true, type: 'LD_COTTON_MILLS' }, select: { id: true } })
+    if (!brand) throw new Error('No LD Cotton Mills brand on the demo')
+    const newStyle = async (name: string, washCare: string[]) => {
+      const r = await call('POST', '/masters/styles', { name: `ZZTEST ${name} ${run}`, brandId: brand.id, washCare })
+      if (r.body?.data?.id) made.styles.push(r.body.data.id)
+      return r
+    }
+    const st = await newStyle('Wash care style', [`zztest DO NOT wring ${run.toLowerCase()}`])
+    check('a style is saved with a wash care in other capitals', okay(st), [st.status, st.body?.message])
+    check("…kept in the list's spelling", JSON.stringify(st.body?.data?.washCare) === JSON.stringify([A]), st.body?.data?.washCare)
+    const unknown = await newStyle('Unknown wash care', [`ZZTEST Never heard of ${run}`])
+    check(
+      'a wash care not in the list is refused, naming it',
+      unknown.status === 400 && unknown.body?.code === 'NOT_IN_WASH_CARE' && (unknown.body?.message ?? '').includes(`ZZTEST Never heard of ${run}`),
+      [unknown.status, unknown.body?.code, unknown.body?.message],
+    )
+    const twice = await newStyle('Wash care twice', [A, A.toUpperCase()])
+    check('the same wash care twice is kept once', okay(twice) && JSON.stringify(twice.body?.data?.washCare) === JSON.stringify([A]), [twice.status, twice.body?.data?.washCare])
+
+    const off = await call('PATCH', `/masters/dropdown-values/${wring.body.data.id}`, { isActive: false })
+    check('a wash care can be switched off', okay(off), [off.status, off.body?.message])
+    const keep = await call('PATCH', `/masters/styles/${st.body.data.id}`, { washCare: [A] })
+    check('…a style that has it keeps it when saved', okay(keep) && JSON.stringify(keep.body?.data?.washCare) === JSON.stringify([A]), [keep.status, keep.body?.message, keep.body?.data?.washCare])
+    const another = await newStyle('Switched off wash care', [A])
+    check(
+      '…another style cannot take it, saying it is switched off',
+      another.status === 400 && another.body?.code === 'NOT_IN_WASH_CARE' && /switched off/.test(another.body?.message ?? ''),
+      [another.status, another.body?.message],
+    )
+    await call('PATCH', `/masters/dropdown-values/${wring.body.data.id}`, { isActive: true })
+
+    // A style saved before the list, still holding an old code.
+    await prisma.style.update({ where: { id: st.body.data.id }, data: { washCare: ['WASH_30'] } })
+    const oldCode = await call('PATCH', `/masters/styles/${st.body.data.id}`, { washCare: ['WASH_30'] })
+    check(
+      'a style with an old code (WASH_30) saves, as its name',
+      okay(oldCode) && JSON.stringify(oldCode.body?.data?.washCare) === JSON.stringify(['Machine wash 30°']),
+      [oldCode.status, oldCode.body?.message, oldCode.body?.data?.washCare],
+    )
   } finally {
     // ZZTEST only: what this run made, and the styles it changed put back.
     for (const s of restore) await prisma.style.update({ where: { id: s.id }, data: { washCare: s.washCare } })

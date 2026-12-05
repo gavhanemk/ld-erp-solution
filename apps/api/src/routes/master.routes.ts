@@ -49,6 +49,7 @@ import {
   styleFabricItems,
   usedOnStyles,
 } from '../lib/styleLists'
+import { resolveWashCare } from '../lib/washCare'
 import {
   assertVersionFree,
   bomName,
@@ -1493,9 +1494,9 @@ router.use(
       const coloured = Array.isArray(input.colors)
         ? { ...input, colors: await resolveStyleColours(input.colors as string[], (before?.colors as string[] | undefined) ?? []) }
         : input
-      // Garment, collar, sleeve and fit from Dropdown Lists, and the fabric from
-      // Raw Materials → Fabric; a word the style already had may stay (lib/styleLists).
-      const data = await resolveStyleFabric(await resolveStyleLists(coloured, before), before)
+      // Wash care, garment, collar, sleeve and fit from Dropdown Lists, and the fabric from
+      // Raw Materials → Fabric; a word the style already had may stay (lib/washCare, lib/styleLists).
+      const data = await resolveStyleFabric(await resolveStyleLists(await resolveWashCare(coloured, before), before), before)
       // A routing chosen for the style must be a shared one, in use.
       if (typeof data.assignedRoutingId === 'string' && data.assignedRoutingId) await assertAssignable(prisma, data.assignedRoutingId)
       if (typeof data.brandId === 'string' && data.brandId) {

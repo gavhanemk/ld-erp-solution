@@ -389,24 +389,6 @@ export const updateItemSchema = createItemSchema.innerType().partial()
 // Style
 // ─────────────────────────────────────────────────────────────
 
-/** The wash-care symbols a retail label can carry, in the order they are printed. */
-export const WASH_CARE = [
-  'WASH_30',
-  'WASH_40',
-  'HAND_WASH',
-  'NO_WASH',
-  'NO_BLEACH',
-  'TUMBLE_LOW',
-  'NO_TUMBLE',
-  'LINE_DRY',
-  'DRY_SHADE',
-  'IRON_LOW',
-  'IRON_MED',
-  'NO_IRON',
-  'DRY_CLEAN',
-  'NO_DRY_CLEAN',
-] as const
-
 // No `stage` here, on purpose: a style is made DEVELOPMENT only by sampling and
 // becomes PRODUCTION only when its sample is handed over, so the Styles master
 // can neither make nor promote one. Zod drops a stage sent in the body.
@@ -448,7 +430,8 @@ export const createStyleSchema = z.object({
   // wash-care symbols.
   mrp: z.union([z.number().min(0).max(9_999_999), z.string().regex(/^\d+(\.\d+)?$/)]).optional().nullable(),
   composition: z.string().trim().max(100).optional().nullable(),
-  washCare: z.array(z.enum(WASH_CARE)).default([]),
+  // Names from Masters → Dropdown Lists → Wash care, checked on save (lib/washCare).
+  washCare: z.array(z.string().trim().min(1).max(60)).max(20, 'Twenty wash care at most').default([]),
   isActive,
 })
 export const updateStyleSchema = createStyleSchema.partial()
