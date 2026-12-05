@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
@@ -142,12 +142,51 @@ export function splitEvenly(total: number, n: number, places: number): string[] 
   return Array.from({ length: n }, (_, i) => String((base + (i < extra ? 1 : 0)) / unit))
 }
 
-/** A small caption over a figure, as across the ERP's summary rows. */
-function Fig({ label, children, tone }: { label: string; children: ReactNode; tone?: string }) {
+/** The small caption over every field and figure of a line, as across the ERP's summary rows. */
+const CAPTION = 'text-muted-foreground block text-[10px] font-semibold uppercase tracking-wider'
+/** A button of the line's toolbar. */
+const TOOL = 'btn-secondary h-8 px-3 py-0 text-xs font-medium'
+
+/**
+ * A figure of the line's summary: a caption over a boxed value, as tall as
+ * the fields beside it. `strong` for the two that must agree; `bar` for how
+ * much of what was received the packages hold.
+ */
+function Tile({
+  label,
+  value,
+  unit,
+  tone = 'plain',
+  strong,
+  bar,
+}: {
+  label: string
+  value: string
+  unit: string
+  tone?: 'plain' | 'good' | 'warn' | 'bad'
+  strong?: boolean
+  bar?: { pct: number; over: boolean }
+}) {
+  const box = {
+    plain: 'border-border bg-secondary/50 text-foreground',
+    good: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
+    warn: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400',
+    bad: 'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400',
+  }[tone]
   return (
     <div className="min-w-0">
-      <div className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">{label}</div>
-      <div className={`mt-0.5 truncate text-sm font-semibold tabular-nums ${tone ?? 'text-foreground'}`}>{children}</div>
+      <span className={CAPTION}>{label}</span>
+      <div className={`relative mt-1 flex h-9 items-center overflow-hidden rounded-lg border px-3 ${box}`}>
+        <span className="flex min-w-0 items-baseline gap-1 truncate">
+          <span className={`tabular-nums ${strong ? 'text-base font-bold' : 'text-sm font-semibold'}`}>{value}</span>
+          <span className="text-xs font-medium opacity-70">{unit}</span>
+        </span>
+        {bar && (
+          <span className="bg-border/70 absolute inset-x-0 bottom-0 h-[3px]" aria-hidden>
+            <span className={`block h-full ${bar.over ? 'bg-red-500' : 'bg-teal-500'}`} style={{ width: `${Math.min(100, Math.max(0, bar.pct))}%` }} />
+          </span>
+        )}
+      </div>
     </div>
   )
 }
@@ -192,13 +231,32 @@ export function LotConfigEditor({
   const one = packWord(pack?.name, 1)
   const many = packWord(pack?.name, 2)
   const Cap = one.charAt(0).toUpperCase() + one.slice(1)
-  const Many = many.charAt(0).toUpperCase() + many.slice(1)
   /** R for Roll, B for Box: the package's mark beside its place. */
   const mark = (pack?.name ?? 'P').trim().charAt(0).toUpperCase() || 'P'
   const s = lotSummary(lot)
   const remaining = round3(received - s.total)
   const complete = !!pack && s.count > 0 && s.blank === 0 && remaining === 0
   const room = MAX_PACKS - lot.rolls.length
+
+  // The rows use the line's width rather than a scroll box: as many blocks of
+  // rows side by side as the width takes (each keeps its columns readable),
+  // filled down the first before the next is begun, as a sheet's columns are read.
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const [cols, setCols] = useState(1)
+  useEffect(() => {
+    const el = bodyRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(([e]) => {
+      const w = e.contentRect.width
+      setCols(w >= 1320 ? 3 : w >= 760 ? 2 : 1)
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const n = lot.rolls.length
+  const perBlock = Math.max(1, Math.ceil(n / cols), Math.min(n, 4))
+  const blocks: number[][] = []
+  for (let i = 0; i < n; i += perBlock) blocks.push(Array.from({ length: Math.min(perBlock, n - i) }, (_, j) => i + j))
 
   const setRolls = (rolls: LotRoll[]) => onChange({ rolls })
   const setQty = (k: number, meters: string) => setRolls(lot.rolls.map((r, i) => (i === k ? { ...r, meters } : r)))
@@ -251,35 +309,43 @@ export function LotConfigEditor({
       </span>
     )
 
+  const field = 'form-input mt-1 h-9 px-3 py-0 text-sm'
+  const remainingTone = remaining < -0.0005 ? 'bad' : remaining > 0.0005 ? 'warn' : s.total > 0 ? 'good' : 'plain'
+
   return (
-    <div className="border-border overflow-hidden rounded-lg border">
-      {/* Which line, its lot, and whether it is ready for QC. */}
-      <div className="border-border bg-secondary/40 flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2">
-        <span className="text-muted-foreground w-8 shrink-0 text-xs tabular-nums">{no}</span>
-        <span className="text-foreground min-w-0 flex-1 truncate text-sm font-medium" title={title}>
+    <div className="border-border bg-card overflow-hidden rounded-lg border">
+      {/* Which line, where it stands, and whether it is ready for QC. */}
+      <div className="border-border bg-secondary/40 flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2.5">
+        <span className="text-muted-foreground w-6 shrink-0 text-xs font-medium tabular-nums">{no}</span>
+        <span className="text-foreground min-w-0 flex-1 truncate text-sm font-semibold" title={title}>
           {title}
         </span>
-        {lot.lotNumber ? (
-          <span className="text-muted-foreground text-xs">
-            Lot <span className="text-foreground font-mono font-semibold">{lot.lotNumber}</span>
-          </span>
-        ) : (
-          <span className="text-muted-foreground text-xs italic" title="The lot number and each roll's key are given when the receipt is first saved">
-            Lot no. given on save
-          </span>
-        )}
+        {!complete && <span className="text-xs font-medium">{status}</span>}
         <span className={complete ? 'badge-success' : 'badge-neutral'}>{complete ? 'Complete' : 'Draft'}</span>
       </div>
 
-      <div className="space-y-2.5 px-3 py-2.5">
-        {/* What it came in, and the figures that must agree. */}
-        <div className="grid grid-cols-2 items-end gap-x-4 gap-y-2 sm:grid-cols-[minmax(9rem,11rem)_repeat(4,minmax(0,1fr))]">
-          <label className="col-span-2 block sm:col-span-1">
-            <span className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">
+      <div ref={bodyRef} className="space-y-3 p-4">
+        {/* Its lot and packing, and the figures that must agree: one grid, every box the same height. */}
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+          {/* The material's lot: the server's, never typed. */}
+          <label className="min-w-0">
+            <span className={CAPTION}>Lot no.</span>
+            <input
+              readOnly
+              tabIndex={-1}
+              className={`${field} cursor-default border-dashed bg-transparent font-mono text-[13px] font-semibold placeholder:font-sans placeholder:font-normal placeholder:italic focus:ring-0`}
+              value={lot.lotNumber}
+              placeholder="Given on save"
+              title={lot.lotNumber ? `This material's lot; every ${one} under it carries it in its key` : `The lot number and each ${one}'s key are given when the receipt is first saved`}
+              aria-label={`Lot no., line ${no}`}
+            />
+          </label>
+          <label className="min-w-0">
+            <span className={CAPTION}>
               Packed in <span className="text-red-400">*</span>
             </span>
             <SmartSelect
-              className="form-input mt-0.5 h-8 text-[13px]"
+              className={field}
               value={packUomId}
               onChange={(ev) => onChange({ packUomId: ev.target.value })}
               aria-label={`Packed in, line ${no}`}
@@ -294,14 +360,11 @@ export function LotConfigEditor({
               ))}
             </SmartSelect>
           </label>
-          <Fig label="Received">
-            {fmt(received)} <span className="text-muted-foreground text-xs font-normal">{unit}</span>
-          </Fig>
-          <label className="block min-w-0">
-            <span className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">Number of {many}</span>
+          <label className="min-w-0">
+            <span className={CAPTION}>Number of {many}</span>
             <StepInput
-              className="form-input mt-0.5 h-8 w-full max-w-[6.5rem] px-2 text-right text-[13px] tabular-nums"
-              value={lot.rolls.length ? String(lot.rolls.length) : ''}
+              className={`${field} text-right tabular-nums`}
+              value={n ? String(n) : ''}
               onValueChange={(v) => resize(num(v))}
               onKeyDown={onEnter(() => undefined)}
               max={MAX_PACKS}
@@ -309,50 +372,55 @@ export function LotConfigEditor({
               aria-label={`Number of ${many}, line ${no}`}
             />
           </label>
-          <Fig label="Allocated">
-            {fmt(s.total)} <span className="text-muted-foreground text-xs font-normal">{unit}</span>
-          </Fig>
-          <Fig label="Remaining" tone={remaining === 0 ? 'text-emerald-600 dark:text-emerald-400' : remaining < 0 ? 'text-red-500' : 'text-amber-600 dark:text-amber-400'}>
-            {fmt(remaining)} <span className="text-muted-foreground text-xs font-normal">{unit}</span>
-          </Fig>
+          <Tile label="Received" value={fmt(received)} unit={unit} />
+          <Tile
+            label="Allocated"
+            value={fmt(s.total)}
+            unit={unit}
+            strong
+            bar={{ pct: received > 0 ? (s.total / received) * 100 : 0, over: s.total - received > 0.0005 }}
+          />
+          <Tile label="Remaining" value={fmt(remaining)} unit={unit} strong tone={remainingTone} />
         </div>
 
-        {/* For many at once. */}
-        <div className="border-border/60 bg-secondary/20 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border px-2.5 py-1.5 text-xs">
+        {/* For many at once, and one more: one bar, its add button always at the end. */}
+        <div className="border-border bg-secondary/30 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-2.5 py-2 text-xs">
           <button
             type="button"
-            className="btn-secondary h-7 px-2.5 text-xs"
-            disabled={!lot.rolls.length || !(received > 0)}
+            className={TOOL}
+            disabled={!n || !(received > 0)}
             onClick={split}
-            title={lot.rolls.length ? `Shares ${fmt(received)} ${unit} over the ${lot.rolls.length} ${packWord(pack?.name, lot.rolls.length)}; what does not divide goes to the first ones` : `Give the number of ${many} first`}
+            title={n ? `Shares ${fmt(received)} ${unit} over the ${n} ${packWord(pack?.name, n)}; what does not divide goes to the first ones` : `Give the number of ${many} first`}
           >
             Split received evenly
           </button>
+          <span className="bg-border hidden h-5 w-px sm:block" aria-hidden />
           <span className="flex items-center gap-1.5">
-            <span className="text-muted-foreground">Same in each</span>
+            <span className="text-muted-foreground font-medium">Same in each</span>
             <StepInput
               decimals={places > 0}
-              className="form-input h-7 w-20 px-2 text-right text-xs tabular-nums"
+              className="form-input h-8 w-24 px-2.5 py-0 text-right text-[13px] tabular-nums"
               value={same}
               onValueChange={setSame}
-              onKeyDown={onEnter(() => num(same) > 0 && lot.rolls.length && setRolls(lot.rolls.map((r) => ({ ...r, meters: same }))))}
+              onKeyDown={onEnter(() => num(same) > 0 && n && setRolls(lot.rolls.map((r) => ({ ...r, meters: same }))))}
               placeholder={unit}
               aria-label={`Quantity for every ${one}, line ${no}`}
             />
             <button
               type="button"
-              className="btn-secondary h-7 px-2.5 text-xs"
-              disabled={!(num(same) > 0) || !lot.rolls.length}
+              className={TOOL}
+              disabled={!(num(same) > 0) || !n}
               onClick={() => setRolls(lot.rolls.map((r) => ({ ...r, meters: same })))}
               title={`Puts it in every ${one}`}
             >
               Apply
             </button>
           </span>
+          <span className="bg-border hidden h-5 w-px sm:block" aria-hidden />
           <span className="flex items-center gap-1.5">
-            <span className="text-muted-foreground">Add</span>
+            <span className="text-muted-foreground font-medium">Add</span>
             <StepInput
-              className="form-input h-7 w-14 px-2 text-right text-xs tabular-nums"
+              className="form-input h-8 w-16 px-2.5 py-0 text-right text-[13px] tabular-nums"
               value={addCount}
               onValueChange={setAddCount}
               onKeyDown={onEnter(addMany)}
@@ -363,94 +431,101 @@ export function LotConfigEditor({
             <span className="text-muted-foreground">×</span>
             <StepInput
               decimals={places > 0}
-              className="form-input h-7 w-20 px-2 text-right text-xs tabular-nums"
+              className="form-input h-8 w-24 px-2.5 py-0 text-right text-[13px] tabular-nums"
               value={addEach}
               onValueChange={setAddEach}
               onKeyDown={onEnter(addMany)}
               placeholder={unit}
               aria-label={`${unit || 'Quantity'} in each ${one} added, line ${no}`}
             />
-            <button type="button" className="btn-secondary h-7 px-2.5 text-xs" disabled={!(num(addCount) >= 1) || room <= 0} onClick={addMany}>
+            <button type="button" className={TOOL} disabled={!(num(addCount) >= 1) || room <= 0} onClick={addMany}>
               Add {many}
             </button>
           </span>
-        </div>
-
-        {/* A row per package. */}
-        {lot.rolls.length > 0 && (
-          <div ref={tableRef} className="border-border max-h-72 overflow-auto rounded-md border">
-            <table className="w-full text-[13px]">
-              <thead className="bg-secondary sticky top-0 z-[1]">
-                <tr className="text-muted-foreground text-left text-[10px] font-semibold uppercase tracking-wider">
-                  <th className="w-20 px-2.5 py-1.5">{Cap}</th>
-                  <th className="w-36 px-2.5 py-1.5 text-right">Qty ({unit || '—'})</th>
-                  <th className="px-2.5 py-1.5">Unique key</th>
-                  <th className="w-9 px-1 py-1.5">
-                    <span className="sr-only">Remove</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-border/60 divide-y">
-                {lot.rolls.map((r, k) => (
-                  <tr key={r.key} className="hover:bg-secondary/30">
-                    <td className="text-muted-foreground px-2.5 py-1 font-mono text-xs tabular-nums" title={r.barcode ? `Customer's barcode ${r.barcode}` : undefined}>
-                      {mark}-{String(k + 1).padStart(2, '0')}
-                      {r.barcode && <span className="text-primary ml-1 align-super text-[9px]">●</span>}
-                    </td>
-                    <td className="px-2.5 py-1">
-                      <StepInput
-                        decimals={places > 0}
-                        data-roll={k}
-                        className="form-input ml-auto block h-7 w-full max-w-[8rem] px-2 text-right text-[13px] tabular-nums"
-                        value={r.meters}
-                        onValueChange={(v) => setQty(k, v)}
-                        onKeyDown={nextOnEnter(k)}
-                        placeholder="0"
-                        aria-label={`${Cap} ${k + 1}, ${unit || 'quantity'}, line ${no}`}
-                      />
-                    </td>
-                    <td className="px-2.5 py-1">
-                      {r.rollKey ? (
-                        <span className="text-foreground font-mono text-xs">{r.rollKey}</span>
-                      ) : (
-                        <span className="text-muted-foreground text-xs italic">given on save</span>
-                      )}
-                    </td>
-                    <td className="px-1 py-1 text-center">
-                      <button
-                        type="button"
-                        className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
-                        onClick={() => removeRoll(k)}
-                        aria-label={`Remove ${one} ${k + 1}, line ${no}`}
-                        title={r.rollKey ? `Remove this ${one}. Its key ${r.rollKey} is not given to another.` : `Remove this ${one}`}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           <button
             type="button"
-            className="text-primary inline-flex items-center gap-1 font-medium hover:underline disabled:opacity-50"
+            className={`${TOOL} text-primary ml-auto inline-flex items-center gap-1`}
             disabled={room <= 0}
             onClick={() => setRolls([...lot.rolls, emptyRoll()])}
           >
-            <Plus size={13} /> Add {one}
+            <Plus size={14} /> Add {one}
           </button>
-          <span className="text-muted-foreground ml-auto">
-            {Many} {s.count} · Total allocated{' '}
-            <span className="text-foreground font-semibold tabular-nums">
-              {fmt(s.total)} / {fmt(received)} {unit}
-            </span>{' '}
-            · {status}
-          </span>
         </div>
+
+        {/* A row per package, in blocks side by side across the width. */}
+        {n === 0 ? (
+          <div className="border-border text-muted-foreground rounded-lg border border-dashed py-6 text-center text-xs">
+            No {many} yet. Give the number of {many} above, or add one.
+          </div>
+        ) : (
+          <div ref={tableRef} className="grid items-start gap-3" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+            {blocks.map((block) => (
+              <div key={block[0]} className="border-border overflow-hidden rounded-lg border">
+                <table className="w-full table-fixed text-[13px]">
+                  <colgroup>
+                    <col className="w-16" />
+                    <col className="w-44" />
+                    <col />
+                    <col className="w-12" />
+                  </colgroup>
+                  <thead className="bg-secondary/70 border-border border-b">
+                    <tr className="text-muted-foreground text-left text-[10px] font-semibold uppercase tracking-wider">
+                      <th className="px-3 py-2">{Cap}</th>
+                      <th className="px-3 py-2 text-right">Qty ({unit || '—'})</th>
+                      <th className="px-3 py-2">Unique key</th>
+                      <th className="py-2">
+                        <span className="sr-only">Remove</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-border/60 divide-y">
+                    {block.map((k) => {
+                      const r = lot.rolls[k]
+                      return (
+                        <tr key={r.key} className="hover:bg-secondary/40 transition-colors">
+                          <td className="text-muted-foreground px-3 py-1.5 font-mono text-xs tabular-nums" title={r.barcode ? `Customer's barcode ${r.barcode}` : undefined}>
+                            {mark}-{String(k + 1).padStart(2, '0')}
+                            {r.barcode && <span className="text-primary ml-1 align-super text-[9px]">●</span>}
+                          </td>
+                          <td className="px-3 py-1.5">
+                            <StepInput
+                              decimals={places > 0}
+                              data-roll={k}
+                              className="form-input h-8 w-full px-2.5 py-0 text-right text-[13px] font-medium tabular-nums"
+                              value={r.meters}
+                              onValueChange={(v) => setQty(k, v)}
+                              onKeyDown={nextOnEnter(k)}
+                              placeholder="0"
+                              aria-label={`${Cap} ${k + 1}, ${unit || 'quantity'}, line ${no}`}
+                            />
+                          </td>
+                          <td className="truncate px-3 py-1.5" title={r.rollKey || undefined}>
+                            {r.rollKey ? (
+                              <span className="text-foreground font-mono text-xs">{r.rollKey}</span>
+                            ) : (
+                              <span className="text-muted-foreground text-xs italic">given on save</span>
+                            )}
+                          </td>
+                          <td className="py-1.5 pr-2 text-right">
+                            <button
+                              type="button"
+                              className="btn-ghost text-muted-foreground inline-flex rounded-md p-1.5 hover:bg-red-500/10 hover:text-red-500"
+                              onClick={() => removeRoll(k)}
+                              aria-label={`Remove ${one} ${k + 1}, line ${no}`}
+                              title={r.rollKey ? `Remove this ${one}. Its key ${r.rollKey} is not given to another.` : `Remove this ${one}`}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )
