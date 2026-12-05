@@ -33,6 +33,8 @@ const lineSchema = z.object({
    * way, so it is parsed and then discarded where the lines are built.
    */
   rejectedQty: qty.optional(),
+  // Still accepted from an older client, and ignored: every lot is numbered
+  // by the server (lib/lotNumber), never typed.
   batchNumber: z.string().max(50).optional().nullable(),
   // How it came packed: 5 bundles of 100 — each package's quantity, in order.
   // One sticker is made for each.

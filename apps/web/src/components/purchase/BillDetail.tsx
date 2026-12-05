@@ -425,7 +425,7 @@ export function BillDetailDialog({ bill, onClose }: { bill: PurchaseBill; onClos
                     {
                       label: 'Items',
                       value: String(bill.lines?.length ?? 0),
-                      color: 'text-teal-400',
+                      color: 'teal-ink',
                     },
                   ]),
               {
@@ -452,7 +452,7 @@ export function BillDetailDialog({ bill, onClose }: { bill: PurchaseBill; onClos
               <Field
                 label="Bill no. (the supplier's)"
                 value={
-                  <span className="font-mono text-teal-400">
+                  <span className="font-mono teal-ink">
                     {bill.supplierInvoiceNo || bill.billNumber}
                   </span>
                 }
@@ -664,7 +664,7 @@ export function BillDetailDialog({ bill, onClose }: { bill: PurchaseBill; onClos
                     <tbody>
                       {payments.map((p) => (
                         <tr key={p.id} className="border-border/50 border-b last:border-0">
-                          <td className="py-2 pr-3 font-mono text-teal-400">{p.paymentNumber}</td>
+                          <td className="py-2 pr-3 font-mono teal-ink">{p.paymentNumber}</td>
                           <td className="text-muted-foreground py-2 pr-3">
                             {formatDate(p.paymentDate)}
                           </td>

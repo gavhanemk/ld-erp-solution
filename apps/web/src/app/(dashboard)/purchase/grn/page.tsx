@@ -88,6 +88,8 @@ interface ReceiptLine {
 interface Receipt {
   id: string
   grnNumber: string
+  /** The receipt's own lot, P001-G004-L004-26-27; each material's is on its line. */
+  lotNo?: string | null
   grnDate: string
   vehicleNo: string | null
   status: 'DRAFT' | 'QC_PENDING' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED'
@@ -309,8 +311,10 @@ interface ReceiptColumn {
 }
 
 const RECEIPT_COLUMNS: ReceiptColumn[] = [
-  { key: 'number', label: 'GRN', locked: true, cellClass: 'whitespace-nowrap' },
+  { key: 'number', label: 'GRN No.', locked: true, cellClass: 'whitespace-nowrap' },
   { key: 'against', label: 'PO no.', cellClass: 'whitespace-nowrap' },
+  // Each row of the receipt is a lot of its own (P001-G004-L004-26-27).
+  { key: 'lot', label: 'Lot No.', cellClass: 'whitespace-nowrap' },
   { key: 'supplier', label: 'Supplier', locked: true },
   { key: 'challanNo', label: 'Challan no.', cellClass: 'text-xs whitespace-nowrap' },
   { key: 'challanDate', label: 'Challan date', cellClass: 'text-xs whitespace-nowrap' },
@@ -338,15 +342,24 @@ const RECEIPT_COLUMNS: ReceiptColumn[] = [
     numeric: true,
     cellClass: 'text-right text-sm tabular-nums',
   },
-  { key: 'status', label: 'Status', locked: true },
+  { key: 'status', label: 'Status', locked: true, cellClass: 'whitespace-nowrap' },
   { key: 'billing', label: 'Billing', cellClass: 'whitespace-nowrap' },
   { key: 'files', label: 'Files', cellClass: 'whitespace-nowrap' },
 ]
 
+/**
+ * Kept in view at the right edge, beside Actions, however far the table is
+ * scrolled sideways: what a receipt's state is, and what is left to do on it.
+ * They are the last columns, so they stay together.
+ */
+const RECEIPT_FROZEN = new Set(['status', 'billing', 'files'])
+
 /** The picker only offers what can actually be turned off. */
 const RECEIPT_TOGGLEABLE = RECEIPT_COLUMNS.filter((c) => !c.locked)
 const RECEIPT_DEFAULT_COLS = RECEIPT_TOGGLEABLE.map((c) => c.key)
-const RECEIPT_COLUMNS_STORAGE_KEY = 'grn-receipts-columns-v1'
+const RECEIPT_COLUMNS_STORAGE_KEY = 'grn-receipts-columns-v2'
+/** A choice saved before the Lot No. column existed: kept, with Lot No. turned on. */
+const RECEIPT_COLUMNS_V1_KEY = 'grn-receipts-columns-v1'
 
 /**
  * Kept as the 50 this screen already asked for, rather than the user's rows-per-page
@@ -441,7 +454,10 @@ export default function GoodsReceiptPage() {
 
   useEffect(() => {
     try {
-      const saved = window.localStorage.getItem(RECEIPT_COLUMNS_STORAGE_KEY)
+      const v1 = window.localStorage.getItem(RECEIPT_COLUMNS_V1_KEY)
+      const saved =
+        window.localStorage.getItem(RECEIPT_COLUMNS_STORAGE_KEY) ??
+        (v1 ? JSON.stringify([...(JSON.parse(v1) as string[]), 'lot']) : null)
       if (!saved) return
       const known = new Set(RECEIPT_DEFAULT_COLS)
       const kept = (JSON.parse(saved) as string[]).filter((k) => known.has(k))
@@ -475,6 +491,52 @@ export default function GoodsReceiptPage() {
   }
 
   const shownReceiptCols = RECEIPT_COLUMNS.filter((c) => c.locked || visibleCols.has(c.key))
+
+  /*
+   * Status, Billing and Files pinned beside Actions (RECEIPT_FROZEN).
+   *
+   * Each one's `right` is the width of everything pinned to its right,
+   * measured off the header row, not guessed: a receipt whose status reads
+   * "Waiting for checking" is wider than one that reads "Received", and a
+   * fixed offset would slide one column under the next. Measured again
+   * whenever one of those header cells changes size or a column is turned
+   * on or off.
+   */
+  const frozenCols = shownReceiptCols.filter((c) => RECEIPT_FROZEN.has(c.key))
+  const frozenKeys = frozenCols.map((c) => c.key).join(',')
+  const receiptHeadRow = useRef<HTMLTableRowElement | null>(null)
+  const [frozenRight, setFrozenRight] = useState<Record<string, number>>({})
+  const measureFrozen = useCallback(() => {
+    const cells = receiptHeadRow.current
+      ? [...receiptHeadRow.current.querySelectorAll<HTMLElement>('[data-frozen]')]
+      : []
+    const next: Record<string, number> = {}
+    let right = 0
+    for (const el of cells.reverse()) {
+      next[el.dataset.frozen!] = right
+      right += el.offsetWidth
+    }
+    setFrozenRight((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+  }, [])
+  const frozenObserver = useRef<ResizeObserver | null>(null)
+  const frozenHead = useCallback(
+    (el: HTMLElement | null) => {
+      if (!el) return
+      frozenObserver.current ??= new ResizeObserver(() => measureFrozen())
+      frozenObserver.current.observe(el)
+    },
+    [measureFrozen]
+  )
+  useEffect(() => measureFrozen(), [measureFrozen, frozenKeys])
+  useEffect(() => () => frozenObserver.current?.disconnect(), [])
+  /** A pinned cell's classes and offset: the first of them draws the dividing line. */
+  const frozenCell = (key: string, bg: 'bg-secondary' | 'bg-card') =>
+    RECEIPT_FROZEN.has(key)
+      ? {
+          className: `${bg} sticky z-10${key === frozenCols[0]?.key ? ' border-border border-l' : ''}`,
+          style: { right: frozenRight[key] ?? 0 },
+        }
+      : null
 
   /*
    * The suppliers that actually appear on this screen.
@@ -1146,23 +1208,18 @@ export default function GoodsReceiptPage() {
   ) => {
     switch (key) {
       case 'number':
+        // A missed check used to be repeated under the number so it was seen
+        // without scrolling; Status is now pinned in view, so it is said there.
         return (
-          <span className="inline-flex flex-col items-start gap-1">
-            <a
-              href={`/print/goods-receipt/${grn.id}`}
-              target="_blank"
-              rel="noreferrer"
-              className="font-mono text-xs text-teal-400 hover:underline"
-              title={`Open the printed sheet for ${grn.grnNumber}`}
-            >
-              {grn.grnNumber}
-            </a>
-            {/* Also under the number, not only in the Status column far to
-              the right — a missed check has to be seen without scrolling. */}
-            {!grn.qc && grn.status !== 'CANCELLED' && (
-              <QcBadge grn={grn} onCheck={setQcGrnId} />
-            )}
-          </span>
+          <a
+            href={`/print/goods-receipt/${grn.id}`}
+            target="_blank"
+            rel="noreferrer"
+            className="font-mono text-xs teal-ink hover:underline"
+            title={`Open the printed sheet for ${grn.grnNumber}`}
+          >
+            {grn.grnNumber}
+          </a>
         )
       case 'against':
         return (
@@ -1170,11 +1227,20 @@ export default function GoodsReceiptPage() {
             href={`/print/purchase-order/${grn.po.id}`}
             target="_blank"
             rel="noreferrer"
-            className="font-mono text-xs text-teal-400 hover:underline"
+            className="font-mono text-xs teal-ink hover:underline"
             title="Open this order's PDF"
           >
             {grn.po.poNumber}
           </a>
+        )
+      case 'lot':
+        // The receipt's own lot, one line, so every row stays one row high.
+        // Each material's lot under it (…-L004-01-…) is in its own column in
+        // "What arrived". Every receipt has one since the 5 Dec 2026 backfill.
+        return grn.lotNo ? (
+          <span className="whitespace-nowrap font-mono text-xs">{grn.lotNo}</span>
+        ) : (
+          <span className="text-muted-foreground">—</span>
         )
       case 'supplier':
         return <div className="max-w-[15rem] truncate text-sm">{grn.po.supplier?.name ?? '—'}</div>
@@ -1221,9 +1287,10 @@ export default function GoodsReceiptPage() {
           <span className="text-muted-foreground">—</span>
         )
       case 'status':
+        // On one line: two badges stacked made every row twice as tall.
         return (
-          <span className="inline-flex flex-wrap items-center gap-1">
-            <span className={s.cls}>{s.label}</span>
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className={`${s.cls} whitespace-nowrap`}>{s.label}</span>
             <QcBadge grn={grn} onCheck={setQcGrnId} />
           </span>
         )
@@ -1302,8 +1369,8 @@ export default function GoodsReceiptPage() {
         </div>
       )}
       {message && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3">
-          <p className="text-sm text-emerald-400">{message}</p>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3">
+          <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">{message}</p>
           {billNow?.message === message && (
             <Link
               href={`/purchase/bills?fromGrn=${billNow.grnId}`}
@@ -1560,7 +1627,7 @@ export default function GoodsReceiptPage() {
                                 href={`/print/purchase-order/${po.id}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="font-mono text-xs font-semibold text-teal-400 hover:underline"
+                                className="font-mono text-xs teal-ink hover:underline"
                                 title="Open this order's PDF"
                               >
                                 {po.poNumber}
@@ -1826,7 +1893,7 @@ export default function GoodsReceiptPage() {
                                     href={`/print/purchase-order/${po.id}`}
                                     target="_blank"
                                     rel="noreferrer"
-                                    className="font-mono text-xs font-semibold text-teal-400 hover:underline"
+                                    className="font-mono text-xs teal-ink hover:underline"
                                     title="Open this order's PDF"
                                   >
                                     {po.poNumber}
@@ -2171,7 +2238,7 @@ export default function GoodsReceiptPage() {
                                 href={`/print/goods-receipt/${grn.id}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="font-mono text-xs font-semibold text-teal-400 hover:underline"
+                                className="font-mono text-xs teal-ink hover:underline"
                                 title={`Open the printed sheet for ${grn.grnNumber}`}
                               >
                                 {grn.grnNumber}
@@ -2216,12 +2283,14 @@ export default function GoodsReceiptPage() {
                               href={`/print/purchase-order/${grn.po.id}`}
                               target="_blank"
                               rel="noreferrer"
-                              className="font-mono text-teal-400 hover:underline"
+                              className="font-mono teal-ink hover:underline"
                               title="Open this order's PDF"
                             >
                               {grn.po.poNumber}
                             </a>
                           </dd>
+                          <dt className="text-muted-foreground">Lot No.</dt>
+                          <dd className="min-w-0">{receiptCell('lot', grn, s, t)}</dd>
                           <dt className="text-muted-foreground">Items</dt>
                           {(() => {
                             const p = itemsPreview(grn.lines.map((l) => nameWithShade(l.item)))
@@ -2294,6 +2363,11 @@ export default function GoodsReceiptPage() {
                                   <span className="font-mono">{l.item.code}</span>
                                   {l.warehouse?.name && <> · {l.warehouse.name}</>}
                                 </p>
+                                {l.batchNumber && (
+                                  <p className="text-muted-foreground mt-0.5 truncate text-[10px]">
+                                    Lot <span className="text-foreground font-mono">{l.batchNumber}</span>
+                                  </p>
+                                )}
                                 <div className="mt-2 grid grid-cols-4 gap-2 text-xs">
                                   {[
                                     ['Ordered', Number(l.orderedQty ?? 0)],
@@ -2325,21 +2399,32 @@ export default function GoodsReceiptPage() {
                     header so reaching it never means scrolling past fifty
                     rows first. What actually shows is the Columns button's
                     job, not the window's. */}
-                  <ScrollableTable>
+                  {/* A size container, so "What arrived" can be exactly as
+                    wide as the list on screen (100cqw). */}
+                  <ScrollableTable className="[container-type:inline-size]">
                     <table className="data-table min-w-full">
                       <thead>
-                        <tr className="bg-secondary">
+                        <tr className="bg-secondary" ref={receiptHeadRow}>
                           <th style={{ width: 30 }} />
-                          {shownReceiptCols.map((c) => (
-                            <th
-                              key={c.key}
-                              className="whitespace-nowrap"
-                              style={c.numeric ? { textAlign: 'right' } : undefined}
-                            >
-                              {c.label}
-                            </th>
-                          ))}
-                          <th className="border-border bg-secondary sticky right-0 z-10 border-l" />
+                          {shownReceiptCols.map((c) => {
+                            const pin = frozenCell(c.key, 'bg-secondary')
+                            return (
+                              <th
+                                key={c.key}
+                                ref={pin ? frozenHead : undefined}
+                                data-frozen={pin ? c.key : undefined}
+                                className={`whitespace-nowrap${pin ? ` ${pin.className}` : ''}`}
+                                style={{ ...(c.numeric ? { textAlign: 'right' as const } : {}), ...pin?.style }}
+                              >
+                                {c.label}
+                              </th>
+                            )
+                          })}
+                          <th
+                            ref={frozenHead}
+                            data-frozen="actions"
+                            className="border-border bg-secondary sticky right-0 z-10 border-l"
+                          />
                         </tr>
                       </thead>
                       <tbody>
@@ -2365,11 +2450,18 @@ export default function GoodsReceiptPage() {
                                     )}
                                   </button>
                                 </td>
-                                {shownReceiptCols.map((c) => (
-                                  <td key={c.key} className={c.cellClass}>
-                                    {receiptCell(c.key, grn, s, t)}
-                                  </td>
-                                ))}
+                                {shownReceiptCols.map((c) => {
+                                  const pin = frozenCell(c.key, 'bg-card')
+                                  return (
+                                    <td
+                                      key={c.key}
+                                      className={[c.cellClass, pin?.className].filter(Boolean).join(' ') || undefined}
+                                      style={pin?.style}
+                                    >
+                                      {receiptCell(c.key, grn, s, t)}
+                                    </td>
+                                  )
+                                })}
                                 <td className="border-border bg-card sticky right-0 z-10 whitespace-nowrap border-l text-right">
                                   <div className="flex items-center justify-end gap-1.5">
                                     {/* The old ERP puts Add Bill From GRN on the
@@ -2403,87 +2495,51 @@ export default function GoodsReceiptPage() {
 
                               {expanded && (
                                 <tr>
-                                  {/* Stops at the last data column — Files — rather
-                                    than running under Actions as well.
-
-                                    Actions is a sticky column pinned to the right
-                                    edge, and a panel spreading beneath it put the
-                                    detail of one receipt under the buttons of the row
-                                    above it. The blank cell below keeps that column's
-                                    own background and left border unbroken down the
-                                    expanded row, so the column reads as continuous
-                                    instead of as a hole. */}
-                                  <td
-                                    colSpan={shownReceiptCols.length + 1}
-                                    className="bg-secondary/40 !px-2 !pb-2 !pt-0"
-                                  >
-                                    {/* The cell's own width, which is now the data
-                                      columns and nothing else.
-
-                                      It used to be pinned to `100cqw` — the width
-                                      actually on screen — because the cell spanned
-                                      every column including the sticky Actions one
-                                      and grew with the sideways scroll. Capping it
-                                      there was tried again here and is worse than it
-                                      looks: the sub-table has nine columns of its
-                                      own, and squeezing them into the visible width
-                                      puts the last two underneath the sticky Actions
-                                      cell, where they cannot be scrolled into view at
-                                      all. Following the cell instead, the panel is as
-                                      wide as the columns it belongs to; when those
-                                      scroll, it scrolls with them like every other
-                                      row on the screen. */}
-                                    <div className="w-full">
+                                  {/* One cell across every column, the pinned ones
+                                    included, holding a panel exactly as wide as the
+                                    list on screen (100cqw of the scroll box) and
+                                    held at its left edge (sticky). So it fills the
+                                    whole width, with nothing left blank under Status
+                                    to Actions and nothing hidden beneath them, and it
+                                    stays put when the list is scrolled sideways. This
+                                    row has no pinned cells of its own, so nothing
+                                    sits on top of it. A panel wider than the screen
+                                    scrolls inside itself. */}
+                                  <td colSpan={shownReceiptCols.length + 2} className="bg-secondary/40 !p-0">
+                                    <div className="sticky left-0 px-2 pb-2" style={{ width: '100cqw' }}>
                                       <RowPanel
                                         icon={FileText}
                                         title="What arrived"
                                         note={`${grn.lines.length} ${
                                           grn.lines.length === 1 ? 'line' : 'lines'
-                                        } on ${grn.grnNumber}`}
+                                        } on ${grn.grnNumber}${grn.lotNo ? ` · lot ${grn.lotNo}` : ''}`}
                                       >
-                                        {/* Full width, with the share of it each column
-                                      gets written down.
+                                        {/* A sheet: one fact per column, ruled like a
+                                      spreadsheet, every cell one line high. The
+                                      material's lot has its own column instead of
+                                      riding under the item's name, and the unit its
+                                      own, so the four quantity columns hold bare
+                                      figures that line up under their headings.
 
-                                      This table used to size to its own content, to
-                                      avoid the other failure: stretch nine columns to
-                                      fill a wide card with no instructions and the
-                                      browser hands the slack out between all of them,
-                                      so every figure drifts away from its heading.
-                                      Sizing to content cured that but moved the whole
-                                      surplus to one place — about two fifths of the
-                                      card left blank down the right, which is what it
-                                      looked like and what it was.
-
-                                      Neither is necessary once the widths are stated.
-                                      `table-fixed` makes this colgroup the only vote,
-                                      the percentages add to 100, and the item gets the
-                                      quarter it needs while the figures keep the narrow
-                                      columns that hold them under their own headings.
-
-                                      The `[&_th]`/`[&_td]` padding overrides went with
-                                      it: they existed to stop content-sized columns
-                                      touching, and `.subtable`'s own padding is tuned
-                                      for exactly this — a table that fills its row.
-
-                                      Matches the Waiting tab's panel above, which has
-                                      been `w-full table-fixed` all along. */}
-                                        <table className="subtable w-full table-fixed">
-                                          <colgroup>
-                                            <col style={{ width: '25%' }} />
-                                            <col style={{ width: '6%' }} />
-                                            <col style={{ width: '14%' }} />
-                                            <col style={{ width: '8%' }} />
-                                            <col style={{ width: '8%' }} />
-                                            <col style={{ width: '8%' }} />
-                                            <col style={{ width: '9%' }} />
-                                            <col style={{ width: '10%' }} />
-                                            <col style={{ width: '12%' }} />
-                                          </colgroup>
+                                      Columns size to what they hold, and the space
+                                      left over is shared out, so a lot number, an
+                                      item name or a store is never cut short on a
+                                      wide screen; fixed shares cut them whichever
+                                      way they were set, since names and lots vary in
+                                      length. Only the free-text columns have a
+                                      ceiling (cut with "…", whole on hover). On a
+                                      narrow screen the panel scrolls sideways. */}
+                                        <table className="subtable subtable-grid w-full">
                                           <thead className="sticky top-0 z-10">
                                             <tr>
+                                              <th className="text-right">#</th>
                                               <th>Item</th>
+                                              <th>Variant</th>
+                                              <th>Item code</th>
+                                              <th>Lot No.</th>
                                               <th>HSN</th>
                                               <th>Store</th>
+                                              <th>Unit</th>
                                               <th className="text-right">Ordered</th>
                                               <th className="text-right">Received</th>
                                               <th className="text-right">Rejected</th>
@@ -2493,60 +2549,51 @@ export default function GoodsReceiptPage() {
                                             </tr>
                                           </thead>
                                           <tbody>
-                                            {grn.lines.map((l) => {
-                                              const unit = l.item.uom?.symbol ?? ''
+                                            {grn.lines.map((l, n) => {
+                                              const shade = itemShade(l.item)
+                                              // The values alone ("1630A", "Black · 24L"); the
+                                              // labelled text is the hover.
+                                              const variant = shade
+                                                .split(' · ')
+                                                .map((part) => part.replace(/^[^:]+:\s*/, ''))
+                                                .join(' · ')
+                                              const none = <span className="text-muted-foreground">—</span>
                                               return (
                                                 <tr key={l.id}>
-                                                  <td>
-                                                    <div className="text-foreground">
+                                                  <td className="text-muted-foreground w-px text-right tabular-nums">{n + 1}</td>
+                                                  <td className="text-foreground font-medium">
+                                                    <div className="max-w-[22rem] truncate" title={l.item.name}>
                                                       {l.item.name}
                                                     </div>
-                                                    {itemShade(l.item) && (
-                                                      <div className="text-muted-foreground text-[10px]">
-                                                        {itemShade(l.item)}
-                                                      </div>
-                                                    )}
-                                                    <div className="text-muted-foreground font-mono text-[10px]">
-                                                      {l.item.code}
-                                                      {l.batchNumber
-                                                        ? ` · batch ${l.batchNumber}`
-                                                        : ''}
+                                                  </td>
+                                                  <td>
+                                                    <div className="max-w-[14rem] truncate" title={shade || undefined}>
+                                                      {variant || none}
                                                     </div>
                                                   </td>
-                                                  <td className="font-mono text-xs">
-                                                    {l.item.hsnCode || (
-                                                      <span className="text-muted-foreground">
-                                                        —
-                                                      </span>
-                                                    )}
+                                                  <td className="font-mono">{l.item.code}</td>
+                                                  <td className="text-foreground font-mono">{l.batchNumber || none}</td>
+                                                  <td className="font-mono">{l.item.hsnCode || none}</td>
+                                                  <td>
+                                                    <div className="max-w-[14rem] truncate" title={l.warehouse.name}>
+                                                      {l.warehouse.name}
+                                                    </div>
                                                   </td>
-                                                  <td>{l.warehouse.name}</td>
-                                                  <td className="text-right tabular-nums">
-                                                    {qty(l.orderedQty)} {unit}
-                                                  </td>
-                                                  <td className="text-right tabular-nums">
-                                                    {qty(l.receivedQty)} {unit}
-                                                  </td>
+                                                  <td className="text-muted-foreground">{l.item.uom?.symbol ?? ''}</td>
+                                                  <td className="text-right tabular-nums">{qty(l.orderedQty)}</td>
+                                                  <td className="text-right tabular-nums">{qty(l.receivedQty)}</td>
                                                   <td className="text-right tabular-nums">
                                                     {Number(l.rejectedQty) > 0 ? (
-                                                      <span className="text-red-400">
-                                                        {qty(l.rejectedQty)} {unit}
-                                                      </span>
+                                                      <span className="text-red-500">{qty(l.rejectedQty)}</span>
                                                     ) : (
-                                                      <span className="text-muted-foreground">
-                                                        —
-                                                      </span>
+                                                      none
                                                     )}
                                                   </td>
-                                                  <td className="text-right tabular-nums">
-                                                    {qty(l.acceptedQty)} {unit}
+                                                  <td className="text-foreground text-right font-medium tabular-nums">
+                                                    {qty(l.acceptedQty)}
                                                   </td>
-                                                  <td className="text-right tabular-nums">
-                                                    {money(l.unitRate)}
-                                                  </td>
-                                                  <td className="text-right tabular-nums">
-                                                    {money(l.amount)}
-                                                  </td>
+                                                  <td className="text-right tabular-nums">{money(l.unitRate)}</td>
+                                                  <td className="text-right tabular-nums">{money(l.amount)}</td>
                                                 </tr>
                                               )
                                             })}
@@ -2573,11 +2620,6 @@ export default function GoodsReceiptPage() {
                                       </RowPanel>
                                     </div>
                                   </td>
-                                  {/* The Actions column, left empty. Same sticky
-                                    position, background and left border as the row
-                                    above, so the column carries straight down past
-                                    the panel rather than stopping short of it. */}
-                                  <td className="border-border bg-card sticky right-0 z-10 border-l" />
                                 </tr>
                               )}
                             </Fragment>
@@ -2748,7 +2790,7 @@ function QcBadge({ grn, onCheck }: { grn: Receipt; onCheck: (grnId: string) => v
     return (
       <button
         type="button"
-        className="badge-warning cursor-pointer hover:opacity-80"
+        className="badge-warning cursor-pointer whitespace-nowrap hover:opacity-80"
         title={`No quality check on ${grn.grnNumber} yet — press to check it now`}
         onClick={() => onCheck(grn.id)}
       >
@@ -2759,7 +2801,7 @@ function QcBadge({ grn, onCheck }: { grn: Receipt; onCheck: (grnId: string) => v
   const r = QC_RESULT[qc.result]
   return (
     <span
-      className={r?.cls ?? 'badge-neutral'}
+      className={`${r?.cls ?? 'badge-neutral'} whitespace-nowrap`}
       title={qc.rejectedQty > 0 ? `${qc.rejectedQty} rejected on QC` : 'Everything passed QC'}
     >
       {r?.label ?? 'QC done'}

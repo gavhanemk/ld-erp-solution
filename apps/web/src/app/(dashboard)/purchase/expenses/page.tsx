@@ -483,7 +483,7 @@ function ExpensesTable() {
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-xs font-semibold text-teal-400">
+                          <span className="font-mono text-xs teal-ink">
                             {bill.supplierInvoiceNo || bill.billNumber}
                           </span>
                           <span className={s.cls}>{s.label}</span>
@@ -578,7 +578,7 @@ function ExpensesTable() {
                             <Link
                               href={`/print/purchase-bill/${bill.id}`}
                               target="_blank"
-                              className="text-teal-400 underline-offset-2 hover:underline"
+                              className="teal-ink underline-offset-2 hover:underline"
                               title="Open this bill to print or save"
                             >
                               {bill.supplierInvoiceNo || bill.billNumber}

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { BRAND_NUMBERED, brandNumberForms, ownBrandPrefixes } from '../lib/brandNumber'
-import { DEFAULT_TERMS, staleTitle } from '../lib/printData'
+import { DEFAULT_TERMS, getPurchaseBillTo, PURCHASE_BILL_TO_KEY, staleTitle } from '../lib/printData'
 import { Router } from 'express'
 import { z } from 'zod'
 import bcrypt from 'bcryptjs'
@@ -13,7 +13,7 @@ import { AppError } from '../middleware/errorHandler'
 import { requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { samplingEnabled } from '../lib/pilot'
-import { updateCompanySchema } from '../schemas/master.schemas'
+import { gstin, updateCompanySchema } from '../schemas/master.schemas'
 import {
   PREFERENCES,
   changeOwnPasswordSchema,
@@ -753,6 +753,8 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   PO: 'Purchase & service order',
   MO: 'Manufacturing order',
   GRN: 'Goods receipt',
+  // The L part of a received lot's number (lib/lotNumber): never restarts.
+  LOT: 'Lot number (goods received)',
   INV: 'Sales invoice',
   MR: 'Material requisition',
   DC: 'Delivery challan',
@@ -1456,8 +1458,50 @@ router.get('/documents', requirePermission(SETTINGS, 'view'), async (_req, res) 
           configured: Boolean(row),
         }
       }),
+      // Who the supplier bills, printed on every purchase enquiry (5 Dec 2026).
+      purchaseBillTo: await getPurchaseBillTo(),
     },
   })
+})
+
+/**
+ * The Bill To on purchase enquiries: name, address (one line per printed
+ * line) and GSTIN. An app setting, so changing it needs no database change.
+ */
+const purchaseBillToSchema = z.object({
+  name: z.string().trim().min(1, 'Enter the name to bill').max(120),
+  address: z.string().max(500).default(''),
+  // Left empty: no GSTIN line is printed.
+  gstin: z.preprocess((v) => (typeof v === 'string' && !v.trim() ? null : v), gstin),
+})
+
+router.patch('/documents/purchase-bill-to', requirePermission(SETTINGS, 'edit'), async (req: AuthRequest, res) => {
+  const data = purchaseBillToSchema.parse(req.body)
+  const company = await companyId()
+  const value = {
+    name: data.name,
+    // Blank lines at either end are typing, not layout.
+    address: data.address.replace(/\r\n/g, '\n').trim(),
+    gstin: data.gstin ?? null,
+  }
+
+  const before = await getPurchaseBillTo()
+  await prisma.appSetting.upsert({
+    where: { companyId_key: { companyId: company, key: PURCHASE_BILL_TO_KEY } },
+    update: { value },
+    create: { companyId: company, key: PURCHASE_BILL_TO_KEY, value },
+  })
+
+  await writeAuditLog(req, {
+    module: SETTINGS,
+    action: 'UPDATE',
+    entityType: 'PurchaseBillTo',
+    entityId: company,
+    before,
+    after: value,
+  })
+
+  res.json({ success: true, data: value, message: 'Saved. Every purchase enquiry now prints this Bill To.' })
 })
 
 router.patch('/documents/branding', requirePermission(SETTINGS, 'edit'), async (req: AuthRequest, res) => {

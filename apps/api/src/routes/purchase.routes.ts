@@ -12,6 +12,7 @@ import { isAdmin, requirePermission, type AuthRequest } from '../middleware/auth
 import { writeAuditLog } from '../lib/audit'
 import { expenseLinesWithoutDepartment, postWithin } from '../services/accounts/posting.service'
 import { nextDocumentNumber, seriesFor } from '../lib/docNumber'
+import { materialLots, nextReceiptLot } from '../lib/lotNumber'
 import {
   neverSent,
   nextPurchaseOrderNumber,
@@ -23,7 +24,7 @@ import {
   stepBackPurchaseOrderNumber,
 } from '../lib/numberSeries'
 import { ITEM_SHADE, assertInHouseBrand, itemShadeText } from '../lib/fabric'
-import { priceNote, notedQtyByGrnLine, syncBillAdjustments } from '../services/purchaseNote.service'
+import { DOC_RULES, priceNote, notedQtyByGrnLine, syncBillAdjustments } from '../services/purchaseNote.service'
 import { syncEnquiryStatus } from '../services/purchaseEnquiry.service'
 import { amountInWords, getPrintHeader } from '../lib/printData'
 import {
@@ -698,6 +699,25 @@ async function resolveCharges(tx: Prisma.TransactionClient, charges: z.infer<typ
   if (new Set(ids).size !== ids.length) throw new AppError('Add each charge only once on an order.', 400, 'DUPLICATE_CHARGE')
   return resolveBillCharges(tx, charges.filter(c => c.amount > 0), opts)
 }
+
+/**
+ * The letterhead and template wording a purchase document prints with, for
+ * the preview a form shows before it saves (5 Dec 2026).
+ *
+ * Nothing is saved until the person has seen the document exactly as it will
+ * print, so the preview needs the same company block, title, terms and
+ * footer the printed sheet reads. Only the purchase module's own documents,
+ * and only what any purchase clerk can already see on a printed sheet.
+ */
+const PREVIEW_DOC_TYPES = new Set([
+  'ENQ', 'PO', 'GRN', 'PB', 'PRC', 'SPAY', 'QC',
+  ...Object.values(DOC_RULES).map((r) => r.series),
+])
+router.get('/print-header/:docType', requirePermission(MODULE, 'view'), async (req, res) => {
+  const docType = String(req.params.docType).toUpperCase()
+  if (!PREVIEW_DOC_TYPES.has(docType)) throw new AppError('No such purchase document', 404, 'NOT_FOUND')
+  res.json({ success: true, data: await getPrintHeader(docType) })
+})
 
 // ── Purchase orders ─────────────────────────────────────────────────────────
 
@@ -3199,7 +3219,8 @@ function prepareGrnLines(
     return {
       poLine,
       warehouseId: line.warehouseId,
-      batchNumber: line.batchNumber?.trim() || null,
+      // Never what was typed: the caller numbers each lot (lib/lotNumber).
+      batchNumber: null as string | null,
       // "5 bundles of 100": a sticker each when it is saved.
       packType: packQtys.length ? (line.packType ?? null) : null,
       packUnit: packQtys.length && line.packType ? line.packUnit?.trim() || null : null,
@@ -3739,6 +3760,17 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
 
     const grnNumber = await nextDocumentNumber(tx, 'GRN', when)
 
+    // One lot for the receipt, and under it one for each material on it,
+    // numbered here and never typed (lib/lotNumber): P001-G004-L004-26-27,
+    // its buttons P001-G004-L004-01-26-27. Whatever was sent is ignored.
+    const receiptLot = await nextReceiptLot(tx, { poNumber: po.poNumber, grnNumber, date: when })
+    const { lots, lastSeq: lotSeq } = materialLots(
+      prepared.map((p) => ({ itemId: p.poLine.itemId, accepted: p.accepted })),
+      receiptLot,
+      0
+    )
+    prepared.forEach((p, i) => (p.batchNumber = lots[i]))
+
     /*
      * The address this delivery's own paperwork is checked against.
      *
@@ -3760,6 +3792,8 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
     const created = await tx.gRN.create({
       data: {
         grnNumber,
+        lotNo: receiptLot,
+        lotSeq,
         poId: po.id,
         grnDate: when,
         vehicleNo: data.vehicleNo ?? null,
@@ -3993,6 +4027,8 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
         qty: accepted,
         referenceType: 'GRN_EDITED',
         referenceId: before.id,
+        // Out of the same lot it went in as, so each lot's stock still adds up.
+        batchNumber: line.batchNumber,
         transactionDate: new Date(),
         notes: `${before.grnNumber} corrected: ${data.editReason}`,
         stickers: 'caller',
@@ -4042,6 +4078,26 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       }
       return { prepared: p, old: null }
     })
+
+    /*
+     * Lots are never changed (lib/lotNumber). A material the receipt already
+     * has keeps its lot, on every row of it; one new to the receipt gets the
+     * next number under the receipt's lot. A receipt from before lots were
+     * numbered gets its own lot only when a new material needs one under it.
+     * Whatever was sent is ignored.
+     */
+    const keptLots = new Map<string, string>()
+    for (const l of before.lines) {
+      if (l.batchNumber && Number(l.acceptedQty) > 0 && !keptLots.has(l.itemId)) keptLots.set(l.itemId, l.batchNumber)
+    }
+    const lotRows = prepared.map((p) => ({ itemId: p.poLine.itemId, accepted: p.accepted }))
+    const receiptLot =
+      before.lotNo ??
+      (lotRows.some((r) => r.accepted > 0 && !keptLots.has(r.itemId))
+        ? await nextReceiptLot(tx, { poNumber: po.poNumber, grnNumber: before.grnNumber, date: before.grnDate })
+        : null)
+    const { lots, lastSeq: lotSeq } = materialLots(lotRows, receiptLot, before.lotSeq, keptLots)
+    prepared.forEach((p, i) => (p.batchNumber = lots[i]))
 
     /*
      * What a live claim will not allow, line by line.
@@ -4157,6 +4213,8 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
     await tx.gRN.update({
       where: { id: before.id },
       data: {
+        lotNo: receiptLot,
+        lotSeq,
         grnDate: when,
         vehicleNo: data.vehicleNo ?? null,
         supplierAddress,
@@ -4299,6 +4357,7 @@ router.delete('/grn/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
           qty: accepted,
           referenceType: 'GRN_DELETED',
           referenceId: grn.id,
+          batchNumber: line.batchNumber, // out of the lot it went in as
           transactionDate: new Date(),
           notes: reason ? `${grn.grnNumber} deleted: ${reason}` : `${grn.grnNumber} deleted`,
           earlierDate: 'move-up',
@@ -4538,6 +4597,7 @@ router.patch(
           qty: accepted,
           referenceType: 'GRN_CANCELLED',
           referenceId: before.id,
+          batchNumber: line.batchNumber, // out of the lot it went in as
           transactionDate: new Date(),
           notes: `${before.grnNumber} cancelled: ${reason}`,
           earlierDate: 'move-up',

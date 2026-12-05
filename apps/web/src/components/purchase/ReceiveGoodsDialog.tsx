@@ -24,10 +24,19 @@ import {
   apiErrorMessage,
   ApiError,
   can,
+  currentUser,
   masterResource,
   type Paginated,
   type Single,
 } from '@/lib/api'
+import { amountInWords } from '@ld-erp/shared'
+import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
+import {
+  GoodsReceiptDocument,
+  type GoodsReceiptLine,
+  type GoodsReceiptPayload,
+  type GoodsReceiptSupplier,
+} from '@/components/print/docs/GoodsReceiptDocument'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { uomFormFields } from '@/components/masters/uomFormFields'
 import { addPackUnit, packTypeOfUnit, usePackUnits, type PackUnit } from '@/components/packages/packUnits'
@@ -115,6 +124,11 @@ interface OrderLine {
    */
   sampleMaterialId?: string | null
   sampleMaterial?: SampleMaterialRef | null
+  /** The order line's own terms and wording, read only by the preview of the printed receipt. */
+  discount?: string | number | null
+  gstRate?: string | number | null
+  description?: string | null
+  hsnCode?: string | null
   item: {
     id: string
     code: string
@@ -144,7 +158,7 @@ interface Alloc {
   key: string
   warehouseId: string
   received: string
-  /** The supplier's lot or batch, printed on the stickers. */
+  /** The row's material lot, given by the server on save (never typed), printed on the stickers. */
   lot?: string
   /** How it came packed: "5" bundles, split evenly — or each one's size typed. */
   packs?: string
@@ -538,6 +552,26 @@ function OverNote({ extra, unit, wellOver }: { extra: number; unit: string; well
   )
 }
 
+/**
+ * A row's lot number: never typed. The server gives it when the receipt is
+ * saved and never changes it (lib/lotNumber on the API): the receipt gets a
+ * lot, P015-G042-L001-26-27, and each material on it one under that,
+ * P015-G042-L001-01-26-27. A new row shows "Auto on save"; a saved one its lot.
+ */
+function LotNo({ lot, label }: { lot?: string; label: string }) {
+  return (
+    <input
+      className="form-input text-muted-foreground h-9 w-full cursor-default px-2 font-mono text-[11px]"
+      value={lot ?? ''}
+      readOnly
+      tabIndex={-1}
+      placeholder="Auto on save"
+      title={lot || 'Given automatically when the receipt is saved'}
+      aria-label={label}
+    />
+  )
+}
+
 /** A stable empty list, so a line with no rows yet does not defeat the memo below. */
 const NO_ALLOCS: Alloc[] = []
 
@@ -551,7 +585,7 @@ function SampleNote({ line }: { line: OrderLine }) {
   return (
     <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px]">
       {line.sampleMaterial && (
-        <span className="text-primary font-mono" title="Bought for this sample">
+        <span className="teal-ink font-mono" title="Bought for this sample">
           {sampleLabelOf(line.sampleMaterial, line.item.name)}
         </span>
       )}
@@ -715,15 +749,7 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
               <QtyProblem className="text-right" text={qtyRules.placesProblem(alloc.received, typedIn(line, alloc))} />
             </td>
             <td>
-              <input
-                className="form-input h-9"
-                value={alloc.lot ?? ''}
-                onChange={(e) => setAlloc(line.id, alloc.key, { lot: e.target.value })}
-                disabled={done}
-                maxLength={50}
-                placeholder="Lot"
-                aria-label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`}
-              />
+              <LotNo lot={alloc.lot} label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`} />
             </td>
             <td>
               <PackedAs line={line} alloc={alloc} disabled={done} onChange={(patch) => setAlloc(line.id, alloc.key, patch)} />
@@ -934,15 +960,7 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
               </div>
               <div className="space-y-1">
                 <label className={fieldLabel}>Lot no</label>
-                <input
-                  className="form-input h-9 w-full"
-                  value={alloc.lot ?? ''}
-                  onChange={(e) => setAlloc(line.id, alloc.key, { lot: e.target.value })}
-                  disabled={done}
-                  maxLength={50}
-                  placeholder="Lot"
-                  aria-label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`}
-                />
+                <LotNo lot={alloc.lot} label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`} />
               </div>
             </div>
             <div className="space-y-1">
@@ -974,6 +992,61 @@ interface Store {
  */
 const defaultStoreId = (stores: Store[]) =>
   (stores.find((w) => w.name.trim().toLowerCase() === 'store') ?? stores[0])?.id ?? ''
+
+/** A row the save sends: one store's share of one order line. */
+type ReceiptRow = { line: OrderLine; alloc: Alloc }
+
+/*
+ * The preview of the printed receipt (5 Dec 2026).
+ *
+ * Receive goods shows the note it is about to save, drawn by the print page's
+ * own component from a payload shaped like `GET /purchase/grn/:id/print`. The
+ * form holds nearly all of it; these are the facts it never loaded: the
+ * supplier's address, GSTIN and phone, the order's date and tax split, and
+ * who the note says prepared it. Asked of the purchase endpoints the order and
+ * the receipt themselves print from, once an order is open.
+ */
+interface SheetFacts {
+  /** Which order (new) or receipt (correction) they were read for. */
+  key: string
+  supplier: GoodsReceiptSupplier | null
+  poDate: string
+  taxMode: GoodsReceiptPayload['taxMode']
+  /** Prepared By: whoever records it now, or on a correction whoever first did. */
+  createdBy: { name: string } | null
+  /** A correction's own number. */
+  grnNumber: string | null
+  /**
+   * A correction's lines as saved, with the stickers each has now. Saving
+   * keeps a line's stickers unless its packing changes, so the note goes on
+   * counting them. None for a new receipt.
+   */
+  before: Array<{
+    poLineId: string | null
+    warehouseId: string
+    packQtys: number[]
+    packType: string | null
+    packs: GoodsReceiptLine['packs']
+  }>
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100
+
+/**
+ * The sizes of the stickers made on saving for a line nobody said the packing
+ * of: what one holds by the item's rule, the last taking the rest, or one for
+ * the lot. The server's `suggestQtys` (services/package.service), which makes
+ * them, line for line.
+ */
+function stickerSizes(total: number, perPack: number | null): number[] {
+  const t = round3(total)
+  if (!(t > 0)) return []
+  if (!perPack || perPack >= t) return [t]
+  const n = Math.floor(t / perPack + 1e-9)
+  if (n > 500) return [t]
+  const rest = round3(t - n * perPack)
+  return [...Array.from({ length: n }, () => perPack), ...(rest > 0.0005 ? [rest] : [])]
+}
 
 export function ReceiveGoodsDialog({
   onClose,
@@ -1087,6 +1160,16 @@ export function ReceiveGoodsDialog({
 
   /** Why an already-booked receipt is being corrected. Required on every edit. */
   const [editReason, setEditReason] = useState('')
+
+  /*
+   * Preview, then Confirm & Save (5 Dec 2026): the buttons that used to save
+   * open the note as it will print, and only its Confirm & Save saves.
+   * `facts` are what the note names that the form never loads (SheetFacts),
+   * asked for once an order is open so the preview is ready when Save is.
+   */
+  const preview = usePreviewConfirm()
+  const [facts, setFacts] = useState<SheetFacts | null>(null)
+  const factsAsked = useRef<{ key: string; promise: Promise<SheetFacts> } | null>(null)
 
   /** Rows need a stable key of their own — two rows can hold the same store. */
   const nextKey = useRef(0)
@@ -1558,13 +1641,23 @@ export function ReceiveGoodsDialog({
     setDelivery((d) => (d.packageCount === v ? d : { ...d, packageCount: v }))
   }, [packSummary.total, packagesTyped])
 
-  const save = async () => {
+  /** The rows saving sends: every store's share that has a quantity in it. */
+  const receiptRows = (o: OrderDetail): ReceiptRow[] =>
+    o.lines.flatMap((line) =>
+      (entries[line.id] ?? []).filter((a) => num(a.received) > 0).map((a) => ({ line, alloc: a }))
+    )
+
+  /*
+   * The form's own checks, lifted out of `save` on 5 Dec 2026 so the receipt
+   * is checked before its preview opens; `save` still runs them first. Each
+   * says what is wrong in the form's error line; all passing, it gives the
+   * rows that will be saved.
+   */
+  const checkReceipt = (): ReceiptRow[] | void => {
     setError(null)
     if (!order) return setError('Choose the order these goods came against.')
 
-    const rows = order.lines.flatMap((line) =>
-      (entries[line.id] ?? []).filter((a) => num(a.received) > 0).map((a) => ({ line, alloc: a }))
-    )
+    const rows = receiptRows(order)
 
     if (rows.length === 0) {
       return setError('Enter what arrived on at least one line.')
@@ -1667,12 +1760,21 @@ export function ReceiveGoodsDialog({
       return setError('Say why this receipt is being corrected — one line is enough.')
     }
 
+    return rows
+  }
+
+  /**
+   * What saving sends for these rows (the order, or the reason for a
+   * correction, added on top). The preview is built from it too, so the two
+   * cannot differ.
+   */
+  const paperworkOf = (rows: ReceiptRow[]) => {
     // The date and the time are typed separately and sent as one instant. Two
     // deliveries from the same supplier on one day are told apart by nothing
     // else.
     const stamp = grnDate ? (grnTime ? `${grnDate}T${grnTime}` : grnDate) : undefined
 
-    const paperwork = {
+    return {
       grnDate: stamp,
       vehicleNo: text(vehicleNo),
       notes: text(notes),
@@ -1708,7 +1810,7 @@ export function ReceiveGoodsDialog({
           // In the order's pack, or loose in pieces; the server turns it into pieces.
           receivedQty: num(alloc.received),
           ...(line.uomId ? { inStockUnit: !!alloc.loose } : {}),
-          batchNumber: text(alloc.lot ?? ''),
+          // No lot sent: the server numbers each lot itself (lib/lotNumber).
           ...(packQtys.length
             ? {
                 packType,
@@ -1720,6 +1822,17 @@ export function ReceiveGoodsDialog({
         }
       }),
     }
+  }
+
+  /*
+   * Saving, exactly as before 5 Dec 2026 — but reached only from Confirm &
+   * Save in the preview. It runs the checks again: nothing reaches the server
+   * that the form would not have sent.
+   */
+  const save = async () => {
+    const rows = checkReceipt()
+    if (!rows || !order) return
+    const paperwork = paperworkOf(rows)
 
     setSaving(true)
     try {
@@ -1758,6 +1871,239 @@ export function ReceiveGoodsDialog({
       setError(apiErrorMessage(err))
     } finally {
       setSaving(false)
+    }
+  }
+
+  // A correction reads its own printed note; a new receipt, the order it answers.
+  const factsKey = editing ? `grn:${grnId}` : order ? `po:${order.id}` : null
+
+  const loadFacts = useCallback((key: string): Promise<SheetFacts> => {
+    if (factsAsked.current?.key === key) return factsAsked.current.promise
+    const promise = (async (): Promise<SheetFacts> => {
+      if (key.startsWith('grn:')) {
+        // The print payload's lines carry the whole saved line, these among it.
+        type SavedLine = GoodsReceiptLine & {
+          poLineId: string | null
+          warehouseId: string
+          packQtys?: Array<string | number>
+          packType?: string | null
+        }
+        const res = await api.get<Single<GoodsReceiptPayload>>(`/purchase/grn/${key.slice(4)}/print`)
+        const g = res.data.grn
+        return {
+          key,
+          supplier: g.po.supplier,
+          poDate: g.po.poDate,
+          taxMode: res.data.taxMode,
+          // Correcting a receipt leaves who prepared it as it was.
+          createdBy: g.createdBy,
+          grnNumber: g.grnNumber,
+          before: (g.lines as SavedLine[]).map((l) => ({
+            poLineId: l.poLineId,
+            warehouseId: l.warehouseId,
+            packQtys: (l.packQtys ?? []).map((q) => round3(Number(q))),
+            packType: l.packType ?? null,
+            packs: l.packs,
+          })),
+        }
+      }
+      const res = await api.get<
+        Single<{ poDate: string; igst: string | number; cgst: string | number; supplier: GoodsReceiptSupplier | null }>
+      >(`/purchase/orders/${key.slice(3)}`)
+      const po = res.data
+      // Saving records whoever is signed in as Prepared By.
+      const me = currentUser() as { name?: string } | null
+      return {
+        key,
+        supplier: po.supplier,
+        poDate: po.poDate,
+        // The order decides the tax split, read as the print route reads it.
+        taxMode: Number(po.igst) > 0 ? 'IGST' : Number(po.cgst) > 0 ? 'CGST_SGST' : 'NONE',
+        createdBy: me?.name ? { name: me.name } : null,
+        grnNumber: null,
+        before: [],
+      }
+    })()
+    factsAsked.current = { key, promise }
+    // A failure is not kept, so the next Save asks again.
+    promise.catch(() => {
+      if (factsAsked.current?.promise === promise) factsAsked.current = null
+    })
+    return promise
+  }, [])
+
+  useEffect(() => {
+    if (factsKey) loadFacts(factsKey).catch(() => {})
+  }, [factsKey, loadFacts])
+
+  /*
+   * Receive goods / Save correction, and Ctrl+S (5 Dec 2026): the form's own
+   * checks, then the note as it will print. Nothing is saved from here.
+   */
+  const review = async () => {
+    if (!checkReceipt() || !factsKey) return
+    try {
+      setFacts(await loadFacts(factsKey))
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? `The preview could not be prepared: ${err.message}`
+          : 'The preview could not be prepared. Try again.'
+      )
+      return
+    }
+    preview.open()
+  }
+
+  /*
+   * The receipt as `GET /purchase/grn/:id/print` will give it once saved,
+   * from the form as it stands (5 Dec 2026). It starts from exactly what
+   * saving sends (`paperworkOf`) and does to it what the server does:
+   * quantities into pieces as grnLinesToStock does, all of it into stock as
+   * prepareGrnLines has it, each line valued from its order line as the print
+   * route values it, and the stickers counted as saving makes them
+   * (planStickers). What only saving gives — a new receipt's GRN number —
+   * reads "Assigned on save". Lot numbers are given on saving too, but the
+   * note does not print them.
+   */
+  const buildPreview = (header: PrintHeader): GoodsReceiptPayload => {
+    if (!order || !facts || facts.key !== factsKey) throw new Error('The receipt is not ready to show yet.')
+    const rows = receiptRows(order)
+    const sent = paperworkOf(rows)
+    const { taxMode } = facts
+    // A correction's saved lines, each matched once, as saving matches them.
+    const before = [...facts.before]
+
+    const lines = rows.map(({ line, alloc }, i) => {
+      const l = sent.lines[i]
+      // Typed in the order's pack, or loose; kept in the item's own unit.
+      const factor = l.inStockUnit || !line.uom ? 1 : Number(line.uomFactor) || 1
+      const pieces = (q: number) => round3(Math.round(q * factor * 1000) / 1000)
+      const received = pieces(l.receivedQty)
+      const packQtys = (l.packQtys ?? []).map(pieces)
+      // Nothing is rejected at the gate any more: all that came goes into stock.
+      const accepted = received
+      const rate = Number(line.unitRate)
+      const uomFactor = Number(line.uomFactor ?? 1) || 1
+      const discountPct = Number(line.discount ?? 0)
+      const gstPct = taxMode === 'NONE' ? 0 : Number(line.gstRate ?? 0)
+      // At the rate per the order's pack: 40 pcs in boxes of 20 at ₹99 is ₹198.
+      const gross = (accepted / uomFactor) * rate
+      const discount = gross * (discountPct / 100)
+      const taxable = gross - discount
+
+      /*
+       * Its stickers, as saving leaves them (planStickers, trimGrnStickers).
+       * A new line: one a package when the sizes given add up to what came,
+       * else by the item's rule; none for an item not kept in packages. A
+       * line a correction keeps — same order line and store, packing not
+       * changed — keeps its stickers: cut down, the newest go; more came, one
+       * more is made for the rest by the item's rule.
+       */
+      const old = (() => {
+        const at = before.findIndex((o) => o.poLineId === line.id && o.warehouseId === alloc.warehouseId)
+        return at >= 0 ? before.splice(at, 1)[0] : null
+      })()
+      const rule = line.pack
+      const linePackType = packQtys.length ? (l.packType ?? null) : null
+      const linePackUnit = packQtys.length && l.packType ? l.packUnit?.trim() || null : null
+      const repacked =
+        old != null && packQtys.length > 0 && (old.packQtys.join(',') !== packQtys.join(',') || old.packType !== linePackType)
+      const kept = old && !repacked ? [...(old.packs?.sizes ?? [])] : []
+      while (kept.length && round3(kept.reduce((s, q) => s + q, 0)) > accepted + 1e-9) kept.pop()
+      const left = round3(accepted - kept.reduce((s, q) => s + q, 0))
+      let typed: number[] | null = null
+      let added: number[] = []
+      if (rule?.tracked && left > 0.0005) {
+        typed =
+          !kept.length && packQtys.length && Math.abs(round3(packQtys.reduce((s, q) => s + q, 0)) - left) <= 0.0005
+            ? packQtys
+            : null
+        added = typed ?? stickerSizes(left, rule.perPack)
+      }
+      const sizes = [...kept, ...added]
+      let packs: GoodsReceiptLine['packs'] = null
+      if (kept.length && old?.packs) {
+        packs = { count: sizes.length, packType: old.packs.packType, packUnit: old.packs.packUnit ?? null, sizes }
+      } else if (sizes.length && rule) {
+        const packType = (typed && linePackType) || rule.packType
+        const packUnit =
+          (linePackType === packType ? linePackUnit : null) || (rule.packType === packType ? (rule.packUnit ?? null) : null)
+        packs = { count: sizes.length, packType, packUnit, sizes }
+      }
+
+      const store = allStores.find((w) => w.id === alloc.warehouseId)
+      return {
+        id: `${line.id}:${alloc.key}`,
+        orderedQty: String(Number(line.qty)),
+        receivedQty: String(received),
+        rejectedQty: '0',
+        acceptedQty: String(accepted),
+        unitRate: String(rate),
+        discountPct,
+        gstPct,
+        gross: round2(gross),
+        discountAmount: round2(discount),
+        taxable: round2(taxable),
+        tax: round2(taxable * (gstPct / 100)),
+        item: { ...line.item, hsnCode: line.item.hsnCode ?? null },
+        uomFactor,
+        uom: line.uom ? { symbol: line.uom.symbol } : null,
+        warehouse: store ? { name: store.name } : null,
+        poLine: { description: line.description ?? null, hsnCode: line.hsnCode ?? null },
+        packs,
+      }
+    })
+
+    const sum = (pick: (l: (typeof lines)[number]) => number) => lines.reduce((t, l) => t + pick(l), 0)
+    const taxable = round2(sum((l) => l.taxable))
+    const tax = round2(sum((l) => l.tax))
+    // Rounded to the rupee, the difference shown, as the print route does.
+    const beforeRound = taxable + tax
+    const total = Math.round(beforeRound)
+    const reason = editReason.trim()
+
+    return {
+      company: header.company,
+      template: header.template,
+      grn: {
+        grnNumber: (editing && facts.grnNumber) || PREVIEW_NUMBER,
+        // No date given: the receipt is dated the moment it is saved.
+        grnDate: sent.grnDate ?? new Date().toISOString(),
+        vehicleNo: sent.vehicleNo,
+        // A correction says so under its note, as saving writes it.
+        notes: editing ? (sent.notes ? `${sent.notes}\n(corrected: ${reason})` : `(corrected: ${reason})`) : sent.notes,
+        gateEntryNo: sent.gateEntryNo,
+        gateEntryDate: sent.gateEntryDate,
+        challanNo: sent.challanNo,
+        challanDate: sent.challanDate,
+        supplierBillNo: sent.supplierBillNo,
+        supplierInvoiceNo: sent.supplierInvoiceNo,
+        supplierInvoiceDate: sent.supplierInvoiceDate,
+        packageCount: sent.packageCount,
+        driverName: sent.driverName,
+        formNo: sent.formNo,
+        clientName: sent.clientName,
+        orderedBy: sent.orderedBy,
+        referenceNo: sent.referenceNo,
+        createdBy: facts.createdBy,
+        po: { poNumber: order.poNumber, poDate: facts.poDate, supplier: facts.supplier },
+        lines,
+      },
+      totals: {
+        subtotal: round2(sum((l) => l.gross)),
+        discount: round2(sum((l) => l.discountAmount)),
+        taxable,
+        cgst: taxMode === 'CGST_SGST' ? round2(tax / 2) : 0,
+        sgst: taxMode === 'CGST_SGST' ? round2(tax / 2) : 0,
+        igst: taxMode === 'IGST' ? tax : 0,
+        tax,
+        roundOff: round2(total - beforeRound),
+        total,
+        rejectedQty: 0,
+      },
+      totalInWords: amountInWords(total),
+      taxMode,
     }
   }
 
@@ -1833,7 +2179,7 @@ export function ReceiveGoodsDialog({
   )
   const needsOverReason = wellOverOrder && overReceiptReason.trim().length < 5
 
-  return createPortal(
+  const form = createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
       {/* `h-full`, not a cap. A cap only says how tall the card may not be, so
         a form shorter than the screen hugs its content and the leftover is
@@ -1874,7 +2220,7 @@ export function ReceiveGoodsDialog({
             <div className="hidden md:block">
               <button
                 className="btn-primary"
-                onClick={() => void save()}
+                onClick={() => void review()}
                 disabled={saving || !order || loadingOrder}
               >
                 {saving ? (
@@ -2268,13 +2614,14 @@ export function ReceiveGoodsDialog({
                 {/* Nine now: the lot and how it came packed, for its stickers. */}
                 <table className="data-table table-compact w-full min-w-[1180px] table-fixed">
                   <colgroup>
-                    <col style={{ width: '22%' }} />
+                    <col style={{ width: '19%' }} />
                     <col style={{ width: '8%' }} />
                     <col style={{ width: '8%' }} />
                     <col style={{ width: '8%' }} />
                     <col style={{ width: '10%' }} />
-                    <col style={{ width: '9%' }} />
-                    <col style={{ width: '17%' }} />
+                    {/* Wide enough for a material lot: P018-G042-L001-01-26-27. */}
+                    <col style={{ width: '15%' }} />
+                    <col style={{ width: '14%' }} />
                     <col style={{ width: '14%' }} />
                     <col style={{ width: '4%' }} />
                   </colgroup>
@@ -2380,7 +2727,7 @@ export function ReceiveGoodsDialog({
           </button>
           <button
             className="btn-primary"
-            onClick={() => void save()}
+            onClick={() => void review()}
             disabled={saving || !order || loadingOrder}
             data-hotkey="save"
             aria-keyshortcuts="Control+S Meta+S"
@@ -2398,5 +2745,31 @@ export function ReceiveGoodsDialog({
       </div>
     </div>,
     document.body
+  )
+
+  return (
+    <>
+      {form}
+      {/* The note as it will print, over the form; Confirm & Save runs `save` once. */}
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Goods Receipt"
+        docType="GRN"
+        number={editing ? facts?.grnNumber : undefined}
+        actionNote={
+          editing ? (
+            <>
+              Saving corrects <span className="text-foreground font-medium">{facts?.grnNumber ?? 'the receipt'}</span> and
+              its stock.
+            </>
+          ) : (
+            'The GRN and lot numbers are given when you save, and the goods go into stock.'
+          )
+        }
+        onConfirm={() => save()}
+      >
+        {(header) => <GoodsReceiptDocument data={buildPreview(header)} />}
+      </PreviewConfirmDialog>
+    </>
   )
 }

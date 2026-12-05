@@ -28,8 +28,15 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
+      {/* The favicon is the LD crest: favicon.ico and apple-icon.png beside
+        this file, which Next.js links in by itself. The tab sizes in
+        favicon.ico are the crown and shield only, so the badge is big enough
+        to read; no large icon.png, or the browser shrinks that for the tab.
+        icon.png is that same 32px crest, linked as /icon.png?<hash>: Chrome
+        never asks again for an icon address that once failed (the old
+        /favicon.ico was missing until 5 Dec 2026), and a new address it
+        has not seen is fetched straight away (5 Dec 2026). */}
       <head>
-        <link rel="icon" href="/favicon.ico" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
       </head>
       <body className={`${inter.variable} font-sans antialiased`}>

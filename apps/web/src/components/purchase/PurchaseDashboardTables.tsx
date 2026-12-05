@@ -200,7 +200,7 @@ export function ChaseList({ now, tab }: { now: PurchaseDashboard['now']; tab: Ch
         >
           <span className="min-w-0 flex-1 basis-40">
             <span className="flex items-center gap-2">
-              <span className="font-mono text-[11px] text-primary">{o.poNumber}</span>
+              <span className="font-mono text-[11px] teal-ink">{o.poNumber}</span>
               <span className="rounded-full px-2 py-px text-[10px] font-semibold" style={{ color: tone, background: `${tone}1f` }}>
                 {badge}
               </span>

@@ -687,7 +687,7 @@ function PurchaseBillsTable() {
                           <Link
                             href={`/print/purchase-bill/${bill.id}`}
                             target="_blank"
-                            className="font-mono text-xs font-semibold text-teal-400 underline-offset-2 hover:underline"
+                            className="font-mono text-xs teal-ink underline-offset-2 hover:underline"
                             title="Open this bill to print or save"
                           >
                             {bill.supplierInvoiceNo || bill.billNumber}
@@ -891,7 +891,7 @@ function PurchaseBillsTable() {
                             <Link
                               href={`/print/purchase-bill/${bill.id}`}
                               target="_blank"
-                              className="text-teal-400 underline-offset-2 hover:underline"
+                              className="teal-ink underline-offset-2 hover:underline"
                               title="Open this bill to print or save"
                             >
                               {bill.supplierInvoiceNo || bill.billNumber}

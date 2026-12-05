@@ -1,13 +1,15 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Upload, Trash2, FileText, Stamp, CheckCircle2, Image as ImageIcon } from 'lucide-react'
+import Link from 'next/link'
+import { Upload, Trash2, FileText, Stamp, CheckCircle2, MapPin, Image as ImageIcon } from 'lucide-react'
 import { ApiError } from '@/lib/api'
 import { loadAppSettings } from '@/lib/appSettings'
 import {
   settingsApi,
   type DocumentBranding,
   type DocumentTemplate,
+  type PurchaseBillTo,
 } from '@/lib/settingsApi'
 import { Field, FieldGrid, FieldGroup, LoadingRow, Notice, SaveButton, SettingsCard, ToggleRow } from '@/components/settings/ui'
 
@@ -23,9 +25,12 @@ import { Field, FieldGrid, FieldGroup, LoadingRow, Notice, SaveButton, SettingsC
 export default function DocumentSettingsPage() {
   const [branding, setBranding] = useState<DocumentBranding | null>(null)
   const [documents, setDocuments] = useState<DocumentTemplate[]>([])
+  const [billTo, setBillTo] = useState<PurchaseBillTo | null>(null)
   const [selected, setSelected] = useState('INV')
   const [loading, setLoading] = useState(true)
   const [savingBranding, setSavingBranding] = useState(false)
+  const [savingBillTo, setSavingBillTo] = useState(false)
+  const [billToErrors, setBillToErrors] = useState<Record<string, string>>({})
   const [savingDoc, setSavingDoc] = useState(false)
   const [message, setMessage] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -36,6 +41,7 @@ export default function DocumentSettingsPage() {
       const res = await settingsApi.documents.get()
       setBranding(res.data.branding)
       setDocuments(res.data.documents)
+      setBillTo(res.data.purchaseBillTo)
     } catch (err) {
       setMessage({
         kind: 'error',
@@ -91,6 +97,40 @@ export default function DocumentSettingsPage() {
       }
     } finally {
       setSavingBranding(false)
+    }
+  }
+
+  const setBill = (key: keyof PurchaseBillTo, value: string) => {
+    setBillTo((b) => (b ? { ...b, [key]: value } : b))
+    setBillToErrors((e) => (e[key] ? { ...e, [key]: '' } : e))
+  }
+
+  const saveBillTo = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!billTo) return
+    setSavingBillTo(true)
+    setBillToErrors({})
+    setMessage(null)
+    try {
+      const res = await settingsApi.documents.savePurchaseBillTo({
+        name: billTo.name,
+        address: billTo.address,
+        gstin: billTo.gstin ?? '',
+      })
+      setBillTo(res.data)
+      setMessage({ kind: 'success', text: 'Bill To saved. Every purchase enquiry now prints it.' })
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.fieldErrors) setBillToErrors(err.fieldErrors)
+        setMessage({
+          kind: 'error',
+          text: err.fieldErrors ? 'Please correct the highlighted fields.' : err.message,
+        })
+      } else {
+        setMessage({ kind: 'error', text: 'Could not save.' })
+      }
+    } finally {
+      setSavingBillTo(false)
     }
   }
 
@@ -217,6 +257,72 @@ export default function DocumentSettingsPage() {
           </div>
         </SettingsCard>
       </form>
+
+      {billTo && (
+        <form onSubmit={saveBillTo}>
+          <SettingsCard
+            icon={MapPin}
+            title="Bill To and Ship To on purchase enquiries"
+            description="Bill To is who the supplier sends the bill to. It is the same on every purchase enquiry."
+            footer={<SaveButton saving={savingBillTo}>Save Bill To</SaveButton>}
+          >
+            <div className="space-y-5">
+              <FieldGrid cols={2}>
+                <Field label="Bill to (name)" htmlFor="billToName" required error={billToErrors.name}>
+                  <input
+                    id="billToName"
+                    className="form-input"
+                    placeholder="Linkd"
+                    value={billTo.name}
+                    onChange={(e) => setBill('name', e.target.value)}
+                  />
+                </Field>
+                <Field
+                  label="GSTIN"
+                  htmlFor="billToGstin"
+                  error={billToErrors.gstin}
+                  help="Optional. Leave blank and no GSTIN is printed."
+                >
+                  <input
+                    id="billToGstin"
+                    className="form-input font-mono"
+                    maxLength={15}
+                    placeholder="27ABCDE1234F1Z5"
+                    value={billTo.gstin ?? ''}
+                    onChange={(e) => setBill('gstin', e.target.value.toUpperCase())}
+                  />
+                </Field>
+                <Field
+                  label="Address"
+                  htmlFor="billToAddress"
+                  span={2}
+                  error={billToErrors.address}
+                  help="Type it as it should print, one line per line."
+                >
+                  <textarea
+                    id="billToAddress"
+                    rows={4}
+                    className="form-input"
+                    value={billTo.address}
+                    onChange={(e) => setBill('address', e.target.value)}
+                  />
+                </Field>
+              </FieldGrid>
+
+              <FieldGroup title="Ship To">
+                <p className="text-muted-foreground max-w-2xl text-xs leading-relaxed">
+                  Ship To is not typed here. It follows the <span className="text-foreground font-medium">Location</span>{' '}
+                  picked on each enquiry and prints that location&apos;s address, kept in{' '}
+                  <Link href="/masters/warehouses" className="text-primary font-medium hover:underline">
+                    Masters → Warehouses
+                  </Link>
+                  . With Head office picked, the company address is printed.
+                </p>
+              </FieldGroup>
+            </div>
+          </SettingsCard>
+        </form>
+      )}
 
       <form onSubmit={saveDoc}>
         <SettingsCard

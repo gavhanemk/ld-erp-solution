@@ -1,7 +1,8 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { amountInWords } from '@ld-erp/shared'
 import {
   AlertCircle,
   FileText,
@@ -14,7 +15,7 @@ import {
   Truck,
   X,
 } from 'lucide-react'
-import { api, apiErrorMessage, can, masterResource } from '@/lib/api'
+import { api, apiErrorMessage, can, currentUser, masterResource } from '@/lib/api'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
@@ -27,6 +28,18 @@ import {
   returnReasonFields,
   type ReasonOption,
 } from '@/components/purchase/returnReasons'
+import {
+  PREVIEW_NUMBER,
+  PreviewConfirmDialog,
+  usePreviewConfirm,
+  type PrintHeader,
+} from '@/components/print/preview'
+import {
+  PurchaseReturnDocument,
+  type PurchaseReturnChallan,
+  type PurchaseReturnLine,
+  type PurchaseReturnPrintData,
+} from '@/components/print/docs/PurchaseReturnDocument'
 
 /**
  * A return challan — goods going back to the supplier against a bill.
@@ -73,6 +86,38 @@ interface ReturnableLine extends ShadeFields {
   qcWarehouseId: string | null
   qcWarehouseName: string | null
   qcOnHand: number | null
+  /** The bill line's own description, and the receipt it came in on — read by the preview. */
+  description?: string | null
+  grnId?: string | null
+}
+
+/**
+ * What the printed challan carries that this form does not hold (5 Dec
+ * 2026): the supplier's address and phone, each item as the Items master
+ * describes it (a variant's size and width as well as its design and colour),
+ * and each receipt's own delivery challan and order. Read from the bill and
+ * from the receipts its lines came in on — the rows the print endpoint reads
+ * — for the preview Save shows.
+ */
+interface PreviewExtras {
+  supplier: PurchaseReturnChallan['supplier']
+  shadeByBillLine: Map<string, ShadeFields>
+  receiptById: Map<string, ReceiptForPreview>
+}
+
+/** GET /purchase/bills/:id, the part the preview reads. */
+interface BillForPreview {
+  supplier: PurchaseReturnChallan['supplier']
+  lines: Array<{ id: string; item: ShadeFields | null }>
+}
+
+/** GET /purchase/grn/:id, the part the preview reads. */
+interface ReceiptForPreview {
+  id: string
+  grnNumber: string
+  challanNo: string | null
+  challanDate: string | null
+  po: { poNumber: string } | null
 }
 
 interface Returnable {
@@ -156,6 +201,10 @@ const num = (v: string) => {
 
 const inr = (v: number) =>
   v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+// As the server rounds them when it saves and prices a challan.
+const round2 = (n: number) => Math.round(n * 100) / 100
+const round3 = (n: number) => Math.round(n * 1000) / 1000
 
 /** A line's item in a message, with its design and colour: "Cotton Twill (Design No: 1164 · Colour: Navy)". */
 const named = (l: ReturnableLine) => {
@@ -394,6 +443,170 @@ export function ReturnChallanDialog({
     }
   }
 
+  /*
+   * Save & dispatch shows the challan as it will print first, and only
+   * Confirm & Save in that window runs `save` above (5 Dec 2026). The checks
+   * are the ones the button already waits on; the save is unchanged.
+   */
+  const preview = usePreviewConfirm()
+  const [extras, setExtras] = useState<PreviewExtras | null>(null)
+  const [preparing, setPreparing] = useState(false)
+  const extrasLoad = useRef<Promise<PreviewExtras> | null>(null)
+
+  // Asked for once. A failure is not kept, so the next Save asks again.
+  const loadExtras = useCallback(
+    (lines: ReturnableLine[]) => {
+      if (!extrasLoad.current) {
+        const receiptIds = [
+          ...new Set(lines.map((l) => l.grnId).filter((v): v is string => Boolean(v))),
+        ]
+        const p = Promise.all([
+          api.get<{ data: BillForPreview }>('/purchase/bills/' + billId),
+          Promise.all(
+            receiptIds.map((id) => api.get<{ data: ReceiptForPreview }>('/purchase/grn/' + id))
+          ),
+        ]).then(([b, receipts]) => ({
+          supplier: b.data.supplier,
+          shadeByBillLine: new Map(
+            b.data.lines.flatMap((l) => (l.item ? [[l.id, l.item] as const] : []))
+          ),
+          receiptById: new Map(receipts.map((r) => [r.data.id, r.data])),
+        }))
+        p.catch(() => {
+          if (extrasLoad.current === p) extrasLoad.current = null
+        })
+        extrasLoad.current = p
+      }
+      return extrasLoad.current
+    },
+    [billId]
+  )
+
+  // Fetched as soon as the bill is read, so Save opens the preview at once.
+  const billLines = data?.lines
+  useEffect(() => {
+    if (billLines?.length) loadExtras(billLines).catch(() => {})
+  }, [billLines, loadExtras])
+
+  const review = async () => {
+    if (problems.length || saving || loading || preparing || !data) return
+    setPreparing(true)
+    try {
+      setExtras(await loadExtras(data.lines))
+      preview.open()
+    } catch (err) {
+      setError(
+        apiErrorMessage(err, 'The preview could not be prepared.') +
+          ' Nothing has been saved — press Save & dispatch to try again.'
+      )
+    } finally {
+      setPreparing(false)
+    }
+  }
+
+  /*
+   * The challan as GET /purchase/returns/:id/print will send it once saved,
+   * built from the form as it stands: the rows `save` sends, each priced at
+   * its bill line's rate and GST as the server stores it, the totals and the
+   * main reason worked out the way the server works them out. The challan's
+   * number and the debit note it writes are given on save, and say so.
+   */
+  const buildPreview = (header: PrintHeader): PurchaseReturnPrintData => {
+    if (!data || !extras) throw new Error('The bill behind this challan is not read yet.')
+    const lines: PurchaseReturnLine[] = going.map((r) => {
+      const l = lineById.get(r.billLineId)!
+      const receipt = l.grnId ? extras.receiptById.get(l.grnId) : undefined
+      return {
+        id: r.key,
+        qty: round3(num(r.qty)),
+        unitPrice: l.billedRate,
+        gstRate: l.gstRate,
+        remarks: r.remarks.trim() || null,
+        // The mill's own name for the reason, or the built-in one's.
+        reasonLabel: reasonByKey.get(r.reason)?.label,
+        billLine: {
+          hsnCode: l.hsnCode,
+          description: l.description ?? null,
+          grnLine: receipt ? { grn: receipt } : null,
+        },
+        item: {
+          code: l.itemCode,
+          name: l.itemName,
+          uom: l.uom ? { symbol: l.uom } : null,
+          ...(extras.shadeByBillLine.get(l.billLineId) ?? {
+            designNo: l.designNo,
+            color: l.color,
+            styleId: l.styleId,
+          }),
+        },
+        uomFactor: l.packFactor ?? 1,
+        uom: l.packSymbol ? { symbol: l.packSymbol } : null,
+        warehouse: {
+          name:
+            warehouses.find((w) => w.id === r.warehouseId)?.name ??
+            (r.warehouseId === l.qcWarehouseId ? l.qcWarehouseName : null) ??
+            '—',
+        },
+      }
+    })
+
+    // Worked out as the server's `shape` does: each line at the bill's rate
+    // per pack, GST on top at the line's rate.
+    let taxable = 0
+    let gst = 0
+    for (const x of lines) {
+      const v = (Number(x.qty) / (Number(x.uomFactor ?? 1) || 1)) * Number(x.unitPrice)
+      taxable += v
+      gst += (v * Number(x.gstRate)) / 100
+    }
+    const totalValue = round2(taxable + gst)
+
+    // The challan's own reason is the one that sends back the most, as the
+    // server picks it; a tie goes to the first row's.
+    const qtyByCode = new Map<string, number>()
+    for (const r of going) {
+      const code = reasonByKey.get(r.reason)?.code ?? r.reason
+      qtyByCode.set(code, (qtyByCode.get(code) ?? 0) + num(r.qty))
+    }
+    const mainCode = [...qtyByCode].sort((a, b) => b[1] - a[1])[0]?.[0]
+    const mainReason = data.reasons.find((o) => !o.custom && o.code === mainCode)
+
+    return {
+      company: header.company,
+      template: header.template,
+      challan: {
+        id: 'preview',
+        returnNumber: PREVIEW_NUMBER,
+        status: 'DISPATCHED',
+        returnDate,
+        reasonLabel: mainReason?.label ?? '',
+        reasonNote: reasonNote.trim() || null,
+        vehicleNo: vehicleNo.trim() || null,
+        transporterName: transporterName.trim() || null,
+        lrNumber: lrNumber.trim() || null,
+        ewayBillNo: ewayBillNo.trim() || null,
+        driverName: driverName.trim() || null,
+        remarks: null,
+        cancelReason: null,
+        supplier: extras.supplier,
+        bill: {
+          billNumber: data.bill.billNumber,
+          supplierInvoiceNo: data.bill.supplierInvoiceNo,
+          supplierInvoiceDate: data.bill.supplierInvoiceDate,
+        },
+        // Whoever saves it, as the server records it.
+        createdBy: { name: (currentUser() as { name?: string } | null)?.name ?? '' },
+        lines,
+        // Saving writes one draft debit note for the same goods.
+        debitNotes: [{ noteNumber: PREVIEW_NUMBER, status: 'DRAFT' }],
+        taxableValue: round2(taxable),
+        gstValue: round2(gst),
+        totalValue,
+      },
+      totalInWords: amountInWords(totalValue),
+    }
+  }
+
   const bill = data?.bill
   const nothingLeft = !loading && data && rows.length === 0
 
@@ -430,10 +643,10 @@ export function ReturnChallanDialog({
             <button
               type="button"
               className="btn-primary"
-              onClick={() => void save()}
-              disabled={saving || loading || problems.length > 0}
+              onClick={() => void review()}
+              disabled={saving || preparing || loading || problems.length > 0}
             >
-              {saving ? <Loader2 size={15} className="animate-spin" /> : <Truck size={15} />}
+              {saving || preparing ? <Loader2 size={15} className="animate-spin" /> : <Truck size={15} />}
               <span className="hidden sm:inline">Save &amp; dispatch</span>
             </button>
             <button
@@ -999,12 +1212,12 @@ export function ReturnChallanDialog({
             <button
               type="button"
               className="btn-primary"
-              onClick={() => void save()}
-              disabled={saving || loading || problems.length > 0}
+              onClick={() => void review()}
+              disabled={saving || preparing || loading || problems.length > 0}
               data-hotkey="save"
               aria-keyshortcuts="Control+S Meta+S"
             >
-              {saving ? <Loader2 size={15} className="animate-spin" /> : <Truck size={15} />}
+              {saving || preparing ? <Loader2 size={15} className="animate-spin" /> : <Truck size={15} />}
               Save &amp; dispatch
             </button>
           </div>
@@ -1028,6 +1241,17 @@ export function ReturnChallanDialog({
         title="Return reason"
         stacked
       />
+
+      {/* The challan as it will print; Confirm & Save there is what saves it. */}
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Purchase Return"
+        docType="PRC"
+        actionNote="Confirm & Save takes these goods out of stock and writes a draft debit note for accounts. The challan and note numbers are given when you save."
+        onConfirm={() => save()}
+      >
+        {(header) => <PurchaseReturnDocument data={buildPreview(header)} />}
+      </PreviewConfirmDialog>
     </div>,
     document.body
   )
