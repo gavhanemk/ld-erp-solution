@@ -24,9 +24,13 @@ Delete an entry once its branch is merged and everybody has pulled.
   date, balance or row count changes. The LOT number series is set to the
   number of receipts, so the next receipt carries on from there. Runs once:
   does nothing if `lot_renumber_log` already has rows.
-**Status:** tested on the local test database (6 receipts → L001–L006; a
-before/after snapshot of every quantity, rate, date and balance identical; new
-receipts then got L007, L008).
+**Status: applied to the shared database on 5 Dec 2026, before merging**
+(`prisma migrate deploy` from a clean copy of the branch). Its 4 receipts got
+L001–L004 (GRN-2627-0001 → P004-G001-L001-26-27 … GRN-2627-0004 →
+P016-G004-L004-26-27); the 8 LONDON variants on GRN-2627-0002 are 8 items, so
+8 material lots, -01 to -08. A before/after snapshot of every quantity, rate,
+date and balance was identical. LOT series at 4. Tested first on the local
+test database (6 receipts → L001–L006; new receipts then got L007, L008).
 
 ---
 
