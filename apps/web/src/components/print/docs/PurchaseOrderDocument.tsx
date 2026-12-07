@@ -61,9 +61,10 @@ export interface PurchaseOrderPrintLine {
   item: {
     code: string
     name: string
-    /** A fabric's design and colour, from the Items master. */
+    /** A fabric's design and colour, and a variant's size, from the Items master. */
     designNo?: string | null
     color?: string | null
+    size?: string | null
     uom?: { symbol: string } | null
     category?: { name: string; parent?: { name: string } | null } | null
   }
@@ -146,7 +147,7 @@ function categoryPath(c?: { name: string; parent?: { name: string } | null } | n
 const COLUMNS: DocColumn[] = [
   { key: 'sn', head: 'S.N', weight: 4.2, align: 'center' },
   { key: 'item', head: 'Description', weight: 20.5 },
-  { key: 'colour', head: 'Design / Colour', weight: 9 },
+  { key: 'colour', head: 'Design / Colour / Size', weight: 9 },
   { key: 'code', head: 'Item Code', weight: 12 },
   { key: 'style', head: 'Style No.', weight: 7.5 },
   { key: 'hsn', head: 'HSN', weight: 8 },
@@ -275,7 +276,7 @@ export function PurchaseOrderDocument({
     const filing = categoryPath(line.item.category)
     const sub = [filing, line.description].filter(Boolean).join(' · ')
     // Exactly as set on the item; the column's heading says what they are.
-    const shade = [line.item.designNo, line.item.color].filter(Boolean).join(' / ')
+    const shade = [line.item.designNo, line.item.color, line.item.size].filter(Boolean).join(' / ')
     return {
       key: line.id,
       cells: {
