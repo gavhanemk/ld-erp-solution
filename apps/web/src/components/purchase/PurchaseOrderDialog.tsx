@@ -2434,7 +2434,7 @@ export function PurchaseOrderDialog({
    */
   const addFromIndent = (picks: IndentPick[]) => {
     setLines((prev) => {
-      const kept = prev.filter((l) => l.itemId)
+      const kept = prev.filter((l) => l.itemId || l.parentItemId)
       const fresh = picks.map(({ row, qty }) => {
         const cat = categories.find((c) => c.id === itemById.get(row.item.id)?.categoryId)
         // The indent is in the item's own unit; bought in its usual pack, it is
@@ -2492,7 +2492,7 @@ export function PurchaseOrderDialog({
    * to our own store too.
    */
   const addFromSample = (picks: SamplePick[], stores: SampleStore[]) => {
-    setLines((prev) => [...prev.filter((l) => l.itemId), ...picks.map((p) => lineFromNeed(p.need, p.qty, p.reason))])
+    setLines((prev) => [...prev.filter((l) => l.itemId || l.parentItemId), ...picks.map((p) => lineFromNeed(p.need, p.qty, p.reason))])
     // Pointed at the sample store only while nothing else on the order decides
     // where it goes: an order already carrying other goods keeps its delivery,
     // and the sample lines are booked into the sample store when they arrive.
@@ -2555,6 +2555,9 @@ export function PurchaseOrderDialog({
         item: undefined,
         id: undefined,
         amount: undefined,
+        parentItemId: undefined,
+        picked: undefined,
+        groupOf: undefined,
         mrLineId: null,
         mrNumber: null,
         mrLine: null,
