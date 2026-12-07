@@ -60,7 +60,8 @@ import {
 } from '@/components/purchase/sampleLines'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
-import { VariantPickDialog, type VariantPicks } from './VariantPickDialog'
+import { VariantGroupPicker, usedParameters, type GroupInfo } from './VariantGroupPicker'
+import { cartesian, type Value } from '@/components/masters/variantCombos'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
 import { priceDocument, chargeConfigOf, chargeSnapshot, savedChargeConfig, SAMPLE_OVER_REASON_MIN, type ChargeMasterConfig, type ChargeTaxSnapshot, type ChargeGstMode, type SampleNeed } from '@ld-erp/shared'
 import { amountInWords } from '@ld-erp/shared'
@@ -177,6 +178,15 @@ export interface PoLine {
   categoryId?: string
   subcategoryId?: string
   codeText?: string
+  /**
+   * An item made in colours and sizes (7 Dec 2026). On the row it was picked
+   * on, `parentItemId` and what is ticked (`picked`, parameter → values); that
+   * row has no item of its own and is never saved. On each line made from it,
+   * `groupOf` the parent: the line itself is an ordinary line on its variant.
+   */
+  parentItemId?: string
+  picked?: Record<string, string[]>
+  groupOf?: string
   /** Sent back by the API on a saved line, so the row can reopen showing it. */
   style?: { id: string; code: string; name: string } | null
   /** Set by the server when the line was raised off an indent. */
@@ -663,8 +673,10 @@ export function PurchaseOrderDialog({
   const [items, setItems] = useState<Option[]>([])
   // Items made in colours and sizes (their variants are in `items`): picked once, then by colour and size.
   const [parentItems, setParentItems] = useState<Option[]>([])
-  /** The row a parent item was picked on, with the parent: its colour & size window is open. */
-  const [variantsFor, setVariantsFor] = useState<{ index: number; parentId: string } | null>(null)
+  /** Each parent's colours, sizes and variants, loaded when it is picked; and one being added to now. */
+  const [groupInfo, setGroupInfo] = useState<Record<string, GroupInfo>>({})
+  const [groupBusy, setGroupBusy] = useState<string | null>(null)
+  const [groupProblem, setGroupProblem] = useState<Record<string, string | null>>({})
   const [warehouses, setWarehouses] = useState<Option[]>([])
   const [customers, setCustomers] = useState<Option[]>([])
   const [categories, setCategories] = useState<Option[]>([])
@@ -2065,10 +2077,30 @@ export function PurchaseOrderDialog({
       return
     }
 
-    // An item made in colours and sizes: which of them, and how many of each.
-    if (parentItems.some((p) => p.id === itemId)) {
-      setVariantsFor({ index, parentId: itemId })
+    // An item made in colours and sizes: the row becomes its heading, with its colours and
+    // sizes to tick; each combination ticked is a line under it.
+    const parent = parentItems.find((p) => p.id === itemId)
+    if (parent) {
+      if (lines.some((l, i) => i !== index && l.parentItemId === itemId)) {
+        setError(`${parent.name} is already on another row. Tick its colours and sizes there.`)
+        return
+      }
+      const pcat = categories.find((c) => c.id === parent.categoryId)
+      dropGroup(lines[index]?.parentItemId)
+      setLine(index, {
+        itemId: '',
+        parentItemId: itemId,
+        picked: {},
+        codeText: parent.code ?? '',
+        ...(pcat ? (pcat.parentId ? { categoryId: pcat.parentId, subcategoryId: pcat.id } : { categoryId: pcat.id, subcategoryId: '' }) : {}),
+      })
+      void loadGroup(itemId)
       return
+    }
+    // A heading row given a plain item instead: its lines go with the parent.
+    if (lines[index]?.parentItemId) {
+      dropGroup(lines[index].parentItemId)
+      setLine(index, { parentItemId: undefined, picked: undefined })
     }
 
     // The same item twice makes the order hard to check against the bill that
@@ -2151,46 +2183,144 @@ export function PurchaseOrderDialog({
     })
   }
 
+  /** A parent's colours, sizes and variants (GET /masters/items/:id/variants). */
+  const loadGroup = async (parentId: string) => {
+    try {
+      const r = await api.get<{ data: GroupInfo }>(`/masters/items/${parentId}/variants`)
+      setGroupInfo((g) => ({ ...g, [parentId]: r.data }))
+      return r.data
+    } catch (err) {
+      setGroupProblem((p) => ({ ...p, [parentId]: apiErrorMessage(err, 'Its colours and sizes could not be loaded.') }))
+      return null
+    }
+  }
+
+  /** A line on one variant, filled as picking that variant by hand fills a row. */
+  const variantLine = (item: Option, parentId: string): PoLine => {
+    const cat = categories.find((c) => c.id === item.categoryId)
+    return {
+      ...blankLine(),
+      itemId: item.id,
+      codeText: item.code ?? '',
+      groupOf: parentId,
+      uomId: item.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null,
+      ...(item.style ? { styleNo: item.style.code, styleId: item.style.id } : {}),
+      ...(cat ? (cat.parentId ? { categoryId: cat.parentId, subcategoryId: cat.id } : { categoryId: cat.id, subcategoryId: '' }) : {}),
+      gstRate: item.taxRate ? String(Number(item.taxRate.rate)) : '',
+    }
+  }
+
+  /** A heading row's lines, taken off with it. */
+  const dropGroup = (parentId?: string) => {
+    if (!parentId) return
+    setLines((prev) => prev.filter((l) => l.groupOf !== parentId))
+  }
+
   /**
-   * The colours and sizes picked for an item (7 Dec 2026): each combination
-   * becomes its own row, on its variant, filled as picking that variant by
-   * hand fills a row. The first takes the row the item was picked on when that
-   * row is empty; the rest follow it. A variant already on the order has its
-   * quantity (and the rate, when one was given) changed there instead of
-   * being added twice.
+   * What is ticked on a heading row, put into lines (7 Dec 2026): one line per
+   * colour × size ticked, under the heading. A combination the item is not made
+   * in yet is made on it first (Masters → Items, POST variants) — the owner: a
+   * new colour or size goes to the item and the master, then onto the order.
+   * Unticking takes its lines off; a line already on the order is kept as it is.
    */
-  const addVariants = (index: number, { picks, rate }: VariantPicks) => {
+  const applyPicks = async (parentId: string, picked: Record<string, string[]>) => {
     setError(null)
-    setLines((prev) => {
-      const next = [...prev]
-      const fresh: PoLine[] = []
-      for (const p of picks) {
-        const at = next.findIndex((l) => l.itemId === p.itemId)
-        if (at >= 0) {
-          next[at] = { ...next[at], qty: p.qty, ...(rate ? { unitRate: rate } : {}) }
-          continue
+    setGroupProblem((p) => ({ ...p, [parentId]: null }))
+    setLines((prev) => prev.map((l) => (l.parentItemId === parentId && !l.itemId ? { ...l, picked } : l)))
+    let info = groupInfo[parentId] ?? (await loadGroup(parentId))
+    if (!info) return
+    const params = usedParameters(info)
+    const combos = cartesian(params, picked)
+    const match = (c: Record<string, string>) => info!.variants.find((v) => params.every((p) => v.values[p.id]?.id === c[p.id]))
+    const missing = combos.filter((c) => !match(c))
+    const off = combos.map(match).filter((v): v is GroupInfo['variants'][number] => Boolean(v && !v.isActive))
+    const fetched = new Map<string, Option>()
+    if (missing.length || off.length) {
+      if (!can('masters', 'create')) {
+        setGroupProblem((p) => ({ ...p, [parentId]: `${missing.length + off.length} of the combinations ticked ${missing.length + off.length === 1 ? 'is' : 'are'} not made for this item yet. Adding ${missing.length + off.length === 1 ? 'it' : 'them'} needs Masters → create.` }))
+      } else {
+        setGroupBusy(parentId)
+        try {
+          const r = await api.post<{ data: GroupInfo & { made?: Array<{ id: string }> } }>(`/masters/items/${parentId}/variants`, {
+            combinations: missing,
+            switchOn: off.map((v) => v.id),
+          })
+          info = { parameters: r.data.parameters, variants: r.data.variants }
+          setGroupInfo((g) => ({ ...g, [parentId]: info! }))
+          // The new variants as items, to put on lines and to know their unit and tax.
+          const known = new Set(items.map((it) => it.id))
+          const fresh = info.variants.filter((v) => v.isActive && !known.has(v.id))
+          for (const v of fresh) {
+            const one = await api.get<{ data: Option }>(`/masters/items/${v.id}`)
+            fetched.set(v.id, one.data)
+          }
+          if (fetched.size) setItems((prev) => [...prev, ...fetched.values()])
+        } catch (err) {
+          setGroupProblem((p) => ({ ...p, [parentId]: apiErrorMessage(err, 'The new colour / size could not be added to the item.') }))
+        } finally {
+          setGroupBusy(null)
         }
-        const item = itemById.get(p.itemId)
-        const cat = categories.find((c) => c.id === item?.categoryId)
-        fresh.push({
-          ...blankLine(),
-          itemId: p.itemId,
-          codeText: item?.code ?? '',
-          uomId: item?.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null,
-          ...(item?.style ? { styleNo: item.style.code, styleId: item.style.id } : {}),
-          ...(cat ? (cat.parentId ? { categoryId: cat.parentId, subcategoryId: cat.id } : { categoryId: cat.id, subcategoryId: '' }) : {}),
-          gstRate: item?.taxRate ? String(Number(item.taxRate.rate)) : '',
-          qty: p.qty,
-          unitRate: rate,
-        })
       }
-      if (fresh.length) {
-        if (next[index] && !next[index].itemId) next.splice(index, 1, ...fresh)
-        else next.splice(index + 1, 0, ...fresh)
-      }
-      return next
+    }
+    const want = cartesian(params, picked)
+      .map((c) => info!.variants.find((v) => v.isActive && params.every((p) => v.values[p.id]?.id === c[p.id])))
+      .filter((v): v is GroupInfo['variants'][number] => Boolean(v))
+      .map((v) => v.id)
+    setLines((prev) => {
+      const wanted = new Set(want)
+      // Unticked: off the order. Ticked and already on it (here or on its own row): kept as it is.
+      let next = prev.filter((l) => l.groupOf !== parentId || wanted.has(l.itemId))
+      next = next.map((l) => (wanted.has(l.itemId) && !l.groupOf ? { ...l, groupOf: parentId } : l))
+      const have = new Set(next.map((l) => l.itemId))
+      const add = want
+        .filter((id) => !have.has(id))
+        .map((id) => itemById.get(id) ?? fetched.get(id))
+        .filter((it): it is Option => Boolean(it))
+        .map((it) => variantLine(it, parentId))
+      if (!add.length) return next
+      const head = next.findIndex((l) => l.parentItemId === parentId && !l.itemId)
+      let at = head
+      for (let i = head + 1; i < next.length && next[i].groupOf === parentId; i++) at = i
+      return [...next.slice(0, at + 1), ...add, ...next.slice(at + 1)]
     })
-    setVariantsFor(null)
+  }
+
+  /** A colour or size added from the row: into the master's list here, then ticked. */
+  const valueAdded = (parentId: string, parameterId: string, v: Value) => {
+    setGroupInfo((g) => {
+      const info = g[parentId]
+      if (!info) return g
+      return { ...g, [parentId]: { ...info, parameters: info.parameters.map((p) => (p.id === parameterId ? { ...p, values: [...p.values, v] } : p)) } }
+    })
+    const head = lines.find((l) => l.parentItemId === parentId && !l.itemId)
+    const picked = head?.picked ?? {}
+    void applyPicks(parentId, { ...picked, [parameterId]: [...(picked[parameterId] ?? []), v.id] })
+  }
+
+  /** A heading row's colour & size pickers, under its item; none on any other row. */
+  const groupPicker = (line: PoLine) =>
+    line.parentItemId && !line.itemId ? (
+      <VariantGroupPicker
+        info={groupInfo[line.parentItemId]}
+        picked={line.picked ?? {}}
+        onChange={(next) => void applyPicks(line.parentItemId!, next)}
+        onValueAdded={(pid, v) => valueAdded(line.parentItemId!, pid, v)}
+        busy={groupBusy === line.parentItemId}
+        problem={groupProblem[line.parentItemId] ?? null}
+      />
+    ) : null
+
+  /** A line made from a heading row: its colour and size, in place of the category and item boxes. */
+  const groupLabel = (line: PoLine) => {
+    const it = itemById.get(line.itemId)
+    const words = [it?.color, (it as { size?: string | null } | undefined)?.size].filter(Boolean).join(' · ')
+    return (
+      <div className="flex h-8 items-center gap-2 pl-2 text-xs">
+        <span className="text-muted-foreground">↳</span>
+        <span className="text-foreground font-semibold">{words || it?.name}</span>
+        <span className="text-muted-foreground font-mono text-[10px]">{it?.code}</span>
+      </div>
+    )
   }
 
   /**
@@ -2401,7 +2531,8 @@ export function PurchaseOrderDialog({
    */
   const removeRow = (index: number) =>
     setLines((prev) => {
-      const left = prev.filter((_, i) => i !== index)
+      const gone = prev[index]?.parentItemId && !prev[index]?.itemId ? prev[index].parentItemId : undefined
+      const left = prev.filter((l, i) => i !== index && (!gone || l.groupOf !== gone))
       return left.length ? left : [blankLine()]
     })
 
@@ -3770,6 +3901,7 @@ export function PurchaseOrderDialog({
                             box that would have cut it to eleven rows was past
                             the thing they were hunting through. */}
                           <td className={COL.category}>
+                            {line.groupOf ? null : (
                             <div className="space-y-1">
                               <SmartSelect
                                 className={cell}
@@ -3814,9 +3946,12 @@ export function PurchaseOrderDialog({
                                 ))}
                               </SmartSelect>
                             </div>
+                            )}
                           </td>
 
                           <td className={`${COL.item} border-border border-r`}>
+                            {line.groupOf ? groupLabel(line) : (
+                            <>
                             {/* The code and the name are one cell, as they are
                               on the mill's old form.
 
@@ -3834,7 +3969,7 @@ export function PurchaseOrderDialog({
                                 items by its own category. */}
                               <SmartSelect
                                 className={`${cell} font-mono`}
-                                value={line.itemId}
+                                value={line.itemId || line.parentItemId || ''}
                                 onChange={(e) => pickItemFor(i, e.target.value)}
                                 aria-label={`Row ${i + 1} item code`}
                               >
@@ -3847,7 +3982,7 @@ export function PurchaseOrderDialog({
                               </SmartSelect>
                               <SmartSelect
                                 className={cell}
-                                value={line.itemId}
+                                value={line.itemId || line.parentItemId || ''}
                                 onChange={(e) => pickItemFor(i, e.target.value)}
                                 aria-label={`Row ${i + 1} item`}
                               >
@@ -3860,7 +3995,7 @@ export function PurchaseOrderDialog({
                                     only on an empty row: on a chosen one it would quietly replace
                                     the item, code and all. */}
                                 {!line.itemId && <option value={ADD_NEW}>+ Add a new item…</option>}
-                                {(line.itemId ? items.filter((it) => it.id === line.itemId) : choices).map((it) => (
+                                {(line.itemId ? items.filter((it) => it.id === line.itemId) : line.parentItemId ? parentItems.filter((it) => it.id === line.parentItemId) : choices).map((it) => (
                                   <option key={it.id} value={it.id} data-sub={withShade(it.code, it)}>
                                     {it.name}
                                   </option>
@@ -3897,8 +4032,20 @@ export function PurchaseOrderDialog({
                             )}
                             {fabricBoxes(line, i, cell)}
                             {sampleWhyBox(line, i, cell)}
+                            {groupPicker(line)}
+                            </>
+                            )}
                           </td>
 
+                          {/* The heading row of an item bought in colours and
+                            sizes carries no figures of its own: each ticked
+                            combination is its own line below it. */}
+                          {line.parentItemId && !line.itemId ? (
+                            <td colSpan={poType === 'ITEM_LEVEL' ? 7 : 6} className="text-muted-foreground px-3 py-2 align-top text-[11px]">
+                              Quantity and rate go on each colour / size line below.
+                            </td>
+                          ) : (
+                          <>
                           <td className={COL.style}>
                             {/* A plain box. Material is often bought before the
                               style has been set up, so nothing this cell could
@@ -4082,6 +4229,8 @@ export function PurchaseOrderDialog({
                               </p>
                             )}
                           </td>
+                          </>
+                          )}
                         </tr>
                       )
                     })}
@@ -4178,7 +4327,7 @@ export function PurchaseOrderDialog({
                             column actually hold the widths they are given. */}
                           <SmartSelect
                             className="form-input h-9 w-28 shrink-0 px-2 font-mono text-xs"
-                            value={line.itemId}
+                            value={line.itemId || line.parentItemId || ''}
                             onChange={(e) => pickItemFor(i, e.target.value)}
                             aria-label={`Row ${i + 1} item code`}
                           >
@@ -4191,7 +4340,7 @@ export function PurchaseOrderDialog({
                           </SmartSelect>
                           <SmartSelect
                             className="form-input h-9 min-w-0 flex-1 px-2 text-xs"
-                            value={line.itemId}
+                            value={line.itemId || line.parentItemId || ''}
                             onChange={(e) => pickItemFor(i, e.target.value)}
                             aria-label={`Row ${i + 1} item`}
                           >
@@ -4201,7 +4350,7 @@ export function PurchaseOrderDialog({
                             {/* As on the desktop row: a chosen item stands alone, and a new
                                 item is offered only on an empty row. */}
                             {!line.itemId && <option value={ADD_NEW}>+ Add a new item…</option>}
-                            {(line.itemId ? items.filter((it) => it.id === line.itemId) : choices).map((it) => (
+                            {(line.itemId ? items.filter((it) => it.id === line.itemId) : line.parentItemId ? parentItems.filter((it) => it.id === line.parentItemId) : choices).map((it) => (
                               <option key={it.id} value={it.id} data-sub={withShade(it.code, it)}>
                                 {it.name}
                               </option>
@@ -4230,8 +4379,13 @@ export function PurchaseOrderDialog({
                         )}
                         {fabricBoxes(line, i, cell)}
                         {sampleWhyBox(line, i, cell)}
+                        {groupPicker(line)}
                       </div>
 
+                      {line.parentItemId && !line.itemId ? (
+                        <p className="text-muted-foreground mt-2 text-[11px]">Quantity and rate go on each colour / size line below.</p>
+                      ) : (
+                      <>
                       <div className="mt-2 grid grid-cols-2 gap-2">
                         <div className="space-y-1">
                           <label className={fieldLabel}>Style no.</label>
@@ -4382,6 +4536,8 @@ export function PurchaseOrderDialog({
                           )}
                         </div>
                       </div>
+                      </>
+                      )}
                     </div>
                   )
                 })}
@@ -5434,23 +5590,6 @@ export function PurchaseOrderDialog({
           onClose={() => setSampleNeedsOpen(false)}
           onAdd={addFromSample}
           alreadyPicked={new Set(lines.map((l) => l.sampleMaterialId).filter(Boolean) as string[])}
-        />
-      )}
-
-      {variantsFor && (
-        <VariantPickDialog
-          parentId={variantsFor.parentId}
-          existing={Object.fromEntries(
-            lines
-              .filter((l) => l.itemId && itemById.get(l.itemId)?.parentItemId === variantsFor.parentId)
-              .map((l) => [l.itemId, String(l.qty)])
-          )}
-          unitOf={(id) => {
-            const it = itemById.get(id)
-            return it?.buyUnits?.find((u) => u.isDefault)?.uom.symbol ?? it?.uom?.symbol ?? ''
-          }}
-          onClose={() => setVariantsFor(null)}
-          onAdd={(p) => addVariants(variantsFor.index, p)}
         />
       )}
 

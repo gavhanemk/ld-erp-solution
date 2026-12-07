@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Ban, Check, ChevronDown, Loader2, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { api, apiErrorMessage } from '@/lib/api'
+import { useEscape } from '@/lib/useEscape'
 import {
   cartesian,
   comboKey,
@@ -756,7 +757,7 @@ function HeldList({
  * marked "made": unticked, its variants are switched off on Save (ticked
  * again, back on); a single one is switched off or deleted in the list.
  */
-function ValuePicker({
+export function ValuePicker({
   parameter,
   values,
   isTicked,
@@ -779,6 +780,8 @@ function ValuePicker({
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState<string | null>(null)
   const box = useRef<HTMLDivElement>(null)
+  // Escape with the list open closes the list only, wherever the focus is in it, never the form it sits in.
+  useEscape(() => setOpen(false), open)
   useEffect(() => {
     if (!open) return
     const away = (e: MouseEvent) => {
