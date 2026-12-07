@@ -33,6 +33,7 @@ import { NewItemDialog, type NewItem } from '@/components/purchase/NewItemDialog
 import type { EnquiryRecord } from '@/components/purchase/enquiryTypes'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
+import { VariantPickDialog, type VariantPicks } from '@/components/purchase/VariantPickDialog'
 import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
 import {
   PurchaseEnquiryDocument,
@@ -107,10 +108,14 @@ interface Item extends ShadeFields {
   /** The packs it is bought in (a box of 20 pcs), the usual one first. */
   buyUnits?: Array<{ factor: string | number; isDefault: boolean; uom: { id: string; symbol: string; decimalPlaces?: number } }>
   category: { id: string; name: string; parentId: string | null } | null
+  /** On a variant its parent; on a parent how many colour / size variants it has. */
+  parentItemId?: string | null
+  _count?: { variants?: number } | null
 }
 
 /** A picker's sub-line — the code, or the name — with the item's design and colour after it, so both can be searched. */
-const withShade = (text: string, it: ShadeFields) => [text, itemShade(it)].filter(Boolean).join(' · ')
+const withShade = (text: string, it: ShadeFields & { _count?: { variants?: number } | null }) =>
+  [text, itemShade(it), it._count?.variants ? `${it._count.variants} colours / sizes — pick which` : null].filter(Boolean).join(' · ')
 
 interface Warehouse {
   id: string
@@ -266,6 +271,10 @@ export function PurchaseEnquiryDialog({
     )
   }, [suppliers, supplierIds, supplierQuery])
   const [items, setItems] = useState<Item[]>([])
+  // Items made in colours and sizes (their variants are in `items`): picked once, then by colour and size.
+  const [parentItems, setParentItems] = useState<Item[]>([])
+  /** The row a parent item was picked on, with the parent: its colour & size window is open. */
+  const [variantsFor, setVariantsFor] = useState<{ key: string; parentId: string } | null>(null)
   const [categories, setCategories] = useState<Category[]>([])
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
   const [loadingRefs, setLoadingRefs] = useState(true)
@@ -324,14 +333,16 @@ export function PurchaseEnquiryDialog({
       api.get<{ data: Supplier[] }>('/masters/suppliers?limit=500&active=true'),
       // Every page: the list answers 200 a request, and one asked for 1000
       // quietly got the first 200 names.
-      everyItem<Item>({ active: true }),
+      // Parents too (7 Dec 2026): one made in colours and sizes is picked once, then by colour and size.
+      everyItem<Item>({ active: true }, { parents: true }),
       api.get<{ data: Category[] }>('/masters/item-categories?limit=500'),
       api.get<{ data: Warehouse[] }>('/masters/warehouses?limit=200&active=true'),
     ])
       .then(([s, i, c, w]) => {
         if (!alive) return
         setSuppliers(s.data)
-        setItems(i)
+        setItems(i.filter((it) => !it._count?.variants))
+        setParentItems(i.filter((it) => (it._count?.variants ?? 0) > 0))
         setCategories(c.data)
         setWarehouses(w.data)
       })
@@ -409,8 +420,9 @@ export function PurchaseEnquiryDialog({
   /** Items on offer for a row, narrowed by whatever category it has chosen. */
   const itemsFor = useCallback(
     (l: Line) => {
-      // No expense heads to choose from; one already on the row stays.
-      const material = items.filter(
+      // No expense heads to choose from; one already on the row stays. A colour / size variant
+      // is not listed on its own: its parent is, once, and picking it asks which colours and sizes.
+      const material = [...items.filter((i) => !i.parentItemId || i.id === l.itemId), ...parentItems].filter(
         (i) => i.id === l.itemId || !expenseCategoryIds.has(i.category?.id ?? '')
       )
       const want = l.subcategoryId || l.categoryId
@@ -418,7 +430,7 @@ export function PurchaseEnquiryDialog({
       const ids = new Set([want, ...subsOf(want).map((c) => c.id)])
       return material.filter((i) => (i.category ? ids.has(i.category.id) : false))
     },
-    [items, subsOf, expenseCategoryIds]
+    [items, parentItems, subsOf, expenseCategoryIds]
   )
 
   /**
@@ -474,6 +486,11 @@ export function PurchaseEnquiryDialog({
         setLine(key, { itemId: '', codeText: '', uom: '', uomId: null })
         return
       }
+      // An item made in colours and sizes: which of them, and how many of each.
+      if (parentItems.some((p) => p.id === itemId)) {
+        setVariantsFor({ key, parentId: itemId })
+        return
+      }
       const item = items.find((i) => i.id === itemId)
       const cat = categories.find((c) => c.id === item?.category?.id)
       setLine(key, {
@@ -486,8 +503,53 @@ export function PurchaseEnquiryDialog({
         subcategoryId: cat?.parentId ? cat.id : '',
       })
     },
-    [items, categories, setLine]
+    [items, parentItems, categories, setLine]
   )
+
+  /**
+   * The colours and sizes picked for an item (7 Dec 2026): each combination
+   * becomes its own row, on its variant, filled as picking that variant by hand
+   * fills a row. The first takes the row the item was picked on when that row
+   * is empty; the rest follow it. A variant already on the enquiry has its
+   * quantity (and the expected rate, when one was given) changed there.
+   */
+  const addVariants = (key: string, { picks, rate }: VariantPicks) => {
+    setLines((prev) => {
+      const next = [...prev]
+      const fresh: Line[] = []
+      for (const p of picks) {
+        const at = next.findIndex((l) => l.itemId === p.itemId)
+        if (at >= 0) {
+          next[at] = { ...next[at], qty: p.qty, ...(rate ? { expectedRate: rate } : {}) }
+          continue
+        }
+        const item = items.find((i) => i.id === p.itemId)
+        const cat = categories.find((c) => c.id === item?.category?.id)
+        fresh.push({
+          key: nextKey(),
+          id: null,
+          itemId: p.itemId,
+          codeText: item?.code ?? '',
+          categoryId: cat?.parentId ?? cat?.id ?? '',
+          subcategoryId: cat?.parentId ? cat.id : '',
+          qty: p.qty,
+          uom: item?.uom?.symbol ?? '',
+          uomId: item?.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null,
+          expectedRate: rate,
+          description: '',
+          mrLineId: null,
+          mrNumber: null,
+        })
+      }
+      if (fresh.length) {
+        const index = next.findIndex((l) => l.key === key)
+        if (index >= 0 && !next[index].itemId) next.splice(index, 1, ...fresh)
+        else next.splice(index >= 0 ? index + 1 : next.length, 0, ...fresh)
+      }
+      return next
+    })
+    setVariantsFor(null)
+  }
 
   /**
    * Narrowing the category, which can invalidate the item already chosen.
@@ -1595,6 +1657,24 @@ export function PurchaseEnquiryDialog({
           </div>
         </div>
       </div>
+
+      {variantsFor && (
+        <VariantPickDialog
+          parentId={variantsFor.parentId}
+          existing={Object.fromEntries(
+            lines
+              .filter((l) => l.itemId && items.find((i) => i.id === l.itemId)?.parentItemId === variantsFor.parentId)
+              .map((l) => [l.itemId, String(l.qty)])
+          )}
+          unitOf={(id) => {
+            const it = items.find((i) => i.id === id)
+            return it?.buyUnits?.find((u) => u.isDefault)?.uom.symbol ?? it?.uom?.symbol ?? ''
+          }}
+          rateLabel="Expected rate for all the lines (optional)"
+          onClose={() => setVariantsFor(null)}
+          onAdd={(p) => addVariants(variantsFor.key, p)}
+        />
+      )}
 
       {newItemFor && (
         <NewItemDialog

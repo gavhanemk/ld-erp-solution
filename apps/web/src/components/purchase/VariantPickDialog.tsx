@@ -42,6 +42,7 @@ export function VariantPickDialog({
   parentId,
   existing,
   unitOf,
+  rateLabel = 'Rate for all the lines (optional)',
   onClose,
   onAdd,
 }: {
@@ -50,6 +51,8 @@ export function VariantPickDialog({
   existing: Record<string, string>
   /** The unit a variant's quantity is entered in (its usual buying unit). */
   unitOf: (itemId: string) => string
+  /** What the one rate box is called: an enquiry asks an expected rate. */
+  rateLabel?: string
   onClose: () => void
   onAdd: (p: VariantPicks) => void
 }) {
@@ -142,9 +145,9 @@ export function VariantPickDialog({
         <div className="po-form space-y-3">
           <Section icon={Grid3x3} title="Rate">
             <label className="block max-w-xs">
-              <span className="form-label">Rate for all the lines (optional)</span>
+              <span className="form-label">{rateLabel}</span>
               <StepInput decimals className="form-input h-10 text-right" placeholder="0.00" value={rate} onValueChange={setRate} aria-label="Rate for all lines" />
-              <span className="text-muted-foreground mt-1 block text-xs">Each line's rate can still be changed on the order.</span>
+              <span className="text-muted-foreground mt-1 block text-xs">Each line's rate can still be changed after it is added.</span>
             </label>
           </Section>
           <Section icon={Grid3x3} title={`Quantity${unit ? ` (${unit})` : ''}`}>
