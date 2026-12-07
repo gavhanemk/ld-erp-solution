@@ -5,6 +5,13 @@ import { api, apiErrorMessage, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { itemFormFields } from '@/components/masters/itemFormFields'
+import { withVariantPicker } from '@/components/masters/variantField'
+
+/**
+ * "+ Add new fabric" opens the same New Item form as Masters → Items, with its
+ * Colours & sizes (7 Dec 2026): a fabric is set up for good here, colours and all.
+ */
+const FABRIC_FIELDS = withVariantPicker(itemFormFields)
 
 /**
  * A style's fabric, picked from Raw Materials → Fabric (2 Dec 2026, the
@@ -117,7 +124,8 @@ export function StyleFabricPicker({
               designNo: (row.designNo as string | null) ?? null,
               color: (row.color as string | null) ?? null,
               isActive: row.isActive !== false,
-              variants: 0,
+              // The colours ticked on the form are made with it.
+              variants: Number((row._count as { variants?: number } | undefined)?.variants ?? 0),
             }
             setData((d) => ({
               items: [...(d?.items ?? []).filter((i) => i.id !== made.id), made].sort((a, b) => a.name.localeCompare(b.name)),
@@ -126,8 +134,10 @@ export function StyleFabricPicker({
             onChange(made.id)
           }}
           resource="items"
-          fields={itemFormFields}
+          fields={FABRIC_FIELDS}
           initialValues={{
+            // Raw Materials, as on the Items page's tab: what shows its Colours & sizes.
+            group: 'RAW_MATERIALS',
             ...(adding ? { name: adding } : {}),
             ...(data?.newFabric?.mainCategoryId ? { mainCategoryId: data.newFabric.mainCategoryId } : {}),
             ...(data?.newFabric ? { subCategoryId: data.newFabric.subCategoryId } : {}),
