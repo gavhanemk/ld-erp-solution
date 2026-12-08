@@ -359,6 +359,12 @@ export interface FormField {
   generated?: boolean
   /** How many grid columns this field takes. */
   span?: 1 | 2 | 3
+  /**
+   * The width worked out from what is filled in, in place of `span` (8 Dec
+   * 2026: an item's Description sits beside Unit and HSN for a raw material,
+   * and takes the whole row when a finished good's Style and Colour fill it).
+   */
+  spanIf?: (values: Record<string, unknown>, rows: Record<string, Record<string, unknown>[]>) => 1 | 2 | 3 | undefined
   /** Grouping heading this field sits under. */
   section?: string
 }
@@ -934,7 +940,9 @@ export function MasterFormDialog<T extends { id: string }>({
   // rather than as a greyed-out box taking a place in the grid. Before the
   // record exists there is nothing to show at all. A showIf field has nothing
   // to show until its own condition is met.
-  const visibleFields = fields.filter((f) => !f.generated && (!f.showIf || f.showIf(values, remoteRows)))
+  const visibleFields = fields
+    .filter((f) => !f.generated && (!f.showIf || f.showIf(values, remoteRows)))
+    .map((f) => (f.spanIf ? { ...f, span: f.spanIf(values, remoteRows) } : f))
 
   // The Active tick goes in the footer beside Save rather than in a panel: it
   // is about the whole record, and in a panel it took a row of its own.

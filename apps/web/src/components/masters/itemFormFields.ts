@@ -209,9 +209,31 @@ export const itemFormFields: FormField[] = [
   },
   /*
    * Laid out in rows (8 Dec 2026, the owner: "arrange new item form
-   * structurally"): Item Name, Category and Sub Category first; then Unit of
-   * Measure, HSN Code and the Description beside them.
+   * structurally"): Item Name, Category and Sub Category first; then — for a
+   * finished good — its Style and Colour, Unit of Measure and HSN Code; the
+   * Description beside Unit and HSN on a raw material, or a row of its own.
    */
+  {
+    name: 'styleId',
+    label: 'Style',
+    type: 'select',
+    required: true,
+    section: 'Identity',
+    // A style still in sampling gets its items when its sample is handed over.
+    optionsFrom: { resource: 'styles', filter: (row) => row.stage !== 'DEVELOPMENT' },
+    showIf: (v) => v.group === 'FINISHED_GOODS',
+    help: 'Which garment this is — the item becomes that style in one colour',
+  },
+  {
+    name: 'color',
+    label: 'Colour',
+    type: 'select',
+    required: true,
+    section: 'Identity',
+    optionsFromField: { field: 'styleId', resource: 'styles', arrayKey: 'colors' },
+    showIf: (v) => v.group === 'FINISHED_GOODS' && Boolean(v.styleId),
+    help: "One of the style's own colours — add more on the Style if it isn't listed",
+  },
   {
     name: 'uomId',
     label: 'Unit of Measure',
@@ -239,27 +261,6 @@ export const itemFormFields: FormField[] = [
     // over this form, and put in the box.
     createFrom: createHsnFrom,
     help: 'GST comes from this code in Masters → HSN / SAC Codes',
-  },
-  {
-    name: 'styleId',
-    label: 'Style',
-    type: 'select',
-    required: true,
-    section: 'Identity',
-    // A style still in sampling gets its items when its sample is handed over.
-    optionsFrom: { resource: 'styles', filter: (row) => row.stage !== 'DEVELOPMENT' },
-    showIf: (v) => v.group === 'FINISHED_GOODS',
-    help: 'Which garment this is — the item becomes that style in one colour',
-  },
-  {
-    name: 'color',
-    label: 'Colour',
-    type: 'select',
-    required: true,
-    section: 'Identity',
-    optionsFromField: { field: 'styleId', resource: 'styles', arrayKey: 'colors' },
-    showIf: (v) => v.group === 'FINISHED_GOODS' && Boolean(v.styleId),
-    help: "One of the style's own colours — add more on the Style if it isn't listed",
   },
   /*
    * A fabric's Design No. and Colour (27 Nov 2026), asked only when the item
@@ -290,7 +291,14 @@ export const itemFormFields: FormField[] = [
     initial: (r) => (r.type === 'FINISHED_GOOD' ? '' : ((r.color as string | null) ?? '')),
     help: 'One colour per item — set up another item for another colour',
   },
-  { name: 'description', label: 'Description', type: 'textarea', section: 'Identity', span: 2 },
+  {
+    name: 'description',
+    label: 'Description',
+    type: 'textarea',
+    section: 'Identity',
+    // Beside Unit and HSN when the row has room; the whole row when a style, colour or design number fills it.
+    spanIf: (v, rows) => (v.group === 'FINISHED_GOODS' || isFabric(v, rows) || typedColourBox(v, rows) ? undefined : 2),
+  },
   {
     name: 'standardRate',
     label: 'Standard Rate (₹)',
