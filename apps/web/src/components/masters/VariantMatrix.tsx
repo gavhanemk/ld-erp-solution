@@ -804,15 +804,10 @@ export function ValuePicker({
   }
 
   return (
-<<<<<<< HEAD
     <Popover.Root open={open} onOpenChange={setOpen}>
     <div className="relative">
-      <p className="form-label">{parameter.name}s</p>
-      <Popover.Anchor asChild>
-=======
-    <div ref={box} className="relative">
       {!hideLabel && <p className="form-label">{parameter.name}s</p>}
->>>>>>> 36c5ea96 (Style form: Colours as one searchable dropdown)
+      <Popover.Anchor asChild>
       <div
         ref={box}
         role="button"

@@ -3,7 +3,7 @@
 -- each BOM's one colour so every BOM before keeps covering just that colour.
 
 -- AlterTable
-ALTER TABLE "bom" ADD COLUMN "colors" TEXT[] DEFAULT ARRAY[]::TEXT[];
+ALTER TABLE "bom" ADD COLUMN IF NOT EXISTS "colors" TEXT[] DEFAULT ARRAY[]::TEXT[];
 
 -- Backfill
 UPDATE "bom" SET "colors" = ARRAY["color"] WHERE "color" IS NOT NULL AND btrim("color") <> '';
