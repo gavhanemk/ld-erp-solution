@@ -554,13 +554,17 @@ const COL = {
   // from the item; at w-24 its last digit was cut off.
   style: 'w-28',
   description: 'w-32',
-  qty: 'w-20',
+  qty: 'w-24',
   rate: 'w-24',
   // Wide enough for the figure and the % / rupees switch beside it. At w-28
   // the two shared 112px and the figure was clipped to a single bracket.
   discount: 'w-36',
-  tax: 'w-16',
-  amount: 'w-32',
+  tax: 'w-20',
+  amount: 'w-28',
+  // The old form's "Item & Description" (8 Dec 2026): category, item and
+  // description in one cell; a colour line's colour and its description.
+  itemDesc: 'w-[23rem]',
+  net: 'w-24',
 } as const
 
 /*
@@ -2315,12 +2319,41 @@ export function PurchaseOrderDialog({
     const it = itemById.get(line.itemId)
     const words = [it?.color, (it as { size?: string | null } | undefined)?.size].filter(Boolean).join(' · ')
     return (
-      <div className="flex h-8 items-center gap-2 pl-2 text-xs">
-        <span className="text-muted-foreground">↳</span>
-        <span className="text-foreground font-semibold">{words || it?.name}</span>
+      <div className="flex h-8 items-center gap-2 text-xs">
+        <span className="border-primary/30 bg-primary/10 text-foreground rounded border px-2 py-0.5 font-semibold">{words || it?.name}</span>
         <span className="text-muted-foreground font-mono text-[10px]">{it?.code}</span>
+        {it?.hsnCode && <span className="text-muted-foreground font-mono text-[10px]">HSN {it.hsnCode}</span>}
       </div>
     )
+  }
+
+  /** A row's description, under its item as on the old form. */
+  const descriptionBox = (line: PoLine, i: number, cell: string) => (
+    <input
+      className={cell}
+      placeholder="Description (optional)"
+      value={(line.description as string) ?? ''}
+      onChange={(e) => setLine(i, { description: e.target.value })}
+      aria-label={`Row ${i + 1} description`}
+    />
+  )
+
+  /**
+   * A heading row's lines added up, for its own Quantity and Amount cells.
+   * The quantity only when every line is in the same unit — 10 rolls and
+   * 40 metres do not add up to anything.
+   */
+  const groupOf = (line: PoLine) => {
+    const at = lines.map((l, j) => (l.groupOf && l.groupOf === line.parentItemId ? j : -1)).filter((j) => j >= 0)
+    const unitOf = (l: PoLine) => packOf(l)?.symbol ?? itemById.get(l.itemId)?.uom?.symbol ?? ''
+    const units = new Set(at.map((j) => unitOf(lines[j])))
+    const qty = at.reduce((s, j) => s + num(lines[j].qty), 0)
+    const word = at.length === 1 ? 'line' : 'lines'
+    return {
+      qty: at.length && units.size === 1 ? `${qty.toLocaleString('en-IN')} ${[...units][0]}`.trim() : '',
+      amount: at.reduce((s, j) => s + (totals.lineAmounts[j] ?? 0), 0),
+      count: at.length ? `${at.length} ${word}` : 'Pick its colours',
+    }
   }
 
   /**
@@ -3789,7 +3822,7 @@ export function PurchaseOrderDialog({
               <div className="border-border bg-card hidden overflow-x-auto rounded-lg border sm:block">
                 <table
                   className={`w-full table-fixed border-collapse text-sm ${
-                    poType === 'ITEM_LEVEL' ? 'min-w-[1240px]' : 'min-w-[1090px]'
+                    poType === 'ITEM_LEVEL' ? 'min-w-[1210px]' : 'min-w-[970px]'
                   }`}
                 >
                   <thead>
@@ -3797,15 +3830,18 @@ export function PurchaseOrderDialog({
                       {[
                         ['#', `${COL.num} sticky left-0 z-20 bg-secondary`, 'left'],
                         ['', `${COL.remove} sticky left-8 z-20 bg-secondary`, 'left'],
-                        ['Category / Sub', COL.category, 'left'],
-                        ['Item code / Item name', `${COL.item} border-border border-r`, 'left'],
+                        ['Item & Description', `${COL.itemDesc} border-border border-r`, 'left'],
                         ['Style no.', COL.style, 'left'],
-                        ['Description', COL.description, 'left'],
-                        ['Qty', COL.qty, 'right'],
+                        ['Quantity', COL.qty, 'right'],
                         ['Rate', COL.rate, 'right'],
-                        ...(poType === 'ITEM_LEVEL' ? [['Discount', COL.discount, 'right']] : []),
-                        ['Tax %', COL.tax, 'right'],
+                        ...(poType === 'ITEM_LEVEL'
+                          ? [
+                              ['Discount', COL.discount, 'right'],
+                              ['Net price', COL.net, 'right'],
+                            ]
+                          : []),
                         ['Amount', COL.amount, 'right'],
+                        ['Tax %', COL.tax, 'right'],
                       ].map(([label, width, align], i) => (
                         <th
                           key={`${label}-${i}`}
@@ -3851,14 +3887,16 @@ export function PurchaseOrderDialog({
                       // Newest first from the server, so the first row is the
                       // last time this item was bought.
                       const lastRate = line.itemId ? rateHistory[line.itemId]?.[0] : undefined
+                      // An item bought in colours and sizes: its heading row, or one of its lines.
+                      const head = Boolean(line.parentItemId && !line.itemId)
 
                       return (
                         <tr
                           key={i}
                           data-grid-row
                           className={`${
-                            i % 2 === 1 ? 'zebra-row' : 'bg-card'
-                          } border-border/50 border-b last:border-0 [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}
+                            head ? 'bg-secondary/60' : line.groupOf ? 'bg-card' : i % 2 === 1 ? 'zebra-row' : 'bg-card'
+                          } ${line.groupOf ? 'border-border/30' : 'border-border/50'} border-b last:border-0 [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}
                         >
                           {/* Which row this is, and the one control that acts on
                             the whole of it. Both pinned at the left edge with
@@ -3903,9 +3941,16 @@ export function PurchaseOrderDialog({
                             the whole master looking for a button because the
                             box that would have cut it to eleven rows was past
                             the thing they were hunting through. */}
-                          <td className={COL.category}>
-                            {line.groupOf ? null : (
+                          <td className={`${COL.itemDesc} border-border border-r`}>
+                            {line.groupOf ? (
+                              // A colour line: its colour, then its own description, on a rail under its item.
+                              <div className="border-primary/40 ml-1 space-y-1 border-l-2 pl-3">
+                                {groupLabel(line)}
+                                {descriptionBox(line, i, cell)}
+                              </div>
+                            ) : (
                             <div className="space-y-1">
+                            <div className="grid grid-cols-2 gap-1">
                               <SmartSelect
                                 className={cell}
                                 value={view.categoryId}
@@ -3949,12 +3994,6 @@ export function PurchaseOrderDialog({
                                 ))}
                               </SmartSelect>
                             </div>
-                            )}
-                          </td>
-
-                          <td className={`${COL.item} border-border border-r`}>
-                            {line.groupOf ? groupLabel(line) : (
-                            <>
                             {/* The code and the name are one cell, as they are
                               on the mill's old form.
 
@@ -3963,7 +4002,7 @@ export function PurchaseOrderDialog({
                               "PKG-TAPE-(" and the name at "Choose an it". They
                               name the same thing, so one wide cell shows both
                               whole and gives the table back a column. */}
-                            <div className="space-y-1">
+                            <div className="grid grid-cols-[2fr_3fr] gap-1">
                               {/* The code, as the same searchable dropdown as
                                 every other on the form: type a code or part of
                                 the name and the list narrows, each code with its
@@ -4036,17 +4075,37 @@ export function PurchaseOrderDialog({
                             {fabricBoxes(line, i, cell)}
                             {sampleWhyBox(line, i, cell)}
                             {groupPicker(line)}
-                            </>
+                            {!head && descriptionBox(line, i, cell)}
+                            </div>
                             )}
                           </td>
 
                           {/* The heading row of an item bought in colours and
                             sizes carries no figures of its own: each ticked
                             combination is its own line below it. */}
-                          {line.parentItemId && !line.itemId ? (
-                            <td colSpan={poType === 'ITEM_LEVEL' ? 7 : 6} className="text-muted-foreground px-3 py-2 align-top text-[11px]">
-                              Quantity and rate go on each colour / size line below.
-                            </td>
+                          {head ? (
+                            <>
+                              <td className={COL.style} />
+                              <td className={COL.qty}>
+                                <div className="flex h-8 items-center justify-end whitespace-nowrap font-semibold tabular-nums">
+                                  {groupOf(line).qty}
+                                </div>
+                              </td>
+                              <td className={COL.rate} />
+                              {poType === 'ITEM_LEVEL' && (
+                                <>
+                                  <td className={COL.discount} />
+                                  <td className={COL.net} />
+                                </>
+                              )}
+                              <td className={COL.amount}>
+                                <div className="flex h-8 items-center justify-end whitespace-nowrap font-semibold tabular-nums">
+                                  {inr(groupOf(line).amount)}
+                                </div>
+                                <p className="text-muted-foreground text-right text-[10px] leading-tight">{groupOf(line).count}</p>
+                              </td>
+                              <td className={COL.tax} />
+                            </>
                           ) : (
                           <>
                           <td className={COL.style}>
@@ -4077,16 +4136,6 @@ export function PurchaseOrderDialog({
                                 Not in master
                               </p>
                             )}
-                          </td>
-
-                          <td className={COL.description}>
-                            <input
-                              className={cell}
-                              placeholder="Optional"
-                              value={(line.description as string) ?? ''}
-                              onChange={(e) => setLine(i, { description: e.target.value })}
-                              aria-label={`Row ${i + 1} description`}
-                            />
                           </td>
 
                           <td className={COL.qty}>
@@ -4172,6 +4221,29 @@ export function PurchaseOrderDialog({
                             </div>
                           </td>
                           )}
+                          {poType === 'ITEM_LEVEL' && (
+                            <td className={COL.net}>
+                              {/* What one unit comes to once its discount is off. */}
+                              <div className="text-muted-foreground flex h-8 items-center justify-end whitespace-nowrap text-xs tabular-nums">
+                                {money.netPrice > 0 ? inr(money.netPrice) : '—'}
+                              </div>
+                            </td>
+                          )}
+
+                          {/* The amount, and under it what one unit works out
+                            at once the discount is off. They were two columns;
+                            the net price is a reading of the same money and
+                            belongs with it, not a column away from it. */}
+                          <td className={COL.amount}>
+                            <div className="flex h-8 items-center justify-end whitespace-nowrap font-medium tabular-nums">
+                              {inr(totals.lineAmounts[i] ?? 0)}
+                            </div>
+                            {money.netPrice > 0 && poType !== 'ITEM_LEVEL' && (
+                              <p className="text-muted-foreground text-right text-[10px] tabular-nums leading-tight">
+                                {inr(money.netPrice)} each
+                              </p>
+                            )}
+                          </td>
 
                           <td className={COL.tax}>
                             <StepInput
@@ -4215,21 +4287,6 @@ export function PurchaseOrderDialog({
                                 />
                                 Exempt
                               </label>
-                            )}
-                          </td>
-
-                          {/* The amount, and under it what one unit works out
-                            at once the discount is off. They were two columns;
-                            the net price is a reading of the same money and
-                            belongs with it, not a column away from it. */}
-                          <td className={COL.amount}>
-                            <div className="flex h-8 items-center justify-end whitespace-nowrap font-medium tabular-nums">
-                              {inr(totals.lineAmounts[i] ?? 0)}
-                            </div>
-                            {money.netPrice > 0 && (
-                              <p className="text-muted-foreground text-right text-[10px] tabular-nums leading-tight">
-                                {inr(money.netPrice)} each
-                              </p>
                             )}
                           </td>
                           </>
