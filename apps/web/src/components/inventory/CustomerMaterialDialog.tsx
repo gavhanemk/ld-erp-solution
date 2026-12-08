@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { X, Loader2, AlertCircle, Plus, Trash2, Copy, PackageOpen, FileText, Truck, Boxes, Save, Send, Info } from 'lucide-react'
+import { X, Loader2, AlertCircle, Plus, Trash2, Copy, PackageOpen, FileText, Truck, Boxes, Save, Send, Info, Layers } from 'lucide-react'
 import { api, ApiError, apiErrorMessage, can, currentUser, masterResource } from '@/lib/api'
 import { everyItem, isExpenseItem, itemShade, type ShadeFields } from '@/lib/items'
 import { useEscape } from '@/lib/useEscape'
@@ -19,7 +19,7 @@ import { itemFormFields } from '@/components/masters/itemFormFields'
 import { withVariantPicker } from '@/components/masters/variantField'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import { HandOverQcPrompt } from './HandOverQcPrompt'
-import { InlineRolls, emptyLot, lotFromSaved, lotProblem, packWord, packsOf, resizeRolls, unkeyed, type LotDraft } from './CustomerLotConfig'
+import { LotLineCard, emptyLot, lotFromSaved, lotProblem, packWord, packsOf, resizeRolls, unkeyed, type LotDraft } from './CustomerLotConfig'
 
 /**
  * Booking in a customer's own material.
@@ -843,7 +843,7 @@ export function CustomerMaterialDialog({
     // adding up to what was received, before it goes to QC.
     for (const { e, line: l, itemId, no, what } of filled) {
       const wrong = lotProblem(l.lot, units.find((u) => u.id === packOf(l, itemId)), num(l.receivedQty), rowUnit(entries[e], itemId), forHandOver)
-      if (wrong) return `Line ${no}${what}: ${wrong}. Fill in its packages on the line.`
+      if (wrong) return `Line ${no}${what}: ${wrong}. See Lot Configuration.`
     }
     return null
   }
@@ -1190,14 +1190,6 @@ export function CustomerMaterialDialog({
             icon={Boxes}
             title="3 · Item Details"
             actions={
-              <div className="flex items-center gap-3">
-              {saved?.lotNo ? (
-                <span className="text-muted-foreground hidden text-xs sm:inline">
-                  Receipt lot <span className="text-foreground font-mono font-semibold">{saved.lotNo}</span>
-                </span>
-              ) : (
-                <span className="text-muted-foreground hidden text-xs italic sm:inline">Receipt lot given on save</span>
-              )}
               <button
                 type="button"
                 className="btn-secondary h-8 text-xs"
@@ -1208,7 +1200,6 @@ export function CustomerMaterialDialog({
               >
                 <Plus size={14} /> Add item
               </button>
-              </div>
             }
           >
             {/* What the rate column means, for the boxes under it to point at. */}
@@ -1600,31 +1591,6 @@ export function CustomerMaterialDialog({
                       )
                     }
 
-                    /** A line's packages, a box each for what it holds, right under it. */
-                    const rollsRow = (l: Line, j: number, no: string, uom: string, colour: boolean, style?: CSSProperties) => {
-                      if (!l.itemId || !l.lot.rolls.length) return null
-                      const it = items.find((v) => v.id === l.itemId)
-                      return (
-                        <tr className={colour ? 'bg-secondary/40' : undefined} style={style}>
-                          <td />
-                          <td colSpan={8} className={`!pt-0 ${colour ? 'relative' : ''}`}>
-                            {colour && <span aria-hidden className="border-primary/30 pointer-events-none absolute bottom-0 left-5 top-0 border-l" />}
-                            <div className={colour ? 'pl-5' : undefined}>
-                              <InlineRolls
-                                no={no}
-                                unit={uom}
-                                places={it?.decimalPlaces ?? it?.uom?.decimalPlaces ?? 3}
-                                received={num(l.receivedQty)}
-                                packName={units.find((u) => u.id === packOf(l, l.itemId))?.name}
-                                lot={l.lot}
-                                onChange={(patch) => setLot(e, j, patch)}
-                              />
-                            </div>
-                          </td>
-                        </tr>
-                      )
-                    }
-
                     /*
                      * Rows of one item read as one block: the rule is drawn
                      * under its last row only, not between the item and its
@@ -1645,7 +1611,6 @@ export function CustomerMaterialDialog({
                             {actions(String(n), () => removeEntry(e), { onCopy: () => copyEntry(e) })}
                           </tr>
                           {unitStrip()}
-                          {rollsRow(l, 0, String(n), uom, false)}
                         </Fragment>
                       )
                     }
@@ -1697,7 +1662,7 @@ export function CustomerMaterialDialog({
                           const lastRow = j === x.lines.length - 1 && !free
                           return (
                             <Fragment key={l.key}>
-                              <tr data-grid-row className="bg-secondary/40 align-top" style={lastRow && !l.lot.rolls.length ? undefined : joined}>
+                              <tr data-grid-row className="bg-secondary/40 align-top" style={lastRow ? undefined : joined}>
                                 {numberCell(no)}
                                 <td className="relative">
                                   {guide}
@@ -1734,7 +1699,6 @@ export function CustomerMaterialDialog({
                                 {qtyCells(l, j, no, uom, uomCell(uom), <td />)}
                                 {actions(no, () => removeRow(e, j))}
                               </tr>
-                              {rollsRow(l, j, no, uom, true, lastRow ? undefined : joined)}
                             </Fragment>
                           )
                         })}
@@ -1807,10 +1771,56 @@ export function CustomerMaterialDialog({
             )}
             <p className="text-muted-foreground mt-2.5 text-xs leading-relaxed">
               An item with colours or sizes gets a row for each; a row left empty is not saved. Packages: how many rolls (or
-              boxes, packets) came — a box opens under the line for each one&apos;s quantity, and together they must match the
-              received quantity before it is handed over for QC. Rate on challan is their value per unit, given once per item,
-              for job-work papers — never our cost. Each package gets its key on the first save.
+              boxes, packets) came and what in — Lot Configuration below then has a row for each to type its quantity. Rate on
+              challan is their value per unit, given once per item, for job-work papers — never our cost.
             </p>
+          </Section>
+
+          <Section
+            icon={Layers}
+            title="4 · Lot Configuration"
+            actions={
+              saved?.lotNo ? (
+                <span className="text-muted-foreground text-xs">
+                  Receipt lot <span className="text-foreground font-mono font-semibold">{saved.lotNo}</span>
+                </span>
+              ) : (
+                <span className="text-muted-foreground text-xs italic">Receipt lot given on save</span>
+              )
+            }
+          >
+            <p className="text-muted-foreground mb-3 text-xs leading-relaxed">
+              A block for each line of Item Details, with a row for each package its Packages column gives. Type what each one
+              holds, in the item&apos;s own unit: together they must come to what was received before it is handed over for QC
+              (a draft can be saved half done). On the first save the receipt gets a lot, each material a lot under it, and each
+              package a key; they never change.
+            </p>
+            {filled.length === 0 ? (
+              <p className="text-muted-foreground border-border rounded-lg border border-dashed py-6 text-center text-sm">
+                Nothing entered yet. Fill in Item Details above.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {filled.map(({ e, j, line: l, itemId, no, what }) => {
+                  const it = items.find((v) => v.id === itemId)
+                  const parent = entries[e].group ? items.find((v) => v.id === entries[e].itemId) : undefined
+                  const head = parent ?? it
+                  return (
+                    <LotLineCard
+                      key={l.key}
+                      no={no}
+                      title={`${head?.code ? `${head.code} · ` : ''}${head?.name ?? ''}${what}`}
+                      unit={rowUnit(entries[e], itemId)}
+                      places={it?.decimalPlaces ?? it?.uom?.decimalPlaces ?? 3}
+                      received={num(l.receivedQty)}
+                      packName={units.find((u) => u.id === packOf(l, itemId))?.name}
+                      lot={l.lot}
+                      onChange={(patch) => setLot(e, j, patch)}
+                    />
+                  )
+                })}
+              </div>
+            )}
           </Section>
 
           {saved?.inspectionNotes && (

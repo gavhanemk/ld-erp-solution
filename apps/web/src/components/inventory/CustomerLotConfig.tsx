@@ -9,11 +9,11 @@ import { StepInput } from '@/components/ui/StepInput'
  * Roll, Box, Packet, Set — and what each package actually holds, in the item's
  * own unit. No package size is assumed: 40 rolls may hold 40 lengths.
  *
- * Since 8 Dec 2026 typed on the line itself, at the owner's word: the number
- * of packages and what they came in beside its quantities, and a box per
- * package for what it holds right under it (InlineRolls). The packages add up
- * to what was received: checked when the receipt is handed over for QC; a
- * draft may be half done.
+ * Since 8 Dec 2026, at the owner's word: the number of packages and what they
+ * came in are typed on the line in Item Details (its Packages box), and Lot
+ * Configuration has a row per package for what it holds (LotLineCard). The
+ * packages add up to what was received: checked when the receipt is handed
+ * over for QC; a draft may be half done.
  *
  * The key is the server's, never typed: the material's lot, under the
  * receipt's (JWLOT-2627-00001-02), and the package's number in it (-01).
@@ -146,18 +146,22 @@ export function resizeRolls(lot: LotDraft, n: number): LotRoll[] {
   return to > lot.rolls.length ? [...lot.rolls, ...Array.from({ length: to - lot.rolls.length }, () => emptyRoll())] : lot.rolls.slice(0, to)
 }
 
+/** Rows in one block of the roll table before the next block starts beside it. */
+const BLOCK = 10
+
 /**
- * A line's packages, right under it in Item Details (8 Dec 2026, the owner:
- * "user first adds challan and received qty, then how many rolls came, then
- * each roll's qty, and all must match the received qty"). The number of rolls
- * and what they came in are typed on the line itself; here is a box per roll
- * for what it holds, with the running total against what was received and
- * Split evenly. The rules are Lot Configuration's own (lotProblem): checked
- * when the receipt is handed over for QC; a draft may be half done. Each
- * roll's key is the server's, given on the first save, shown on it then.
+ * One line's Lot Configuration, laid out as SAB's roll detail (8 Dec 2026, the
+ * owner: "first the item details, then in Lot Configuration a row for each
+ * package, its quantity typed one by one, matching the received quantity").
+ * The number of rows and what they came in are the line's Packages box in
+ * Item Details; here is a table with a row per package for what it holds and
+ * its key, and in the heading what was received, what is in the packages and
+ * the balance. The rules are lotProblem's: checked when the receipt is handed
+ * over for QC; a draft may be half done.
  */
-export function InlineRolls({
+export function LotLineCard({
   no,
+  title,
   unit,
   places,
   received,
@@ -167,6 +171,8 @@ export function InlineRolls({
 }: {
   /** The line's number on the screen: 3, or 3.2 for a colour row. */
   no: string
+  /** "FAB-002 · Dream Cotton (Blue)". */
+  title: string
   /** The item's own unit, that every quantity here is in. */
   unit: string
   /** How many places after the point its quantities take. */
@@ -181,85 +187,124 @@ export function InlineRolls({
   const one = packWord(packName, 1)
   const many = packWord(packName, 2)
   const Cap = one.charAt(0).toUpperCase() + one.slice(1)
-  /** R for Roll, B for Box: the package's mark beside its number. */
+  const Caps = many.charAt(0).toUpperCase() + many.slice(1)
+  /** R for Roll, B for Box: the package's mark before its number. */
   const mark = (packName ?? 'P').trim().charAt(0).toUpperCase() || 'P'
   const s = lotSummary(lot)
-  const remaining = round3(received - s.total)
+  const balance = round3(received - s.total)
   const n = lot.rolls.length
+  const complete = n > 0 && s.blank === 0 && balance === 0
+
+  // Blocks of up to ten rows side by side, read down the first before the next.
+  const blocks: number[][] = []
+  for (let i = 0; i < n; i += BLOCK) blocks.push(Array.from({ length: Math.min(BLOCK, n - i) }, (_, j) => i + j))
 
   const setQty = (k: number, meters: string) => onChange({ rolls: lot.rolls.map((r, i) => (i === k ? { ...r, meters } : r)) })
   const split = () => {
     const each = splitEvenly(received, n, places)
     onChange({ rolls: lot.rolls.map((r, i) => ({ ...r, meters: each[i] })) })
   }
-  /** Enter moves to the next roll, as in a sheet, and never sends the form. */
+  /** Enter moves to the next row, as in a sheet, and never sends the form. */
   const nextOnEnter = (k: number) => (ev: KeyboardEvent<HTMLInputElement>) => {
     if (ev.key !== 'Enter') return
     ev.preventDefault()
     boxRef.current?.querySelector<HTMLInputElement>(`input[data-roll="${k + 1}"]`)?.focus()
   }
-
-  const status =
-    s.blank > 0 ? (
-      <span className="text-amber-600 dark:text-amber-400">
-        {s.blank} {packWord(packName, s.blank)} without a quantity
-      </span>
-    ) : remaining === 0 ? (
-      <span className="font-medium text-emerald-600 dark:text-emerald-400">Matches received ✓</span>
-    ) : remaining > 0 ? (
-      <span className="text-amber-600 dark:text-amber-400">
-        {fmt(remaining)} {unit} still to put in {many}
-      </span>
-    ) : (
-      <span className="text-red-500">
-        {fmt(-remaining)} {unit} more than received
-      </span>
-    )
+  const figure = (label: string, value: string, tone = 'text-foreground') => (
+    <span className="whitespace-nowrap">
+      <span className="text-muted-foreground">{label}</span> <span className={`font-semibold tabular-nums ${tone}`}>{value}</span>
+    </span>
+  )
+  const balanceTone = balance < -0.0005 ? 'text-red-500' : balance > 0.0005 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'
 
   return (
-    <div ref={boxRef} className="border-border bg-card rounded-lg border px-3 py-2.5">
-      <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-        <span className="text-foreground font-semibold">
-          {n} {packWord(packName, n)} · {Cap} quantities
+    <div ref={boxRef} className="border-border overflow-hidden rounded-lg border">
+      {/* Which line, and the figures that must agree. */}
+      <div className="border-border bg-secondary/40 flex flex-wrap items-center gap-x-5 gap-y-1.5 border-b px-4 py-2.5 text-xs">
+        <span className="text-muted-foreground w-8 shrink-0 font-medium tabular-nums">{no}</span>
+        <span className="text-foreground min-w-0 flex-1 truncate text-sm font-semibold" title={title}>
+          {title}
         </span>
-        {lot.lotNumber && (
-          <span className="text-muted-foreground">
-            Lot <span className="text-foreground font-mono">{lot.lotNumber}</span>
-          </span>
-        )}
-        <span className="text-muted-foreground tabular-nums">
-          In {many} <span className="text-foreground font-semibold">{fmt(s.total)}</span> of {fmt(received)} {unit} received
-        </span>
-        {status}
-        <button
-          type="button"
-          className="btn-secondary ml-auto h-7 px-2.5 py-0 text-xs"
-          disabled={!n || !(received > 0)}
-          onClick={split}
-          title={`Shares ${fmt(received)} ${unit} over the ${n} ${packWord(packName, n)}; what does not divide goes to the first ones`}
-        >
-          Split received evenly
-        </button>
+        {lot.lotNumber && figure('Lot', lot.lotNumber)}
+        {figure('Received', `${fmt(received)} ${unit}`)}
+        {figure(Caps, String(n))}
+        {figure(`In ${many}`, `${fmt(s.total)} ${unit}`)}
+        {figure('Balance', `${fmt(balance)} ${unit}`, balanceTone)}
+        <span className={complete ? 'badge-success' : 'badge-neutral'}>{complete ? 'Matches' : 'Pending'}</span>
       </div>
-      <div className="grid gap-x-3 gap-y-2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }}>
-        {lot.rolls.map((r, k) => (
-          <label key={r.key} className="flex min-w-0 items-center gap-1.5" title={r.rollKey ? `Key ${r.rollKey}` : `Its key is given when the receipt is saved`}>
-            <span className="text-muted-foreground w-9 shrink-0 font-mono text-[11px] tabular-nums">
-              {mark}-{String(k + 1).padStart(2, '0')}
+
+      {n === 0 ? (
+        <p className="text-muted-foreground px-4 py-4 text-sm">
+          Enter how many {many} came in the <span className="text-foreground font-medium">Packages</span> column of line {no} above; a row for each opens here.
+        </p>
+      ) : (
+        <div className="space-y-2.5 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-muted-foreground">
+              {s.blank > 0 ? `${s.blank} ${packWord(packName, s.blank)} still without a quantity. ` : ''}
+              Together the {many} must come to the {fmt(received)} {unit} received.
             </span>
-            <StepInput
-              decimals={places > 0}
-              data-roll={k}
-              className="form-input h-8 min-w-0 flex-1 px-2 py-0 text-right text-[13px] tabular-nums"
-              value={r.meters}
-              onValueChange={(v) => setQty(k, v)}
-              onKeyDown={nextOnEnter(k)}
-              placeholder={unit || '0'}
-              aria-label={`${Cap} ${k + 1}, ${unit || 'quantity'}, line ${no}`}
-            />
-          </label>
-        ))}
-      </div>
+            <button
+              type="button"
+              className="btn-secondary h-7 px-2.5 py-0 text-xs"
+              disabled={!(received > 0)}
+              onClick={split}
+              title={`Shares ${fmt(received)} ${unit} over the ${n} ${packWord(packName, n)}; what does not divide goes to the first ones`}
+            >
+              Split received evenly
+            </button>
+          </div>
+          <div className="grid items-start gap-3" style={{ gridTemplateColumns: `repeat(${Math.min(blocks.length, 3)}, minmax(0, 1fr))` }}>
+            {blocks.map((block) => (
+              <table key={block[0]} className="border-border w-full table-fixed overflow-hidden rounded-lg border text-[13px]">
+                <colgroup>
+                  <col style={{ width: 64 }} />
+                  <col />
+                  <col style={{ width: '42%' }} />
+                </colgroup>
+                <thead className="bg-secondary/70 border-border border-b">
+                  <tr className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">
+                    <th className="px-3 py-2 text-left">{Cap}</th>
+                    <th className="px-3 py-2 text-right">Qty ({unit || '—'})</th>
+                    <th className="px-3 py-2 text-left">Key</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-border/60 divide-y">
+                  {block.map((k) => {
+                    const r = lot.rolls[k]
+                    return (
+                      <tr key={r.key}>
+                        <td className="text-muted-foreground px-3 py-1.5 font-mono text-xs tabular-nums">
+                          {mark}-{String(k + 1).padStart(2, '0')}
+                        </td>
+                        <td className="px-2 py-1">
+                          <StepInput
+                            decimals={places > 0}
+                            data-roll={k}
+                            className="form-input h-8 w-full px-2 py-0 text-right text-[13px] tabular-nums"
+                            value={r.meters}
+                            onValueChange={(v) => setQty(k, v)}
+                            onKeyDown={nextOnEnter(k)}
+                            placeholder="0"
+                            aria-label={`${Cap} ${k + 1}, ${unit || 'quantity'}, line ${no}`}
+                          />
+                        </td>
+                        <td className="truncate px-3 py-1.5" title={r.rollKey || undefined}>
+                          {r.rollKey ? (
+                            <span className="text-foreground font-mono text-xs">{r.rollKey}</span>
+                          ) : (
+                            <span className="text-muted-foreground text-xs italic">given on save</span>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
