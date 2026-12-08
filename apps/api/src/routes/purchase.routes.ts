@@ -91,6 +91,12 @@ const lineSchema = z.object({
   itemId: z.string().min(1, 'Pick an item'),
   description: z.string().max(300).optional().nullable(),
   /*
+   * The note of a fabric line bought in colours (8 Dec 2026): the browser
+   * sends the same note on every colour row of the line, so removing a
+   * colour cannot lose it. Empty on a plain item's row.
+   */
+  lineNote: z.string().max(300).optional().nullable(),
+  /*
    * The garment style, both ways round: what the buyer typed, and the master
    * style it turned out to be. The browser sends both — it already has the
    * style list — and `styleId` is only set when the text matched a code
@@ -305,6 +311,10 @@ const poInclude = {
           // the order's Design / Colour column and shown under the item on
           // the order list and the goods-in queue.
           ...ITEM_SHADE,
+          // A colour's fabric (8 Dec 2026): its rows are grouped under it as one
+          // line on the order view and the print. Derived, never stored on the line.
+          parentItemId: true,
+          parentItem: { select: { id: true, code: true, name: true } },
           uom: { select: { symbol: true } },
           // The category, and its parent where it has one. An item sits in
           // whichever level it was filed under, so the parent is what the list
@@ -760,6 +770,51 @@ router.get('/order-defaults', requirePermission(MODULE, 'view'), async (_req, re
       },
     },
   })
+})
+
+/**
+ * The last rate each of these items was bought at (8 Dec 2026): the newest
+ * order line of each, in the shape a row of /rate-history has, or null for
+ * one never ordered. The order form asks once for every colour of a fabric
+ * (its "+ COLOUR" chips) instead of once per colour. Binned orders left out,
+ * as in /rate-history. A POST only for the length of the list; nothing is written.
+ */
+router.post('/last-rates', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const ids = z.object({ itemIds: z.array(z.string().min(1)).max(1000) }).parse(req.body).itemIds
+  const rows = ids.length
+    ? await prisma.purchaseOrderLine.findMany({
+        where: { itemId: { in: ids }, po: { deletedAt: null } },
+        orderBy: [{ po: { poDate: 'desc' } }, { po: { createdAt: 'desc' } }],
+        distinct: ['itemId'],
+        select: {
+          id: true,
+          itemId: true,
+          qty: true,
+          unitRate: true,
+          uomFactor: true,
+          uom: { select: { symbol: true } },
+          amount: true,
+          po: { select: { poNumber: true, poDate: true, status: true, supplier: { select: { name: true } } } },
+        },
+      })
+    : []
+  const data: Record<string, unknown> = Object.fromEntries(ids.map((id) => [id, null]))
+  for (const r of rows) {
+    data[r.itemId] = {
+      id: r.id,
+      poNumber: r.po.poNumber,
+      poDate: r.po.poDate,
+      status: r.po.status,
+      supplierName: r.po.supplier.name,
+      qty: r.qty,
+      unitRate: r.unitRate,
+      amount: r.amount,
+      packSymbol: r.uom?.symbol ?? null,
+      packFactor: Number(r.uomFactor) || 1,
+      ratePerPiece: Number(r.unitRate) / (Number(r.uomFactor) || 1),
+    }
+  }
+  res.json({ success: true, data })
 })
 
 /**
@@ -1509,6 +1564,7 @@ router.post('/orders', requirePermission(MODULE, 'create'), async (req: AuthRequ
           create: data.lines.map((l, i) => ({
             itemId: l.itemId,
             description: l.description ?? null,
+            lineNote: l.lineNote?.trim() || null,
             styleNo: l.styleNo?.trim() || null,
             styleId: l.styleId || null,
             mrLineId: l.mrLineId || null,
@@ -1774,6 +1830,7 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
           poId: before.id,
           itemId: l.itemId,
           description: l.description ?? null,
+          lineNote: l.lineNote?.trim() || null,
           styleNo: l.styleNo?.trim() || null,
           styleId: l.styleId || null,
           mrLineId: l.mrLineId || null,

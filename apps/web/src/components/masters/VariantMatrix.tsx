@@ -1,9 +1,11 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import * as Popover from '@radix-ui/react-popover'
 import { AlertCircle, Ban, Check, ChevronDown, Loader2, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { api, apiErrorMessage } from '@/lib/api'
+import { useEscape } from '@/lib/useEscape'
 import {
   cartesian,
   comboKey,
@@ -756,7 +758,7 @@ function HeldList({
  * marked "made": unticked, its variants are switched off on Save (ticked
  * again, back on); a single one is switched off or deleted in the list.
  */
-function ValuePicker({
+export function ValuePicker({
   parameter,
   values,
   isTicked,
@@ -779,14 +781,8 @@ function ValuePicker({
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState<string | null>(null)
   const box = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!open) return
-    const away = (e: MouseEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) setOpen(false)
-    }
-    document.addEventListener('mousedown', away)
-    return () => document.removeEventListener('mousedown', away)
-  }, [open])
+  // Escape with the list open closes the list only, wherever the focus is in it, never the form it sits in.
+  useEscape(() => setOpen(false), open)
   const word = lower(parameter)
   const picked = values.filter((v) => isTicked(v.id))
   const q = query.trim().toLowerCase()
@@ -802,9 +798,12 @@ function ValuePicker({
   }
 
   return (
-    <div ref={box} className="relative">
+    <Popover.Root open={open} onOpenChange={setOpen}>
+    <div className="relative">
       <p className="form-label">{parameter.name}s</p>
+      <Popover.Anchor asChild>
       <div
+        ref={box}
         role="button"
         tabIndex={readOnly ? -1 : 0}
         aria-haspopup="listbox"
@@ -844,9 +843,23 @@ function ValuePicker({
         {picked.length > TAGS && <span className="text-muted-foreground text-xs">+{picked.length - TAGS} more</span>}
         <ChevronDown size={15} className="text-muted-foreground pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
       </div>
+      </Popover.Anchor>
 
-      {open && (
-        <div className="bg-popover border-border absolute left-0 right-0 z-30 mt-1 rounded-lg border shadow-lg">
+      {/* In a layer above the page, as a dropdown is (8 Dec 2026, the owner: the
+        list was cut off inside the order's item table). It opens upwards
+        when there is no room below, and is as wide as the box. */}
+      <Popover.Portal>
+        <Popover.Content
+          align="start"
+          sideOffset={4}
+          collisionPadding={8}
+          // A click on the box itself is its own toggle, not a click away.
+          onInteractOutside={(e) => {
+            if (box.current?.contains(e.target as Node)) e.preventDefault()
+          }}
+          onEscapeKeyDown={(e) => e.preventDefault()}
+          className="bg-popover border-border z-[1000] flex max-h-[min(24rem,var(--radix-popover-content-available-height))] w-[var(--radix-popover-trigger-width)] min-w-[16rem] flex-col overflow-hidden rounded-lg border shadow-xl"
+        >
           <div className="border-border flex items-center gap-2 border-b px-2.5 py-2">
             <Search size={13} className="text-muted-foreground" />
             <input
@@ -859,7 +872,7 @@ function ValuePicker({
               className="text-foreground placeholder:text-muted-foreground flex-1 bg-transparent text-sm focus:outline-none"
             />
           </div>
-          <ul role="listbox" aria-multiselectable="true" aria-label={`${parameter.name}s`} className="max-h-64 overflow-y-auto p-1">
+          <ul role="listbox" aria-multiselectable="true" aria-label={`${parameter.name}s`} className="min-h-0 flex-1 overflow-y-auto p-1">
             {ordered.map((v) => {
               const on = isTicked(v.id)
               const made = isMade(v.id)
@@ -901,8 +914,8 @@ function ValuePicker({
               </button>
             )}
           </div>
-        </div>
-      )}
+        </Popover.Content>
+      </Popover.Portal>
 
       {adding !== null && (
         <div className="mt-2">
@@ -920,6 +933,7 @@ function ValuePicker({
         </div>
       )}
     </div>
+    </Popover.Root>
   )
 }
 

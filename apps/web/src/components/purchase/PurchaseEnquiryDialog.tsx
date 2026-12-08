@@ -33,6 +33,8 @@ import { NewItemDialog, type NewItem } from '@/components/purchase/NewItemDialog
 import type { EnquiryRecord } from '@/components/purchase/enquiryTypes'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
+import { VariantGroupPicker, usedParameters, type GroupInfo } from '@/components/purchase/VariantGroupPicker'
+import { cartesian, type Value } from '@/components/masters/variantCombos'
 import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
 import {
   PurchaseEnquiryDocument,
@@ -107,10 +109,14 @@ interface Item extends ShadeFields {
   /** The packs it is bought in (a box of 20 pcs), the usual one first. */
   buyUnits?: Array<{ factor: string | number; isDefault: boolean; uom: { id: string; symbol: string; decimalPlaces?: number } }>
   category: { id: string; name: string; parentId: string | null } | null
+  /** On a variant its parent; on a parent how many colour / size variants it has. */
+  parentItemId?: string | null
+  _count?: { variants?: number } | null
 }
 
 /** A picker's sub-line — the code, or the name — with the item's design and colour after it, so both can be searched. */
-const withShade = (text: string, it: ShadeFields) => [text, itemShade(it)].filter(Boolean).join(' · ')
+const withShade = (text: string, it: ShadeFields & { _count?: { variants?: number } | null }) =>
+  [text, itemShade(it), it._count?.variants ? `${it._count.variants} colours / sizes — pick which` : null].filter(Boolean).join(' · ')
 
 interface Warehouse {
   id: string
@@ -136,7 +142,19 @@ interface Line {
   description: string
   mrLineId: string | null
   mrNumber: string | null
+  /**
+   * An item made in colours and sizes (7 Dec 2026) is a heading row: no item
+   * of its own, `parentItemId` and what is ticked (`picked`, parameter → values).
+   * Each combination ticked is a line under it, on its variant, with
+   * `groupOf` the parent. None of the three is sent to the server.
+   */
+  parentItemId?: string
+  picked?: Record<string, string[]>
+  groupOf?: string
 }
+
+/** A heading row of an item made in colours and sizes: its lines are under it. */
+const isHead = (l: Line) => Boolean(l.parentItemId && !l.itemId)
 
 /*
  * The widths of the item table.
@@ -266,6 +284,14 @@ export function PurchaseEnquiryDialog({
     )
   }, [suppliers, supplierIds, supplierQuery])
   const [items, setItems] = useState<Item[]>([])
+  // Items made in colours and sizes (their variants are in `items`): picked once, then by colour and size.
+  const [parentItems, setParentItems] = useState<Item[]>([])
+  /** Each heading row's item: its colours, sizes and variants, once loaded. */
+  const [groupInfo, setGroupInfo] = useState<Record<string, GroupInfo>>({})
+  /** The item whose new colour / size is being made on it right now. */
+  const [groupBusy, setGroupBusy] = useState<string | null>(null)
+  /** What went wrong on a heading row, said under its pickers. */
+  const [groupProblem, setGroupProblem] = useState<Record<string, string | null>>({})
   const [categories, setCategories] = useState<Category[]>([])
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
   const [loadingRefs, setLoadingRefs] = useState(true)
@@ -324,14 +350,16 @@ export function PurchaseEnquiryDialog({
       api.get<{ data: Supplier[] }>('/masters/suppliers?limit=500&active=true'),
       // Every page: the list answers 200 a request, and one asked for 1000
       // quietly got the first 200 names.
-      everyItem<Item>({ active: true }),
+      // Parents too (7 Dec 2026): one made in colours and sizes is picked once, then by colour and size.
+      everyItem<Item>({ active: true }, { parents: true }),
       api.get<{ data: Category[] }>('/masters/item-categories?limit=500'),
       api.get<{ data: Warehouse[] }>('/masters/warehouses?limit=200&active=true'),
     ])
       .then(([s, i, c, w]) => {
         if (!alive) return
         setSuppliers(s.data)
-        setItems(i)
+        setItems(i.filter((it) => !it._count?.variants))
+        setParentItems(i.filter((it) => (it._count?.variants ?? 0) > 0))
         setCategories(c.data)
         setWarehouses(w.data)
       })
@@ -379,7 +407,8 @@ export function PurchaseEnquiryDialog({
 
   const removeLine = useCallback((key: string) => {
     setLines((prev) => {
-      const left = prev.filter((l) => l.key !== key)
+      const head = prev.find((l) => l.key === key && isHead(l))
+      const left = prev.filter((l) => l.key !== key && (!head || l.groupOf !== head.parentItemId))
       return left.length ? left : [blank()]
     })
   }, [])
@@ -393,7 +422,7 @@ export function PurchaseEnquiryDialog({
     setLines((prev) => {
       const src = prev[index]
       if (!src) return prev
-      const copy: Line = { ...src, key: nextKey(), id: null, mrLineId: null, mrNumber: null }
+      const copy: Line = { ...src, key: nextKey(), id: null, mrLineId: null, mrNumber: null, parentItemId: undefined, picked: undefined, groupOf: undefined }
       return [...prev.slice(0, index + 1), copy, ...prev.slice(index + 1)]
     })
   }, [])
@@ -409,8 +438,9 @@ export function PurchaseEnquiryDialog({
   /** Items on offer for a row, narrowed by whatever category it has chosen. */
   const itemsFor = useCallback(
     (l: Line) => {
-      // No expense heads to choose from; one already on the row stays.
-      const material = items.filter(
+      // No expense heads to choose from; one already on the row stays. A colour / size variant
+      // is not listed on its own: its parent is, once, and picking it asks which colours and sizes.
+      const material = [...items.filter((i) => !i.parentItemId || i.id === l.itemId), ...parentItems].filter(
         (i) => i.id === l.itemId || !expenseCategoryIds.has(i.category?.id ?? '')
       )
       const want = l.subcategoryId || l.categoryId
@@ -418,7 +448,7 @@ export function PurchaseEnquiryDialog({
       const ids = new Set([want, ...subsOf(want).map((c) => c.id)])
       return material.filter((i) => (i.category ? ids.has(i.category.id) : false))
     },
-    [items, subsOf, expenseCategoryIds]
+    [items, parentItems, subsOf, expenseCategoryIds]
   )
 
   /**
@@ -470,9 +500,40 @@ export function PurchaseEnquiryDialog({
       }
       // Cleared to choose again: the category the row was narrowed to stays,
       // so the lists still show only what it holds.
+      const row = linesRef.current.find((l) => l.key === key)
       if (!itemId) {
-        setLine(key, { itemId: '', codeText: '', uom: '', uomId: null })
+        // A heading row cleared: its lines go with it.
+        if (row?.parentItemId) dropGroup(row.parentItemId)
+        setLine(key, { itemId: '', codeText: '', uom: '', uomId: null, parentItemId: undefined, picked: undefined })
         return
+      }
+      // An item made in colours and sizes: the row becomes its heading, with its colours and
+      // sizes to tick; each combination ticked is a line under it.
+      const parent = parentItems.find((p) => p.id === itemId)
+      if (parent) {
+        if (linesRef.current.some((l) => l.key !== key && l.parentItemId === itemId)) {
+          setError(`${parent.name} is already on another row. Tick its colours and sizes there.`)
+          return
+        }
+        const pcat = categories.find((c) => c.id === parent.category?.id)
+        if (row?.parentItemId) dropGroup(row.parentItemId)
+        setLine(key, {
+          itemId: '',
+          parentItemId: itemId,
+          picked: {},
+          codeText: parent.code,
+          uom: '',
+          uomId: null,
+          categoryId: pcat?.parentId ?? pcat?.id ?? '',
+          subcategoryId: pcat?.parentId ? pcat.id : '',
+        })
+        void loadGroup(itemId)
+        return
+      }
+      // A heading row given a plain item instead: its lines go with the parent.
+      if (row?.parentItemId) {
+        dropGroup(row.parentItemId)
+        setLine(key, { parentItemId: undefined, picked: undefined })
       }
       const item = items.find((i) => i.id === itemId)
       const cat = categories.find((c) => c.id === item?.category?.id)
@@ -486,8 +547,151 @@ export function PurchaseEnquiryDialog({
         subcategoryId: cat?.parentId ? cat.id : '',
       })
     },
-    [items, categories, setLine]
+    // loadGroup and dropGroup only call the API and state setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [items, parentItems, categories, setLine]
   )
+
+  /** A parent's colours, sizes and variants (GET /masters/items/:id/variants). */
+  const loadGroup = async (parentId: string) => {
+    try {
+      const r = await api.get<{ data: GroupInfo }>(`/masters/items/${parentId}/variants`)
+      setGroupInfo((g) => ({ ...g, [parentId]: r.data }))
+      return r.data
+    } catch (err) {
+      setGroupProblem((p) => ({ ...p, [parentId]: apiErrorMessage(err, 'Its colours and sizes could not be loaded.') }))
+      return null
+    }
+  }
+
+  /** A line on one variant, filled as picking that variant by hand fills a row. */
+  const variantLine = (item: Item, parentId: string): Line => {
+    const cat = categories.find((c) => c.id === item.category?.id)
+    return {
+      ...blank(),
+      itemId: item.id,
+      codeText: item.code,
+      groupOf: parentId,
+      uom: item.uom?.symbol ?? '',
+      uomId: item.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null,
+      categoryId: cat?.parentId ?? cat?.id ?? '',
+      subcategoryId: cat?.parentId ? cat.id : '',
+    }
+  }
+
+  /** A heading row's lines, taken off with it. */
+  const dropGroup = (parentId?: string) => {
+    if (!parentId) return
+    setLines((prev) => prev.filter((l) => l.groupOf !== parentId))
+  }
+
+  /**
+   * What is ticked on a heading row, put into lines (7 Dec 2026), as on the
+   * order: one line per colour × size ticked, under the heading. A combination
+   * the item is not made in yet is made on it first (Masters → Items, POST
+   * variants) — the owner: a new colour or size goes to the item and the
+   * master, then onto the enquiry. Unticking takes its lines off; a line
+   * already on the enquiry is kept as it is.
+   */
+  const applyPicks = async (parentId: string, picked: Record<string, string[]>) => {
+    setError(null)
+    setGroupProblem((p) => ({ ...p, [parentId]: null }))
+    setLines((prev) => prev.map((l) => (l.parentItemId === parentId && !l.itemId ? { ...l, picked } : l)))
+    let info = groupInfo[parentId] ?? (await loadGroup(parentId))
+    if (!info) return
+    const params = usedParameters(info)
+    const combos = cartesian(params, picked)
+    const match = (c: Record<string, string>) => info!.variants.find((v) => params.every((p) => v.values[p.id]?.id === c[p.id]))
+    const missing = combos.filter((c) => !match(c))
+    const off = combos.map(match).filter((v): v is GroupInfo['variants'][number] => Boolean(v && !v.isActive))
+    const fetched = new Map<string, Item>()
+    if (missing.length || off.length) {
+      const n = missing.length + off.length
+      if (!can('masters', 'create')) {
+        setGroupProblem((p) => ({ ...p, [parentId]: `${n} of the combinations ticked ${n === 1 ? 'is' : 'are'} not made for this item yet. Adding ${n === 1 ? 'it' : 'them'} needs Masters → create.` }))
+      } else {
+        setGroupBusy(parentId)
+        try {
+          const r = await api.post<{ data: GroupInfo }>(`/masters/items/${parentId}/variants`, {
+            combinations: missing,
+            switchOn: off.map((v) => v.id),
+          })
+          info = { parameters: r.data.parameters, variants: r.data.variants }
+          setGroupInfo((g) => ({ ...g, [parentId]: info! }))
+          // The new variants as items, to put on lines and to know their unit.
+          const known = new Set(items.map((it) => it.id))
+          for (const v of info.variants.filter((x) => x.isActive && !known.has(x.id))) {
+            const one = await api.get<{ data: Item }>(`/masters/items/${v.id}`)
+            fetched.set(v.id, one.data)
+          }
+          if (fetched.size) setItems((prev) => [...prev, ...fetched.values()])
+        } catch (err) {
+          setGroupProblem((p) => ({ ...p, [parentId]: apiErrorMessage(err, 'The new colour / size could not be added to the item.') }))
+        } finally {
+          setGroupBusy(null)
+        }
+      }
+    }
+    const want = cartesian(params, picked)
+      .map((c) => info!.variants.find((v) => v.isActive && params.every((p) => v.values[p.id]?.id === c[p.id])))
+      .filter((v): v is GroupInfo['variants'][number] => Boolean(v))
+      .map((v) => v.id)
+    setLines((prev) => {
+      const wanted = new Set(want)
+      // Unticked: off the enquiry. Ticked and already on it (here or on its own row): kept as it is.
+      let next = prev.filter((l) => l.groupOf !== parentId || wanted.has(l.itemId))
+      next = next.map((l) => (wanted.has(l.itemId) && !l.groupOf ? { ...l, groupOf: parentId } : l))
+      const have = new Set(next.map((l) => l.itemId))
+      const add = want
+        .filter((id) => !have.has(id))
+        .map((id) => items.find((it) => it.id === id) ?? fetched.get(id))
+        .filter((it): it is Item => Boolean(it))
+        .map((it) => variantLine(it, parentId))
+      if (!add.length) return next
+      const head = next.findIndex((l) => l.parentItemId === parentId && !l.itemId)
+      let at = head
+      for (let i = head + 1; i < next.length && next[i].groupOf === parentId; i++) at = i
+      return [...next.slice(0, at + 1), ...add, ...next.slice(at + 1)]
+    })
+  }
+
+  /** A colour or size added from the row: into the master's list here, then ticked. */
+  const valueAdded = (parentId: string, parameterId: string, v: Value) => {
+    setGroupInfo((g) => {
+      const info = g[parentId]
+      if (!info) return g
+      return { ...g, [parentId]: { ...info, parameters: info.parameters.map((p) => (p.id === parameterId ? { ...p, values: [...p.values, v] } : p)) } }
+    })
+    const head = lines.find((l) => l.parentItemId === parentId && !l.itemId)
+    const picked = head?.picked ?? {}
+    void applyPicks(parentId, { ...picked, [parameterId]: [...(picked[parameterId] ?? []), v.id] })
+  }
+
+  /** A heading row's colour & size pickers, under its item; none on any other row. */
+  const groupPicker = (l: Line) =>
+    isHead(l) ? (
+      <VariantGroupPicker
+        info={groupInfo[l.parentItemId!]}
+        picked={l.picked ?? {}}
+        onChange={(next) => void applyPicks(l.parentItemId!, next)}
+        onValueAdded={(pid, v) => valueAdded(l.parentItemId!, pid, v)}
+        busy={groupBusy === l.parentItemId}
+        problem={groupProblem[l.parentItemId!] ?? null}
+      />
+    ) : null
+
+  /** A line made from a heading row: its colour and size, in place of the category and item boxes. */
+  const groupLabel = (l: Line) => {
+    const it = items.find((x) => x.id === l.itemId)
+    const words = [it?.color, it?.size].filter(Boolean).join(' · ')
+    return (
+      <div className="flex h-8 items-center gap-2 pl-2 text-xs">
+        <span className="text-muted-foreground">↳</span>
+        <span className="text-foreground font-semibold">{words || it?.name}</span>
+        <span className="text-muted-foreground font-mono text-[10px]">{it?.code}</span>
+      </div>
+    )
+  }
 
   /**
    * Narrowing the category, which can invalidate the item already chosen.
@@ -542,7 +746,7 @@ export function PurchaseEnquiryDialog({
     (picks: IndentPick[]) => {
       setIndentOpen(false)
       setLines((prev) => [
-        ...prev.filter((l) => l.itemId),
+        ...prev.filter((l) => l.itemId || l.parentItemId),
         ...picks.map((p) => {
           const cat = categories.find(
             (c) => c.id === (p.row.item as { category?: { id: string } }).category?.id
@@ -589,9 +793,11 @@ export function PurchaseEnquiryDialog({
   const problems = useMemo(() => {
     const out: string[] = []
     if (lines.length === 0) out.push('Add at least one item')
-    if (lines.some((l) => !l.itemId)) out.push('Every line needs an item')
-    if (lines.some((l) => num(l.qty) <= 0)) out.push('Every line needs a quantity above zero')
-    const half = lines.findIndex((l) => lineQtyProblem(l))
+    if (lines.some((l) => !l.itemId && !isHead(l))) out.push('Every line needs an item')
+    const bare = lines.findIndex((l) => isHead(l) && !lines.some((x) => x.groupOf === l.parentItemId))
+    if (bare >= 0) out.push(`Row ${bare + 1}: tick its colours and sizes`)
+    if (lines.some((l) => !isHead(l) && num(l.qty) <= 0)) out.push('Every line needs a quantity above zero')
+    const half = lines.findIndex((l) => !isHead(l) && lineQtyProblem(l))
     if (half >= 0) out.push(`Row ${half + 1}: ${lineQtyProblem(lines[half])}`)
     if (requiredDate && enquiryDate && requiredDate < enquiryDate) {
       out.push('The date needed cannot be before the enquiry date')
@@ -613,7 +819,7 @@ export function PurchaseEnquiryDialog({
       notes: notes.trim() || null,
       terms: terms.trim() || null,
       remark: remark.trim() || null,
-      lines: lines.map((l) => ({
+      lines: lines.filter((l) => !isHead(l)).map((l) => ({
         // Sent only when the line already exists, so the server can tell a
         // corrected line from a replaced one — and its guard on what has been
         // ordered has something to match against.
@@ -813,7 +1019,7 @@ export function PurchaseEnquiryDialog({
         reference: reference.trim() || null,
         notes: notes.trim() || null,
         terms: terms.trim() || null,
-        lines: lines.map((l) => {
+        lines: lines.filter((l) => !isHead(l)).map((l) => {
           const item =
             items.find((it) => it.id === l.itemId) ?? record?.lines.find((rl) => rl.itemId === l.itemId)?.item
           const pack = packOfLine(l)
@@ -1090,6 +1296,8 @@ export function PurchaseEnquiryDialog({
                           </button>
                         </div>
 
+                        {l.groupOf ? groupLabel(l) : (
+                        <>
                         <div className="grid grid-cols-2 gap-2">
                           <div className="space-y-1">
                             <label className={fieldLabel}>Category</label>
@@ -1131,7 +1339,7 @@ export function PurchaseEnquiryDialog({
                         <div className="mt-2 space-y-1">
                           <label className={fieldLabel}>Item</label>
                           <SmartSelect
-                            value={l.itemId}
+                            value={l.itemId || l.parentItemId || ''}
                             onChange={(e) => pickItem(l.key, e.target.value)}
                             disabled={loadingRefs}
                             className="form-input h-9 w-full"
@@ -1141,8 +1349,8 @@ export function PurchaseEnquiryDialog({
                             {/* A chosen item stands alone here — its code already decided it.
                                 A new item is offered only on an empty row; on a chosen one it
                                 would replace the item, code and all. */}
-                            {!l.itemId && <option value={ADD_NEW}>+ Add a new item…</option>}
-                            {(l.itemId ? items.filter((it) => it.id === l.itemId) : itemsFor(l)).map((it) => (
+                            {!l.itemId && !l.parentItemId && <option value={ADD_NEW}>+ Add a new item…</option>}
+                            {(l.itemId ? items.filter((it) => it.id === l.itemId) : l.parentItemId ? parentItems.filter((it) => it.id === l.parentItemId) : itemsFor(l)).map((it) => (
                               <option key={it.id} value={it.id} data-sub={withShade(it.code, it)}>
                                 {it.name}
                               </option>
@@ -1161,7 +1369,7 @@ export function PurchaseEnquiryDialog({
                         <div className="mt-2 space-y-1">
                           <label className={fieldLabel}>Item code</label>
                           <SmartSelect
-                            value={l.itemId}
+                            value={l.itemId || l.parentItemId || ''}
                             onChange={(e) => pickItem(l.key, e.target.value)}
                             disabled={loadingRefs}
                             className="form-input h-9 w-full font-mono"
@@ -1174,8 +1382,15 @@ export function PurchaseEnquiryDialog({
                               </option>
                             ))}
                           </SmartSelect>
+                          {groupPicker(l)}
                         </div>
+                        </>
+                        )}
 
+                        {isHead(l) ? (
+                          <p className="text-muted-foreground mt-2 text-[11px]">Quantity and expected rate go on each colour / size line below.</p>
+                        ) : (
+                        <>
                         <div className="mt-2 space-y-1">
                           <label className={fieldLabel}>Description</label>
                           <input
@@ -1213,6 +1428,8 @@ export function PurchaseEnquiryDialog({
                             />
                           </div>
                         </div>
+                        </>
+                        )}
                       </div>
                     )
                   })}
@@ -1254,6 +1471,15 @@ export function PurchaseEnquiryDialog({
                           enquiry — neither is sent to the server — and as two
                           full columns they took 256px of the row to narrow a
                           dropdown. The order form settled this the same way. */}
+                          {l.groupOf ? (
+                            <>
+                              <td />
+                              <td colSpan={2} className="px-2 py-1.5 align-top">
+                                {groupLabel(l)}
+                              </td>
+                            </>
+                          ) : (
+                          <>
                           <td className="px-2 py-1.5 align-top">
                             <SmartSelect
                               value={l.categoryId}
@@ -1295,7 +1521,7 @@ export function PurchaseEnquiryDialog({
                               row: type a code or part of a name, each code
                               with its item's name under it. */}
                             <SmartSelect
-                              value={l.itemId}
+                              value={l.itemId || l.parentItemId || ''}
                               onChange={(e) => pickItem(l.key, e.target.value)}
                               disabled={loadingRefs}
                               className="form-input font-mono"
@@ -1311,7 +1537,7 @@ export function PurchaseEnquiryDialog({
                           </td>
                           <td className="px-2 py-1.5 align-top">
                             <SmartSelect
-                              value={l.itemId}
+                              value={l.itemId || l.parentItemId || ''}
                               onChange={(e) => pickItem(l.key, e.target.value)}
                               disabled={loadingRefs}
                               className="form-input"
@@ -1320,8 +1546,8 @@ export function PurchaseEnquiryDialog({
                               <option value="">{loadingRefs ? 'Loading…' : 'Items'}</option>
                               {/* A chosen item stands alone here — its code already decided it.
                                   A new item is offered only on an empty row. */}
-                              {!l.itemId && <option value={ADD_NEW}>+ Add a new item…</option>}
-                              {(l.itemId ? items.filter((it) => it.id === l.itemId) : itemsFor(l)).map((it) => (
+                              {!l.itemId && !l.parentItemId && <option value={ADD_NEW}>+ Add a new item…</option>}
+                              {(l.itemId ? items.filter((it) => it.id === l.itemId) : l.parentItemId ? parentItems.filter((it) => it.id === l.parentItemId) : itemsFor(l)).map((it) => (
                                 <option key={it.id} value={it.id} data-sub={withShade(it.code, it)}>
                                   {it.name}
                                 </option>
@@ -1335,7 +1561,18 @@ export function PurchaseEnquiryDialog({
                                 against indent {l.mrNumber}
                               </p>
                             )}
+                            {groupPicker(l)}
                           </td>
+                          </>
+                          )}
+                          {/* A heading row carries no figures of its own: each
+                            ticked colour and size is its own line below it. */}
+                          {isHead(l) ? (
+                            <td colSpan={3} className="text-muted-foreground px-2 py-2 align-top text-[11px]">
+                              Quantity and expected rate go on each colour / size line below.
+                            </td>
+                          ) : (
+                          <>
                           <td className="px-2 py-1.5 align-top">
                             <input
                               value={l.description}
@@ -1369,6 +1606,8 @@ export function PurchaseEnquiryDialog({
                               aria-label={`Row ${i + 1} expected rate`}
                             />
                           </td>
+                          </>
+                          )}
                           <td className="px-2 py-1.5 align-top">
                             <div className="flex items-center">
                               <button
@@ -1381,7 +1620,7 @@ export function PurchaseEnquiryDialog({
                               >
                                 <Trash2 size={13} />
                               </button>
-                              <button
+                              {!isHead(l) && <button
                                 type="button"
                                 className="btn-ghost text-muted-foreground hover:text-primary p-1"
                                 onClick={() => copyLine(i)}
@@ -1391,7 +1630,7 @@ export function PurchaseEnquiryDialog({
                                 data-grid-copy
                               >
                                 <Copy size={13} />
-                              </button>
+                              </button>}
                             </div>
                           </td>
                         </tr>

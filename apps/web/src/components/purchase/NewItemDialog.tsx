@@ -73,6 +73,7 @@ export function NewItemDialog<T = NewItem>({
   allowedTypes,
   uoms: givenUoms,
   initialName = '',
+  initialCode = '',
 }: {
   categories: Category[]
   /** Whatever the row had already narrowed to, so the buyer does not repeat it. */
@@ -94,6 +95,8 @@ export function NewItemDialog<T = NewItem>({
   uoms?: Uom[]
   /** What was typed in the search that found nothing, as the name to start from. */
   initialName?: string
+  /** What was typed in an Item code box, to start the code with. */
+  initialCode?: string
 }) {
   // The tabs of Items & Products this form may file into: those of the types it is told to, else all.
   const groups = useMemo(() => (allowedTypes ? new Set(allowedTypes.map((t) => groupOfType(t))) : null), [allowedTypes])
@@ -102,7 +105,7 @@ export function NewItemDialog<T = NewItem>({
   const [name, setName] = useState(initialName)
   // Only Masters → Items takes a code typed by hand; anywhere else the server allots it.
   const codeTyped = endpoint === '/masters/items'
-  const [code, setCode] = useState('')
+  const [code, setCode] = useState(initialCode)
   const [uomId, setUomId] = useState('')
   const [hsnCode, setHsnCode] = useState('')
   const [description, setDescription] = useState('')

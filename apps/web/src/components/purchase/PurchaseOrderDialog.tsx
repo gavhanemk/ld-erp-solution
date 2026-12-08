@@ -8,7 +8,7 @@ import { PurchaseChargesTable, type ChargeTableRow } from './PurchaseChargesTabl
 import { PurchaseSummary } from './PurchaseSummary'
 import { chargeGstLabel } from './chargeRules'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   X,
@@ -47,6 +47,7 @@ import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { supplierFormFields } from '@/components/masters/supplierFormFields'
+import { warehouseFormFields } from '@/components/masters/warehouseFormFields'
 import { IndentItemsDialog, indentReference, type IndentPick, type IndentRow } from '@/components/purchase/IndentItemsDialog'
 import { NewItemDialog, type NewItem } from '@/components/purchase/NewItemDialog'
 import { SampleNeedsDialog, type SamplePick, type SampleStore } from '@/components/purchase/SampleNeedsDialog'
@@ -60,6 +61,10 @@ import {
 } from '@/components/purchase/sampleLines'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
+import { usedParameters, type GroupInfo } from './VariantGroupPicker'
+import { VariantChips } from './VariantChips'
+import { keepsRow, lineNumbers, newCombos, pickedFrom, regroup } from '@/lib/poGroups'
+import { cartesian, type Value } from '@/components/masters/variantCombos'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
 import { priceDocument, chargeConfigOf, chargeSnapshot, savedChargeConfig, SAMPLE_OVER_REASON_MIN, type ChargeMasterConfig, type ChargeTaxSnapshot, type ChargeGstMode, type SampleNeed } from '@ld-erp/shared'
 import { amountInWords } from '@ld-erp/shared'
@@ -176,6 +181,24 @@ export interface PoLine {
   categoryId?: string
   subcategoryId?: string
   codeText?: string
+  /**
+   * An item made in colours and sizes (7 Dec 2026). On the row it was picked
+   * on, `parentItemId` and what is ticked (`picked`, parameter → values); that
+   * row has no item of its own and is never saved. On each line made from it,
+   * `groupOf` the parent: the line itself is an ordinary line on its variant.
+   */
+  parentItemId?: string
+  picked?: Record<string, string[]>
+  groupOf?: string
+  /**
+   * The line's note (8 Dec 2026): on a heading row, what is typed in its
+   * note box; on a saved colour row, the note it was saved with. Sent on
+   * every colour row of the line, so removing a colour cannot lose it.
+   */
+  lineNote?: string | null
+  /** On a heading row: "Same rate for all colours" and its rate. Starts off. */
+  sameRate?: boolean
+  sameRateValue?: string
   /** Sent back by the API on a saved line, so the row can reopen showing it. */
   style?: { id: string; code: string; name: string } | null
   /** Set by the server when the line was raised off an indent. */
@@ -205,6 +228,10 @@ export interface PoLine {
     color?: string | null
     /** Set on a finished good, whose colour is already in its name. */
     styleId?: string | null
+    size?: string | null
+    /** A colour's fabric, so a saved order regroups its colour rows under it. */
+    parentItemId?: string | null
+    parentItem?: { id: string; code: string; name: string } | null
   }
 }
 
@@ -225,8 +252,8 @@ const THREAD = /thread/i
  * A picker option's sub-line with the item's design and colour after it, so
  * three "Cotton Twill" in the list read as three and typing 1164 finds one.
  */
-const withShade = (sub: string | null | undefined, it: ShadeFields) =>
-  [sub, itemShade(it)].filter(Boolean).join(' · ') || undefined
+const withShade = (sub: string | null | undefined, it: ShadeFields & { _count?: { variants?: number } | null }) =>
+  [sub, itemShade(it), it._count?.variants ? `${it._count.variants} colours / sizes — pick which` : null].filter(Boolean).join(' · ') || undefined
 
 /** An item named in a list or a heading: its name, then its design and colour when it has them. */
 const nameWithShade = (it: { name: string } & ShadeFields) => [it.name, itemShade(it)].filter(Boolean).join(' · ')
@@ -418,6 +445,9 @@ interface Option {
   billingAddress?: string | null
   billingCity?: string | null
   billingPincode?: string | null
+  /** On an item: the parent it is a colour / size variant of, and on a parent how many variants it has. */
+  parentItemId?: string | null
+  _count?: { variants?: number } | null
   /** On an item: the style it is a garment of, as the item master sends it. */
   styleId?: string | null
   style?: { id: string; code: string; name: string } | null
@@ -540,13 +570,17 @@ const COL = {
   // from the item; at w-24 its last digit was cut off.
   style: 'w-28',
   description: 'w-32',
-  qty: 'w-20',
+  qty: 'w-24',
   rate: 'w-24',
   // Wide enough for the figure and the % / rupees switch beside it. At w-28
   // the two shared 112px and the figure was clipped to a single bracket.
   discount: 'w-36',
-  tax: 'w-16',
-  amount: 'w-32',
+  tax: 'w-20',
+  amount: 'w-28',
+  // The old form's "Item & Description" (8 Dec 2026): category, item and
+  // description in one cell; a colour line's colour and its description.
+  itemDesc: 'w-[23rem]',
+  net: 'w-24',
 } as const
 
 /*
@@ -657,7 +691,17 @@ export function PurchaseOrderDialog({
   // while the supplier form is open over this one.
   const [newSupplier, setNewSupplier] = useState<{ name: string } | null>(null)
   const [items, setItems] = useState<Option[]>([])
+  // Items made in colours and sizes (their variants are in `items`): picked once, then by colour and size.
+  const [parentItems, setParentItems] = useState<Option[]>([])
+  /** Each parent's colours, sizes and variants, loaded when it is picked; and one being added to now. */
+  const [groupInfo, setGroupInfo] = useState<Record<string, GroupInfo>>({})
+  const [groupBusy, setGroupBusy] = useState<string | null>(null)
+  const [groupProblem, setGroupProblem] = useState<Record<string, string | null>>({})
+  /** The fabrics whose colours have been asked for, so each is fetched once. */
+  const groupAsked = useRef(new Set<string>())
   const [warehouses, setWarehouses] = useState<Option[]>([])
+  /** A location typed into the Location box that is not in the list yet: its Warehouses form is open. */
+  const [newLocation, setNewLocation] = useState<string | null>(null)
   const [customers, setCustomers] = useState<Option[]>([])
   const [categories, setCategories] = useState<Option[]>([])
   const [styles, setStyles] = useState<Option[]>([])
@@ -678,6 +722,20 @@ export function PurchaseOrderDialog({
    * added or removed while it is open and the index cannot go stale under it.
    */
   const [newItemFor, setNewItemFor] = useState<number | null>(null)
+  /** What was typed when "+ Add new item" was pressed: the new item's starting name or code. */
+  const [newItemSeed, setNewItemSeed] = useState<{ name?: string; code?: string }>({})
+  /**
+   * "+ Add new item" from a row's Item code or Item name list (8 Dec 2026, the
+   * owner): the new-item window over the order, saved to Masters → Items and
+   * picked on that row. Typed in the code box, text that looks like a code (no
+   * spaces; a digit or a dash) starts the code; anything else starts the name.
+   */
+  const openNewItem = (index: number, typed: string, from: 'code' | 'name') => {
+    const text = typed.trim()
+    const looksLikeCode = from === 'code' && text !== '' && !/\s/.test(text) && /[\d-]/.test(text)
+    setNewItemSeed(looksLikeCode ? { code: text.toUpperCase() } : text ? { name: text } : {})
+    setNewItemFor(index)
+  }
   const [warehouseId, setWarehouseId] = useState('')
   /// The date on the order. Asked for now, so a back-dated order lands in the
   /// right month rather than always taking today.
@@ -935,10 +993,15 @@ export function PurchaseOrderDialog({
     setTerms(record?.terms ?? enquiry?.terms ?? '')
     setLines(
       record?.lines?.length
-        ? record.lines.map((l) => {
+        ? regroupSaved(record.lines, record.lines.map((l) => {
             const cat = categories.find((c) => c.id === l.item?.category?.id)
             return {
               itemId: l.itemId,
+              // A colour of a fabric: grouped under it as one line (8 Dec 2026).
+              groupOf: l.item?.parentItemId ?? undefined,
+              lineNote: l.lineNote ?? null,
+              // What has come in, so a colour with goods received is never unticked.
+              receivedQty: l.receivedQty,
               codeText: l.item?.code ?? '',
               // Reopened at the level the item is actually filed under, so the
               // two dropdowns agree with the item beside them.
@@ -978,7 +1041,7 @@ export function PurchaseOrderDialog({
               sampleRef: l.sampleMaterial ? sampleLabelOf(l.sampleMaterial, l.item?.name ?? '') : null,
               sampleOpen: null,
             }
-          })
+          }))
         : enquiry?.lines?.length
           ? /*
              * Raised from an enquiry: the items, the quantities and the rates
@@ -1193,6 +1256,56 @@ export function PurchaseOrderDialog({
       .join(','),
   ])
 
+  /*
+   * Every heading row's colours, loaded once, and — on a reopened order or a
+   * line an indent made — its ticks worked out from the colour rows under it
+   * (8 Dec 2026). Never from the full colour × size grid, so nothing is added.
+   */
+  useEffect(() => {
+    if (!open) return
+    // A colour row that came without its line (an enquiry, a sample): put with its fabric.
+    if (lines.some((l) => l.itemId && !l.groupOf && itemById.get(l.itemId)?.parentItemId)) {
+      setLines((prev) => withGroups(prev))
+      return
+    }
+    for (const h of lines) {
+      if (!h.parentItemId || h.itemId) continue
+      const p = h.parentItemId
+      const info = groupInfo[p]
+      if (!info) {
+        if (!groupAsked.current.has(p)) void loadGroup(p)
+        continue
+      }
+      if (h.picked === undefined) {
+        const onOrder = new Set(lines.filter((l) => l.groupOf === p).map((l) => l.itemId))
+        const picked = pickedFrom(info.variants.filter((v) => onOrder.has(v.id)))
+        setLines((prev) => prev.map((l) => (l.parentItemId === p && !l.itemId && l.picked === undefined ? { ...l, picked } : l)))
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, lines, groupInfo, items])
+
+  /*
+   * The last rate of each colour of a fabric on the order, for its "+ COLOUR"
+   * chips: one request for all of them (a fabric can be made in fifty), not
+   * one per colour. Kept apart from rateHistory, which holds a line's full
+   * history for View history.
+   */
+  const lastAsked = useRef(new Set<string>())
+  const [lastRates, setLastRates] = useState<Record<string, RateHistoryRow | null>>({})
+  useEffect(() => {
+    if (!open) return
+    const ids = Object.values(groupInfo)
+      .flatMap((g) => g.variants.filter((v) => v.isActive).map((v) => v.id))
+      .filter((id) => !lastAsked.current.has(id))
+    if (!ids.length) return
+    for (const id of ids) lastAsked.current.add(id)
+    void api
+      .post<{ data: Record<string, RateHistoryRow | null> }>('/purchase/last-rates', { itemIds: ids })
+      .then((res) => setLastRates((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, res.data[id] ?? null])) })))
+      .catch(() => setLastRates((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, null])) })))
+  }, [open, groupInfo])
+
   useEffect(() => {
     if (!open) return
     let cancelled = false
@@ -1200,7 +1313,8 @@ export function PurchaseOrderDialog({
     void Promise.all([
       masterResource<Option>('suppliers').list({ limit: 500, active: true }),
       // Every item, not the first page: one item per design and colour fills 200 fast.
-      everyItem<Option>({ active: true }),
+      // Parents too (7 Dec 2026): one made in colours and sizes is picked once, then by colour and size.
+      everyItem<Option>({ active: true }, { parents: true }),
       masterResource<Option>('warehouses').list({ limit: 100, active: true }),
       masterResource<Option>('customers').list({ limit: 500, active: true }),
       masterResource<Option>('item-categories')
@@ -1257,7 +1371,8 @@ export function PurchaseOrderDialog({
       if (cancelled) return
       setBrands(br?.data ?? [])
       setSuppliers((s as Paginated<Option>).data)
-      setItems(i)
+      setItems(i.filter((it) => !it._count?.variants))
+      setParentItems(i.filter((it) => (it._count?.variants ?? 0) > 0))
       setWarehouses((w as Paginated<Option>).data)
       setCustomers((cust as Paginated<Option>).data)
       setCategories(c ? (c as Paginated<Option>).data : [])
@@ -1357,7 +1472,7 @@ export function PurchaseOrderDialog({
             className="form-input h-6 w-full px-1 py-0 text-[10px]"
             value={line.uomId ?? ''}
             onChange={(e) => setLine(i, { uomId: e.target.value || null })}
-            aria-label={`Row ${i + 1} unit`}
+            aria-label={`${rowLabel(i)} unit`}
             title="The unit this line is ordered in; the rate is per it"
           >
             <option value="">{own}</option>
@@ -1422,7 +1537,9 @@ export function PurchaseOrderDialog({
    */
   const itemsFor = (line: PoLine) => {
     const childIds = new Set(subCategoriesOf(line.categoryId).map((c) => c.id))
-    const inCategory = items.filter((it) => {
+    // A colour / size variant is not listed on its own: its parent is, once, and picking it asks
+    // which colours and sizes. The variant a row already has stays, so the row still shows it.
+    const inCategory = [...items.filter((it) => !it.parentItemId || it.id === line.itemId), ...parentItems].filter((it) => {
       // A goods order's rows do not list expense heads' items; one already on the row stays.
       if (!serviceMode && it.id !== line.itemId && expenseCategoryIds.has(it.categoryId ?? '')) return false
       if (line.subcategoryId) return it.categoryId === line.subcategoryId
@@ -1898,6 +2015,11 @@ export function PurchaseOrderDialog({
         (l.sampleOverReason ?? '').trim().length < SAMPLE_OVER_REASON_MIN,
     }))
     .filter((r) => r.noQty || r.badQty || r.noRate || r.noReason)
+  /**
+   * A fabric line with no colour ticked: nothing of it would be saved, so the
+   * order is not finished (8 Dec 2026, the owner: no silent Save).
+   */
+  const emptyLines = lines.flatMap((l, i) => (l.parentItemId && !l.itemId && !lines.some((x) => x.groupOf === l.parentItemId) ? [i] : []))
 
   if (!open || !mounted) return null
 
@@ -1932,7 +2054,7 @@ export function PurchaseOrderDialog({
             placeholder="No design no."
             value={it.designNo ?? ''}
             title="Design No., from Masters → Items"
-            aria-label={`Row ${i + 1} design number`}
+            aria-label={`${rowLabel(i)} design number`}
           />
         )}
         <input
@@ -1942,7 +2064,7 @@ export function PurchaseOrderDialog({
           placeholder="No colour"
           value={it.color ?? ''}
           title="Colour, from Masters → Items"
-          aria-label={`Row ${i + 1} colour`}
+          aria-label={`${rowLabel(i)} colour`}
         />
       </div>
     )
@@ -1974,7 +2096,7 @@ export function PurchaseOrderDialog({
           placeholder={over || !unknown ? 'Why more than the sample needs' : 'Why more than the sample needs (optional)'}
           value={reason}
           onChange={(e) => setLine(i, { sampleOverReason: e.target.value })}
-          aria-label={`Row ${i + 1}: why more than the sample needs`}
+          aria-label={`${rowLabel(i)}: why more than the sample needs`}
         />
         {short && (
           <p className="warn-text mt-0.5 text-[10px] leading-tight">
@@ -2051,6 +2173,37 @@ export function PurchaseOrderDialog({
     if (!itemId) {
       setLine(index, { itemId: '', codeText: '', ...(lines[index]?.sampleMaterialId ? SAMPLE_UNLINKED : {}) })
       return
+    }
+
+    // An item made in colours and sizes: the row becomes its heading, with its colours and
+    // sizes to tick; each combination ticked is a line under it.
+    const parent = parentItems.find((p) => p.id === itemId)
+    if (parent) {
+      // One fabric once per order. The order view, the print and a reopened
+      // order group colour rows under their fabric by the item's parent alone
+      // (lib/poGroups), which only holds while a fabric cannot be on two lines.
+      if (lines.some((l, i) => i !== index && l.parentItemId === itemId)) {
+        setError(`${parent.name} is already on another row. Tick its colours and sizes there.`)
+        return
+      }
+      const pcat = categories.find((c) => c.id === parent.categoryId)
+      dropGroup(lines[index]?.parentItemId)
+      setLine(index, {
+        itemId: '',
+        parentItemId: itemId,
+        picked: {},
+        // "Same rate for all colours" starts on (the owner, 8 Dec 2026).
+        sameRate: true,
+        codeText: parent.code ?? '',
+        ...(pcat ? (pcat.parentId ? { categoryId: pcat.parentId, subcategoryId: pcat.id } : { categoryId: pcat.id, subcategoryId: '' }) : {}),
+      })
+      void loadGroup(itemId)
+      return
+    }
+    // A heading row given a plain item instead: its lines go with the parent.
+    if (lines[index]?.parentItemId) {
+      dropGroup(lines[index].parentItemId)
+      setLine(index, { parentItemId: undefined, picked: undefined })
     }
 
     // The same item twice makes the order hard to check against the bill that
@@ -2131,6 +2284,640 @@ export function PurchaseOrderDialog({
        */
       ...(line.sampleMaterialId && line.itemId !== itemId ? SAMPLE_UNLINKED : {}),
     })
+  }
+
+  /** A parent's colours, sizes and variants (GET /masters/items/:id/variants). */
+  const loadGroup = async (parentId: string) => {
+    groupAsked.current.add(parentId)
+    try {
+      const r = await api.get<{ data: GroupInfo }>(`/masters/items/${parentId}/variants`)
+      setGroupInfo((g) => ({ ...g, [parentId]: r.data }))
+      return r.data
+    } catch (err) {
+      // Asked again the next time the lines change.
+      groupAsked.current.delete(parentId)
+      setGroupProblem((p) => ({ ...p, [parentId]: apiErrorMessage(err, 'Its colours and sizes could not be loaded.') }))
+      return null
+    }
+  }
+
+  /** A line on one variant, filled as picking that variant by hand fills a row; at the line's rate when "Same rate" is on. */
+  const variantLine = (item: Option, parentId: string, rate = ''): PoLine => {
+    const cat = categories.find((c) => c.id === item.categoryId)
+    return {
+      ...blankLine(),
+      itemId: item.id,
+      codeText: item.code ?? '',
+      groupOf: parentId,
+      unitRate: rate,
+      uomId: item.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null,
+      ...(item.style ? { styleNo: item.style.code, styleId: item.style.id } : {}),
+      ...(cat ? (cat.parentId ? { categoryId: cat.parentId, subcategoryId: cat.id } : { categoryId: cat.id, subcategoryId: '' }) : {}),
+      gstRate: item.taxRate ? String(Number(item.taxRate.rate)) : '',
+    }
+  }
+
+  /** A fabric's heading row, made for colour rows that arrive without one (a reopened order, an indent). */
+  const headingFor = (parentId: string, first: PoLine, code: string, note: string, rates: string[] = []): PoLine => ({
+    ...blankLine(),
+    itemId: '',
+    parentItemId: parentId,
+    // Worked out from its colour rows once its colours are loaded.
+    picked: undefined,
+    codeText: parentItems.find((p) => p.id === parentId)?.code ?? code,
+    categoryId: first.categoryId,
+    subcategoryId: first.subcategoryId,
+    lineNote: note,
+    // On by default; off where its colours already carry different rates, so nothing saved is touched (the owner).
+    sameRate: new Set(rates.map((r) => r.trim())).size <= 1,
+    sameRateValue: new Set(rates.map((r) => r.trim())).size === 1 ? rates[0].trim() : '',
+  })
+
+  /**
+   * A saved order's rows as the form shows them (8 Dec 2026): each fabric's
+   * colour rows under one heading, where the first of them was.
+   */
+  const regroupSaved = (saved: PoLine[], rows: PoLine[]): PoLine[] => {
+    const parents = new Map(saved.map((l) => [l.item?.parentItemId ?? '', l.item?.parentItem?.code ?? '']))
+    return regroup(
+      rows,
+      (r) => r.groupOf,
+      (p, first) =>
+        headingFor(
+          p,
+          first,
+          parents.get(p) ?? '',
+          rows.find((r) => r.groupOf === p && r.lineNote)?.lineNote ?? '',
+          rows.filter((r) => r.groupOf === p).map((r) => String(r.unitRate ?? ''))
+        )
+    )
+  }
+
+  /**
+   * Rows taken onto the order (an indent, a sample) put with their fabric: a
+   * colour joins the line its fabric already has, after its last colour, or
+   * starts one. Headings with nothing under them yet keep their place.
+   */
+  const withGroups = (rows: PoLine[]): PoLine[] => {
+    const heads = new Map<string, PoLine>()
+    const marks = new Set<PoLine>()
+    const marked = rows.map((r) => {
+      if (r.parentItemId && !r.itemId) {
+        heads.set(r.parentItemId, r)
+        const m: PoLine = { ...blankLine(), groupOf: r.parentItemId }
+        marks.add(m)
+        return m
+      }
+      const parent = r.groupOf ?? (r.itemId ? itemById.get(r.itemId)?.parentItemId ?? undefined : undefined)
+      return parent ? { ...r, groupOf: parent } : r
+    })
+    const out = regroup(marked, (r) => r.groupOf, (p, first) => {
+      const head = heads.get(p)
+      if (!head) return headingFor(p, first, '', '', marked.filter((r) => r.groupOf === p).map((r) => String(r.unitRate ?? '')))
+      // Its ticks follow the colours now under it, once its colours are known.
+      const info = groupInfo[p]
+      const onOrder = new Set(marked.filter((r) => r.groupOf === p).map((r) => r.itemId))
+      const now = info ? pickedFrom(info.variants.filter((v) => onOrder.has(v.id))) : {}
+      const picked = info ? Object.fromEntries([...new Set([...Object.keys(head.picked ?? {}), ...Object.keys(now)])].map((k) => [k, [...new Set([...(head.picked?.[k] ?? []), ...(now[k] ?? [])])]])) : undefined
+      return { ...head, picked }
+    })
+    return out.filter((r) => !marks.has(r))
+  }
+
+  /** A heading row's lines, taken off with it. */
+  const dropGroup = (parentId?: string) => {
+    if (!parentId) return
+    setLines((prev) => prev.filter((l) => l.groupOf !== parentId))
+  }
+
+  /**
+   * What is ticked on a heading row, put into lines (7 Dec 2026): one line per
+   * colour × size ticked, under the heading. A combination the item is not made
+   * in yet is made on it first (Masters → Items, POST variants) — the owner: a
+   * new colour or size goes to the item and the master, then onto the order.
+   *
+   * Only what the tick adds is added (8 Dec 2026): an order holding RED-S and
+   * BLUE-M that ticks WHITE gains WHITE-S and WHITE-M, never the RED-M and
+   * BLUE-S it never had. Unticking takes off the rows it no longer covers —
+   * never a colour with goods received against it, and not a colour with a
+   * quantity or an indent behind it without asking (the owner).
+   */
+  const applyPicks = async (parentId: string, picked: Record<string, string[]>) => {
+    setError(null)
+    setGroupProblem((p) => ({ ...p, [parentId]: null }))
+    let info = groupInfo[parentId] ?? (await loadGroup(parentId))
+    if (!info) return
+    const params = usedParameters(info)
+    const head = lines.find((l) => l.parentItemId === parentId && !l.itemId)
+    const onOrder = new Set(lines.filter((l) => l.groupOf === parentId).map((l) => l.itemId))
+    const before = head?.picked ?? pickedFrom(info.variants.filter((v) => onOrder.has(v.id)))
+    const was = info
+    const valuesOf = (itemId: string) => {
+      const v = was.variants.find((x) => x.id === itemId)
+      return v ? Object.fromEntries(params.filter((p) => v.values[p.id]).map((p) => [p.id, v.values[p.id].id])) : null
+    }
+    const leaves = (l: PoLine) => {
+      if (l.groupOf !== parentId) return false
+      const vals = valuesOf(l.itemId)
+      return vals ? !keepsRow(vals, picked) : false
+    }
+    const going = lines.filter(leaves)
+    const nameOf = (l: PoLine) => {
+      const it = itemById.get(l.itemId)
+      return [it?.color, (it as { size?: string | null } | undefined)?.size].filter(Boolean).join(' · ') || it?.code || 'This colour'
+    }
+    const received = going.find((l) => num(l.receivedQty) > 0)
+    if (received) {
+      setGroupProblem((p) => ({
+        ...p,
+        [parentId]: `${nameOf(received)} has goods received against it (${num(received.receivedQty).toLocaleString('en-IN')} received) and can't be removed.`,
+      }))
+      return
+    }
+    const asks = going.filter((l) => num(l.qty) > 0 || l.mrLineId)
+    if (asks.length) {
+      const words = asks
+        .map((l) => `${nameOf(l)}${num(l.qty) > 0 ? ` (${l.qty} ordered)` : ''}${l.mrNumber ? `, from indent ${l.mrNumber}` : ''}`)
+        .join('; ')
+      if (!window.confirm(`Remove ${words} from this order?`)) return
+    }
+    setLines((prev) => prev.map((l) => (l.parentItemId === parentId && !l.itemId ? { ...l, picked } : l)))
+    const add = newCombos(cartesian(params, before), cartesian(params, picked))
+    const match = (c: Record<string, string>) => info!.variants.find((v) => params.every((p) => v.values[p.id]?.id === c[p.id]))
+    const missing = add.filter((c) => !match(c))
+    const off = add.map(match).filter((v): v is GroupInfo['variants'][number] => Boolean(v && !v.isActive))
+    const fetched = new Map<string, Option>()
+    if (missing.length || off.length) {
+      if (!can('masters', 'create')) {
+        setGroupProblem((p) => ({ ...p, [parentId]: `${missing.length + off.length} of the combinations ticked ${missing.length + off.length === 1 ? 'is' : 'are'} not made for this item yet. Adding ${missing.length + off.length === 1 ? 'it' : 'them'} needs Masters → create.` }))
+      } else {
+        setGroupBusy(parentId)
+        try {
+          const r = await api.post<{ data: GroupInfo & { made?: Array<{ id: string }> } }>(`/masters/items/${parentId}/variants`, {
+            combinations: missing,
+            switchOn: off.map((v) => v.id),
+          })
+          info = { parameters: r.data.parameters, variants: r.data.variants }
+          setGroupInfo((g) => ({ ...g, [parentId]: info! }))
+          // The new variants as items, to put on lines and to know their unit and tax.
+          const known = new Set(items.map((it) => it.id))
+          const fresh = info.variants.filter((v) => v.isActive && !known.has(v.id))
+          for (const v of fresh) {
+            const one = await api.get<{ data: Option }>(`/masters/items/${v.id}`)
+            fetched.set(v.id, one.data)
+          }
+          if (fetched.size) setItems((prev) => [...prev, ...fetched.values()])
+        } catch (err) {
+          setGroupProblem((p) => ({ ...p, [parentId]: apiErrorMessage(err, 'The new colour / size could not be added to the item.') }))
+        } finally {
+          setGroupBusy(null)
+        }
+      }
+    }
+    const want = add
+      .map((c) => info!.variants.find((v) => v.isActive && params.every((p) => v.values[p.id]?.id === c[p.id])))
+      .filter((v): v is GroupInfo['variants'][number] => Boolean(v))
+      .map((v) => v.id)
+    const rate = head?.sameRate ? (head.sameRateValue ?? '') : ''
+    // A colour added to a line whose colours share one tax takes that tax, not the item master's.
+    const already = lines.filter((l) => l.groupOf === parentId)
+    const lineTax = already.length && new Set(already.map((l) => num(l.gstRate))).size === 1 ? String(already[0].gstRate ?? '') : null
+    setLines((prev) => {
+      const wanted = new Set(want)
+      // Unticked: off the order. A ticked variant already on its own row joins the line.
+      let next = prev.filter((l) => !leaves(l)).map((l) => (wanted.has(l.itemId) && !l.groupOf ? { ...l, groupOf: parentId } : l))
+      const have = new Set(next.map((l) => l.itemId))
+      const fresh = want
+        .filter((id) => !have.has(id))
+        .map((id) => itemById.get(id) ?? fetched.get(id))
+        .filter((it): it is Option => Boolean(it))
+        .map((it) => ({ ...variantLine(it, parentId, rate), ...(lineTax !== null ? { gstRate: lineTax } : {}) }))
+      next = withGroups(next)
+      if (!fresh.length) return next
+      const at = next.findIndex((l) => l.parentItemId === parentId && !l.itemId)
+      let end = at
+      for (let i = at + 1; i < next.length && next[i].groupOf === parentId; i++) end = i
+      return [...next.slice(0, end + 1), ...fresh, ...next.slice(end + 1)]
+    })
+  }
+
+  /** The rows of one fabric's line. */
+  const groupRows = (parentId: string) => lines.filter((l) => l.groupOf === parentId)
+
+  /**
+   * The line's tax, shown once for all its colours: their rate when they agree,
+   * "" (shown as Mixed) when an older order has them at different rates. Typed,
+   * it is written to every colour; until then nothing saved changes.
+   */
+  const groupTaxMixed = (parentId: string) => new Set(groupRows(parentId).map((l) => num(l.gstRate))).size > 1
+  // As typed ("2." on the way to 2.5), from the first colour, when they agree.
+  const groupTax = (parentId: string) => {
+    const rows = groupRows(parentId)
+    return rows.length && !groupTaxMixed(parentId) ? String(rows[0].gstRate ?? '') : ''
+  }
+  const setGroupTax = (parentId: string, rate: string) =>
+    setLines((prev) => prev.map((l) => (l.groupOf === parentId ? { ...l, gstRate: rate } : l)))
+
+  /** "Same rate for all colours": the rate written into every colour row of the line. */
+  const applySameRate = (parentId: string, rate: string) =>
+    setLines((prev) => prev.map((l) => (l.groupOf === parentId ? { ...l, unitRate: rate } : l)))
+
+  /**
+   * The last rate paid for a colour (or size): the newest order of any variant
+   * with that value. Undefined while their histories load; null when none was
+   * ever ordered.
+   */
+  const chipRate = (parentId: string, paramId: string, valueId: string): number | null | undefined => {
+    const info = groupInfo[parentId]
+    if (!info) return undefined
+    let best: RateHistoryRow | undefined
+    for (const v of info.variants) {
+      if (!v.isActive || v.values[paramId]?.id !== valueId) continue
+      if (!(v.id in lastRates)) return undefined
+      const last = lastRates[v.id]
+      if (last && (!best || String(last.poDate ?? '') > String(best.poDate ?? ''))) best = last
+    }
+    return best ? rateFor(best, 1) : null
+  }
+
+  /** A colour or size added from the row: into the master's list here, then ticked. */
+  const valueAdded = (parentId: string, parameterId: string, v: Value) => {
+    setGroupInfo((g) => {
+      const info = g[parentId]
+      if (!info) return g
+      return { ...g, [parentId]: { ...info, parameters: info.parameters.map((p) => (p.id === parameterId ? { ...p, values: [...p.values, v] } : p)) } }
+    })
+    const head = lines.find((l) => l.parentItemId === parentId && !l.itemId)
+    const picked = head?.picked ?? {}
+    void applyPicks(parentId, { ...picked, [parameterId]: [...(picked[parameterId] ?? []), v.id] })
+  }
+
+  /** A line made from a heading row: its colour and size, in place of the category and item boxes. */
+  const groupLabel = (line: PoLine) => {
+    const it = itemById.get(line.itemId)
+    const words = [it?.color, (it as { size?: string | null } | undefined)?.size].filter(Boolean).join(' · ')
+    return (
+      <div className="flex h-8 items-center gap-2 text-xs">
+        <span className="border-primary/30 bg-primary/10 text-foreground rounded border px-2 py-0.5 font-semibold">{words || it?.name}</span>
+        <span className="text-muted-foreground font-mono text-[10px]">{it?.code}</span>
+        {it?.hsnCode && <span className="text-muted-foreground font-mono text-[10px]">HSN {it.hsnCode}</span>}
+      </div>
+    )
+  }
+
+  /** A row's description, under its item as on the old form. */
+  const descriptionBox = (line: PoLine, i: number, cell: string) => (
+    <input
+      className={cell}
+      placeholder="Description (optional)"
+      value={(line.description as string) ?? ''}
+      onChange={(e) => setLine(i, { description: e.target.value })}
+      aria-label={`${rowLabel(i)} description`}
+    />
+  )
+
+  /** Each row's line number (8 Dec 2026): fabric lines and plain rows are numbered, colour rows are not. */
+  const nos = lineNumbers(lines)
+  /** The heading row a colour row sits under, or -1. */
+  const headOf = (l: PoLine) => (l.groupOf ? lines.findIndex((h) => h.parentItemId === l.groupOf && !h.itemId) : -1)
+  /** A colour row in words: its colour and size. */
+  const colourWords = (l: PoLine) => {
+    const it = itemById.get(l.itemId)
+    return [it?.color, (it as { size?: string | null } | undefined)?.size].filter(Boolean).join(' · ') || it?.code || 'Colour'
+  }
+  /**
+   * What a row's boxes are called: "Row 2 quantity" on a plain row, "Line 1
+   * RED quantity" on a colour row (and "RED (2)" for a second RED from another
+   * indent), so the missing-box finder and the keyboard reach the right box.
+   */
+  const rowLabel = (i: number): string => {
+    const l = lines[i]
+    if (!l) return `Row ${i + 1}`
+    const h = headOf(l)
+    if (h < 0) return `Row ${nos[i] ?? i + 1}`
+    const words = colourWords(l)
+    const before = lines.filter((x, j) => j < i && x.groupOf === l.groupOf && colourWords(x) === words).length
+    return `Line ${nos[h]} ${words}${before ? ` (${before + 1})` : ''}`
+  }
+
+  /* One colour row's boxes, as a plain row has them. */
+  const styleBox = (l: PoLine, j: number, cell: string) => (
+    <>
+      <input
+        className={cell}
+        placeholder="Style no."
+        value={(l.styleNo as string) ?? ''}
+        onChange={(e) => typeStyleFor(j, e.target.value)}
+        aria-label={`${rowLabel(j)} style number`}
+      />
+      {l.styleNo && !l.styleId && <p className="text-muted-foreground mt-0.5 text-[10px]">Not in master</p>}
+    </>
+  )
+  const qtyBox = (l: PoLine, j: number, cell: string) => (
+    <>
+      <StepInput
+        decimals
+        className={`${cell} text-right ${num(l.qty) <= 0 ? 'border-amber-500/70' : ''}`}
+        placeholder="0"
+        value={String(l.qty)}
+        onValueChange={(v) => setLine(j, { qty: v })}
+        aria-label={`${rowLabel(j)} quantity`}
+        aria-invalid={!!lineQtyProblem(l)}
+      />
+      {unitPicker(l, j, 'right')}
+      <QtyProblem className="text-right" text={lineQtyProblem(l)} />
+    </>
+  )
+  const rateBox = (l: PoLine, j: number, cell: string) => {
+    const last = rateHistory[l.itemId]?.[0]
+    return (
+      <>
+        <StepInput
+          decimals
+          className={`${cell} text-right ${String(l.unitRate).trim() === '' ? 'border-amber-500/70' : ''}`}
+          placeholder="0.00"
+          value={String(l.unitRate)}
+          onValueChange={(v) => setLine(j, { unitRate: v })}
+          aria-label={`${rowLabel(j)} rate`}
+        />
+        <div className="mt-0.5 text-right text-[10px]">
+          {last ? (
+            <>
+              <LastRate rate={rateFor(last, packOf(l)?.factor ?? 1)} use={String(l.unitRate).trim() === '' ? () => setLine(j, { unitRate: String(rateFor(last, packOf(l)?.factor ?? 1)) }) : undefined} />
+              <button type="button" onClick={() => setHistoryFor(l.itemId)} className="text-primary whitespace-nowrap hover:underline">
+                View history
+              </button>
+            </>
+          ) : rateHistory[l.itemId] ? (
+            <span className="text-muted-foreground">No previous rate</span>
+          ) : null}
+        </div>
+      </>
+    )
+  }
+  const discountBox = (l: PoLine, j: number, cell: string) => (
+    <div className="flex items-stretch gap-1">
+      <StepInput
+        decimals
+        max={(l.discountUnit ?? '%') === '%' ? 100 : undefined}
+        className={`${cell} min-w-0 flex-1 text-right`}
+        placeholder="0"
+        value={String(l.discount)}
+        onValueChange={(v) => setLine(j, { discount: v })}
+        aria-label={`${rowLabel(j)} discount`}
+      />
+      <SmartSelect
+        className={`${cell} w-14 shrink-0 px-1`}
+        value={l.discountUnit ?? '%'}
+        onChange={(e) => setLine(j, { discountUnit: e.target.value as '%' | 'INR' })}
+        aria-label={`${rowLabel(j)} discount in percent or rupees`}
+      >
+        <option value="%">%</option>
+        <option value="INR">₹</option>
+      </SmartSelect>
+    </div>
+  )
+
+  /** A colour row's colour (and size) as a tag, its code, and what it was raised against. */
+  const colourTag = (l: PoLine) => (
+    <div className="flex min-h-8 flex-wrap items-center gap-1.5">
+      <span className="border-primary/40 bg-primary/10 text-foreground rounded border px-2 py-0.5 text-xs font-semibold">{colourWords(l)}</span>
+      <span className="text-muted-foreground font-mono text-[10px]">{itemById.get(l.itemId)?.code}</span>
+      {l.mrNumber && <span className="text-primary font-mono text-[10px]">{l.mrNumber}</span>}
+      {l.sampleRef && <span className="text-primary text-[10px]">{l.sampleRef}</span>}
+    </div>
+  )
+
+  /**
+   * A fabric bought in colours, as one line (8 Dec 2026): its colour (and
+   * size) dropdowns, "Same rate for all colours" — on by default (the owner) —
+   * and the line note. On a desk its colours are rows of the order table under
+   * it, so every figure sits under its own heading (the owner: "columns not
+   * aligned"); on a phone (`compact`) they follow here as small blocks.
+   */
+  const fabricLine = (line: PoLine, i: number, compact = false) => {
+    const p = line.parentItemId!
+    const info = groupInfo[p]
+    const rows = lines.map((l, j) => ({ l, j })).filter(({ l }) => l.groupOf === p)
+    const cell = compact ? 'form-input h-9 w-full px-2 text-xs' : 'form-input h-8 w-full px-2 text-xs'
+    const g = groupOf(line)
+    const colours = new Set(rows.map(({ l }) => l.itemId)).size
+    return (
+      <>
+        <VariantChips
+          info={info}
+          picked={line.picked ?? {}}
+          onChange={(next) => void applyPicks(p, next)}
+          onValueAdded={(pid, v) => valueAdded(p, pid, v)}
+          rateOf={(pid, vid) => chipRate(p, pid, vid)}
+          busy={groupBusy === p}
+          problem={groupProblem[p] ?? null}
+        />
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" data-grid-free>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={!!line.sameRate}
+            aria-label="Same rate for all colours"
+            onClick={() => setLine(i, { sameRate: !line.sameRate })}
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${line.sameRate ? 'bg-primary border-primary' : 'bg-secondary border-border'}`}
+          >
+            <span className={`bg-card inline-block h-4 w-4 rounded-full shadow transition-transform ${line.sameRate ? 'translate-x-4' : 'translate-x-0.5'}`} />
+          </button>
+          <span className="text-foreground">Same rate for all colours</span>
+          <StepInput
+            decimals
+            className="form-input h-8 w-24 px-2 text-right text-xs"
+            placeholder="Rate"
+            disabled={!line.sameRate}
+            value={line.sameRateValue ?? ''}
+            onValueChange={(v) => setLine(i, { sameRateValue: v })}
+            aria-label={`Line ${nos[i]} same rate`}
+          />
+          <button
+            type="button"
+            disabled={!line.sameRate || !rows.length || String(line.sameRateValue ?? '').trim() === ''}
+            onClick={() => applySameRate(p, String(line.sameRateValue ?? ''))}
+            className="text-primary text-xs font-semibold hover:underline disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Apply to all
+          </button>
+        </div>
+
+        {compact && rows.length > 0 && (
+          <div className="mt-2 space-y-2">
+            {rows.map(({ l, j }) => (
+              <div key={j} className="border-border rounded-lg border p-2">
+                {colourTag(l)}
+                <div className="mt-1.5 grid grid-cols-2 gap-2">
+                  <div>{styleBox(l, j, cell)}</div>
+                  <div>{descriptionBox(l, j, cell)}</div>
+                  <div>{qtyBox(l, j, cell)}</div>
+                  <div>{rateBox(l, j, cell)}</div>
+                  {poType === 'ITEM_LEVEL' && <div className="col-span-2">{discountBox(l, j, cell)}</div>}
+                </div>
+                {sampleWhyBox(l, j, cell)}
+                <p className="mt-1 text-right text-xs font-medium tabular-nums">{inr(totals.lineAmounts[j] ?? 0)}</p>
+              </div>
+            ))}
+            <p className="flex justify-between text-xs font-semibold">
+              <span>
+                Line {nos[i]} total · {colours} colour{colours === 1 ? '' : 's'}
+              </span>
+              <span className="tabular-nums">{[g.qty, inr(g.amount)].filter(Boolean).join(' · ')}</span>
+            </p>
+          </div>
+        )}
+
+        <input
+          className={`${cell} mt-2`}
+          placeholder="Line description (optional) — printed under the fabric name on the PO"
+          value={line.lineNote ?? ''}
+          onChange={(e) => setLine(i, { lineNote: e.target.value })}
+          aria-label={`Line ${nos[i]} description`}
+          data-grid-free
+        />
+      </>
+    )
+  }
+
+  /** A fabric line's tax, set once for all its colours ("Mixed" while an older order's colours differ). */
+  const lineTax = (line: PoLine, i: number) => {
+    const p = line.parentItemId!
+    const rows = lines.filter((l) => l.groupOf === p)
+    if (!rows.length) return null
+    const mixed = groupTaxMixed(p)
+    const first = itemById.get(rows[0].itemId)
+    return (
+      <div className="flex flex-col items-end" data-grid-free>
+        <StepInput
+          decimals
+          max={100}
+          className="form-input h-8 w-full px-2 text-right text-xs"
+          placeholder={mixed ? 'Mixed' : '0'}
+          disabled={taxMode === 'NONE'}
+          value={taxMode === 'NONE' || mixed ? '' : groupTax(p)}
+          onValueChange={(v) => setGroupTax(p, v)}
+          aria-label={`Line ${nos[i]} tax percent`}
+        />
+        <label className="text-muted-foreground mt-0.5 flex cursor-pointer items-center gap-1 text-[10px]">
+          <input
+            type="checkbox"
+            className="scale-75"
+            disabled={taxMode === 'NONE'}
+            checked={!mixed && num(groupTax(p)) === 0}
+            onChange={(e) => setGroupTax(p, e.target.checked ? '0' : first?.taxRate ? String(first.taxRate.rate) : '')}
+          />
+          Exempt
+        </label>
+        <span className="text-muted-foreground text-right text-[10px] leading-tight">{mixed ? 'colours differ' : 'all colours'}</span>
+      </div>
+    )
+  }
+
+  /** A fabric line's summary on a phone card: what it comes to, its colours, and its tax. */
+  const lineSummary = (line: PoLine, i: number) => {
+    const p = line.parentItemId!
+    const rows = lines.filter((l) => l.groupOf === p)
+    const g = groupOf(line)
+    const colours = new Set(rows.map((l) => l.itemId)).size
+    return (
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-foreground text-base font-semibold tabular-nums">₹ {inr(g.amount)}</p>
+          <p className="text-muted-foreground text-[11px]">{[g.qty, `${colours} colour${colours === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</p>
+        </div>
+        <div className="w-24">{lineTax(line, i)}</div>
+      </div>
+    )
+  }
+
+  /** One colour of a fabric line, as a row of the order table: each figure under its own heading. */
+  const colourRow = (l: PoLine, j: number) => {
+    const cell = 'form-input h-8 w-full px-2 text-xs'
+    const m = priceOf(l)
+    return (
+      <tr data-grid-row className="bg-card border-border/30 border-b [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top">
+        <td className={`${COL.num} sticky left-0 z-10 bg-inherit`} />
+        <td className={`${COL.remove} sticky left-8 z-10 bg-inherit`} />
+        <td className={`${COL.itemDesc} border-border border-r`}>
+          <div className="border-primary/40 ml-3 space-y-1 border-l-2 pl-3">
+            {colourTag(l)}
+            {descriptionBox(l, j, cell)}
+            {sampleWhyBox(l, j, cell)}
+          </div>
+        </td>
+        <td className={COL.style}>{styleBox(l, j, cell)}</td>
+        <td className={COL.qty}>{qtyBox(l, j, cell)}</td>
+        <td className={COL.rate}>{rateBox(l, j, cell)}</td>
+        {poType === 'ITEM_LEVEL' && (
+          <>
+            <td className={COL.discount}>{discountBox(l, j, cell)}</td>
+            <td className={COL.net}>
+              <div className="text-muted-foreground flex h-8 items-center justify-end whitespace-nowrap text-xs tabular-nums">{m.netPrice > 0 ? inr(m.netPrice) : '—'}</div>
+            </td>
+          </>
+        )}
+        <td className={COL.amount}>
+          <div className="flex h-8 items-center justify-end whitespace-nowrap font-medium tabular-nums">{inr(totals.lineAmounts[j] ?? 0)}</div>
+        </td>
+        <td className={COL.tax}>
+          {/* Set once on the line above; read here. */}
+          <div className="text-muted-foreground flex h-8 items-center justify-end text-xs tabular-nums">{taxMode === 'NONE' ? '—' : `${num(l.gstRate)}%`}</div>
+        </td>
+      </tr>
+    )
+  }
+
+  /** Under a fabric's last colour: its total, in the same columns. */
+  const groupTotalRow = (parentId: string) => {
+    const h = lines.findIndex((x) => x.parentItemId === parentId && !x.itemId)
+    const head = lines[h]
+    if (!head) return null
+    const rows = lines.filter((l) => l.groupOf === parentId)
+    const g = groupOf(head)
+    const qtyAll = rows.reduce((s, l) => s + num(l.qty), 0)
+    // An average rate only where the quantities are in one unit and so add up.
+    const avg = g.qty && qtyAll > 0 ? g.amount / qtyAll : 0
+    const colours = new Set(rows.map((l) => l.itemId)).size
+    return (
+      <tr className="bg-secondary/40 border-border border-b text-xs font-semibold [&>td]:px-2 [&>td]:py-1.5">
+        <td className={COL.num} />
+        <td className={COL.remove} />
+        <td className={`${COL.itemDesc} border-border border-r`}>
+          Line {nos[h]} total <span className="text-muted-foreground font-normal">· {colours} colour{colours === 1 ? '' : 's'}</span>
+        </td>
+        <td className={COL.style} />
+        <td className={`${COL.qty} text-right tabular-nums`}>{g.qty}</td>
+        <td className={`${COL.rate} text-muted-foreground text-right font-normal tabular-nums`}>{avg > 0 ? `avg ${inr(avg)}` : ''}</td>
+        {poType === 'ITEM_LEVEL' && (
+          <>
+            <td className={COL.discount} />
+            <td className={COL.net} />
+          </>
+        )}
+        <td className={`${COL.amount} text-right tabular-nums`}>{inr(g.amount)}</td>
+        <td className={COL.tax} />
+      </tr>
+    )
+  }
+
+  /**
+   * A heading row's lines added up, for its own Quantity and Amount cells.
+   * The quantity only when every line is in the same unit — 10 rolls and
+   * 40 metres do not add up to anything.
+   */
+  const groupOf = (line: PoLine) => {
+    const at = lines.map((l, j) => (l.groupOf && l.groupOf === line.parentItemId ? j : -1)).filter((j) => j >= 0)
+    const unitOf = (l: PoLine) => packOf(l)?.symbol ?? itemById.get(l.itemId)?.uom?.symbol ?? ''
+    const units = new Set(at.map((j) => unitOf(lines[j])))
+    const qty = at.reduce((s, j) => s + num(lines[j].qty), 0)
+    const word = at.length === 1 ? 'line' : 'lines'
+    return {
+      qty: at.length && units.size === 1 ? `${qty.toLocaleString('en-IN')} ${[...units][0]}`.trim() : '',
+      amount: at.reduce((s, j) => s + (totals.lineAmounts[j] ?? 0), 0),
+      count: at.length ? `${at.length} ${word}` : 'Pick its colours',
+    }
   }
 
   /**
@@ -2244,7 +3031,7 @@ export function PurchaseOrderDialog({
    */
   const addFromIndent = (picks: IndentPick[]) => {
     setLines((prev) => {
-      const kept = prev.filter((l) => l.itemId)
+      const kept = prev.filter((l) => l.itemId || l.parentItemId)
       const fresh = picks.map(({ row, qty }) => {
         const cat = categories.find((c) => c.id === itemById.get(row.item.id)?.categoryId)
         // The indent is in the item's own unit; bought in its usual pack, it is
@@ -2273,7 +3060,7 @@ export function PurchaseOrderDialog({
           mrNumber: row.mrNumber,
         }
       })
-      return [...kept, ...fresh]
+      return withGroups([...kept, ...fresh])
     })
     // The reference says which orders and indents this buys for — filled in
     // while the box is empty or still says what it was given, never over
@@ -2302,7 +3089,7 @@ export function PurchaseOrderDialog({
    * to our own store too.
    */
   const addFromSample = (picks: SamplePick[], stores: SampleStore[]) => {
-    setLines((prev) => [...prev.filter((l) => l.itemId), ...picks.map((p) => lineFromNeed(p.need, p.qty, p.reason))])
+    setLines((prev) => withGroups([...prev.filter((l) => l.itemId || l.parentItemId), ...picks.map((p) => lineFromNeed(p.need, p.qty, p.reason))]))
     // Pointed at the sample store only while nothing else on the order decides
     // where it goes: an order already carrying other goods keeps its delivery,
     // and the sample lines are booked into the sample store when they arrive.
@@ -2339,11 +3126,24 @@ export function PurchaseOrderDialog({
    * table: there is nowhere to start typing otherwise, and "add a row" would
    * be a second thing to discover before any work could be done.
    */
-  const removeRow = (index: number) =>
+  const removeRow = (index: number) => {
+    // A fabric line goes with all its colours: never one with goods received,
+    // and not one with quantities or indents behind it without asking.
+    const row = lines[index]
+    if (row?.parentItemId && !row.itemId) {
+      const rows = lines.filter((l) => l.groupOf === row.parentItemId)
+      if (rows.some((l) => num(l.receivedQty) > 0)) {
+        setError('This line has goods received against it and cannot be removed.')
+        return
+      }
+      if (rows.some((l) => num(l.qty) > 0 || l.mrLineId) && !window.confirm(`Remove this line and its ${rows.length} colour row${rows.length === 1 ? '' : 's'}?`)) return
+    }
     setLines((prev) => {
-      const left = prev.filter((_, i) => i !== index)
+      const gone = prev[index]?.parentItemId && !prev[index]?.itemId ? prev[index].parentItemId : undefined
+      const left = prev.filter((l, i) => i !== index && (!gone || l.groupOf !== gone))
       return left.length ? left : [blankLine()]
     })
+  }
 
   /**
    * Puts a copy of one row directly under it — everything typed on it, but
@@ -2364,6 +3164,9 @@ export function PurchaseOrderDialog({
         item: undefined,
         id: undefined,
         amount: undefined,
+        parentItemId: undefined,
+        picked: undefined,
+        groupOf: undefined,
         mrLineId: null,
         mrNumber: null,
         mrLine: null,
@@ -2596,6 +3399,8 @@ export function PurchaseOrderDialog({
     lines: activeLines.map((l) => ({
       itemId: l.itemId,
       description: (l.description as string)?.trim() || null,
+      // The line's note, on every colour row of it; none on a plain row.
+      lineNote: l.groupOf ? (lines.find((h) => h.parentItemId === l.groupOf && !h.itemId)?.lineNote ?? '').trim() || null : null,
       styleNo: (l.styleNo as string)?.trim() || null,
       styleId: (l.styleId as string) || null,
       mrLineId: l.mrLineId || null,
@@ -2741,7 +3546,7 @@ export function PurchaseOrderDialog({
 
   /** A delivery date before the order's own date — the server refuses it. */
   const deliveryEarly = Boolean(deliveryDate && poDate && deliveryDate < poDate)
-  const incomplete = !supplierId || activeLines.length === 0 || unfinished.length > 0 || deliveryEarly
+  const incomplete = !supplierId || activeLines.length === 0 || unfinished.length > 0 || emptyLines.length > 0 || deliveryEarly
   const busy = saving !== null
   const orgAddress = [company?.address, company?.city, company?.pincode].filter(Boolean).join(', ')
   // Where the goods are actually going: the chosen warehouse, or our own
@@ -2830,11 +3635,21 @@ export function PurchaseOrderDialog({
           discount: String(lineDiscountOf(l)),
           gstRate: String(unregistered ? 0 : num(l.gstRate)),
           amount: String(totals.lineAmounts[i] ?? 0),
+          // Grouped under its fabric as on the printed order (8 Dec 2026).
+          lineNote: l.groupOf ? (lines.find((h) => h.parentItemId === l.groupOf && !h.itemId)?.lineNote ?? '').trim() || null : null,
           item: {
             code: it?.code ?? saved?.item?.code ?? '',
             name: it?.name ?? saved?.item?.name ?? '',
+            parentItemId: l.groupOf ?? null,
+            parentItem: l.groupOf
+              ? (() => {
+                  const p = parentItems.find((x) => x.id === l.groupOf)
+                  return p ? { code: p.code ?? '', name: p.name } : (saved?.item?.parentItem ?? null)
+                })()
+              : null,
             designNo: it ? it.designNo : saved?.item?.designNo,
             color: it ? it.color : saved?.item?.color,
+            size: it ? (it as { size?: string | null }).size : saved?.item?.size,
             uom: it?.uom ?? saved?.item?.uom ?? null,
             category,
           },
@@ -2959,15 +3774,17 @@ export function PurchaseOrderDialog({
       ? shown('#po-supplier')
       : deliveryEarly
         ? shown('#po-delivery')
+        : emptyLines.length
+          ? shown('[data-grid-row] [role="group"] button')
         : activeLines.length === 0
           ? shown('[aria-label="Row 1 item"]')
           : first
             ? shown(
                 first.noQty || first.badQty
-                  ? `[aria-label="Row ${at} quantity"]`
+                  ? `[aria-label="${rowLabel(at - 1)} quantity"]`
                   : first.noRate
-                    ? `[aria-label="Row ${at} rate"]`
-                    : `[aria-label="Row ${at}: why more than the sample needs"]`
+                    ? `[aria-label="${rowLabel(at - 1)} rate"]`
+                    : `[aria-label="${rowLabel(at - 1)}: why more than the sample needs"]`
               )
             : undefined
     target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
@@ -3317,6 +4134,8 @@ export function PurchaseOrderDialog({
                       className="form-input pl-9"
                       value={warehouseId}
                       onChange={(e) => setWarehouseId(e.target.value)}
+                      onCreate={can('masters', 'create') ? (typed) => setNewLocation(typed) : undefined}
+                      createNoun="location"
                     >
                       <option value="">Head office</option>
                       {/* A sample store says so: goods bought for a sample
@@ -3328,6 +4147,24 @@ export function PurchaseOrderDialog({
                       ))}
                     </SmartSelect>
                   </div>
+                  {/* A location not in the list (8 Dec 2026, the owner): the Warehouses
+                    form over this order; saved, it joins the list and is picked. */}
+                  <MasterFormDialog<Option & { isActive?: boolean }>
+                    open={newLocation !== null}
+                    onClose={() => setNewLocation(null)}
+                    onSaved={() => {}}
+                    onCreated={(row) => {
+                      // One saved switched off is in the master, but not offered for anything new.
+                      if (row.isActive === false) return
+                      setWarehouses((prev) => [...prev.filter((w) => w.id !== row.id), row].sort((a, b) => a.name.localeCompare(b.name)))
+                      setWarehouseId(row.id)
+                    }}
+                    resource="warehouses"
+                    fields={warehouseFormFields}
+                    initialValues={newLocation ? { name: newLocation } : undefined}
+                    title="Location (warehouse / store)"
+                    stacked
+                  />
                 </div>
 
                 <div>
@@ -3595,7 +4432,7 @@ export function PurchaseOrderDialog({
               <div className="border-border bg-card hidden overflow-x-auto rounded-lg border sm:block">
                 <table
                   className={`w-full table-fixed border-collapse text-sm ${
-                    poType === 'ITEM_LEVEL' ? 'min-w-[1240px]' : 'min-w-[1090px]'
+                    poType === 'ITEM_LEVEL' ? 'min-w-[1210px]' : 'min-w-[970px]'
                   }`}
                 >
                   <thead>
@@ -3603,15 +4440,18 @@ export function PurchaseOrderDialog({
                       {[
                         ['#', `${COL.num} sticky left-0 z-20 bg-secondary`, 'left'],
                         ['', `${COL.remove} sticky left-8 z-20 bg-secondary`, 'left'],
-                        ['Category / Sub', COL.category, 'left'],
-                        ['Item code / Item name', `${COL.item} border-border border-r`, 'left'],
+                        ['Item & Description', `${COL.itemDesc} border-border border-r`, 'left'],
                         ['Style no.', COL.style, 'left'],
-                        ['Description', COL.description, 'left'],
-                        ['Qty', COL.qty, 'right'],
+                        ['Quantity', COL.qty, 'right'],
                         ['Rate', COL.rate, 'right'],
-                        ...(poType === 'ITEM_LEVEL' ? [['Discount', COL.discount, 'right']] : []),
-                        ['Tax %', COL.tax, 'right'],
+                        ...(poType === 'ITEM_LEVEL'
+                          ? [
+                              ['Discount', COL.discount, 'right'],
+                              ['Net price', COL.net, 'right'],
+                            ]
+                          : []),
                         ['Amount', COL.amount, 'right'],
+                        ['Tax %', COL.tax, 'right'],
                       ].map(([label, width, align], i) => (
                         <th
                           key={`${label}-${i}`}
@@ -3626,6 +4466,16 @@ export function PurchaseOrderDialog({
                   </thead>
                   <tbody data-grid>
                     {lines.map((line, i) => {
+                      // A colour of a fabric line: a row of its own under the line, its total under the last.
+                      if (line.groupOf && headOf(line) >= 0) {
+                        const last = !lines.slice(i + 1).some((l) => l.groupOf === line.groupOf)
+                        return (
+                          <Fragment key={i}>
+                            {colourRow(line, i)}
+                            {last && groupTotalRow(line.groupOf)}
+                          </Fragment>
+                        )
+                      }
                       const item = itemById.get(line.itemId)
 
                       /*
@@ -3639,7 +4489,7 @@ export function PurchaseOrderDialog({
                        * "All / None" beside an item that is plainly under Fabric.
                        * Derived, it is right whenever the list arrives.
                        */
-                      const filed = categories.find((c) => c.id === item?.categoryId)
+                      const filed = categories.find((c) => c.id === (item?.categoryId ?? parentItems.find((pi) => pi.id === line.parentItemId)?.categoryId))
                       const view = {
                         ...line,
                         categoryId: line.categoryId || filed?.parentId || filed?.id || '',
@@ -3657,14 +4507,17 @@ export function PurchaseOrderDialog({
                       // Newest first from the server, so the first row is the
                       // last time this item was bought.
                       const lastRate = line.itemId ? rateHistory[line.itemId]?.[0] : undefined
+                      // An item bought in colours and sizes: its heading row, or one of its lines.
+                      const head = Boolean(line.parentItemId && !line.itemId)
 
                       return (
                         <tr
                           key={i}
                           data-grid-row
+                          data-grid-nocol={head ? '' : undefined}
                           className={`${
-                            i % 2 === 1 ? 'zebra-row' : 'bg-card'
-                          } border-border/50 border-b last:border-0 [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}
+                            head ? 'bg-secondary/60' : line.groupOf ? 'bg-card' : i % 2 === 1 ? 'zebra-row' : 'bg-card'
+                          } ${line.groupOf ? 'border-border/30' : 'border-border/50'} border-b last:border-0 [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}
                         >
                           {/* Which row this is, and the one control that acts on
                             the whole of it. Both pinned at the left edge with
@@ -3672,7 +4525,7 @@ export function PurchaseOrderDialog({
                             row four from row five and still delete it. */}
                           <td className={`${COL.num} sticky left-0 z-10 bg-inherit`}>
                             <div className="text-muted-foreground flex h-8 items-center justify-center text-xs tabular-nums">
-                              {i + 1}
+                              {nos[i]}
                             </div>
                           </td>
 
@@ -3682,23 +4535,23 @@ export function PurchaseOrderDialog({
                                 type="button"
                                 onClick={() => removeRow(i)}
                                 className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
-                                aria-label={`Remove row ${i + 1}`}
+                                aria-label={`Remove row ${nos[i] ?? i + 1}`}
                                 aria-keyshortcuts="Alt+Delete"
                                 data-grid-remove
                               >
                                 <Trash2 size={13} />
                               </button>
-                              <button
+                              {!head && <button
                                 type="button"
                                 className="btn-ghost text-muted-foreground hover:text-primary p-1"
                                 onClick={() => copyLine(i)}
-                                aria-label={`Copy row ${i + 1}`}
+                                aria-label={`Copy row ${nos[i] ?? i + 1}`}
                                 title="Copy this line (Alt+C)"
                                 aria-keyshortcuts="Alt+C"
                                 data-grid-copy
                               >
                                 <Copy size={13} />
-                              </button>
+                              </button>}
                             </div>
                           </td>
 
@@ -3709,8 +4562,16 @@ export function PurchaseOrderDialog({
                             the whole master looking for a button because the
                             box that would have cut it to eleven rows was past
                             the thing they were hunting through. */}
-                          <td className={COL.category}>
+                          <td className={`${COL.itemDesc} border-border border-r`}>
+                            {line.groupOf ? (
+                              // A colour line: its colour, then its own description, on a rail under its item.
+                              <div className="border-primary/40 ml-1 space-y-1 border-l-2 pl-3">
+                                {groupLabel(line)}
+                                {descriptionBox(line, i, cell)}
+                              </div>
+                            ) : (
                             <div className="space-y-1">
+                            <div className="grid grid-cols-2 gap-1">
                               <SmartSelect
                                 className={cell}
                                 value={view.categoryId}
@@ -3721,7 +4582,7 @@ export function PurchaseOrderDialog({
                                   // category goes too — see chooseCategory.
                                   chooseCategory(i, e.target.value)
                                 }
-                                aria-label={`Row ${i + 1} category`}
+                                aria-label={`${rowLabel(i)} category`}
                               >
                                 <option value="">All categories</option>
                                 {topCategories.map((c) => (
@@ -3741,7 +4602,7 @@ export function PurchaseOrderDialog({
                                 value={view.subcategoryId}
                                 disabled={subs.length === 0}
                                 onChange={(e) => chooseCategory(i, view.categoryId, e.target.value)}
-                                aria-label={`Row ${i + 1} subcategory`}
+                                aria-label={`${rowLabel(i)} subcategory`}
                               >
                                 {/* Short, because this box is half the width of
                                   the words. It sits directly under the category
@@ -3754,9 +4615,6 @@ export function PurchaseOrderDialog({
                                 ))}
                               </SmartSelect>
                             </div>
-                          </td>
-
-                          <td className={`${COL.item} border-border border-r`}>
                             {/* The code and the name are one cell, as they are
                               on the mill's old form.
 
@@ -3765,7 +4623,7 @@ export function PurchaseOrderDialog({
                               "PKG-TAPE-(" and the name at "Choose an it". They
                               name the same thing, so one wide cell shows both
                               whole and gives the table back a column. */}
-                            <div className="space-y-1">
+                            <div className="grid grid-cols-[2fr_3fr] gap-1">
                               {/* The code, as the same searchable dropdown as
                                 every other on the form: type a code or part of
                                 the name and the list narrows, each code with its
@@ -3774,9 +4632,11 @@ export function PurchaseOrderDialog({
                                 items by its own category. */}
                               <SmartSelect
                                 className={`${cell} font-mono`}
-                                value={line.itemId}
+                                value={line.itemId || line.parentItemId || ''}
                                 onChange={(e) => pickItemFor(i, e.target.value)}
-                                aria-label={`Row ${i + 1} item code`}
+                                aria-label={`${rowLabel(i)} item code`}
+                                onCreate={!line.itemId && !line.parentItemId && can('masters', 'create') ? (typed) => openNewItem(i, typed, 'code') : undefined}
+                                createNoun="item"
                               >
                                 <option value="">Item code</option>
                                 {choices.map((it) => (
@@ -3787,9 +4647,11 @@ export function PurchaseOrderDialog({
                               </SmartSelect>
                               <SmartSelect
                                 className={cell}
-                                value={line.itemId}
+                                value={line.itemId || line.parentItemId || ''}
                                 onChange={(e) => pickItemFor(i, e.target.value)}
-                                aria-label={`Row ${i + 1} item`}
+                                aria-label={`${rowLabel(i)} item`}
+                                onCreate={!line.itemId && !line.parentItemId && can('masters', 'create') ? (typed) => openNewItem(i, typed, 'name') : undefined}
+                                createNoun="item"
                               >
                                 <option value="">
                                   {choices.length === 0 ? 'Nothing matches' : 'Choose an item...'}
@@ -3799,8 +4661,7 @@ export function PurchaseOrderDialog({
                                     the row to show every name again. Adding a new item is offered
                                     only on an empty row: on a chosen one it would quietly replace
                                     the item, code and all. */}
-                                {!line.itemId && <option value={ADD_NEW}>+ Add a new item…</option>}
-                                {(line.itemId ? items.filter((it) => it.id === line.itemId) : choices).map((it) => (
+                                {(line.itemId ? items.filter((it) => it.id === line.itemId) : line.parentItemId ? parentItems.filter((it) => it.id === line.parentItemId) : choices).map((it) => (
                                   <option key={it.id} value={it.id} data-sub={withShade(it.code, it)}>
                                     {it.name}
                                   </option>
@@ -3837,8 +4698,29 @@ export function PurchaseOrderDialog({
                             )}
                             {fabricBoxes(line, i, cell)}
                             {sampleWhyBox(line, i, cell)}
+                            {head ? fabricLine(line, i) : descriptionBox(line, i, cell)}
+                            </div>
+                            )}
                           </td>
 
+                          {/* A fabric line's own row: its figures are on its colour rows below; its
+                            tax, set once for all of them, under Tax %. */}
+                          {head ? (
+                            <>
+                              <td className={COL.style} />
+                              <td className={COL.qty} />
+                              <td className={COL.rate} />
+                              {poType === 'ITEM_LEVEL' && (
+                                <>
+                                  <td className={COL.discount} />
+                                  <td className={COL.net} />
+                                </>
+                              )}
+                              <td className={COL.amount} />
+                              <td className={COL.tax}>{lineTax(line, i)}</td>
+                            </>
+                          ) : (
+                          <>
                           <td className={COL.style}>
                             {/* A plain box. Material is often bought before the
                               style has been set up, so nothing this cell could
@@ -3857,7 +4739,7 @@ export function PurchaseOrderDialog({
                               placeholder="Style"
                               value={(line.styleNo as string) ?? ''}
                               onChange={(e) => typeStyleFor(i, e.target.value)}
-                              aria-label={`Row ${i + 1} style number`}
+                              aria-label={`${rowLabel(i)} style number`}
                             />
                             {/* Shown only when the text matched nothing, so the
                               buyer knows this order will not tie back to a
@@ -3867,16 +4749,6 @@ export function PurchaseOrderDialog({
                                 Not in master
                               </p>
                             )}
-                          </td>
-
-                          <td className={COL.description}>
-                            <input
-                              className={cell}
-                              placeholder="Optional"
-                              value={(line.description as string) ?? ''}
-                              onChange={(e) => setLine(i, { description: e.target.value })}
-                              aria-label={`Row ${i + 1} description`}
-                            />
                           </td>
 
                           <td className={COL.qty}>
@@ -3890,7 +4762,7 @@ export function PurchaseOrderDialog({
                               placeholder="0"
                               value={String(line.qty)}
                               onValueChange={(v) => setLine(i, { qty: v })}
-                              aria-label={`Row ${i + 1} quantity`}
+                              aria-label={`${rowLabel(i)} quantity`}
                               aria-invalid={!!lineQtyProblem(line)}
                             />
                             {unitPicker(line, i, 'right')}
@@ -3904,7 +4776,7 @@ export function PurchaseOrderDialog({
                               placeholder="0.00"
                               value={String(line.unitRate)}
                               onValueChange={(v) => setLine(i, { unitRate: v })}
-                              aria-label={`Row ${i + 1} rate`}
+                              aria-label={`${rowLabel(i)} rate`}
                             />
                             {/* The last rate this item was bought at, shown but
                               never typed into the box by itself. That is the
@@ -3945,7 +4817,7 @@ export function PurchaseOrderDialog({
                                 disabled={poType !== 'ITEM_LEVEL'}
                                 value={poType === 'ITEM_LEVEL' ? String(line.discount) : ''}
                                 onValueChange={(v) => setLine(i, { discount: v })}
-                                aria-label={`Row ${i + 1} discount`}
+                                aria-label={`${rowLabel(i)} discount`}
                               />
                               <SmartSelect
                                 className={`${cell} w-14 shrink-0 px-1`}
@@ -3954,7 +4826,7 @@ export function PurchaseOrderDialog({
                                 onChange={(e) =>
                                   setLine(i, { discountUnit: e.target.value as '%' | 'INR' })
                                 }
-                                aria-label={`Row ${i + 1} discount in percent or rupees`}
+                                aria-label={`${rowLabel(i)} discount in percent or rupees`}
                               >
                                 <option value="%">%</option>
                                 <option value="INR">₹</option>
@@ -3962,6 +4834,29 @@ export function PurchaseOrderDialog({
                             </div>
                           </td>
                           )}
+                          {poType === 'ITEM_LEVEL' && (
+                            <td className={COL.net}>
+                              {/* What one unit comes to once its discount is off. */}
+                              <div className="text-muted-foreground flex h-8 items-center justify-end whitespace-nowrap text-xs tabular-nums">
+                                {money.netPrice > 0 ? inr(money.netPrice) : '—'}
+                              </div>
+                            </td>
+                          )}
+
+                          {/* The amount, and under it what one unit works out
+                            at once the discount is off. They were two columns;
+                            the net price is a reading of the same money and
+                            belongs with it, not a column away from it. */}
+                          <td className={COL.amount}>
+                            <div className="flex h-8 items-center justify-end whitespace-nowrap font-medium tabular-nums">
+                              {inr(totals.lineAmounts[i] ?? 0)}
+                            </div>
+                            {money.netPrice > 0 && poType !== 'ITEM_LEVEL' && (
+                              <p className="text-muted-foreground text-right text-[10px] tabular-nums leading-tight">
+                                {inr(money.netPrice)} each
+                              </p>
+                            )}
+                          </td>
 
                           <td className={COL.tax}>
                             <StepInput
@@ -3972,7 +4867,7 @@ export function PurchaseOrderDialog({
                               disabled={taxMode === 'NONE'}
                               value={taxMode === 'NONE' ? '' : String(line.gstRate)}
                               onValueChange={(v) => setLine(i, { gstRate: v })}
-                              aria-label={`Row ${i + 1} tax percent`}
+                              aria-label={`${rowLabel(i)} tax percent`}
                             />
                             {/* The old form's "Is tax exempt". It is the same
                               thing as a rate of nothing, so it sets the box
@@ -4007,21 +4902,8 @@ export function PurchaseOrderDialog({
                               </label>
                             )}
                           </td>
-
-                          {/* The amount, and under it what one unit works out
-                            at once the discount is off. They were two columns;
-                            the net price is a reading of the same money and
-                            belongs with it, not a column away from it. */}
-                          <td className={COL.amount}>
-                            <div className="flex h-8 items-center justify-end whitespace-nowrap font-medium tabular-nums">
-                              {inr(totals.lineAmounts[i] ?? 0)}
-                            </div>
-                            {money.netPrice > 0 && (
-                              <p className="text-muted-foreground text-right text-[10px] tabular-nums leading-tight">
-                                {inr(money.netPrice)} each
-                              </p>
-                            )}
-                          </td>
+                          </>
+                          )}
                         </tr>
                       )
                     })}
@@ -4035,8 +4917,9 @@ export function PurchaseOrderDialog({
                 so nothing is typed sight-unseen off the right edge. */}
               <div className="space-y-3 sm:hidden">
                 {lines.map((line, i) => {
+                  if (line.groupOf && headOf(line) >= 0) return null
                   const item = itemById.get(line.itemId)
-                  const filed = categories.find((c) => c.id === item?.categoryId)
+                  const filed = categories.find((c) => c.id === (item?.categoryId ?? parentItems.find((pi) => pi.id === line.parentItemId)?.categoryId))
                       const view = {
                         ...line,
                         categoryId: line.categoryId || filed?.parentId || filed?.id || '',
@@ -4057,13 +4940,13 @@ export function PurchaseOrderDialog({
                     <div key={i} className="border-border bg-card rounded-lg border p-3">
                       <div className="mb-2 flex items-center justify-between">
                         <span className="text-muted-foreground text-xs font-semibold tabular-nums">
-                          Row {i + 1}
+                          Line {nos[i]}
                         </span>
                         <button
                           type="button"
                           onClick={() => removeRow(i)}
                           className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
-                          aria-label={`Remove row ${i + 1}`}
+                          aria-label={`Remove row ${nos[i] ?? i + 1}`}
                         >
                           <Trash2 size={14} />
                         </button>
@@ -4076,7 +4959,7 @@ export function PurchaseOrderDialog({
                             className={cell}
                             value={view.categoryId}
                             onChange={(e) => chooseCategory(i, e.target.value)}
-                            aria-label={`Row ${i + 1} category`}
+                            aria-label={`${rowLabel(i)} category`}
                           >
                             <option value="">All categories</option>
                             {topCategories.map((c) => (
@@ -4093,7 +4976,7 @@ export function PurchaseOrderDialog({
                             value={view.subcategoryId}
                             disabled={subs.length === 0}
                             onChange={(e) => chooseCategory(i, view.categoryId, e.target.value)}
-                            aria-label={`Row ${i + 1} subcategory`}
+                            aria-label={`${rowLabel(i)} subcategory`}
                           >
                             <option value="">{subs.length === 0 ? 'None' : 'All'}</option>
                             {subs.map((c) => (
@@ -4118,9 +5001,11 @@ export function PurchaseOrderDialog({
                             column actually hold the widths they are given. */}
                           <SmartSelect
                             className="form-input h-9 w-28 shrink-0 px-2 font-mono text-xs"
-                            value={line.itemId}
+                            value={line.itemId || line.parentItemId || ''}
                             onChange={(e) => pickItemFor(i, e.target.value)}
-                            aria-label={`Row ${i + 1} item code`}
+                            aria-label={`${rowLabel(i)} item code`}
+                            onCreate={!line.itemId && !line.parentItemId && can('masters', 'create') ? (typed) => openNewItem(i, typed, 'code') : undefined}
+                            createNoun="item"
                           >
                             <option value="">Code</option>
                             {choices.map((it) => (
@@ -4131,17 +5016,18 @@ export function PurchaseOrderDialog({
                           </SmartSelect>
                           <SmartSelect
                             className="form-input h-9 min-w-0 flex-1 px-2 text-xs"
-                            value={line.itemId}
+                            value={line.itemId || line.parentItemId || ''}
                             onChange={(e) => pickItemFor(i, e.target.value)}
-                            aria-label={`Row ${i + 1} item`}
+                            aria-label={`${rowLabel(i)} item`}
+                            onCreate={!line.itemId && !line.parentItemId && can('masters', 'create') ? (typed) => openNewItem(i, typed, 'name') : undefined}
+                            createNoun="item"
                           >
                             <option value="">
                               {choices.length === 0 ? 'Nothing matches' : 'Choose an item...'}
                             </option>
                             {/* As on the desktop row: a chosen item stands alone, and a new
                                 item is offered only on an empty row. */}
-                            {!line.itemId && <option value={ADD_NEW}>+ Add a new item…</option>}
-                            {(line.itemId ? items.filter((it) => it.id === line.itemId) : choices).map((it) => (
+                            {(line.itemId ? items.filter((it) => it.id === line.itemId) : line.parentItemId ? parentItems.filter((it) => it.id === line.parentItemId) : choices).map((it) => (
                               <option key={it.id} value={it.id} data-sub={withShade(it.code, it)}>
                                 {it.name}
                               </option>
@@ -4170,8 +5056,13 @@ export function PurchaseOrderDialog({
                         )}
                         {fabricBoxes(line, i, cell)}
                         {sampleWhyBox(line, i, cell)}
+                        {line.parentItemId && !line.itemId && fabricLine(line, i, true)}
                       </div>
 
+                      {line.parentItemId && !line.itemId ? (
+                        <div className="mt-2">{lineSummary(line, i)}</div>
+                      ) : (
+                      <>
                       <div className="mt-2 grid grid-cols-2 gap-2">
                         <div className="space-y-1">
                           <label className={fieldLabel}>Style no.</label>
@@ -4180,7 +5071,7 @@ export function PurchaseOrderDialog({
                             placeholder="Style"
                             value={(line.styleNo as string) ?? ''}
                             onChange={(e) => typeStyleFor(i, e.target.value)}
-                            aria-label={`Row ${i + 1} style number`}
+                            aria-label={`${rowLabel(i)} style number`}
                           />
                           {line.styleNo && !line.styleId && (
                             <p className="text-muted-foreground text-[10px]">Not in master</p>
@@ -4193,7 +5084,7 @@ export function PurchaseOrderDialog({
                             placeholder="Optional"
                             value={(line.description as string) ?? ''}
                             onChange={(e) => setLine(i, { description: e.target.value })}
-                            aria-label={`Row ${i + 1} description`}
+                            aria-label={`${rowLabel(i)} description`}
                           />
                         </div>
                       </div>
@@ -4207,7 +5098,7 @@ export function PurchaseOrderDialog({
                             placeholder="0"
                             value={String(line.qty)}
                             onValueChange={(v) => setLine(i, { qty: v })}
-                            aria-label={`Row ${i + 1} quantity`}
+                            aria-label={`${rowLabel(i)} quantity`}
                             aria-invalid={!!lineQtyProblem(line)}
                           />
                           {unitPicker(line, i, 'left')}
@@ -4221,7 +5112,7 @@ export function PurchaseOrderDialog({
                             placeholder="0.00"
                             value={String(line.unitRate)}
                             onValueChange={(v) => setLine(i, { unitRate: v })}
-                            aria-label={`Row ${i + 1} rate`}
+                            aria-label={`${rowLabel(i)} rate`}
                           />
                           {lastRate && (
                             <div>
@@ -4257,7 +5148,7 @@ export function PurchaseOrderDialog({
                               disabled={poType !== 'ITEM_LEVEL'}
                               value={poType === 'ITEM_LEVEL' ? String(line.discount) : ''}
                               onValueChange={(v) => setLine(i, { discount: v })}
-                              aria-label={`Row ${i + 1} discount`}
+                              aria-label={`${rowLabel(i)} discount`}
                             />
                             <SmartSelect
                               className="form-input h-9 w-14 shrink-0 px-1 text-xs"
@@ -4266,7 +5157,7 @@ export function PurchaseOrderDialog({
                               onChange={(e) =>
                                 setLine(i, { discountUnit: e.target.value as '%' | 'INR' })
                               }
-                              aria-label={`Row ${i + 1} discount in percent or rupees`}
+                              aria-label={`${rowLabel(i)} discount in percent or rupees`}
                             >
                               <option value="%">%</option>
                               <option value="INR">₹</option>
@@ -4284,7 +5175,7 @@ export function PurchaseOrderDialog({
                             disabled={taxMode === 'NONE'}
                             value={taxMode === 'NONE' ? '' : String(line.gstRate)}
                             onValueChange={(v) => setLine(i, { gstRate: v })}
-                            aria-label={`Row ${i + 1} tax percent`}
+                            aria-label={`${rowLabel(i)} tax percent`}
                           />
                           {line.itemId && (
                             <label className="text-muted-foreground flex cursor-pointer items-center gap-1 text-[10px]">
@@ -4322,6 +5213,8 @@ export function PurchaseOrderDialog({
                           )}
                         </div>
                       </div>
+                      </>
+                      )}
                     </div>
                   )
                 })}
@@ -4362,6 +5255,13 @@ export function PurchaseOrderDialog({
                 <p className="text-muted-foreground text-xs">
                   {serviceMode ? (
                     'Pick the expense head for each service — labour, job charges, a repair.'
+                  ) : activeLines.length ? (
+                    // The owner's footer (8 Dec 2026): lines, rows on paper, goods before tax.
+                    <>
+                      <span className="text-foreground font-semibold">{lines.filter((l) => !l.groupOf && (l.itemId || l.parentItemId)).length}</span> items ·{' '}
+                      <span className="text-foreground font-semibold">{activeLines.length}</span> PO lines when printed · Sub-total{' '}
+                      <span className="text-foreground font-semibold tabular-nums">₹ {inr(totals.grossTotal)}</span>
+                    </>
                   ) : (
                     <>
                       Type a row, or take what production has already asked for with{' '}
@@ -4863,6 +5763,8 @@ export function PurchaseOrderDialog({
                     ? 'Choose a supplier to save this order.'
                     : deliveryEarly
                       ? "Delivery can't be before the order date."
+                      : emptyLines.length
+                        ? `Line ${lineNumbers(lines)[emptyLines[0]]}: tick at least one colour, or remove the line.`
                       : activeLines.length === 0
                       ? 'Add at least one item to save this order.'
                       : /* Named, with the empty cell outlined in the table, so a
@@ -5386,6 +6288,8 @@ export function PurchaseOrderDialog({
           }))}
           categoryId={lines[newItemFor]?.categoryId}
           subcategoryId={lines[newItemFor]?.subcategoryId}
+          initialName={newItemSeed.name}
+          initialCode={newItemSeed.code}
           onClose={() => setNewItemFor(null)}
           onCreated={(created: NewItem) => {
             const index = newItemFor

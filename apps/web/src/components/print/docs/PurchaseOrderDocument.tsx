@@ -1,6 +1,7 @@
 'use client'
 
 import { inPack } from '@/lib/packs'
+import { printBlocks } from '@/lib/poGroups'
 import { chargeSnapshot } from '@ld-erp/shared'
 
 import type { TaxByRate as TaxByRateRow } from '@ld-erp/shared'
@@ -58,12 +59,18 @@ export interface PurchaseOrderPrintLine {
   discount: string
   gstRate: string
   amount: string
+  /** A fabric line's note (8 Dec 2026), the same on each of its colour rows; printed under the fabric's name. */
+  lineNote?: string | null
   item: {
     code: string
     name: string
-    /** A fabric's design and colour, from the Items master. */
+    /** A colour's fabric: its rows print grouped under it as one numbered line. */
+    parentItemId?: string | null
+    parentItem?: { code: string; name: string } | null
+    /** A fabric's design and colour, and a variant's size, from the Items master. */
     designNo?: string | null
     color?: string | null
+    size?: string | null
     uom?: { symbol: string } | null
     category?: { name: string; parent?: { name: string } | null } | null
   }
@@ -146,7 +153,7 @@ function categoryPath(c?: { name: string; parent?: { name: string } | null } | n
 const COLUMNS: DocColumn[] = [
   { key: 'sn', head: 'S.N', weight: 4.2, align: 'center' },
   { key: 'item', head: 'Description', weight: 20.5 },
-  { key: 'colour', head: 'Design / Colour', weight: 9 },
+  { key: 'colour', head: 'Design / Colour / Size', weight: 9 },
   { key: 'code', head: 'Item Code', weight: 12 },
   { key: 'style', head: 'Style No.', weight: 7.5 },
   { key: 'hsn', head: 'HSN', weight: 8 },
@@ -270,39 +277,91 @@ export function PurchaseOrderDocument({
   const deliverAddress =
     sheetOrder.deliveryAddress || sheetOrder.deliveryWarehouse?.address || (toCustomer ? null : companyAddress)
 
-  const rows = lines.map((line, i) => {
+  /** One order line's cells, as it has always printed. */
+  const lineCells = (line: PurchaseOrderPrintLine, sn: React.ReactNode, inGroup: boolean) => {
     const pack = inPack(line)
-    const filing = categoryPath(line.item.category)
+    const filing = inGroup ? null : categoryPath(line.item.category)
     const sub = [filing, line.description].filter(Boolean).join(' · ')
     // Exactly as set on the item; the column's heading says what they are.
-    const shade = [line.item.designNo, line.item.color].filter(Boolean).join(' / ')
+    const shade = [line.item.designNo, line.item.color, line.item.size].filter(Boolean).join(' / ')
     return {
-      key: line.id,
-      cells: {
-        sn: <span style={NUM}>{i + 1}</span>,
-        item: (
-          <>
-            <div style={{ fontWeight: 700 }}>{line.item.name}</div>
-            {sub && <SubLine>{sub}</SubLine>}
-          </>
-        ),
-        colour: shade || <Dash />,
-        code: <span style={{ ...CODE, fontSize: '8.5px', letterSpacing: 0 }}>{line.item.code}</span>,
-        style: line.styleNo || line.style?.code || <Dash />,
-        hsn: <span style={NUM}>{line.hsnCode || <Dash />}</span>,
-        qty: (
-          <>
-            <strong>{money(pack.qty)}</strong>
-            {pack.pieces && <SubLine>= {pack.pieces}</SubLine>}
-          </>
-        ),
-        uom: pack.unit || <Dash />,
-        rate: `₹${money(line.unitRate)}`,
-        disc: pct(line.discount),
-        gst: pct(line.gstRate),
-        amount: <strong>₹{money(line.amount)}</strong>,
-      },
+      sn,
+      item: inGroup ? (
+        // A colour of the fabric above: its colour, set in under the fabric's name.
+        <div style={{ paddingLeft: 10 }}>
+          <div style={{ fontWeight: 600 }}>{[line.item.color, line.item.size].filter(Boolean).join(' / ') || line.item.name}</div>
+          {sub && <SubLine>{sub}</SubLine>}
+        </div>
+      ) : (
+        <>
+          <div style={{ fontWeight: 700 }}>{line.item.name}</div>
+          {sub && <SubLine>{sub}</SubLine>}
+        </>
+      ),
+      colour: shade || <Dash />,
+      code: <span style={{ ...CODE, fontSize: '8.5px', letterSpacing: 0 }}>{line.item.code}</span>,
+      style: line.styleNo || line.style?.code || <Dash />,
+      hsn: <span style={NUM}>{line.hsnCode || <Dash />}</span>,
+      qty: (
+        <>
+          <strong>{money(pack.qty)}</strong>
+          {pack.pieces && <SubLine>= {pack.pieces}</SubLine>}
+        </>
+      ),
+      uom: pack.unit || <Dash />,
+      rate: `₹${money(line.unitRate)}`,
+      disc: pct(line.discount),
+      gst: pct(line.gstRate),
+      amount: <strong>₹{money(line.amount)}</strong>,
     }
+  }
+
+  /*
+   * A fabric bought in colours prints as one numbered line (8 Dec 2026): its
+   * name and the line's note, each colour under it with no number of its own,
+   * then the line's subtotal. Grouped by each colour's fabric, in the order the
+   * lines were saved (lib/poGroups), so the S.No. matches the order form.
+   */
+  const rows = printBlocks(lines).flatMap((b) => {
+    if (b.kind === 'single') return [{ key: b.line.id, cells: lineCells(b.line, <span style={NUM}>{b.no}</span>, false) }]
+    const first = b.rows[0]
+    const note = b.rows.find((r) => r.lineNote)?.lineNote ?? null
+    const packs = b.rows.map((r) => inPack(r))
+    const units = new Set(packs.map((p) => p.unit))
+    const qty = packs.reduce((s, p) => s + Number(p.qty || 0), 0)
+    const amount = b.rows.reduce((s, r) => s + Number(r.amount || 0), 0)
+    const colours = new Set(b.rows.map((r) => r.item.code)).size
+    const filing = categoryPath(first.item.category)
+    const empty = { colour: '', code: '', style: '', hsn: '', qty: '', uom: '', rate: '', disc: '', gst: '', amount: '' }
+    return [
+      {
+        key: `${first.id}-head`,
+        cells: {
+          ...empty,
+          sn: <span style={NUM}>{b.no}</span>,
+          item: (
+            <>
+              <div style={{ fontWeight: 700 }}>{b.parent.name || first.item.name}</div>
+              {(filing || note) && <SubLine>{[filing, note].filter(Boolean).join(' · ')}</SubLine>}
+            </>
+          ),
+          code: <span style={{ ...CODE, fontSize: '8.5px', letterSpacing: 0 }}>{b.parent.code}</span>,
+        },
+      },
+      ...b.rows.map((r) => ({ key: r.id, cells: lineCells(r, '', true) })),
+      {
+        key: `${first.id}-total`,
+        total: true,
+        cells: {
+          ...empty,
+          sn: '',
+          item: `Line ${b.no} total · ${colours} colour${colours === 1 ? '' : 's'}`,
+          qty: units.size === 1 ? <strong>{money(qty)}</strong> : '',
+          uom: units.size === 1 ? [...units][0] || '' : '',
+          amount: <strong>₹{money(amount)}</strong>,
+        },
+      },
+    ]
   })
 
   return (
