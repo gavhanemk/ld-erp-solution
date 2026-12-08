@@ -22,7 +22,7 @@ import { api, apiErrorMessage } from '@/lib/api'
 
 interface ColourInfo {
   values: Array<{ id: string; name: string; code: string }>
-  items: Array<{ code: string; color: string }>
+  items: Array<{ id: string; code: string; color: string; parentItemId: string | null }>
 }
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
@@ -32,12 +32,18 @@ export function FinishedGoodColours({
   value,
   onChange,
   itemCode,
+  ownColour,
+  openExisting,
 }: {
   styleId: string
   value: unknown
   onChange: (v: string[]) => void
   /** The item's own code, on Edit: its variants are `CODE/…`. */
   itemCode?: string
+  /** On Edit of one made the old way, the style in one colour: that colour, this item's own. */
+  ownColour?: string
+  /** Opens the style's item already made in this form instead (8 Dec 2026, the owner: use the item already made). */
+  openExisting?: (row: Record<string, unknown>) => void
 }) {
   const picked = Array.isArray(value) ? (value as string[]) : null
   const [colours, setColours] = useState<string[] | null>(null)
@@ -62,7 +68,8 @@ export function FinishedGoodColours({
   }, [styleId])
 
   /** How each of the style's colours stands for this item. */
-  const standing = (c: string): { kind: 'made' | 'taken' | 'missing' | 'free'; code?: string } => {
+  const standing = (c: string): { kind: 'own' | 'made' | 'taken' | 'missing' | 'free'; code?: string } => {
+    if (ownColour && same(ownColour, c)) return { kind: 'own', code: itemCode }
     const item = info?.items.find((i) => same(i.color, c))
     if (item && itemCode && item.code.startsWith(`${itemCode}/`)) return { kind: 'made', code: item.code }
     if (item) return { kind: 'taken', code: item.code }
@@ -87,9 +94,34 @@ export function FinishedGoodColours({
   const isOn = (c: string) => on.some((x) => same(x, c))
   const toggle = (c: string) => onChange(isOn(c) ? on.filter((x) => !same(x, c)) : [...on, c])
   const made = colours.filter((c) => standing(c).kind === 'made').length
+  // On a new item: the style's items made already, each once (a colour variant counts as its item).
+  const theirs = itemCode
+    ? []
+    : [...new Map(info.items.map((i) => [i.parentItemId ?? i.id, { id: i.parentItemId ?? i.id, code: i.code.split('/')[0] }])).values()]
+  const useExisting = async (id: string, code: string) => {
+    try {
+      const r = await api.get<{ data: Record<string, unknown> }>(`/masters/items/${encodeURIComponent(id)}`, { fresh: true })
+      if (openExisting) openExisting(r.data)
+    } catch (err) {
+      setProblem(apiErrorMessage(err, `Could not open ${code}.`))
+    }
+  }
 
   return (
     <div className="border-border space-y-2 rounded-lg border p-3" data-fg-colours>
+      {theirs.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs" data-fg-existing>
+          <span className="text-foreground min-w-0 flex-1">
+            This style already has its finished-goods item <span className="font-mono font-medium">{theirs.map((t) => t.code).join(', ')}</span>. Use it to add colours or change it, or make a new item here.
+          </span>
+          {openExisting &&
+            theirs.map((t) => (
+              <button key={t.id} type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={() => void useExisting(t.id, t.code)}>
+                Use {t.code}
+              </button>
+            ))}
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
         <span className="text-muted-foreground font-semibold uppercase tracking-wide">The style&apos;s colours</span>
         {free.length > 1 && (
@@ -137,27 +169,31 @@ export function FinishedGoodColours({
               key={c}
               data-colour={c}
               title={
-                s.kind === 'made'
+                s.kind === 'own'
+                  ? `${c} is this item's own colour; it becomes one of its variants when colours are added`
+                  : s.kind === 'made'
                   ? `${c} is made: ${s.code}`
                   : s.kind === 'taken'
                     ? `${c} has its own finished-goods item, ${s.code}, made before colours were variants; it stays with it`
                     : `${c} is not in Masters → Parameters → Colour: put the style's colour right first`
               }
               className={`flex cursor-not-allowed items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm ${
-                s.kind === 'made' ? 'border-primary/40 bg-primary/5 text-foreground' : 'border-border text-muted-foreground opacity-60'
+                s.kind === 'made' || s.kind === 'own' ? 'border-primary/40 bg-primary/5 text-foreground' : 'border-border text-muted-foreground opacity-60'
               }`}
             >
-              {s.kind === 'made' ? <Check size={12} className="text-primary" /> : <Lock size={11} />}
+              {s.kind === 'made' || s.kind === 'own' ? <Check size={12} className="text-primary" /> : <Lock size={11} />}
               {c}
               <span className="text-muted-foreground text-[10px]">
-                {s.kind === 'made' ? 'made' : s.kind === 'taken' ? `own item ${s.code}` : 'not in Colours'}
+                {s.kind === 'own' ? 'this item' : s.kind === 'made' ? 'made' : s.kind === 'taken' ? `own item ${s.code}` : 'not in Colours'}
               </span>
             </span>
           )
         })}
       </div>
       <p className="form-help mt-0">
-        {itemCode
+        {ownColour
+          ? `Tick colours to add them: ${itemCode} becomes the style's item, and each colour — ${ownColour} too — a variant of it. Not while ${itemCode} has stock or documents of its own.`
+          : itemCode
           ? 'Tick a colour to add it as a variant of this item. A colour that is made stays.'
           : 'Each colour ticked becomes a variant of this one item, with its own code and stock. Untick any not wanted now; add them later on Edit.'}
       </p>

@@ -166,9 +166,20 @@ export async function itemBeforeSave(
   const out = await itemRules(packUnitOnSave(rest, before), before, { fgParent })
   if (colours.length) {
     if (String(out.data.type ?? before?.type ?? '') !== 'FINISHED_GOOD') throw new AppError("A style's colours are for a finished good. File the item under Finished Goods.", 400, 'COLOURS_NOT_FG')
-    // One made the old way, the style in one colour, stays as it is.
-    if (before?.color) throw new AppError(`${String(before.code)} is its style in one colour, ${String(before.color)}, and keeps it.`, 400, 'FG_ONE_COLOUR')
-    await fgColourValues(String(out.data.styleId), colours, before?.id ? String(before.id) : undefined)
+    if (before?.parentItemId) throw new AppError('A variant has no variants of its own: its colours are set on its item.', 400, 'VARIANT_OF_VARIANT')
+    /*
+     * One made the old way, the style in one colour, given more of the
+     * style's colours on Edit (8 Dec 2026, the owner: use the item already
+     * made): it becomes the style's item, its own colour a variant too — only
+     * while nothing is booked against it as itself, which would be left on no
+     * colour. Checked now, so a refusal leaves it as it was.
+     */
+    if (before?.color) {
+      await assertCanBecomeParent(prisma, { id: String(before.id), code: String(before.code) })
+      await fgColourValues(String(out.data.styleId), withOwnColour(String(before.color), colours), String(before.id))
+    } else {
+      await fgColourValues(String(out.data.styleId), colours, before?.id ? String(before.id) : undefined)
+    }
     return { ...out, data: { ...out.data, color: null } }
   }
   const ticked = tickedOf(variantValues)
@@ -337,6 +348,11 @@ export function itemUniqueScope(data: Record<string, unknown>, before?: Record<s
   }
 }
 
+/** An item's own colour first, then the ones ticked, each once: one made the old way becoming the style's item. */
+export function withOwnColour(own: string, colours: string[]): string[] {
+  return [own, ...colours.filter((c) => c.trim().toLowerCase() !== own.trim().toLowerCase())]
+}
+
 /** A finished good's colours ticked on its form (8 Dec 2026), as sent: blanks and repeats left out. */
 export function coloursOf(sent: unknown): string[] {
   if (!Array.isArray(sent)) return []
@@ -371,7 +387,8 @@ export async function fgColourValues(styleId: string, colours: string[], parentI
     where: {
       styleId,
       OR: colours.map((c) => ({ color: { equals: c, mode: 'insensitive' as const } })),
-      ...(parentId ? { AND: [{ OR: [{ parentItemId: null }, { parentItemId: { not: parentId } }] }] } : {}),
+      // Not the item itself (one made the old way, becoming the style's item), nor its own variants.
+      ...(parentId ? { id: { not: parentId }, AND: [{ OR: [{ parentItemId: null }, { parentItemId: { not: parentId } }] }] } : {}),
     },
     select: { code: true, color: true },
   })
@@ -440,8 +457,9 @@ export async function itemAfterSave(saved: Record<string, any>, input: Record<st
   // A fabric renamed is renamed on the styles made of it (styles.fabricType keeps its name for display).
   if (before && saved.name !== before.name) await prisma.style.updateMany({ where: { fabricItemId: String(saved.id) }, data: { fabricType: String(saved.name) } })
   // A finished good given more of its style's colours on Edit (8 Dec 2026): a variant each, made together.
-  const colours = coloursOf(input.variantColours)
-  if (before && colours.length && saved.type === 'FINISHED_GOOD' && !saved.parentItemId) {
+  // One made the old way (the style in one colour) became the style's item: its own colour is a variant too.
+  const colours = before?.color && !before?.parentItemId ? withOwnColour(String(before.color), coloursOf(input.variantColours)) : coloursOf(input.variantColours)
+  if (before && coloursOf(input.variantColours).length && saved.type === 'FINISHED_GOOD' && !saved.parentItemId) {
     const values = await fgColourValues(String(saved.styleId), colours, String(saved.id))
     const out = await prisma.$transaction((tx) => makeVariantsIn(tx, String(saved.id), values), { timeout: 60_000, maxWait: 15_000 })
     for (const v of out.made) await writeAuditLog(req, { module: 'masters', action: 'CREATE', entityType: 'Item', entityId: v.id, after: { ...v, parentItemId: String(saved.id) } })

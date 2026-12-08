@@ -256,7 +256,9 @@ export const itemFormFields: FormField[] = [
     required: true,
     section: 'Identity',
     optionsFromField: { field: 'styleId', resource: 'styles', arrayKey: 'colors' },
-    showIf: (v) => v.group === 'FINISHED_GOODS' && Boolean(v.styleId) && Boolean(v.code) && Boolean(v.color),
+    showIf: (v) => v.group === 'FINISHED_GOODS' && Boolean(v.styleId) && Boolean(v.isVariant),
+    // One made the old way shows its colour in the blocks below ("this item"), and keeps it unless colours are added.
+    sendWhenHidden: (v) => Boolean(v.code && v.color && !v.hasVariants),
     help: "One of the style's own colours — add more on the Style if it isn't listed",
   },
   /*
@@ -269,14 +271,17 @@ export const itemFormFields: FormField[] = [
     label: 'Colours',
     type: 'custom',
     section: 'Identity',
-    showIf: (v) => v.group === 'FINISHED_GOODS' && Boolean(v.styleId) && !(v.code && v.color),
-    render: ({ values, value, onChange }) =>
+    showIf: (v) => v.group === 'FINISHED_GOODS' && Boolean(v.styleId) && !v.isVariant,
+    render: ({ values, value, onChange, openExisting }) =>
       createElement(FinishedGoodColours, {
         key: String(values.styleId),
         styleId: String(values.styleId),
         value,
         onChange,
         itemCode: values.code ? String(values.code) : undefined,
+        // One made the old way, the style in one colour: that colour is this item's own.
+        ownColour: values.code && values.color && !values.hasVariants ? String(values.color) : undefined,
+        openExisting,
       }),
   },
   /*

@@ -1358,7 +1358,7 @@ router.get('/styles/colours', requirePermission(MODULE, 'view'), async (req, res
   // With a style: the colours its finished-goods items are in, which stay on it.
   const styleId = typeof req.query.styleId === 'string' ? req.query.styleId : ''
   const items = styleId
-    ? await prisma.item.findMany({ where: { styleId, color: { not: null } }, select: { code: true, color: true }, orderBy: { code: 'asc' } })
+    ? await prisma.item.findMany({ where: { styleId, color: { not: null } }, select: { id: true, code: true, color: true, parentItemId: true }, orderBy: { code: 'asc' } })
     : []
   res.json({
     success: true,
@@ -1367,7 +1367,8 @@ router.get('/styles/colours', requirePermission(MODULE, 'view'), async (req, res
       values: values.filter((v) => v.isActive),
       // Switched off: a style colour spelt so is "in the master, switched off", not unknown.
       switchedOff: values.filter((v) => !v.isActive).map((v) => v.name),
-      items: items.map((i) => ({ code: i.code, color: i.color as string })),
+      // Each with its id and its item's (a colour variant's parent), for "Use …" on New Item (8 Dec 2026).
+      items: items.map((i) => ({ id: i.id, code: i.code, color: i.color as string, parentItemId: i.parentItemId })),
     },
   })
 })

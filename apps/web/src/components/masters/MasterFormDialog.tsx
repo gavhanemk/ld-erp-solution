@@ -279,6 +279,8 @@ export interface FormField {
     value: unknown
     onChange: (v: unknown) => void
     record: Record<string, unknown> | null
+    /** Opens a record already made in this form instead, where the list allows it (a style's item, 8 Dec 2026). */
+    openExisting?: (row: Record<string, unknown>) => void
   }) => React.ReactNode
   /** Short hint rendered under the input. */
   help?: string
@@ -1123,7 +1125,7 @@ export function MasterFormDialog<T extends { id: string }>({
                     }}
                     readout={
                       f.type === 'custom'
-                        ? f.render?.({ values, value: values[f.name], onChange: (v) => set(f.name, v), record: (record as Record<string, unknown> | null) ?? null })
+                        ? f.render?.({ values, value: values[f.name], onChange: (v) => set(f.name, v), record: (record as Record<string, unknown> | null) ?? null, openExisting: onOpenExisting })
                         : f.readout?.(values, (record as Record<string, unknown> | null) ?? null)
                     }
                     value={values[f.name]}
