@@ -3606,11 +3606,21 @@ export function PurchaseOrderDialog({
           discount: String(lineDiscountOf(l)),
           gstRate: String(unregistered ? 0 : num(l.gstRate)),
           amount: String(totals.lineAmounts[i] ?? 0),
+          // Grouped under its fabric as on the printed order (8 Dec 2026).
+          lineNote: l.groupOf ? (lines.find((h) => h.parentItemId === l.groupOf && !h.itemId)?.lineNote ?? '').trim() || null : null,
           item: {
             code: it?.code ?? saved?.item?.code ?? '',
             name: it?.name ?? saved?.item?.name ?? '',
+            parentItemId: l.groupOf ?? null,
+            parentItem: l.groupOf
+              ? (() => {
+                  const p = parentItems.find((x) => x.id === l.groupOf)
+                  return p ? { code: p.code ?? '', name: p.name } : (saved?.item?.parentItem ?? null)
+                })()
+              : null,
             designNo: it ? it.designNo : saved?.item?.designNo,
             color: it ? it.color : saved?.item?.color,
+            size: it ? (it as { size?: string | null }).size : saved?.item?.size,
             uom: it?.uom ?? saved?.item?.uom ?? null,
             category,
           },

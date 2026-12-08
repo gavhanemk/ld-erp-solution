@@ -81,7 +81,7 @@ export type PrintBlock<L> =
   | { kind: 'group'; no: number; parent: { code: string; name: string }; rows: L[] }
 
 /** A saved order's lines as the view and the print show them: each fabric's colours in one numbered block. */
-export function printBlocks<L extends { itemId: string; item?: { parentItemId?: string | null; parentItem?: { code: string; name: string } | null } | null }>(
+export function printBlocks<L extends { item?: { parentItemId?: string | null; parentItem?: { code: string; name: string } | null } | null }>(
   lines: L[]
 ): PrintBlock<L>[] {
   const parentOf = (l: L) => l.item?.parentItemId ?? undefined
