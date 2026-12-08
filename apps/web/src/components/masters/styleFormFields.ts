@@ -143,6 +143,8 @@ export const styleFormFields: FormField[] = [
     label: 'Colours',
     type: 'custom',
     section: 'Size & Colour',
+    // Beside Size Run, the rest of the row (8 Dec 2026); under it on a narrow screen.
+    span: 3,
     render: ({ value, onChange, record }) =>
       createElement(StyleColourPicker, {
         value,
