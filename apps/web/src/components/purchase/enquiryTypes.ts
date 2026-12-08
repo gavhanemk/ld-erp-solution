@@ -18,6 +18,9 @@ export interface EnquiryItem extends ShadeFields {
   name: string
   hsnCode: string | null
   uom: { symbol: string } | null
+  /** A colour's fabric: its rows are grouped under it as one line. */
+  parentItemId?: string | null
+  parentItem?: { id: string; code: string; name: string } | null
 }
 
 /** What one supplier said about one line. Absent means he did not price it. */

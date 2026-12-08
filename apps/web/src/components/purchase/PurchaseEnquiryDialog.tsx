@@ -3,7 +3,7 @@
 import { packsFor } from '@ld-erp/shared'
 import { useQtyRules } from '@/lib/qtyRules'
 import { QtyProblem } from '@/components/ui/QtyProblem'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   AlertCircle,
@@ -33,8 +33,11 @@ import { NewItemDialog, type NewItem } from '@/components/purchase/NewItemDialog
 import type { EnquiryRecord } from '@/components/purchase/enquiryTypes'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
-import { VariantGroupPicker, usedParameters, type GroupInfo } from '@/components/purchase/VariantGroupPicker'
+import { usedParameters, type GroupInfo } from '@/components/purchase/VariantGroupPicker'
+import { VariantChips } from '@/components/purchase/VariantChips'
 import { cartesian, type Value } from '@/components/masters/variantCombos'
+import { keepsRow, lineNumbers, newCombos, pickedFrom, regroup } from '@/lib/poGroups'
+import { warehouseFormFields } from '@/components/masters/warehouseFormFields'
 import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
 import {
   PurchaseEnquiryDocument,
@@ -151,6 +154,9 @@ interface Line {
   parentItemId?: string
   picked?: Record<string, string[]>
   groupOf?: string
+  /** On a heading row: "Same rate for all colours" and its expected rate. On by default. */
+  sameRate?: boolean
+  sameRateValue?: string
 }
 
 /** A heading row of an item made in colours and sizes: its lines are under it. */
@@ -175,8 +181,11 @@ const COL = {
   category: 'w-44',
   item: 'w-72',
   description: 'w-44',
-  qty: 'w-24',
-  rate: 'w-28',
+  qty: 'w-28',
+  rate: 'w-32',
+  // Item & Description as on the order: category, item and description in one cell.
+  itemDesc: 'w-[30rem]',
+  amount: 'w-32',
   // Remove and copy, side by side.
   remove: 'w-16',
 } as const
@@ -198,6 +207,25 @@ const nextKey = () => 'l' + ++seq
  * already on it, and the state initialiser that makes it runs before anything
  * declared in the component body exists.
  */
+/**
+ * A fabric's heading row for colour rows that arrive without one (a reopened
+ * enquiry, an indent). "Same rate" on, unless its colours already carry
+ * different expected rates — then off, so nothing saved is touched.
+ */
+const headingFrom = (parentId: string, first: Line, code: string, rates: string[]): Line => {
+  const kinds = new Set(rates.map((r) => r.trim()))
+  return {
+    ...blank(),
+    parentItemId: parentId,
+    picked: undefined,
+    codeText: code,
+    categoryId: first.categoryId,
+    subcategoryId: first.subcategoryId,
+    sameRate: kinds.size <= 1,
+    sameRateValue: kinds.size === 1 ? (rates[0] ?? '').trim() : '',
+  }
+}
+
 const blank = (): Line => ({
   key: nextKey(),
   id: null,
@@ -248,9 +276,9 @@ export function PurchaseEnquiryDialog({
    */
   const [supplierIds, setSupplierIds] = useState<string[]>([])
 
-  const [lines, setLines] = useState<Line[]>(
-    record
-      ? record.lines.map((l) => ({
+  const [lines, setLines] = useState<Line[]>(() => {
+    if (!record) return [blank()]
+    const rows: Line[] = record.lines.map((l) => ({
           key: nextKey(),
           id: l.id,
           itemId: l.itemId,
@@ -265,10 +293,15 @@ export function PurchaseEnquiryDialog({
           description: l.description ?? '',
           mrLineId: l.mrLineId,
           mrNumber: l.mrLine?.mr.mrNumber ?? null,
+          groupOf: l.item.parentItemId ?? undefined,
         }))
-      : // Always one row to type into. An empty table has nowhere to start.
-        [blank()]
-  )
+    const codes = new Map(record.lines.map((l) => [l.item.parentItemId ?? '', l.item.parentItem?.code ?? '']))
+    return regroup(
+      rows,
+      (r) => r.groupOf,
+      (p, first) => headingFrom(p, first, codes.get(p) ?? '', rows.filter((r) => r.groupOf === p).map((r) => r.expectedRate))
+    )
+  })
 
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
   // Narrows the tick-list of suppliers, and names a supplier to add when it
@@ -298,6 +331,15 @@ export function PurchaseEnquiryDialog({
   const [indentOpen, setIndentOpen] = useState(false)
   /** Which row asked for a brand-new item, or null when nobody has. */
   const [newItemFor, setNewItemFor] = useState<Line | null>(null)
+  /** What was typed when "+ Add new item" was pressed: the new item's starting name or code. */
+  const [newItemSeed, setNewItemSeed] = useState<{ name?: string; code?: string }>({})
+  /** A location typed into the Location box that is not in the list yet: its Warehouses form is open. */
+  const [newLocation, setNewLocation] = useState<string | null>(null)
+  /** The fabrics whose colours have been asked for, so each is fetched once. */
+  const groupAsked = useRef(new Set<string>())
+  /** The last rate of each colour, for the colour list; one request per fabric. */
+  const lastAsked = useRef(new Set<string>())
+  const [lastRates, setLastRates] = useState<Record<string, { unitRate: string | number; ratePerPiece?: number; poDate: string | null } | null>>({})
   const [saving, setSaving] = useState(false)
   const qtyRules = useQtyRules()
   /** 2.5 cartons on a line: what is wrong, said under its box. */
@@ -321,7 +363,7 @@ export function PurchaseEnquiryDialog({
             className="form-input h-6 w-full px-1 py-0 text-[10px]"
             value={l.uomId ?? ''}
             onChange={(e) => setLine(l.key, { uomId: e.target.value || null })}
-            aria-label={`Row ${i + 1} unit`}
+            aria-label={`${rowLabel(i)} unit`}
           >
             <option value="">{l.uom}</option>
             {item.buyUnits.map((u) => (
@@ -406,11 +448,18 @@ export function PurchaseEnquiryDialog({
   }, [])
 
   const removeLine = useCallback((key: string) => {
+    const row = linesRef.current.find((l) => l.key === key)
+    if (row && isHead(row)) {
+      const rows = linesRef.current.filter((l) => l.groupOf === row.parentItemId)
+      if (rows.some((l) => num(l.qty) > 0 || l.mrLineId) && !window.confirm(`Remove this line and its ${rows.length} colour row${rows.length === 1 ? '' : 's'}?`)) return
+    }
     setLines((prev) => {
       const head = prev.find((l) => l.key === key && isHead(l))
       const left = prev.filter((l) => l.key !== key && (!head || l.groupOf !== head.parentItemId))
       return left.length ? left : [blank()]
     })
+    // linesRef is a ref; reading it needs no dependency.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   /**
@@ -521,6 +570,8 @@ export function PurchaseEnquiryDialog({
           itemId: '',
           parentItemId: itemId,
           picked: {},
+          // "Same rate for all colours" starts on (the owner, 8 Dec 2026).
+          sameRate: true,
           codeText: parent.code,
           uom: '',
           uomId: null,
@@ -554,24 +605,28 @@ export function PurchaseEnquiryDialog({
 
   /** A parent's colours, sizes and variants (GET /masters/items/:id/variants). */
   const loadGroup = async (parentId: string) => {
+    groupAsked.current.add(parentId)
     try {
       const r = await api.get<{ data: GroupInfo }>(`/masters/items/${parentId}/variants`)
       setGroupInfo((g) => ({ ...g, [parentId]: r.data }))
       return r.data
     } catch (err) {
+      // Asked again the next time the lines change.
+      groupAsked.current.delete(parentId)
       setGroupProblem((p) => ({ ...p, [parentId]: apiErrorMessage(err, 'Its colours and sizes could not be loaded.') }))
       return null
     }
   }
 
-  /** A line on one variant, filled as picking that variant by hand fills a row. */
-  const variantLine = (item: Item, parentId: string): Line => {
+  /** A line on one variant, filled as picking that variant by hand fills a row; at the line's rate when "Same rate" is on. */
+  const variantLine = (item: Item, parentId: string, rate = ''): Line => {
     const cat = categories.find((c) => c.id === item.category?.id)
     return {
       ...blank(),
       itemId: item.id,
       codeText: item.code,
       groupOf: parentId,
+      expectedRate: rate,
       uom: item.uom?.symbol ?? '',
       uomId: item.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null,
       categoryId: cat?.parentId ?? cat?.id ?? '',
@@ -586,24 +641,77 @@ export function PurchaseEnquiryDialog({
   }
 
   /**
-   * What is ticked on a heading row, put into lines (7 Dec 2026), as on the
-   * order: one line per colour × size ticked, under the heading. A combination
-   * the item is not made in yet is made on it first (Masters → Items, POST
-   * variants) — the owner: a new colour or size goes to the item and the
-   * master, then onto the enquiry. Unticking takes its lines off; a line
-   * already on the enquiry is kept as it is.
+   * Rows taken onto the enquiry (an indent) put with their fabric: a colour
+   * joins the line its fabric already has, or starts one. Headings with
+   * nothing under them yet keep their place.
+   */
+  const withGroups = (rows: Line[]): Line[] => {
+    const heads = new Map<string, Line>()
+    const marks = new Set<Line>()
+    const marked = rows.map((r) => {
+      if (isHead(r)) {
+        heads.set(r.parentItemId!, r)
+        const m: Line = { ...blank(), groupOf: r.parentItemId }
+        marks.add(m)
+        return m
+      }
+      const parent = r.groupOf ?? (r.itemId ? items.find((it) => it.id === r.itemId)?.parentItemId ?? undefined : undefined)
+      return parent ? { ...r, groupOf: parent } : r
+    })
+    const out = regroup(marked, (r) => r.groupOf, (p, first) => {
+      const head = heads.get(p)
+      if (!head) {
+        const code = parentItems.find((x) => x.id === p)?.code ?? ''
+        return headingFrom(p, first, code, marked.filter((r) => r.groupOf === p).map((r) => r.expectedRate))
+      }
+      const info = groupInfo[p]
+      const onOrder = new Set(marked.filter((r) => r.groupOf === p).map((r) => r.itemId))
+      const now = info ? pickedFrom(info.variants.filter((v) => onOrder.has(v.id))) : {}
+      const picked = info
+        ? Object.fromEntries([...new Set([...Object.keys(head.picked ?? {}), ...Object.keys(now)])].map((k) => [k, [...new Set([...(head.picked?.[k] ?? []), ...(now[k] ?? [])])]]))
+        : undefined
+      return { ...head, picked }
+    })
+    return out.filter((r) => !marks.has(r))
+  }
+
+  /**
+   * What is ticked on a heading row, put into lines, as on the order (8 Dec
+   * 2026): only what the tick adds is added — never the old gaps of a reopened
+   * enquiry — and a combination the item is not made in yet is made on it
+   * first. Unticking a colour with a quantity or an indent behind it asks first.
    */
   const applyPicks = async (parentId: string, picked: Record<string, string[]>) => {
     setError(null)
     setGroupProblem((p) => ({ ...p, [parentId]: null }))
-    setLines((prev) => prev.map((l) => (l.parentItemId === parentId && !l.itemId ? { ...l, picked } : l)))
     let info = groupInfo[parentId] ?? (await loadGroup(parentId))
     if (!info) return
     const params = usedParameters(info)
-    const combos = cartesian(params, picked)
+    const head = lines.find((l) => l.parentItemId === parentId && !l.itemId)
+    const onOrder = new Set(lines.filter((l) => l.groupOf === parentId).map((l) => l.itemId))
+    const before = head?.picked ?? pickedFrom(info.variants.filter((v) => onOrder.has(v.id)))
+    const was = info
+    const valuesOf = (itemId: string) => {
+      const v = was.variants.find((x) => x.id === itemId)
+      return v ? Object.fromEntries(params.filter((p) => v.values[p.id]).map((p) => [p.id, v.values[p.id].id])) : null
+    }
+    const leaves = (l: Line) => {
+      if (l.groupOf !== parentId) return false
+      const vals = valuesOf(l.itemId)
+      return vals ? !keepsRow(vals, picked) : false
+    }
+    const asks = lines.filter(leaves).filter((l) => num(l.qty) > 0 || l.mrLineId)
+    if (asks.length) {
+      const words = asks
+        .map((l) => `${colourWords(l)}${num(l.qty) > 0 ? ` (${l.qty} asked for)` : ''}${l.mrNumber ? `, from indent ${l.mrNumber}` : ''}`)
+        .join('; ')
+      if (!window.confirm(`Remove ${words} from this enquiry?`)) return
+    }
+    setLines((prev) => prev.map((l) => (l.parentItemId === parentId && !l.itemId ? { ...l, picked } : l)))
+    const add = newCombos(cartesian(params, before), cartesian(params, picked))
     const match = (c: Record<string, string>) => info!.variants.find((v) => params.every((p) => v.values[p.id]?.id === c[p.id]))
-    const missing = combos.filter((c) => !match(c))
-    const off = combos.map(match).filter((v): v is GroupInfo['variants'][number] => Boolean(v && !v.isActive))
+    const missing = add.filter((c) => !match(c))
+    const off = add.map(match).filter((v): v is GroupInfo['variants'][number] => Boolean(v && !v.isActive))
     const fetched = new Map<string, Item>()
     if (missing.length || off.length) {
       const n = missing.length + off.length
@@ -632,26 +740,27 @@ export function PurchaseEnquiryDialog({
         }
       }
     }
-    const want = cartesian(params, picked)
+    const want = add
       .map((c) => info!.variants.find((v) => v.isActive && params.every((p) => v.values[p.id]?.id === c[p.id])))
       .filter((v): v is GroupInfo['variants'][number] => Boolean(v))
       .map((v) => v.id)
+    const rate = head?.sameRate ? (head.sameRateValue ?? '') : ''
     setLines((prev) => {
       const wanted = new Set(want)
-      // Unticked: off the enquiry. Ticked and already on it (here or on its own row): kept as it is.
-      let next = prev.filter((l) => l.groupOf !== parentId || wanted.has(l.itemId))
-      next = next.map((l) => (wanted.has(l.itemId) && !l.groupOf ? { ...l, groupOf: parentId } : l))
+      // Unticked: off the enquiry. A ticked variant already on its own row joins the line.
+      let next = prev.filter((l) => !leaves(l)).map((l) => (wanted.has(l.itemId) && !l.groupOf ? { ...l, groupOf: parentId } : l))
       const have = new Set(next.map((l) => l.itemId))
-      const add = want
+      const fresh = want
         .filter((id) => !have.has(id))
         .map((id) => items.find((it) => it.id === id) ?? fetched.get(id))
         .filter((it): it is Item => Boolean(it))
-        .map((it) => variantLine(it, parentId))
-      if (!add.length) return next
-      const head = next.findIndex((l) => l.parentItemId === parentId && !l.itemId)
-      let at = head
-      for (let i = head + 1; i < next.length && next[i].groupOf === parentId; i++) at = i
-      return [...next.slice(0, at + 1), ...add, ...next.slice(at + 1)]
+        .map((it) => variantLine(it, parentId, rate))
+      next = withGroups(next)
+      if (!fresh.length) return next
+      const at = next.findIndex((l) => l.parentItemId === parentId && !l.itemId)
+      let end = at
+      for (let i = at + 1; i < next.length && next[i].groupOf === parentId; i++) end = i
+      return [...next.slice(0, end + 1), ...fresh, ...next.slice(end + 1)]
     })
   }
 
@@ -667,31 +776,252 @@ export function PurchaseEnquiryDialog({
     void applyPicks(parentId, { ...picked, [parameterId]: [...(picked[parameterId] ?? []), v.id] })
   }
 
-  /** A heading row's colour & size pickers, under its item; none on any other row. */
-  const groupPicker = (l: Line) =>
-    isHead(l) ? (
-      <VariantGroupPicker
-        info={groupInfo[l.parentItemId!]}
-        picked={l.picked ?? {}}
-        onChange={(next) => void applyPicks(l.parentItemId!, next)}
-        onValueAdded={(pid, v) => valueAdded(l.parentItemId!, pid, v)}
-        busy={groupBusy === l.parentItemId}
-        problem={groupProblem[l.parentItemId!] ?? null}
-      />
-    ) : null
+  /** "Same rate for all colours": the expected rate written into every colour row of the line. */
+  const applySameRate = (parentId: string, rate: string) =>
+    setLines((prev) => prev.map((l) => (l.groupOf === parentId ? { ...l, expectedRate: rate } : l)))
 
-  /** A line made from a heading row: its colour and size, in place of the category and item boxes. */
-  const groupLabel = (l: Line) => {
+  /** The last rate paid for a colour (any variant with that value); undefined while loading, null when never ordered. */
+  const chipRate = (parentId: string, paramId: string, valueId: string): number | null | undefined => {
+    const info = groupInfo[parentId]
+    if (!info) return undefined
+    let best: { unitRate: string | number; ratePerPiece?: number; poDate: string | null } | null = null
+    for (const v of info.variants) {
+      if (!v.isActive || v.values[paramId]?.id !== valueId) continue
+      if (!(v.id in lastRates)) return undefined
+      const last = lastRates[v.id]
+      if (last && (!best || String(last.poDate ?? '') > String(best.poDate ?? ''))) best = last
+    }
+    return best ? Math.round((best.ratePerPiece ?? Number(best.unitRate)) * 100) / 100 : null
+  }
+
+  /** Each row's line number: fabric lines and plain rows are numbered, colour rows are not. */
+  const nos = lineNumbers(lines)
+  const headOf = (l: Line) => (l.groupOf ? lines.findIndex((h) => h.parentItemId === l.groupOf && !h.itemId) : -1)
+  /** A colour row in words: its colour and size. */
+  const colourWords = (l: Line) => {
     const it = items.find((x) => x.id === l.itemId)
-    const words = [it?.color, it?.size].filter(Boolean).join(' · ')
+    return [it?.color, it?.size].filter(Boolean).join(' · ') || it?.code || 'Colour'
+  }
+  /** What a row's boxes are called: "Row 2 quantity", or "Line 1 RED quantity" on a colour row. */
+  const rowLabel = (i: number): string => {
+    const l = lines[i]
+    if (!l) return `${rowLabel(i)}`
+    const h = headOf(l)
+    if (h < 0) return `Row ${nos[i] ?? i + 1}`
+    const words = colourWords(l)
+    const before = lines.filter((x, j) => j < i && x.groupOf === l.groupOf && colourWords(x) === words).length
+    return `Line ${nos[h]} ${words}${before ? ` (${before + 1})` : ''}`
+  }
+  /** A colour row's colour (and size) as a tag, its code, and the indent it answers. */
+  const colourTag = (l: Line) => (
+    <div className="flex min-h-8 flex-wrap items-center gap-1.5">
+      <span className="border-primary/40 bg-primary/10 text-foreground rounded border px-2 py-0.5 text-xs font-semibold">{colourWords(l)}</span>
+      <span className="text-muted-foreground font-mono text-[10px]">{items.find((x) => x.id === l.itemId)?.code}</span>
+      {l.mrNumber && <span className="text-primary font-mono text-[10px]">{l.mrNumber}</span>}
+    </div>
+  )
+  /** A fabric line's colours added up: quantity (one unit only), amount, colours. */
+  const groupFigures = (parentId: string) => {
+    const rows = lines.filter((l) => l.groupOf === parentId)
+    const units = new Set(rows.map((l) => (l.uomId ? packOfLine(l)?.uom.symbol : l.uom) ?? ''))
+    const qty = rows.reduce((s, l) => s + num(l.qty), 0)
+    const amount = rows.reduce((s, l) => s + num(l.qty) * num(l.expectedRate), 0)
+    return {
+      rows,
+      qty: rows.length && units.size === 1 ? `${Math.round(qty * 1000) / 1000} ${[...units][0]}`.trim() : '',
+      qtyAll: qty,
+      amount,
+      colours: new Set(rows.map((l) => l.itemId)).size,
+    }
+  }
+  const inr = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+  /* One row's boxes: quantity (with its unit) and expected rate. */
+  const qtyBox = (l: Line, i: number, cls: string) => (
+    <>
+      <StepInput
+        decimals
+        value={l.qty}
+        onValueChange={(v) => setLine(l.key, { qty: v })}
+        className={`${cls} text-right ${l.itemId && num(l.qty) <= 0 ? 'border-amber-500/70' : ''}`}
+        aria-label={`${rowLabel(i)} quantity`}
+        aria-invalid={!!lineQtyProblem(l)}
+      />
+      {unitPicker(l, i)}
+      <QtyProblem className="text-right" text={lineQtyProblem(l)} />
+    </>
+  )
+  const rateBox = (l: Line, i: number, cls: string) => (
+    <StepInput
+      decimals
+      value={l.expectedRate}
+      onValueChange={(v) => setLine(l.key, { expectedRate: v })}
+      placeholder="—"
+      className={`${cls} text-right`}
+      aria-label={`${rowLabel(i)} expected rate`}
+    />
+  )
+  const descBox = (l: Line, i: number, cls: string) => (
+    <input
+      value={l.description}
+      onChange={(e) => setLine(l.key, { description: e.target.value })}
+      placeholder="Description (optional, if it differs)"
+      className={cls}
+      aria-label={`${rowLabel(i)} description`}
+    />
+  )
+
+  /**
+   * A fabric bought in colours, as one line (8 Dec 2026, as on the order): its
+   * colour (and size) dropdowns and "Same rate for all colours" (on by
+   * default). On a desk its colours are rows of the table under it; on a
+   * phone (`compact`) they follow here as small blocks with the line's total.
+   */
+  const fabricLine = (l: Line, i: number, compact = false) => {
+    const p = l.parentItemId!
+    const g = groupFigures(p)
+    const cls = compact ? 'form-input h-9 w-full px-2 text-xs' : 'form-input h-8 w-full px-2 text-xs'
     return (
-      <div className="flex h-8 items-center gap-2 pl-2 text-xs">
-        <span className="text-muted-foreground">↳</span>
-        <span className="text-foreground font-semibold">{words || it?.name}</span>
-        <span className="text-muted-foreground font-mono text-[10px]">{it?.code}</span>
-      </div>
+      <>
+        <VariantChips
+          info={groupInfo[p]}
+          picked={l.picked ?? {}}
+          onChange={(next) => void applyPicks(p, next)}
+          onValueAdded={(pid, v) => valueAdded(p, pid, v)}
+          rateOf={(pid, vid) => chipRate(p, pid, vid)}
+          busy={groupBusy === p}
+          problem={groupProblem[p] ?? null}
+        />
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" data-grid-free>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={!!l.sameRate}
+            aria-label="Same rate for all colours"
+            onClick={() => setLine(l.key, { sameRate: !l.sameRate })}
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${l.sameRate ? 'bg-primary border-primary' : 'bg-secondary border-border'}`}
+          >
+            <span className={`bg-card inline-block h-4 w-4 rounded-full shadow transition-transform ${l.sameRate ? 'translate-x-4' : 'translate-x-0.5'}`} />
+          </button>
+          <span className="text-foreground">Same expected rate for all colours</span>
+          <StepInput
+            decimals
+            className="form-input h-8 w-24 px-2 text-right text-xs"
+            placeholder="Rate"
+            disabled={!l.sameRate}
+            value={l.sameRateValue ?? ''}
+            onValueChange={(v) => setLine(l.key, { sameRateValue: v })}
+            aria-label={`Line ${nos[i]} same rate`}
+          />
+          <button
+            type="button"
+            disabled={!l.sameRate || !g.rows.length || String(l.sameRateValue ?? '').trim() === ''}
+            onClick={() => applySameRate(p, String(l.sameRateValue ?? ''))}
+            className="text-primary text-xs font-semibold hover:underline disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Apply to all
+          </button>
+        </div>
+        {compact && g.rows.length > 0 && (
+          <div className="mt-2 space-y-2">
+            {lines.map((c, j) =>
+              c.groupOf === p ? (
+                <div key={c.key} className="border-border rounded-lg border p-2">
+                  {colourTag(c)}
+                  <div className="mt-1.5 grid grid-cols-2 gap-2">
+                    <div className="col-span-2">{descBox(c, j, cls)}</div>
+                    <div>{qtyBox(c, j, cls)}</div>
+                    <div>{rateBox(c, j, cls)}</div>
+                  </div>
+                  <p className="mt-1 text-right text-xs font-medium tabular-nums">{inr(num(c.qty) * num(c.expectedRate))}</p>
+                </div>
+              ) : null
+            )}
+            <p className="flex justify-between text-xs font-semibold">
+              <span>
+                Line {nos[i]} total · {g.colours} colour{g.colours === 1 ? '' : 's'}
+              </span>
+              <span className="tabular-nums">{[g.qty, inr(g.amount)].filter(Boolean).join(' · ')}</span>
+            </p>
+          </div>
+        )}
+      </>
     )
   }
+
+  /** "+ Add new item" from a row's Item code or Item name list: code-looking text starts the code. */
+  const openNewItem = (row: Line, typed: string, from: 'code' | 'name') => {
+    const text = typed.trim()
+    const looksLikeCode = from === 'code' && text !== '' && !/\s/.test(text) && /[\d-]/.test(text)
+    setNewItemSeed(looksLikeCode ? { code: text.toUpperCase() } : text ? { name: text } : {})
+    setNewItemFor(row)
+  }
+
+  /* A row's category, subcategory, item code and item boxes, the same on a desk and a phone. */
+  const categoryBox = (l: Line, i: number, cls: string) => (
+    <SmartSelect value={l.categoryId} onChange={(e) => narrow(l.key, { categoryId: e.target.value })} className={cls} aria-label={`${rowLabel(i)} category`}>
+      <option value="">All categories</option>
+      {topCategories.map((c) => (
+        <option key={c.id} value={c.id}>
+          {c.name}
+        </option>
+      ))}
+    </SmartSelect>
+  )
+  const subcategoryBox = (l: Line, i: number, cls: string) => (
+    <SmartSelect
+      value={l.subcategoryId}
+      onChange={(e) => narrow(l.key, { subcategoryId: e.target.value })}
+      disabled={subsOf(l.categoryId).length === 0}
+      className={cls}
+      aria-label={`${rowLabel(i)} subcategory`}
+    >
+      <option value="">{subsOf(l.categoryId).length === 0 ? 'None' : 'All'}</option>
+      {subsOf(l.categoryId).map((c) => (
+        <option key={c.id} value={c.id}>
+          {c.name}
+        </option>
+      ))}
+    </SmartSelect>
+  )
+  // "+ Add new item" at the foot of both lists, on a row with no item yet (8 Dec 2026, as on the order).
+  const mayAddItem = (l: Line) => !l.itemId && !l.parentItemId && can('masters', 'create')
+  const codeBox = (l: Line, i: number, cls: string) => (
+    <SmartSelect
+      value={l.itemId || l.parentItemId || ''}
+      onChange={(e) => pickItem(l.key, e.target.value)}
+      disabled={loadingRefs}
+      className={cls}
+      aria-label={`${rowLabel(i)} item code`}
+      onCreate={mayAddItem(l) ? (typed) => openNewItem(l, typed, 'code') : undefined}
+      createNoun="item"
+    >
+      <option value="">Item code</option>
+      {itemsFor(l).map((it) => (
+        <option key={it.id} value={it.id} data-sub={withShade(it.name, it)}>
+          {it.code}
+        </option>
+      ))}
+    </SmartSelect>
+  )
+  const itemBox = (l: Line, i: number, cls: string) => (
+    <SmartSelect
+      value={l.itemId || l.parentItemId || ''}
+      onChange={(e) => pickItem(l.key, e.target.value)}
+      disabled={loadingRefs}
+      className={cls}
+      aria-label={`${rowLabel(i)} item`}
+      onCreate={mayAddItem(l) ? (typed) => openNewItem(l, typed, 'name') : undefined}
+      createNoun="item"
+    >
+      <option value="">{loadingRefs ? 'Loading…' : 'Choose an item…'}</option>
+      {(l.itemId ? items.filter((it) => it.id === l.itemId) : l.parentItemId ? parentItems.filter((it) => it.id === l.parentItemId) : itemsFor(l)).map((it) => (
+        <option key={it.id} value={it.id} data-sub={withShade(it.code, it)}>
+          {it.name}
+        </option>
+      ))}
+    </SmartSelect>
+  )
 
   /**
    * Narrowing the category, which can invalidate the item already chosen.
@@ -745,7 +1075,7 @@ export function PurchaseEnquiryDialog({
   const takeIndent = useCallback(
     (picks: IndentPick[]) => {
       setIndentOpen(false)
-      setLines((prev) => [
+      setLines((prev) => withGroups([
         ...prev.filter((l) => l.itemId || l.parentItemId),
         ...picks.map((p) => {
           const cat = categories.find(
@@ -773,7 +1103,7 @@ export function PurchaseEnquiryDialog({
             mrNumber: p.row.mrNumber,
           }
         }),
-      ])
+      ]))
       const taken = [...indentRows.filter((r) => !picks.some((p) => p.row.mrLineId === r.mrLineId)), ...picks.map((p) => p.row)]
       setIndentRows(taken)
       if (!reference.trim() || reference === autoReference) {
@@ -785,6 +1115,46 @@ export function PurchaseEnquiryDialog({
     [categories, indentRows, reference, autoReference]
   )
 
+  /*
+   * Every heading row's colours, loaded once; on a reopened enquiry or a line
+   * an indent made, its ticks worked out from the colour rows under it; a
+   * colour row that came without its line put with its fabric (8 Dec 2026).
+   */
+  useEffect(() => {
+    if (lines.some((l) => l.itemId && !l.groupOf && items.find((it) => it.id === l.itemId)?.parentItemId)) {
+      setLines((prev) => withGroups(prev))
+      return
+    }
+    for (const h of lines) {
+      if (!isHead(h)) continue
+      const p = h.parentItemId!
+      const info = groupInfo[p]
+      if (!info) {
+        if (!groupAsked.current.has(p)) void loadGroup(p)
+        continue
+      }
+      if (h.picked === undefined) {
+        const onOrder = new Set(lines.filter((l) => l.groupOf === p).map((l) => l.itemId))
+        const picked = pickedFrom(info.variants.filter((v) => onOrder.has(v.id)))
+        setLines((prev) => prev.map((l) => (l.parentItemId === p && !l.itemId && l.picked === undefined ? { ...l, picked } : l)))
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lines, groupInfo, items])
+
+  /* The last rate of each colour of a fabric on the enquiry, for its colour list: one request for all of them. */
+  useEffect(() => {
+    const ids = Object.values(groupInfo)
+      .flatMap((g) => g.variants.filter((v) => v.isActive).map((v) => v.id))
+      .filter((id) => !lastAsked.current.has(id))
+    if (!ids.length) return
+    for (const id of ids) lastAsked.current.add(id)
+    void api
+      .post<{ data: Record<string, { unitRate: string | number; ratePerPiece?: number; poDate: string | null } | null> }>('/purchase/last-rates', { itemIds: ids })
+      .then((res) => setLastRates((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, res.data[id] ?? null])) })))
+      .catch(() => setLastRates((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, null])) })))
+  }, [groupInfo])
+
   const estimate = useMemo(
     () => lines.reduce((t, l) => t + num(l.qty) * num(l.expectedRate), 0),
     [lines]
@@ -795,7 +1165,7 @@ export function PurchaseEnquiryDialog({
     if (lines.length === 0) out.push('Add at least one item')
     if (lines.some((l) => !l.itemId && !isHead(l))) out.push('Every line needs an item')
     const bare = lines.findIndex((l) => isHead(l) && !lines.some((x) => x.groupOf === l.parentItemId))
-    if (bare >= 0) out.push(`Row ${bare + 1}: tick its colours and sizes`)
+    if (bare >= 0) out.push(`Line ${lineNumbers(lines)[bare]}: tick at least one colour, or remove the line`)
     if (lines.some((l) => !isHead(l) && num(l.qty) <= 0)) out.push('Every line needs a quantity above zero')
     const half = lines.findIndex((l) => !isHead(l) && lineQtyProblem(l))
     if (half >= 0) out.push(`Row ${half + 1}: ${lineQtyProblem(lines[half])}`)
@@ -1151,6 +1521,8 @@ export function PurchaseEnquiryDialog({
                     value={locationId}
                     onChange={(e) => setLocationId(e.target.value)}
                     className="form-input pl-9"
+                    onCreate={can('masters', 'create') ? (typed) => setNewLocation(typed) : undefined}
+                    createNoun="location"
                   >
                     <option value="">Head office</option>
                     {warehouses.map((w) => (
@@ -1160,6 +1532,23 @@ export function PurchaseEnquiryDialog({
                     ))}
                   </SmartSelect>
                 </div>
+                {/* A location not in the list (8 Dec 2026, as on the order): the Warehouses form over
+                  this enquiry; saved, it joins the list and is picked. */}
+                <MasterFormDialog<Warehouse & { isActive?: boolean }>
+                  open={newLocation !== null}
+                  onClose={() => setNewLocation(null)}
+                  onSaved={() => {}}
+                  onCreated={(row) => {
+                    if (row.isActive === false) return
+                    setWarehouses((prev) => [...prev.filter((w) => w.id !== row.id), row].sort((x, y) => x.name.localeCompare(y.name)))
+                    setLocationId(row.id)
+                  }}
+                  resource="warehouses"
+                  fields={warehouseFormFields}
+                  initialValues={newLocation ? { name: newLocation } : undefined}
+                  title="Location (warehouse / store)"
+                  stacked
+                />
               </div>
               <div>
                 <label className="form-label" htmlFor="enq-no">
@@ -1276,184 +1665,77 @@ export function PurchaseEnquiryDialog({
                  the next, so the quantity is reached by scrolling down, not by
                  dragging the table sideways. Same state, same handlers. */
               <>
+                {/* Phone: one card per line; a fabric's colours inside its card. */}
                 <div className="space-y-3 sm:hidden">
                   {lines.map((l, i) => {
-                    const fieldLabel =
-                      'text-muted-foreground text-[10px] font-semibold uppercase tracking-wider'
+                    if (l.groupOf && headOf(l) >= 0) return null
+                    const fieldLabel = 'text-muted-foreground text-[10px] font-semibold uppercase tracking-wider'
+                    const head = isHead(l)
                     return (
                       <div key={l.key} className="border-border bg-card rounded-lg border p-3">
                         <div className="mb-2 flex items-center justify-between">
-                          <span className="text-muted-foreground text-xs font-semibold tabular-nums">
-                            Line {i + 1}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => removeLine(l.key)}
-                            className="btn-ghost p-1 text-red-400"
-                            aria-label={`Remove row ${i + 1}`}
-                          >
+                          <span className="text-muted-foreground text-xs font-semibold tabular-nums">Line {nos[i]}</span>
+                          <button type="button" onClick={() => removeLine(l.key)} className="btn-ghost p-1 text-red-400" aria-label={`Remove row ${nos[i] ?? i + 1}`}>
                             <Trash2 size={13} />
                           </button>
                         </div>
-
-                        {l.groupOf ? groupLabel(l) : (
-                        <>
                         <div className="grid grid-cols-2 gap-2">
                           <div className="space-y-1">
                             <label className={fieldLabel}>Category</label>
-                            <SmartSelect
-                              value={l.categoryId}
-                              onChange={(e) => narrow(l.key, { categoryId: e.target.value })}
-                              className="form-input h-9 w-full"
-                              aria-label={`Row ${i + 1} category`}
-                            >
-                              <option value="">All</option>
-                              {topCategories.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.name}
-                                </option>
-                              ))}
-                            </SmartSelect>
+                            {categoryBox(l, i, 'form-input h-9 w-full')}
                           </div>
                           <div className="space-y-1">
                             <label className={fieldLabel}>Subcategory</label>
-                            <SmartSelect
-                              value={l.subcategoryId}
-                              onChange={(e) => narrow(l.key, { subcategoryId: e.target.value })}
-                              disabled={subsOf(l.categoryId).length === 0}
-                              className="form-input h-9 w-full"
-                              aria-label={`Row ${i + 1} subcategory`}
-                            >
-                              <option value="">
-                                {subsOf(l.categoryId).length === 0 ? 'None' : 'All'}
-                              </option>
-                              {subsOf(l.categoryId).map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.name}
-                                </option>
-                              ))}
-                            </SmartSelect>
+                            {subcategoryBox(l, i, 'form-input h-9 w-full')}
                           </div>
                         </div>
-
                         <div className="mt-2 space-y-1">
                           <label className={fieldLabel}>Item</label>
-                          <SmartSelect
-                            value={l.itemId || l.parentItemId || ''}
-                            onChange={(e) => pickItem(l.key, e.target.value)}
-                            disabled={loadingRefs}
-                            className="form-input h-9 w-full"
-                            aria-label={`Row ${i + 1} item`}
-                          >
-                            <option value="">{loadingRefs ? 'Loading…' : 'Items'}</option>
-                            {/* A chosen item stands alone here — its code already decided it.
-                                A new item is offered only on an empty row; on a chosen one it
-                                would replace the item, code and all. */}
-                            {!l.itemId && !l.parentItemId && <option value={ADD_NEW}>+ Add a new item…</option>}
-                            {(l.itemId ? items.filter((it) => it.id === l.itemId) : l.parentItemId ? parentItems.filter((it) => it.id === l.parentItemId) : itemsFor(l)).map((it) => (
-                              <option key={it.id} value={it.id} data-sub={withShade(it.code, it)}>
-                                {it.name}
-                              </option>
-                            ))}
-                          </SmartSelect>
-                          {shadeOf(l) && (
-                            <p className="text-muted-foreground text-[10px]">{shadeOf(l)}</p>
-                          )}
-                          {l.mrNumber && (
-                            <p className="text-muted-foreground text-[10px]">
-                              against indent {l.mrNumber}
-                            </p>
-                          )}
+                          {itemBox(l, i, 'form-input h-9 w-full')}
+                          {codeBox(l, i, 'form-input h-9 w-full font-mono')}
+                          {shadeOf(l) && <p className="text-muted-foreground text-[10px]">{shadeOf(l)}</p>}
+                          {l.mrNumber && <p className="text-muted-foreground text-[10px]">against indent {l.mrNumber}</p>}
                         </div>
-
-                        <div className="mt-2 space-y-1">
-                          <label className={fieldLabel}>Item code</label>
-                          <SmartSelect
-                            value={l.itemId || l.parentItemId || ''}
-                            onChange={(e) => pickItem(l.key, e.target.value)}
-                            disabled={loadingRefs}
-                            className="form-input h-9 w-full font-mono"
-                            aria-label={`Row ${i + 1} item code`}
-                          >
-                            <option value="">Or pick by code</option>
-                            {itemsFor(l).map((it) => (
-                              <option key={it.id} value={it.id} data-sub={withShade(it.name, it)}>
-                                {it.code}
-                              </option>
-                            ))}
-                          </SmartSelect>
-                          {groupPicker(l)}
-                        </div>
-                        </>
-                        )}
-
-                        {isHead(l) ? (
-                          <p className="text-muted-foreground mt-2 text-[11px]">Quantity and expected rate go on each colour / size line below.</p>
+                        {head ? (
+                          fabricLine(l, i, true)
                         ) : (
-                        <>
-                        <div className="mt-2 space-y-1">
-                          <label className={fieldLabel}>Description</label>
-                          <input
-                            value={l.description}
-                            onChange={(e) => setLine(l.key, { description: e.target.value })}
-                            placeholder="If it differs"
-                            className="form-input h-9 w-full"
-                            aria-label={`Row ${i + 1} description`}
-                          />
-                        </div>
-
-                        <div className="mt-2 grid grid-cols-2 gap-2">
-                          <div className="space-y-1">
-                            <label className={fieldLabel}>Qty{l.uom ? ` (${l.uom})` : ''}</label>
-                            <StepInput
-                              decimals
-                              value={l.qty}
-                              onValueChange={(v) => setLine(l.key, { qty: v })}
-                              className="form-input h-9 w-full text-right"
-                              aria-label={`Row ${i + 1} quantity`}
-                              aria-invalid={!!lineQtyProblem(l)}
-                            />
-                            {unitPicker(l, i)}
-                            <QtyProblem text={lineQtyProblem(l)} />
-                          </div>
-                          <div className="space-y-1">
-                            <label className={fieldLabel}>Expected rate</label>
-                            <StepInput
-                              decimals
-                              value={l.expectedRate}
-                              onValueChange={(v) => setLine(l.key, { expectedRate: v })}
-                              placeholder="—"
-                              className="form-input h-9 w-full text-right"
-                              aria-label={`Row ${i + 1} expected rate`}
-                            />
-                          </div>
-                        </div>
-                        </>
+                          <>
+                            <div className="mt-2">{descBox(l, i, 'form-input h-9 w-full')}</div>
+                            <div className="mt-2 grid grid-cols-2 gap-2">
+                              <div className="space-y-1">
+                                <label className={fieldLabel}>Qty</label>
+                                {qtyBox(l, i, 'form-input h-9 w-full')}
+                              </div>
+                              <div className="space-y-1">
+                                <label className={fieldLabel}>Expected rate</label>
+                                {rateBox(l, i, 'form-input h-9 w-full')}
+                              </div>
+                            </div>
+                          </>
                         )}
                       </div>
                     )
                   })}
                 </div>
 
+                {/* Desk: the order form's columns (8 Dec 2026, the owner) — Item & Description,
+                  Quantity, Expected rate, Amount; a fabric's colours are rows under it, each figure
+                  under its own heading, with the line's total in the same columns. */}
                 <div className="border-border bg-card hidden overflow-x-auto rounded-lg border sm:block">
-                  <table className="w-full min-w-[1000px] table-fixed border-collapse text-sm">
+                  <table className="w-full min-w-[960px] table-fixed border-collapse text-sm">
                     <thead>
                       <tr className="bg-secondary">
                         {[
                           ['#', COL.num, 'left'],
-                          ['Category', COL.category, 'left'],
-                          ['Item code', COL.code, 'left'],
-                          ['Item', COL.item, 'left'],
-                          ['Description', COL.description, 'left'],
-                          ['Qty', COL.qty, 'right'],
-                          ['Expected rate', COL.rate, 'right'],
                           ['', COL.remove, 'left'],
-                        ].map(([label, width, align], i) => (
+                          ['Item & Description', `${COL.itemDesc} border-border border-r`, 'left'],
+                          ['Quantity', COL.qty, 'right'],
+                          ['Expected rate', COL.rate, 'right'],
+                          ['Amount', COL.amount, 'right'],
+                        ].map(([label, width, align], k) => (
                           <th
-                            key={label + '-' + i}
-                            className={`${width} border-border text-muted-foreground border-b px-2 py-1.5 align-bottom text-[10px] font-semibold uppercase tracking-wider ${
-                              align === 'right' ? 'text-right' : 'text-left'
-                            }`}
+                            key={label + '-' + k}
+                            className={`${width} border-border text-muted-foreground border-b px-2 py-1.5 align-bottom text-[10px] font-semibold uppercase tracking-wider ${align === 'right' ? 'text-right' : 'text-left'}`}
                           >
                             {label}
                           </th>
@@ -1461,180 +1743,121 @@ export function PurchaseEnquiryDialog({
                       </tr>
                     </thead>
                     <tbody data-grid>
-                      {lines.map((l, i) => (
-                        <tr key={l.key} data-grid-row className="border-border/60 border-b last:border-0">
-                          <td className="text-muted-foreground px-2 py-1.5 align-top text-[11px]">
-                            {i + 1}
-                          </td>
-                          {/* Category over subcategory, stacked in one column.
-                          They are how a row finds its item, not part of the
-                          enquiry — neither is sent to the server — and as two
-                          full columns they took 256px of the row to narrow a
-                          dropdown. The order form settled this the same way. */}
-                          {l.groupOf ? (
-                            <>
-                              <td />
-                              <td colSpan={2} className="px-2 py-1.5 align-top">
-                                {groupLabel(l)}
-                              </td>
-                            </>
-                          ) : (
-                          <>
-                          <td className="px-2 py-1.5 align-top">
-                            <SmartSelect
-                              value={l.categoryId}
-                              onChange={(e) => narrow(l.key, { categoryId: e.target.value })}
-                              className="form-input"
-                              aria-label={`Row ${i + 1} category`}
-                            >
-                              <option value="">All categories</option>
-                              {topCategories.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.name}
-                                </option>
-                              ))}
-                            </SmartSelect>
-                            <SmartSelect
-                              value={l.subcategoryId}
-                              onChange={(e) => narrow(l.key, { subcategoryId: e.target.value })}
-                              disabled={subsOf(l.categoryId).length === 0}
-                              className="form-input mt-1"
-                              aria-label={`Row ${i + 1} subcategory`}
-                            >
-                              <option value="">
-                                {subsOf(l.categoryId).length === 0 ? 'None' : 'All'}
-                              </option>
-                              {subsOf(l.categoryId).map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.name}
-                                </option>
-                              ))}
-                            </SmartSelect>
-                          </td>
-                          {/* Second, and offering only what the category above it
-                          holds. Still a box to type into — somebody who knows
-                          the code should be able to type it and move on — but
-                          the list behind it suggests only the codes in scope,
-                          so the three controls narrow in one direction. */}
-                          <td className="px-2 py-1.5 align-top">
-                            {/* The same searchable dropdown as the rest of the
-                              row: type a code or part of a name, each code
-                              with its item's name under it. */}
-                            <SmartSelect
-                              value={l.itemId || l.parentItemId || ''}
-                              onChange={(e) => pickItem(l.key, e.target.value)}
-                              disabled={loadingRefs}
-                              className="form-input font-mono"
-                              aria-label={`Row ${i + 1} item code`}
-                            >
-                              <option value="">Items Code</option>
-                              {itemsFor(l).map((it) => (
-                                <option key={it.id} value={it.id} data-sub={withShade(it.name, it)}>
-                                  {it.code}
-                                </option>
-                              ))}
-                            </SmartSelect>
-                          </td>
-                          <td className="px-2 py-1.5 align-top">
-                            <SmartSelect
-                              value={l.itemId || l.parentItemId || ''}
-                              onChange={(e) => pickItem(l.key, e.target.value)}
-                              disabled={loadingRefs}
-                              className="form-input"
-                              aria-label={`Row ${i + 1} item`}
-                            >
-                              <option value="">{loadingRefs ? 'Loading…' : 'Items'}</option>
-                              {/* A chosen item stands alone here — its code already decided it.
-                                  A new item is offered only on an empty row. */}
-                              {!l.itemId && !l.parentItemId && <option value={ADD_NEW}>+ Add a new item…</option>}
-                              {(l.itemId ? items.filter((it) => it.id === l.itemId) : l.parentItemId ? parentItems.filter((it) => it.id === l.parentItemId) : itemsFor(l)).map((it) => (
-                                <option key={it.id} value={it.id} data-sub={withShade(it.code, it)}>
-                                  {it.name}
-                                </option>
-                              ))}
-                            </SmartSelect>
-                            {shadeOf(l) && (
-                              <p className="text-muted-foreground mt-0.5 text-[10px]">{shadeOf(l)}</p>
-                            )}
-                            {l.mrNumber && (
-                              <p className="text-muted-foreground mt-0.5 text-[10px]">
-                                against indent {l.mrNumber}
-                              </p>
-                            )}
-                            {groupPicker(l)}
-                          </td>
-                          </>
-                          )}
-                          {/* A heading row carries no figures of its own: each
-                            ticked colour and size is its own line below it. */}
-                          {isHead(l) ? (
-                            <td colSpan={3} className="text-muted-foreground px-2 py-2 align-top text-[11px]">
-                              Quantity and expected rate go on each colour / size line below.
+                      {lines.map((l, i) => {
+                        const cell = 'form-input h-8 w-full px-2 text-xs'
+                        // A colour of a fabric line: a row of its own under the line, its total under the last.
+                        if (l.groupOf && headOf(l) >= 0) {
+                          const last = !lines.slice(i + 1).some((x) => x.groupOf === l.groupOf)
+                          const g = last ? groupFigures(l.groupOf) : null
+                          return (
+                            <Fragment key={l.key}>
+                              <tr data-grid-row className="bg-card border-border/30 border-b [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top">
+                                <td />
+                                <td />
+                                <td className="border-border border-r">
+                                  <div className="border-primary/40 ml-3 space-y-1 border-l-2 pl-3">
+                                    {colourTag(l)}
+                                    {descBox(l, i, cell)}
+                                  </div>
+                                </td>
+                                <td>{qtyBox(l, i, cell)}</td>
+                                <td>{rateBox(l, i, cell)}</td>
+                                <td>
+                                  <div className="flex h-8 items-center justify-end font-medium tabular-nums">{inr(num(l.qty) * num(l.expectedRate))}</div>
+                                </td>
+                              </tr>
+                              {g && (
+                                <tr className="bg-secondary/40 border-border border-b text-xs font-semibold [&>td]:px-2 [&>td]:py-1.5">
+                                  <td />
+                                  <td />
+                                  <td className="border-border border-r">
+                                    Line {nos[headOf(l)]} total{' '}
+                                    <span className="text-muted-foreground font-normal">
+                                      · {g.colours} colour{g.colours === 1 ? '' : 's'}
+                                    </span>
+                                  </td>
+                                  <td className="text-right tabular-nums">{g.qty}</td>
+                                  <td className="text-muted-foreground text-right font-normal tabular-nums">{g.qty && g.qtyAll > 0 && g.amount > 0 ? `avg ${inr(g.amount / g.qtyAll)}` : ''}</td>
+                                  <td className="text-right tabular-nums">{inr(g.amount)}</td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          )
+                        }
+                        const head = isHead(l)
+                        return (
+                          <tr
+                            key={l.key}
+                            data-grid-row
+                            data-grid-nocol={head ? '' : undefined}
+                            className={`${head ? 'bg-secondary/60' : ''} border-border/60 border-b last:border-0 [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}
+                          >
+                            <td className="text-muted-foreground text-[11px]">
+                              <div className="flex h-8 items-center">{nos[i]}</div>
                             </td>
-                          ) : (
-                          <>
-                          <td className="px-2 py-1.5 align-top">
-                            <input
-                              value={l.description}
-                              onChange={(e) => setLine(l.key, { description: e.target.value })}
-                              placeholder="If it differs"
-                              className="form-input"
-                              aria-label={`Row ${i + 1} description`}
-                            />
-                          </td>
-                          <td className="px-2 py-1.5 align-top">
-                            <StepInput
-                              decimals
-                              value={l.qty}
-                              onValueChange={(v) => setLine(l.key, { qty: v })}
-                              className="form-input text-right"
-                              aria-label={`Row ${i + 1} quantity`}
-                              aria-invalid={!!lineQtyProblem(l)}
-                            />
-                            {unitPicker(l, i)}
-                            <QtyProblem className="text-right" text={lineQtyProblem(l)} />
-                          </td>
-                          {/* Ours, not theirs. What a supplier quotes is recorded
-                          against his PI number and never typed on this form. */}
-                          <td className="px-2 py-1.5 align-top">
-                            <StepInput
-                              decimals
-                              value={l.expectedRate}
-                              onValueChange={(v) => setLine(l.key, { expectedRate: v })}
-                              placeholder="—"
-                              className="form-input text-right"
-                              aria-label={`Row ${i + 1} expected rate`}
-                            />
-                          </td>
-                          </>
-                          )}
-                          <td className="px-2 py-1.5 align-top">
-                            <div className="flex items-center">
-                              <button
-                                type="button"
-                                onClick={() => removeLine(l.key)}
-                                className="btn-ghost p-1 text-red-400"
-                                aria-label={`Remove row ${i + 1}`}
-                                aria-keyshortcuts="Alt+Delete"
-                                data-grid-remove
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                              {!isHead(l) && <button
-                                type="button"
-                                className="btn-ghost text-muted-foreground hover:text-primary p-1"
-                                onClick={() => copyLine(i)}
-                                aria-label={`Copy row ${i + 1}`}
-                                title="Copy this line (Alt+C)"
-                                aria-keyshortcuts="Alt+C"
-                                data-grid-copy
-                              >
-                                <Copy size={13} />
-                              </button>}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
+                            <td>
+                              <div className="flex h-8 items-center">
+                                <button
+                                  type="button"
+                                  onClick={() => removeLine(l.key)}
+                                  className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
+                                  aria-label={`Remove row ${nos[i] ?? i + 1}`}
+                                  aria-keyshortcuts="Alt+Delete"
+                                  data-grid-remove
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                                {!head && (
+                                  <button
+                                    type="button"
+                                    className="btn-ghost text-muted-foreground hover:text-primary p-1"
+                                    onClick={() => copyLine(i)}
+                                    aria-label={`Copy row ${nos[i] ?? i + 1}`}
+                                    title="Copy this line (Alt+C)"
+                                    aria-keyshortcuts="Alt+C"
+                                    data-grid-copy
+                                  >
+                                    <Copy size={13} />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                            <td className="border-border border-r">
+                              <div className="space-y-1">
+                                <div className="grid grid-cols-2 gap-1">
+                                  {categoryBox(l, i, cell)}
+                                  {subcategoryBox(l, i, cell)}
+                                </div>
+                                <div className="grid grid-cols-[2fr_3fr] gap-1">
+                                  {codeBox(l, i, `${cell} font-mono`)}
+                                  {itemBox(l, i, cell)}
+                                </div>
+                                {(shadeOf(l) || l.mrNumber) && (
+                                  <p className="text-muted-foreground text-[10px]">
+                                    {[shadeOf(l), l.mrNumber ? `against indent ${l.mrNumber}` : ''].filter(Boolean).join(' · ')}
+                                  </p>
+                                )}
+                                {head ? fabricLine(l, i) : descBox(l, i, cell)}
+                              </div>
+                            </td>
+                            {head ? (
+                              <>
+                                <td />
+                                <td />
+                                <td />
+                              </>
+                            ) : (
+                              <>
+                                <td>{qtyBox(l, i, cell)}</td>
+                                <td>{rateBox(l, i, cell)}</td>
+                                <td>
+                                  <div className="flex h-8 items-center justify-end font-medium tabular-nums">{inr(num(l.qty) * num(l.expectedRate))}</div>
+                                </td>
+                              </>
+                            )}
+                          </tr>
+                        )
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1799,7 +2022,11 @@ export function PurchaseEnquiryDialog({
             {/* Labelled an estimate every time it is shown. It is built from
               rates nobody has agreed to, and a bare total here would read as a
               price. */}
-            <p className="text-muted-foreground text-[11px]">Our own estimate</p>
+            {/* Lines, and rows on paper (each colour one), as on the order. */}
+            <p className="text-muted-foreground text-[11px]">
+              <span className="text-foreground font-semibold">{lines.filter((l) => !l.groupOf && (l.itemId || l.parentItemId)).length}</span> items ·{' '}
+              <span className="text-foreground font-semibold">{lines.filter((l) => l.itemId).length}</span> lines when printed · our own estimate
+            </p>
             <p className="text-foreground text-sm font-semibold tabular-nums">
               ₹
               {estimate.toLocaleString('en-IN', {
@@ -1840,6 +2067,8 @@ export function PurchaseEnquiryDialog({
           categories={categories}
           categoryId={newItemFor.categoryId}
           subcategoryId={newItemFor.subcategoryId}
+          initialName={newItemSeed.name}
+          initialCode={newItemSeed.code}
           onClose={() => setNewItemFor(null)}
           onCreated={(item) => {
             const row = newItemFor
