@@ -91,6 +91,12 @@ const lineSchema = z.object({
   itemId: z.string().min(1, 'Pick an item'),
   description: z.string().max(300).optional().nullable(),
   /*
+   * The note of a fabric line bought in colours (8 Dec 2026): the browser
+   * sends the same note on every colour row of the line, so removing a
+   * colour cannot lose it. Empty on a plain item's row.
+   */
+  lineNote: z.string().max(300).optional().nullable(),
+  /*
    * The garment style, both ways round: what the buyer typed, and the master
    * style it turned out to be. The browser sends both — it already has the
    * style list — and `styleId` is only set when the text matched a code
@@ -305,6 +311,10 @@ const poInclude = {
           // the order's Design / Colour column and shown under the item on
           // the order list and the goods-in queue.
           ...ITEM_SHADE,
+          // A colour's fabric (8 Dec 2026): its rows are grouped under it as one
+          // line on the order view and the print. Derived, never stored on the line.
+          parentItemId: true,
+          parentItem: { select: { id: true, code: true, name: true } },
           uom: { select: { symbol: true } },
           // The category, and its parent where it has one. An item sits in
           // whichever level it was filed under, so the parent is what the list
@@ -1509,6 +1519,7 @@ router.post('/orders', requirePermission(MODULE, 'create'), async (req: AuthRequ
           create: data.lines.map((l, i) => ({
             itemId: l.itemId,
             description: l.description ?? null,
+            lineNote: l.lineNote?.trim() || null,
             styleNo: l.styleNo?.trim() || null,
             styleId: l.styleId || null,
             mrLineId: l.mrLineId || null,
@@ -1774,6 +1785,7 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
           poId: before.id,
           itemId: l.itemId,
           description: l.description ?? null,
+          lineNote: l.lineNote?.trim() || null,
           styleNo: l.styleNo?.trim() || null,
           styleId: l.styleId || null,
           mrLineId: l.mrLineId || null,
