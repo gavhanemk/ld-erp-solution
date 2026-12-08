@@ -2482,6 +2482,14 @@ export function PurchaseOrderDialog({
     // A colour added to a line whose colours share one tax takes that tax, not the item master's.
     const already = lines.filter((l) => l.groupOf === parentId)
     const lineTax = already.length && new Set(already.map((l) => num(l.gstRate))).size === 1 ? String(already[0].gstRate ?? '') : null
+    // …and the line's style: its colours' when they agree, else what was typed on the line before any colour.
+    const lineStyle = already.length
+      ? new Set(already.map((l) => String(l.styleNo ?? '').trim())).size === 1
+        ? { styleNo: already[0].styleNo, styleId: already[0].styleId }
+        : null
+      : head?.styleNo
+        ? { styleNo: head.styleNo, styleId: head.styleId }
+        : null
     setLines((prev) => {
       const wanted = new Set(want)
       // Unticked: off the order. A ticked variant already on its own row joins the line.
@@ -2491,7 +2499,7 @@ export function PurchaseOrderDialog({
         .filter((id) => !have.has(id))
         .map((id) => itemById.get(id) ?? fetched.get(id))
         .filter((it): it is Option => Boolean(it))
-        .map((it) => ({ ...variantLine(it, parentId, rate), ...(lineTax !== null ? { gstRate: lineTax } : {}) }))
+        .map((it) => ({ ...variantLine(it, parentId, rate), ...(lineTax !== null ? { gstRate: lineTax } : {}), ...(lineStyle ?? {}) }))
       next = withGroups(next)
       if (!fresh.length) return next
       const at = next.findIndex((l) => l.parentItemId === parentId && !l.itemId)
@@ -2715,6 +2723,15 @@ export function PurchaseOrderDialog({
           problem={groupProblem[p] ?? null}
           layout={compact ? 'stack' : 'grid'}
         />
+        {compact && (
+          <input
+            className={`${cell} mt-2`}
+            placeholder={groupStyle(i).mixed ? 'Style no. — Mixed' : 'Style no.'}
+            value={groupStyle(i).value}
+            onChange={(e) => setGroupStyle(i, e.target.value)}
+            aria-label={`Line ${nos[i]} style number`}
+          />
+        )}
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" data-grid-free>
           {sameRateSwitch(line, i)}
           <span className="text-foreground">Same rate for all colours</span>
@@ -2735,8 +2752,7 @@ export function PurchaseOrderDialog({
               <div key={j} className="border-border rounded-lg border p-2">
                 {colourTag(l)}
                 <div className="mt-1.5 grid grid-cols-2 gap-2">
-                  <div>{styleBox(l, j, cell)}</div>
-                  <div>{descriptionBox(l, j, cell)}</div>
+                  <div className="col-span-2">{descriptionBox(l, j, cell, 'Colour note (optional)')}</div>
                   <div>{qtyBox(l, j, cell)}</div>
                   <div>{rateBox(l, j, cell)}</div>
                   {poType === 'ITEM_LEVEL' && <div className="col-span-2">{discountBox(l, j, cell)}</div>}
@@ -3010,9 +3026,24 @@ export function PurchaseOrderDialog({
           />
         </td>
         <td className={COL.style}>
-          <div className="text-muted-foreground flex h-9 items-center text-xs">
+          {(() => {
+            const st = groupStyle(i)
+            return (
+              <>
+                <input
+                  className={cell}
+                  placeholder={st.mixed ? 'Mixed' : 'Style no.'}
+                  value={st.value}
+                  onChange={(e) => setGroupStyle(i, e.target.value)}
+                  aria-label={`Line ${nos[i]} style number`}
+                />
+                {st.value && !st.styleId && <p className="text-muted-foreground mt-0.5 text-[10px]">Not in master</p>}
+              </>
+            )
+          })()}
+          <p className="text-muted-foreground mt-1 text-[11px]">
             {f.colours} of {made.count} {made.word}s
-          </div>
+          </p>
         </td>
         <td className={`${COL.qty} text-right`}>
           {f.rows.length > 0 && (
@@ -3096,7 +3127,8 @@ export function PurchaseOrderDialog({
             </div>
           </div>
         </td>
-        <td className={COL.style}>{styleBox(l, j, cell)}</td>
+        {/* The style is the line's, set on its own row. */}
+        <td className={COL.style} />
         <td className={COL.qty}>{qtyBox(l, j, cell)}</td>
         <td className={COL.rate}>{rateBox(l, j, cell)}</td>
         {poType === 'ITEM_LEVEL' && (
@@ -3251,6 +3283,28 @@ export function PurchaseOrderDialog({
    * matching — a stale link to the style the text used to be would quietly
    * reconcile this material against the wrong garment.
    */
+  /**
+   * A fabric line's style (8 Dec 2026, the owner: "style no. at item level, not
+   * on every colour"): typed once on its own row, written to every colour of it,
+   * as its tax is. Matched against the style master as a single row's is.
+   */
+  const setGroupStyle = (i: number, raw: string) => {
+    const p = lines[i]?.parentItemId
+    if (!p) return
+    const typed = raw.trim().toLowerCase()
+    const match = typed ? styles.find((st) => (st.code ?? '').toLowerCase() === typed) : undefined
+    const patch = { styleNo: raw, styleId: match?.id ?? '' }
+    setLines((prev) => prev.map((l, k) => (k === i || l.groupOf === p ? { ...l, ...patch } : l)))
+  }
+  /** The style a fabric line shows: its colours' when they agree; "" (Mixed) when an older order's differ. */
+  const groupStyle = (i: number) => {
+    const head = lines[i]
+    const rows = lines.filter((l) => l.groupOf === head?.parentItemId)
+    if (!rows.length) return { value: String(head?.styleNo ?? ''), styleId: head?.styleId ?? '', mixed: false }
+    const mixed = new Set(rows.map((l) => String(l.styleNo ?? '').trim())).size > 1
+    return { value: mixed ? '' : String(rows[0].styleNo ?? ''), styleId: mixed ? '' : (rows[0].styleId ?? ''), mixed }
+  }
+
   const typeStyleFor = (index: number, raw: string) => {
     const typed = raw.trim().toLowerCase()
     const match = typed ? styles.find((st) => (st.code ?? '').toLowerCase() === typed) : undefined

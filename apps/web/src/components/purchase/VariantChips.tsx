@@ -183,11 +183,11 @@ function ValueSelect({
             input.current?.focus()
             setOpen(true)
           }}
-          className={`form-input relative flex min-h-9 flex-wrap items-center gap-1 px-2 py-1 pr-7 text-xs ${busy ? 'opacity-70' : 'cursor-text'}`}
+          className={`form-input relative flex h-9 flex-nowrap items-center gap-1 overflow-hidden px-2 pr-7 text-xs ${busy ? 'opacity-70' : 'cursor-text'}`}
         >
-          <span className="text-muted-foreground font-medium">{parameter.name}s</span>
+          <span className="text-muted-foreground shrink-0 font-medium">{parameter.name}s</span>
           {picked.slice(0, SHOWN).map((id) => (
-            <span key={id} className="border-primary/40 bg-primary/10 text-foreground inline-flex items-center gap-1 rounded border px-1.5 py-px font-semibold">
+            <span key={id} className="border-primary/40 bg-primary/10 text-foreground inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-px font-semibold">
               {isColour && <Dot name={nameOf(id)} />}
               {nameOf(id)}
               <button
@@ -204,7 +204,7 @@ function ValueSelect({
               </button>
             </span>
           ))}
-          {picked.length > SHOWN && <span className="text-muted-foreground">+{picked.length - SHOWN} more</span>}
+          {picked.length > SHOWN && <span className="text-muted-foreground shrink-0 whitespace-nowrap">+{picked.length - SHOWN} more</span>}
           <input
             ref={input}
             role="combobox"
@@ -242,7 +242,7 @@ function ValueSelect({
               }
             }}
             placeholder={picked.length ? '' : `Pick ${word}s…`}
-            className="text-foreground placeholder:text-muted-foreground min-w-[3rem] flex-1 bg-transparent text-xs focus:outline-none"
+            className="text-foreground placeholder:text-muted-foreground min-w-[1.5rem] flex-1 bg-transparent text-xs focus:outline-none"
           />
           <ChevronDown size={14} className="text-muted-foreground pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
         </div>
