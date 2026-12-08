@@ -891,6 +891,7 @@ export function PurchaseEnquiryDialog({
           rateOf={(pid, vid) => chipRate(p, pid, vid)}
           busy={groupBusy === p}
           problem={groupProblem[p] ?? null}
+          layout={compact ? 'stack' : 'grid'}
         />
         {compact && (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" data-grid-free>
@@ -1075,7 +1076,7 @@ export function PurchaseEnquiryDialog({
       <td className={`${COL.itemDesc} !py-0`}>
         <div className="border-primary/50 flex items-start gap-3 border-l-2 py-2 pl-3">
           <div className="flex w-52 shrink-0 items-center gap-1.5 pt-1.5">
-            <Dot name={colourWords(l)} />
+            <Dot name={items.find((x) => x.id === l.itemId)?.color ?? colourWords(l)} />
             <span className="border-primary/40 bg-primary/10 text-foreground rounded border px-2 py-0.5 text-xs font-semibold">{colourWords(l)}</span>
             <span className="text-muted-foreground truncate font-mono text-[10px]">{items.find((x) => x.id === l.itemId)?.code}</span>
           </div>

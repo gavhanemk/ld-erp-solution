@@ -2713,6 +2713,7 @@ export function PurchaseOrderDialog({
           rateOf={(pid, vid) => chipRate(p, pid, vid)}
           busy={groupBusy === p}
           problem={groupProblem[p] ?? null}
+          layout={compact ? 'stack' : 'grid'}
         />
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" data-grid-free>
           {sameRateSwitch(line, i)}
@@ -3082,7 +3083,7 @@ export function PurchaseOrderDialog({
         <td className={`${COL.itemDesc} !py-0`}>
           <div className="border-primary/50 flex items-start gap-3 border-l-2 py-2 pl-3">
             <div className="flex w-48 shrink-0 items-center gap-1.5 pt-1.5">
-              <Dot name={colourWords(l)} />
+              <Dot name={itemById.get(l.itemId)?.color ?? colourWords(l)} />
               <span className="border-primary/40 bg-primary/10 text-foreground rounded border px-2 py-0.5 text-xs font-semibold">{colourWords(l)}</span>
               <span className="text-muted-foreground truncate font-mono text-[10px]">{itemById.get(l.itemId)?.code}</span>
             </div>
