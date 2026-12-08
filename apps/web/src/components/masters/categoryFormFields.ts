@@ -9,14 +9,18 @@ import { createHsnFrom } from '@/components/masters/hsnFormFields'
  * it exactly as the master does, without leaving the form.
  */
 
-/** The sub-category form: the category it goes under, its name, its process, how its stock is stickered. */
+/**
+ * The sub-category form: the category it goes under, its name, its process,
+ * how its stock is stickered. Laid out in rows (8 Dec 2026, the owner): Category
+ * name, Subcategory name and Process side by side; then Track by package and
+ * Usual package side by side (HSN Code beside them once a category is picked).
+ */
 export const subCategoryFormFields: FormField[] = [
   {
     name: 'parentId',
-    label: 'Category',
+    label: 'Category name',
     type: 'select',
     required: true,
-    span: 2,
     optionsFrom: { resource: 'item-categories', filter: (row) => !row.parentId && row.itemGroup !== 'EXPENSES' },
     help: 'Raw Materials, Semi-Finished Goods or Finished Goods.',
   },
@@ -24,7 +28,6 @@ export const subCategoryFormFields: FormField[] = [
     name: 'name',
     label: 'Subcategory name',
     required: true,
-    span: 2,
     help: 'For example Fabric under Raw Materials, or Shirts under Finished Goods.',
   },
   {
@@ -33,7 +36,6 @@ export const subCategoryFormFields: FormField[] = [
     type: 'select',
     // Processes only — not Accounts, HR & Admin or Store.
     optionsFrom: { resource: 'departments', filter: processOrChosen('departmentId') },
-    span: 2,
     help: 'The process that normally uses what is filed here. A new item in it starts with this.',
   },
   // Stock of these items is labelled with QR stickers and issued by scanning.
