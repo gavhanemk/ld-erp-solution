@@ -74,13 +74,20 @@ export function SizeRunDialog({
   record,
   onClose,
   onSaved,
+  layer,
+  initialName,
 }: {
   /** The run to edit; null for a new one. */
   record: SizeRun | null
   onClose: () => void
-  onSaved: (message: string) => void
+  /** With the run as saved, for a form that picks it (the Style form's Size Run, 8 Dec 2026). */
+  onSaved: (message: string, saved?: SizeRun) => void
+  /** Opened over another form: drawn above it. */
+  layer?: string
+  /** What was typed in the list it was added from: the new run's name. */
+  initialName?: string
 }) {
-  const [name, setName] = useState(record?.name ?? '')
+  const [name, setName] = useState(record?.name ?? initialName ?? '')
   const [gender, setGender] = useState(record?.gender ?? '')
   const [isActive, setIsActive] = useState(record?.isActive ?? true)
   const [rows, setRows] = useState<Row[]>(() =>
@@ -218,9 +225,9 @@ export function SizeRunDialog({
     }
     try {
       const res = record
-        ? await api.patch<{ message?: string }>(`/masters/size-groups/${record.id}/with-sizes`, payload)
-        : await api.post<{ message?: string }>('/masters/size-groups/with-sizes', payload)
-      onSaved(res.message ?? 'Size run saved.')
+        ? await api.patch<{ message?: string; data?: SizeRun }>(`/masters/size-groups/${record.id}/with-sizes`, payload)
+        : await api.post<{ message?: string; data?: SizeRun }>('/masters/size-groups/with-sizes', payload)
+      onSaved(res.message ?? 'Size run saved.', res.data)
     } catch (err) {
       setError(apiErrorMessage(err, 'Could not save the size run.'))
     } finally {
@@ -240,6 +247,7 @@ export function SizeRunDialog({
           : 'Name the run, then type its sizes — smallest first, the way they go across a cutting sheet'
       }
       width="max-w-3xl"
+      layer={layer}
       primary={
         <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || !!blocker}>
           {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} {record ? 'Save changes' : 'Create size run'}
