@@ -279,7 +279,7 @@ router.get('/styles', requirePermission(MODULE, 'view'), async (_req, res) => {
       colors: true,
       // Its own size run: a line of this style is quoted size by size in it.
       sizeGroupId: true,
-      items: { where: { isActive: true, type: 'FINISHED_GOOD' }, select: { id: true, color: true } },
+      items: { where: { isActive: true, type: 'FINISHED_GOOD', variants: { none: {} } }, select: { id: true, color: true } },
       boms: QUOTE_BOM,
     },
     orderBy: { code: 'asc' },

@@ -28,7 +28,7 @@ async function skusOf(styleId: string) {
   })
   if (!style) throw new AppError('That style does not exist', 404, 'NOT_FOUND')
   const items = await prisma.item.findMany({
-    where: { styleId, type: 'FINISHED_GOOD', isActive: true },
+    where: { styleId, type: 'FINISHED_GOOD', isActive: true, variants: { none: {} } },
     select: { id: true, code: true, color: true },
     orderBy: [{ color: 'asc' }, { code: 'asc' }],
   })

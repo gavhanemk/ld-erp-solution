@@ -31,7 +31,7 @@ import { findHsn, loadHsnIndex, withHsnRates } from '../lib/hsn'
 import { hsnUses } from '../lib/hsnUses'
 import { AppError } from '../middleware/errorHandler'
 import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
-import { auditExtended, auditSwitched, itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
+import { auditExtended, auditSwitched, coloursOf, fgColourValues, itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
 import { assertNoVariantParents, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { styleInDevelopment } from '../lib/styleStage'
@@ -1158,7 +1158,12 @@ router.use(
     afterSave: itemAfterSave,
     // A new item and the colours ticked on its form: both saved, or neither, and never twice (lib/itemMaster).
     create: async ({ data, input, assertUnique }) => {
-      const out = await saveNewItem(data, { values: input.variantValues, combinations: input.variantCombinations }, assertUnique)
+      // A finished good with its style's colours ticked (8 Dec 2026): the item and a variant per colour, together.
+      const colours = coloursOf(input.variantColours)
+      const variants = colours.length
+        ? { values: await fgColourValues(String(data.styleId), colours) }
+        : { values: input.variantValues, combinations: input.variantCombinations }
+      const out = await saveNewItem(data, variants, assertUnique)
       return { created: out.item, alsoMade: out.variants.map((v) => ({ id: v.id, after: v })) }
     },
     // With only parents listed (`variants=false`), a parent is found by its variants' codes, colours and sizes.

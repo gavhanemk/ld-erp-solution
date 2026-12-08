@@ -20,6 +20,11 @@ export async function assertItemStyleColorValid(
   styleId: string | null | undefined,
   color: string | null | undefined,
   currentItemId?: string,
+  /**
+   * The style's one finished-goods item, its colours its variants (8 Dec 2026):
+   * it has no colour of its own, and a style has one of them.
+   */
+  opts: { asParent?: boolean } = {},
 ): Promise<{ styleId: string | null; color: string | null; styleName: string | null }> {
   if (type !== 'FINISHED_GOOD') {
     if (styleId || color) {
@@ -53,6 +58,20 @@ export async function assertItemStyleColorValid(
     )
   }
 
+  if (opts.asParent) {
+    const other = await prisma.item.findFirst({
+      where: { styleId, type: 'FINISHED_GOOD', color: null, parentItemId: null, ...(currentItemId ? { id: { not: currentItemId } } : {}) },
+      select: { code: true },
+    })
+    if (other) {
+      throw new AppError(`${style.name} already has its finished-goods item ${other.code}. Add colours to it on Edit Item.`, 409, 'STYLE_HAS_FG_ITEM')
+    }
+    return { styleId, color: null, styleName: style.name }
+  }
+
+  if (!String(color ?? '').trim()) {
+    throw new AppError(`Tick the colours ${style.name} comes in.`, 400, 'COLOUR_REQUIRED')
+  }
   const canonical = style.colors.find((c) => c.toLowerCase() === String(color ?? '').trim().toLowerCase())
   if (!canonical) {
     throw new AppError(

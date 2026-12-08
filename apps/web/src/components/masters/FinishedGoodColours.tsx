@@ -1,0 +1,166 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import { Check, Lock } from 'lucide-react'
+import { api, apiErrorMessage } from '@/lib/api'
+
+/**
+ * A finished good's colours (8 Dec 2026, the owner: a finished good is the
+ * style — one item, its colours its variants, as a fabric's are): the style's
+ * colours as blocks to tick, every one ticked on a new item. Saved, each one
+ * ticked is made a variant of the item, with its own code and stock.
+ *
+ *   - On Edit, the colours it has are ticked and fixed ("made"); a colour
+ *     added to the style since is there unticked, to tick and add.
+ *   - A colour that already has a finished-goods item of its own (made the old
+ *     way, one item per colour) stays with that item: shown, not tickable.
+ *   - A style colour not in Masters → Parameters → Colour can't be a variant:
+ *     shown, not tickable, until the style's colour is put right.
+ *
+ * The value is the colours to make now, never the ones it has already.
+ */
+
+interface ColourInfo {
+  values: Array<{ id: string; name: string; code: string }>
+  items: Array<{ code: string; color: string }>
+}
+
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+export function FinishedGoodColours({
+  styleId,
+  value,
+  onChange,
+  itemCode,
+}: {
+  styleId: string
+  value: unknown
+  onChange: (v: string[]) => void
+  /** The item's own code, on Edit: its variants are `CODE/…`. */
+  itemCode?: string
+}) {
+  const picked = Array.isArray(value) ? (value as string[]) : null
+  const [colours, setColours] = useState<string[] | null>(null)
+  const [info, setInfo] = useState<ColourInfo | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+
+  useEffect(() => {
+    let live = true
+    Promise.all([
+      api.get<{ data: { colors: string[] } }>(`/masters/styles/${encodeURIComponent(styleId)}`, { fresh: true }),
+      api.get<{ data: ColourInfo }>(`/masters/styles/colours?styleId=${encodeURIComponent(styleId)}`, { fresh: true }),
+    ])
+      .then(([s, c]) => {
+        if (!live) return
+        setColours(s.data.colors ?? [])
+        setInfo(c.data)
+      })
+      .catch((err) => live && setProblem(apiErrorMessage(err, "Could not load the style's colours. Is the API running?")))
+    return () => {
+      live = false
+    }
+  }, [styleId])
+
+  /** How each of the style's colours stands for this item. */
+  const standing = (c: string): { kind: 'made' | 'taken' | 'missing' | 'free'; code?: string } => {
+    const item = info?.items.find((i) => same(i.color, c))
+    if (item && itemCode && item.code.startsWith(`${itemCode}/`)) return { kind: 'made', code: item.code }
+    if (item) return { kind: 'taken', code: item.code }
+    if (!info?.values.some((v) => same(v.name, c))) return { kind: 'missing' }
+    return { kind: 'free' }
+  }
+  const free = (colours ?? []).filter((c) => standing(c).kind === 'free')
+
+  // A new item starts with every colour it can take ticked; on Edit, none of the new ones.
+  useEffect(() => {
+    if (!colours || !info || picked !== null) return
+    onChange(itemCode ? [] : free)
+    // Once, when the style's colours have loaded.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [colours, info])
+
+  if (problem) return <p className="text-sm text-red-400">{problem}</p>
+  if (!colours || !info) return <p className="form-readout text-muted-foreground min-h-[2.625rem] text-sm">Loading the style's colours…</p>
+  if (!colours.length) return <p className="warn-text text-sm">This style has no colours yet. Add them on the style first.</p>
+
+  const on = picked ?? []
+  const isOn = (c: string) => on.some((x) => same(x, c))
+  const toggle = (c: string) => onChange(isOn(c) ? on.filter((x) => !same(x, c)) : [...on, c])
+  const made = colours.filter((c) => standing(c).kind === 'made').length
+
+  return (
+    <div className="border-border space-y-2 rounded-lg border p-3" data-fg-colours>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <span className="text-muted-foreground font-semibold uppercase tracking-wide">The style&apos;s colours</span>
+        {free.length > 1 && (
+          <>
+            <button type="button" className="text-primary font-medium hover:underline" onClick={() => onChange(free)}>
+              Tick all
+            </button>
+            <button type="button" className="text-primary font-medium hover:underline" onClick={() => onChange([])}>
+              Untick all
+            </button>
+          </>
+        )}
+        <span className="text-foreground ml-auto tabular-nums">
+          {made ? `${made} made · ` : ''}
+          {on.length} {itemCode ? 'to add' : 'ticked'}
+        </span>
+      </div>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Colours">
+        {colours.map((c) => {
+          const s = standing(c)
+          const code = info.values.find((v) => same(v.name, c))?.code
+          if (s.kind === 'free') {
+            const ticked = isOn(c)
+            return (
+              <button
+                key={c}
+                type="button"
+                aria-pressed={ticked}
+                data-colour={c}
+                onClick={() => toggle(c)}
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm transition-colors ${
+                  ticked ? 'border-primary bg-primary/10 text-foreground' : 'border-border text-muted-foreground hover:border-primary/40'
+                }`}
+              >
+                <span className={`flex h-4 w-4 items-center justify-center rounded border ${ticked ? 'border-primary bg-primary text-primary-foreground' : 'border-border'}`}>
+                  {ticked && <Check size={11} />}
+                </span>
+                {c}
+                {code && <span className="text-muted-foreground font-mono text-[10px]">{code}</span>}
+              </button>
+            )
+          }
+          return (
+            <span
+              key={c}
+              data-colour={c}
+              title={
+                s.kind === 'made'
+                  ? `${c} is made: ${s.code}`
+                  : s.kind === 'taken'
+                    ? `${c} has its own finished-goods item, ${s.code}, made before colours were variants; it stays with it`
+                    : `${c} is not in Masters → Parameters → Colour: put the style's colour right first`
+              }
+              className={`flex cursor-not-allowed items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm ${
+                s.kind === 'made' ? 'border-primary/40 bg-primary/5 text-foreground' : 'border-border text-muted-foreground opacity-60'
+              }`}
+            >
+              {s.kind === 'made' ? <Check size={12} className="text-primary" /> : <Lock size={11} />}
+              {c}
+              <span className="text-muted-foreground text-[10px]">
+                {s.kind === 'made' ? 'made' : s.kind === 'taken' ? `own item ${s.code}` : 'not in Colours'}
+              </span>
+            </span>
+          )
+        })}
+      </div>
+      <p className="form-help mt-0">
+        {itemCode
+          ? 'Tick a colour to add it as a variant of this item. A colour that is made stays.'
+          : 'Each colour ticked becomes a variant of this one item, with its own code and stock. Untick any not wanted now; add them later on Edit.'}
+      </p>
+    </div>
+  )
+}

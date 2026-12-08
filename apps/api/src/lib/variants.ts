@@ -72,6 +72,35 @@ export async function parametersOfCategory(db: Db, categoryId: string): Promise<
   return rows.map((r) => r.parameter)
 }
 
+/**
+ * A finished good's variants (8 Dec 2026, the owner: a finished good is the
+ * style, one item, its colours its variants — like a fabric): one parameter,
+ * Colour, its values only the style's own colours, as the Colours master spells
+ * them. No sizes: a finished good's stock is kept size by size already.
+ */
+export async function styleColourParameters(db: Db, styleId: string): Promise<ParameterWithValues[]> {
+  const [style, colour] = await Promise.all([
+    db.style.findUnique({ where: { id: styleId }, select: { colors: true } }),
+    db.parameter.findFirst({
+      where: { code: 'COLOUR', isActive: true },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        values: { where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], select: { id: true, name: true, code: true, sortOrder: true } },
+      },
+    }),
+  ])
+  if (!style || !colour) return []
+  const its = new Set(style.colors.map((c) => c.trim().toLowerCase()))
+  return [{ ...colour, values: colour.values.filter((v) => its.has(v.name.trim().toLowerCase())) }]
+}
+
+/** The parameters an item's variants go by: a finished good's style's colours, else its category's. */
+export function parametersOfItem(db: Db, item: { type: string; categoryId: string; styleId?: string | null }) {
+  return item.type === 'FINISHED_GOOD' && item.styleId ? styleColourParameters(db, item.styleId) : parametersOfCategory(db, item.categoryId)
+}
+
 /** The values of a variant as one key, so a parent never has one combination twice. */
 export const variantKeyOf = (valueIds: string[]) => [...valueIds].sort().join('+')
 
@@ -169,11 +198,11 @@ export async function assertNoVariantParents(db: Db, itemIds: string[]) {
 export async function variantsOf(db: Db, parentId: string) {
   const parent = await db.item.findUnique({
     where: { id: parentId },
-    select: { id: true, code: true, name: true, type: true, categoryId: true, parentItemId: true, isActive: true, uom: { select: { symbol: true } } },
+    select: { id: true, code: true, name: true, type: true, categoryId: true, styleId: true, parentItemId: true, isActive: true, uom: { select: { symbol: true } } },
   })
   if (!parent) throw new AppError('That item does not exist.', 404, 'NOT_FOUND')
   const [parameters, variants, ownStock] = await Promise.all([
-    parametersOfCategory(db, parent.categoryId),
+    parametersOfItem(db, parent),
     db.item.findMany({
       where: { parentItemId: parentId },
       orderBy: { code: 'asc' },
@@ -612,12 +641,19 @@ export async function makeVariantsIn(tx: Prisma.TransactionClient, parentId: str
   const parent = await tx.item.findUnique({ where: { id: parentId }, include: { buyUnits: true, category: { select: { name: true } } } })
   if (!parent) throw new AppError('That item does not exist.', 404, 'NOT_FOUND')
   if (parent.parentItemId) throw new AppError(`${parent.code} is a variant itself: its colours and sizes are set on its parent.`, 400, 'VARIANT_OF_VARIANT')
-  if (parent.type === 'FINISHED_GOOD') throw new AppError("A finished good's colours and sizes come from its style.", 400, 'FG_VARIANTS')
+  // A finished good's variants are its style's colours (8 Dec 2026): it needs its style.
+  if (parent.type === 'FINISHED_GOOD' && !parent.styleId) throw new AppError("A finished good's colours come from its style: pick its style first.", 400, 'FG_VARIANTS')
   if (!parent.isActive) throw new AppError(`${parent.code} is switched off. Switch it on first.`, 400, 'ITEM_INACTIVE')
 
-  const parameters = await parametersOfCategory(tx, parent.categoryId)
-  if (!parameters.length) {
-    throw new AppError(`${parent.category.name} has no colours or sizes set. Choose its parameters in Masters → Item Categories first.`, 400, 'NO_PARAMETERS')
+  const parameters = await parametersOfItem(tx, parent)
+  if (!parameters.length || !parameters.some((p) => p.values.length)) {
+    throw new AppError(
+      parent.type === 'FINISHED_GOOD'
+        ? "None of the style's colours is in Masters → Parameters → Colour. Pick its colours on the style first."
+        : `${parent.category.name} has no colours or sizes set. Choose its parameters in Masters → Item Categories first.`,
+      400,
+      'NO_PARAMETERS',
+    )
   }
 
   const { existing, offButHeld, theirs } = await variantShapeOf(tx, parentId, parameters)
@@ -694,6 +730,8 @@ export async function makeVariantsIn(tx: Prisma.TransactionClient, parentId: str
         // Copied from its values, so every screen that shows an item's colour shows these.
         color: of('COLOUR') ?? parent.color,
         size: of('SIZE'),
+        // A finished good's variant is its style in that colour: still found as style + colour (8 Dec 2026).
+        styleId: parent.styleId,
         imageUrl: parent.imageUrl,
         packType: parent.packType,
         packQty: parent.packQty,
