@@ -80,11 +80,16 @@
 
 - [ ] **Step 1: Reopen regroups.** Where `setLines(record.lines.map(...))` builds rows (~line 961), pass the result through `regroup` (parent from `l.item.parentItemId`); the heading carries `lineNote` read from any of its rows; `groupOf` set on its rows; `loadGroup(parent)` for each, then `picked = pickedFrom(variants on the PO)`.
 - [ ] **Step 2: Ticking.** In `applyPicks`, replace "want = cartesian(picked)" with: remove rows where `!keepsRow`; add `newCombos(cartesian(beforePicked), cartesian(picked))` minus rows present. New rows: qty empty, rate = the line's same-rate value when the switch is on.
-- [ ] **Step 3: Unticking a colour with indent-linked rows** asks `window.confirm` naming the indents (`mrNumber`s); Cancel leaves the tick.
+- [ ] **Step 3: Unticking a colour** (owner, 8 Dec):
+  - **Blocked** when any of its rows has goods received (`receivedQty > 0`): the tick stays and the line says "RED has goods received against it (GRN-…) and can't be removed." (The server also refuses edits to a received order; this is the form's own guard.)
+  - **Asks first** when any of its rows has a quantity above 0 or an indent link: `window.confirm` naming the colour, its quantity and any indents (`mrNumber`s). Cancel leaves the tick and the row.
+  - A row with no quantity and no indent goes without asking.
 - [ ] **Step 4: Line note, tax, same rate.** Save sends `lineNote` = the heading's note on every row of its group, `null` on plain rows. `setGroupTax` writes `gstRate` to all group rows (Exempt → "0"). `applySameRate` writes `unitRate` to all group rows.
+  - **Mixed tax** (owner): when a line's rows carry different `gstRate`s, the line's Tax box shows "Mixed" and nothing is written to the rows until the user types in that box or ticks Exempt; saving untouched keeps every row's own rate.
+  - **Same rate starts OFF** (owner) on a reopened line whose rows have different rates. *Ruling:* it also starts OFF on a new line and on a reopened line whose rates are all equal — the switch only ever writes rates when the user turns it on and presses Apply, so it never changes saved figures by itself.
 - [ ] **Step 5: Indent / sample.** `addFromIndent` / `addFromSample`: a variant row whose parent is already a heading joins that group (placed after its last row, its value ticked); otherwise a new heading is made before it.
 - [ ] **Step 6: The rule comment.** At the "already on another row" refusal in `pickItemFor`, add: grouping on reopen, print and view relies on one fabric per PO.
-- [ ] **Step 7: Check** with a browser script: the Review Focus items 1, 3, 4 and 5 on the test copy, and that the saved `sortOrder` follows the screen. Type-check clean.
+- [ ] **Step 7: Check** with a browser script on the test copy: the Review Focus items 1, 3, 4 and 5; untick blocked for a received colour; untick asks for a colour with a quantity (Cancel keeps it, OK removes it); an old PO with 5% and 12% colours shows "Mixed" and saves both rates unchanged until the box is edited; "Same rate" is OFF on that PO; and the saved `sortOrder` follows the screen. Type-check clean.
 - [ ] **Step 8:** Commit `PO form: colour lines regroup on reopen; line note, tax and rate per line`.
 
 ### Task 4: Form layout
@@ -124,6 +129,6 @@
 
 ### Task 7: Live read-only check and finish
 
-- [ ] **Step 1:** Read-only script (`BEGIN READ ONLY`, credentials from the CGRN `.env`, outside the repo): find one live PO whose lines include variant items (else the newest PO), load its lines with `item.parentItemId` and parent code, run `printBlocks`, print the blocks. Expected: each fabric's rows in one block, numbered in first-row order; nothing written.
+- [ ] **Step 1:** Read-only script — **no saving or editing of any live PO** (owner): one `BEGIN READ ONLY` transaction, `SELECT`s only, ended with `ROLLBACK`; no browser against live; credentials from the CGRN `.env`, outside the repo. The script asserts it is read-only by trying `SELECT txid_current_if_assigned()` is null at the end. Find one live PO whose lines include variant items (else the newest PO), load its lines with `item.parentItemId` and parent code, run `printBlocks`, print the blocks. Expected: each fabric's rows in one block, numbered in first-row order; nothing written.
 - [ ] **Step 2:** Full type-check (web + api); re-run the Task 3 and Task 4 scripts.
 - [ ] **Step 3:** Report to the owner: what changed, screenshots, the live check result, and that the migration waits for "APPROVED FOR LIVE".
