@@ -149,7 +149,9 @@ function pendingOf(parentCode: string | null, parameters: Parameter[], add: Comb
     const vals = parameters.map((p) => lookup(p, combo[p.id]))
     if (vals.some((v) => !v)) continue
     seen.add(key)
-    out.push({ key, code: `${parentCode ?? '…'}/${vals.map((v) => v!.code).join('-')}`, values: Object.fromEntries(parameters.map((p, i) => [p.id, vals[i]])), combo })
+    // An item not saved yet has no code: its new variants show only their own part, WT or BK-18L (8 Dec 2026).
+    const own = vals.map((v) => v!.code).join('-')
+    out.push({ key, code: parentCode ? `${parentCode}/${own}` : own, values: Object.fromEntries(parameters.map((p, i) => [p.id, vals[i]])), combo })
   }
   return out
 }

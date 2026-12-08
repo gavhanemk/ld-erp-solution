@@ -3,7 +3,7 @@ import type { FormField } from '@/components/masters/MasterFormDialog'
 import { NextStyleCode } from '@/components/masters/NextStyleCode'
 import { StyleColourPicker } from '@/components/masters/StyleColourPicker'
 import { StyleFabricPicker } from '@/components/masters/StyleFabricPicker'
-import { StyleRoutingField } from '@/components/masters/StyleRoutingField'
+import { StyleRoutingField, routingValueOf } from '@/components/masters/StyleRoutingField'
 import { WashCarePicker } from '@/components/masters/WashCarePicker'
 
 /*
@@ -178,6 +178,12 @@ export const styleFormFields: FormField[] = [
     type: 'custom',
     section: 'Routing',
     nullWhenEmpty: true,
+    // The routing chosen, as before; on a new style, a routing made on its form goes with it
+    // as newRouting, saved with the style or not at all (8 Dec 2026).
+    sendMany: (v) => {
+      const { id, draft } = routingValueOf(v)
+      return { assignedRoutingId: id || null, ...(draft ? { newRouting: { ...draft.payload, forThisStyle: draft.forThisStyle } } : {}) }
+    },
     render: (p) => createElement(StyleRoutingField, p),
   },
 ]

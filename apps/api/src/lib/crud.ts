@@ -113,6 +113,8 @@ export interface CrudOptions {
   create?: (args: {
     data: Record<string, unknown>
     input: Record<string, unknown>
+    /** Who is saving: for what is made alongside (a style's routing) and its audit row. */
+    req: AuthRequest
     assertUnique: (db?: unknown) => Promise<void>
   }) => Promise<{ created: Record<string, any>; alsoMade?: Array<{ id: string; after: unknown }> }>
   /**
@@ -450,7 +452,7 @@ export function crudRouter(options: CrudOptions): Router {
       // The record and what comes with it in one go (an item and its variants); each audited.
       let made: Awaited<ReturnType<typeof create>>
       try {
-        made = await create({ data, input: parsed, assertUnique: (db) => assertUnique(data, undefined, undefined, db) })
+        made = await create({ data, input: parsed, req, assertUnique: (db) => assertUnique(data, undefined, undefined, db) })
       } catch (err) {
         onSaveError?.(err)
         throw err

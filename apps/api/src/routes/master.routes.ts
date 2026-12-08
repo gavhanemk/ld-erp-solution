@@ -6,7 +6,7 @@ import { z, ZodError } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { samplingEnabled } from '../lib/pilot'
 import { crudRouter, type DeleteUse } from '../lib/crud'
-import { nextBrandCode, nextMasterCode, nextStyleCode } from '../lib/masterCode'
+import { nextBrandCode, nextMasterCode, nextStyleCode, withGeneratedCode } from '../lib/masterCode'
 import { createRouting, deleteRouting, bomFabrics, fabricStock, routingInclude, updateRouting } from '../services/routing.service'
 import { similarRoutings } from '../services/routingSimilarity.service'
 import { styleOrderStages } from '../services/styleOrders.service'
@@ -1473,21 +1473,59 @@ router.get('/styles/routing-choices', requirePermission(MODULE, 'view'), async (
   res.json({ success: true, data: { own: own.map(choiceOf), shared: shared.map(choiceOf) } })
 })
 
+const styleInclude = {
+  sizeGroup: { select: { id: true, name: true } },
+  brand: { select: { id: true, name: true } },
+  fabricItem: { select: { id: true, code: true, name: true } },
+}
+
+/**
+ * A routing made on the New Style form (8 Dec 2026), sent with the style. It
+ * is saved with the style or not at all: nothing reaches Routing Masters until
+ * the style is saved. `forThisStyle`: for the style being made, whose id it
+ * takes once the style has one.
+ */
+const newStyleRoutingSchema = createRoutingSchema.innerType().extend({ forThisStyle: z.boolean().optional() })
+
 router.use(
   '/styles',
   crudRouter({
     model: 'style',
     module: MODULE,
     entityType: 'Style',
-    createSchema: createStyleSchema,
+    createSchema: createStyleSchema.extend({ newRouting: newStyleRoutingSchema.optional() }),
     updateSchema: updateStyleSchema,
     searchFields: ['name', 'code', 'season', 'category', 'fabricType'],
     sortableFields: ['name', 'code', 'createdAt', 'season'],
     defaultSort: { field: 'code', order: 'asc' },
-    include: {
-      sizeGroup: { select: { id: true, name: true } },
-      brand: { select: { id: true, name: true } },
-      fabricItem: { select: { id: true, code: true, name: true } },
+    include: styleInclude,
+    // A new style with a routing made on its form: both in one transaction, the
+    // routing for this style taking its id. Without one, saved as before.
+    create: async ({ data, req }) => {
+      const { newRouting, ...style } = data as Record<string, unknown> & { newRouting?: z.infer<typeof newStyleRoutingSchema> }
+      const save = (db: Prisma.TransactionClient | typeof prisma) => (withCode: Record<string, unknown>) =>
+        db.style.create({ data: withCode as Prisma.StyleUncheckedCreateInput, include: styleInclude })
+      // A code given (an import of existing styles) is kept; otherwise one is made, as before.
+      const withCode = <T,>(fn: (d: Record<string, unknown>) => Promise<T>) => (style.code ? fn(style) : withGeneratedCode('style', style, fn))
+      if (!newRouting) return { created: await withCode(save(prisma)) }
+      const { forThisStyle, ...routingData } = newRouting
+      const made = await withCode((withCode) =>
+        prisma.$transaction(async (tx) => {
+          const created = await save(tx)(withCode)
+          const { routing } = await createRouting(
+            tx,
+            {
+              ...routingData,
+              styleId: forThisStyle ? created.id : (routingData.styleId ?? null),
+              category: forThisStyle ? null : (routingData.category ?? null),
+            },
+            req.user!.id,
+          )
+          return { created, routing }
+        }, ROUTING_TX),
+      )
+      await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'Routing', entityId: made.routing.id, after: made.routing })
+      return { created: made.created }
     },
     // The brand picked decides the kind (LD Cotton Mills, VHAGAR, Custom),
     // which labels, prices and reports go by. A style must have one or the other.
