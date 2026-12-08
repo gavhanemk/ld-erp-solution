@@ -1,16 +1,16 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AlertCircle, Check, Plus } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
-import { NewValueBox } from '@/components/masters/VariantMatrix'
+import { ValuePicker } from '@/components/masters/VariantMatrix'
 import type { Value } from '@/components/masters/variantCombos'
 
 /**
  * A style's colours, picked from the Parameter Master's Colour list (2 Dec
- * 2026, the owner: one spelling everywhere) — the same chips as the New Item
- * form. The value stays a list of colour names (Style.colors), each the
- * master's spelling, kept in the master's order.
+ * 2026, the owner: one spelling everywhere) — the same searchable dropdown as
+ * the New Item form since 8 Dec 2026. The value stays a list of colour names
+ * (Style.colors), each the master's spelling, kept in the master's order.
  *
  *   - "+ New colour" adds one to the master on the spot and ticks it.
  *   - A colour the style had before the master (typed free text) shows ticked,
@@ -43,9 +43,7 @@ export function StyleColourPicker({
   const [data, setData] = useState<Data | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
-  const [adding, setAdding] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
-  const newButton = useRef<HTMLButtonElement>(null)
   const mayAdd = can('masters.parameters', 'create')
 
   useEffect(() => {
@@ -123,71 +121,30 @@ export function StyleColourPicker({
     }
   }
 
-  const count = list.length
+  const byId = new Map(master.map((v) => [v.id, v]))
   return (
-    <div className="border-border space-y-2 rounded-lg border p-3" data-style-colours>
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="text-muted-foreground text-xs font-semibold uppercase tracking-wide">From Masters → Parameters → Colour</p>
-        {mayAdd && !adding && (
-          <button
-            ref={newButton}
-            type="button"
-            className="btn-ghost text-primary h-6 gap-1 px-1.5 py-0 text-xs"
-            onClick={() => setAdding(true)}
-            title="Add a colour to Masters → Parameters and tick it here"
-          >
-            <Plus size={12} /> New colour
-          </button>
-        )}
-        <span className={`ml-auto text-xs tabular-nums ${count ? 'text-foreground' : 'text-muted-foreground'}`}>{count} ticked</span>
-      </div>
-      {adding && (
-        <NewValueBox
-          parameter={{ id: data.parameterId, code: 'COLOUR', name: 'Colour', values: master }}
-          note="Added to Masters → Parameters → Colour for every style and item, and ticked here."
-          onAdded={(v) => {
-            added(v)
-            setAdding(false)
-            requestAnimationFrame(() => newButton.current?.focus())
-          }}
-          onCancel={() => {
-            setAdding(false)
-            requestAnimationFrame(() => newButton.current?.focus())
-          }}
-        />
-      )}
-      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Colours">
-        {master.map((v) => {
-          const had = onStyle(v)
-          const on = Boolean(had)
-          const fixed = had ? itemFor(had).length > 0 : false
-          return (
-            <button
-              key={v.id}
-              type="button"
-              aria-pressed={on}
-              data-colour={v.name}
-              onClick={() => toggle(v)}
-              title={
-                fixed
-                  ? `${v.name} has a finished-goods item for this style, so it stays`
-                  : had && had !== v.name
-                    ? `Kept as “${had}” on this style; the master spells it ${v.name}`
-                    : `${v.name} (${v.code})`
-              }
-              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm transition-colors ${
-                on ? 'border-primary bg-primary/10 text-foreground' : 'border-border text-muted-foreground hover:border-primary/40'
-              }`}
-            >
-              {on && <Check size={12} className="text-primary" />}
-              {v.name}
-              <span className="text-muted-foreground font-mono text-[10px]">{v.code}</span>
-              {had && had !== v.name && <span className="text-muted-foreground text-[10px]">as “{had}”</span>}
-            </button>
-          )
-        })}
-        {master.length === 0 && <p className="text-muted-foreground text-sm">No colours in Masters → Parameters yet.</p>}
-      </div>
+    <div className="space-y-2" data-style-colours>
+      {/*
+       * One searchable dropdown, as on the New Item form (8 Dec 2026, the owner:
+       * the chips were a mess with many colours): picked ones as tags, the list
+       * filtered as you type, "+ New colour" at its foot.
+       */}
+      <ValuePicker
+        parameter={{ id: data.parameterId, code: 'COLOUR', name: 'Colour', values: master }}
+        values={master}
+        isTicked={(id) => Boolean(byId.get(id) && onStyle(byId.get(id)!))}
+        isMade={() => false}
+        onToggle={(id) => {
+          const v = byId.get(id)
+          if (v) toggle(v)
+        }}
+        readOnly={false}
+        mayAdd={mayAdd}
+        onAdded={added}
+        hideLabel
+        owner="style"
+      />
+      {master.length === 0 && <p className="text-muted-foreground text-sm">No colours in Masters → Parameters yet.</p>}
       {others.length > 0 && (
         <div className="space-y-1.5 border-t border-dashed pt-2" data-not-in-master>
           <p className="text-muted-foreground text-xs">Typed on this style before the Colours master — kept until you change them:</p>
@@ -230,7 +187,9 @@ export function StyleColourPicker({
           <AlertCircle size={13} className="text-muted-foreground shrink-0" /> {note}
         </p>
       )}
-      <p className="form-help mt-0">Tick each colour the style is made in. A finished-goods item is one style in one colour.</p>
+      <p className="form-help mt-0">
+        {list.length ? `${list.length} picked. ` : ''}Pick each colour the style is made in: type to search. A finished-goods item is one style in one colour.
+      </p>
     </div>
   )
 }
