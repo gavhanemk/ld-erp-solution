@@ -722,6 +722,20 @@ export function PurchaseOrderDialog({
    * added or removed while it is open and the index cannot go stale under it.
    */
   const [newItemFor, setNewItemFor] = useState<number | null>(null)
+  /** What was typed when "+ Add new item" was pressed: the new item's starting name or code. */
+  const [newItemSeed, setNewItemSeed] = useState<{ name?: string; code?: string }>({})
+  /**
+   * "+ Add new item" from a row's Item code or Item name list (8 Dec 2026, the
+   * owner): the new-item window over the order, saved to Masters → Items and
+   * picked on that row. Typed in the code box, text that looks like a code (no
+   * spaces; a digit or a dash) starts the code; anything else starts the name.
+   */
+  const openNewItem = (index: number, typed: string, from: 'code' | 'name') => {
+    const text = typed.trim()
+    const looksLikeCode = from === 'code' && text !== '' && !/\s/.test(text) && /[\d-]/.test(text)
+    setNewItemSeed(looksLikeCode ? { code: text.toUpperCase() } : text ? { name: text } : {})
+    setNewItemFor(index)
+  }
   const [warehouseId, setWarehouseId] = useState('')
   /// The date on the order. Asked for now, so a back-dated order lands in the
   /// right month rather than always taking today.
@@ -4621,6 +4635,8 @@ export function PurchaseOrderDialog({
                                 value={line.itemId || line.parentItemId || ''}
                                 onChange={(e) => pickItemFor(i, e.target.value)}
                                 aria-label={`${rowLabel(i)} item code`}
+                                onCreate={!line.itemId && !line.parentItemId && can('masters', 'create') ? (typed) => openNewItem(i, typed, 'code') : undefined}
+                                createNoun="item"
                               >
                                 <option value="">Item code</option>
                                 {choices.map((it) => (
@@ -4634,6 +4650,8 @@ export function PurchaseOrderDialog({
                                 value={line.itemId || line.parentItemId || ''}
                                 onChange={(e) => pickItemFor(i, e.target.value)}
                                 aria-label={`${rowLabel(i)} item`}
+                                onCreate={!line.itemId && !line.parentItemId && can('masters', 'create') ? (typed) => openNewItem(i, typed, 'name') : undefined}
+                                createNoun="item"
                               >
                                 <option value="">
                                   {choices.length === 0 ? 'Nothing matches' : 'Choose an item...'}
@@ -4643,7 +4661,6 @@ export function PurchaseOrderDialog({
                                     the row to show every name again. Adding a new item is offered
                                     only on an empty row: on a chosen one it would quietly replace
                                     the item, code and all. */}
-                                {!line.itemId && <option value={ADD_NEW}>+ Add a new item…</option>}
                                 {(line.itemId ? items.filter((it) => it.id === line.itemId) : line.parentItemId ? parentItems.filter((it) => it.id === line.parentItemId) : choices).map((it) => (
                                   <option key={it.id} value={it.id} data-sub={withShade(it.code, it)}>
                                     {it.name}
@@ -4987,6 +5004,8 @@ export function PurchaseOrderDialog({
                             value={line.itemId || line.parentItemId || ''}
                             onChange={(e) => pickItemFor(i, e.target.value)}
                             aria-label={`${rowLabel(i)} item code`}
+                            onCreate={!line.itemId && !line.parentItemId && can('masters', 'create') ? (typed) => openNewItem(i, typed, 'code') : undefined}
+                            createNoun="item"
                           >
                             <option value="">Code</option>
                             {choices.map((it) => (
@@ -5000,13 +5019,14 @@ export function PurchaseOrderDialog({
                             value={line.itemId || line.parentItemId || ''}
                             onChange={(e) => pickItemFor(i, e.target.value)}
                             aria-label={`${rowLabel(i)} item`}
+                            onCreate={!line.itemId && !line.parentItemId && can('masters', 'create') ? (typed) => openNewItem(i, typed, 'name') : undefined}
+                            createNoun="item"
                           >
                             <option value="">
                               {choices.length === 0 ? 'Nothing matches' : 'Choose an item...'}
                             </option>
                             {/* As on the desktop row: a chosen item stands alone, and a new
                                 item is offered only on an empty row. */}
-                            {!line.itemId && <option value={ADD_NEW}>+ Add a new item…</option>}
                             {(line.itemId ? items.filter((it) => it.id === line.itemId) : line.parentItemId ? parentItems.filter((it) => it.id === line.parentItemId) : choices).map((it) => (
                               <option key={it.id} value={it.id} data-sub={withShade(it.code, it)}>
                                 {it.name}
@@ -6268,6 +6288,8 @@ export function PurchaseOrderDialog({
           }))}
           categoryId={lines[newItemFor]?.categoryId}
           subcategoryId={lines[newItemFor]?.subcategoryId}
+          initialName={newItemSeed.name}
+          initialCode={newItemSeed.code}
           onClose={() => setNewItemFor(null)}
           onCreated={(created: NewItem) => {
             const index = newItemFor
