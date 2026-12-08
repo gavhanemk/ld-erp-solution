@@ -234,15 +234,14 @@ export function LotLineCard({
       </div>
 
       {n === 0 ? (
-        <p className="text-muted-foreground px-4 py-4 text-sm">
-          Enter how many {many} came in the <span className="text-foreground font-medium">Packages</span> column of line {no} above; a row for each opens here.
+        <p className="text-muted-foreground px-4 py-3 text-sm">
+          Enter the number of {many} in <span className="text-foreground font-medium">Packages</span> on line {no}.
         </p>
       ) : (
         <div className="space-y-2.5 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-muted-foreground">
-              {s.blank > 0 ? `${s.blank} ${packWord(packName, s.blank)} still without a quantity. ` : ''}
-              Together the {many} must come to the {fmt(received)} {unit} received.
+            <span className="text-amber-600 dark:text-amber-400">
+              {s.blank > 0 ? `${s.blank} ${packWord(packName, s.blank)} without a quantity` : ''}
             </span>
             <button
               type="button"

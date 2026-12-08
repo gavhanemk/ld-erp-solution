@@ -1769,11 +1769,6 @@ export function CustomerMaterialDialog({
                 {notice}
               </p>
             )}
-            <p className="text-muted-foreground mt-2.5 text-xs leading-relaxed">
-              An item with colours or sizes gets a row for each; a row left empty is not saved. Packages: how many rolls (or
-              boxes, packets) came and what in — Lot Configuration below then has a row for each to type its quantity. Rate on
-              challan is their value per unit, given once per item, for job-work papers — never our cost.
-            </p>
           </Section>
 
           <Section
@@ -1789,12 +1784,6 @@ export function CustomerMaterialDialog({
               )
             }
           >
-            <p className="text-muted-foreground mb-3 text-xs leading-relaxed">
-              A block for each line of Item Details, with a row for each package its Packages column gives. Type what each one
-              holds, in the item&apos;s own unit: together they must come to what was received before it is handed over for QC
-              (a draft can be saved half done). On the first save the receipt gets a lot, each material a lot under it, and each
-              package a key; they never change.
-            </p>
             {filled.length === 0 ? (
               <p className="text-muted-foreground border-border rounded-lg border border-dashed py-6 text-center text-sm">
                 Nothing entered yet. Fill in Item Details above.
