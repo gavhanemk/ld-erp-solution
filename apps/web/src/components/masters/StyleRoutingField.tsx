@@ -181,6 +181,8 @@ export function StyleRoutingField({
   // Its own routing is edited; a shared one is copied for it, the shared one left as it is.
   const editOwn = Boolean(styleId && view.own && can('masters', 'edit'))
   const customise = Boolean(styleId && !view.own && view.follows && can('masters', 'create'))
+  // A saved style with no routing of its own: one made here, saved straight to Routing Masters (8 Dec 2026).
+  const makeOwn = Boolean(styleId && !view.own && can('masters', 'create'))
   // A new style: a routing made here, saved with the style (8 Dec 2026).
   const makeHere = !styleId && can('masters', 'create')
   const shared = draft ? null : view.follows
@@ -203,7 +205,9 @@ export function StyleRoutingField({
           No routing yet{garment ? ` for ${garment}` : ''}.{' '}
           {makeHere
             ? 'Make one here for this style (it is saved with the style), or in Masters → Routings.'
-            : 'Make one in Masters → Routings ("Used for: A garment type"), or import them from Excel there.'}
+            : makeOwn
+              ? 'Make one here for this style, or one for its garment type in Masters → Routings.'
+              : 'Make one in Masters → Routings ("Used for: A garment type"), or import them from Excel there.'}
         </p>
       ) : null}
       {draft && (
@@ -277,16 +281,29 @@ export function StyleRoutingField({
           <button type="button" className="btn-secondary h-10 text-sm" disabled={opening} onClick={() => void openRouting(view.own!, true)} title={`Change ${view.own!.code}, made for this style`}>
             {opening ? <Loader2 size={14} className="animate-spin" /> : <Pencil size={14} />} Edit this style&apos;s routing
           </button>
-        ) : customise ? (
-          <button
-            type="button"
-            className="btn-secondary h-10 text-sm"
-            disabled={opening}
-            onClick={() => void openRouting(view.follows!.r, false)}
-            title={`A copy of ${view.follows!.r.code}'s steps, to change for this style alone; ${view.follows!.r.code} stays as it is`}
-          >
-            {opening ? <Loader2 size={14} className="animate-spin" /> : <Copy size={14} />} Customise for this style
-          </button>
+        ) : makeOwn ? (
+          <>
+            {customise && (
+              <button
+                type="button"
+                className="btn-secondary h-10 text-sm"
+                disabled={opening}
+                onClick={() => void openRouting(view.follows!.r, false)}
+                title={`A copy of ${view.follows!.r.code}'s steps, to change for this style alone; ${view.follows!.r.code} stays as it is`}
+              >
+                {opening ? <Loader2 size={14} className="animate-spin" /> : <Copy size={14} />} Customise for this style
+              </button>
+            )}
+            {/* The same routing form as Routing Masters, for this style; Create routing saves it there. */}
+            <button
+              type="button"
+              className="btn-secondary h-10 text-sm"
+              onClick={() => setRoutingForm({ record: null, preset: { styleId, from: null } })}
+              title="A routing of its own for this style, step by step, saved to Routing Masters"
+            >
+              <Plus size={14} /> {customise ? 'New routing' : 'Make a routing for this style'}
+            </button>
+          </>
         ) : makeHere ? (
           // A new style: a routing made here, kept on the form and saved with the style (8 Dec 2026).
           draft ? (

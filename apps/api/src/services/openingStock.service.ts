@@ -2222,7 +2222,7 @@ export async function garmentTemplate(
   categoryId?: string | null,
 ): Promise<{ template: GarmentTemplate; copiedFrom: string | null; hsnFrom: string } | { needCategory: true; categories: Array<{ id: string; name: string }> }> {
   const sibling = await prisma.item.findFirst({
-    where: { styleId: style.id, type: 'FINISHED_GOOD' },
+    where: { styleId: style.id, type: 'FINISHED_GOOD', variants: { none: {} } },
     orderBy: { createdAt: 'asc' },
     select: { code: true, categoryId: true, uomId: true, hsnCode: true, taxRateId: true, standardRate: true },
   })

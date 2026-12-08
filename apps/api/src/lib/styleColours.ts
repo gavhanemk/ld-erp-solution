@@ -176,6 +176,10 @@ export async function useMasterSpelling(colour: string, valueId: string) {
       }
       const b = await tx.bOM.updateMany({ where: { styleId: s.id, color: { equals: colour, mode: 'insensitive' }, NOT: { color: value.name } }, data: { color: value.name } })
       boms += b.count
+      // A BOM covering several colours (8 Dec 2026) lists the new spelling too.
+      for (const m of await tx.bOM.findMany({ where: { styleId: s.id, colors: { has: colour } }, select: { id: true, colors: true } })) {
+        await tx.bOM.update({ where: { id: m.id }, data: { colors: m.colors.map((c) => (c === colour ? value.name : c)) } })
+      }
     }
     return { colour, to: value.name, styles: styles.map((s) => s.code), items, boms }
   })

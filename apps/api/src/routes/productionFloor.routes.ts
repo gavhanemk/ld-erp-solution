@@ -434,7 +434,7 @@ router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req
   })
   // A direct order (stock or samples) has no order line: its finished item is the style's in that colour.
   const own = await prisma.item.findMany({
-    where: { type: 'FINISHED_GOOD', styleId: { in: lines.filter((l) => !l.soLine).map((l) => l.styleId) } },
+    where: { type: 'FINISHED_GOOD', variants: { none: {} }, styleId: { in: lines.filter((l) => !l.soLine).map((l) => l.styleId) } },
     select: { styleId: true, color: true, name: true, hsnCode: true, standardRate: true },
   })
   const itemOf = (l: (typeof lines)[number]) =>

@@ -24,6 +24,7 @@ import {
   parametersOfCategory,
   planExtension,
   resolveCombinations,
+  styleColourParameters,
   switchOf,
   tickedOf,
 } from './variants'
@@ -150,9 +151,37 @@ export async function itemBeforeSave(
   data: Record<string, unknown>,
   before?: Record<string, unknown>,
 ): Promise<{ data: Record<string, unknown>; onSaveError: (err: unknown) => void }> {
-  const { variantValues, variantCombinations, variantSwitch, variantExtend, ...rest } = data
+  const { variantValues, variantCombinations, variantSwitch, variantExtend, variantColours, ...rest } = data
+  /*
+   * A finished good is its style, one item, its colours its variants (8 Dec
+   * 2026): made with the colours ticked on its form, or one that has them
+   * already. It has no colour of its own; each colour is checked here, so a
+   * refusal leaves nothing saved.
+   */
+  const colours = coloursOf(variantColours)
+  const fgParent =
+    colours.length > 0 ||
+    (before?.type === 'FINISHED_GOOD' && !before?.color && !before?.parentItemId && !!before?.id && (await prisma.item.count({ where: { parentItemId: String(before.id) } })) > 0)
   // "Sticker package" picked from Units of Measure: its kind follows from the unit's name.
-  const out = await itemRules(packUnitOnSave(rest, before), before)
+  const out = await itemRules(packUnitOnSave(rest, before), before, { fgParent })
+  if (colours.length) {
+    if (String(out.data.type ?? before?.type ?? '') !== 'FINISHED_GOOD') throw new AppError("A style's colours are for a finished good. File the item under Finished Goods.", 400, 'COLOURS_NOT_FG')
+    if (before?.parentItemId) throw new AppError('A variant has no variants of its own: its colours are set on its item.', 400, 'VARIANT_OF_VARIANT')
+    /*
+     * One made the old way, the style in one colour, given more of the
+     * style's colours on Edit (8 Dec 2026, the owner: use the item already
+     * made): it becomes the style's item, its own colour a variant too — only
+     * while nothing is booked against it as itself, which would be left on no
+     * colour. Checked now, so a refusal leaves it as it was.
+     */
+    if (before?.color) {
+      await assertCanBecomeParent(prisma, { id: String(before.id), code: String(before.code) })
+      await fgColourValues(String(out.data.styleId), withOwnColour(String(before.color), colours), String(before.id))
+    } else {
+      await fgColourValues(String(out.data.styleId), colours, before?.id ? String(before.id) : undefined)
+    }
+    return { ...out, data: { ...out.data, color: null } }
+  }
   const ticked = tickedOf(variantValues)
   // The cells ticked on the colour × size matrix (2 Dec 2026): exactly those are made.
   const combos = combinationsOf(variantCombinations)
@@ -227,6 +256,8 @@ export async function itemBeforeSave(
 async function itemRules(
   data: Record<string, unknown>,
   before?: Record<string, unknown>,
+  /** The style's one finished-goods item with its colours as variants (8 Dec 2026): no colour of its own. */
+  opts: { fgParent?: boolean } = {},
 ): Promise<{ data: Record<string, unknown>; onSaveError: (err: unknown) => void }> {
   data = await departmentFromCategory(data, before)
   data = await typeFromCategory(data, before)
@@ -281,6 +312,7 @@ async function itemRules(
     (data.styleId !== undefined ? data.styleId : before?.styleId) as string | null | undefined,
     (data.color !== undefined ? data.color : before?.color) as string | null | undefined,
     before?.id as string | undefined,
+    { asParent: opts.fgParent },
   )
   return {
     data: { ...data, styleId: checked.styleId, color: checked.color },
@@ -314,6 +346,60 @@ export function itemUniqueScope(data: Record<string, unknown>, before?: Record<s
     color: color ? { equals: color, mode: 'insensitive' } : null,
     size: size ? { equals: size, mode: 'insensitive' } : null,
   }
+}
+
+/** An item's own colour first, then the ones ticked, each once: one made the old way becoming the style's item. */
+export function withOwnColour(own: string, colours: string[]): string[] {
+  return [own, ...colours.filter((c) => c.trim().toLowerCase() !== own.trim().toLowerCase())]
+}
+
+/** A finished good's colours ticked on its form (8 Dec 2026), as sent: blanks and repeats left out. */
+export function coloursOf(sent: unknown): string[] {
+  if (!Array.isArray(sent)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const c of sent) {
+    const name = String(c ?? '').trim()
+    if (!name || seen.has(name.toLowerCase())) continue
+    seen.add(name.toLowerCase())
+    out.push(name)
+  }
+  return out
+}
+
+/**
+ * The colours ticked for a style's finished-goods item, as the Colour values
+ * its variants are made of (8 Dec 2026): each one the style's own and in the
+ * Colours master, and none already with a finished-goods item of its own (one
+ * made the old way, a style in one colour), which stays as it is. Returns what
+ * makeVariants takes: { [Colour parameter id]: value ids }.
+ */
+export async function fgColourValues(styleId: string, colours: string[], parentId?: string): Promise<Record<string, string[]>> {
+  const [param] = await styleColourParameters(prisma, styleId)
+  if (!param) throw new AppError('There is no Colour list in Masters → Parameters.', 400, 'NO_PARAMETERS')
+  const ids: string[] = []
+  for (const c of colours) {
+    const v = param.values.find((x) => x.name.trim().toLowerCase() === c.toLowerCase())
+    if (!v) throw new AppError(`${c} is not one of the style's colours in Masters → Parameters → Colour. Pick the style's colours on the style first.`, 400, 'COLOUR_NOT_ON_STYLE')
+    ids.push(v.id)
+  }
+  const own = await prisma.item.findMany({
+    where: {
+      styleId,
+      OR: colours.map((c) => ({ color: { equals: c, mode: 'insensitive' as const } })),
+      // Not the item itself (one made the old way, becoming the style's item), nor its own variants.
+      ...(parentId ? { id: { not: parentId }, AND: [{ OR: [{ parentItemId: null }, { parentItemId: { not: parentId } }] }] } : {}),
+    },
+    select: { code: true, color: true },
+  })
+  if (own.length) {
+    throw new AppError(
+      `${own.map((i) => `${i.color} (${i.code})`).join(', ')} already ${own.length === 1 ? 'has its own finished-goods item' : 'have their own finished-goods items'} for this style. Untick ${own.length === 1 ? 'it' : 'them'} here.`,
+      409,
+      'COLOUR_HAS_ITEM',
+    )
+  }
+  return { [param.id]: ids }
 }
 
 /**
@@ -370,6 +456,15 @@ export async function itemAfterSave(saved: Record<string, any>, input: Record<st
   if (before && saved.name !== before.name && !saved.parentItemId) await followParentName(prisma, String(saved.id), String(saved.name))
   // A fabric renamed is renamed on the styles made of it (styles.fabricType keeps its name for display).
   if (before && saved.name !== before.name) await prisma.style.updateMany({ where: { fabricItemId: String(saved.id) }, data: { fabricType: String(saved.name) } })
+  // A finished good given more of its style's colours on Edit (8 Dec 2026): a variant each, made together.
+  // One made the old way (the style in one colour) became the style's item: its own colour is a variant too.
+  const colours = before?.color && !before?.parentItemId ? withOwnColour(String(before.color), coloursOf(input.variantColours)) : coloursOf(input.variantColours)
+  if (before && coloursOf(input.variantColours).length && saved.type === 'FINISHED_GOOD' && !saved.parentItemId) {
+    const values = await fgColourValues(String(saved.styleId), colours, String(saved.id))
+    const out = await prisma.$transaction((tx) => makeVariantsIn(tx, String(saved.id), values), { timeout: 60_000, maxWait: 15_000 })
+    for (const v of out.made) await writeAuditLog(req, { module: 'masters', action: 'CREATE', entityType: 'Item', entityId: v.id, after: { ...v, parentItemId: String(saved.id) } })
+    return
+  }
   const ticked = tickedOf(input.variantValues)
   const combos = combinationsOf(input.variantCombinations)
   const sw = switchOf(input.variantSwitch)

@@ -3,6 +3,7 @@ import { offeredStock, offeringStore } from './availability.service'
 import { qtyPlaces, roundUpToPlaces } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE } from '../lib/fabric'
+import { bomColourless, bomCovers } from '../lib/bomColours'
 import { netSizeChanges } from './sizeChanges.service'
 
 type Db = PrismaClient | Prisma.TransactionClient
@@ -21,11 +22,11 @@ export const PLANNABLE_ORDER_STATUSES = ['CONFIRMED', 'IN_PRODUCTION', 'PARTIALL
 export async function findBom(db: Db, styleId: string, color: string | null) {
   const boms = await db.bOM.findMany({
     where: { styleId, status: 'APPROVED', isActive: true },
-    select: { id: true, version: true, color: true, approvedAt: true },
+    select: { id: true, version: true, color: true, colors: true, approvedAt: true },
     orderBy: [{ approvedAt: 'desc' }, { createdAt: 'desc' }],
   })
-  const wanted = color?.trim().toLowerCase()
-  return (wanted ? boms.find((b) => b.color?.trim().toLowerCase() === wanted) : undefined) ?? boms.find((b) => !b.color?.trim()) ?? null
+  // A BOM may cover several colours (8 Dec 2026): any of them is that colour's.
+  return (color?.trim() ? boms.find((b) => bomCovers(b, color)) : undefined) ?? boms.find((b) => bomColourless(b)) ?? null
 }
 
 /**

@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, CircleCheck, GripVertical, Info, ListOrdered, Loader2, Lock, Plus, Route, Save, Scissors, Trash2, Truck } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, Copy, GripVertical, Info, ListOrdered, Loader2, Lock, Plus, Route, Save, Scissors, StickyNote, Trash2 } from 'lucide-react'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -454,6 +454,9 @@ export function RoutingFormDialog({
     }
     return [...byKey.values()].sort((a, b) => a.localeCompare(b))
   }, [garmentNames, styles, category])
+  // Every hook above the early return below: a window kept mounted while shut (Routing
+  // Masters) must call the same hooks shut and open, or React stops it (8 Dec 2026).
+  const [marking, setMarking] = useState(false)
 
   if (!open) return null
 
@@ -585,7 +588,6 @@ export function RoutingFormDialog({
                 ? ': put the cutting process first, and set its Kind to Cutting in Masters → Processes.'
                 : ': ask whoever looks after the masters to set the cutting process’s Kind to Cutting in Masters → Processes.'
         }`
-  const [marking, setMarking] = useState(false)
   const markCutting = async (o: Operation) => {
     setMarking(true)
     setError(null)
@@ -785,6 +787,8 @@ export function RoutingFormDialog({
       }
       width="max-w-7xl"
       layer={layer}
+      // One place to save: the footer (8 Dec 2026).
+      primaryInHeader={false}
       primary={
         <button
           type="button"
@@ -801,7 +805,20 @@ export function RoutingFormDialog({
           Cancel
         </button>
       }
-      footerNote={blocker ? <span className="warn-text">{blocker}</span> : `${rows.length} ${rows.length === 1 ? 'step' : 'steps'} · ${draft ? 'saved with the style' : isEdit ? 'changes apply to future orders' : 'saves as a new, independent routing'}`}
+      // "Offered on new orders" on the left, as Active is on the other forms, then what is missing or what Save does.
+      footerNote={
+        <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <label className="text-foreground flex cursor-pointer select-none items-center gap-2 text-sm" title="Untick to stop using it; orders that have its steps keep them.">
+            <input type="checkbox" className="accent-primary h-4 w-4" checked={isActive} onChange={(e) => setIsActive(e.target.checked)} />
+            Offered on new orders
+          </label>
+          {blocker ? (
+            <span className="warn-text">{blocker}</span>
+          ) : (
+            <span>{draft ? 'Saved with the style' : isEdit ? 'Changes apply to future orders' : 'Saves as a new, independent routing'}</span>
+          )}
+        </span>
+      }
       error={error}
       onClose={onClose}
       busy={saving}
@@ -818,6 +835,7 @@ export function RoutingFormDialog({
         excludeId={isEdit ? record?.id : source?.id}
         source={source} editing={isEdit} disabled={saving} allowCopy={mayAdd}
         onCopy={copyRouting}
+        bar={false}
       />
       {isEdit && record?.copiedFrom && <p className="text-muted-foreground text-xs">Created from {record.copiedFrom.code} · v{record.copiedFrom.version} · {record.copiedFrom.name}</p>}
       {isEdit && record?.isLocked && (
@@ -826,9 +844,26 @@ export function RoutingFormDialog({
         </p>
       )}
 
-      <Section icon={Route} title="What it is for">
-        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-6">
-          <label className="block lg:col-span-2" data-routing-missing={missing.name}>
+      <Section
+        icon={Route}
+        title="What it is for"
+        // Starting from another routing: in this header, where the strip above it used to be (8 Dec 2026).
+        actions={
+          <div className="flex items-center gap-2">
+            {source?.code && (
+              <span className="text-muted-foreground hidden text-xs sm:inline">
+                Copied from <span className="text-foreground font-medium">{source.code}</span> · v{source.version}
+              </span>
+            )}
+            <button type="button" className="btn-secondary h-8 px-3 text-xs" disabled={saving || !mayAdd} onClick={() => reuseRef.current?.browse()}>
+              <Copy size={13} /> {source?.code ? 'Choose another routing' : 'Create from Existing Routing'}
+            </button>
+          </div>
+        }
+      >
+        {/* Name, what it is for and the fabric on one row on a wide screen, two by two on a narrow one. */}
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="block" data-routing-missing={missing.name}>
             <span className="form-label">
               Name <Req />
             </span>
@@ -842,9 +877,9 @@ export function RoutingFormDialog({
             />
             {missing.name && <Missing>Give the routing a name.</Missing>}
           </label>
-          <div className="lg:col-span-2">
+          <div>
             <span className="form-label">Used for</span>
-            <div className="border-border bg-field flex rounded-lg border p-0.5" role="radiogroup" aria-label="Which styles it is for">
+            <div className="border-border bg-field flex h-[2.625rem] rounded-lg border p-0.5" role="radiogroup" aria-label="Which styles it is for">
               {APPLIES.map((a) => (
                 <button
                   key={a.value}
@@ -852,14 +887,14 @@ export function RoutingFormDialog({
                   role="radio"
                   aria-checked={applies === a.value}
                   onClick={() => setApplies(a.value)}
-                  className={cn('flex-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors', applies === a.value ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}
+                  className={cn('flex-1 whitespace-nowrap rounded-md px-1.5 py-1.5 text-xs font-medium transition-colors', applies === a.value ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}
                 >
                   {a.label}
                 </button>
               ))}
             </div>
           </div>
-          <div className="lg:col-span-2">
+          <div>
             {applies === 'STYLE' && draft && (
               // The style being made on the form underneath: it has no id until it is saved.
               <div className="block">
@@ -933,7 +968,7 @@ export function RoutingFormDialog({
             )}
             {applies === 'ANY' && <p className="text-muted-foreground pt-6 text-xs">Followed by any style that has no routing of its own and none for its garment type.</p>}
           </div>
-          <div className="lg:col-span-3">
+          <div>
           <label className="block">
             <span className="form-label">Fabric (optional)</span>
             <SmartSelect
@@ -990,57 +1025,26 @@ export function RoutingFormDialog({
             </p>
           )}
           </div>
-          <label className="border-border bg-card flex cursor-pointer items-start gap-2.5 self-end rounded-lg border px-3 py-2 text-sm lg:col-span-3">
-            <input type="checkbox" className="accent-primary mt-0.5 h-4 w-4" checked={isActive} onChange={(e) => setIsActive(e.target.checked)} />
-            <span>
-              <span className="text-foreground block font-medium">Offered on new orders</span>
-              <span className="text-muted-foreground text-xs">Untick to stop using it; orders that have its steps keep them.</span>
-            </span>
-          </label>
         </div>
       </Section>
 
       <Section
         icon={ListOrdered}
         title="Steps, in the order the garment moves"
+        // How many steps and what they add up to, in the header (8 Dec 2026): "3 steps · 18 min/pc".
         actions={
-          <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={addStep}>
-            <Plus size={13} /> Blank step
-          </button>
+          <div className="flex items-center gap-3">
+            <span className="text-muted-foreground text-xs tabular-nums">
+              {rows.length} {rows.length === 1 ? 'step' : 'steps'}
+              {minutes > 0 ? ` · ${figure(minutes)} min/pc` : ''}
+              {outside ? ` · ${outside} outside` : ''}
+            </span>
+            <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={addStep}>
+              <Plus size={13} /> Blank step
+            </button>
+          </div>
         }
       >
-        {/* The whole route in one line, and what it adds up to. */}
-        <div className="border-border bg-secondary/40 mb-3 rounded-lg border px-3 py-2.5">
-          <ol className="flex flex-wrap items-center gap-x-1 gap-y-1.5 text-sm" aria-label="The route">
-            {rows.map((r, i) => {
-              const o = opById.get(r.operationId)
-              return (
-                <li key={r.key} className="flex items-center gap-1">
-                  {i > 0 && <ChevronRight size={14} className="text-muted-foreground shrink-0" aria-hidden />}
-                  <button
-                    type="button"
-                    onClick={() => setOpenKey(openKey === r.key ? null : r.key)}
-                    className={cn(
-                      'flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors',
-                      !o ? 'border-amber-500/50 text-amber-700 border-dashed' : o.inactive ? 'border-red-500/40 text-red-600' : 'border-border bg-card text-foreground hover:border-primary/50',
-                    )}
-                    title={o ? `${o.name}${r.execution === 'OUTSOURCED' ? ', at an outside unit' : ''}` : 'No process picked yet'}
-                  >
-                    <span className="text-primary font-mono">{i + 1}</span>
-                    {o?.name ?? 'Pick a process'}
-                    {r.execution === 'OUTSOURCED' && <Truck size={12} className="text-muted-foreground" aria-label="outside unit" />}
-                    {(r.isQcStep || o?.kind === 'QC') && <CircleCheck size={12} className="text-primary" aria-label="a check" />}
-                  </button>
-                </li>
-              )
-            })}
-          </ol>
-          <p className="text-muted-foreground mt-2 text-xs">
-            {rows.length} {rows.length === 1 ? 'step' : 'steps'}
-            {minutes > 0 ? ` · ${figure(minutes)} standard minutes a piece` : ''}
-            {outside ? ` · ${outside} at an outside unit` : ''}
-          </p>
-        </div>
 
         {/* The headings, on a wide screen; on a narrow one each box carries its own. */}
         <div className={cn('text-muted-foreground hidden gap-2 px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide lg:grid', COLS)}>
@@ -1304,8 +1308,11 @@ export function RoutingFormDialog({
 
         {/* Processes not yet on the route, one press each. */}
         {notOnRoute.length > 0 && (
-          <div className="mt-3">
-            <p className="text-muted-foreground mb-1.5 text-xs">Add a process — it goes where the Routing Masters&apos; order puts it; move it if this style differs:</p>
+          <div className="border-border mt-3 border-t pt-3">
+            <p className="mb-1.5 text-xs">
+              <span className="text-foreground font-semibold">Add a process</span>
+              <span className="text-muted-foreground"> · it goes where the Routing Masters&apos; order puts it; move it if this style differs</span>
+            </p>
             <div className="flex flex-wrap gap-1.5">
               {notOnRoute.map((op) => (
                 <button
@@ -1322,24 +1329,27 @@ export function RoutingFormDialog({
           </div>
         )}
 
+        {/* What needs a look, as a notice under the steps (8 Dec 2026). */}
         {offRoute.length > 0 && (
-          <p className="mt-2 flex items-start gap-1.5 text-xs text-red-600">
-            <Info size={13} className="mt-px shrink-0" />
-            {offRoute.map((r) => opById.get(r.operationId)?.name).join(', ')} {offRoute.length === 1 ? 'is' : 'are'} switched off in the Routing Masters. Take{' '}
-            {offRoute.length === 1 ? 'it' : 'them'} off the route, or pick another process.
+          <p className="mt-3 flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-600">
+            <Info size={14} className="mt-px shrink-0" />
+            <span>
+              {offRoute.map((r) => opById.get(r.operationId)?.name).join(', ')} {offRoute.length === 1 ? 'is' : 'are'} switched off in the Routing Masters. Take{' '}
+              {offRoute.length === 1 ? 'it' : 'them'} off the route, or pick another process.
+            </span>
           </p>
         )}
         {noCheck && (
-          <p className="warn-text mt-2 flex items-start gap-1.5 text-xs">
-            <Info size={13} className="mt-px shrink-0" /> There is no check on this route, so pieces reach finished goods without one.
+          <p className="warn-text mt-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs">
+            <Info size={14} className="mt-px shrink-0" /> There is no check on this route, so pieces reach finished goods without one.
           </p>
         )}
       </Section>
 
-      <label className="block">
-        <span className="form-label">Notes</span>
-        <textarea className="form-input" rows={2} value={notes} maxLength={500} onChange={(e) => setNotes(e.target.value)} />
-      </label>
+      {/* Notes in a section of its own, as on the other forms (8 Dec 2026). */}
+      <Section icon={StickyNote} title="Notes">
+        <textarea className="form-input" rows={2} value={notes} maxLength={500} onChange={(e) => setNotes(e.target.value)} aria-label="Notes" placeholder="Anything the floor should know about this routing" />
+      </Section>
 
       {adding?.kind === 'style' && (
         <MasterFormDialog<StyleOption & { id: string }>

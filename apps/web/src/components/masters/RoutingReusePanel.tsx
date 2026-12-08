@@ -10,6 +10,8 @@ import type { Routing, RoutingStep } from './RoutingFormDialog'
 type Comparison = ReturnType<typeof compareRoutings>
 type Match = { routing: Routing; comparison: Comparison | null; kind: string }
 export interface RoutingReuseHandle {
+  /** Opens the list of routings to start from: the form's own "Create from Existing Routing" button (8 Dec 2026). */
+  browse: () => void
   checkBeforeSave: (proceed: () => void) => Promise<void>
 }
 interface Props {
@@ -25,9 +27,11 @@ interface Props {
   disabled: boolean
   allowCopy: boolean
   onCopy: (routing: Routing) => void
+  /** Its own "Reuse a routing" strip; left out where the form puts the button in a section header. */
+  bar?: boolean
 }
 export const RoutingReusePanel = forwardRef<RoutingReuseHandle, Props>(function RoutingReusePanel(
-  { current, revision, excludeId, source, editing, disabled, allowCopy, onCopy },
+  { current, revision, excludeId, source, editing, disabled, allowCopy, onCopy, bar = true },
   ref
 ) {
   const panel = useRef<HTMLElement>(null)
@@ -128,6 +132,7 @@ export const RoutingReusePanel = forwardRef<RoutingReuseHandle, Props>(function 
     }
   }, [browse, browseMode, query, page])
   useImperativeHandle(ref, () => ({
+    browse: () => openBrowser(),
     checkBeforeSave: async (proceed) => {
       if (inFlight.current) return
       if (reviewed.current === saveFingerprint) {
@@ -192,6 +197,7 @@ export const RoutingReusePanel = forwardRef<RoutingReuseHandle, Props>(function 
   }
   return (
     <section ref={panel} className="space-y-2">
+      {bar && (
       <div className="border-border bg-card flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5">
         <div className="flex min-w-0 items-center gap-2 text-xs">
           <Copy size={14} className="text-primary shrink-0" />
@@ -213,6 +219,7 @@ export const RoutingReusePanel = forwardRef<RoutingReuseHandle, Props>(function 
           <ChevronRight size={14} />
         </button>
       </div>
+      )}
       {checking && (
         <p role="status" className="text-muted-foreground flex items-center gap-2 px-1 text-xs">
           <Loader2 size={13} className="animate-spin" />

@@ -767,6 +767,8 @@ export function ValuePicker({
   readOnly,
   mayAdd,
   onAdded,
+  hideLabel = false,
+  owner = 'item',
 }: {
   parameter: Parameter
   values: Value[]
@@ -776,6 +778,10 @@ export function ValuePicker({
   readOnly: boolean
   mayAdd: boolean
   onAdded: (v: Value) => void
+  /** The form gives the field its own label (the Style form's Colours, 8 Dec 2026). */
+  hideLabel?: boolean
+  /** What the values are picked for, in the remove button's words. */
+  owner?: 'item' | 'style'
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -800,7 +806,7 @@ export function ValuePicker({
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
     <div className="relative">
-      <p className="form-label">{parameter.name}s</p>
+      {!hideLabel && <p className="form-label">{parameter.name}s</p>}
       <Popover.Anchor asChild>
       <div
         ref={box}
@@ -828,7 +834,7 @@ export function ValuePicker({
               <button
                 type="button"
                 aria-label={`Remove ${v.name}`}
-                title={isMade(v.id) ? `Untick ${v.name}: its variants are switched off when you save` : `Remove ${v.name} from this item`}
+                title={isMade(v.id) ? `Untick ${v.name}: its variants are switched off when you save` : `Remove ${v.name} from this ${owner}`}
                 className="text-muted-foreground hover:text-foreground"
                 onClick={(e) => {
                   e.stopPropagation()

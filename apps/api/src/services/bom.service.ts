@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE } from '../lib/fabric'
+import { bomForAnyColour } from '../lib/bomColours'
 
 /**
  * A BOM's arithmetic and its version guard, shared by Masters → BOMs and by a
@@ -15,7 +16,7 @@ type Db = PrismaClient | Prisma.TransactionClient
  * version it has (1.0, 2.0 …), 1.0 when it has none.
  */
 export async function nextBomVersion(db: Db, styleId: string, color: string | null) {
-  const rows = await db.bOM.findMany({ where: { styleId, color }, select: { version: true } })
+  const rows = await db.bOM.findMany({ where: { styleId, ...(color ? bomForAnyColour([color]) : { color: null }) }, select: { version: true } })
   return nextVersionAfter(rows.map((r) => r.version))
 }
 export function nextVersionAfter(versions: string[]) {
@@ -258,16 +259,19 @@ export function rethrowVersionClash(
 export async function assertVersionFree(
   db: Db,
   styleId: string,
-  color: string | null | undefined,
+  /** Its colour, or every colour of a BOM that covers several (8 Dec 2026). */
+  colour: string | string[] | null | undefined,
   version: string,
   styleCode: string,
   excludeId?: string,
   typed = true,
 ): Promise<void> {
+  const colours = (Array.isArray(colour) ? colour : [colour]).filter((c): c is string => Boolean(c?.trim()))
+  const color = colours[0] ?? null
   const clash = await db.bOM.findFirst({
     where: {
       styleId,
-      color: color || null,
+      ...(colours.length ? bomForAnyColour(colours) : { color: null }),
       version,
       ...(excludeId ? { id: { not: excludeId } } : {}),
     },

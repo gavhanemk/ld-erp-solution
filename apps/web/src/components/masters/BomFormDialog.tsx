@@ -101,8 +101,10 @@ export interface Bom {
   copiedFrom?: { id: string; version: string; color: string | null; style: { code: string; name: string } } | null
   id: string
   styleId: string
-  /** One BOM per colour. Blank only on BOMs made before colour was recorded. */
+  /** Its first colour. Blank only on BOMs made before colour was recorded. */
   color: string | null
+  /** Every colour it is for (8 Dec 2026: one BOM for several colours). */
+  colors?: string[]
   version: string
   status: string
   isActive: boolean
@@ -151,6 +153,18 @@ interface ItemOption extends ShadeFields {
   standardRate?: string | number | null
   uom?: { symbol: string } | null
   category?: { id?: string; name: string; parentId?: string | null; parent?: { id: string; name: string } | null } | null
+  /** The process that normally uses this item, from the Items master. */
+  departmentId?: string | null
+}
+
+/** A category from Masters → Item Categories; a main category's group says which tab of Items it is. */
+interface CategoryOption {
+  id: string
+  name: string
+  parentId: string | null
+  itemGroup?: string
+  /** The process that uses what is filed here (Fabric → Cutting), set on the category. */
+  departmentId?: string | null
 }
 
 // A BOM says what goes into one piece, so it offers everything except a
@@ -388,6 +402,8 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
 
   const [styles, setStyles] = useState<StyleOption[]>([])
   const [items, setItems] = useState<ItemOption[]>([])
+  // Masters → Item Categories: every sub-category is offered, not only those that already have items.
+  const [categories, setCategories] = useState<CategoryOption[]>([])
   /**
    * A new item being made from a component line's dropdown, in the Items
    * master's own form over this one. Saved, it is in Masters → Items like any
@@ -422,7 +438,16 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
   }, [step])
 
   const [styleId, setStyleId] = useState('')
-  const [color, setColor] = useState('')
+  /*
+   * Every colour of the style this BOM is for, ticked (8 Dec 2026, the owner:
+   * one BOM for all of them, not a BOM per colour). The first is its colour,
+   * which the rest of this form goes by as before.
+   */
+  const [colours, setColours] = useState<string[]>([])
+  const color = colours[0] ?? ''
+  const setColor = (c: string) => setColours(c ? [c] : [])
+  // The style whose colours a new BOM was started with, all ticked: once per style picked.
+  const defaultedFor = useRef('')
   const [notes, setNotes] = useState('')
   const [lines, setLines] = useState<EditLine[]>([emptyLine()])
   // The line a row's + button just added, which takes the cursor.
@@ -468,7 +493,9 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     setCurrent(record ?? null)
     setStep(canCost ? startStep : 1)
     setStyleId(record?.styleId ?? '')
-    setColor(record?.color ?? '')
+    // Its colours, the first first; a BOM from before has its one colour.
+    setColours(record ? [...new Set([record.color ?? '', ...(record.colors ?? [])].filter((c) => c.trim()))] : [])
+    defaultedFor.current = ''
     setNotes(record?.notes ?? '')
     setAddedKey(null)
     const startLines: EditLine[] = record?.lines?.length
@@ -521,12 +548,17 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
       masterResource<ProcessOption>('operations')
         .list({ limit: 300, active: true, sort: 'sortOrder', order: 'asc' })
         .catch(() => ({ data: [] as ProcessOption[] })),
+      // Failing to load these costs only the empty sub-categories: the ones with items still show.
+      fetchEveryPage<CategoryOption>((page) => `/masters/item-categories?limit=200&active=true&page=${page}`)
+        .then((r) => r.rows)
+        .catch(() => [] as CategoryOption[]),
     ])
-      .then(([s, i, d, o]) => {
+      .then(([s, i, d, o, c]) => {
         setStyles((s as Paginated<StyleOption>).data)
         setItems((i as Paginated<ItemOption>).data)
         setDepartments((d as Paginated<DepartmentOption>).data)
         setProcesses((o as Paginated<ProcessOption>).data)
+        setCategories(c)
       })
       .catch(() => setError('Could not load styles, items and departments.'))
 
@@ -591,26 +623,66 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     return map
   }, [items, record])
 
+  /**
+   * An expense head (Masters → Expense Heads) is not a material: a BOM's
+   * labour and overheads are on its Costing step (8 Dec 2026, the owner). Left
+   * out of the categories and the items offered, as the purchase order does;
+   * one already on a line stays there.
+   */
+  const isExpense = (it: ItemOption | undefined) => /expense/i.test(it?.category?.parent?.name ?? it?.category?.name ?? '')
   const itemOptions = useMemo(
-    () => [...itemsById.values()].sort((a, b) => a.code.localeCompare(b.code)),
-    [itemsById],
+    () => [...itemsById.values()].filter((i) => !isExpense(i) || lines.some((l) => l.componentItemId === i.id)).sort((a, b) => a.code.localeCompare(b.code)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [itemsById, lines],
   )
 
-  /** The main categories that have items, by name. */
+  /**
+   * The main categories, by name: Raw Materials from Masters → Item Categories
+   * (8 Dec 2026, the owner: not Semi-Finished Goods), and the one an item
+   * already on a line sits under. Without the master, those that have items
+   * (no expense heads).
+   */
   const mainCategories = useMemo(() => {
     const m = new Map<string, string>()
-    for (const it of items) {
-      const c = it.category
-      if (!c?.id) continue
+    for (const c of categories) if (!c.parentId && c.itemGroup === 'RAW_MATERIALS') m.set(c.id, c.name)
+    const held = categories.length ? lines.map((l) => itemsById.get(l.componentItemId)) : items
+    for (const it of held) {
+      const c = it?.category
+      if (!c?.id || isExpense(it)) continue
       if (c.parent) m.set(c.parent.id, c.parent.name)
       else if (!c.parentId) m.set(c.id, c.name)
     }
     return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
-  }, [items])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, categories, lines, itemsById])
 
-  /** A main category's sub-categories that have items. */
+  /** Raw Materials: what a new line starts in. */
+  const rawMaterialsId = categories.find((c) => !c.parentId && c.itemGroup === 'RAW_MATERIALS')?.id ?? ''
+
+  /**
+   * The process a line's material goes to: the item's own, else its
+   * sub-category's, else its category's (set in Masters → Items / Item Categories).
+   */
+  const processFor = (l: Pick<EditLine, 'categoryId' | 'subCategoryId' | 'componentItemId'>) => {
+    const dept = (id: string) => (id ? categories.find((c) => c.id === id)?.departmentId ?? '' : '')
+    return itemsById.get(l.componentItemId)?.departmentId || dept(l.subCategoryId) || dept(l.categoryId)
+  }
+
+  /**
+   * A change to a line's category, sub-category or item, with its process
+   * filled from them — unless somebody picked another process by hand.
+   */
+  const withProcess = (line: EditLine, patch: Partial<EditLine>): Partial<EditLine> => {
+    const next = { ...line, ...patch }
+    const was = processFor(line)
+    const now = processFor(next)
+    return now && (!line.departmentId || line.departmentId === was) ? { ...patch, departmentId: now } : patch
+  }
+
+  /** Every sub-category of a main category in Masters → Item Categories, with or without items yet. */
   const subCategoriesOf = (mainId: string) => {
     const m = new Map<string, string>()
+    for (const c of categories) if (c.parentId === mainId) m.set(c.id, c.name)
     for (const it of items) {
       const c = it.category
       if (c?.id && (c.parent?.id ?? c.parentId) === mainId) m.set(c.id, c.name)
@@ -626,6 +698,13 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
 
   /** The items a line offers: those in its category and sub-category, and always the one it holds. */
   const itemsFor = (l: EditLine) => itemOptions.filter((i) => i.id === l.componentItemId || fits(i.id, l.categoryId, l.subCategoryId))
+
+  // A blank line starts in Raw Materials once the categories are in (8 Dec 2026,
+  // the owner); "All categories" can still be picked on it.
+  useEffect(() => {
+    if (!rawMaterialsId) return
+    setLines((ls) => (ls.some((l) => !l.componentItemId && !l.categoryId) ? ls.map((l) => (!l.componentItemId && !l.categoryId ? { ...l, categoryId: rawMaterialsId } : l)) : ls))
+  }, [rawMaterialsId, open, record])
 
   // A BOM opened for editing: each line's category and sub-category from its
   // item, once the items are in.
@@ -679,17 +758,20 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
           if (!item) {
             // Nothing to suggest now: a line it filled and nobody changed is emptied again.
             suggested.current = null
-            return untouched ? ls.map((l) => (l === untouched ? { ...emptyLine(), rowKey: l.rowKey } : l)) : ls
+            return untouched ? ls.map((l) => (l === untouched ? { ...emptyLine(), categoryId: rawMaterialsId, rowKey: l.rowKey } : l)) : ls
           }
           const at = placeOf(item)
           const filled = { componentItemId: item.id, categoryId: at.main, subCategoryId: at.sub, carried: nothingCarried }
+          // Its process too (Fabric → Cutting), where the line has none.
+          const process = item.departmentId || processFor({ categoryId: at.main, subCategoryId: at.sub, componentItemId: '' })
+          const fill = (l: EditLine) => ({ ...l, ...filled, departmentId: l.departmentId || process })
           if (untouched) {
             suggested.current = { rowKey: untouched.rowKey, itemId: item.id }
-            return ls.map((l) => (l === untouched ? { ...l, ...filled } : l))
+            return ls.map((l) => (l === untouched ? fill(l) : l))
           }
           if (ls.some((l) => l.componentItemId === item!.id)) return ls
           const blank = ls.length === 1 && !ls[0].componentItemId ? ls[0] : null
-          const line = blank ? { ...blank, ...filled } : { ...emptyLine(), ...filled }
+          const line = fill(blank ?? emptyLine())
           suggested.current = { rowKey: line.rowKey, itemId: item.id }
           return blank ? [line] : [line, ...ls]
         })
@@ -713,8 +795,15 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
   const styleColours = style?.colors ?? []
   // A BOM whose colour has since been taken off the style still shows it,
   // rather than rendering as an empty choice.
-  const colourOptions =
-    color && !styleColours.includes(color) ? [...styleColours, color] : styleColours
+  const colourOptions = [...styleColours, ...colours.filter((c) => !styleColours.includes(c))]
+
+  // A new BOM starts with every colour of its style ticked; untick one that needs a BOM of its own.
+  useEffect(() => {
+    if (!open || isEdit || !styleId || !styleColours.length || defaultedFor.current === styleId) return
+    defaultedFor.current = styleId
+    setColours((c) => (c.length ? c : styleColours))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, isEdit, styleId, styleColours.length])
 
   if (!open) return null
 
@@ -726,13 +815,13 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
 
   /** A new blank line directly below this one, rather than at the foot of a long list. */
   const addLineAfter = (index: number) => {
-    const line = emptyLine()
+    const line = { ...emptyLine(), categoryId: rawMaterialsId }
     setAddedKey(line.rowKey)
     setLines((ls) => [...ls.slice(0, index + 1), line, ...ls.slice(index + 1)])
   }
 
   const removeLine = (index: number) => {
-    setLines((ls) => (ls.length === 1 ? [emptyLine()] : ls.filter((_, i) => i !== index)))
+    setLines((ls) => (ls.length === 1 ? [{ ...emptyLine(), categoryId: rawMaterialsId }] : ls.filter((_, i) => i !== index)))
   }
 
   /**
@@ -899,7 +988,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     const q = new URLSearchParams({ styleId: b.styleId, limit: '200' })
     if (b.color) q.set('color', b.color)
     const all = await api.get<Paginated<Bom>>(`/masters/bom?${q.toString()}`)
-    const taken = new Set(all.data.filter((x) => (x.color ?? null) === (b.color ?? null)).map((x) => x.version))
+    const taken = new Set(all.data.filter((x) => (x.color ?? null) === (b.color ?? null) || (x.colors ?? []).some((c) => b.colors?.includes(c))).map((x) => x.version))
     let major = 1
     let minor = 0
     for (const v of [b.version, ...taken]) {
@@ -1000,10 +1089,8 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
 
     // Caught here as well as on the server, so the person is told before a
     // round trip rather than after it.
-    if (!isEdit && styleColours.length > 0 && !color) {
-      setError(
-        `${style?.code ?? 'This style'} comes in ${styleColours.join(', ')}. Pick the colour this BOM is for — each colour has its own BOM.`,
-      )
+    if (!isEdit && styleColours.length > 0 && !colours.length) {
+      setError(`${style?.code ?? 'This style'} comes in ${styleColours.join(', ')}. Tick the colours this BOM is for.`)
       return
     }
 
@@ -1057,6 +1144,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
         : await api.post<SaveResponse>('/masters/bom', {
             styleId,
             color: color || null,
+            colors: colours,
             notes,
             lines: payloadLines,
             ...(copySource ? { copiedFromId: copySource.id,
@@ -1177,7 +1265,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
 
   const title = isEdit ? 'Edit Bill of Materials' : 'New Bill of Materials'
   // The version is not edited here, but an open BOM still says which one it is.
-  const summary = [style?.code, color || null, current ? `v${current.version}` : null]
+  const summary = [style?.code, colours.length > 3 ? `${colours.length} colours` : colours.join(', ') || null, current ? `v${current.version}` : null]
     .filter(Boolean)
     .join(' · ')
   const statusBadge = current ? (STATUS_BADGE[current.status] ?? STATUS_BADGE.DRAFT) : null
@@ -1276,33 +1364,66 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
           </div>
 
           <div>
-            <label className="form-label" htmlFor="bom-colour">
-              Colour
-              {styleColours.length > 0 && <span className="ml-0.5 text-red-400">*</span>}
-            </label>
-            <SmartSelect
-              id="bom-colour"
-              className={field}
-              value={color}
-              onChange={(e) => setColor(e.target.value)}
-              // Like the style, the colour is what this BOM is. Another colour
-              // is made by copying, so each keeps its own history.
-              disabled={isEdit || colourOptions.length === 0}
-            >
-              <option value="">
-                {!styleId
-                  ? 'Pick a style first'
-                  : colourOptions.length === 0
-                    ? 'No colours on this style'
-                    : 'Select a colour...'}
-              </option>
-              {colourOptions.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </SmartSelect>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="form-label mb-0">
+                Colours
+                {styleColours.length > 0 && <span className="ml-0.5 text-red-400">*</span>}
+              </span>
+              {!isEdit && styleColours.length > 1 && (
+                <>
+                  <button type="button" className="text-primary text-xs font-medium hover:underline" onClick={() => setColours(styleColours)}>
+                    Tick all
+                  </button>
+                  <button type="button" className="text-primary text-xs font-medium hover:underline" onClick={() => setColours([])}>
+                    Untick all
+                  </button>
+                </>
+              )}
+              {colourOptions.length > 0 && (
+                <span className="text-muted-foreground ml-auto text-xs tabular-nums">
+                  {colours.length} of {colourOptions.length} ticked
+                </span>
+              )}
+            </div>
+            {!styleId || colourOptions.length === 0 ? (
+              <p className="form-readout text-muted-foreground mt-1.5 min-h-[2.625rem] text-sm">
+                {!styleId ? 'Pick a style first' : 'No colours on this style'}
+              </p>
+            ) : (
+              <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="Colours" id="bom-colour">
+                {colourOptions.map((c) => {
+                  const ticked = colours.includes(c)
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-pressed={ticked}
+                      data-colour={c}
+                      // Like the style, the colours are what this BOM is. Another
+                      // colour is made by copying, so each keeps its own history.
+                      disabled={isEdit}
+                      onClick={() => setColours((cur) => (cur.includes(c) ? cur.filter((x) => x !== c) : colourOptions.filter((x) => x === c || cur.includes(x))))}
+                      className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm transition-colors disabled:cursor-not-allowed ${
+                        ticked ? 'border-primary bg-primary/10 text-foreground' : 'border-border text-muted-foreground hover:border-primary/40'
+                      } ${isEdit && !ticked ? 'opacity-50' : ''}`}
+                    >
+                      <span className={`flex h-4 w-4 items-center justify-center rounded border ${ticked ? 'border-primary bg-primary text-primary-foreground' : 'border-border'}`}>
+                        {ticked && <Check size={11} />}
+                      </span>
+                      {c}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
             {fieldErrors.color && <p className="mt-1 text-xs text-red-400">{fieldErrors.color}</p>}
+            {styleId && colourOptions.length > 0 && (
+              <p className="form-help">
+                {isEdit
+                  ? 'The colours stay as saved. For another colour, copy this BOM.'
+                  : 'One BOM for every colour ticked. Untick a colour that needs a BOM of its own.'}
+              </p>
+            )}
           </div>
         </div>
 
@@ -1393,11 +1514,11 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                           const categoryId = e.target.value
                           // Another category: its own sub-categories, and an item that is not in it goes.
                           const keep = !!line.componentItemId && fits(line.componentItemId, categoryId, '')
-                          setLine(index, {
+                          setLine(index, withProcess(line, {
                             categoryId,
                             subCategoryId: keep ? placeOf(itemsById.get(line.componentItemId)).sub : '',
                             ...(keep ? {} : { componentItemId: '', carried: nothingCarried }),
-                          })
+                          }))
                         }}
                       >
                         <option value="">All categories</option>
@@ -1420,7 +1541,8 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                             onChange={(e) => {
                               const subCategoryId = e.target.value
                               const keep = !!line.componentItemId && fits(line.componentItemId, line.categoryId, subCategoryId)
-                              setLine(index, { subCategoryId, ...(keep ? {} : { componentItemId: '', carried: nothingCarried }) })
+                              // The sub-category's process comes with it (Packing Material → Packing).
+                              setLine(index, withProcess(line, { subCategoryId, ...(keep ? {} : { componentItemId: '', carried: nothingCarried }) }))
                             }}
                           >
                             <option value="">{!line.categoryId ? 'Pick a category' : subs.length ? 'All sub-categories' : 'None under it'}</option>
@@ -1456,7 +1578,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                           onCreate={mayAddItem && !frozen ? (typed) => setAddingItem({ rowKey: line.rowKey, typed }) : undefined}
                           onChange={(e) => {
                             const at = placeOf(itemsById.get(e.target.value))
-                            setLine(index, {
+                            setLine(index, withProcess(line, {
                               componentItemId: e.target.value,
                               // The item's own category and sub-category, so the boxes say where it is.
                               ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
@@ -1464,7 +1586,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                               // one carried (its part, wastage, sizes) was about
                               // that item, not this one.
                               carried: nothingCarried,
-                            })
+                            }))
                           }}
                         >
                           <option value="">Select item...</option>
@@ -2228,10 +2350,18 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
           onCreated={(row) => {
             setItems((list) => [...list.filter((i) => i.id !== row.id), row])
             const at = placeOf(row)
+            // Its process: the new item's own, else its sub-category's — unless one was picked by hand.
+            const process = row.departmentId || processFor({ categoryId: at.main, subCategoryId: at.sub, componentItemId: '' })
             setLines((ls) =>
               ls.map((l) =>
                 l.rowKey === addingItem.rowKey
-                  ? { ...l, componentItemId: row.id, ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}), carried: nothingCarried }
+                  ? {
+                      ...l,
+                      componentItemId: row.id,
+                      ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
+                      ...(process && (!l.departmentId || l.departmentId === processFor(l)) ? { departmentId: process } : {}),
+                      carried: nothingCarried,
+                    }
                   : l,
               ),
             )

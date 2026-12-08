@@ -1,4 +1,6 @@
+import { createElement } from 'react'
 import type { FormField } from '@/components/masters/MasterFormDialog'
+import { FinishedGoodColours } from '@/components/masters/FinishedGoodColours'
 import { createUomFrom, packUnitOptions, QTY_PLACES_OPTIONS } from '@/components/masters/uomFormFields'
 import { createHsnFrom } from '@/components/masters/hsnFormFields'
 import { groupOfType } from '@ld-erp/shared'
@@ -244,8 +246,9 @@ export const itemFormFields: FormField[] = [
     // A style still in sampling gets its items when its sample is handed over.
     optionsFrom: { resource: 'styles', filter: (row) => row.stage !== 'DEVELOPMENT' },
     showIf: (v) => v.group === 'FINISHED_GOODS',
-    help: 'Which garment this is — the item becomes that style in one colour',
+    help: 'Which garment this is — the item is the style, its colours its variants',
   },
+  // A finished good made before colours were variants (or one of the variants): the style in one colour, as before.
   {
     name: 'color',
     label: 'Colour',
@@ -253,8 +256,33 @@ export const itemFormFields: FormField[] = [
     required: true,
     section: 'Identity',
     optionsFromField: { field: 'styleId', resource: 'styles', arrayKey: 'colors' },
-    showIf: (v) => v.group === 'FINISHED_GOODS' && Boolean(v.styleId),
+    showIf: (v) => v.group === 'FINISHED_GOODS' && Boolean(v.styleId) && Boolean(v.isVariant),
+    // One made the old way shows its colour in the blocks below ("this item"), and keeps it unless colours are added.
+    sendWhenHidden: (v) => Boolean(v.code && v.color && !v.hasVariants),
     help: "One of the style's own colours — add more on the Style if it isn't listed",
+  },
+  /*
+   * A finished good is the style, one item, its colours its variants (8 Dec
+   * 2026, the owner): the style's colours as blocks to tick, all ticked on a
+   * new item; on Edit, the made ones fixed and new ones to add.
+   */
+  {
+    name: 'variantColours',
+    label: 'Colours',
+    type: 'custom',
+    section: 'Identity',
+    showIf: (v) => v.group === 'FINISHED_GOODS' && Boolean(v.styleId) && !v.isVariant,
+    render: ({ values, value, onChange, openExisting }) =>
+      createElement(FinishedGoodColours, {
+        key: String(values.styleId),
+        styleId: String(values.styleId),
+        value,
+        onChange,
+        itemCode: values.code ? String(values.code) : undefined,
+        // One made the old way, the style in one colour: that colour is this item's own.
+        ownColour: values.code && values.color && !values.hasVariants ? String(values.color) : undefined,
+        openExisting,
+      }),
   },
   /*
    * A fabric's Design No. and Colour (27 Nov 2026), asked only when the item

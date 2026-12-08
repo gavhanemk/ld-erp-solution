@@ -206,7 +206,7 @@ async function shapeDirectLines(tx: Prisma.TransactionClient, input: { lines: Mo
     const total = known.size ? picked.reduce((t, z) => t + z.qty, 0) : l.qty ?? 0
     if (total <= 0) continue
     const item = await tx.item.findFirst({
-      where: { styleId: st.id, type: 'FINISHED_GOOD', isActive: true, ...(color ? { color: { equals: color, mode: 'insensitive' } } : {}) },
+      where: { styleId: st.id, type: 'FINISHED_GOOD', isActive: true, variants: { none: {} }, ...(color ? { color: { equals: color, mode: 'insensitive' } } : {}) },
       select: { id: true },
     })
     if (!item) {
@@ -887,7 +887,7 @@ router.get('/direct/styles/:id', requirePermission(MODULE, 'view'), async (req, 
   if (!st) throw new AppError('That style does not exist', 404, 'NOT_FOUND')
   const [sizes, items] = await Promise.all([
     st.sizeGroupId ? prisma.size.findMany({ where: { sizeGroupId: st.sizeGroupId }, select: { id: true, code: true }, orderBy: { sequence: 'asc' } }) : [],
-    prisma.item.findMany({ where: { styleId: st.id, type: 'FINISHED_GOOD', isActive: true }, select: { id: true, code: true, name: true, color: true } }),
+    prisma.item.findMany({ where: { styleId: st.id, type: 'FINISHED_GOOD', isActive: true, variants: { none: {} } }, select: { id: true, code: true, name: true, color: true } }),
   ])
   const colours = await Promise.all(
     (st.colors.length ? st.colors : ['']).map(async (color) => {

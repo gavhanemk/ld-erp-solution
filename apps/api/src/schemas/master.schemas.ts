@@ -350,6 +350,9 @@ export const createItemSchema = z
       .nullable(),
     // A colour or size given to the variants it has on Edit (2 Dec 2026: made by size only, now in colours too), { parameterId: valueId }.
     variantExtend: z.record(z.string().min(1)).optional().nullable(),
+    // A finished good's colours (8 Dec 2026): its style's colours ticked, each made a variant of
+    // the one item for the style. Never a field of the item.
+    variantColours: z.array(z.string().trim().min(1).max(60)).max(100).optional().nullable(),
     isActive,
   })
   // One superRefine, not several chained refines: each .refine() wraps the
@@ -529,6 +532,8 @@ export const createBomSchema = z.object({
    * colours listed needs it — so that check lives in the route, not here.
    */
   color: z.string().trim().max(60).optional().nullable(),
+  /** Every colour of the style this BOM is for (8 Dec 2026): one BOM for all of them. */
+  colors: z.array(z.string().trim().min(1).max(60)).max(60).optional(),
   version: z.string().max(20).optional(),
   /** The routing that supplies the labour half of the cost. Optional. */
   routingId: z.string().optional().nullable(),

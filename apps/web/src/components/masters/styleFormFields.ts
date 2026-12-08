@@ -4,6 +4,7 @@ import { NextStyleCode } from '@/components/masters/NextStyleCode'
 import { StyleColourPicker } from '@/components/masters/StyleColourPicker'
 import { StyleFabricPicker } from '@/components/masters/StyleFabricPicker'
 import { StyleRoutingField, routingValueOf } from '@/components/masters/StyleRoutingField'
+import { StyleSizeRunPicker } from '@/components/masters/StyleSizeRunPicker'
 import { WashCarePicker } from '@/components/masters/WashCarePicker'
 
 /*
@@ -116,7 +117,8 @@ export const styleFormFields: FormField[] = [
     label: 'Fabric',
     type: 'custom',
     section: 'Style',
-    span: 2,
+    // One column, so GSM sits beside it on the same row (8 Dec 2026).
+    span: 1,
     nullWhenEmpty: true,
     render: ({ value, onChange, record }) =>
       createElement(StyleFabricPicker, {
@@ -129,13 +131,16 @@ export const styleFormFields: FormField[] = [
   listSelect('collarType', 'Collar Type', 'COLLAR_TYPE', 'Cutaway', 'Construction', 'collar type'),
   listSelect('sleeveType', 'Sleeve Type', 'SLEEVE_TYPE', 'Full sleeve', 'Construction', 'sleeve type'),
   listSelect('fit', 'Fit', 'FIT', 'Slim', 'Construction', 'fit'),
+  // From Masters → Size Runs, with "+ Add new size run" opening that master's window over the style (8 Dec 2026).
   {
     name: 'sizeGroupId',
     label: 'Size Run',
-    type: 'select',
+    type: 'custom',
     section: 'Size & Colour',
-    optionsFrom: { resource: 'size-groups' },
+    span: 1,
+    nullWhenEmpty: true,
     help: 'The sizes it is cut in',
+    render: ({ value, onChange }) => createElement(StyleSizeRunPicker, { value, onChange }),
   },
   // Picked from Masters → Parameters → Colour (2 Dec 2026), never typed: one spelling everywhere.
   {
@@ -143,6 +148,8 @@ export const styleFormFields: FormField[] = [
     label: 'Colours',
     type: 'custom',
     section: 'Size & Colour',
+    // Beside Size Run, the rest of the row (8 Dec 2026); under it on a narrow screen.
+    span: 3,
     render: ({ value, onChange, record }) =>
       createElement(StyleColourPicker, {
         value,

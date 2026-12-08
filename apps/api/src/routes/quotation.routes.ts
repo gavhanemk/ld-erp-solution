@@ -13,6 +13,7 @@ import { writeAuditLog } from '../lib/audit'
 import { nextDocumentNumber } from '../lib/docNumber'
 import { amountInWords, getPrintHeader } from '../lib/printData'
 import { stateName } from '../lib/gstStates'
+import { bomColourless, bomColoursOf, bomCovers } from '../lib/bomColours'
 import { createSalesOrderSchema, prepareOrder } from './sales.routes'
 import { saleChargeSchema } from '../services/salesCharges'
 
@@ -115,17 +116,17 @@ type QuoteInput = z.infer<typeof quoteSchema>
  * The same order is used on the form (pickBom there), so what is shown is
  * what is saved.
  */
-type QuoteBom = { status: string; color: string | null; version: string; costPerPiece: unknown; sellingPrice: unknown; marginPercent: unknown }
+type QuoteBom = { status: string; color: string | null; colors?: string[]; version: string; costPerPiece: unknown; sellingPrice: unknown; marginPercent: unknown }
 function pickBom<T extends QuoteBom>(boms: T[], color?: string | null): T | null {
-  const wanted = color?.trim().toLowerCase()
   const rank = (b: T) => (b.status === 'APPROVED' ? 0 : 1)
   const sorted = [...boms].sort((a, b) => rank(a) - rank(b))
-  return (wanted ? sorted.find((b) => b.color?.trim().toLowerCase() === wanted) : undefined) ?? sorted.find((b) => !b.color?.trim()) ?? null
+  // A BOM may cover several colours (8 Dec 2026): any of them is that colour's.
+  return (color?.trim() ? sorted.find((b) => bomCovers(b, color)) : undefined) ?? sorted.find((b) => bomColourless(b)) ?? null
 }
 
 const QUOTE_BOM = {
   where: { isActive: true, status: { in: ['APPROVED', 'DRAFT'] as Array<'APPROVED' | 'DRAFT'> }, OR: [{ costPerPiece: { not: null } }, { sellingPrice: { not: null } }] },
-  select: { id: true, status: true, color: true, version: true, costPerPiece: true, sellingPrice: true, marginPercent: true },
+  select: { id: true, status: true, color: true, colors: true, version: true, costPerPiece: true, sellingPrice: true, marginPercent: true },
   orderBy: [{ approvedAt: 'desc' as const }, { updatedAt: 'desc' as const }],
 }
 
@@ -279,7 +280,7 @@ router.get('/styles', requirePermission(MODULE, 'view'), async (_req, res) => {
       colors: true,
       // Its own size run: a line of this style is quoted size by size in it.
       sizeGroupId: true,
-      items: { where: { isActive: true, type: 'FINISHED_GOOD' }, select: { id: true, color: true } },
+      items: { where: { isActive: true, type: 'FINISHED_GOOD', variants: { none: {} } }, select: { id: true, color: true } },
       boms: QUOTE_BOM,
     },
     orderBy: { code: 'asc' },
@@ -302,6 +303,7 @@ router.get('/styles', requirePermission(MODULE, 'view'), async (_req, res) => {
         id: b.id,
         status: b.status,
         color: b.color,
+        colors: bomColoursOf(b),
         version: b.version,
         cost: b.costPerPiece != null ? Number(b.costPerPiece) : null,
         price: b.sellingPrice != null ? Number(b.sellingPrice) : null,
