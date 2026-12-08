@@ -126,7 +126,9 @@ export function freshFromCombos(parentCode: string | null, used: Parameter[], co
     seen.add(key)
     const vals = used.map((p) => lookup(p, c[p.id]))
     if (vals.some((v) => !v)) continue
-    out.push({ code: `${parentCode ?? '…'}/${vals.map((v) => v!.code).join('-')}`, words: vals.map((v) => v!.name).join(' · ') })
+    // An item not saved yet has no code: its new variants show only their own part, WT or BK-18L (8 Dec 2026).
+    const own = vals.map((v) => v!.code).join('-')
+    out.push({ code: parentCode ? `${parentCode}/${own}` : own, words: vals.map((v) => v!.name).join(' · ') })
   }
   return out
 }
