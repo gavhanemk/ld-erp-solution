@@ -27,6 +27,7 @@ import * as brokerImport from '../services/brokerImport.service'
 import * as workstationImport from '../services/workstationImport.service'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { writeAuditLog } from '../lib/audit'
+import { bomColoursOf, bomForAnyColour } from '../lib/bomColours'
 import { findHsn, loadHsnIndex, withHsnRates } from '../lib/hsn'
 import { hsnUses } from '../lib/hsnUses'
 import { AppError } from '../middleware/errorHandler'
@@ -3931,7 +3932,8 @@ function bomListWhere(query: Record<string, unknown>, skip?: BomFacet): Record<s
   if (query.active === 'true') and.push({ isActive: true })
   else if (query.active === 'false') and.push({ isActive: false })
   if (typeof query.styleId === 'string' && query.styleId) and.push({ styleId: query.styleId })
-  if (typeof query.color === 'string' && query.color) and.push({ color: query.color })
+  // A BOM covering several colours (8 Dec 2026) is one of each colour's.
+  if (typeof query.color === 'string' && query.color) and.push(bomForAnyColour([query.color]))
 
   // One status, or several with commas ("DRAFT,APPROVED": the ones in use and on the way).
   if (typeof query.status === 'string' && query.status) {
@@ -4070,7 +4072,7 @@ router.post('/bom/similar', requirePermission(MODULE, 'view'), async (req: AuthR
   const overlap = ids.length ? await prisma.$queryRaw<Array<{ bomId: string }>>`
     SELECT "bomId" FROM bom_lines WHERE "componentItemId" = ANY(${ids}::text[])
     GROUP BY "bomId" ORDER BY COUNT(DISTINCT "componentItemId") DESC, "bomId" LIMIT 80` : []
-  const sameStyle = input.styleId ? await prisma.bOM.findMany({ where: { styleId: input.styleId, color: input.color || null }, select: { id: true }, take: 40, orderBy: { createdAt: 'desc' } }) : []
+  const sameStyle = input.styleId ? await prisma.bOM.findMany({ where: { styleId: input.styleId, ...(input.color ? bomForAnyColour([input.color]) : { color: null }) }, select: { id: true }, take: 40, orderBy: { createdAt: 'desc' } }) : []
   const candidates = await prisma.bOM.findMany({ where: { id: { in: [...new Set([...overlap.map(r => r.bomId), ...sameStyle.map(r => r.id)])], not: input.excludeId } }, include: bomInclude })
   const results = candidates.map(bom => {
     const lines: BomComparableLine[] = bom.lines.map(l => ({ componentItemId: l.componentItemId, departmentId: l.departmentId, component: l.component,
@@ -4091,7 +4093,7 @@ router.get('/bom/:id', requirePermission(MODULE, 'view'), async (req: AuthReques
 })
 
 router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
-  const { lines, costLines, styleId, color, version, notes, isActive, copiedFromId, routingId, baseSizeId } =
+  const { lines, costLines, styleId, color, colors, version, notes, isActive, copiedFromId, routingId, baseSizeId } =
     createBomSchema.parse(req.body)
   const source = copiedFromId ? await prisma.bOM.findUnique({ where: { id: copiedFromId }, include: bomInclude }) : null
   if (copiedFromId && !source) throw new AppError('Source BOM not found', 404, 'NOT_FOUND')
@@ -4113,11 +4115,21 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
     for (const line of lines) if (line.sizes) line.sizes = line.sizes.map(s => ({ ...s, sizeId: mapSize(s.sizeId) }))
   }
 
-  const colour = color?.trim() || null
+  // Every colour ticked (8 Dec 2026: one BOM for all of them), else the one colour given; the first is BOM.color.
+  const colours = bomColoursOf({ color, colors })
+  const colour = colours[0] ?? null
   const style = await assertBomRefsExist(styleId, copyRouting, lines, copyBaseSize, {
     value: colour,
     required: true,
   })
+  if (colours.length > 1) {
+    const offered = (await prisma.style.findUnique({ where: { id: styleId }, select: { colors: true } }))?.colors ?? []
+    for (const c of colours.slice(1)) {
+      if (!offered.includes(c)) {
+        throw new AppError(`${style.code} does not come in ${c}. Pick from ${offered.join(', ')}, or add the colour on the style first.`, 400, 'BOM_COLOUR_NOT_ON_STYLE')
+      }
+    }
+  }
   await assertCostDepartmentsExist(costLines)
   await assertActiveForBom(styleId, lines, new Set(), true)
 
@@ -4131,7 +4143,8 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
   try {
     created = await prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${styleId + ':' + (colour ?? '')}, 0))`
-      const taken = await tx.bOM.findMany({ where: { styleId, color: colour }, select: { version: true } })
+      // The versions of every BOM for any of its colours: a BOM for White and Navy follows White's and Navy's.
+      const taken = await tx.bOM.findMany({ where: { styleId, ...(colours.length ? bomForAnyColour(colours) : { color: null }) }, select: { version: true } })
       const versions = new Set(taken.map(b => b.version))
       if (!version && versions.size) {
         const numeric = [...versions].map(v => /^(\d+)\.(\d+)$/.exec(v)).filter((v): v is RegExpExecArray => v !== null)
@@ -4148,6 +4161,7 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
         status: 'DRAFT',
         ...(source?.marginPercent != null ? { marginPercent: source.marginPercent, sellingPrice: priceFromMargin(costing.costPerPiece, Number(source.marginPercent)) } : {}),
         color: colour,
+        colors: colours,
         version: useVersion,
         routingId: copyRouting,
         baseSizeId: copyBaseSize,
@@ -4225,7 +4239,7 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
   // changed here — that is what copying to another colour is for — so the check
   // is against the colour the BOM was made for.
   if (version !== undefined && version !== before.version) {
-    await assertVersionFree(prisma, before.styleId, before.color, version, before.style.code, before.id)
+    await assertVersionFree(prisma, before.styleId, bomColoursOf(before), version, before.style.code, before.id)
   }
 
   // Lines are replaced wholesale rather than diffed: the header total must stay
@@ -4536,7 +4550,7 @@ router.post('/bom/:id/copy', requirePermission(MODULE, 'create'), async (req: Au
     value: targetColour,
     required: true,
   })
-  await assertVersionFree(prisma, source.styleId, targetColour, targetVersion, source.style.code)
+  await assertVersionFree(prisma, source.styleId, targetColour === source.color ? bomColoursOf(source) : targetColour, targetVersion, source.style.code)
 
   let created
   try {
@@ -4544,6 +4558,8 @@ router.post('/bom/:id/copy', requirePermission(MODULE, 'create'), async (req: Au
       data: {
         styleId: source.styleId,
         color: targetColour,
+        // A new version keeps every colour of the one copied; a copy to another colour is for that colour.
+        colors: targetColour === source.color ? bomColoursOf(source) : targetColour ? [targetColour] : [],
         version: targetVersion,
         routingId: source.routingId,
         baseSizeId: source.baseSizeId,

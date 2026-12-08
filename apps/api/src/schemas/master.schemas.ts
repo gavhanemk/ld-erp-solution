@@ -532,6 +532,8 @@ export const createBomSchema = z.object({
    * colours listed needs it — so that check lives in the route, not here.
    */
   color: z.string().trim().max(60).optional().nullable(),
+  /** Every colour of the style this BOM is for (8 Dec 2026): one BOM for all of them. */
+  colors: z.array(z.string().trim().min(1).max(60)).max(60).optional(),
   version: z.string().max(20).optional(),
   /** The routing that supplies the labour half of the cost. Optional. */
   routingId: z.string().optional().nullable(),

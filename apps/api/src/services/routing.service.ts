@@ -6,6 +6,7 @@ import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { styleInDevelopment } from '../lib/styleStage'
 import { checkRouteSteps } from './route.service'
 import type { createRoutingSchema, routingStepSchema, updateRoutingSchema } from '../schemas/master.schemas'
+import { bomColoursOf } from '../lib/bomColours'
 
 /**
  * The routing master: making, changing and deleting a routing, behind Masters
@@ -115,7 +116,7 @@ export async function bomFabrics(db: Db) {
     where: { componentItem: { ...fabricItemWhere, isActive: true }, bom: { isActive: true, status: { not: 'OBSOLETE' }, style: { isActive: true } } },
     select: {
       componentItem: { select: { id: true, code: true, name: true, uom: { select: { symbol: true } }, ...ITEM_SHADE } },
-      bom: { select: { styleId: true, color: true } },
+      bom: { select: { styleId: true, color: true, colors: true } },
     },
   })
   const pairs = new Map<string, { styleId: string; fabricItemId: string; colors: string[] }>()
@@ -128,7 +129,7 @@ export async function bomFabrics(db: Db) {
     fabrics.set(it.id, { id: it.id, code: it.code, name: it.name, designNo: it.designNo, color: it.color, styleId: it.styleId, uom: it.uom?.symbol ?? '' })
     const key = `${l.bom.styleId}|${it.id}`
     const pair = pairs.get(key) ?? { styleId: l.bom.styleId, fabricItemId: it.id, colors: [] }
-    if (l.bom.color && !pair.colors.includes(l.bom.color)) pair.colors.push(l.bom.color)
+    for (const c of bomColoursOf(l.bom)) if (!pair.colors.includes(c)) pair.colors.push(c)
     pairs.set(key, pair)
   }
   return { pairs: [...pairs.values()], fabrics: [...fabrics.values()] }

@@ -67,9 +67,12 @@ const NO_PICKS: Record<Facet, string[]> = { styles: [], colours: [], brands: [],
 
 const num = (v: unknown) => Number(v ?? 0)
 
-/** "LD-SH-2601 in Dusty Blue v1.0" — the colour is part of which BOM it is. */
+/** Every colour a BOM is for (8 Dec 2026: one BOM may cover several); its one colour on a BOM from before. */
+const coloursOf = (bom: Bom) => (bom.colors?.length ? bom.colors : bom.color ? [bom.color] : [])
+
+/** "LD-SH-2601 in Dusty Blue v1.0" — the colours are part of which BOM it is. */
 const bomLabel = (bom: Bom) =>
-  `${bom.style?.code}${bom.color ? ` in ${bom.color}` : ''} v${bom.version}`
+  `${bom.style?.code}${coloursOf(bom).length ? ` in ${coloursOf(bom).join(', ')}` : ''} v${bom.version}`
 
 /**
  * Quantities to four places at most — the precision a BOM stores — and never
@@ -410,7 +413,7 @@ export default function BomPage() {
                   const k = styleOf(bom)
                   const head = i === 0 || styleOf(rows[i - 1]) !== k
                   const mine = perStyle.get(k) ?? []
-                  const colours = [...new Set(mine.map((b) => b.color).filter(Boolean))]
+                  const colours = [...new Set(mine.flatMap(coloursOf))]
                   return (
                     <Fragment key={bom.id}>
                       {head && (
@@ -584,7 +587,13 @@ function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, 
         </td>
         <td className="whitespace-nowrap">
           <div className="text-sm font-medium text-foreground">
-            {bom.color ?? (
+            {coloursOf(bom).length ? (
+              <span title={coloursOf(bom).join(', ')}>
+                {coloursOf(bom).length > 3
+                  ? `${coloursOf(bom).slice(0, 3).join(', ')} +${coloursOf(bom).length - 3}`
+                  : coloursOf(bom).join(', ')}
+              </span>
+            ) : (
               (bom.style?.colors?.length ?? 0) > 0 ? (
                 // Made before BOMs were per colour. Copying it to each colour is
                 // how it gets one, so it is flagged rather than left to look normal.

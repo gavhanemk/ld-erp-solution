@@ -26,6 +26,7 @@ import {
   toLineCreate,
 } from './bom.service'
 import type { SampleAfterCommit, sampleDetail } from './sampling.service'
+import { bomColourless, bomCovers } from '../lib/bomColours'
 
 /**
  * The handover to bulk (phase 8): what the buyer approved becomes what
@@ -87,7 +88,7 @@ export async function handoverBomStatus(db: Tx, raw: unknown) {
         ...(since ? [{ status: 'APPROVED' as const, isActive: true, approvedAt: { gt: since } }] : []),
       ],
     },
-    select: { id: true, version: true, color: true, status: true, isActive: true },
+    select: { id: true, version: true, color: true, colors: true, status: true, isActive: true },
     orderBy: { approvedAt: 'desc' },
   })
   return h.boms.map((b) => {
@@ -96,8 +97,8 @@ export async function handoverBomStatus(db: Tx, raw: unknown) {
     const later = (x: (typeof boms)[number]) => x.id !== b.bomId && usable(x)
     const approved =
       (own && usable(own) ? own : null) ??
-      boms.find((x) => later(x) && x.color && colourKey(x.color) === colourKey(b.colour)) ??
-      boms.find((x) => later(x) && !x.color) ??
+      boms.find((x) => later(x) && bomCovers(x, b.colour)) ??
+      boms.find((x) => later(x) && bomColourless(x)) ??
       null
     return {
       colour: b.colour,

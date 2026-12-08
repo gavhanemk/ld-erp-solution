@@ -101,8 +101,10 @@ export interface Bom {
   copiedFrom?: { id: string; version: string; color: string | null; style: { code: string; name: string } } | null
   id: string
   styleId: string
-  /** One BOM per colour. Blank only on BOMs made before colour was recorded. */
+  /** Its first colour. Blank only on BOMs made before colour was recorded. */
   color: string | null
+  /** Every colour it is for (8 Dec 2026: one BOM for several colours). */
+  colors?: string[]
   version: string
   status: string
   isActive: boolean
@@ -422,7 +424,16 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
   }, [step])
 
   const [styleId, setStyleId] = useState('')
-  const [color, setColor] = useState('')
+  /*
+   * Every colour of the style this BOM is for, ticked (8 Dec 2026, the owner:
+   * one BOM for all of them, not a BOM per colour). The first is its colour,
+   * which the rest of this form goes by as before.
+   */
+  const [colours, setColours] = useState<string[]>([])
+  const color = colours[0] ?? ''
+  const setColor = (c: string) => setColours(c ? [c] : [])
+  // The style whose colours a new BOM was started with, all ticked: once per style picked.
+  const defaultedFor = useRef('')
   const [notes, setNotes] = useState('')
   const [lines, setLines] = useState<EditLine[]>([emptyLine()])
   // The line a row's + button just added, which takes the cursor.
@@ -468,7 +479,9 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     setCurrent(record ?? null)
     setStep(canCost ? startStep : 1)
     setStyleId(record?.styleId ?? '')
-    setColor(record?.color ?? '')
+    // Its colours, the first first; a BOM from before has its one colour.
+    setColours(record ? [...new Set([record.color ?? '', ...(record.colors ?? [])].filter((c) => c.trim()))] : [])
+    defaultedFor.current = ''
     setNotes(record?.notes ?? '')
     setAddedKey(null)
     const startLines: EditLine[] = record?.lines?.length
@@ -591,21 +604,30 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     return map
   }, [items, record])
 
+  /**
+   * An expense head (Masters → Expense Heads) is not a material: a BOM's
+   * labour and overheads are on its Costing step (8 Dec 2026, the owner). Left
+   * out of the categories and the items offered, as the purchase order does;
+   * one already on a line stays there.
+   */
+  const isExpense = (it: ItemOption | undefined) => /expense/i.test(it?.category?.parent?.name ?? it?.category?.name ?? '')
   const itemOptions = useMemo(
-    () => [...itemsById.values()].sort((a, b) => a.code.localeCompare(b.code)),
-    [itemsById],
+    () => [...itemsById.values()].filter((i) => !isExpense(i) || lines.some((l) => l.componentItemId === i.id)).sort((a, b) => a.code.localeCompare(b.code)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [itemsById, lines],
   )
 
-  /** The main categories that have items, by name. */
+  /** The main categories that have items, by name (no expense heads). */
   const mainCategories = useMemo(() => {
     const m = new Map<string, string>()
     for (const it of items) {
       const c = it.category
-      if (!c?.id) continue
+      if (!c?.id || isExpense(it)) continue
       if (c.parent) m.set(c.parent.id, c.parent.name)
       else if (!c.parentId) m.set(c.id, c.name)
     }
     return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items])
 
   /** A main category's sub-categories that have items. */
@@ -713,8 +735,15 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
   const styleColours = style?.colors ?? []
   // A BOM whose colour has since been taken off the style still shows it,
   // rather than rendering as an empty choice.
-  const colourOptions =
-    color && !styleColours.includes(color) ? [...styleColours, color] : styleColours
+  const colourOptions = [...styleColours, ...colours.filter((c) => !styleColours.includes(c))]
+
+  // A new BOM starts with every colour of its style ticked; untick one that needs a BOM of its own.
+  useEffect(() => {
+    if (!open || isEdit || !styleId || !styleColours.length || defaultedFor.current === styleId) return
+    defaultedFor.current = styleId
+    setColours((c) => (c.length ? c : styleColours))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, isEdit, styleId, styleColours.length])
 
   if (!open) return null
 
@@ -899,7 +928,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     const q = new URLSearchParams({ styleId: b.styleId, limit: '200' })
     if (b.color) q.set('color', b.color)
     const all = await api.get<Paginated<Bom>>(`/masters/bom?${q.toString()}`)
-    const taken = new Set(all.data.filter((x) => (x.color ?? null) === (b.color ?? null)).map((x) => x.version))
+    const taken = new Set(all.data.filter((x) => (x.color ?? null) === (b.color ?? null) || (x.colors ?? []).some((c) => b.colors?.includes(c))).map((x) => x.version))
     let major = 1
     let minor = 0
     for (const v of [b.version, ...taken]) {
@@ -1000,10 +1029,8 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
 
     // Caught here as well as on the server, so the person is told before a
     // round trip rather than after it.
-    if (!isEdit && styleColours.length > 0 && !color) {
-      setError(
-        `${style?.code ?? 'This style'} comes in ${styleColours.join(', ')}. Pick the colour this BOM is for — each colour has its own BOM.`,
-      )
+    if (!isEdit && styleColours.length > 0 && !colours.length) {
+      setError(`${style?.code ?? 'This style'} comes in ${styleColours.join(', ')}. Tick the colours this BOM is for.`)
       return
     }
 
@@ -1057,6 +1084,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
         : await api.post<SaveResponse>('/masters/bom', {
             styleId,
             color: color || null,
+            colors: colours,
             notes,
             lines: payloadLines,
             ...(copySource ? { copiedFromId: copySource.id,
@@ -1177,7 +1205,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
 
   const title = isEdit ? 'Edit Bill of Materials' : 'New Bill of Materials'
   // The version is not edited here, but an open BOM still says which one it is.
-  const summary = [style?.code, color || null, current ? `v${current.version}` : null]
+  const summary = [style?.code, colours.length > 3 ? `${colours.length} colours` : colours.join(', ') || null, current ? `v${current.version}` : null]
     .filter(Boolean)
     .join(' · ')
   const statusBadge = current ? (STATUS_BADGE[current.status] ?? STATUS_BADGE.DRAFT) : null
@@ -1276,33 +1304,66 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
           </div>
 
           <div>
-            <label className="form-label" htmlFor="bom-colour">
-              Colour
-              {styleColours.length > 0 && <span className="ml-0.5 text-red-400">*</span>}
-            </label>
-            <SmartSelect
-              id="bom-colour"
-              className={field}
-              value={color}
-              onChange={(e) => setColor(e.target.value)}
-              // Like the style, the colour is what this BOM is. Another colour
-              // is made by copying, so each keeps its own history.
-              disabled={isEdit || colourOptions.length === 0}
-            >
-              <option value="">
-                {!styleId
-                  ? 'Pick a style first'
-                  : colourOptions.length === 0
-                    ? 'No colours on this style'
-                    : 'Select a colour...'}
-              </option>
-              {colourOptions.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </SmartSelect>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="form-label mb-0">
+                Colours
+                {styleColours.length > 0 && <span className="ml-0.5 text-red-400">*</span>}
+              </span>
+              {!isEdit && styleColours.length > 1 && (
+                <>
+                  <button type="button" className="text-primary text-xs font-medium hover:underline" onClick={() => setColours(styleColours)}>
+                    Tick all
+                  </button>
+                  <button type="button" className="text-primary text-xs font-medium hover:underline" onClick={() => setColours([])}>
+                    Untick all
+                  </button>
+                </>
+              )}
+              {colourOptions.length > 0 && (
+                <span className="text-muted-foreground ml-auto text-xs tabular-nums">
+                  {colours.length} of {colourOptions.length} ticked
+                </span>
+              )}
+            </div>
+            {!styleId || colourOptions.length === 0 ? (
+              <p className="form-readout text-muted-foreground mt-1.5 min-h-[2.625rem] text-sm">
+                {!styleId ? 'Pick a style first' : 'No colours on this style'}
+              </p>
+            ) : (
+              <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="Colours" id="bom-colour">
+                {colourOptions.map((c) => {
+                  const ticked = colours.includes(c)
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-pressed={ticked}
+                      data-colour={c}
+                      // Like the style, the colours are what this BOM is. Another
+                      // colour is made by copying, so each keeps its own history.
+                      disabled={isEdit}
+                      onClick={() => setColours((cur) => (cur.includes(c) ? cur.filter((x) => x !== c) : colourOptions.filter((x) => x === c || cur.includes(x))))}
+                      className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm transition-colors disabled:cursor-not-allowed ${
+                        ticked ? 'border-primary bg-primary/10 text-foreground' : 'border-border text-muted-foreground hover:border-primary/40'
+                      } ${isEdit && !ticked ? 'opacity-50' : ''}`}
+                    >
+                      <span className={`flex h-4 w-4 items-center justify-center rounded border ${ticked ? 'border-primary bg-primary text-primary-foreground' : 'border-border'}`}>
+                        {ticked && <Check size={11} />}
+                      </span>
+                      {c}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
             {fieldErrors.color && <p className="mt-1 text-xs text-red-400">{fieldErrors.color}</p>}
+            {styleId && colourOptions.length > 0 && (
+              <p className="form-help">
+                {isEdit
+                  ? 'The colours stay as saved. For another colour, copy this BOM.'
+                  : 'One BOM for every colour ticked. Untick a colour that needs a BOM of its own.'}
+              </p>
+            )}
           </div>
         </div>
 

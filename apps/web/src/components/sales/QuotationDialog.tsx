@@ -37,6 +37,8 @@ interface StyleBom {
   id: string
   status: string
   color: string | null
+  /** Every colour it is for (8 Dec 2026: one BOM may cover several). */
+  colors?: string[]
   version: string
   cost: number | null
   price: number | null
@@ -130,7 +132,9 @@ const same = (a: string | null | undefined, b: string | null | undefined) => (a 
  */
 function pickBom(boms: StyleBom[], color: string): StyleBom | null {
   const sorted = [...boms].sort((a, b) => (a.status === 'APPROVED' ? 0 : 1) - (b.status === 'APPROVED' ? 0 : 1))
-  return (color.trim() ? sorted.find((b) => same(b.color, color)) : undefined) ?? sorted.find((b) => !b.color?.trim()) ?? null
+  // A BOM may cover several colours (8 Dec 2026): any of them is that colour's.
+  const covers = (b: StyleBom) => same(b.color, color) || (b.colors ?? []).some((c) => same(c, color))
+  return (color.trim() ? sorted.find(covers) : undefined) ?? sorted.find((b) => !b.color?.trim() && !(b.colors ?? []).length) ?? null
 }
 
 /**

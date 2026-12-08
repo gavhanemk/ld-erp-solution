@@ -1516,7 +1516,12 @@ model BOM {
   /// different fabric, so the production team makes one BOM per colour — the
   /// same way the old system made one item per colourway. Always one of the
   /// style's own colours. Blank only on BOMs made before colour was recorded.
+  /// Since 8 Dec 2026 a BOM may cover several colours (colors below); this
+  /// keeps the first of them.
   color         String?
+  /// Every colour this BOM is for (8 Dec 2026, the owner: one BOM for all the
+  /// style's colours ticked on it). Filled from color for the BOMs before.
+  colors        String[]  @default([])
   /// The operations this garment goes through, for the labour half of its
   /// cost. It points at the routing rather than repeating the steps, so a rate
   /// is changed in one place and every BOM built on it moves with it.

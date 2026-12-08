@@ -15,6 +15,7 @@ import { syncMoPacked } from '../services/manufacturing.service'
 import { packForReceipt, unpackForReceipt } from '../services/floor.service'
 import { voidForCancelledReceipt } from '../services/garment.service'
 import { ownShare } from '../services/brandStock.service'
+import { bomColourless, bomCovers } from '../lib/bomColours'
 
 /**
  * Finished goods in: packed garments going into the finished-goods store.
@@ -84,7 +85,7 @@ export async function fgRates(
   const boms = styleIds.length
     ? await db.bOM.findMany({
         where: { styleId: { in: styleIds }, status: 'APPROVED', costPerPiece: { not: null } },
-        select: { styleId: true, color: true, costPerPiece: true, version: true },
+        select: { styleId: true, color: true, colors: true, costPerPiece: true, version: true },
         orderBy: [{ approvedAt: 'desc' }, { createdAt: 'desc' }],
       })
     : []
@@ -92,10 +93,10 @@ export async function fgRates(
   const out = new Map<string, Rate | null>()
   for (const item of items) {
     const forStyle = boms.filter((b) => b.styleId === item.styleId)
-    const colour = item.color?.trim().toLowerCase()
+    // A BOM may cover several colours (8 Dec 2026): any of them is that colour's.
     const bom =
-      (colour && forStyle.find((b) => b.color?.trim().toLowerCase() === colour)) ||
-      forStyle.find((b) => !b.color)
+      (item.color?.trim() && forStyle.find((b) => bomCovers(b, item.color))) ||
+      forStyle.find((b) => bomColourless(b))
     if (bom?.costPerPiece != null) {
       out.set(item.id, { rate: Number(bom.costPerPiece), source: 'BOM', bomVersion: bom.version })
     } else if (item.standardRate != null && Number(item.standardRate) > 0) {
