@@ -153,6 +153,8 @@ interface ItemOption extends ShadeFields {
   standardRate?: string | number | null
   uom?: { symbol: string } | null
   category?: { id?: string; name: string; parentId?: string | null; parent?: { id: string; name: string } | null } | null
+  /** The process that normally uses this item, from the Items master. */
+  departmentId?: string | null
 }
 
 /** A category from Masters → Item Categories; a main category's group says which tab of Items it is. */
@@ -161,10 +163,9 @@ interface CategoryOption {
   name: string
   parentId: string | null
   itemGroup?: string
+  /** The process that uses what is filed here (Fabric → Cutting), set on the category. */
+  departmentId?: string | null
 }
-
-// What goes into a garment is filed under these; finished goods, fixed assets and expense heads are not.
-const COMPONENT_GROUPS = new Set(['RAW_MATERIALS', 'SEMI_FINISHED'])
 
 // A BOM says what goes into one piece, so it offers everything except a
 // finished good itself — a finished good is what a BOM produces, not a
@@ -636,22 +637,47 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
   )
 
   /**
-   * The main categories, by name: Raw Materials and Semi-Finished Goods from
-   * Masters → Item Categories, and any other an item offered here sits under
+   * The main categories, by name: Raw Materials from Masters → Item Categories
+   * (8 Dec 2026, the owner: not Semi-Finished Goods), and the one an item
+   * already on a line sits under. Without the master, those that have items
    * (no expense heads).
    */
   const mainCategories = useMemo(() => {
     const m = new Map<string, string>()
-    for (const c of categories) if (!c.parentId && COMPONENT_GROUPS.has(c.itemGroup ?? '') && !/expense/i.test(c.name)) m.set(c.id, c.name)
-    for (const it of items) {
-      const c = it.category
+    for (const c of categories) if (!c.parentId && c.itemGroup === 'RAW_MATERIALS') m.set(c.id, c.name)
+    const held = categories.length ? lines.map((l) => itemsById.get(l.componentItemId)) : items
+    for (const it of held) {
+      const c = it?.category
       if (!c?.id || isExpense(it)) continue
       if (c.parent) m.set(c.parent.id, c.parent.name)
       else if (!c.parentId) m.set(c.id, c.name)
     }
     return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, categories])
+  }, [items, categories, lines, itemsById])
+
+  /** Raw Materials: what a new line starts in. */
+  const rawMaterialsId = categories.find((c) => !c.parentId && c.itemGroup === 'RAW_MATERIALS')?.id ?? ''
+
+  /**
+   * The process a line's material goes to: the item's own, else its
+   * sub-category's, else its category's (set in Masters → Items / Item Categories).
+   */
+  const processFor = (l: Pick<EditLine, 'categoryId' | 'subCategoryId' | 'componentItemId'>) => {
+    const dept = (id: string) => (id ? categories.find((c) => c.id === id)?.departmentId ?? '' : '')
+    return itemsById.get(l.componentItemId)?.departmentId || dept(l.subCategoryId) || dept(l.categoryId)
+  }
+
+  /**
+   * A change to a line's category, sub-category or item, with its process
+   * filled from them — unless somebody picked another process by hand.
+   */
+  const withProcess = (line: EditLine, patch: Partial<EditLine>): Partial<EditLine> => {
+    const next = { ...line, ...patch }
+    const was = processFor(line)
+    const now = processFor(next)
+    return now && (!line.departmentId || line.departmentId === was) ? { ...patch, departmentId: now } : patch
+  }
 
   /** Every sub-category of a main category in Masters → Item Categories, with or without items yet. */
   const subCategoriesOf = (mainId: string) => {
@@ -672,6 +698,13 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
 
   /** The items a line offers: those in its category and sub-category, and always the one it holds. */
   const itemsFor = (l: EditLine) => itemOptions.filter((i) => i.id === l.componentItemId || fits(i.id, l.categoryId, l.subCategoryId))
+
+  // A blank line starts in Raw Materials once the categories are in (8 Dec 2026,
+  // the owner); "All categories" can still be picked on it.
+  useEffect(() => {
+    if (!rawMaterialsId) return
+    setLines((ls) => (ls.some((l) => !l.componentItemId && !l.categoryId) ? ls.map((l) => (!l.componentItemId && !l.categoryId ? { ...l, categoryId: rawMaterialsId } : l)) : ls))
+  }, [rawMaterialsId, open, record])
 
   // A BOM opened for editing: each line's category and sub-category from its
   // item, once the items are in.
@@ -725,17 +758,20 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
           if (!item) {
             // Nothing to suggest now: a line it filled and nobody changed is emptied again.
             suggested.current = null
-            return untouched ? ls.map((l) => (l === untouched ? { ...emptyLine(), rowKey: l.rowKey } : l)) : ls
+            return untouched ? ls.map((l) => (l === untouched ? { ...emptyLine(), categoryId: rawMaterialsId, rowKey: l.rowKey } : l)) : ls
           }
           const at = placeOf(item)
           const filled = { componentItemId: item.id, categoryId: at.main, subCategoryId: at.sub, carried: nothingCarried }
+          // Its process too (Fabric → Cutting), where the line has none.
+          const process = item.departmentId || processFor({ categoryId: at.main, subCategoryId: at.sub, componentItemId: '' })
+          const fill = (l: EditLine) => ({ ...l, ...filled, departmentId: l.departmentId || process })
           if (untouched) {
             suggested.current = { rowKey: untouched.rowKey, itemId: item.id }
-            return ls.map((l) => (l === untouched ? { ...l, ...filled } : l))
+            return ls.map((l) => (l === untouched ? fill(l) : l))
           }
           if (ls.some((l) => l.componentItemId === item!.id)) return ls
           const blank = ls.length === 1 && !ls[0].componentItemId ? ls[0] : null
-          const line = blank ? { ...blank, ...filled } : { ...emptyLine(), ...filled }
+          const line = fill(blank ?? emptyLine())
           suggested.current = { rowKey: line.rowKey, itemId: item.id }
           return blank ? [line] : [line, ...ls]
         })
@@ -779,13 +815,13 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
 
   /** A new blank line directly below this one, rather than at the foot of a long list. */
   const addLineAfter = (index: number) => {
-    const line = emptyLine()
+    const line = { ...emptyLine(), categoryId: rawMaterialsId }
     setAddedKey(line.rowKey)
     setLines((ls) => [...ls.slice(0, index + 1), line, ...ls.slice(index + 1)])
   }
 
   const removeLine = (index: number) => {
-    setLines((ls) => (ls.length === 1 ? [emptyLine()] : ls.filter((_, i) => i !== index)))
+    setLines((ls) => (ls.length === 1 ? [{ ...emptyLine(), categoryId: rawMaterialsId }] : ls.filter((_, i) => i !== index)))
   }
 
   /**
@@ -1478,11 +1514,11 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                           const categoryId = e.target.value
                           // Another category: its own sub-categories, and an item that is not in it goes.
                           const keep = !!line.componentItemId && fits(line.componentItemId, categoryId, '')
-                          setLine(index, {
+                          setLine(index, withProcess(line, {
                             categoryId,
                             subCategoryId: keep ? placeOf(itemsById.get(line.componentItemId)).sub : '',
                             ...(keep ? {} : { componentItemId: '', carried: nothingCarried }),
-                          })
+                          }))
                         }}
                       >
                         <option value="">All categories</option>
@@ -1505,7 +1541,8 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                             onChange={(e) => {
                               const subCategoryId = e.target.value
                               const keep = !!line.componentItemId && fits(line.componentItemId, line.categoryId, subCategoryId)
-                              setLine(index, { subCategoryId, ...(keep ? {} : { componentItemId: '', carried: nothingCarried }) })
+                              // The sub-category's process comes with it (Packing Material → Packing).
+                              setLine(index, withProcess(line, { subCategoryId, ...(keep ? {} : { componentItemId: '', carried: nothingCarried }) }))
                             }}
                           >
                             <option value="">{!line.categoryId ? 'Pick a category' : subs.length ? 'All sub-categories' : 'None under it'}</option>
@@ -1541,7 +1578,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                           onCreate={mayAddItem && !frozen ? (typed) => setAddingItem({ rowKey: line.rowKey, typed }) : undefined}
                           onChange={(e) => {
                             const at = placeOf(itemsById.get(e.target.value))
-                            setLine(index, {
+                            setLine(index, withProcess(line, {
                               componentItemId: e.target.value,
                               // The item's own category and sub-category, so the boxes say where it is.
                               ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
@@ -1549,7 +1586,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                               // one carried (its part, wastage, sizes) was about
                               // that item, not this one.
                               carried: nothingCarried,
-                            })
+                            }))
                           }}
                         >
                           <option value="">Select item...</option>
@@ -2313,10 +2350,18 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
           onCreated={(row) => {
             setItems((list) => [...list.filter((i) => i.id !== row.id), row])
             const at = placeOf(row)
+            // Its process: the new item's own, else its sub-category's — unless one was picked by hand.
+            const process = row.departmentId || processFor({ categoryId: at.main, subCategoryId: at.sub, componentItemId: '' })
             setLines((ls) =>
               ls.map((l) =>
                 l.rowKey === addingItem.rowKey
-                  ? { ...l, componentItemId: row.id, ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}), carried: nothingCarried }
+                  ? {
+                      ...l,
+                      componentItemId: row.id,
+                      ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
+                      ...(process && (!l.departmentId || l.departmentId === processFor(l)) ? { departmentId: process } : {}),
+                      carried: nothingCarried,
+                    }
                   : l,
               ),
             )
