@@ -101,6 +101,9 @@ const enquiryInclude = {
           // Design No. and Colour: the list, the comparison and the printed
           // requisition tell same-name fabrics apart by these.
           ...ITEM_SHADE,
+          // A colour's fabric (8 Dec 2026): the form groups its rows under it, as the order does.
+          parentItemId: true,
+          parentItem: { select: { id: true, code: true, name: true } },
         },
       },
       // The pack it is asked in (qty is in pieces), for showing it.
