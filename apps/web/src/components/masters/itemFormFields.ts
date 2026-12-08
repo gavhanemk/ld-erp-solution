@@ -169,16 +169,6 @@ export const itemFormFields: FormField[] = [
     },
   },
   {
-    name: 'uomId',
-    label: 'Unit of Measure',
-    type: 'select',
-    required: true,
-    section: 'Identity',
-    optionsFrom: { resource: 'uoms' },
-    // A unit not in the list is added here and kept in Masters → Units of Measure.
-    createFrom: createUomFrom,
-  },
-  {
     name: 'mainCategoryId',
     label: 'Category',
     type: 'select',
@@ -219,24 +209,12 @@ export const itemFormFields: FormField[] = [
       return c?.parentId ? r.categoryId : ''
     },
   },
-  {
-    name: 'hsnCode',
-    label: 'HSN Code',
-    section: 'Identity',
-    placeholder: '52081200',
-    // Offered from the HSN list as you type, with each code's GST beside it.
-    // A code not listed yet can still be typed.
-    suggestFrom: {
-      resource: 'hsn-codes',
-      valueKey: 'code',
-      label: (r) => `${String(r.description ?? '')} · GST ${Number(r.gstRate)}%`,
-      notListed: (code) => `${code} is not in Masters → HSN / SAC Codes yet, so it carries no GST rate.`,
-    },
-    // A code not listed yet is added to Masters → HSN / SAC Codes from here,
-    // over this form, and put in the box.
-    createFrom: createHsnFrom,
-    help: 'GST comes from this code in Masters → HSN / SAC Codes',
-  },
+  /*
+   * Laid out in rows (8 Dec 2026, the owner: "arrange new item form
+   * structurally"): Item Name, Category and Sub Category first; then — for a
+   * finished good — its Style and Colour, Unit of Measure and HSN Code; the
+   * Description beside Unit and HSN on a raw material, or a row of its own.
+   */
   {
     name: 'styleId',
     label: 'Style',
@@ -260,6 +238,34 @@ export const itemFormFields: FormField[] = [
     // One made the old way shows its colour in the blocks below ("this item"), and keeps it unless colours are added.
     sendWhenHidden: (v) => Boolean(v.code && v.color && !v.hasVariants),
     help: "One of the style's own colours — add more on the Style if it isn't listed",
+  },
+  {
+    name: 'uomId',
+    label: 'Unit of Measure',
+    type: 'select',
+    required: true,
+    section: 'Identity',
+    optionsFrom: { resource: 'uoms' },
+    // A unit not in the list is added here and kept in Masters → Units of Measure.
+    createFrom: createUomFrom,
+  },
+  {
+    name: 'hsnCode',
+    label: 'HSN Code',
+    section: 'Identity',
+    placeholder: '52081200',
+    // Offered from the HSN list as you type, with each code's GST beside it.
+    // A code not listed yet can still be typed.
+    suggestFrom: {
+      resource: 'hsn-codes',
+      valueKey: 'code',
+      label: (r) => `${String(r.description ?? '')} · GST ${Number(r.gstRate)}%`,
+      notListed: (code) => `${code} is not in Masters → HSN / SAC Codes yet, so it carries no GST rate.`,
+    },
+    // A code not listed yet is added to Masters → HSN / SAC Codes from here,
+    // over this form, and put in the box.
+    createFrom: createHsnFrom,
+    help: 'GST comes from this code in Masters → HSN / SAC Codes',
   },
   /*
    * A finished good is the style, one item, its colours its variants (8 Dec
@@ -313,7 +319,14 @@ export const itemFormFields: FormField[] = [
     initial: (r) => (r.type === 'FINISHED_GOOD' ? '' : ((r.color as string | null) ?? '')),
     help: 'One colour per item — set up another item for another colour',
   },
-  { name: 'description', label: 'Description', type: 'textarea', section: 'Identity' },
+  {
+    name: 'description',
+    label: 'Description',
+    type: 'textarea',
+    section: 'Identity',
+    // Beside Unit and HSN when the row has room; the whole row when a style, colour or design number fills it.
+    spanIf: (v, rows) => (v.group === 'FINISHED_GOODS' || isFabric(v, rows) || typedColourBox(v, rows) ? undefined : 2),
+  },
   {
     name: 'standardRate',
     label: 'Standard Rate (₹)',
