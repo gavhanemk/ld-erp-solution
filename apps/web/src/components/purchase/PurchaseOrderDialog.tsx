@@ -61,6 +61,7 @@ import {
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { VariantGroupPicker, usedParameters, type GroupInfo } from './VariantGroupPicker'
+import { keepsRow, newCombos, pickedFrom, regroup } from '@/lib/poGroups'
 import { cartesian, type Value } from '@/components/masters/variantCombos'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
 import { priceDocument, chargeConfigOf, chargeSnapshot, savedChargeConfig, SAMPLE_OVER_REASON_MIN, type ChargeMasterConfig, type ChargeTaxSnapshot, type ChargeGstMode, type SampleNeed } from '@ld-erp/shared'
@@ -187,6 +188,15 @@ export interface PoLine {
   parentItemId?: string
   picked?: Record<string, string[]>
   groupOf?: string
+  /**
+   * The line's note (8 Dec 2026): on a heading row, what is typed in its
+   * note box; on a saved colour row, the note it was saved with. Sent on
+   * every colour row of the line, so removing a colour cannot lose it.
+   */
+  lineNote?: string | null
+  /** On a heading row: "Same rate for all colours" and its rate. Starts off. */
+  sameRate?: boolean
+  sameRateValue?: string
   /** Sent back by the API on a saved line, so the row can reopen showing it. */
   style?: { id: string; code: string; name: string } | null
   /** Set by the server when the line was raised off an indent. */
@@ -216,6 +226,10 @@ export interface PoLine {
     color?: string | null
     /** Set on a finished good, whose colour is already in its name. */
     styleId?: string | null
+    size?: string | null
+    /** A colour's fabric, so a saved order regroups its colour rows under it. */
+    parentItemId?: string | null
+    parentItem?: { id: string; code: string; name: string } | null
   }
 }
 
@@ -681,6 +695,8 @@ export function PurchaseOrderDialog({
   const [groupInfo, setGroupInfo] = useState<Record<string, GroupInfo>>({})
   const [groupBusy, setGroupBusy] = useState<string | null>(null)
   const [groupProblem, setGroupProblem] = useState<Record<string, string | null>>({})
+  /** The fabrics whose colours have been asked for, so each is fetched once. */
+  const groupAsked = useRef(new Set<string>())
   const [warehouses, setWarehouses] = useState<Option[]>([])
   const [customers, setCustomers] = useState<Option[]>([])
   const [categories, setCategories] = useState<Option[]>([])
@@ -959,10 +975,15 @@ export function PurchaseOrderDialog({
     setTerms(record?.terms ?? enquiry?.terms ?? '')
     setLines(
       record?.lines?.length
-        ? record.lines.map((l) => {
+        ? regroupSaved(record.lines, record.lines.map((l) => {
             const cat = categories.find((c) => c.id === l.item?.category?.id)
             return {
               itemId: l.itemId,
+              // A colour of a fabric: grouped under it as one line (8 Dec 2026).
+              groupOf: l.item?.parentItemId ?? undefined,
+              lineNote: l.lineNote ?? null,
+              // What has come in, so a colour with goods received is never unticked.
+              receivedQty: l.receivedQty,
               codeText: l.item?.code ?? '',
               // Reopened at the level the item is actually filed under, so the
               // two dropdowns agree with the item beside them.
@@ -1002,7 +1023,7 @@ export function PurchaseOrderDialog({
               sampleRef: l.sampleMaterial ? sampleLabelOf(l.sampleMaterial, l.item?.name ?? '') : null,
               sampleOpen: null,
             }
-          })
+          }))
         : enquiry?.lines?.length
           ? /*
              * Raised from an enquiry: the items, the quantities and the rates
@@ -1216,6 +1237,50 @@ export function PurchaseOrderDialog({
       .sort()
       .join(','),
   ])
+
+  /*
+   * Every heading row's colours, loaded once, and — on a reopened order or a
+   * line an indent made — its ticks worked out from the colour rows under it
+   * (8 Dec 2026). Never from the full colour × size grid, so nothing is added.
+   */
+  useEffect(() => {
+    if (!open) return
+    // A colour row that came without its line (an enquiry, a sample): put with its fabric.
+    if (lines.some((l) => l.itemId && !l.groupOf && itemById.get(l.itemId)?.parentItemId)) {
+      setLines((prev) => withGroups(prev))
+      return
+    }
+    for (const h of lines) {
+      if (!h.parentItemId || h.itemId) continue
+      const p = h.parentItemId
+      const info = groupInfo[p]
+      if (!info) {
+        if (!groupAsked.current.has(p)) void loadGroup(p)
+        continue
+      }
+      if (h.picked === undefined) {
+        const onOrder = new Set(lines.filter((l) => l.groupOf === p).map((l) => l.itemId))
+        const picked = pickedFrom(info.variants.filter((v) => onOrder.has(v.id)))
+        setLines((prev) => prev.map((l) => (l.parentItemId === p && !l.itemId && l.picked === undefined ? { ...l, picked } : l)))
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, lines, groupInfo, items])
+
+  /* The last rates of every colour of a fabric on the order, for its "+ COLOUR" chips. */
+  useEffect(() => {
+    if (!open) return
+    const ids = Object.values(groupInfo)
+      .flatMap((g) => g.variants.map((v) => v.id))
+      .filter((id) => !askedFor.current.has(id))
+    for (const id of ids) {
+      askedFor.current.add(id)
+      void api
+        .get<{ data: RateHistoryRow[] }>(`/purchase/rate-history/${id}`)
+        .then((res) => setRateHistory((prev) => ({ ...prev, [id]: res.data })))
+        .catch(() => setRateHistory((prev) => ({ ...prev, [id]: [] })))
+    }
+  }, [open, groupInfo])
 
   useEffect(() => {
     if (!open) return
@@ -2085,6 +2150,9 @@ export function PurchaseOrderDialog({
     // sizes to tick; each combination ticked is a line under it.
     const parent = parentItems.find((p) => p.id === itemId)
     if (parent) {
+      // One fabric once per order. The order view, the print and a reopened
+      // order group colour rows under their fabric by the item's parent alone
+      // (lib/poGroups), which only holds while a fabric cannot be on two lines.
       if (lines.some((l, i) => i !== index && l.parentItemId === itemId)) {
         setError(`${parent.name} is already on another row. Tick its colours and sizes there.`)
         return
@@ -2189,6 +2257,7 @@ export function PurchaseOrderDialog({
 
   /** A parent's colours, sizes and variants (GET /masters/items/:id/variants). */
   const loadGroup = async (parentId: string) => {
+    groupAsked.current.add(parentId)
     try {
       const r = await api.get<{ data: GroupInfo }>(`/masters/items/${parentId}/variants`)
       setGroupInfo((g) => ({ ...g, [parentId]: r.data }))
@@ -2199,19 +2268,77 @@ export function PurchaseOrderDialog({
     }
   }
 
-  /** A line on one variant, filled as picking that variant by hand fills a row. */
-  const variantLine = (item: Option, parentId: string): PoLine => {
+  /** A line on one variant, filled as picking that variant by hand fills a row; at the line's rate when "Same rate" is on. */
+  const variantLine = (item: Option, parentId: string, rate = ''): PoLine => {
     const cat = categories.find((c) => c.id === item.categoryId)
     return {
       ...blankLine(),
       itemId: item.id,
       codeText: item.code ?? '',
       groupOf: parentId,
+      unitRate: rate,
       uomId: item.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null,
       ...(item.style ? { styleNo: item.style.code, styleId: item.style.id } : {}),
       ...(cat ? (cat.parentId ? { categoryId: cat.parentId, subcategoryId: cat.id } : { categoryId: cat.id, subcategoryId: '' }) : {}),
       gstRate: item.taxRate ? String(Number(item.taxRate.rate)) : '',
     }
+  }
+
+  /** A fabric's heading row, made for colour rows that arrive without one (a reopened order, an indent). */
+  const headingFor = (parentId: string, first: PoLine, code: string, note: string): PoLine => ({
+    ...blankLine(),
+    itemId: '',
+    parentItemId: parentId,
+    // Worked out from its colour rows once its colours are loaded.
+    picked: undefined,
+    codeText: parentItems.find((p) => p.id === parentId)?.code ?? code,
+    categoryId: first.categoryId,
+    subcategoryId: first.subcategoryId,
+    lineNote: note,
+  })
+
+  /**
+   * A saved order's rows as the form shows them (8 Dec 2026): each fabric's
+   * colour rows under one heading, where the first of them was.
+   */
+  const regroupSaved = (saved: PoLine[], rows: PoLine[]): PoLine[] => {
+    const parents = new Map(saved.map((l) => [l.item?.parentItemId ?? '', l.item?.parentItem?.code ?? '']))
+    return regroup(
+      rows,
+      (r) => r.groupOf,
+      (p, first) => headingFor(p, first, parents.get(p) ?? '', rows.find((r) => r.groupOf === p && r.lineNote)?.lineNote ?? '')
+    )
+  }
+
+  /**
+   * Rows taken onto the order (an indent, a sample) put with their fabric: a
+   * colour joins the line its fabric already has, after its last colour, or
+   * starts one. Headings with nothing under them yet keep their place.
+   */
+  const withGroups = (rows: PoLine[]): PoLine[] => {
+    const heads = new Map<string, PoLine>()
+    const marks = new Set<PoLine>()
+    const marked = rows.map((r) => {
+      if (r.parentItemId && !r.itemId) {
+        heads.set(r.parentItemId, r)
+        const m: PoLine = { ...blankLine(), groupOf: r.parentItemId }
+        marks.add(m)
+        return m
+      }
+      const parent = r.groupOf ?? (r.itemId ? itemById.get(r.itemId)?.parentItemId ?? undefined : undefined)
+      return parent ? { ...r, groupOf: parent } : r
+    })
+    const out = regroup(marked, (r) => r.groupOf, (p, first) => {
+      const head = heads.get(p)
+      if (!head) return headingFor(p, first, '', '')
+      // Its ticks follow the colours now under it, once its colours are known.
+      const info = groupInfo[p]
+      const onOrder = new Set(marked.filter((r) => r.groupOf === p).map((r) => r.itemId))
+      const now = info ? pickedFrom(info.variants.filter((v) => onOrder.has(v.id))) : {}
+      const picked = info ? Object.fromEntries([...new Set([...Object.keys(head.picked ?? {}), ...Object.keys(now)])].map((k) => [k, [...new Set([...(head.picked?.[k] ?? []), ...(now[k] ?? [])])]])) : undefined
+      return { ...head, picked }
+    })
+    return out.filter((r) => !marks.has(r))
   }
 
   /** A heading row's lines, taken off with it. */
@@ -2225,19 +2352,57 @@ export function PurchaseOrderDialog({
    * colour × size ticked, under the heading. A combination the item is not made
    * in yet is made on it first (Masters → Items, POST variants) — the owner: a
    * new colour or size goes to the item and the master, then onto the order.
-   * Unticking takes its lines off; a line already on the order is kept as it is.
+   *
+   * Only what the tick adds is added (8 Dec 2026): an order holding RED-S and
+   * BLUE-M that ticks WHITE gains WHITE-S and WHITE-M, never the RED-M and
+   * BLUE-S it never had. Unticking takes off the rows it no longer covers —
+   * never a colour with goods received against it, and not a colour with a
+   * quantity or an indent behind it without asking (the owner).
    */
   const applyPicks = async (parentId: string, picked: Record<string, string[]>) => {
     setError(null)
     setGroupProblem((p) => ({ ...p, [parentId]: null }))
-    setLines((prev) => prev.map((l) => (l.parentItemId === parentId && !l.itemId ? { ...l, picked } : l)))
     let info = groupInfo[parentId] ?? (await loadGroup(parentId))
     if (!info) return
     const params = usedParameters(info)
-    const combos = cartesian(params, picked)
+    const head = lines.find((l) => l.parentItemId === parentId && !l.itemId)
+    const onOrder = new Set(lines.filter((l) => l.groupOf === parentId).map((l) => l.itemId))
+    const before = head?.picked ?? pickedFrom(info.variants.filter((v) => onOrder.has(v.id)))
+    const was = info
+    const valuesOf = (itemId: string) => {
+      const v = was.variants.find((x) => x.id === itemId)
+      return v ? Object.fromEntries(params.filter((p) => v.values[p.id]).map((p) => [p.id, v.values[p.id].id])) : null
+    }
+    const leaves = (l: PoLine) => {
+      if (l.groupOf !== parentId) return false
+      const vals = valuesOf(l.itemId)
+      return vals ? !keepsRow(vals, picked) : false
+    }
+    const going = lines.filter(leaves)
+    const nameOf = (l: PoLine) => {
+      const it = itemById.get(l.itemId)
+      return [it?.color, (it as { size?: string | null } | undefined)?.size].filter(Boolean).join(' · ') || it?.code || 'This colour'
+    }
+    const received = going.find((l) => num(l.receivedQty) > 0)
+    if (received) {
+      setGroupProblem((p) => ({
+        ...p,
+        [parentId]: `${nameOf(received)} has goods received against it (${num(received.receivedQty).toLocaleString('en-IN')} received) and can't be removed.`,
+      }))
+      return
+    }
+    const asks = going.filter((l) => num(l.qty) > 0 || l.mrLineId)
+    if (asks.length) {
+      const words = asks
+        .map((l) => `${nameOf(l)}${num(l.qty) > 0 ? ` (${l.qty} ordered)` : ''}${l.mrNumber ? `, from indent ${l.mrNumber}` : ''}`)
+        .join('; ')
+      if (!window.confirm(`Remove ${words} from this order?`)) return
+    }
+    setLines((prev) => prev.map((l) => (l.parentItemId === parentId && !l.itemId ? { ...l, picked } : l)))
+    const add = newCombos(cartesian(params, before), cartesian(params, picked))
     const match = (c: Record<string, string>) => info!.variants.find((v) => params.every((p) => v.values[p.id]?.id === c[p.id]))
-    const missing = combos.filter((c) => !match(c))
-    const off = combos.map(match).filter((v): v is GroupInfo['variants'][number] => Boolean(v && !v.isActive))
+    const missing = add.filter((c) => !match(c))
+    const off = add.map(match).filter((v): v is GroupInfo['variants'][number] => Boolean(v && !v.isActive))
     const fetched = new Map<string, Option>()
     if (missing.length || off.length) {
       if (!can('masters', 'create')) {
@@ -2266,27 +2431,67 @@ export function PurchaseOrderDialog({
         }
       }
     }
-    const want = cartesian(params, picked)
+    const want = add
       .map((c) => info!.variants.find((v) => v.isActive && params.every((p) => v.values[p.id]?.id === c[p.id])))
       .filter((v): v is GroupInfo['variants'][number] => Boolean(v))
       .map((v) => v.id)
+    const rate = head?.sameRate ? (head.sameRateValue ?? '') : ''
     setLines((prev) => {
       const wanted = new Set(want)
-      // Unticked: off the order. Ticked and already on it (here or on its own row): kept as it is.
-      let next = prev.filter((l) => l.groupOf !== parentId || wanted.has(l.itemId))
-      next = next.map((l) => (wanted.has(l.itemId) && !l.groupOf ? { ...l, groupOf: parentId } : l))
+      // Unticked: off the order. A ticked variant already on its own row joins the line.
+      let next = prev.filter((l) => !leaves(l)).map((l) => (wanted.has(l.itemId) && !l.groupOf ? { ...l, groupOf: parentId } : l))
       const have = new Set(next.map((l) => l.itemId))
-      const add = want
+      const fresh = want
         .filter((id) => !have.has(id))
         .map((id) => itemById.get(id) ?? fetched.get(id))
         .filter((it): it is Option => Boolean(it))
-        .map((it) => variantLine(it, parentId))
-      if (!add.length) return next
-      const head = next.findIndex((l) => l.parentItemId === parentId && !l.itemId)
-      let at = head
-      for (let i = head + 1; i < next.length && next[i].groupOf === parentId; i++) at = i
-      return [...next.slice(0, at + 1), ...add, ...next.slice(at + 1)]
+        .map((it) => variantLine(it, parentId, rate))
+      next = withGroups(next)
+      if (!fresh.length) return next
+      const at = next.findIndex((l) => l.parentItemId === parentId && !l.itemId)
+      let end = at
+      for (let i = at + 1; i < next.length && next[i].groupOf === parentId; i++) end = i
+      return [...next.slice(0, end + 1), ...fresh, ...next.slice(end + 1)]
     })
+  }
+
+  /** The rows of one fabric's line. */
+  const groupRows = (parentId: string) => lines.filter((l) => l.groupOf === parentId)
+
+  /**
+   * The line's tax, shown once for all its colours: their rate when they agree,
+   * "" (shown as Mixed) when an older order has them at different rates. Typed,
+   * it is written to every colour; until then nothing saved changes.
+   */
+  const groupTax = (parentId: string) => {
+    const rates = [...new Set(groupRows(parentId).map((l) => String(num(l.gstRate))))]
+    return rates.length === 1 ? rates[0] : ''
+  }
+  const groupTaxMixed = (parentId: string) => new Set(groupRows(parentId).map((l) => String(num(l.gstRate)))).size > 1
+  const setGroupTax = (parentId: string, rate: string) =>
+    setLines((prev) => prev.map((l) => (l.groupOf === parentId ? { ...l, gstRate: rate } : l)))
+
+  /** "Same rate for all colours": the rate written into every colour row of the line. */
+  const applySameRate = (parentId: string, rate: string) =>
+    setLines((prev) => prev.map((l) => (l.groupOf === parentId ? { ...l, unitRate: rate } : l)))
+
+  /**
+   * The last rate paid for a colour (or size): the newest order of any variant
+   * with that value. Undefined while their histories load; null when none was
+   * ever ordered.
+   */
+  const chipRate = (parentId: string, paramId: string, valueId: string): number | null | undefined => {
+    const info = groupInfo[parentId]
+    if (!info) return undefined
+    let best: RateHistoryRow | undefined
+    for (const v of info.variants) {
+      if (v.values[paramId]?.id !== valueId) continue
+      const rows = rateHistory[v.id]
+      if (rows === undefined) return undefined
+      const last = rows[0]
+      if (last && (!best || String(last.poDate ?? '') > String(best.poDate ?? ''))) best = last
+    }
+    return best ? rateFor(best, 1) : null
   }
 
   /** A colour or size added from the row: into the master's list here, then ticked. */
@@ -2496,7 +2701,7 @@ export function PurchaseOrderDialog({
           mrNumber: row.mrNumber,
         }
       })
-      return [...kept, ...fresh]
+      return withGroups([...kept, ...fresh])
     })
     // The reference says which orders and indents this buys for — filled in
     // while the box is empty or still says what it was given, never over
@@ -2525,7 +2730,7 @@ export function PurchaseOrderDialog({
    * to our own store too.
    */
   const addFromSample = (picks: SamplePick[], stores: SampleStore[]) => {
-    setLines((prev) => [...prev.filter((l) => l.itemId || l.parentItemId), ...picks.map((p) => lineFromNeed(p.need, p.qty, p.reason))])
+    setLines((prev) => withGroups([...prev.filter((l) => l.itemId || l.parentItemId), ...picks.map((p) => lineFromNeed(p.need, p.qty, p.reason))]))
     // Pointed at the sample store only while nothing else on the order decides
     // where it goes: an order already carrying other goods keeps its delivery,
     // and the sample lines are booked into the sample store when they arrive.
@@ -2562,12 +2767,24 @@ export function PurchaseOrderDialog({
    * table: there is nowhere to start typing otherwise, and "add a row" would
    * be a second thing to discover before any work could be done.
    */
-  const removeRow = (index: number) =>
+  const removeRow = (index: number) => {
+    // A fabric line goes with all its colours: never one with goods received,
+    // and not one with quantities or indents behind it without asking.
+    const row = lines[index]
+    if (row?.parentItemId && !row.itemId) {
+      const rows = lines.filter((l) => l.groupOf === row.parentItemId)
+      if (rows.some((l) => num(l.receivedQty) > 0)) {
+        setError('This line has goods received against it and cannot be removed.')
+        return
+      }
+      if (rows.some((l) => num(l.qty) > 0 || l.mrLineId) && !window.confirm(`Remove this line and its ${rows.length} colour row${rows.length === 1 ? '' : 's'}?`)) return
+    }
     setLines((prev) => {
       const gone = prev[index]?.parentItemId && !prev[index]?.itemId ? prev[index].parentItemId : undefined
       const left = prev.filter((l, i) => i !== index && (!gone || l.groupOf !== gone))
       return left.length ? left : [blankLine()]
     })
+  }
 
   /**
    * Puts a copy of one row directly under it — everything typed on it, but
@@ -2823,6 +3040,8 @@ export function PurchaseOrderDialog({
     lines: activeLines.map((l) => ({
       itemId: l.itemId,
       description: (l.description as string)?.trim() || null,
+      // The line's note, on every colour row of it; none on a plain row.
+      lineNote: l.groupOf ? (lines.find((h) => h.parentItemId === l.groupOf && !h.itemId)?.lineNote ?? '').trim() || null : null,
       styleNo: (l.styleNo as string)?.trim() || null,
       styleId: (l.styleId as string) || null,
       mrLineId: l.mrLineId || null,
