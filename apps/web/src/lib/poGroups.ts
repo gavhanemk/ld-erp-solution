@@ -101,3 +101,18 @@ export function printBlocks<L extends { item?: { parentItemId?: string | null; p
   }
   return out
 }
+
+export type ViewRow<L> =
+  | { kind: 'line'; line: L; inGroup: boolean }
+  | { kind: 'head' | 'total'; block: Extract<PrintBlock<L>, { kind: 'group' }> }
+
+/** The order view's rows: each fabric's heading, its colour rows, its total; plain lines as they are. */
+export function viewRows<L extends { item?: { parentItemId?: string | null; parentItem?: { code: string; name: string } | null } | null }>(
+  lines: L[]
+): ViewRow<L>[] {
+  return printBlocks(lines).flatMap((b): ViewRow<L>[] =>
+    b.kind === 'single'
+      ? [{ kind: 'line', line: b.line, inGroup: false }]
+      : [{ kind: 'head', block: b }, ...b.rows.map((line): ViewRow<L> => ({ kind: 'line', line, inGroup: true })), { kind: 'total', block: b }]
+  )
+}

@@ -55,6 +55,7 @@ import { shortCloseNoun, shortCloseVerb, wasNeverReceived } from '@/components/p
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
+import { viewRows } from '@/lib/poGroups'
 
 /** An item in a list of names: its name, then its design and colour when it has them. */
 const nameWithShade = (it: ({ name: string } & ShadeFields) | null | undefined) =>
@@ -110,6 +111,21 @@ const INNER_COLS: Array<{ label: string; width: string }> = [
   { label: 'GST', width: '5%' },
   { label: 'Amount', width: '10%' },
 ]
+
+/**
+ * A fabric bought in colours on the order (8 Dec 2026): its colour count, the
+ * line's note, its quantity when every colour is in one unit, and its amount.
+ */
+function groupFigures(rows: Array<{ qty: string | number; amount?: string | number | null; lineNote?: string | null; itemId: string; item?: { uom?: { symbol: string } | null } | null }>) {
+  const units = new Set(rows.map((r) => r.item?.uom?.symbol ?? ''))
+  const colours = new Set(rows.map((r) => r.itemId)).size
+  return {
+    colours: `${colours} colour${colours === 1 ? '' : 's'}`,
+    note: rows.find((r) => r.lineNote)?.lineNote ?? null,
+    qty: units.size === 1 ? `${rows.reduce((s, r) => s + Number(r.qty), 0)} ${[...units][0]}`.trim() : '',
+    amount: rows.reduce((s, r) => s + Number(r.amount ?? 0), 0),
+  }
+}
 
 /** The inner columns whose figures line up on the right. */
 const INNER_NUMERIC = ['Qty', 'Rate', 'Disc', 'GST', 'Amount']
@@ -948,13 +964,34 @@ export default function PurchaseOrdersPage() {
 
                     {expanded && lines.length > 0 && (
                       <div className="border-border bg-secondary/40 mt-2.5 max-h-[22rem] space-y-2 overflow-y-auto rounded-lg border p-2">
-                        {lines.map((line, i) => {
+                        {viewRows(lines).map((v, i) => {
+                          // A fabric bought in colours: its name, its colours under it, its total.
+                          if (v.kind !== 'line') {
+                            const f = groupFigures(v.block.rows)
+                            return v.kind === 'head' ? (
+                              <div key={`head-${i}`} className="px-1 pt-1">
+                                <p className="text-foreground text-sm font-semibold leading-snug">
+                                  {v.block.no}. {v.block.parent.name}
+                                </p>
+                                <p className="text-muted-foreground text-[11px]">
+                                  <span className="font-mono">{v.block.parent.code}</span> · {f.colours}
+                                  {f.note ? ` · ${f.note}` : ''}
+                                </p>
+                              </div>
+                            ) : (
+                              <p key={`total-${i}`} className="text-foreground ml-3 flex justify-between px-1 text-xs font-semibold">
+                                <span>Line {v.block.no} total</span>
+                                <span className="tabular-nums">{[f.qty, `₹${money(f.amount)}`].filter(Boolean).join(' · ')}</span>
+                              </p>
+                            )
+                          }
+                          const line = v.line
                           const cat = line.item?.category
                           const parent = cat?.parent
                           return (
                             <div
                               key={line.itemId + i}
-                              className="border-border bg-card rounded-lg border p-2.5"
+                              className={`border-border bg-card rounded-lg border p-2.5 ${v.inGroup ? 'border-l-primary/40 ml-3 border-l-2' : ''}`}
                             >
                               <p className="text-foreground text-sm font-medium leading-snug">
                                 {line.item?.name ?? '—'}
@@ -1232,7 +1269,40 @@ export default function PurchaseOrdersPage() {
                                     </tr>
                                   </thead>
                                   <tbody>
-                                    {lines.map((line, i) => {
+                                    {viewRows(lines).map((v, i) => {
+                                      // A fabric bought in colours: a heading row, its
+                                      // colour rows set in under it, and its total.
+                                      if (v.kind !== 'line') {
+                                        const f = groupFigures(v.block.rows)
+                                        return v.kind === 'head' ? (
+                                          <tr key={`head-${i}`} className="bg-secondary/40 border-border/40 border-b">
+                                            <td className="text-muted-foreground whitespace-nowrap px-3 py-1.5 font-mono text-xs">
+                                              {v.block.parent.code}
+                                            </td>
+                                            <td colSpan={INNER_COLS.length - 1} className="px-3 py-1.5 text-xs">
+                                              <span className="text-foreground font-semibold">
+                                                {v.block.no}. {v.block.parent.name}
+                                              </span>
+                                              <span className="text-muted-foreground text-[10px]">
+                                                {' · '}
+                                                {f.colours}
+                                                {f.note ? ` · ${f.note}` : ''}
+                                              </span>
+                                            </td>
+                                          </tr>
+                                        ) : (
+                                          <tr key={`total-${i}`} className="border-border/40 border-b font-semibold">
+                                            <td />
+                                            <td colSpan={3} className="px-3 py-1.5 text-xs">
+                                              Line {v.block.no} total
+                                            </td>
+                                            <td className="whitespace-nowrap px-3 py-1.5 text-right text-xs tabular-nums">{f.qty}</td>
+                                            <td colSpan={3} />
+                                            <td className="text-right tabular-nums">₹{money(f.amount)}</td>
+                                          </tr>
+                                        )
+                                      }
+                                      const line = v.line
                                       // An item is filed under one category, which may
                                       // itself sit under a parent. Where it does, the
                                       // parent is the category and the item's own is the
@@ -1248,7 +1318,7 @@ export default function PurchaseOrdersPage() {
                                           <td className="text-muted-foreground whitespace-nowrap px-3 py-1.5 font-mono text-xs">
                                             {line.item?.code ?? '—'}
                                           </td>
-                                          <td className="px-3 py-1.5">
+                                          <td className={`px-3 py-1.5 ${v.inGroup ? 'border-l-primary/40 border-l-2 !pl-5' : ''}`}>
                                             <div className="text-foreground truncate text-xs">
                                               {line.item?.name ?? '—'}
                                             </div>
