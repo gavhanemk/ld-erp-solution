@@ -122,7 +122,7 @@ function groupFigures(rows: Array<{ qty: string | number; amount?: string | numb
   return {
     colours: `${colours} colour${colours === 1 ? '' : 's'}`,
     note: rows.find((r) => r.lineNote)?.lineNote ?? null,
-    qty: units.size === 1 ? `${rows.reduce((s, r) => s + Number(r.qty), 0)} ${[...units][0]}`.trim() : '',
+    qty: units.size === 1 ? `${Math.round(rows.reduce((s, r) => s + Number(r.qty), 0) * 1000) / 1000} ${[...units][0]}`.trim() : '',
     amount: rows.reduce((s, r) => s + Number(r.amount ?? 0), 0),
   }
 }

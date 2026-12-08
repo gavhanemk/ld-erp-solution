@@ -773,6 +773,51 @@ router.get('/order-defaults', requirePermission(MODULE, 'view'), async (_req, re
 })
 
 /**
+ * The last rate each of these items was bought at (8 Dec 2026): the newest
+ * order line of each, in the shape a row of /rate-history has, or null for
+ * one never ordered. The order form asks once for every colour of a fabric
+ * (its "+ COLOUR" chips) instead of once per colour. Binned orders left out,
+ * as in /rate-history. A POST only for the length of the list; nothing is written.
+ */
+router.post('/last-rates', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const ids = z.object({ itemIds: z.array(z.string().min(1)).max(1000) }).parse(req.body).itemIds
+  const rows = ids.length
+    ? await prisma.purchaseOrderLine.findMany({
+        where: { itemId: { in: ids }, po: { deletedAt: null } },
+        orderBy: [{ po: { poDate: 'desc' } }, { po: { createdAt: 'desc' } }],
+        distinct: ['itemId'],
+        select: {
+          id: true,
+          itemId: true,
+          qty: true,
+          unitRate: true,
+          uomFactor: true,
+          uom: { select: { symbol: true } },
+          amount: true,
+          po: { select: { poNumber: true, poDate: true, status: true, supplier: { select: { name: true } } } },
+        },
+      })
+    : []
+  const data: Record<string, unknown> = Object.fromEntries(ids.map((id) => [id, null]))
+  for (const r of rows) {
+    data[r.itemId] = {
+      id: r.id,
+      poNumber: r.po.poNumber,
+      poDate: r.po.poDate,
+      status: r.po.status,
+      supplierName: r.po.supplier.name,
+      qty: r.qty,
+      unitRate: r.unitRate,
+      amount: r.amount,
+      packSymbol: r.uom?.symbol ?? null,
+      packFactor: Number(r.uomFactor) || 1,
+      ratePerPiece: Number(r.unitRate) / (Number(r.uomFactor) || 1),
+    }
+  }
+  res.json({ success: true, data })
+})
+
+/**
  * What this item has been bought at before.
  *
  * Newest first, one row per order line. The form shows the top one under the

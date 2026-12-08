@@ -31,6 +31,13 @@ import { DocWindow } from './DocWindow'
  *                         for this line): Alt+A on that line presses it instead
  *   data-grid-remove      the line's own remove button (Alt+Delete)
  *   data-grid-copy        the line's own copy button (Alt+C)
+ *   data-grid-end="next"  on a grid: Enter past its last row goes on to the
+ *                         box after it instead of adding a row (a grid inside
+ *                         a line, as a fabric's colours on a purchase order)
+ *   data-grid-nocol       a line whose boxes are not the grid's columns (that
+ *                         fabric line): Enter / Alt+↑↓ down a column pass it by
+ *   data-grid-free        a box in a line that is not a column (its note):
+ *                         Enter goes on to the next box
  */
 
 /** On screen and not hidden behind a closed tab or a phone-only copy. */
@@ -480,6 +487,11 @@ export function KeyboardLayer() {
         return
       }
 
+      // A box in a line that is not one of its columns: Enter goes on to the next box.
+      if (e.key === 'Enter' && el.closest('[data-grid-free]')) {
+        enterToNext(e, el)
+        return
+      }
       // Line items of a form.
       const grid = el.closest<HTMLElement>('[data-grid]')
       if (!grid) {
@@ -487,7 +499,9 @@ export function KeyboardLayer() {
         return
       }
       const row = el.closest<HTMLElement>('[data-grid-row]')
-      const rows = [...grid.querySelectorAll<HTMLElement>('[data-grid-row]')].filter(shown)
+      // This grid's own lines, not those of a grid inside one of them.
+      const ownRows = () => [...grid.querySelectorAll<HTMLElement>('[data-grid-row]')].filter(shown).filter((r) => r.closest('[data-grid]') === grid)
+      const rows = ownRows()
       // A line's own row, not the sizes row under it.
       // (React writes a bare data-grid-row as "true".)
       const kindOf = (r: HTMLElement) => {
@@ -507,7 +521,7 @@ export function KeyboardLayer() {
         add.click()
         let n = 0
         const t = setInterval(() => {
-          const now = [...grid.querySelectorAll<HTMLElement>('[data-grid-row]')].filter(shown)
+          const now = ownRows()
           const fresh = now.find((r) => !before.has(r))
           if (fresh || ++n > 20) {
             clearInterval(t)
@@ -568,7 +582,7 @@ export function KeyboardLayer() {
           if (asking || gone.isConnected) return
           const focused = document.activeElement
           if (focused && focused !== document.body && focused.isConnected && !grid.contains(focused)) return
-          const now = [...grid.querySelectorAll<HTMLElement>('[data-grid-row]')].filter(shown).filter((r) => kindOf(r) === '')
+          const now = ownRows().filter((r) => kindOf(r) === '')
           const next = now[Math.min(at, now.length - 1)]
           if (next) cells(next)[0]?.focus()
         }, 80)
@@ -595,7 +609,9 @@ export function KeyboardLayer() {
       // than stopping at the bottom. Up past the first line does nothing:
       // there is no line to make before it.
       const toRow = (dir: 1 | -1) => {
-        const peers = rows.filter((r) => kindOf(r) === kindOf(row))
+        // A line whose boxes are not the grid's columns neither starts nor takes a column move.
+        if (row.hasAttribute('data-grid-nocol')) return
+        const peers = rows.filter((r) => kindOf(r) === kindOf(row) && !r.hasAttribute('data-grid-nocol'))
         // In a table, the next line that has a box in this column: a line without one (a bundle with no
         // size change has no pieces box) is passed over, rather than landing in some other column.
         const td = el.closest('td')
@@ -621,6 +637,12 @@ export function KeyboardLayer() {
           return
         }
         if (dir !== 1) return
+        // A grid inside a line: past its last row, on to the box after it.
+        if (grid.getAttribute('data-grid-end') === 'next') {
+          e.preventDefault()
+          focusNextBox(cells(row).at(-1) ?? el)
+          return
+        }
         const add = addButton()
         if (!add) return
         e.preventDefault()

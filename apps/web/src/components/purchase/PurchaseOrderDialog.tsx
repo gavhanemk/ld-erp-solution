@@ -1268,19 +1268,25 @@ export function PurchaseOrderDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, lines, groupInfo, items])
 
-  /* The last rates of every colour of a fabric on the order, for its "+ COLOUR" chips. */
+  /*
+   * The last rate of each colour of a fabric on the order, for its "+ COLOUR"
+   * chips: one request for all of them (a fabric can be made in fifty), not
+   * one per colour. Kept apart from rateHistory, which holds a line's full
+   * history for View history.
+   */
+  const lastAsked = useRef(new Set<string>())
+  const [lastRates, setLastRates] = useState<Record<string, RateHistoryRow | null>>({})
   useEffect(() => {
     if (!open) return
     const ids = Object.values(groupInfo)
-      .flatMap((g) => g.variants.map((v) => v.id))
-      .filter((id) => !askedFor.current.has(id))
-    for (const id of ids) {
-      askedFor.current.add(id)
-      void api
-        .get<{ data: RateHistoryRow[] }>(`/purchase/rate-history/${id}`)
-        .then((res) => setRateHistory((prev) => ({ ...prev, [id]: res.data })))
-        .catch(() => setRateHistory((prev) => ({ ...prev, [id]: [] })))
-    }
+      .flatMap((g) => g.variants.filter((v) => v.isActive).map((v) => v.id))
+      .filter((id) => !lastAsked.current.has(id))
+    if (!ids.length) return
+    for (const id of ids) lastAsked.current.add(id)
+    void api
+      .post<{ data: Record<string, RateHistoryRow | null> }>('/purchase/last-rates', { itemIds: ids })
+      .then((res) => setLastRates((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, res.data[id] ?? null])) })))
+      .catch(() => setLastRates((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, null])) })))
   }, [open, groupInfo])
 
   useEffect(() => {
@@ -1992,6 +1998,11 @@ export function PurchaseOrderDialog({
         (l.sampleOverReason ?? '').trim().length < SAMPLE_OVER_REASON_MIN,
     }))
     .filter((r) => r.noQty || r.badQty || r.noRate || r.noReason)
+  /**
+   * A fabric line with no colour ticked: nothing of it would be saved, so the
+   * order is not finished (8 Dec 2026, the owner: no silent Save).
+   */
+  const emptyLines = lines.flatMap((l, i) => (l.parentItemId && !l.itemId && !lines.some((x) => x.groupOf === l.parentItemId) ? [i] : []))
 
   if (!open || !mounted) return null
 
@@ -2264,6 +2275,8 @@ export function PurchaseOrderDialog({
       setGroupInfo((g) => ({ ...g, [parentId]: r.data }))
       return r.data
     } catch (err) {
+      // Asked again the next time the lines change.
+      groupAsked.current.delete(parentId)
       setGroupProblem((p) => ({ ...p, [parentId]: apiErrorMessage(err, 'Its colours and sizes could not be loaded.') }))
       return null
     }
@@ -2437,6 +2450,9 @@ export function PurchaseOrderDialog({
       .filter((v): v is GroupInfo['variants'][number] => Boolean(v))
       .map((v) => v.id)
     const rate = head?.sameRate ? (head.sameRateValue ?? '') : ''
+    // A colour added to a line whose colours share one tax takes that tax, not the item master's.
+    const already = lines.filter((l) => l.groupOf === parentId)
+    const lineTax = already.length && new Set(already.map((l) => num(l.gstRate))).size === 1 ? String(already[0].gstRate ?? '') : null
     setLines((prev) => {
       const wanted = new Set(want)
       // Unticked: off the order. A ticked variant already on its own row joins the line.
@@ -2446,7 +2462,7 @@ export function PurchaseOrderDialog({
         .filter((id) => !have.has(id))
         .map((id) => itemById.get(id) ?? fetched.get(id))
         .filter((it): it is Option => Boolean(it))
-        .map((it) => variantLine(it, parentId, rate))
+        .map((it) => ({ ...variantLine(it, parentId, rate), ...(lineTax !== null ? { gstRate: lineTax } : {}) }))
       next = withGroups(next)
       if (!fresh.length) return next
       const at = next.findIndex((l) => l.parentItemId === parentId && !l.itemId)
@@ -2464,11 +2480,12 @@ export function PurchaseOrderDialog({
    * "" (shown as Mixed) when an older order has them at different rates. Typed,
    * it is written to every colour; until then nothing saved changes.
    */
+  const groupTaxMixed = (parentId: string) => new Set(groupRows(parentId).map((l) => num(l.gstRate))).size > 1
+  // As typed ("2." on the way to 2.5), from the first colour, when they agree.
   const groupTax = (parentId: string) => {
-    const rates = [...new Set(groupRows(parentId).map((l) => String(num(l.gstRate))))]
-    return rates.length === 1 ? rates[0] : ''
+    const rows = groupRows(parentId)
+    return rows.length && !groupTaxMixed(parentId) ? String(rows[0].gstRate ?? '') : ''
   }
-  const groupTaxMixed = (parentId: string) => new Set(groupRows(parentId).map((l) => String(num(l.gstRate)))).size > 1
   const setGroupTax = (parentId: string, rate: string) =>
     setLines((prev) => prev.map((l) => (l.groupOf === parentId ? { ...l, gstRate: rate } : l)))
 
@@ -2486,10 +2503,9 @@ export function PurchaseOrderDialog({
     if (!info) return undefined
     let best: RateHistoryRow | undefined
     for (const v of info.variants) {
-      if (v.values[paramId]?.id !== valueId) continue
-      const rows = rateHistory[v.id]
-      if (rows === undefined) return undefined
-      const last = rows[0]
+      if (!v.isActive || v.values[paramId]?.id !== valueId) continue
+      if (!(v.id in lastRates)) return undefined
+      const last = lastRates[v.id]
       if (last && (!best || String(last.poDate ?? '') > String(best.poDate ?? ''))) best = last
     }
     return best ? rateFor(best, 1) : null
@@ -2678,7 +2694,7 @@ export function PurchaseOrderDialog({
           <div className="mt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="form-label mb-0">Colour breakdown</p>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs" data-grid-free>
                 <button
                   type="button"
                   role="switch"
@@ -2761,11 +2777,11 @@ export function PurchaseOrderDialog({
                       <th className="w-24 text-right">Amount</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody data-grid data-grid-end="next">
                     {rows.map(({ l, j }) => {
                       const m = priceOf(l)
                       return (
-                        <tr key={j} className="border-border/40 border-t [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top">
+                        <tr key={j} data-grid-row className="border-border/40 border-t [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top">
                           {cols.map((c, k) => (
                             <td key={c.id || 'c'}>{k === 0 ? tag(l) : <div className="flex h-8 items-center">{valueOf(l, c.id)}</div>}</td>
                           ))}
@@ -2810,6 +2826,7 @@ export function PurchaseOrderDialog({
             <input
               className={`${cell} mt-2`}
               placeholder="Line description (optional) — printed under the fabric name on the PO"
+              data-grid-free
               value={line.lineNote ?? ''}
               onChange={(e) => setLine(i, { lineNote: e.target.value })}
               aria-label={`Line ${nos[i]} description`}
@@ -3517,7 +3534,7 @@ export function PurchaseOrderDialog({
 
   /** A delivery date before the order's own date — the server refuses it. */
   const deliveryEarly = Boolean(deliveryDate && poDate && deliveryDate < poDate)
-  const incomplete = !supplierId || activeLines.length === 0 || unfinished.length > 0 || deliveryEarly
+  const incomplete = !supplierId || activeLines.length === 0 || unfinished.length > 0 || emptyLines.length > 0 || deliveryEarly
   const busy = saving !== null
   const orgAddress = [company?.address, company?.city, company?.pincode].filter(Boolean).join(', ')
   // Where the goods are actually going: the chosen warehouse, or our own
@@ -3745,6 +3762,8 @@ export function PurchaseOrderDialog({
       ? shown('#po-supplier')
       : deliveryEarly
         ? shown('#po-delivery')
+        : emptyLines.length
+          ? shown('[data-grid-row] [role="group"] button')
         : activeLines.length === 0
           ? shown('[aria-label="Row 1 item"]')
           : first
@@ -4455,6 +4474,7 @@ export function PurchaseOrderDialog({
                         <tr
                           key={i}
                           data-grid-row
+                          data-grid-nocol={head ? '' : undefined}
                           className={`${
                             head ? 'bg-secondary/60' : line.groupOf ? 'bg-card' : i % 2 === 1 ? 'zebra-row' : 'bg-card'
                           } ${line.groupOf ? 'border-border/30' : 'border-border/50'} border-b last:border-0 [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}
@@ -5685,6 +5705,8 @@ export function PurchaseOrderDialog({
                     ? 'Choose a supplier to save this order.'
                     : deliveryEarly
                       ? "Delivery can't be before the order date."
+                      : emptyLines.length
+                        ? `Line ${lineNumbers(lines)[emptyLines[0]]}: tick at least one colour, or remove the line.`
                       : activeLines.length === 0
                       ? 'Add at least one item to save this order.'
                       : /* Named, with the empty cell outlined in the table, so a

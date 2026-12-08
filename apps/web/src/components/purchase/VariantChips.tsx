@@ -38,6 +38,7 @@ export function VariantChips({
   problem: string | null
 }) {
   if (!info) {
+    if (problem) return <p className="warn-text mt-2 text-[11px]">{problem}</p>
     return (
       <p className="text-muted-foreground mt-2 flex items-center gap-1.5 text-[11px]">
         <Loader2 size={12} className="animate-spin" /> Loading its colours and sizes…
@@ -48,7 +49,7 @@ export function VariantChips({
   const waiting =
     params.length > 1 && params.some((p) => (picked[p.id] ?? []).length) && params.find((p) => !(picked[p.id] ?? []).length)
   return (
-    <div className="mt-2 space-y-2">
+    <div className="mt-2 space-y-2" data-grid-skip>
       {params.map((p) => (
         <ChipRow
           key={p.id}
