@@ -117,7 +117,8 @@ export const styleFormFields: FormField[] = [
     label: 'Fabric',
     type: 'custom',
     section: 'Style',
-    span: 2,
+    // One column, so GSM sits beside it on the same row (8 Dec 2026).
+    span: 1,
     nullWhenEmpty: true,
     render: ({ value, onChange, record }) =>
       createElement(StyleFabricPicker, {
