@@ -62,7 +62,7 @@ import {
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { usedParameters, type GroupInfo } from './VariantGroupPicker'
-import { VariantChips } from './VariantChips'
+import { Dot, VariantChips, madeValues } from './VariantChips'
 import { keepsRow, lineNumbers, newCombos, pickedFrom, regroup } from '@/lib/poGroups'
 import { cartesian, type Value } from '@/components/masters/variantCombos'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
@@ -570,16 +570,16 @@ const COL = {
   // from the item; at w-24 its last digit was cut off.
   style: 'w-28',
   description: 'w-32',
-  qty: 'w-24',
-  rate: 'w-24',
+  qty: 'w-28',
+  rate: 'w-32',
   // Wide enough for the figure and the % / rupees switch beside it. At w-28
   // the two shared 112px and the figure was clipped to a single bracket.
   discount: 'w-36',
-  tax: 'w-20',
-  amount: 'w-28',
+  tax: 'w-24',
+  amount: 'w-32',
   // The old form's "Item & Description" (8 Dec 2026): category, item and
   // description in one cell; a colour line's colour and its description.
-  itemDesc: 'w-[23rem]',
+  itemDesc: 'w-[34rem]',
   net: 'w-24',
 } as const
 
@@ -2566,10 +2566,10 @@ export function PurchaseOrderDialog({
   }
 
   /** A row's description, under its item as on the old form. */
-  const descriptionBox = (line: PoLine, i: number, cell: string) => (
+  const descriptionBox = (line: PoLine, i: number, cell: string, placeholder = 'Description (optional)') => (
     <input
       className={cell}
-      placeholder="Description (optional)"
+      placeholder={placeholder}
       value={(line.description as string) ?? ''}
       onChange={(e) => setLine(i, { description: e.target.value })}
       aria-label={`${rowLabel(i)} description`}
@@ -2617,7 +2617,7 @@ export function PurchaseOrderDialog({
     <>
       <StepInput
         decimals
-        className={`${cell} text-right ${num(l.qty) <= 0 ? 'border-amber-500/70' : ''}`}
+        className={`${cell} text-right ${l.itemId && num(l.qty) <= 0 ? 'border-amber-500/70' : ''}`}
         placeholder="0"
         value={String(l.qty)}
         onValueChange={(v) => setLine(j, { qty: v })}
@@ -2634,18 +2634,19 @@ export function PurchaseOrderDialog({
       <>
         <StepInput
           decimals
-          className={`${cell} text-right ${String(l.unitRate).trim() === '' ? 'border-amber-500/70' : ''}`}
+          className={`${cell} text-right ${l.itemId && String(l.unitRate).trim() === '' ? 'border-amber-500/70' : ''}`}
           placeholder="0.00"
           value={String(l.unitRate)}
           onValueChange={(v) => setLine(j, { unitRate: v })}
           aria-label={`${rowLabel(j)} rate`}
         />
-        <div className="mt-0.5 text-right text-[10px]">
+        <div className="mt-0.5 flex items-center justify-end gap-1 whitespace-nowrap text-[11px]">
           {last ? (
             <>
               <LastRate rate={rateFor(last, packOf(l)?.factor ?? 1)} use={String(l.unitRate).trim() === '' ? () => setLine(j, { unitRate: String(rateFor(last, packOf(l)?.factor ?? 1)) }) : undefined} />
-              <button type="button" onClick={() => setHistoryFor(l.itemId)} className="text-primary whitespace-nowrap hover:underline">
-                View history
+              <span className="text-muted-foreground">·</span>
+              <button type="button" onClick={() => setHistoryFor(l.itemId)} className="text-primary whitespace-nowrap hover:underline" aria-label="View history">
+                History
               </button>
             </>
           ) : rateHistory[l.itemId] ? (
@@ -2714,34 +2715,17 @@ export function PurchaseOrderDialog({
           problem={groupProblem[p] ?? null}
         />
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" data-grid-free>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={!!line.sameRate}
-            aria-label="Same rate for all colours"
-            onClick={() => setLine(i, { sameRate: !line.sameRate })}
-            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${line.sameRate ? 'bg-primary border-primary' : 'bg-secondary border-border'}`}
-          >
-            <span className={`bg-card inline-block h-4 w-4 rounded-full shadow transition-transform ${line.sameRate ? 'translate-x-4' : 'translate-x-0.5'}`} />
-          </button>
+          {sameRateSwitch(line, i)}
           <span className="text-foreground">Same rate for all colours</span>
           <StepInput
             decimals
             className="form-input h-8 w-24 px-2 text-right text-xs"
-            placeholder="Rate"
+            placeholder="Set for all"
             disabled={!line.sameRate}
             value={line.sameRateValue ?? ''}
-            onValueChange={(v) => setLine(i, { sameRateValue: v })}
+            onValueChange={(v) => setSameRate(i, v)}
             aria-label={`Line ${nos[i]} same rate`}
           />
-          <button
-            type="button"
-            disabled={!line.sameRate || !rows.length || String(line.sameRateValue ?? '').trim() === ''}
-            onClick={() => applySameRate(p, String(line.sameRateValue ?? ''))}
-            className="text-primary text-xs font-semibold hover:underline disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Apply to all
-          </button>
         </div>
 
         {compact && rows.length > 0 && (
@@ -2793,7 +2777,7 @@ export function PurchaseOrderDialog({
         <StepInput
           decimals
           max={100}
-          className="form-input h-8 w-full px-2 text-right text-xs"
+          className="form-input h-9 w-full px-2.5 text-right text-xs"
           placeholder={mixed ? 'Mixed' : '0'}
           disabled={taxMode === 'NONE'}
           value={taxMode === 'NONE' || mixed ? '' : groupTax(p)}
@@ -2810,7 +2794,6 @@ export function PurchaseOrderDialog({
           />
           Exempt
         </label>
-        <span className="text-muted-foreground text-right text-[10px] leading-tight">{mixed ? 'colours differ' : 'all colours'}</span>
       </div>
     )
   }
@@ -2832,19 +2815,284 @@ export function PurchaseOrderDialog({
     )
   }
 
-  /** One colour of a fabric line, as a row of the order table: each figure under its own heading. */
-  const colourRow = (l: PoLine, j: number) => {
-    const cell = 'form-input h-8 w-full px-2 text-xs'
+  /** "Same rate for all colours": while it is on, the line's rate box sets every colour's rate as it is typed. */
+  const setSameRate = (i: number, value: string) => {
+    const line = lines[i]
+    setLine(i, { sameRateValue: value })
+    if (line?.sameRate && line.parentItemId && value.trim() !== '') applySameRate(line.parentItemId, value)
+  }
+  const toggleSameRate = (i: number) => {
+    const line = lines[i]
+    const on = !line?.sameRate
+    setLine(i, { sameRate: on })
+    if (on && line?.parentItemId && String(line.sameRateValue ?? '').trim() !== '') applySameRate(line.parentItemId, String(line.sameRateValue))
+  }
+  const sameRateSwitch = (line: PoLine, i: number, small = false) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={!!line.sameRate}
+      aria-label="Same rate for all colours"
+      onClick={() => toggleSameRate(i)}
+      className={`relative inline-flex shrink-0 items-center rounded-full border transition-colors ${small ? 'h-4 w-7' : 'h-5 w-9'} ${line.sameRate ? 'bg-primary border-primary' : 'bg-secondary border-border'}`}
+    >
+      <span
+        className={`bg-card inline-block rounded-full shadow transition-transform ${small ? 'h-3 w-3' : 'h-4 w-4'} ${line.sameRate ? (small ? 'translate-x-3' : 'translate-x-4') : 'translate-x-0.5'}`}
+      />
+    </button>
+  )
+
+  /** A colour row's ✕: that colour off the line — never one with goods received, and asking first when it has a quantity or an indent. */
+  const removeColourRow = (j: number) => {
+    const l = lines[j]
+    if (!l?.groupOf) return
+    const p = l.groupOf
+    if (num(l.receivedQty) > 0) {
+      setGroupProblem((x) => ({ ...x, [p]: `${colourWords(l)} has goods received against it (${num(l.receivedQty).toLocaleString('en-IN')} received) and can't be removed.` }))
+      return
+    }
+    if ((num(l.qty) > 0 || l.mrLineId) && !window.confirm(`Remove ${colourWords(l)}${num(l.qty) > 0 ? ` (${l.qty} ordered)` : ''}${l.mrNumber ? `, from indent ${l.mrNumber}` : ''} from this order?`)) return
+    setLines((prev) => {
+      const next = prev.filter((_, k) => k !== j)
+      const info = groupInfo[p]
+      if (!info) return next
+      // Its ticks follow the colours left under it.
+      const onOrder = new Set(next.filter((x) => x.groupOf === p).map((x) => x.itemId))
+      const picked = pickedFrom(info.variants.filter((v) => onOrder.has(v.id)))
+      return next.map((x) => (x.parentItemId === p && !x.itemId ? { ...x, picked } : x))
+    })
+  }
+
+  /** How many colours (the first parameter's values) a fabric is made in, and that parameter's name. */
+  const madeOf = (parentId: string) => {
+    const info = groupInfo[parentId]
+    const first = info ? usedParameters(info)[0] : undefined
+    return { count: info && first ? madeValues(first, info).length : 0, word: (first?.name ?? 'Colour').toLowerCase() }
+  }
+
+  /** A fabric line's colours added up: quantity (one unit only), amount, unit. */
+  const lineFigures = (parentId: string) => {
+    const rows = lines.map((l, j) => ({ l, j })).filter(({ l }) => l.groupOf === parentId)
+    const unitOf = (l: PoLine) => packOf(l)?.symbol ?? itemById.get(l.itemId)?.uom?.symbol ?? ''
+    const units = new Set(rows.map(({ l }) => unitOf(l)))
+    const qty = rows.reduce((s, { l }) => s + num(l.qty), 0)
+    const amount = rows.reduce((s, { j }) => s + (totals.lineAmounts[j] ?? 0), 0)
+    return { rows, qty: Math.round(qty * 1000) / 1000, amount, unit: units.size === 1 ? [...units][0] : '', oneUnit: rows.length > 0 && units.size === 1, colours: new Set(rows.map(({ l }) => l.itemId)).size }
+  }
+
+  /** A row's four item pickers in one line: category, subcategory, item code, item. */
+  const pickers = (line: PoLine, i: number, cell: string) => {
+    const item = itemById.get(line.itemId)
+    // Where its item is filed, while the row has not narrowed anything itself (the category list can arrive after the order).
+    const filed = categories.find((c) => c.id === (item?.categoryId ?? parentItems.find((pi) => pi.id === line.parentItemId)?.categoryId))
+    const view = {
+      ...line,
+      categoryId: line.categoryId || filed?.parentId || filed?.id || '',
+      subcategoryId: line.subcategoryId || (filed?.parentId ? filed.id : ''),
+    }
+    const subs = subCategoriesOf(view.categoryId)
+    const choices = itemsFor(view)
+    const mayAdd = !line.itemId && !line.parentItemId && can('masters', 'create')
+    return (
+      <div className="grid grid-cols-[1fr_1fr_1fr_1.5fr] gap-1.5 [&>*]:min-w-0">
+        <SmartSelect className={cell} value={view.categoryId} onChange={(e) => chooseCategory(i, e.target.value)} aria-label={`${rowLabel(i)} category`}>
+          <option value="">All categories</option>
+          {topCategories.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </SmartSelect>
+        <SmartSelect
+          className={cell}
+          value={view.subcategoryId}
+          disabled={subs.length === 0}
+          onChange={(e) => chooseCategory(i, view.categoryId, e.target.value)}
+          aria-label={`${rowLabel(i)} subcategory`}
+        >
+          <option value="">{subs.length === 0 ? 'None' : 'All'}</option>
+          {subs.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </SmartSelect>
+        <SmartSelect
+          className={`${cell} font-mono`}
+          value={line.itemId || line.parentItemId || ''}
+          onChange={(e) => pickItemFor(i, e.target.value)}
+          aria-label={`${rowLabel(i)} item code`}
+          onCreate={mayAdd ? (typed) => openNewItem(i, typed, 'code') : undefined}
+          createNoun="item"
+        >
+          <option value="">Item code</option>
+          {choices.map((it) => (
+            <option key={it.id} value={it.id} data-sub={withShade(it.name, it)}>
+              {it.code ?? it.name}
+            </option>
+          ))}
+        </SmartSelect>
+        <SmartSelect
+          className={cell}
+          value={line.itemId || line.parentItemId || ''}
+          onChange={(e) => pickItemFor(i, e.target.value)}
+          aria-label={`${rowLabel(i)} item`}
+          onCreate={mayAdd ? (typed) => openNewItem(i, typed, 'name') : undefined}
+          createNoun="item"
+        >
+          <option value="">{choices.length === 0 ? 'Nothing matches' : 'Choose an item...'}</option>
+          {(line.itemId ? items.filter((it) => it.id === line.itemId) : line.parentItemId ? parentItems.filter((it) => it.id === line.parentItemId) : choices).map((it) => (
+            <option key={it.id} value={it.id} data-sub={withShade(it.code, it)}>
+              {it.name}
+            </option>
+          ))}
+        </SmartSelect>
+      </div>
+    )
+  }
+
+  /** A plain row's tax box and its "Exempt" (a rate of nothing). */
+  const taxBox = (l: PoLine, j: number, cell: string) => {
+    const it = itemById.get(l.itemId)
+    return (
+      <>
+        <StepInput
+          decimals
+          max={100}
+          className={`${cell} text-right`}
+          placeholder="0"
+          disabled={taxMode === 'NONE'}
+          value={taxMode === 'NONE' ? '' : String(l.gstRate)}
+          onValueChange={(v) => setLine(j, { gstRate: v })}
+          aria-label={`${rowLabel(j)} tax percent`}
+        />
+        {l.itemId && (
+          <label className="text-muted-foreground mt-1 flex cursor-pointer items-center justify-end gap-1 text-[11px]">
+            <input
+              type="checkbox"
+              className="scale-90"
+              disabled={taxMode === 'NONE'}
+              checked={num(l.gstRate) === 0}
+              onChange={(e) => setLine(j, { gstRate: e.target.checked ? '0' : it?.taxRate ? String(it.taxRate.rate) : '' })}
+            />
+            Exempt
+          </label>
+        )}
+      </>
+    )
+  }
+
+  /* The structured item grid (8 Dec 2026, the owner's image): every row the same columns —
+     # | Item & description | Style no. | Quantity | Rate | [Discount | Net] | Amount | Tax % | actions. */
+  const ROW = 'border-border/50 border-b [&>td]:px-2 [&>td]:py-2 [&>td]:align-top'
+
+  /** A fabric line's own row: pickers and colour chips; its colours' totals in their columns. */
+  const fabricRow = (line: PoLine, i: number, cell: string) => {
+    const p = line.parentItemId!
+    const f = lineFigures(p)
+    const made = madeOf(p)
+    return (
+      <tr key={`h${i}`} data-grid-row data-grid-nocol="" className={`bg-secondary/40 ${ROW}`}>
+        <td className={COL.num}>
+          <div className="text-foreground flex h-9 items-center justify-center text-sm font-semibold tabular-nums">{nos[i]}</div>
+        </td>
+        <td className={COL.itemDesc}>
+          {pickers(line, i, cell)}
+          <VariantChips
+            info={groupInfo[p]}
+            picked={line.picked ?? {}}
+            onChange={(next) => void applyPicks(p, next)}
+            onValueAdded={(pid, v) => valueAdded(p, pid, v)}
+            rateOf={(pid, vid) => chipRate(p, pid, vid)}
+            busy={groupBusy === p}
+            problem={groupProblem[p] ?? null}
+          />
+        </td>
+        <td className={COL.style}>
+          <div className="text-muted-foreground flex h-9 items-center text-xs">
+            {f.colours} of {made.count} {made.word}s
+          </div>
+        </td>
+        <td className={`${COL.qty} text-right`}>
+          {f.rows.length > 0 && (
+            <>
+              <div className="text-foreground pt-1 text-base font-semibold tabular-nums">{f.oneUnit ? f.qty.toLocaleString('en-IN') : '—'}</div>
+              <div className="text-muted-foreground text-[11px]">{f.oneUnit ? `${f.unit} total` : 'mixed units'}</div>
+            </>
+          )}
+        </td>
+        <td className={COL.rate} data-grid-free>
+          <StepInput
+            decimals
+            className={`${cell} text-right`}
+            placeholder="Set for all"
+            disabled={!line.sameRate}
+            value={line.sameRateValue ?? ''}
+            onValueChange={(v) => setSameRate(i, v)}
+            aria-label={`Line ${nos[i]} same rate`}
+          />
+          <div className="text-muted-foreground mt-1 flex items-center justify-end gap-1.5 text-[11px]">
+            {sameRateSwitch(line, i, true)}
+            Same for all
+          </div>
+        </td>
+        {poType === 'ITEM_LEVEL' && (
+          <>
+            <td className={COL.discount} />
+            <td className={COL.net} />
+          </>
+        )}
+        <td className={`${COL.amount} text-right`}>
+          {f.rows.length > 0 && (
+            <>
+              <div className="text-foreground pt-1 text-base font-semibold tabular-nums">{inr(f.amount)}</div>
+              {f.oneUnit && f.qty > 0 && f.amount > 0 && (
+                <div className="text-muted-foreground text-[11px] tabular-nums">
+                  avg ₹{inr(f.amount / f.qty)} / {f.unit}
+                </div>
+              )}
+            </>
+          )}
+        </td>
+        <td className={COL.tax}>{lineTax(line, i)}</td>
+        <td className={COL.remove}>
+          <div className="flex h-9 items-center justify-end">
+            <button
+              type="button"
+              onClick={() => removeRow(i)}
+              className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
+              aria-label={`Remove row ${nos[i] ?? i + 1}`}
+              aria-keyshortcuts="Alt+Delete"
+              data-grid-remove
+            >
+              <Trash2 size={14} />
+            </button>
+          </div>
+        </td>
+      </tr>
+    )
+  }
+
+  /** One colour of a fabric line, in the same columns; a green bar ties it to its line. */
+  const colourRow = (l: PoLine, j: number, cell: string) => {
     const m = priceOf(l)
     return (
-      <tr data-grid-row className="bg-card border-border/30 border-b [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top">
-        <td className={`${COL.num} sticky left-0 z-10 bg-inherit`} />
-        <td className={`${COL.remove} sticky left-8 z-10 bg-inherit`} />
-        <td className={`${COL.itemDesc} border-border border-r`}>
-          <div className="border-primary/40 ml-3 space-y-1 border-l-2 pl-3">
-            {colourTag(l)}
-            {descriptionBox(l, j, cell)}
-            {sampleWhyBox(l, j, cell)}
+      <tr key={`c${j}`} data-grid-row className={ROW}>
+        <td className={COL.num} />
+        <td className={`${COL.itemDesc} !py-0`}>
+          <div className="border-primary/50 flex items-start gap-3 border-l-2 py-2 pl-3">
+            <div className="flex w-48 shrink-0 items-center gap-1.5 pt-1.5">
+              <Dot name={colourWords(l)} />
+              <span className="border-primary/40 bg-primary/10 text-foreground rounded border px-2 py-0.5 text-xs font-semibold">{colourWords(l)}</span>
+              <span className="text-muted-foreground truncate font-mono text-[10px]">{itemById.get(l.itemId)?.code}</span>
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              {descriptionBox(l, j, cell, 'Colour note (optional)')}
+              {(l.mrNumber || l.sampleRef) && (
+                <p className="text-primary font-mono text-[10px]">{[l.mrNumber, l.sampleRef].filter(Boolean).join(' · ')}</p>
+              )}
+              {sampleWhyBox(l, j, cell)}
+            </div>
           </div>
         </td>
         <td className={COL.style}>{styleBox(l, j, cell)}</td>
@@ -2854,50 +3102,124 @@ export function PurchaseOrderDialog({
           <>
             <td className={COL.discount}>{discountBox(l, j, cell)}</td>
             <td className={COL.net}>
-              <div className="text-muted-foreground flex h-8 items-center justify-end whitespace-nowrap text-xs tabular-nums">{m.netPrice > 0 ? inr(m.netPrice) : '—'}</div>
+              <div className="text-muted-foreground flex h-9 items-center justify-end whitespace-nowrap text-xs tabular-nums">{m.netPrice > 0 ? inr(m.netPrice) : '—'}</div>
             </td>
           </>
         )}
         <td className={COL.amount}>
-          <div className="flex h-8 items-center justify-end whitespace-nowrap font-medium tabular-nums">{inr(totals.lineAmounts[j] ?? 0)}</div>
+          <div className="flex h-9 items-center justify-end whitespace-nowrap font-medium tabular-nums">{inr(totals.lineAmounts[j] ?? 0)}</div>
         </td>
         <td className={COL.tax}>
-          {/* Set once on the line above; read here. */}
-          <div className="text-muted-foreground flex h-8 items-center justify-end text-xs tabular-nums">{taxMode === 'NONE' ? '—' : `${num(l.gstRate)}%`}</div>
+          {/* Set once on its line; read here. */}
+          <div className="text-muted-foreground flex h-9 items-center justify-end text-xs tabular-nums">{taxMode === 'NONE' ? '—' : num(l.gstRate)}</div>
+        </td>
+        <td className={COL.remove}>
+          <div className="flex h-9 items-center justify-end">
+            <button type="button" onClick={() => removeColourRow(j)} className="btn-ghost text-muted-foreground p-1 hover:text-red-400" aria-label={`Remove ${rowLabel(j)}`}>
+              <X size={14} />
+            </button>
+          </div>
         </td>
       </tr>
     )
   }
 
-  /** Under a fabric's last colour: its total, in the same columns. */
-  const groupTotalRow = (parentId: string) => {
+  /** The last row of a fabric's group: its line note, printed under the fabric name. */
+  const noteRow = (parentId: string, cell: string) => {
     const h = lines.findIndex((x) => x.parentItemId === parentId && !x.itemId)
     const head = lines[h]
     if (!head) return null
-    const rows = lines.filter((l) => l.groupOf === parentId)
-    const g = groupOf(head)
-    const qtyAll = rows.reduce((s, l) => s + num(l.qty), 0)
-    // An average rate only where the quantities are in one unit and so add up.
-    const avg = g.qty && qtyAll > 0 ? g.amount / qtyAll : 0
-    const colours = new Set(rows.map((l) => l.itemId)).size
     return (
-      <tr className="bg-secondary/40 border-border border-b text-xs font-semibold [&>td]:px-2 [&>td]:py-1.5">
+      <tr key={`n${h}`} className={ROW}>
         <td className={COL.num} />
-        <td className={COL.remove} />
-        <td className={`${COL.itemDesc} border-border border-r`}>
-          Line {nos[h]} total <span className="text-muted-foreground font-normal">· {colours} colour{colours === 1 ? '' : 's'}</span>
+        <td className={`${COL.itemDesc} !py-0`}>
+          <div className="border-primary/50 border-l-2 py-2 pl-3">
+            <input
+              className={cell}
+              placeholder="Line note (optional) — printed under the fabric name on the PO"
+              value={head.lineNote ?? ''}
+              onChange={(e) => setLine(h, { lineNote: e.target.value })}
+              aria-label={`Line ${nos[h]} description`}
+              data-grid-free
+            />
+          </div>
         </td>
-        <td className={COL.style} />
-        <td className={`${COL.qty} text-right tabular-nums`}>{g.qty}</td>
-        <td className={`${COL.rate} text-muted-foreground text-right font-normal tabular-nums`}>{avg > 0 ? `avg ${inr(avg)}` : ''}</td>
+        <td colSpan={poType === 'ITEM_LEVEL' ? 8 : 6} />
+      </tr>
+    )
+  }
+
+  /** An item without colours: one row, the same columns. */
+  const plainRow = (line: PoLine, i: number, cell: string) => {
+    const item = itemById.get(line.itemId)
+    const money = priceOf(line)
+    return (
+      <tr key={`p${i}`} data-grid-row className={`${i % 2 === 1 ? 'zebra-row' : 'bg-card'} ${ROW}`}>
+        <td className={COL.num}>
+          <div className="text-foreground flex h-9 items-center justify-center text-sm font-semibold tabular-nums">{nos[i]}</div>
+        </td>
+        <td className={COL.itemDesc}>
+          {pickers(line, i, cell)}
+          {(item?.hsnCode || line.mrNumber || line.sampleRef) && (
+            <p className="mt-1 flex flex-wrap items-center gap-x-2 font-mono text-[10px] leading-tight">
+              {item?.hsnCode && <span className="text-muted-foreground">HSN {item.hsnCode}</span>}
+              {line.mrNumber && (
+                <span className="text-primary" title={`Raised against ${line.mrNumber}`}>
+                  {line.mrNumber}
+                </span>
+              )}
+              {line.sampleRef && (
+                <span className="text-primary" title={`Bought for sample ${line.sampleRef}`}>
+                  {line.sampleRef}
+                </span>
+              )}
+            </p>
+          )}
+          {fabricBoxes(line, i, cell)}
+          {sampleWhyBox(line, i, cell)}
+          {line.itemId && <div className="mt-1.5">{descriptionBox(line, i, cell)}</div>}
+        </td>
+        <td className={COL.style}>{styleBox(line, i, cell)}</td>
+        <td className={COL.qty}>{qtyBox(line, i, cell)}</td>
+        <td className={COL.rate}>{rateBox(line, i, cell)}</td>
         {poType === 'ITEM_LEVEL' && (
           <>
-            <td className={COL.discount} />
-            <td className={COL.net} />
+            <td className={COL.discount}>{discountBox(line, i, cell)}</td>
+            <td className={COL.net}>
+              <div className="text-muted-foreground flex h-9 items-center justify-end whitespace-nowrap text-xs tabular-nums">{money.netPrice > 0 ? inr(money.netPrice) : '—'}</div>
+            </td>
           </>
         )}
-        <td className={`${COL.amount} text-right tabular-nums`}>{inr(g.amount)}</td>
-        <td className={COL.tax} />
+        <td className={COL.amount}>
+          <div className="flex h-9 items-center justify-end whitespace-nowrap font-medium tabular-nums">{inr(totals.lineAmounts[i] ?? 0)}</div>
+          {money.netPrice > 0 && poType !== 'ITEM_LEVEL' && <p className="text-muted-foreground text-right text-[11px] tabular-nums leading-tight">{inr(money.netPrice)} each</p>}
+        </td>
+        <td className={COL.tax}>{taxBox(line, i, cell)}</td>
+        <td className={COL.remove}>
+          <div className="flex h-9 items-center justify-end gap-0.5">
+            <button
+              type="button"
+              onClick={() => removeRow(i)}
+              className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
+              aria-label={`Remove row ${nos[i] ?? i + 1}`}
+              aria-keyshortcuts="Alt+Delete"
+              data-grid-remove
+            >
+              <Trash2 size={14} />
+            </button>
+            <button
+              type="button"
+              className="btn-ghost text-muted-foreground hover:text-primary p-1"
+              onClick={() => copyLine(i)}
+              aria-label={`Copy row ${nos[i] ?? i + 1}`}
+              title="Copy this line (Alt+C)"
+              aria-keyshortcuts="Alt+C"
+              data-grid-copy
+            >
+              <Copy size={14} />
+            </button>
+          </div>
+        </td>
       </tr>
     )
   }
@@ -4430,34 +4752,28 @@ export function PurchaseOrderDialog({
               )}
 
               <div className="border-border bg-card hidden overflow-x-auto rounded-lg border sm:block">
-                <table
-                  className={`w-full table-fixed border-collapse text-sm ${
-                    poType === 'ITEM_LEVEL' ? 'min-w-[1210px]' : 'min-w-[970px]'
-                  }`}
-                >
+                <table className={`w-full table-fixed border-collapse text-sm ${poType === 'ITEM_LEVEL' ? 'min-w-[1460px]' : 'min-w-[1220px]'}`}>
                   <thead>
                     <tr className="bg-secondary">
                       {[
-                        ['#', `${COL.num} sticky left-0 z-20 bg-secondary`, 'left'],
-                        ['', `${COL.remove} sticky left-8 z-20 bg-secondary`, 'left'],
-                        ['Item & Description', `${COL.itemDesc} border-border border-r`, 'left'],
-                        ['Style no.', COL.style, 'left'],
-                        ['Quantity', COL.qty, 'right'],
-                        ['Rate', COL.rate, 'right'],
+                        ['#', `${COL.num} text-center`],
+                        ['Item & description', COL.itemDesc],
+                        ['Style no.', COL.style],
+                        ['Quantity', `${COL.qty} text-right`],
+                        ['Rate', `${COL.rate} text-right`],
                         ...(poType === 'ITEM_LEVEL'
                           ? [
-                              ['Discount', COL.discount, 'right'],
-                              ['Net price', COL.net, 'right'],
+                              ['Discount', `${COL.discount} text-right`],
+                              ['Net price', `${COL.net} text-right`],
                             ]
                           : []),
-                        ['Amount', COL.amount, 'right'],
-                        ['Tax %', COL.tax, 'right'],
-                      ].map(([label, width, align], i) => (
+                        ['Amount', `${COL.amount} text-right`],
+                        ['Tax %', `${COL.tax} text-right`],
+                        ['', COL.remove],
+                      ].map(([label, cls], k) => (
                         <th
-                          key={`${label}-${i}`}
-                          className={`${width} border-border text-muted-foreground border-b px-2 py-1.5 align-bottom text-[10px] font-semibold uppercase tracking-wider ${
-                            align === 'right' ? 'text-right' : 'text-left'
-                          }`}
+                          key={`${label}-${k}`}
+                          className={`${cls} border-border text-muted-foreground border-b px-2 py-2 text-left align-bottom text-[10px] font-semibold uppercase tracking-wider`}
                         >
                           {label}
                         </th>
@@ -4466,446 +4782,19 @@ export function PurchaseOrderDialog({
                   </thead>
                   <tbody data-grid>
                     {lines.map((line, i) => {
-                      // A colour of a fabric line: a row of its own under the line, its total under the last.
+                      const cell = 'form-input h-9 w-full px-2.5 text-xs'
+                      // A colour of a fabric line: its own row under the line, the line note after the last.
                       if (line.groupOf && headOf(line) >= 0) {
                         const last = !lines.slice(i + 1).some((l) => l.groupOf === line.groupOf)
                         return (
                           <Fragment key={i}>
-                            {colourRow(line, i)}
-                            {last && groupTotalRow(line.groupOf)}
+                            {colourRow(line, i, cell)}
+                            {last && noteRow(line.groupOf, cell)}
                           </Fragment>
                         )
                       }
-                      const item = itemById.get(line.itemId)
-
-                      /*
-                       * Where this row's item is actually filed, used when the
-                       * row has not narrowed anything itself.
-                       *
-                       * Worked out here rather than stored on the line, because
-                       * the category list arrives from the server after the form
-                       * has already been filled from the record — an order
-                       * opened for editing in that first moment would have shown
-                       * "All / None" beside an item that is plainly under Fabric.
-                       * Derived, it is right whenever the list arrives.
-                       */
-                      const filed = categories.find((c) => c.id === (item?.categoryId ?? parentItems.find((pi) => pi.id === line.parentItemId)?.categoryId))
-                      const view = {
-                        ...line,
-                        categoryId: line.categoryId || filed?.parentId || filed?.id || '',
-                        subcategoryId: line.subcategoryId || (filed?.parentId ? filed.id : ''),
-                      }
-
-                      const subs = subCategoriesOf(view.categoryId)
-                      const choices = itemsFor(view)
-                      const money = priceOf(line)
-                      // Outlined only once the row has an item — a blank row is
-                      // not unfinished, it is just empty.
-                      const needsQty = Boolean(line.itemId) && num(line.qty) <= 0
-                      const needsRate = Boolean(line.itemId) && String(line.unitRate).trim() === ''
-                      const cell = 'form-input h-8 px-2 text-xs'
-                      // Newest first from the server, so the first row is the
-                      // last time this item was bought.
-                      const lastRate = line.itemId ? rateHistory[line.itemId]?.[0] : undefined
-                      // An item bought in colours and sizes: its heading row, or one of its lines.
-                      const head = Boolean(line.parentItemId && !line.itemId)
-
-                      return (
-                        <tr
-                          key={i}
-                          data-grid-row
-                          data-grid-nocol={head ? '' : undefined}
-                          className={`${
-                            head ? 'bg-secondary/60' : line.groupOf ? 'bg-card' : i % 2 === 1 ? 'zebra-row' : 'bg-card'
-                          } ${line.groupOf ? 'border-border/30' : 'border-border/50'} border-b last:border-0 [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}
-                        >
-                          {/* Which row this is, and the one control that acts on
-                            the whole of it. Both pinned at the left edge with
-                            the item, so on a scrolled table you can still tell
-                            row four from row five and still delete it. */}
-                          <td className={`${COL.num} sticky left-0 z-10 bg-inherit`}>
-                            <div className="text-muted-foreground flex h-8 items-center justify-center text-xs tabular-nums">
-                              {nos[i]}
-                            </div>
-                          </td>
-
-                          <td className={`${COL.remove} sticky left-8 z-10 bg-inherit`}>
-                            <div className="flex h-8 items-center">
-                              <button
-                                type="button"
-                                onClick={() => removeRow(i)}
-                                className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
-                                aria-label={`Remove row ${nos[i] ?? i + 1}`}
-                                aria-keyshortcuts="Alt+Delete"
-                                data-grid-remove
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                              {!head && <button
-                                type="button"
-                                className="btn-ghost text-muted-foreground hover:text-primary p-1"
-                                onClick={() => copyLine(i)}
-                                aria-label={`Copy row ${nos[i] ?? i + 1}`}
-                                title="Copy this line (Alt+C)"
-                                aria-keyshortcuts="Alt+C"
-                                data-grid-copy
-                              >
-                                <Copy size={13} />
-                              </button>}
-                            </div>
-                          </td>
-
-                          {/* First, because it is the first thing decided.
-                            It was the fourth column, after the item it exists
-                            to narrow, which read as a label on a choice already
-                            made rather than the filter it is — a buyer scrolled
-                            the whole master looking for a button because the
-                            box that would have cut it to eleven rows was past
-                            the thing they were hunting through. */}
-                          <td className={`${COL.itemDesc} border-border border-r`}>
-                            {line.groupOf ? (
-                              // A colour line: its colour, then its own description, on a rail under its item.
-                              <div className="border-primary/40 ml-1 space-y-1 border-l-2 pl-3">
-                                {groupLabel(line)}
-                                {descriptionBox(line, i, cell)}
-                              </div>
-                            ) : (
-                            <div className="space-y-1">
-                            <div className="grid grid-cols-2 gap-1">
-                              <SmartSelect
-                                className={cell}
-                                value={view.categoryId}
-                                onChange={(e) =>
-                                  // Clearing the subcategory with it: the one
-                                  // chosen a moment ago belongs to the category
-                                  // just replaced. An item from another
-                                  // category goes too — see chooseCategory.
-                                  chooseCategory(i, e.target.value)
-                                }
-                                aria-label={`${rowLabel(i)} category`}
-                              >
-                                <option value="">All categories</option>
-                                {topCategories.map((c) => (
-                                  <option key={c.id} value={c.id}>
-                                    {c.name}
-                                  </option>
-                                ))}
-                              </SmartSelect>
-                              {/* Always here, greyed where the category has no
-                                subcategories rather than vanishing. Hiding it
-                                made the row change shape as the category was
-                                picked, and left the buyer wondering where the
-                                box had gone — which is worse than a box that
-                                is plainly not needed yet. */}
-                              <SmartSelect
-                                className={cell}
-                                value={view.subcategoryId}
-                                disabled={subs.length === 0}
-                                onChange={(e) => chooseCategory(i, view.categoryId, e.target.value)}
-                                aria-label={`${rowLabel(i)} subcategory`}
-                              >
-                                {/* Short, because this box is half the width of
-                                  the words. It sits directly under the category
-                                  it belongs to, so "All" is not ambiguous. */}
-                                <option value="">{subs.length === 0 ? 'None' : 'All'}</option>
-                                {subs.map((c) => (
-                                  <option key={c.id} value={c.id}>
-                                    {c.name}
-                                  </option>
-                                ))}
-                              </SmartSelect>
-                            </div>
-                            {/* The code and the name are one cell, as they are
-                              on the mill's old form.
-
-                              They were two columns of 128px each, which is
-                              enough for neither: an item code was cut off at
-                              "PKG-TAPE-(" and the name at "Choose an it". They
-                              name the same thing, so one wide cell shows both
-                              whole and gives the table back a column. */}
-                            <div className="grid grid-cols-[2fr_3fr] gap-1">
-                              {/* The code, as the same searchable dropdown as
-                                every other on the form: type a code or part of
-                                the name and the list narrows, each code with its
-                                item's name under it. Picking one picks the item.
-                                One list per row, because each row narrows its
-                                items by its own category. */}
-                              <SmartSelect
-                                className={`${cell} font-mono`}
-                                value={line.itemId || line.parentItemId || ''}
-                                onChange={(e) => pickItemFor(i, e.target.value)}
-                                aria-label={`${rowLabel(i)} item code`}
-                                onCreate={!line.itemId && !line.parentItemId && can('masters', 'create') ? (typed) => openNewItem(i, typed, 'code') : undefined}
-                                createNoun="item"
-                              >
-                                <option value="">Item code</option>
-                                {choices.map((it) => (
-                                  <option key={it.id} value={it.id} data-sub={withShade(it.name, it)}>
-                                    {it.code ?? it.name}
-                                  </option>
-                                ))}
-                              </SmartSelect>
-                              <SmartSelect
-                                className={cell}
-                                value={line.itemId || line.parentItemId || ''}
-                                onChange={(e) => pickItemFor(i, e.target.value)}
-                                aria-label={`${rowLabel(i)} item`}
-                                onCreate={!line.itemId && !line.parentItemId && can('masters', 'create') ? (typed) => openNewItem(i, typed, 'name') : undefined}
-                                createNoun="item"
-                              >
-                                <option value="">
-                                  {choices.length === 0 ? 'Nothing matches' : 'Choose an item...'}
-                                </option>
-                                {/* A chosen item stands alone here — its code already decided it.
-                                    The code list still offers the rest, and "Choose an item..." clears
-                                    the row to show every name again. Adding a new item is offered
-                                    only on an empty row: on a chosen one it would quietly replace
-                                    the item, code and all. */}
-                                {(line.itemId ? items.filter((it) => it.id === line.itemId) : line.parentItemId ? parentItems.filter((it) => it.id === line.parentItemId) : choices).map((it) => (
-                                  <option key={it.id} value={it.id} data-sub={withShade(it.code, it)}>
-                                    {it.name}
-                                  </option>
-                                ))}
-                              </SmartSelect>
-                            </div>
-                            {/* What the row is, under what it is called: the
-                              HSN the tax hangs off, and the indent it answers
-                              where it came off one. Both belong beside the
-                              name rather than in columns of their own — they
-                              are read, never typed, and neither is worth 100px
-                              of a row that already has eleven cells. The
-                              sample it buys for sits here for the same
-                              reason. */}
-                            {(item?.hsnCode || line.mrNumber || line.sampleRef) && (
-                              <p className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[10px] leading-tight">
-                                {item?.hsnCode && (
-                                  <span className="text-muted-foreground">HSN {item.hsnCode}</span>
-                                )}
-                                {line.mrNumber && (
-                                  <span
-                                    className="text-primary"
-                                    title={`Raised against ${line.mrNumber}`}
-                                  >
-                                    {line.mrNumber}
-                                  </span>
-                                )}
-                                {line.sampleRef && (
-                                  <span className="text-primary" title={`Bought for sample ${line.sampleRef}`}>
-                                    {line.sampleRef}
-                                  </span>
-                                )}
-                              </p>
-                            )}
-                            {fabricBoxes(line, i, cell)}
-                            {sampleWhyBox(line, i, cell)}
-                            {head ? fabricLine(line, i) : descriptionBox(line, i, cell)}
-                            </div>
-                            )}
-                          </td>
-
-                          {/* A fabric line's own row: its figures are on its colour rows below; its
-                            tax, set once for all of them, under Tax %. */}
-                          {head ? (
-                            <>
-                              <td className={COL.style} />
-                              <td className={COL.qty} />
-                              <td className={COL.rate} />
-                              {poType === 'ITEM_LEVEL' && (
-                                <>
-                                  <td className={COL.discount} />
-                                  <td className={COL.net} />
-                                </>
-                              )}
-                              <td className={COL.amount} />
-                              <td className={COL.tax}>{lineTax(line, i)}</td>
-                            </>
-                          ) : (
-                          <>
-                          <td className={COL.style}>
-                            {/* A plain box. Material is often bought before the
-                              style has been set up, so nothing this cell could
-                              offer would hold what the buyer needs to write,
-                              and a list dropping over the row while they typed
-                              was in the way more often than it helped.
-
-                              What is typed is still matched against the style
-                              master behind the box: an exact code links the
-                              line to that style so it reconciles against
-                              production, and anything else is simply kept as
-                              written. Nothing is lost by not showing the list.
-                              */}
-                            <input
-                              className={cell}
-                              placeholder="Style"
-                              value={(line.styleNo as string) ?? ''}
-                              onChange={(e) => typeStyleFor(i, e.target.value)}
-                              aria-label={`${rowLabel(i)} style number`}
-                            />
-                            {/* Shown only when the text matched nothing, so the
-                              buyer knows this order will not tie back to a
-                              style — not an error, just a fact about it. */}
-                            {line.styleNo && !line.styleId && (
-                              <p className="text-muted-foreground mt-0.5 text-[10px]">
-                                Not in master
-                              </p>
-                            )}
-                          </td>
-
-                          <td className={COL.qty}>
-                            {/* The wheel and the arrow keys move this by whole units.
-                             Not 0.001, which moved it by a thousandth of a piece; and not 1,
-                             which would refuse 1500.5 metres of fabric outright. It steps
-                             by one while still accepting a decimal that is typed. */}
-                            <StepInput
-                              decimals
-                              className={`${cell} text-right ${needsQty ? 'border-amber-500/70' : ''}`}
-                              placeholder="0"
-                              value={String(line.qty)}
-                              onValueChange={(v) => setLine(i, { qty: v })}
-                              aria-label={`${rowLabel(i)} quantity`}
-                              aria-invalid={!!lineQtyProblem(line)}
-                            />
-                            {unitPicker(line, i, 'right')}
-                            <QtyProblem className="text-right" text={lineQtyProblem(line)} />
-                          </td>
-
-                          <td className={COL.rate}>
-                            <StepInput
-                              decimals
-                              className={`${cell} text-right ${needsRate ? 'border-amber-500/70' : ''}`}
-                              placeholder="0.00"
-                              value={String(line.unitRate)}
-                              onValueChange={(v) => setLine(i, { unitRate: v })}
-                              aria-label={`${rowLabel(i)} rate`}
-                            />
-                            {/* The last rate this item was bought at, shown but
-                              never typed into the box by itself. That is the
-                              whole point of it: the buyer sees what it went for
-                              last time and decides, rather than sending an
-                              order at a price nobody looked at. While the box is
-                              empty it is one press to take — still the buyer's
-                              choice, without retyping a figure on the screen.
-
-                              Only when there is a history. A first-time
-                              purchase has nothing to say here, and "Last —"
-                              would just be a row of noise. */}
-                            {lastRate && (
-                              <div className="mt-0.5 text-right">
-                                <LastRate rate={rateFor(lastRate, packOf(line)?.factor ?? 1)} use={String(line.unitRate).trim() === '' ? () => setLine(i, { unitRate: String(rateFor(lastRate, packOf(line)?.factor ?? 1)) }) : undefined} />
-                                <button
-                                  type="button"
-                                  onClick={() => setHistoryFor(line.itemId)}
-                                  className="text-primary whitespace-nowrap text-[10px] hover:underline"
-                                >
-                                  View history
-                                </button>
-                              </div>
-                            )}
-                          </td>
-
-                          {poType === 'ITEM_LEVEL' && (
-                          <td className={COL.discount}>
-                            {/* Percent or rupees, as the mill's old form
-                              allowed. Both sit in the cell, so which one this
-                              figure is can never be in doubt. */}
-                            <div className="flex items-stretch gap-1">
-                              <StepInput
-                                decimals
-                                max={(line.discountUnit ?? '%') === '%' ? 100 : undefined}
-                                className={`${cell} min-w-0 flex-1 text-right`}
-                                placeholder="0"
-                                disabled={poType !== 'ITEM_LEVEL'}
-                                value={poType === 'ITEM_LEVEL' ? String(line.discount) : ''}
-                                onValueChange={(v) => setLine(i, { discount: v })}
-                                aria-label={`${rowLabel(i)} discount`}
-                              />
-                              <SmartSelect
-                                className={`${cell} w-14 shrink-0 px-1`}
-                                disabled={poType !== 'ITEM_LEVEL'}
-                                value={line.discountUnit ?? '%'}
-                                onChange={(e) =>
-                                  setLine(i, { discountUnit: e.target.value as '%' | 'INR' })
-                                }
-                                aria-label={`${rowLabel(i)} discount in percent or rupees`}
-                              >
-                                <option value="%">%</option>
-                                <option value="INR">₹</option>
-                              </SmartSelect>
-                            </div>
-                          </td>
-                          )}
-                          {poType === 'ITEM_LEVEL' && (
-                            <td className={COL.net}>
-                              {/* What one unit comes to once its discount is off. */}
-                              <div className="text-muted-foreground flex h-8 items-center justify-end whitespace-nowrap text-xs tabular-nums">
-                                {money.netPrice > 0 ? inr(money.netPrice) : '—'}
-                              </div>
-                            </td>
-                          )}
-
-                          {/* The amount, and under it what one unit works out
-                            at once the discount is off. They were two columns;
-                            the net price is a reading of the same money and
-                            belongs with it, not a column away from it. */}
-                          <td className={COL.amount}>
-                            <div className="flex h-8 items-center justify-end whitespace-nowrap font-medium tabular-nums">
-                              {inr(totals.lineAmounts[i] ?? 0)}
-                            </div>
-                            {money.netPrice > 0 && poType !== 'ITEM_LEVEL' && (
-                              <p className="text-muted-foreground text-right text-[10px] tabular-nums leading-tight">
-                                {inr(money.netPrice)} each
-                              </p>
-                            )}
-                          </td>
-
-                          <td className={COL.tax}>
-                            <StepInput
-                              decimals
-                              max={100}
-                              className={`${cell} text-right`}
-                              placeholder="0"
-                              disabled={taxMode === 'NONE'}
-                              value={taxMode === 'NONE' ? '' : String(line.gstRate)}
-                              onValueChange={(v) => setLine(i, { gstRate: v })}
-                              aria-label={`${rowLabel(i)} tax percent`}
-                            />
-                            {/* The old form's "Is tax exempt". It is the same
-                              thing as a rate of nothing, so it sets the box
-                              above rather than being a second field that can
-                              disagree with it.
-
-                              Shown once the row has an item, like the unit
-                              under Qty and the HSN under Item. Rendered on
-                              every row it put a second line under all of them,
-                              including the blank one every new order opens
-                              with — a whole form of rows made taller for a tick
-                              that cannot mean anything until there is
-                              something on the line to exempt. */}
-                            {line.itemId && (
-                              <label className="text-muted-foreground mt-0.5 flex cursor-pointer items-center justify-end gap-1 text-[10px]">
-                                <input
-                                  type="checkbox"
-                                  className="scale-75"
-                                  disabled={taxMode === 'NONE'}
-                                  checked={num(line.gstRate) === 0}
-                                  onChange={(e) =>
-                                    setLine(i, {
-                                      gstRate: e.target.checked
-                                        ? '0'
-                                        : item?.taxRate
-                                          ? String(item.taxRate.rate)
-                                          : '',
-                                    })
-                                  }
-                                />
-                                Exempt
-                              </label>
-                            )}
-                          </td>
-                          </>
-                          )}
-                        </tr>
-                      )
+                      if (line.parentItemId && !line.itemId) return fabricRow(line, i, cell)
+                      return plainRow(line, i, cell)
                     })}
                   </tbody>
                 </table>

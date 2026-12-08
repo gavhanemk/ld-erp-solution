@@ -34,7 +34,7 @@ import type { EnquiryRecord } from '@/components/purchase/enquiryTypes'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { usedParameters, type GroupInfo } from '@/components/purchase/VariantGroupPicker'
-import { VariantChips } from '@/components/purchase/VariantChips'
+import { Dot, VariantChips, madeValues } from '@/components/purchase/VariantChips'
 import { cartesian, type Value } from '@/components/masters/variantCombos'
 import { keepsRow, lineNumbers, newCombos, pickedFrom, regroup } from '@/lib/poGroups'
 import { warehouseFormFields } from '@/components/masters/warehouseFormFields'
@@ -181,11 +181,11 @@ const COL = {
   category: 'w-44',
   item: 'w-72',
   description: 'w-44',
-  qty: 'w-28',
-  rate: 'w-32',
+  qty: 'w-32',
+  rate: 'w-36',
   // Item & Description as on the order: category, item and description in one cell.
-  itemDesc: 'w-[30rem]',
-  amount: 'w-32',
+  itemDesc: 'w-[40rem]',
+  amount: 'w-36',
   // Remove and copy, side by side.
   remove: 'w-16',
 } as const
@@ -892,36 +892,21 @@ export function PurchaseEnquiryDialog({
           busy={groupBusy === p}
           problem={groupProblem[p] ?? null}
         />
-        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" data-grid-free>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={!!l.sameRate}
-            aria-label="Same rate for all colours"
-            onClick={() => setLine(l.key, { sameRate: !l.sameRate })}
-            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${l.sameRate ? 'bg-primary border-primary' : 'bg-secondary border-border'}`}
-          >
-            <span className={`bg-card inline-block h-4 w-4 rounded-full shadow transition-transform ${l.sameRate ? 'translate-x-4' : 'translate-x-0.5'}`} />
-          </button>
-          <span className="text-foreground">Same expected rate for all colours</span>
-          <StepInput
-            decimals
-            className="form-input h-8 w-24 px-2 text-right text-xs"
-            placeholder="Rate"
-            disabled={!l.sameRate}
-            value={l.sameRateValue ?? ''}
-            onValueChange={(v) => setLine(l.key, { sameRateValue: v })}
-            aria-label={`Line ${nos[i]} same rate`}
-          />
-          <button
-            type="button"
-            disabled={!l.sameRate || !g.rows.length || String(l.sameRateValue ?? '').trim() === ''}
-            onClick={() => applySameRate(p, String(l.sameRateValue ?? ''))}
-            className="text-primary text-xs font-semibold hover:underline disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Apply to all
-          </button>
-        </div>
+        {compact && (
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" data-grid-free>
+            {sameRateSwitch(l)}
+            <span className="text-foreground">Same expected rate for all colours</span>
+            <StepInput
+              decimals
+              className="form-input h-8 w-24 px-2 text-right text-xs"
+              placeholder="Set for all"
+              disabled={!l.sameRate}
+              value={l.sameRateValue ?? ''}
+              onValueChange={(v) => setSameRate(l, v)}
+              aria-label={`Line ${nos[i]} same rate`}
+            />
+          </div>
+        )}
         {compact && g.rows.length > 0 && (
           <div className="mt-2 space-y-2">
             {lines.map((c, j) =>
@@ -948,6 +933,224 @@ export function PurchaseEnquiryDialog({
       </>
     )
   }
+
+  /** "Same rate for all colours": while it is on, the line's box sets every colour's expected rate as it is typed. */
+  const setSameRate = (l: Line, value: string) => {
+    setLine(l.key, { sameRateValue: value })
+    if (l.sameRate && l.parentItemId && value.trim() !== '') applySameRate(l.parentItemId, value)
+  }
+  const toggleSameRate = (l: Line) => {
+    const on = !l.sameRate
+    setLine(l.key, { sameRate: on })
+    if (on && l.parentItemId && String(l.sameRateValue ?? '').trim() !== '') applySameRate(l.parentItemId, String(l.sameRateValue))
+  }
+  const sameRateSwitch = (l: Line, small = false) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={!!l.sameRate}
+      aria-label="Same rate for all colours"
+      onClick={() => toggleSameRate(l)}
+      className={`relative inline-flex shrink-0 items-center rounded-full border transition-colors ${small ? 'h-4 w-7' : 'h-5 w-9'} ${l.sameRate ? 'bg-primary border-primary' : 'bg-secondary border-border'}`}
+    >
+      <span className={`bg-card inline-block rounded-full shadow transition-transform ${small ? 'h-3 w-3' : 'h-4 w-4'} ${l.sameRate ? (small ? 'translate-x-3' : 'translate-x-4') : 'translate-x-0.5'}`} />
+    </button>
+  )
+
+  /** A colour row's ✕: that colour off the line, asking first when it has a quantity or an indent. */
+  const removeColourRow = (j: number) => {
+    const l = lines[j]
+    if (!l?.groupOf) return
+    const p = l.groupOf
+    if ((num(l.qty) > 0 || l.mrLineId) && !window.confirm(`Remove ${colourWords(l)}${num(l.qty) > 0 ? ` (${l.qty} asked for)` : ''}${l.mrNumber ? `, from indent ${l.mrNumber}` : ''} from this enquiry?`)) return
+    setLines((prev) => {
+      const next = prev.filter((x) => x.key !== l.key)
+      const info = groupInfo[p]
+      if (!info) return next
+      const onOrder = new Set(next.filter((x) => x.groupOf === p).map((x) => x.itemId))
+      const picked = pickedFrom(info.variants.filter((v) => onOrder.has(v.id)))
+      return next.map((x) => (x.parentItemId === p && !x.itemId ? { ...x, picked } : x))
+    })
+  }
+
+  /** How many colours (the first parameter's values) a fabric is made in, and that parameter's name. */
+  const madeOf = (parentId: string) => {
+    const info = groupInfo[parentId]
+    const first = info ? usedParameters(info)[0] : undefined
+    return { count: info && first ? madeValues(first, info).length : 0, word: (first?.name ?? 'Colour').toLowerCase() }
+  }
+
+  /** A row's four item pickers in one line: category, subcategory, item code, item. */
+  const pickers = (l: Line, i: number, cls: string) => (
+    <div className="grid grid-cols-[1fr_1fr_1fr_1.5fr] gap-1.5 [&>*]:min-w-0">
+      {categoryBox(l, i, cls)}
+      {subcategoryBox(l, i, cls)}
+      {codeBox(l, i, `${cls} font-mono`)}
+      {itemBox(l, i, cls)}
+    </div>
+  )
+
+  /* The structured item grid (8 Dec 2026, the owner's image), as on the order:
+     # | Item & description | Quantity | Expected rate | Amount | actions. */
+  const ROW = 'border-border/50 border-b [&>td]:px-2 [&>td]:py-2 [&>td]:align-top'
+
+  /** A fabric line's own row: pickers and colour chips; its colours' totals in their columns. */
+  const fabricRow = (l: Line, i: number, cls: string) => {
+    const p = l.parentItemId!
+    const g = groupFigures(p)
+    const made = madeOf(p)
+    const unit = g.qty.replace(/^[\d.,]+\s*/, '')
+    return (
+      <tr key={l.key} data-grid-row data-grid-nocol="" className={`bg-secondary/40 ${ROW}`}>
+        <td className={COL.num}>
+          <div className="text-foreground flex h-9 items-center justify-center text-sm font-semibold tabular-nums">{nos[i]}</div>
+        </td>
+        <td className={COL.itemDesc}>
+          {pickers(l, i, cls)}
+          {(shadeOf(l) || l.mrNumber) && (
+            <p className="text-muted-foreground mt-1 text-[10px]">{[shadeOf(l), l.mrNumber ? `against indent ${l.mrNumber}` : ''].filter(Boolean).join(' · ')}</p>
+          )}
+          {fabricLine(l, i)}
+          <p className="text-muted-foreground mt-1 text-[11px]">
+            {g.colours} of {made.count} {made.word}s
+          </p>
+        </td>
+        <td className={`${COL.qty} text-right`}>
+          {g.rows.length > 0 && (
+            <>
+              <div className="text-foreground pt-1 text-base font-semibold tabular-nums">{g.qty ? Math.round(g.qtyAll * 1000) / 1000 : '—'}</div>
+              <div className="text-muted-foreground text-[11px]">{g.qty ? `${unit} total` : 'mixed units'}</div>
+            </>
+          )}
+        </td>
+        <td className={COL.rate} data-grid-free>
+          <StepInput
+            decimals
+            className={`${cls} text-right`}
+            placeholder="Set for all"
+            disabled={!l.sameRate}
+            value={l.sameRateValue ?? ''}
+            onValueChange={(v) => setSameRate(l, v)}
+            aria-label={`Line ${nos[i]} same rate`}
+          />
+          <div className="text-muted-foreground mt-1 flex items-center justify-end gap-1.5 text-[11px]">
+            {sameRateSwitch(l, true)}
+            Same for all
+          </div>
+        </td>
+        <td className={`${COL.amount} text-right`}>
+          {g.rows.length > 0 && (
+            <>
+              <div className="text-foreground pt-1 text-base font-semibold tabular-nums">{inr(g.amount)}</div>
+              {g.qty && g.qtyAll > 0 && g.amount > 0 && (
+                <div className="text-muted-foreground text-[11px] tabular-nums">
+                  avg ₹{inr(g.amount / g.qtyAll)} / {unit}
+                </div>
+              )}
+            </>
+          )}
+        </td>
+        <td className={COL.remove}>
+          <div className="flex h-9 items-center justify-end">
+            <button
+              type="button"
+              onClick={() => removeLine(l.key)}
+              className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
+              aria-label={`Remove row ${nos[i] ?? i + 1}`}
+              aria-keyshortcuts="Alt+Delete"
+              data-grid-remove
+            >
+              <Trash2 size={14} />
+            </button>
+          </div>
+        </td>
+      </tr>
+    )
+  }
+
+  /** One colour of a fabric line, in the same columns; a green bar ties it to its line. */
+  const colourRow = (l: Line, j: number, cls: string) => (
+    <tr key={l.key} data-grid-row className={ROW}>
+      <td className={COL.num} />
+      <td className={`${COL.itemDesc} !py-0`}>
+        <div className="border-primary/50 flex items-start gap-3 border-l-2 py-2 pl-3">
+          <div className="flex w-52 shrink-0 items-center gap-1.5 pt-1.5">
+            <Dot name={colourWords(l)} />
+            <span className="border-primary/40 bg-primary/10 text-foreground rounded border px-2 py-0.5 text-xs font-semibold">{colourWords(l)}</span>
+            <span className="text-muted-foreground truncate font-mono text-[10px]">{items.find((x) => x.id === l.itemId)?.code}</span>
+          </div>
+          <div className="min-w-0 flex-1 space-y-1">
+            <input
+              value={l.description}
+              onChange={(e) => setLine(l.key, { description: e.target.value })}
+              placeholder="Colour note (optional)"
+              className={cls}
+              aria-label={`${rowLabel(j)} description`}
+            />
+            {l.mrNumber && <p className="text-primary font-mono text-[10px]">{l.mrNumber}</p>}
+          </div>
+        </div>
+      </td>
+      <td className={COL.qty}>{qtyBox(l, j, cls)}</td>
+      <td className={COL.rate}>{rateBox(l, j, cls)}</td>
+      <td className={COL.amount}>
+        <div className="flex h-9 items-center justify-end font-medium tabular-nums">{inr(num(l.qty) * num(l.expectedRate))}</div>
+      </td>
+      <td className={COL.remove}>
+        <div className="flex h-9 items-center justify-end">
+          <button type="button" onClick={() => removeColourRow(j)} className="btn-ghost text-muted-foreground p-1 hover:text-red-400" aria-label={`Remove ${rowLabel(j)}`}>
+            <X size={14} />
+          </button>
+        </div>
+      </td>
+    </tr>
+  )
+
+  /** An item without colours: one row, the same columns. */
+  const plainRow = (l: Line, i: number, cls: string) => (
+    <tr key={l.key} data-grid-row className={ROW}>
+      <td className={COL.num}>
+        <div className="text-foreground flex h-9 items-center justify-center text-sm font-semibold tabular-nums">{nos[i]}</div>
+      </td>
+      <td className={COL.itemDesc}>
+        {pickers(l, i, cls)}
+        {(shadeOf(l) || l.mrNumber) && (
+          <p className="text-muted-foreground mt-1 text-[10px]">{[shadeOf(l), l.mrNumber ? `against indent ${l.mrNumber}` : ''].filter(Boolean).join(' · ')}</p>
+        )}
+        {l.itemId && <div className="mt-1.5">{descBox(l, i, cls)}</div>}
+      </td>
+      <td className={COL.qty}>{qtyBox(l, i, cls)}</td>
+      <td className={COL.rate}>{rateBox(l, i, cls)}</td>
+      <td className={COL.amount}>
+        <div className="flex h-9 items-center justify-end font-medium tabular-nums">{inr(num(l.qty) * num(l.expectedRate))}</div>
+      </td>
+      <td className={COL.remove}>
+        <div className="flex h-9 items-center justify-end gap-0.5">
+          <button
+            type="button"
+            onClick={() => removeLine(l.key)}
+            className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
+            aria-label={`Remove row ${nos[i] ?? i + 1}`}
+            aria-keyshortcuts="Alt+Delete"
+            data-grid-remove
+          >
+            <Trash2 size={14} />
+          </button>
+          <button
+            type="button"
+            className="btn-ghost text-muted-foreground hover:text-primary p-1"
+            onClick={() => copyLine(i)}
+            aria-label={`Copy row ${nos[i] ?? i + 1}`}
+            title="Copy this line (Alt+C)"
+            aria-keyshortcuts="Alt+C"
+            data-grid-copy
+          >
+            <Copy size={14} />
+          </button>
+        </div>
+      </td>
+    </tr>
+  )
 
   /** "+ Add new item" from a row's Item code or Item name list: code-looking text starts the code. */
   const openNewItem = (row: Line, typed: string, from: 'code' | 'name') => {
@@ -1718,24 +1921,24 @@ export function PurchaseEnquiryDialog({
                   })}
                 </div>
 
-                {/* Desk: the order form's columns (8 Dec 2026, the owner) — Item & Description,
-                  Quantity, Expected rate, Amount; a fabric's colours are rows under it, each figure
-                  under its own heading, with the line's total in the same columns. */}
+                {/* Desk: the structured grid (8 Dec 2026, the owner's image), as on the order —
+                  # | Item & description | Quantity | Expected rate | Amount | actions; a fabric's
+                  colours are rows under it, tied to it by a green bar. */}
                 <div className="border-border bg-card hidden overflow-x-auto rounded-lg border sm:block">
-                  <table className="w-full min-w-[960px] table-fixed border-collapse text-sm">
+                  <table className="w-full min-w-[1160px] table-fixed border-collapse text-sm">
                     <thead>
                       <tr className="bg-secondary">
                         {[
-                          ['#', COL.num, 'left'],
-                          ['', COL.remove, 'left'],
-                          ['Item & Description', `${COL.itemDesc} border-border border-r`, 'left'],
-                          ['Quantity', COL.qty, 'right'],
-                          ['Expected rate', COL.rate, 'right'],
-                          ['Amount', COL.amount, 'right'],
-                        ].map(([label, width, align], k) => (
+                          ['#', `${COL.num} text-center`],
+                          ['Item & description', COL.itemDesc],
+                          ['Quantity', `${COL.qty} text-right`],
+                          ['Expected rate', `${COL.rate} text-right`],
+                          ['Amount', `${COL.amount} text-right`],
+                          ['', COL.remove],
+                        ].map(([label, cls], k) => (
                           <th
                             key={label + '-' + k}
-                            className={`${width} border-border text-muted-foreground border-b px-2 py-1.5 align-bottom text-[10px] font-semibold uppercase tracking-wider ${align === 'right' ? 'text-right' : 'text-left'}`}
+                            className={`${cls} border-border text-muted-foreground border-b px-2 py-2 text-left align-bottom text-[10px] font-semibold uppercase tracking-wider`}
                           >
                             {label}
                           </th>
@@ -1744,119 +1947,10 @@ export function PurchaseEnquiryDialog({
                     </thead>
                     <tbody data-grid>
                       {lines.map((l, i) => {
-                        const cell = 'form-input h-8 w-full px-2 text-xs'
-                        // A colour of a fabric line: a row of its own under the line, its total under the last.
-                        if (l.groupOf && headOf(l) >= 0) {
-                          const last = !lines.slice(i + 1).some((x) => x.groupOf === l.groupOf)
-                          const g = last ? groupFigures(l.groupOf) : null
-                          return (
-                            <Fragment key={l.key}>
-                              <tr data-grid-row className="bg-card border-border/30 border-b [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top">
-                                <td />
-                                <td />
-                                <td className="border-border border-r">
-                                  <div className="border-primary/40 ml-3 space-y-1 border-l-2 pl-3">
-                                    {colourTag(l)}
-                                    {descBox(l, i, cell)}
-                                  </div>
-                                </td>
-                                <td>{qtyBox(l, i, cell)}</td>
-                                <td>{rateBox(l, i, cell)}</td>
-                                <td>
-                                  <div className="flex h-8 items-center justify-end font-medium tabular-nums">{inr(num(l.qty) * num(l.expectedRate))}</div>
-                                </td>
-                              </tr>
-                              {g && (
-                                <tr className="bg-secondary/40 border-border border-b text-xs font-semibold [&>td]:px-2 [&>td]:py-1.5">
-                                  <td />
-                                  <td />
-                                  <td className="border-border border-r">
-                                    Line {nos[headOf(l)]} total{' '}
-                                    <span className="text-muted-foreground font-normal">
-                                      · {g.colours} colour{g.colours === 1 ? '' : 's'}
-                                    </span>
-                                  </td>
-                                  <td className="text-right tabular-nums">{g.qty}</td>
-                                  <td className="text-muted-foreground text-right font-normal tabular-nums">{g.qty && g.qtyAll > 0 && g.amount > 0 ? `avg ${inr(g.amount / g.qtyAll)}` : ''}</td>
-                                  <td className="text-right tabular-nums">{inr(g.amount)}</td>
-                                </tr>
-                              )}
-                            </Fragment>
-                          )
-                        }
-                        const head = isHead(l)
-                        return (
-                          <tr
-                            key={l.key}
-                            data-grid-row
-                            data-grid-nocol={head ? '' : undefined}
-                            className={`${head ? 'bg-secondary/60' : ''} border-border/60 border-b last:border-0 [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}
-                          >
-                            <td className="text-muted-foreground text-[11px]">
-                              <div className="flex h-8 items-center">{nos[i]}</div>
-                            </td>
-                            <td>
-                              <div className="flex h-8 items-center">
-                                <button
-                                  type="button"
-                                  onClick={() => removeLine(l.key)}
-                                  className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
-                                  aria-label={`Remove row ${nos[i] ?? i + 1}`}
-                                  aria-keyshortcuts="Alt+Delete"
-                                  data-grid-remove
-                                >
-                                  <Trash2 size={13} />
-                                </button>
-                                {!head && (
-                                  <button
-                                    type="button"
-                                    className="btn-ghost text-muted-foreground hover:text-primary p-1"
-                                    onClick={() => copyLine(i)}
-                                    aria-label={`Copy row ${nos[i] ?? i + 1}`}
-                                    title="Copy this line (Alt+C)"
-                                    aria-keyshortcuts="Alt+C"
-                                    data-grid-copy
-                                  >
-                                    <Copy size={13} />
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                            <td className="border-border border-r">
-                              <div className="space-y-1">
-                                <div className="grid grid-cols-2 gap-1">
-                                  {categoryBox(l, i, cell)}
-                                  {subcategoryBox(l, i, cell)}
-                                </div>
-                                <div className="grid grid-cols-[2fr_3fr] gap-1">
-                                  {codeBox(l, i, `${cell} font-mono`)}
-                                  {itemBox(l, i, cell)}
-                                </div>
-                                {(shadeOf(l) || l.mrNumber) && (
-                                  <p className="text-muted-foreground text-[10px]">
-                                    {[shadeOf(l), l.mrNumber ? `against indent ${l.mrNumber}` : ''].filter(Boolean).join(' · ')}
-                                  </p>
-                                )}
-                                {head ? fabricLine(l, i) : descBox(l, i, cell)}
-                              </div>
-                            </td>
-                            {head ? (
-                              <>
-                                <td />
-                                <td />
-                                <td />
-                              </>
-                            ) : (
-                              <>
-                                <td>{qtyBox(l, i, cell)}</td>
-                                <td>{rateBox(l, i, cell)}</td>
-                                <td>
-                                  <div className="flex h-8 items-center justify-end font-medium tabular-nums">{inr(num(l.qty) * num(l.expectedRate))}</div>
-                                </td>
-                              </>
-                            )}
-                          </tr>
-                        )
+                        const cls = 'form-input h-9 w-full px-2.5 text-xs'
+                        if (l.groupOf && headOf(l) >= 0) return colourRow(l, i, cls)
+                        if (isHead(l)) return fabricRow(l, i, cls)
+                        return plainRow(l, i, cls)
                       })}
                     </tbody>
                   </table>
