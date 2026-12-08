@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { X, Loader2, AlertCircle, Plus, Trash2, Copy, PackageOpen, FileText, Truck, Boxes, Save, Send, Info, Layers } from 'lucide-react'
+import { X, Loader2, AlertCircle, Plus, Trash2, Copy, PackageOpen, FileText, Truck, Boxes, Save, Send, Info } from 'lucide-react'
 import { api, ApiError, apiErrorMessage, can, currentUser, masterResource } from '@/lib/api'
 import { everyItem, isExpenseItem, itemShade, type ShadeFields } from '@/lib/items'
 import { useEscape } from '@/lib/useEscape'
@@ -19,7 +19,7 @@ import { itemFormFields } from '@/components/masters/itemFormFields'
 import { withVariantPicker } from '@/components/masters/variantField'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import { HandOverQcPrompt } from './HandOverQcPrompt'
-import { LotConfigEditor, emptyLot, lotFromSaved, lotProblem, packsOf, unkeyed, type LotDraft } from './CustomerLotConfig'
+import { InlineRolls, emptyLot, lotFromSaved, lotProblem, packWord, packsOf, resizeRolls, unkeyed, type LotDraft } from './CustomerLotConfig'
 
 /**
  * Booking in a customer's own material.
@@ -687,6 +687,15 @@ export function CustomerMaterialDialog({
   /** What a line is packed in: as picked, or its usual package. */
   const packOf = (l: Line, itemId: string) => l.lot.packUomId || usualPackId(itemId)
 
+  /*
+   * Rate on challan once per item (8 Dec 2026, the owner: "user will add the
+   * rate once for that item"): typed on the item's row, it goes on every colour
+   * row; a colour row added later takes it on save. Saved per line as before.
+   */
+  const itemRate = (x: Entry) => (x.group ? (x.lines.find((l) => num(l.declaredUnitValue) > 0)?.declaredUnitValue ?? '') : (x.lines[0]?.declaredUnitValue ?? ''))
+  const setItemRate = (e: number, v: string) =>
+    setEntries((prev) => prev.map((x, i) => (i === e ? { ...x, lines: x.lines.map((l) => ({ ...l, declaredUnitValue: v })) } : x)))
+
   /**
    * The item picked on a line. A parent turns it into a group with a row for
    * each of its colours, every row empty; a plain item keeps one line, and
@@ -834,7 +843,7 @@ export function CustomerMaterialDialog({
     // adding up to what was received, before it goes to QC.
     for (const { e, line: l, itemId, no, what } of filled) {
       const wrong = lotProblem(l.lot, units.find((u) => u.id === packOf(l, itemId)), num(l.receivedQty), rowUnit(entries[e], itemId), forHandOver)
-      if (wrong) return `Line ${no}${what}: ${wrong}. See Lot Configuration.`
+      if (wrong) return `Line ${no}${what}: ${wrong}. Fill in its packages on the line.`
     }
     return null
   }
@@ -883,14 +892,14 @@ export function CustomerMaterialDialog({
           transporterId: transporterId || null,
           notes: notes || null,
           // Each colour row is its own line, on its variant — never on the parent.
-          lines: filled.map(({ line: l, itemId }) => ({
+          lines: filled.map(({ e, line: l, itemId }) => ({
             itemId,
             challanQty: num(l.challanQty),
             receivedQty: num(l.receivedQty),
             // "Lot / marking" on the screen.
             markings: l.markings.trim() || null,
             // Empty when their challan gives no value — never sent as zero.
-            declaredUnitValue: num(l.declaredUnitValue) > 0 ? num(l.declaredUnitValue) : null,
+            declaredUnitValue: num(l.declaredUnitValue) > 0 ? num(l.declaredUnitValue) : num(itemRate(entries[e])) > 0 ? num(itemRate(entries[e])) : null,
             batchNumber: l.batchNumber || null,
             // Lot Configuration: what it came packed in, and each package with what it holds (a draft's may be blank).
             packUomId: packOf(l, itemId) || null,
@@ -1181,6 +1190,14 @@ export function CustomerMaterialDialog({
             icon={Boxes}
             title="3 · Item Details"
             actions={
+              <div className="flex items-center gap-3">
+              {saved?.lotNo ? (
+                <span className="text-muted-foreground hidden text-xs sm:inline">
+                  Receipt lot <span className="text-foreground font-mono font-semibold">{saved.lotNo}</span>
+                </span>
+              ) : (
+                <span className="text-muted-foreground hidden text-xs italic sm:inline">Receipt lot given on save</span>
+              )}
               <button
                 type="button"
                 className="btn-secondary h-8 text-xs"
@@ -1191,6 +1208,7 @@ export function CustomerMaterialDialog({
               >
                 <Plus size={14} /> Add item
               </button>
+              </div>
             }
           >
             {/* What the rate column means, for the boxes under it to point at. */}
@@ -1204,7 +1222,7 @@ export function CustomerMaterialDialog({
              * right inline, which no table rule can override.
              */}
             <div className="-mx-4 -mt-3 overflow-x-auto">
-              <table className="line-table w-full min-w-[1010px] table-fixed text-sm [&>tbody>tr>td]:px-2 [&>tbody>tr>td]:py-2 [&>thead>tr>th]:px-2 [&_tr>*:first-child]:pl-4 [&_tr>*:last-child]:pr-4">
+              <table className="line-table w-full min-w-[1190px] table-fixed text-sm [&>tbody>tr>td]:px-2 [&>tbody>tr>td]:py-2 [&>thead>tr>th]:px-2 [&_tr>*:first-child]:pl-4 [&_tr>*:last-child]:pr-4">
                 <colgroup>
                   <col style={{ width: 48 }} />
                   <col />
@@ -1212,6 +1230,7 @@ export function CustomerMaterialDialog({
                   <col style={{ width: 112 }} />
                   <col style={{ width: 96 }} />
                   <col style={{ width: 120 }} />
+                  <col style={{ width: 180 }} />
                   <col style={{ width: 164 }} />
                   <col style={{ width: 72 }} />
                 </colgroup>
@@ -1224,6 +1243,9 @@ export function CustomerMaterialDialog({
                     <th title="The item's own unit, from the Item master: every quantity on the line is in it">UOM</th>
                     <th style={RIGHT} title="What was received against their challan">
                       Short / excess
+                    </th>
+                    <th title="How many rolls, boxes or packets came, and what they are: a box opens under the line for each one's quantity">
+                      Packages
                     </th>
                     <th style={RIGHT} title={RATE_HELP}>
                       <span className="inline-flex cursor-help items-center gap-1">
@@ -1463,7 +1485,7 @@ export function CustomerMaterialDialog({
                         say = (
                           <>
                             <span className="text-muted-foreground" title={`It has ${m} stock ${m === 1 ? 'movement' : 'movements'} in ${own.symbol}; changing its unit would misread that stock.`}>
-                              {what} already has stock in {own.symbol}, so its unit stays. Say how it came packed under Lot Configuration.
+                              {what} already has stock in {own.symbol}, so its unit stays. Say how it came packed in its Packages box.
                             </span>
                             {keep}
                           </>
@@ -1483,15 +1505,40 @@ export function CustomerMaterialDialog({
                       return (
                         <tr className="bg-primary/5">
                           <td />
-                          <td colSpan={7} className="!py-1.5">
+                          <td colSpan={8} className="!py-1.5">
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">{say}</div>
                           </td>
                         </tr>
                       )
                     }
 
-                    /** A line's challan, received, UOM, short/excess and rate cells. */
-                    const qtyCells = (l: Line, j: number, no: string, uom: string, unitCell: ReactNode = uomCell(uom)) => {
+                    /** The rate box: their value per unit, "₹ 95 per mtr". Never our cost. */
+                    const rateCell = (no: string, uom: string, ready: boolean) => (
+                      <td>
+                        <div className="relative">
+                          <span className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs">₹</span>
+                          <StepInput
+                            decimals
+                            className={`form-input h-9 pl-6 text-right tabular-nums placeholder:text-muted-foreground/60 disabled:cursor-not-allowed disabled:opacity-50 ${uom ? 'pr-14' : ''}`}
+                            value={itemRate(x)}
+                            onValueChange={(v) => setItemRate(e, v)}
+                            placeholder="e.g. 95"
+                            disabled={!ready}
+                            title={ready ? `${RATE_HELP}${x.group ? ' One rate for all its colours.' : ''}` : 'Pick the item first'}
+                            aria-label={`Rate on challan, line ${no}`}
+                            aria-describedby="cgrn-rate-help"
+                          />
+                          {uom && (
+                            <span className="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 whitespace-nowrap text-[11px]">
+                              per {uom}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    )
+
+                    /** A line's challan, received, UOM, short/excess and packages cells, then the rate cell given. */
+                    const qtyCells = (l: Line, j: number, no: string, uom: string, unitCell: ReactNode, rate: ReactNode) => {
                       // Nothing is typed against a line until its item (or colour) is picked.
                       const ready = !!l.itemId
                       const notYet = ready ? undefined : x.group ? 'Pick the colour first' : 'Pick the item first'
@@ -1506,6 +1553,8 @@ export function CustomerMaterialDialog({
                           aria-label={`${label} on line ${no}`}
                         />
                       )
+                      const packId = packOf(l, l.itemId)
+                      const packName = units.find((u) => u.id === packId)?.name
                       return (
                         <>
                           <td>{qtyInput('challanQty', 'Challan quantity')}</td>
@@ -1517,28 +1566,62 @@ export function CustomerMaterialDialog({
                             </div>
                           </td>
                           <td>
-                            {/* Their value per unit, the unit in the box: "₹ 95 per mtr". Never our cost. */}
-                            <div className="relative">
-                              <span className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs">₹</span>
+                            {/* How many came, and in what: a box per one opens under the line. */}
+                            <div className="flex items-center gap-1">
                               <StepInput
-                                decimals
-                                className={`form-input h-9 pl-6 text-right tabular-nums placeholder:text-muted-foreground/60 disabled:cursor-not-allowed disabled:opacity-50 ${uom ? 'pr-14' : ''}`}
-                                value={l.declaredUnitValue}
-                                onValueChange={(v) => setLine(e, j, { declaredUnitValue: v })}
-                                placeholder="e.g. 95"
+                                className="form-input h-9 w-14 shrink-0 px-2 text-right tabular-nums disabled:cursor-not-allowed disabled:opacity-50"
+                                value={l.lot.rolls.length ? String(l.lot.rolls.length) : ''}
+                                onValueChange={(v) => setLot(e, j, { rolls: resizeRolls(l.lot, num(v)) })}
                                 disabled={!ready}
-                                title={notYet ?? RATE_HELP}
-                                aria-label={`Rate on challan, line ${no}`}
-                                aria-describedby="cgrn-rate-help"
+                                placeholder="0"
+                                title={notYet ?? `How many ${packWord(packName, 2)} came`}
+                                aria-label={`Number of packages, line ${no}`}
                               />
-                              {uom && (
-                                <span className="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 whitespace-nowrap text-[11px]">
-                                  per {uom}
-                                </span>
-                              )}
+                              <SmartSelect
+                                className="form-input h-9 min-w-0 flex-1 px-2 text-[13px]"
+                                value={packId}
+                                onChange={(ev) => setLot(e, j, { packUomId: ev.target.value })}
+                                disabled={!ready}
+                                aria-label={`Packed in, line ${no}`}
+                                onCreate={can('masters', 'create') ? (typed) => setNewUnit({ name: typed, pack: { e, j } }) : undefined}
+                                createNoun="unit"
+                              >
+                                <option value="">Packed in…</option>
+                                {units.map((u) => (
+                                  <option key={u.id} value={u.id} data-sub={u.id === usualPackId(l.itemId) ? `${u.symbol} · its usual package` : u.symbol}>
+                                    {u.name}
+                                  </option>
+                                ))}
+                              </SmartSelect>
                             </div>
                           </td>
+                          {rate}
                         </>
+                      )
+                    }
+
+                    /** A line's packages, a box each for what it holds, right under it. */
+                    const rollsRow = (l: Line, j: number, no: string, uom: string, colour: boolean, style?: CSSProperties) => {
+                      if (!l.itemId || !l.lot.rolls.length) return null
+                      const it = items.find((v) => v.id === l.itemId)
+                      return (
+                        <tr className={colour ? 'bg-secondary/40' : undefined} style={style}>
+                          <td />
+                          <td colSpan={8} className={`!pt-0 ${colour ? 'relative' : ''}`}>
+                            {colour && <span aria-hidden className="border-primary/30 pointer-events-none absolute bottom-0 left-5 top-0 border-l" />}
+                            <div className={colour ? 'pl-5' : undefined}>
+                              <InlineRolls
+                                no={no}
+                                unit={uom}
+                                places={it?.decimalPlaces ?? it?.uom?.decimalPlaces ?? 3}
+                                received={num(l.receivedQty)}
+                                packName={units.find((u) => u.id === packOf(l, l.itemId))?.name}
+                                lot={l.lot}
+                                onChange={(patch) => setLot(e, j, patch)}
+                              />
+                            </div>
+                          </td>
+                        </tr>
                       )
                     }
 
@@ -1558,10 +1641,11 @@ export function CustomerMaterialDialog({
                           <tr data-grid-row className="align-bottom">
                             {numberCell(String(n))}
                             {picker}
-                            {qtyCells(l, 0, String(n), uom, unitPicker)}
+                            {qtyCells(l, 0, String(n), uom, unitPicker, rateCell(String(n), uom, !!l.itemId))}
                             {actions(String(n), () => removeEntry(e), { onCopy: () => copyEntry(e) })}
                           </tr>
                           {unitStrip()}
+                          {rollsRow(l, 0, String(n), uom, false)}
                         </Fragment>
                       )
                     }
@@ -1596,7 +1680,13 @@ export function CustomerMaterialDialog({
                               <ShortExcess challan={total('challanQty')} received={total('receivedQty')} unit={parentUom} />
                             </div>
                           </td>
-                          <td />
+                          <td>
+                            <div className="text-foreground flex h-9 items-center gap-1.5 whitespace-nowrap px-1 text-sm font-semibold tabular-nums" title="The packages on the rows below, added up">
+                              <span className="text-muted-foreground text-[11px] font-normal">Total</span>
+                              {x.lines.reduce((s2, l) => s2 + l.lot.rolls.length, 0) || <span className="text-muted-foreground font-normal">—</span>}
+                            </div>
+                          </td>
+                          {rateCell(String(n), parentUom, !!x.itemId)}
                           {actions(String(n), () => removeEntry(e))}
                         </tr>
                         {unitStrip()}
@@ -1607,7 +1697,7 @@ export function CustomerMaterialDialog({
                           const lastRow = j === x.lines.length - 1 && !free
                           return (
                             <Fragment key={l.key}>
-                              <tr data-grid-row className="bg-secondary/40 align-top" style={lastRow ? undefined : joined}>
+                              <tr data-grid-row className="bg-secondary/40 align-top" style={lastRow && !l.lot.rolls.length ? undefined : joined}>
                                 {numberCell(no)}
                                 <td className="relative">
                                   {guide}
@@ -1641,16 +1731,17 @@ export function CustomerMaterialDialog({
                                     )}
                                   </div>
                                 </td>
-                                {qtyCells(l, j, no, uom)}
+                                {qtyCells(l, j, no, uom, uomCell(uom), <td />)}
                                 {actions(no, () => removeRow(e, j))}
                               </tr>
+                              {rollsRow(l, j, no, uom, true, lastRow ? undefined : joined)}
                             </Fragment>
                           )
                         })}
                         {free && (
                           <tr className="bg-secondary/40">
                             <td />
-                            <td colSpan={7} className="relative pt-0">
+                            <td colSpan={8} className="relative pt-0">
                               {guide}
                               <button
                                 type="button"
@@ -1702,7 +1793,7 @@ export function CustomerMaterialDialog({
                           </div>
                         </td>
                         <td className="text-xs font-normal">{stack((t) => <ShortExcess challan={t.challan} received={t.received} unit={t.unit} />)}</td>
-                        <td colSpan={2} />
+                        <td colSpan={3} />
                       </tr>
                     </tfoot>
                   )
@@ -1715,60 +1806,11 @@ export function CustomerMaterialDialog({
               </p>
             )}
             <p className="text-muted-foreground mt-2.5 text-xs leading-relaxed">
-              An item with colours or sizes gets a row for each; a row left empty is not saved. Rate on challan is their value
-              per unit, for job-work papers — never our cost. UOM is the item&apos;s own unit, from the Item master; how it came
-              packed goes under Lot Configuration.
+              An item with colours or sizes gets a row for each; a row left empty is not saved. Packages: how many rolls (or
+              boxes, packets) came — a box opens under the line for each one&apos;s quantity, and together they must match the
+              received quantity before it is handed over for QC. Rate on challan is their value per unit, given once per item,
+              for job-work papers — never our cost. Each package gets its key on the first save.
             </p>
-          </Section>
-
-          <Section
-            icon={Layers}
-            title="4 · Lot Configuration"
-            actions={
-              saved?.lotNo ? (
-                <span className="text-muted-foreground text-xs">
-                  Receipt lot <span className="text-foreground font-mono font-semibold">{saved.lotNo}</span>
-                </span>
-              ) : (
-                <span className="text-muted-foreground text-xs italic">Receipt lot given on save</span>
-              )
-            }
-          >
-            <p className="text-muted-foreground mb-3 text-xs leading-relaxed">
-              For each line: what it came packed in, and a row per package with what it holds, in the item&apos;s own unit.
-              On the first save the receipt gets a lot, each material a lot under it (-01, -02), and each package a unique
-              key; they never change. The packages must add up to what was received before it is handed over for QC; a
-              draft can be saved half done.
-            </p>
-            {filled.length === 0 ? (
-              <p className="text-muted-foreground border-border rounded-lg border border-dashed py-6 text-center text-sm">
-                Nothing entered yet. Fill in Item Details above.
-              </p>
-            ) : (
-              <div className="space-y-2.5">
-                {filled.map(({ e, j, line: l, itemId, no, what }) => {
-                  const it = items.find((x) => x.id === itemId)
-                  const parent = entries[e].group ? items.find((x) => x.id === entries[e].itemId) : undefined
-                  const head = parent ?? it
-                  return (
-                    <LotConfigEditor
-                      key={l.key}
-                      no={no}
-                      title={`${head?.code ? `${head.code} · ` : ''}${head?.name ?? ''}${what}`}
-                      unit={rowUnit(entries[e], itemId)}
-                      places={it?.decimalPlaces ?? it?.uom?.decimalPlaces ?? 3}
-                      received={num(l.receivedQty)}
-                      units={units}
-                      packUomId={packOf(l, itemId)}
-                      usualPackId={usualPackId(itemId)}
-                      lot={l.lot}
-                      onChange={(patch) => setLot(e, j, patch)}
-                      onAddUnit={can('masters', 'create') ? (typed) => setNewUnit({ name: typed, pack: { e, j } }) : undefined}
-                    />
-                  )
-                })}
-              </div>
-            )}
           </Section>
 
           {saved?.inspectionNotes && (
