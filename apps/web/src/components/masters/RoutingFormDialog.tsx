@@ -211,6 +211,20 @@ const rowsOf = (steps: RoutingStep[] | undefined, preserveSkip = false): Row[] =
         }))
     : [blank()]
 
+/**
+ * A routing made on the New Style form (8 Dec 2026): not saved here but handed
+ * back to the style form, and saved with the style or not at all.
+ * `forThisStyle`: for the style being made, which has no id yet.
+ */
+export interface RoutingDraft {
+  payload: Record<string, unknown>
+  forThisStyle: boolean
+  name: string
+  steps: string[]
+  /** The routing it was copied from, for "Customise", to show and to start from again. */
+  sourceCode?: string
+}
+
 export function RoutingFormDialog({
   open,
   onClose,
@@ -218,6 +232,7 @@ export function RoutingFormDialog({
   record,
   preset,
   layer,
+  draft,
 }: {
   open: boolean
   onClose: () => void
@@ -231,6 +246,12 @@ export function RoutingFormDialog({
    * side — a fresh object each render would reset the form as it is typed in.
    */
   preset?: { styleId?: string; from?: Routing | null } | null
+  /**
+   * Opened from the New Style form: the routing is for that style, not saved
+   * here — "Use this routing" hands it back, and the style's Save saves both.
+   * Keep it in state on the caller's side, as `preset`.
+   */
+  draft?: { styleName: string; forThisStyle?: boolean; sourceCode?: string; onDone: (d: RoutingDraft) => void } | null
 }) {
   const [creatingCopy, setCreatingCopy] = useState(false)
   const [source, setSource] = useState<Routing | null>(null)
@@ -303,8 +324,12 @@ export function RoutingFormDialog({
     const from = record ?? preset?.from ?? null
     setName(record?.name ?? (preset?.from ? preset.from.name : ''))
     setFabricItemId(from?.fabricItemId ?? '')
-    setApplies(preset?.styleId && !record ? 'STYLE' : from ? (from.styleId ? 'STYLE' : from.category ? 'CATEGORY' : 'ANY') : 'STYLE')
-    setStyleId(record?.styleId ?? preset?.styleId ?? from?.styleId ?? '')
+    setApplies(
+      draft
+        ? draft.forThisStyle === false ? (from?.category ? 'CATEGORY' : 'ANY') : 'STYLE'
+        : preset?.styleId && !record ? 'STYLE' : from ? (from.styleId ? 'STYLE' : from.category ? 'CATEGORY' : 'ANY') : 'STYLE',
+    )
+    setStyleId(draft ? '' : (record?.styleId ?? preset?.styleId ?? from?.styleId ?? ''))
     setCategory(from?.category ?? '')
     setNotes(from?.notes ?? '')
     setIsActive(from?.isActive ?? true)
@@ -456,7 +481,8 @@ export function RoutingFormDialog({
     setAllStyles(false)
     const ss = id && applies === 'STYLE' ? stylesOfFabric.get(id) : undefined
     const one = ss?.size === 1 ? [...ss][0] : null
-    if (applies === 'STYLE' && (!styleId || filled === 'style')) {
+    // A draft for a new style is for that style: a fabric never picks another one.
+    if (!draft && applies === 'STYLE' && (!styleId || filled === 'style')) {
       setStyleId(one ?? '')
       setFilled(one ? 'style' : null)
     } else setFilled(null)
@@ -576,7 +602,7 @@ export function RoutingFormDialog({
   }
   const blocker = !name.trim()
     ? 'Give it a name.'
-    : applies === 'STYLE' && !styleId
+    : applies === 'STYLE' && !styleId && !draft
       ? 'Pick the style it is for.'
       : applies === 'CATEGORY' && !category.trim()
         ? 'Say which garment type it is the routing for.'
@@ -593,7 +619,7 @@ export function RoutingFormDialog({
   // What is missing, box by box, once Save has been pressed: a red edge and a line under each.
   const missing = {
     name: tried && !name.trim(),
-    style: tried && applies === 'STYLE' && !styleId,
+    style: tried && applies === 'STYLE' && !styleId && !draft,
     category: tried && applies === 'CATEGORY' && !category.trim(),
   }
   /**
@@ -629,7 +655,8 @@ export function RoutingFormDialog({
       }, 0)
       return
     }
-    if (!reviewed && reuseRef.current) {
+    // A draft for a new style is not saved here, so there is nothing yet to reuse in its place.
+    if (!reviewed && reuseRef.current && !draft) {
       await reuseRef.current.checkBeforeSave(() => { void save(true) })
       return
     }
@@ -658,6 +685,26 @@ export function RoutingFormDialog({
         ratePerPiece: r.ratePerPiece === '' ? null : Number(r.ratePerPiece),
         instructions: r.instructions.trim() || null,
       })),
+    }
+    if (draft) {
+      // Handed back to the style form, saved with the style; for this style it takes the style's id there.
+      const kept: Record<string, unknown> = { ...payload, styleId: null }
+      if (!source?.id) {
+        delete kept.copiedFromId
+        delete kept.copiedFromVersion
+        delete kept.copiedFromUpdatedAt
+      }
+      draft.onDone({
+        payload: kept,
+        forThisStyle: applies === 'STYLE',
+        name: name.trim(),
+        steps: rows.map((r) => opById.get(r.operationId)?.name ?? ''),
+        sourceCode: source?.id ? (draft.sourceCode ?? source.code) : undefined,
+      })
+      savingRef.current = false
+      setSaving(false)
+      onClose()
+      return
     }
     try {
       const res = isEdit && record ? await api.patch<{ message?: string }>(`/masters/routings/${record.id}`, payload) : await api.post<{ message?: string }>('/masters/routings', payload)
@@ -720,9 +767,11 @@ export function RoutingFormDialog({
   return (
     <FormFrame
       icon={Route}
-      title={isEdit ? `Edit ${record?.name}` : 'New routing'}
+      title={draft ? `New routing for ${draft.styleName}` : isEdit ? `Edit ${record?.name}` : 'New routing'}
       subtitle={
-        isEdit && record
+        draft
+          ? `${draft.sourceCode ? `Starting from the steps of ${draft.sourceCode}. ` : ''}Kept with the style form: it goes into Routing Masters only when the style is saved.`
+          : isEdit && record
           ? [
               `Version ${record.version}`,
               changed(record),
@@ -744,7 +793,7 @@ export function RoutingFormDialog({
           disabled={saving}
           title={blocker ?? undefined}
         >
-          {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} {isEdit ? 'Save routing' : 'Create routing'}
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} {draft ? 'Use this routing' : isEdit ? 'Save routing' : 'Create routing'}
         </button>
       }
       footer={
@@ -752,7 +801,7 @@ export function RoutingFormDialog({
           Cancel
         </button>
       }
-      footerNote={blocker ? <span className="warn-text">{blocker}</span> : `${rows.length} ${rows.length === 1 ? 'step' : 'steps'} · ${isEdit ? 'changes apply to future orders' : 'saves as a new, independent routing'}`}
+      footerNote={blocker ? <span className="warn-text">{blocker}</span> : `${rows.length} ${rows.length === 1 ? 'step' : 'steps'} · ${draft ? 'saved with the style' : isEdit ? 'changes apply to future orders' : 'saves as a new, independent routing'}`}
       error={error}
       onClose={onClose}
       busy={saving}
@@ -811,7 +860,17 @@ export function RoutingFormDialog({
             </div>
           </div>
           <div className="lg:col-span-2">
-            {applies === 'STYLE' && (
+            {applies === 'STYLE' && draft && (
+              // The style being made on the form underneath: it has no id until it is saved.
+              <div className="block">
+                <span className="form-label">Style</span>
+                <p className="form-input flex items-center gap-1.5 truncate">
+                  <span className="text-foreground truncate font-medium">{draft.styleName}</span>
+                  <span className="text-muted-foreground shrink-0 text-xs">· this new style</span>
+                </p>
+              </div>
+            )}
+            {applies === 'STYLE' && !draft && (
               <label className="block" data-routing-missing={missing.style}>
                 <span className="form-label">
                   Style <Req />
@@ -837,7 +896,7 @@ export function RoutingFormDialog({
                 {missing.style && <Missing>Pick the style it is for.</Missing>}
               </label>
             )}
-            {applies === 'STYLE' && fabricItemId && filled !== 'fabric' && (
+            {applies === 'STYLE' && !draft && fabricItemId && filled !== 'fabric' && (
               <p className="text-muted-foreground mt-1 text-[11px]">
                 {!fabricBom ? (
                   'No BOM uses this fabric yet, so every style is offered.'

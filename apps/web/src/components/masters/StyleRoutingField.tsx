@@ -2,12 +2,43 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { Copy, Loader2, Pencil, Route } from 'lucide-react'
+import { Copy, Loader2, Pencil, Plus, Route, X } from 'lucide-react'
 import { sameGarment } from '@ld-erp/shared'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
-import type { Routing } from './RoutingFormDialog'
+import type { Routing, RoutingDraft } from './RoutingFormDialog'
+
+/**
+ * The field's value: the shared routing chosen (an id, '' for its garment
+ * type's) and, on a new style, a routing made here to be saved with it.
+ * A saved style's value is still just the id, as before.
+ */
+export interface StyleRoutingValue {
+  id: string
+  draft: RoutingDraft | null
+}
+export const routingValueOf = (value: unknown): StyleRoutingValue =>
+  value && typeof value === 'object' ? (value as StyleRoutingValue) : { id: typeof value === 'string' ? value : '', draft: null }
+
+/** The draft, back in the routing form's shape, to change it again before the style is saved. */
+function routingOfDraft(d: RoutingDraft): Routing {
+  const p = d.payload as Record<string, any>
+  return {
+    id: typeof p.copiedFromId === 'string' ? p.copiedFromId : '',
+    code: d.sourceCode ?? '',
+    name: d.name,
+    styleId: null,
+    category: p.category ?? null,
+    fabricItemId: p.fabricItemId ?? null,
+    version: typeof p.copiedFromVersion === 'number' ? p.copiedFromVersion : 1,
+    updatedAt: typeof p.copiedFromUpdatedAt === 'string' ? p.copiedFromUpdatedAt : undefined,
+    isLocked: false,
+    isActive: p.isActive !== false,
+    notes: p.notes ?? null,
+    steps: Array.isArray(p.steps) ? p.steps : [],
+  } as Routing
+}
 
 // Loaded when first opened: the routing form itself offers a new style, from this same style form.
 const RoutingFormDialog = dynamic(() => import('./RoutingFormDialog').then((m) => m.RoutingFormDialog), { ssr: false })
@@ -53,16 +84,33 @@ export function StyleRoutingField({
   const [keeping, setKeeping] = useState<Choice | null>(null)
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null)
-  // The routing form, open over this one: this style's own to edit, or a copy for it to make.
-  const [routingForm, setRoutingForm] = useState<{ record: Routing | null; preset: { styleId: string; from: Routing } | null } | null>(null)
+  // The routing form, open over this one: this style's own to edit, or a copy for it to make;
+  // on a new style, a routing kept here and saved with the style (`draft`).
+  const [routingForm, setRoutingForm] = useState<{
+    record: Routing | null
+    preset: { styleId?: string; from: Routing | null } | null
+    draft?: { styleName: string; forThisStyle?: boolean; sourceCode?: string; onDone: (d: RoutingDraft) => void } | null
+  } | null>(null)
   const [opening, setOpening] = useState(false)
+
+  const current = routingValueOf(value)
+  const setValue = (next: Partial<StyleRoutingValue>) => onChange({ ...current, ...next })
+  const styleName = typeof values.name === 'string' && values.name.trim() ? values.name.trim() : 'this style'
+  /** A routing for the new style, begun here: blank, a copy of one, or the draft again. */
+  const openDraft = (from: Routing | null, sourceCode?: string, forThisStyle?: boolean) =>
+    setRoutingForm({
+      record: null,
+      preset: from ? { from } : null,
+      draft: { styleName, forThisStyle, sourceCode, onDone: (d) => setValue({ draft: d }) },
+    })
 
   const openRouting = async (r: Choice, edit: boolean) => {
     setOpening(true)
     setNote(null)
     try {
       const res = await api.get<{ data: Routing }>(`/masters/routings/${r.id}`)
-      setRoutingForm(edit ? { record: res.data, preset: null } : { record: null, preset: { styleId, from: res.data } })
+      if (!styleId) openDraft(res.data, res.data.code)
+      else setRoutingForm(edit ? { record: res.data, preset: null } : { record: null, preset: { styleId, from: res.data } })
     } catch (err) {
       setNote({ ok: false, text: apiErrorMessage(err, `${r.code} could not be opened.`) })
     } finally {
@@ -98,7 +146,8 @@ export function StyleRoutingField({
   }
 
   const garment = typeof values.category === 'string' ? values.category : ''
-  const chosenId = typeof value === 'string' ? value : ''
+  const chosenId = current.id
+  const draft = current.draft
 
   const view = useMemo(() => {
     if (!data) return null
@@ -107,7 +156,13 @@ export function StyleRoutingField({
     const forAny = live.find((r) => !r.category?.trim()) ?? null
     const chosen = chosenId ? (data.shared.find((r) => r.id === chosenId) ?? null) : null
     const own = data.own[0] ?? null
-    const follows = own
+    // A routing made here for the new style comes first, as its own would once saved.
+    const drafted: Choice | null = draft?.forThisStyle
+      ? { id: '', code: 'New', name: draft.name, category: null, isActive: true, version: 1, steps: draft.steps }
+      : null
+    const follows = drafted
+      ? { r: drafted, why: 'made here for this style, saved with it' }
+      : own
       ? { r: own, why: 'its own routing, made for this style' }
       : chosen?.isActive
         ? { r: chosen, why: 'chosen for this style' }
@@ -117,7 +172,7 @@ export function StyleRoutingField({
             ? { r: forAny, why: 'the routing for any style' }
             : null
     return { live, byGarment, forAny, chosen, own, follows }
-  }, [data, garment, chosenId])
+  }, [data, garment, chosenId, draft])
 
   if (failed) return <p className="text-muted-foreground text-xs">The routings could not be loaded. The style still saves; its routing is shown in Routings.</p>
   if (!view) return <p className="text-muted-foreground text-xs">Loading the routings…</p>
@@ -126,6 +181,9 @@ export function StyleRoutingField({
   // Its own routing is edited; a shared one is copied for it, the shared one left as it is.
   const editOwn = Boolean(styleId && view.own && can('masters', 'edit'))
   const customise = Boolean(styleId && !view.own && view.follows && can('masters', 'create'))
+  // A new style: a routing made here, saved with the style (8 Dec 2026).
+  const makeHere = !styleId && can('masters', 'create')
+  const shared = draft ? null : view.follows
 
   return (
     <div className="border-border space-y-3 rounded-lg border p-3">
@@ -140,9 +198,18 @@ export function StyleRoutingField({
             <p className="text-muted-foreground mt-0.5 text-xs">{view.follows.r.steps.join(' → ')}</p>
           </div>
         </div>
-      ) : (
+      ) : !draft ? (
         <p className="warn-text text-sm">
-          No routing yet{garment ? ` for ${garment}` : ''}. Make one in Masters → Routings ("Used for: A garment type"), or import them from Excel there.
+          No routing yet{garment ? ` for ${garment}` : ''}.{' '}
+          {makeHere
+            ? 'Make one here for this style (it is saved with the style), or in Masters → Routings.'
+            : 'Make one in Masters → Routings ("Used for: A garment type"), or import them from Excel there.'}
+        </p>
+      ) : null}
+      {draft && (
+        <p className="text-muted-foreground text-xs">
+          {draft.forThisStyle ? '' : `New routing ${draft.name}, for ${(draft.payload as { category?: string | null }).category || 'any style'}, made here. `}
+          It goes into Routing Masters only when you save the style; cancel the style and it is not kept.
         </p>
       )}
 
@@ -195,7 +262,7 @@ export function StyleRoutingField({
       <div className="flex flex-wrap items-end gap-3">
         <label className="min-w-[16rem] flex-1">
           <span className="form-label">Routing to follow</span>
-          <SmartSelect className="form-input w-full" value={chosenId} onChange={(e) => onChange(e.target.value)} aria-label="Routing to follow">
+          <SmartSelect className="form-input w-full" value={chosenId} onChange={(e) => setValue({ id: e.target.value })} aria-label="Routing to follow">
             <option value="">
               {view.byGarment ? `Its garment type's — ${view.byGarment.code} (${view.byGarment.name})` : view.forAny ? `The one for any style — ${view.forAny.code}` : 'Its garment type’s (none yet)'}
             </option>
@@ -220,9 +287,36 @@ export function StyleRoutingField({
           >
             {opening ? <Loader2 size={14} className="animate-spin" /> : <Copy size={14} />} Customise for this style
           </button>
-        ) : (
-          !styleId && <p className="text-muted-foreground pb-2 text-xs">Save the style first to customise its routing.</p>
-        )}
+        ) : makeHere ? (
+          // A new style: a routing made here, kept on the form and saved with the style (8 Dec 2026).
+          draft ? (
+            <>
+              <button type="button" className="btn-secondary h-10 text-sm" onClick={() => openDraft(routingOfDraft(draft), draft.sourceCode, draft.forThisStyle)}>
+                <Pencil size={14} /> Edit the new routing
+              </button>
+              <button type="button" className="btn-ghost h-10 text-sm" onClick={() => setValue({ draft: null })} title="Take the new routing off; nothing was saved">
+                <X size={14} /> Remove
+              </button>
+            </>
+          ) : (
+            <>
+              {shared && (
+                <button
+                  type="button"
+                  className="btn-secondary h-10 text-sm"
+                  disabled={opening}
+                  onClick={() => void openRouting(shared.r, false)}
+                  title={`A copy of ${shared.r.code}'s steps, to change for this style alone; ${shared.r.code} stays as it is`}
+                >
+                  {opening ? <Loader2 size={14} className="animate-spin" /> : <Copy size={14} />} Customise for this style
+                </button>
+              )}
+              <button type="button" className="btn-secondary h-10 text-sm" onClick={() => openDraft(null)} title="A routing of its own for this style, step by step, saved with the style">
+                <Plus size={14} /> {shared ? 'New routing' : 'Make a routing for this style'}
+              </button>
+            </>
+          )
+        ) : null}
       </div>
       {customise && <p className="text-muted-foreground text-xs">Customise makes a copy of {view.follows!.r.code}&apos;s steps for this style alone; {view.follows!.r.code} stays as it is for the others.</p>}
 
@@ -232,6 +326,7 @@ export function StyleRoutingField({
           layer="z-[60]"
           record={routingForm.record}
           preset={routingForm.preset}
+          draft={routingForm.draft ?? null}
           onClose={() => setRoutingForm(null)}
           onSaved={(message) => {
             setNote({ ok: true, text: message })
