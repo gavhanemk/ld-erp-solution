@@ -167,16 +167,6 @@ export const itemFormFields: FormField[] = [
     },
   },
   {
-    name: 'uomId',
-    label: 'Unit of Measure',
-    type: 'select',
-    required: true,
-    section: 'Identity',
-    optionsFrom: { resource: 'uoms' },
-    // A unit not in the list is added here and kept in Masters → Units of Measure.
-    createFrom: createUomFrom,
-  },
-  {
     name: 'mainCategoryId',
     label: 'Category',
     type: 'select',
@@ -216,6 +206,21 @@ export const itemFormFields: FormField[] = [
       const c = r.category as { parentId?: string | null } | null
       return c?.parentId ? r.categoryId : ''
     },
+  },
+  /*
+   * Laid out in rows (8 Dec 2026, the owner: "arrange new item form
+   * structurally"): Item Name, Category and Sub Category first; then Unit of
+   * Measure, HSN Code and the Description beside them.
+   */
+  {
+    name: 'uomId',
+    label: 'Unit of Measure',
+    type: 'select',
+    required: true,
+    section: 'Identity',
+    optionsFrom: { resource: 'uoms' },
+    // A unit not in the list is added here and kept in Masters → Units of Measure.
+    createFrom: createUomFrom,
   },
   {
     name: 'hsnCode',
@@ -285,7 +290,7 @@ export const itemFormFields: FormField[] = [
     initial: (r) => (r.type === 'FINISHED_GOOD' ? '' : ((r.color as string | null) ?? '')),
     help: 'One colour per item — set up another item for another colour',
   },
-  { name: 'description', label: 'Description', type: 'textarea', section: 'Identity' },
+  { name: 'description', label: 'Description', type: 'textarea', section: 'Identity', span: 2 },
   {
     name: 'standardRate',
     label: 'Standard Rate (₹)',
