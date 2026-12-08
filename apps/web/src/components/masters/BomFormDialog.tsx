@@ -155,6 +155,17 @@ interface ItemOption extends ShadeFields {
   category?: { id?: string; name: string; parentId?: string | null; parent?: { id: string; name: string } | null } | null
 }
 
+/** A category from Masters → Item Categories; a main category's group says which tab of Items it is. */
+interface CategoryOption {
+  id: string
+  name: string
+  parentId: string | null
+  itemGroup?: string
+}
+
+// What goes into a garment is filed under these; finished goods, fixed assets and expense heads are not.
+const COMPONENT_GROUPS = new Set(['RAW_MATERIALS', 'SEMI_FINISHED'])
+
 // A BOM says what goes into one piece, so it offers everything except a
 // finished good itself — a finished good is what a BOM produces, not a
 // component of another one. Kept as the Items master's own type list, less
@@ -390,6 +401,8 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
 
   const [styles, setStyles] = useState<StyleOption[]>([])
   const [items, setItems] = useState<ItemOption[]>([])
+  // Masters → Item Categories: every sub-category is offered, not only those that already have items.
+  const [categories, setCategories] = useState<CategoryOption[]>([])
   /**
    * A new item being made from a component line's dropdown, in the Items
    * master's own form over this one. Saved, it is in Masters → Items like any
@@ -534,12 +547,17 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
       masterResource<ProcessOption>('operations')
         .list({ limit: 300, active: true, sort: 'sortOrder', order: 'asc' })
         .catch(() => ({ data: [] as ProcessOption[] })),
+      // Failing to load these costs only the empty sub-categories: the ones with items still show.
+      fetchEveryPage<CategoryOption>((page) => `/masters/item-categories?limit=200&active=true&page=${page}`)
+        .then((r) => r.rows)
+        .catch(() => [] as CategoryOption[]),
     ])
-      .then(([s, i, d, o]) => {
+      .then(([s, i, d, o, c]) => {
         setStyles((s as Paginated<StyleOption>).data)
         setItems((i as Paginated<ItemOption>).data)
         setDepartments((d as Paginated<DepartmentOption>).data)
         setProcesses((o as Paginated<ProcessOption>).data)
+        setCategories(c)
       })
       .catch(() => setError('Could not load styles, items and departments.'))
 
@@ -617,9 +635,14 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     [itemsById, lines],
   )
 
-  /** The main categories that have items, by name (no expense heads). */
+  /**
+   * The main categories, by name: Raw Materials and Semi-Finished Goods from
+   * Masters → Item Categories, and any other an item offered here sits under
+   * (no expense heads).
+   */
   const mainCategories = useMemo(() => {
     const m = new Map<string, string>()
+    for (const c of categories) if (!c.parentId && COMPONENT_GROUPS.has(c.itemGroup ?? '') && !/expense/i.test(c.name)) m.set(c.id, c.name)
     for (const it of items) {
       const c = it.category
       if (!c?.id || isExpense(it)) continue
@@ -628,11 +651,12 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     }
     return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items])
+  }, [items, categories])
 
-  /** A main category's sub-categories that have items. */
+  /** Every sub-category of a main category in Masters → Item Categories, with or without items yet. */
   const subCategoriesOf = (mainId: string) => {
     const m = new Map<string, string>()
+    for (const c of categories) if (c.parentId === mainId) m.set(c.id, c.name)
     for (const it of items) {
       const c = it.category
       if (c?.id && (c.parent?.id ?? c.parentId) === mainId) m.set(c.id, c.name)
