@@ -27,7 +27,7 @@ const inr = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2,
  * rate is typed in its row.
  *
  * Left and Right move along a row's boxes, as in the single-line size boxes;
- * Up and Down still step the figure.
+ * Enter goes down a size's column; Up and Down still step the figure.
  */
 export function ColourSizeGrid({
   rows,
@@ -79,7 +79,10 @@ export function ColourSizeGrid({
   return (
     <div className="min-w-0 space-y-1.5">
       <div className="overflow-x-auto">
-        <table className="border-collapse text-xs" data-size-grid>
+        {/* A grid of its own for the keyboard (9 Dec 2026): Enter goes down to the
+          same size of the next colour, and past the last colour on to the box after
+          the grid; Shift+Enter goes up. */}
+        <table className="border-collapse text-xs" data-size-grid data-grid data-grid-end="next">
           <thead>
             <tr>
               <th className={`${th} text-left`}>Colour</th>
@@ -97,7 +100,7 @@ export function ColourSizeGrid({
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.key} data-colour-row={r.colour}>
+              <tr key={r.key} data-colour-row={r.colour} data-grid-row>
                 <td className="py-0.5 pr-3">
                   <span className="flex items-center gap-1.5 whitespace-nowrap font-medium" title={r.code}>
                     <Dot name={r.colour} />
