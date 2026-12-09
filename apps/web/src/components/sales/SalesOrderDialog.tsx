@@ -1905,7 +1905,7 @@ export function SalesOrderDialog({
                     />
                   </Field>
                   <Field
-                    label="Customer"
+                    label="Customer Name"
                     icon={User}
                     htmlFor="so-customer"
                     required

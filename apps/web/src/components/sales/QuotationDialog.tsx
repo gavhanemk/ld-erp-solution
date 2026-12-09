@@ -762,7 +762,7 @@ export function QuotationDialog({
                     <input id="qt-date" type="date" className="form-input" value={quoteDate} onChange={(e) => setQuoteDate(e.target.value || today())} />
                   </Field>
                   <Field
-                    label="Customer"
+                    label="Customer Name"
                     icon={User}
                     htmlFor="qt-customer"
                     required
