@@ -38,18 +38,30 @@ const TONE_HEX: Record<Check['tone'], string> = { rose: TONE.rose, amber: TONE.a
 const TONE_ORDER: Record<Check['tone'], number> = { rose: 0, amber: 1, violet: 2, blue: 3 }
 
 /**
- * Up or down on the period before. `good` says which way is good news: more
- * sales is, more buying is neither. Past ten times it reads ">999%".
+ * Up or down on the period before, as a small tag. `good` says which way is
+ * good news: more sales is, more buying is neither. Ten times or more reads
+ * "12×" rather than a four-figure percentage; nothing before, a dash.
  */
-function ChangeTag({ change, now, good = 'up' }: { change: number | null; now: number; good?: 'up' | 'none' }) {
-  if (change == null)
-    return <span className="text-muted-foreground">{now ? 'nothing before' : '—'}</span>
+function ChangeTag({ change, good = 'up' }: { change: number | null; good?: 'up' | 'none' }) {
+  if (change == null) return <span className="text-muted-foreground">—</span>
   const pct = Math.round(Math.abs(change) * 100)
   const up = change >= 0
-  const tone = good === 'none' || pct === 0 ? 'text-muted-foreground' : up ? 'text-emerald-500' : 'text-rose-500'
+  const tone =
+    good === 'none' || pct === 0 ? 'bg-secondary text-muted-foreground' : up ? 'bg-emerald-500/10 text-emerald-500' : 'bg-rose-500/10 text-rose-500'
+  const text = pct === 0 ? '±0%' : `${up ? '▲' : '▼'} ${pct >= 1000 ? `${Math.round(change + 1)}×` : `${pct}%`}`
+  return <span className={`inline-flex rounded-md px-1.5 py-0.5 text-[11.5px] font-semibold tabular-nums ${tone}`}>{text}</span>
+}
+
+/** What needs doing, as a small tag: red when late, amber when due. */
+function ActionTag({ text, tone }: { text: string; tone: 'rose' | 'amber' }) {
   return (
-    <span className={`font-semibold tabular-nums ${tone}`}>
-      {pct === 0 ? '±0%' : `${up ? '▲' : '▼'} ${pct > 999 ? '>999' : pct}%`}
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] font-medium ${
+        tone === 'rose' ? 'bg-rose-500/10 text-rose-500' : 'bg-amber-500/10 text-amber-600'
+      }`}
+    >
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
+      {text}
     </span>
   )
 }
@@ -91,7 +103,7 @@ function Figure({
   )
 }
 
-/** A small table: headings over their figures, an optional total row. */
+/** A small table: a heading band, a line under every row, figures on one line, an optional total. */
 function MiniTable({
   heads,
   rows,
@@ -104,14 +116,14 @@ function MiniTable({
   empty: string
 }) {
   if (!rows.length) return <p className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">{empty}</p>
-  const cell = (i: number) => `px-2 py-1.5 ${heads[i]?.right ? 'whitespace-nowrap text-right tabular-nums' : 'text-left'} ${i === 0 ? 'w-full max-w-0' : ''}`
+  const cell = (i: number) => `px-3 py-2 ${heads[i]?.right ? 'whitespace-nowrap text-right tabular-nums' : 'text-left'} ${i === 0 ? 'w-full max-w-0' : ''}`
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-[13px]">
+    <div className="overflow-x-auto rounded-lg border border-border">
+      <table className="w-full border-separate border-spacing-0 text-[13px]">
         <thead>
-          <tr className="border-b border-border text-[11px] text-muted-foreground">
+          <tr className="bg-secondary/70 text-[10.5px] uppercase tracking-wider text-muted-foreground">
             {heads.map((h, i) => (
-              <th key={i} className={`${cell(i)} font-medium`}>
+              <th key={i} className={`${cell(i)} border-b border-border font-semibold`}>
                 {h.label}
               </th>
             ))}
@@ -119,9 +131,9 @@ function MiniTable({
         </thead>
         <tbody>
           {rows.map((r, ri) => (
-            <tr key={ri} className="border-b border-border/50 last:border-0">
+            <tr key={ri} className="text-foreground transition-colors hover:bg-secondary/40">
               {r.map((c, i) => (
-                <td key={i} className={`${cell(i)} ${i === 0 ? 'text-foreground' : ''}`}>
+                <td key={i} className={`${cell(i)} ${ri < rows.length - 1 || total ? 'border-b border-border/60' : ''}`}>
                   {i === 0 ? <div className="truncate">{c}</div> : c}
                 </td>
               ))}
@@ -130,7 +142,7 @@ function MiniTable({
         </tbody>
         {total && (
           <tfoot>
-            <tr className="border-t border-border font-semibold text-foreground">
+            <tr className="bg-secondary/50 font-semibold text-foreground">
               {total.map((c, i) => (
                 <td key={i} className={cell(i)}>
                   {c}
@@ -265,7 +277,7 @@ export function HomeDashboard() {
   const versus = (change: number | null, now: number, previous: number, fmt: (v: number) => string, good: 'up' | 'none' = 'up') =>
     previous ? (
       <>
-        <ChangeTag change={change} now={now} good={good} />
+        <ChangeTag change={change} good={good} />
         <span className="truncate">vs {fmt(previous)} in {beforeWords}</span>
       </>
     ) : (
@@ -410,18 +422,21 @@ export function HomeDashboard() {
     )
 
   /* ── the period in one table ── */
+  type Cell = { value: string; sub?: string }
   type Row = {
     area: string
     what: string
     href: string
-    now: React.ReactNode
-    prev?: React.ReactNode
+    now?: Cell
+    prev?: string
     change?: React.ReactNode
-    open?: React.ReactNode
-    action?: React.ReactNode
+    open?: Cell
+    /** What needs doing now. A watched row with nothing to do reads "Clear"; any other row, a dash. */
+    action?: { text: string; tone: 'rose' | 'amber' }
+    watched?: boolean
   }
-  const late = (t: string) => <span className="font-medium text-rose-500">{t}</span>
-  const soon = (t: string) => <span className="font-medium text-amber-500">{t}</span>
+  const late = (text: string) => ({ text, tone: 'rose' as const })
+  const soon = (text: string) => ({ text, tone: 'amber' as const })
   const rows: Row[] = []
   if (s)
     rows.push(
@@ -429,20 +444,22 @@ export function HomeDashboard() {
         area: 'Sales',
         what: 'Orders booked',
         href: `/sales/orders?${range}`,
-        now: <>{inr(s.booked.value)} <span className="text-muted-foreground">· {pcs(s.booked.pieces)}</span></>,
+        now: { value: inr(s.booked.value), sub: `${plural(s.booked.orders, 'order')} · ${pcs(s.booked.pieces)}` },
         prev: inr(s.booked.previous),
-        change: <ChangeTag change={s.booked.change} now={s.booked.value} />,
-        open: `${inr(s.openValue)} · ${plural(s.openOrders, 'order')}`,
-        action: s.late ? late(`${s.late} late`) : s.drafts ? soon(`${plural(s.drafts, 'draft')}`) : undefined,
+        change: <ChangeTag change={s.booked.change} />,
+        open: { value: inr(s.openValue), sub: plural(s.openOrders, 'open order') },
+        action: s.late ? late(`${plural(s.late, 'order')} late`) : s.drafts ? soon(plural(s.drafts, 'draft')) : undefined,
+        watched: true,
       },
       {
         area: 'Sales',
         what: 'Dispatched',
         href: `/sales/challan?tab=challans&${range}`,
-        now: <>{inr(s.dispatched.value)} <span className="text-muted-foreground">· {pcs(s.dispatched.pieces)}</span></>,
+        now: { value: inr(s.dispatched.value), sub: pcs(s.dispatched.pieces) },
         prev: inr(s.dispatched.previous),
-        change: <ChangeTag change={s.dispatched.change} now={s.dispatched.value} />,
-        action: s.dueWeek ? soon(`${s.dueWeek} due this week`) : undefined,
+        change: <ChangeTag change={s.dispatched.change} />,
+        action: s.dueWeek ? soon(`${plural(s.dueWeek, 'order')} due this week`) : undefined,
+        watched: true,
       },
     )
   if (s && m)
@@ -450,9 +467,9 @@ export function HomeDashboard() {
       area: 'Sales',
       what: 'Invoiced',
       href: '/sales/invoices',
-      now: inr(m.invoiced.value),
+      now: { value: inr(m.invoiced.value) },
       prev: inr(m.invoiced.previous),
-      change: <ChangeTag change={m.invoiced.change} now={m.invoiced.value} />,
+      change: <ChangeTag change={m.invoiced.change} />,
     })
   if (p)
     rows.push(
@@ -460,19 +477,21 @@ export function HomeDashboard() {
         area: 'Purchase',
         what: 'Ordered',
         href: '/purchase/orders',
-        now: <>{inr(p.ordered.value)} <span className="text-muted-foreground">· {plural(p.ordered.orders, 'PO', 'POs')}</span></>,
+        now: { value: inr(p.ordered.value), sub: plural(p.ordered.orders, 'PO', 'POs') },
         prev: inr(p.ordered.previous),
-        change: <ChangeTag change={p.ordered.change} now={p.ordered.value} good="none" />,
-        open: `${inr(p.openValue)} to arrive · ${plural(p.openOrders, 'PO', 'POs')}`,
-        action: p.late ? late(`${p.late} late · ${inr(p.lateValue)}`) : p.drafts ? soon(`${plural(p.drafts, 'draft')}`) : undefined,
+        change: <ChangeTag change={p.ordered.change} good="none" />,
+        open: { value: inr(p.openValue), sub: `to arrive · ${plural(p.openOrders, 'PO', 'POs')}` },
+        action: p.late ? late(`${plural(p.late, 'PO', 'POs')} late · ${inr(p.lateValue)}`) : p.drafts ? soon(plural(p.drafts, 'draft')) : undefined,
+        watched: true,
       },
       {
         area: 'Purchase',
         what: 'Goods received',
         href: '/purchase/grn',
-        now: inr(p.received),
-        open: p.unbilledValue ? `${inr(p.unbilledValue)} not billed` : undefined,
+        now: { value: inr(p.received) },
+        open: p.unbilledValue ? { value: inr(p.unbilledValue), sub: 'received, not billed' } : undefined,
         action: p.unbilled ? soon(`${plural(p.unbilled, 'PO', 'POs')} to bill`) : undefined,
+        watched: true,
       },
     )
   if (pr)
@@ -480,37 +499,45 @@ export function HomeDashboard() {
       area: 'Production',
       what: 'Pieces made',
       href: '/production/floor',
-      now: pcs(pr.made.pieces),
+      now: { value: pcs(pr.made.pieces) },
       prev: pcs(pr.made.previous),
-      change: <ChangeTag change={pr.made.change} now={pr.made.pieces} />,
-      open: `${plural(pr.activeOrders, 'MO', 'MOs')} running`,
-      action: pr.lateOrders ? late(`${pr.lateOrders} late`) : undefined,
+      change: <ChangeTag change={pr.made.change} />,
+      open: { value: plural(pr.activeOrders, 'MO', 'MOs'), sub: 'running' },
+      action: pr.lateOrders ? late(`${plural(pr.lateOrders, 'MO', 'MOs')} late`) : undefined,
+      watched: true,
     })
   if (inv)
     rows.push(
       {
         area: 'Stores',
-        what: 'Stock in / out',
+        what: 'Stock in',
         href: '/inventory/dashboard',
-        now: `${inr(inv.period.inValue)} in · ${inr(inv.period.outValue)} out`,
-        open: `${inr(inv.stockValue)} in stock`,
-        action: inv.toReorder ? soon(`${inv.toReorder} to reorder`) : undefined,
+        now: { value: inr(inv.period.inValue) },
+        open: { value: inr(inv.stockValue), sub: 'in stock' },
+        action: inv.toReorder ? soon(`${plural(inv.toReorder, 'item')} to reorder`) : undefined,
+        watched: true,
+      },
+      {
+        area: 'Stores',
+        what: 'Stock out',
+        href: '/inventory/dashboard',
+        now: { value: inr(inv.period.outValue) },
       },
       {
         area: 'Stores',
         what: 'Requisitions',
         href: '/inventory/requisitions',
-        now: <span className="text-muted-foreground">—</span>,
-        open: `${inv.mrPending} to approve · ${inv.mrToIssue} to issue`,
+        open: { value: plural(inv.mrPending + inv.mrToIssue, 'requisition'), sub: `${inv.mrPending} to approve · ${inv.mrToIssue} to issue` },
         action: inv.mrPending + inv.mrToIssue ? soon(`${inv.mrPending + inv.mrToIssue} waiting`) : undefined,
+        watched: true,
       },
       {
         area: 'Stores',
         what: 'Out at job workers',
         href: '/inventory/job-work',
-        now: <span className="text-muted-foreground">—</span>,
-        open: plural(inv.jobWorkOpen, 'challan'),
+        open: { value: plural(inv.jobWorkOpen, 'challan'), sub: 'still out' },
         action: inv.jobWorkLate ? late(`${inv.jobWorkLate} past return date`) : undefined,
+        watched: true,
       },
     )
   if (m)
@@ -519,22 +546,35 @@ export function HomeDashboard() {
         area: 'Money',
         what: 'Collected',
         href: `/sales/payments?tab=receipts&${range}`,
-        now: inr(m.collected.value),
+        now: { value: inr(m.collected.value) },
         prev: inr(m.collected.previous),
-        change: <ChangeTag change={m.collected.change} now={m.collected.value} />,
-        open: `${inr(m.receivable.total)} to collect`,
+        change: <ChangeTag change={m.collected.change} />,
+        open: { value: inr(m.receivable.total), sub: 'to collect' },
         action: m.receivable.overdue ? late(`${inr(m.receivable.overdue)} overdue`) : undefined,
+        watched: true,
       },
       {
         area: 'Money',
         what: 'Paid',
         href: '/purchase/payments',
-        now: inr(m.paid.value),
+        now: { value: inr(m.paid.value) },
         prev: inr(m.paid.previous),
-        change: <ChangeTag change={m.paid.change} now={m.paid.value} good="none" />,
-        open: `${inr(m.payable.total)} to pay`,
+        change: <ChangeTag change={m.paid.change} good="none" />,
+        open: { value: inr(m.payable.total), sub: 'to pay' },
         action: m.payable.overdue ? late(`${inr(m.payable.overdue)} overdue`) : m.payable.dueWeek ? soon(`${inr(m.payable.dueWeek)} due this week`) : undefined,
+        watched: true,
       },
+    )
+  const nowHead = days === 365 ? 'Last year' : `Last ${days} days`
+  const beforeHead = days === 365 ? 'Year before' : `${days} days before`
+  const figure = (c?: Cell) =>
+    c ? (
+      <>
+        <span className="block font-semibold tabular-nums text-foreground">{c.value}</span>
+        {c.sub && <span className="block text-[11px] text-muted-foreground">{c.sub}</span>}
+      </>
+    ) : (
+      <span className="text-muted-foreground">—</span>
     )
 
   /* ── partners as a small table ── */
@@ -606,37 +646,71 @@ export function HomeDashboard() {
 
         {/* ── The period in one table ── */}
         {rows.length > 0 && (
-          <DashCard icon={Table2} title="The period in figures" hint={`${periodWords[0].toUpperCase()}${periodWords.slice(1)} against ${beforeWords} · open now and what needs action are as of today`}>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] text-[13px]">
+          <DashCard icon={Table2} title="The period in figures" hint={`${nowHead} against the ${beforeHead.toLowerCase()} · "Open now" and "Needs action" are as of today`}>
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <table className="w-full min-w-[900px] table-fixed border-separate border-spacing-0 text-[13px]">
+                <colgroup>
+                  <col className="w-[11%]" />
+                  <col className="w-[16%]" />
+                  <col className="w-[15%]" />
+                  <col className="w-[11%]" />
+                  <col className="w-[10%]" />
+                  <col className="w-[17%]" />
+                  <col className="w-[20%]" />
+                </colgroup>
                 <thead>
-                  <tr className="border-b border-border text-[11px] text-muted-foreground">
-                    <th className="px-2 py-1.5 text-left font-medium">Area</th>
-                    <th className="px-2 py-1.5 text-left font-medium">What</th>
-                    <th className="px-2 py-1.5 text-right font-medium">This period</th>
-                    <th className="px-2 py-1.5 text-right font-medium">Before</th>
-                    <th className="px-2 py-1.5 text-right font-medium">Change</th>
-                    <th className="px-2 py-1.5 text-right font-medium">Open now</th>
-                    <th className="px-2 py-1.5 text-left font-medium">Needs action</th>
+                  <tr className="bg-secondary/70 text-[10.5px] uppercase tracking-wider text-muted-foreground">
+                    <th className="border-b border-r border-border px-3 py-2.5 text-left font-semibold">Area</th>
+                    <th className="border-b border-border px-3 py-2.5 text-left font-semibold">What</th>
+                    <th className="border-b border-border px-3 py-2.5 text-right font-semibold">{nowHead}</th>
+                    <th className="border-b border-border px-3 py-2.5 text-right font-semibold">{beforeHead}</th>
+                    <th className="border-b border-border px-3 py-2.5 text-right font-semibold">Change</th>
+                    <th className="border-b border-border px-3 py-2.5 text-right font-semibold">Open now</th>
+                    <th className="border-b border-border py-2.5 pl-6 pr-3 text-left font-semibold">Needs action</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((r, i) => {
                     const first = i === 0 || rows[i - 1].area !== r.area
+                    const span = rows.filter((x) => x.area === r.area).length
+                    const lastRow = i === rows.length - 1
+                    const lastInArea = lastRow || rows[i + 1].area !== r.area
+                    // A firm line between areas, a light one between rows, none under the last.
+                    const line = lastRow ? '' : lastInArea ? 'border-b border-border' : 'border-b border-border/50'
+                    const td = `px-3 py-2.5 align-middle ${line}`
                     return (
-                      <tr key={`${r.area}-${r.what}`} className={`${first && i > 0 ? 'border-t border-border' : ''} hover:bg-secondary/50`}>
-                          <td className="px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{first ? r.area : ''}</td>
-                          <td className="px-2 py-1.5">
-                            <Link href={r.href} className="text-foreground hover:text-primary hover:underline">
-                              {r.what}
-                            </Link>
+                      <tr key={`${r.area}-${r.what}`} className="transition-colors hover:bg-secondary/40">
+                        {first && (
+                          <td
+                            rowSpan={span}
+                            className={`border-r border-border bg-secondary/30 px-3 py-2.5 align-top text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground ${
+                              i + span < rows.length ? 'border-b' : ''
+                            }`}
+                          >
+                            {r.area}
                           </td>
-                          <td className="px-2 py-1.5 text-right font-semibold tabular-nums text-foreground">{r.now}</td>
-                          <td className="px-2 py-1.5 text-right tabular-nums text-muted-foreground">{r.prev ?? '—'}</td>
-                          <td className="px-2 py-1.5 text-right">{r.change ?? <span className="text-muted-foreground">—</span>}</td>
-                          <td className="px-2 py-1.5 text-right tabular-nums text-foreground">{r.open ?? <span className="text-muted-foreground">—</span>}</td>
-                          <td className="px-2 py-1.5">{r.action ?? <span className="text-emerald-500">Clear</span>}</td>
-                        </tr>
+                        )}
+                        <td className={td}>
+                          <Link href={r.href} className="font-medium text-foreground hover:text-primary hover:underline">
+                            {r.what}
+                          </Link>
+                        </td>
+                        <td className={`${td} text-right`}>{figure(r.now)}</td>
+                        <td className={`${td} text-right tabular-nums text-muted-foreground`}>{r.prev ?? '—'}</td>
+                        <td className={`${td} text-right`}>{r.change ?? <span className="text-muted-foreground">—</span>}</td>
+                        <td className={`${td} text-right`}>{figure(r.open)}</td>
+                        <td className={`${td} pl-6`}>
+                          {r.action ? (
+                            <ActionTag {...r.action} />
+                          ) : r.watched ? (
+                            <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-emerald-500">
+                              <CheckCircle2 size={13} /> Clear
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                      </tr>
                     )
                   })}
                 </tbody>
