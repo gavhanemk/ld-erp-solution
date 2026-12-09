@@ -55,6 +55,9 @@ import {
 } from './CustomerPanel'
 import { isAdminRole } from '@/lib/access'
 import { CustomerMasterDialog } from './CustomerMasterDialog'
+import { useSalespersonPicker } from './SalespersonSelect'
+import { MasterQuickDialog } from '@/components/masters/MasterQuickDialog'
+import { brokerFormFields } from '@/components/masters/brokerFormFields'
 
 interface ItemOption {
   id: string
@@ -438,12 +441,16 @@ export function SalesOrderDialog({
   const [customerForm, setCustomerForm] = useState<{ editId?: string; typed?: string } | null>(null)
   // Bumped when the picked customer's details change, so their credit and GST are read again.
   const [customerVersion, setCustomerVersion] = useState(0)
+  // The Agents & Brokers form over this one: a new broker, or the picked one's details changed.
+  const [brokerForm, setBrokerForm] = useState<{ editId?: string; typed?: string } | null>(null)
   // The own brand the order is made under, carried by everything made for it.
   const [brands, setBrands] = useState<OwnBrand[]>([])
   const [brandId, setBrandId] = useState('')
   /** Picked by hand (or from a saved order or quotation): no longer follows the styles. */
   const [brandPicked, setBrandPicked] = useState(false)
   const [orderDate, setOrderDate] = useState(today())
+  // The number a new order will take, shown before it is saved (9 Dec 2026); given on save.
+  const [nextNumber, setNextNumber] = useState('')
   const [deliveryDate, setDeliveryDate] = useState('')
   const [poRef, setPoRef] = useState('')
   const [poDate, setPoDate] = useState('')
@@ -451,6 +458,8 @@ export function SalesOrderDialog({
   const [brokerId, setBrokerId] = useState('')
   const [brokerPct, setBrokerPct] = useState('')
   const [salesperson, setSalesperson] = useState('')
+  // The Salesperson box: Masters → Salespersons, added to and changed from here (9 Dec 2026).
+  const salespersonPicker = useSalespersonPicker({ open, id: 'so-salesperson', value: salesperson, onChange: setSalesperson, className: 'form-input pl-9', placeholder: 'Who took the order' })
   const [deliveryAddress, setDeliveryAddress] = useState('')
   const [billingAddress, setBillingAddress] = useState('')
   /** A state picked for this order, or '' for the customer's own. */
@@ -818,6 +827,24 @@ export function SalesOrderDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, orderId, fromQuoteId])
 
+  // A new order: the number it will take under its brand and date, read again when either changes.
+  useEffect(() => {
+    if (!open || orderId || saved) {
+      setNextNumber('')
+      return
+    }
+    let alive = true
+    const q = new URLSearchParams({ date: orderDate, ...(brandId ? { brandId } : {}) })
+    api
+      .get<{ data: { number: string | null } }>(`/sales/orders/next-number?${q.toString()}`)
+      .then((r) => alive && setNextNumber(r.data.number ?? ''))
+      // Without it the box keeps its "given when saved" hint.
+      .catch(() => alive && setNextNumber(''))
+    return () => {
+      alive = false
+    }
+  }, [open, orderId, saved, brandId, orderDate])
+
   // Each customer (or place of supply) picked: how they are taxed, their
   // credit, and their last rates.
   useEffect(() => {
@@ -892,10 +919,11 @@ export function SalesOrderDialog({
     setCustomerVersion((v) => v + 1)
   }
 
-  const pickBroker = (id: string) => {
+  /** A broker picked — or `row`, one just added or changed in the Agent form, not yet in the list. */
+  const pickBroker = (id: string, row?: BrokerOption) => {
     setBrokerTouched(true)
     setBrokerId(id)
-    const broker = brokers.find((b) => b.id === id)
+    const broker = row ?? brokers.find((b) => b.id === id)
     setBrokerPct(broker?.brokeragePercent != null ? String(Number(broker.brokeragePercent)) : id ? '' : '0')
   }
 
@@ -1777,15 +1805,8 @@ export function SalesOrderDialog({
 
   // Placed by the order type in Basic Details (2 Dec 2026): beside the buyer's PO on an own order, by the addresses on job work.
   const salespersonField = (
-    <Field label="Salesperson" icon={UserRound} htmlFor="so-salesperson">
-      <input
-        id="so-salesperson"
-        className="form-input pl-9"
-        value={salesperson}
-        maxLength={120}
-        placeholder="Who took the order"
-        onChange={(e) => setSalesperson(e.target.value)}
-      />
+    <Field label="Salesperson" icon={UserRound} htmlFor="so-salesperson" help={salespersonPicker.editLink}>
+      {salespersonPicker.select}
     </Field>
   )
 
@@ -1866,8 +1887,9 @@ export function SalesOrderDialog({
                     <input
                       id="so-number"
                       className="form-input pl-9 font-mono"
-                      value={saved?.soNumber ?? ''}
+                      value={saved?.soNumber ?? nextNumber}
                       placeholder={numberHint(brand)}
+                      title={saved ? undefined : 'The next order number. It is given when the order is saved: if another order is saved first, this one takes the next.'}
                       readOnly
                     />
                   </Field>
@@ -2015,8 +2037,31 @@ export function SalesOrderDialog({
                     />
                   </Field>
                   {!isJobWork && salespersonField}
-                  <Field label="Broker" icon={Handshake} htmlFor="so-broker">
-                    <SmartSelect id="so-broker" className="form-input pl-9" value={brokerId} onChange={(e) => pickBroker(e.target.value)}>
+                  <Field
+                    label="Broker"
+                    icon={Handshake}
+                    htmlFor="so-broker"
+                    help={
+                      brokerId && can('masters', 'edit') ? (
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                          onClick={() => setBrokerForm({ editId: brokerId })}
+                        >
+                          <Pencil size={11} /> Edit broker details
+                        </button>
+                      ) : undefined
+                    }
+                  >
+                    <SmartSelect
+                      id="so-broker"
+                      className="form-input pl-9"
+                      value={brokerId}
+                      onChange={(e) => pickBroker(e.target.value)}
+                      // An agent not yet in Masters is added here, without leaving the order.
+                      createNoun="broker"
+                      onCreate={can('masters', 'create') ? (typed) => setBrokerForm({ typed }) : undefined}
+                    >
                       <option value="">Direct (no broker)</option>
                       {brokers.map((b) => (
                         <option key={b.id} value={b.id}>
@@ -2606,6 +2651,23 @@ export function SalesOrderDialog({
           typed={customerForm.typed}
           onClose={() => setCustomerForm(null)}
           onDone={customerSaved}
+        />
+      )}
+      {salespersonPicker.dialog}
+      {brokerForm && (
+        <MasterQuickDialog<BrokerOption>
+          resource="brokers"
+          fields={brokerFormFields}
+          title="Agent"
+          wide
+          editId={brokerForm.editId}
+          typed={brokerForm.typed}
+          onClose={() => setBrokerForm(null)}
+          onDone={(b) => {
+            // Saved in Masters → Agents & Brokers: in the list, picked, its brokerage % with it.
+            setBrokers((list) => [...list.filter((x) => x.id !== b.id), b].sort((x, y) => x.name.localeCompare(y.name)))
+            pickBroker(b.id, b)
+          }}
         />
       )}
     </div>,

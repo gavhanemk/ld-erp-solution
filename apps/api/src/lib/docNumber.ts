@@ -51,11 +51,30 @@ export async function nextDocumentNumber(
   return checkedNumber(formatDocumentNumber({ ...updated, prefix: opts.prefix ?? updated.prefix }))
 }
 
+/**
+ * The number the next document will take, as a preview (9 Dec 2026: a sales
+ * order shows its number before it is saved). Nothing is taken and no year's
+ * series is opened; the number is still given on save, so a document saved
+ * in between takes it and this one the next. Null when no series is set up.
+ */
+export async function peekDocumentNumber(
+  tx: Prisma.TransactionClient,
+  docType: string,
+  documentDate: Date = new Date(),
+  opts: { prefix?: string } = {},
+): Promise<string | null> {
+  const series = await seriesFor(tx, docType, documentDate, { open: false }).catch(() => null)
+  if (!series) return null
+  return formatDocumentNumber({ ...series, prefix: opts.prefix ?? series.prefix, lastNumber: series.lastNumber + 1 })
+}
+
 /** The series a document dated `documentDate` is numbered from — its own financial year's. */
 export async function seriesFor(
   tx: Prisma.TransactionClient,
   docType: string,
   documentDate: Date = new Date(),
+  /** `open: false`: a year with no series yet is not opened, only shown as it would open (a preview). */
+  opts: { open?: boolean } = {},
 ) {
   const company = await tx.company.findFirst({
     select: { id: true, currentFY: true, fyStartMonth: true },
@@ -83,7 +102,7 @@ export async function seriesFor(
   // lexically "2026-27" ranks below "2526", so the older series silently won.
   const series =
     candidates.find((c) => normaliseFy(c.financialYear) === wantedFy) ??
-    (await newYearSeries(tx, company.id, docType, wantedFy, candidates)) ??
+    (await newYearSeries(tx, company.id, docType, wantedFy, candidates, opts.open !== false)) ??
     candidates.find((c) => normaliseFy(c.financialYear) === normaliseFy(company.currentFY ?? '')) ??
     [...candidates].sort((a, b) => normaliseFy(b.financialYear).localeCompare(normaliseFy(a.financialYear)))[0]
 
@@ -98,18 +117,21 @@ export async function seriesFor(
  * (purchase orders run on across years) is left as it is, and so is a
  * back-dated document in a year with no series.
  */
-async function newYearSeries(
+async function newYearSeries<T extends { prefix: string; separator: string; financialYear: string; padding: number; isActive: boolean }>(
   tx: Prisma.TransactionClient,
   companyId: string,
   docType: string,
   wantedFy: string,
-  candidates: Array<{ prefix: string; separator: string; financialYear: string; padding: number; isActive: boolean }>,
+  candidates: T[],
+  /** False: the series as it would open, not written (a preview). */
+  open = true,
 ) {
   const dated = candidates.filter((c) => /^\d{4}$/.test(normaliseFy(c.financialYear)))
   if (!dated.length || dated.length !== candidates.length) return null
   const latest = [...dated].sort((a, b) => normaliseFy(b.financialYear).localeCompare(normaliseFy(a.financialYear)))[0]
   if (wantedFy.localeCompare(normaliseFy(latest.financialYear)) <= 0) return null
   const financialYear = /^\d{4}-\d{2}$/.test(latest.financialYear) ? `20${wantedFy.slice(0, 2)}-${wantedFy.slice(2)}` : wantedFy
+  if (!open) return { ...latest, financialYear, lastNumber: 0 }
   // Two documents on the year's first day may both open it: the second finds it made.
   await tx.numberSeries.createMany({
     data: [{ companyId, docType, financialYear, prefix: latest.prefix, separator: latest.separator, padding: latest.padding, lastNumber: 0 }],

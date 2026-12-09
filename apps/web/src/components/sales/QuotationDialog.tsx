@@ -20,6 +20,7 @@ import { orderTotals } from './orderTotals'
 import { SaleCharges, chargeDraftsOf, chargesToPrice, chargesToSave, type SaleChargeDraft, type SaleChargeType } from './SaleCharges'
 import { SizeQtyGrid, type SizeOption } from './SizeQtyGrid'
 import { CustomerMasterDialog } from './CustomerMasterDialog'
+import { useSalespersonPicker } from './SalespersonSelect'
 
 interface ItemOption {
   id: string
@@ -276,6 +277,8 @@ export function QuotationDialog({
   const [isJobWork, setIsJobWork] = useState(false)
   const [customerRef, setCustomerRef] = useState('')
   const [salesperson, setSalesperson] = useState('')
+  // The Salesperson box: Masters → Salespersons, added to and changed from here (9 Dec 2026).
+  const salespersonPicker = useSalespersonPicker({ open, id: 'qt-sp', value: salesperson, onChange: setSalesperson, className: 'form-input', placeholder: 'Who took the enquiry' })
   const [billDiscount, setBillDiscount] = useState('')
   const [terms, setTerms] = useState('')
   const [notes, setNotes] = useState('')
@@ -835,8 +838,8 @@ export function QuotationDialog({
                   <Field label="Valid until" htmlFor="qt-valid">
                     <input id="qt-valid" type="date" className="form-input" value={validUntil} min={quoteDate} onChange={(e) => setValidUntil(e.target.value)} />
                   </Field>
-                  <Field label="Salesperson" htmlFor="qt-sp">
-                    <input id="qt-sp" className="form-input" maxLength={120} value={salesperson} placeholder="Who took the enquiry" onChange={(e) => setSalesperson(e.target.value)} />
+                  <Field label="Salesperson" htmlFor="qt-sp" help={salespersonPicker.editLink}>
+                    {salespersonPicker.select}
                   </Field>
                   <Field label="Buyer's reference" htmlFor="qt-ref" className="sm:col-span-2">
                     <input id="qt-ref" className="form-input" maxLength={80} value={customerRef} placeholder="Their enquiry, email or tech pack" onChange={(e) => setCustomerRef(e.target.value)} />
@@ -1063,6 +1066,7 @@ export function QuotationDialog({
                 <button type="button" className="btn-secondary mt-3 h-8 px-3 text-xs" onClick={() => setLines((ls) => [...ls, blank()])} data-grid-add aria-keyshortcuts="Alt+A" title="Add item row (Alt+A)">
                   <Plus size={14} /> Add item row
                 </button>
+                {salespersonPicker.dialog}
                 {customerForm && (
                   <CustomerMasterDialog
                     editId={customerForm.editId}

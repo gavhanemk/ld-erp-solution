@@ -99,6 +99,7 @@ export const ACCESS_CATALOG: AccessModule[] = [
       s('masters.customers', 'Customers', MASTER, ['/masters/customers'], ['/api/masters/customers']),
       s('masters.suppliers', 'Suppliers', MASTER, ['/masters/suppliers'], ['/api/masters/suppliers']),
       s('masters.brokers', 'Agents & Brokers', MASTER, ['/masters/brokers'], ['/api/masters/brokers']),
+      s('masters.salespersons', 'Salespersons', MASTER, ['/masters/salespersons'], ['/api/masters/salespersons']),
       s('masters.departments', 'Departments', MASTER, ['/masters/departments'], ['/api/masters/departments']),
       s(
         'masters.routing',

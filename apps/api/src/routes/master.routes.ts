@@ -70,6 +70,7 @@ import {
   createBrandSchema,
   createBrokerSchema,
   createTransporterSchema,
+  createSalespersonSchema,
   createChargeTypeSchema,
   createCustomerSchema,
   createDepartmentSchema,
@@ -96,6 +97,7 @@ import {
   updateBrandSchema,
   updateBrokerSchema,
   updateTransporterSchema,
+  updateSalespersonSchema,
   updateChargeTypeSchema,
   updateCompanySchema,
   updateCustomerSchema,
@@ -3209,6 +3211,27 @@ router.use(
     defaultSort: { field: 'name', order: 'asc' },
     include: { _count: { select: { customerGrns: true } } },
     permanentDelete: { customerGrns: { one: 'Job Work In receipt', many: 'Job Work In receipts', then: 'refuse' } },
+  }),
+)
+
+/*
+ * Salespersons (9 Dec 2026): who takes an order, picked on a sales quotation
+ * and order and added from there. The documents keep the name as text, so a
+ * salesperson can be deleted without touching them.
+ */
+router.use(
+  '/salespersons',
+  crudRouter({
+    model: 'salesperson',
+    module: MODULE,
+    entityType: 'Salesperson',
+    createSchema: createSalespersonSchema,
+    updateSchema: updateSalespersonSchema,
+    // No two with the same name (ignoring capitals and spaces).
+    uniqueFields: ['name'],
+    searchFields: ['name', 'code', 'phone', 'email'],
+    sortableFields: ['name', 'code', 'createdAt'],
+    defaultSort: { field: 'name', order: 'asc' },
   }),
 )
 

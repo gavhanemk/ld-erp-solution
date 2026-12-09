@@ -157,7 +157,8 @@ export const SmartSelect = forwardRef<HTMLButtonElement, SmartSelectProps>(funct
   // The empty choice ("Select...", "All suppliers") reads as a hint, not a value.
   const placeholder = options.find((o) => o.value === '')
   const shown = selected ?? placeholder
-  const showSearch = options.filter((o) => !o.hidden).length > SEARCH_FROM
+  // A list that can add a new entry always has the box: the name is typed there (9 Dec 2026).
+  const showSearch = !!onCreate || options.filter((o) => !o.hidden).length > SEARCH_FROM
 
   const visible = useMemo(() => {
     const words = fold(query).split(/\s+/).filter(Boolean)

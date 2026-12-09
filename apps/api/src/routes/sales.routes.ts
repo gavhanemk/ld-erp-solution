@@ -1,5 +1,5 @@
 import type { ChargeResolveOptions } from '../services/chargeConfiguration'
-import { nextBrandDocumentNumber, rebrandedNumber, rebrandDraftMos } from '../lib/brandNumber'
+import { nextBrandDocumentNumber, peekBrandDocumentNumber, rebrandedNumber, rebrandDraftMos } from '../lib/brandNumber'
 import { Router } from 'express'
 import type { Prisma, SalesOrderStatus } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
@@ -465,6 +465,19 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req: AuthRequest
     data,
     pagination: { page, limit, total, pages: Math.ceil(total / limit) },
   })
+})
+
+/**
+ * GET /api/sales/orders/next-number?brandId=&date=
+ *
+ * The number the next order under a brand will take, for the form to show
+ * before saving (9 Dec 2026, the owner). Read only: the number is still given
+ * on save, so an order saved in between takes it and this one the next.
+ */
+router.get('/orders/next-number', requirePermission(MODULE, 'view'), async (req, res) => {
+  const brandId = typeof req.query.brandId === 'string' && req.query.brandId ? req.query.brandId : null
+  const date = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? new Date(req.query.date) : new Date()
+  res.json({ success: true, data: { number: await peekBrandDocumentNumber(prisma, 'SO', brandId, date) } })
 })
 
 // GET /api/sales/orders/:id
