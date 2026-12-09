@@ -1676,7 +1676,7 @@ export function ReceiveGoodsDialog({
     let gone = false
     const date = grnDate || new Date().toISOString().slice(0, 10)
     api
-      .get<{ data: { grnNumber: string; receiptLot: string } }>(`/purchase/grn/next-numbers?poId=${order.id}&date=${date}`)
+      .get<{ data: { grnNumber: string; receiptLot: string } | null }>(`/purchase/grn/next-numbers?poId=${order.id}&date=${date}`)
       .then((res) => !gone && setNextNumbers(res.data))
       .catch(() => !gone && setNextNumbers(null))
     return () => {

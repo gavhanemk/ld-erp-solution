@@ -3646,6 +3646,8 @@ router.get('/grn/next-numbers', requirePermission(MODULE, 'view'), async (req, r
   if (!po || po.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
   const data = await prisma.$transaction(async (tx) => {
     const grnNumber = await peekDocumentNumber(tx, 'GRN', date)
+    // No GRN numbering set up for that year yet: nothing to show (saving sets it up).
+    if (!grnNumber) return null
     const receiptLot = await peekReceiptLot(tx, { poNumber: po.poNumber, grnNumber, date })
     return { grnNumber, receiptLot }
   })

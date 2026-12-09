@@ -34,7 +34,7 @@
 
 **Files:**
 - Modify: `packages/database/prisma/schema.prisma` (model `PurchaseOrderLine` ~L2982, model `PurchaseNote` ~L7036, back-relations on `GRN` ~L3093)
-- Create: `packages/database/prisma/migrations/20261209100000_flexible_receiving/migration.sql`
+- Create: `packages/database/prisma/migrations/20261209180000_flexible_receiving/migration.sql`
 - Create: `apps/api/src/services/purchaseOrderSync.service.ts`
 - Modify: `apps/api/src/routes/purchase.routes.ts` (remove `receivedByPoLine` ~L2992, `billedByPoLine` ~L3012, `syncOrderFromReceipts` ~L3375; import them)
 - Create: `tools/check-flexible-receiving.ts`

@@ -6065,6 +6065,24 @@ model Transporter {
   @@map("transporters")
 }
 
+/// A salesperson (9 Dec 2026, the owner): who takes an order, picked on a
+/// sales quotation and order and added from there. The documents keep the
+/// name as text in "salesperson", as before.
+model Salesperson {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  phone     String?
+  email     String?
+  notes     String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([name])
+  @@map("salespersons")
+}
+
 /// One material as it came in on one receipt: an inventory lot (5 Dec 2026).
 /// Numbered under its receipt's lot, JWLOT-2627-00001-01, -02, in the order
 /// the materials were first saved; never reused. Each of its rolls is keyed

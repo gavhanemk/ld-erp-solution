@@ -19,6 +19,10 @@ import type { CustomerContext, CustomerOption } from './CustomerPanel'
 import { orderTotals } from './orderTotals'
 import { SaleCharges, chargeDraftsOf, chargesToPrice, chargesToSave, type SaleChargeDraft, type SaleChargeType } from './SaleCharges'
 import { SizeQtyGrid, type SizeOption } from './SizeQtyGrid'
+import { CustomerMasterDialog } from './CustomerMasterDialog'
+import { ColourPicker } from './ColourPicker'
+import { ColourSizeGrid } from './ColourSizeGrid'
+import { useSalespersonPicker } from './SalespersonSelect'
 
 interface ItemOption {
   id: string
@@ -84,6 +88,29 @@ interface LineDraft {
   discount: string
   /** The rate is the BOM's price, so it follows the style and colour until typed over. */
   rateFromBom: boolean
+  /**
+   * The row this line is one colour of (9 Dec 2026, the owner: a style's
+   * colours picked on one row, entered as a colour × size grid). Lines sharing
+   * it show as one row; each is still its own quotation line, saved as before.
+   */
+  group?: string
+}
+
+/**
+ * Saved lines: a style's coloured lines next to each other made one row again,
+ * as they were entered (9 Dec 2026).
+ */
+const groupColours = (lines: LineDraft[]): LineDraft[] => {
+  const out: LineDraft[] = []
+  for (const l of lines) {
+    const prev = out[out.length - 1]
+    if (prev && l.color.trim() && prev.color.trim() && l.styleCode.trim() && same(prev.styleCode, l.styleCode) && !same(prev.color, l.color)) {
+      const group = prev.group ?? prev.key
+      out[out.length - 1] = { ...prev, group }
+      out.push({ ...l, group })
+    } else out.push(l)
+  }
+  return out
 }
 
 interface SavedQuote {
@@ -261,20 +288,30 @@ export function QuotationDialog({
   const [bomLoading, setBomLoading] = useState<string | null>(null)
   const [saved, setSaved] = useState<SavedQuote | null>(null)
   const [customerId, setCustomerId] = useState('')
+  // The Customer master's form over this one: a new customer, or the picked one's details changed.
+  const [customerForm, setCustomerForm] = useState<{ editId?: string; typed?: string } | null>(null)
+  // Bumped when the picked customer's details change, so their GST is read again.
+  const [customerVersion, setCustomerVersion] = useState(0)
   // The own brand the quotation (and the order it becomes) is under.
   const [brands, setBrands] = useState<OwnBrand[]>([])
   const [brandId, setBrandId] = useState('')
   /** Picked by hand, or from the saved quotation: no longer follows the styles. */
   const [brandPicked, setBrandPicked] = useState(false)
   const [quoteDate, setQuoteDate] = useState(today())
+  // The number a new quotation will take, shown before it is saved (9 Dec 2026); given on save.
+  const [nextNumber, setNextNumber] = useState('')
   const [validUntil, setValidUntil] = useState(inDays(15))
   const [isJobWork, setIsJobWork] = useState(false)
   const [customerRef, setCustomerRef] = useState('')
   const [salesperson, setSalesperson] = useState('')
+  // The Salesperson box: Masters → Salespersons, added to and changed from here (9 Dec 2026).
+  const salespersonPicker = useSalespersonPicker({ open, id: 'qt-sp', value: salesperson, onChange: setSalesperson, className: 'form-input', placeholder: 'Who took the enquiry' })
   const [billDiscount, setBillDiscount] = useState('')
   const [terms, setTerms] = useState('')
   const [notes, setNotes] = useState('')
   const [lines, setLines] = useState<LineDraft[]>([blank()])
+  /** Whether "Same rate for all colours" is off for a style's row, by the row. */
+  const [ownRates, setOwnRates] = useState<Record<string, boolean>>({})
   // Transport, freight, packing: the same charges box and pricing as the order.
   const [chargeTypes, setChargeTypes] = useState<SaleChargeType[]>([])
   const [charges, setCharges] = useState<SaleChargeDraft[]>([])
@@ -322,6 +359,7 @@ export function QuotationDialog({
     setTerms('')
     setNotes('')
     setLines([blank()])
+    setOwnRates({})
     setCharges([])
     setLoading(true)
     void (async () => {
@@ -365,7 +403,7 @@ export function QuotationDialog({
           setCharges(chargeDraftsOf(s.charges))
           const itemMap = new Map(it.rows.map((i) => [i.id, i]))
           const groupOfSize = new Map(sg.rows.flatMap((g) => g.sizes.map((z) => [z.id, g.id] as const)))
-          setLines(
+          const loaded = groupColours(
             s.lines.map((l) => {
               const sizes = l.sizes ?? []
               const hasRun = !!styleRunIn(st.data, itemMap.get(l.itemId), l.styleCode ?? '')
@@ -386,6 +424,11 @@ export function QuotationDialog({
               }
             })
           )
+          setLines(loaded)
+          // A row whose colours were quoted at different rates keeps "Same rate for all colours" off.
+          const own: Record<string, boolean> = {}
+          for (const l of loaded) if (l.group && loaded.some((m) => m.group === l.group && Number(m.unitPrice) !== Number(l.unitPrice))) own[l.group] = true
+          setOwnRates(own)
         }
       } catch (err) {
         if (alive) setError(err instanceof ApiError ? err.message : 'Could not load the customers and items.')
@@ -397,6 +440,24 @@ export function QuotationDialog({
       alive = false
     }
   }, [open, quoteId])
+
+  // A new quotation: the number it will take under its brand and date, read again when either changes.
+  useEffect(() => {
+    if (!open || quoteId || saved) {
+      setNextNumber('')
+      return
+    }
+    let alive = true
+    const q = new URLSearchParams({ date: quoteDate, ...(brandId ? { brandId } : {}) })
+    api
+      .get<{ data: { number: string | null } }>(`/sales/quotations/next-number?${q.toString()}`)
+      .then((r) => alive && setNextNumber(r.data.number ?? ''))
+      // Without it the box keeps its "given when saved" hint.
+      .catch(() => alive && setNextNumber(''))
+    return () => {
+      alive = false
+    }
+  }, [open, quoteId, saved, brandId, quoteDate])
 
   // The customer picked: whether the quotation is CGST + SGST or IGST, as the server will price it.
   useEffect(() => {
@@ -417,7 +478,7 @@ export function QuotationDialog({
     return () => {
       alive = false
     }
-  }, [open, customerId])
+  }, [open, customerId, customerVersion])
 
   const itemById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
   const chargeTypeById = useMemo(() => new Map(chargeTypes.map((c) => [c.id, c])), [chargeTypes])
@@ -455,13 +516,63 @@ export function QuotationDialog({
     return [...groups.entries()].sort(([a, x], [b, y]) => (a === '' ? 1 : b === '' ? -1 : x.label.localeCompare(y.label))).map(([key, g]) => ({ key, ...g }))
   }, [styles])
 
-  const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)))
-  /** A copy of a line, put just under it, its sizes too. */
+  /**
+   * A change to a line. On a style's colours, what is the row's — its
+   * description, size run and discount, and its rate while "Same rate for all
+   * colours" is on — goes to them all; each colour keeps its own sizes,
+   * pieces and item.
+   */
+  const setLine = (key: string, patch: Partial<LineDraft>) =>
+    setLines((ls) => {
+      const group = ls.find((l) => l.key === key)?.group
+      if (!group) return ls.map((l) => (l.key === key ? { ...l, ...patch } : l))
+      const own = ownRates[group]
+      const shared = Object.fromEntries(
+        Object.entries(patch).filter(([k]) => ['description', 'sizeGroupId', 'discount'].includes(k) || (!own && (k === 'unitPrice' || k === 'rateFromBom'))),
+      ) as Partial<LineDraft>
+      return ls.map((l) => (l.key === key ? { ...l, ...patch } : l.group === group ? { ...l, ...shared } : l))
+    })
+
+  /** Puts `next` where the lines of `keys` were (a style's colours are one row). */
+  const replaceLines = (ls: LineDraft[], keys: Set<string>, next: LineDraft[]) => {
+    const at = ls.findIndex((l) => keys.has(l.key))
+    const rest = ls.filter((l) => !keys.has(l.key))
+    return [...rest.slice(0, at), ...next, ...rest.slice(at)]
+  }
+  /** The lines a row is: a style's colours, or the one line. */
+  const rowIn = (ls: LineDraft[], line: LineDraft) => (line.group ? ls.filter((l) => l.group === line.group) : [line])
+
+  /** A copy of a row, put just under it — every colour, its sizes too. */
   const copyLine = (key: string) =>
     setLines((ls) => {
-      const at = ls.findIndex((l) => l.key === key)
-      return at < 0 ? ls : [...ls.slice(0, at + 1), { ...ls[at], key: blank().key, sizes: { ...ls[at].sizes } }, ...ls.slice(at + 1)]
+      const line = ls.find((l) => l.key === key)
+      if (!line) return ls
+      const row = rowIn(ls, line)
+      const group = row.length > 1 ? blank().key : undefined
+      const copies = row.map((l) => ({ ...l, key: blank().key, group, sizes: { ...l.sizes } }))
+      const at = ls.indexOf(row[row.length - 1])
+      return [...ls.slice(0, at + 1), ...copies, ...ls.slice(at + 1)]
     })
+
+  /** A row taken off: a style's row goes with all its colours. */
+  const removeRow = (key: string) =>
+    setLines((ls) => {
+      const line = ls.find((l) => l.key === key)
+      if (!line) return ls
+      const gone = new Set(rowIn(ls, line).map((l) => l.key))
+      const left = ls.filter((l) => !gone.has(l.key))
+      return left.length ? left : [blank()]
+    })
+
+  /** "Same rate for all colours" for a row; switched back on, every colour takes the row's first rate. */
+  const setSameRate = (group: string, same: boolean) => {
+    setOwnRates((o) => ({ ...o, [group]: !same }))
+    if (!same) return
+    setLines((ls) => {
+      const first = ls.find((l) => l.group === group)
+      return first ? ls.map((l) => (l.group === group ? { ...l, unitPrice: first.unitPrice, rateFromBom: first.rateFromBom } : l)) : ls
+    })
+  }
 
   // ── Sizes ──────────────────────────────────────────────────────────────
   const groupById = useMemo(() => new Map(sizeGroups.map((g) => [g.id, g])), [sizeGroups])
@@ -481,18 +592,28 @@ export function QuotationDialog({
     return { run: run && run.length ? (run as SizeOption[]) : null, fixed: !!styleRun, groupId }
   }
 
-  /** The item billed as, changed by hand: a garment of another size run starts its sizes afresh. */
+  /**
+   * The item billed as, changed by hand — on a style's row, for every colour of
+   * it: a garment of another size run starts its sizes afresh.
+   */
   const pickItem = (key: string, itemId: string) =>
-    setLines((ls) =>
-      ls.map((l) => {
-        if (l.key !== key) return l
+    setLines((ls) => {
+      const line = ls.find((l) => l.key === key)
+      const keys = new Set(line ? rowIn(ls, line).map((l) => l.key) : [key])
+      return ls.map((l) => {
+        if (!keys.has(l.key)) return l
         const next = { ...l, itemId }
         return styleRunIn(styles, itemById.get(l.itemId), l.styleCode) === styleRunIn(styles, itemById.get(itemId), l.styleCode) ? next : { ...next, sizes: {}, sizeGroupId: '' }
       })
-    )
+    })
 
-  /** A size run picked on a line whose style has none. */
-  const pickRun = (key: string, sizeGroupId: string) => setLine(key, { sizeGroupId, sizes: {} })
+  /** A size run picked on a line whose style has none: for every colour of its row, their sizes afresh. */
+  const pickRun = (key: string, sizeGroupId: string) =>
+    setLines((ls) => {
+      const line = ls.find((l) => l.key === key)
+      const keys = new Set(line ? rowIn(ls, line).map((l) => l.key) : [key])
+      return ls.map((l) => (keys.has(l.key) ? { ...l, sizeGroupId, sizes: {} } : l))
+    })
 
   /**
    * A style or colour picked: the item to bill is the one linked to that
@@ -500,10 +621,8 @@ export function QuotationDialog({
    * the same style already bills as, else whatever the line had. The rate
    * becomes the BOM's selling price unless it has been typed over.
    */
-  const pickStyle = (key: string, styleCode: string, color: string, list = styles) => {
-    setLines((ls) =>
-      ls.map((l) => {
-        if (l.key !== key) return l
+  const withStyle = (l: LineDraft, styleCode: string, color: string, ls: LineDraft[], list = styles): LineDraft => {
+        const key = l.key
         const st = list.find((x) => x.code === styleCode) ?? null
         const colour = color
         const linked = st ? (st.items.find((i) => same(i.color, colour)) ?? st.items.find((i) => !i.color) ?? (st.items.length === 1 ? st.items[0] : undefined)) : undefined
@@ -538,9 +657,45 @@ export function QuotationDialog({
           next.rateFromBom = false
         }
         return next
-      })
-    )
   }
+
+  /** A style picked (or its one colour, on a style without the colour list): the row is one line again. */
+  const pickStyle = (key: string, styleCode: string, color: string, list = styles) =>
+    setLines((ls) => {
+      const line = ls.find((l) => l.key === key)
+      if (!line) return ls
+      const row = rowIn(ls, line)
+      return replaceLines(ls, new Set(row.map((l) => l.key)), [withStyle({ ...line, group: undefined }, styleCode, color, ls, list)])
+    })
+
+  /**
+   * The colours ticked on a style's row (9 Dec 2026): each a line of its own,
+   * in the style's colour order, with its own item and BOM price as picking
+   * that colour gives. One kept keeps its sizes; none ticked leaves the row
+   * one line of no colour, as "Any colour" was.
+   */
+  const pickColours = (key: string, colours: string[]) =>
+    setLines((ls) => {
+      const line = ls.find((l) => l.key === key)
+      const st = line ? styles.find((x) => same(x.code, line.styleCode)) : undefined
+      if (!line || !st) return ls
+      const row = rowIn(ls, line)
+      const group = line.group ?? line.key
+      const base = row[0]
+      const want = st.colors.filter((c) => colours.some((x) => same(x, c)))
+      const next = want.length
+        ? want.map((c, n) => {
+            const kept = row.find((l) => l.color.trim() && same(l.color, c))
+            if (kept) return { ...kept, group }
+            // The row's line while it has no colour becomes the first colour, its sizes with it.
+            const reuse = n === 0 && !row.some((l) => l.color.trim())
+            const fresh: LineDraft = reuse ? { ...base } : { ...base, key: blank().key, sizes: {}, qty: '' }
+            return { ...withStyle(fresh, st.code, c, ls), group }
+          })
+        : // No colour: one line again, under the row's own key so the row stays the same on screen.
+          [withStyle({ ...base, key: group, group: undefined }, st.code, '', ls)]
+      return replaceLines(ls, new Set(row.map((l) => l.key)), next)
+    })
 
   /** Opens the BOM over the form, on its Pricing step. */
   const openBom = async (bomId: string) => {
@@ -647,10 +802,12 @@ export function QuotationDialog({
     if (problem) {
       setTried(true)
       if (problem.lineKey) {
-        const row = dialogRef.current?.querySelector<HTMLElement>(`[data-qt-line="${problem.lineKey}"]`)
+        // A colour of a style's row is found by its row.
+        const at = lines.find((l) => l.key === problem.lineKey)?.group ?? problem.lineKey
+        const row = dialogRef.current?.querySelector<HTMLElement>(`[data-qt-line="${at}"]`)
         row?.scrollIntoView({ block: 'center', behavior: 'smooth' })
         // Straight into the first size box when it is the sizes that are missing.
-        if (noSizes && problem.lineKey === noSizes.l.key) row?.parentElement?.querySelector<HTMLInputElement>(`[data-qt-sizes="${problem.lineKey}"] input`)?.focus({ preventScroll: true })
+        if (noSizes && problem.lineKey === noSizes.l.key) row?.parentElement?.querySelector<HTMLInputElement>(`[data-qt-sizes="${at}"] input`)?.focus({ preventScroll: true })
       }
       return
     }
@@ -699,6 +856,8 @@ export function QuotationDialog({
 
   if (!open || !mounted) return null
   const cell = 'form-input h-8 px-2 text-xs'
+  /** The rows on screen: each line, and a style's colours as one row (its first line). */
+  const tableRows = totals.lines.filter((p, n) => !p.l.group || totals.lines.findIndex((x) => x.l.group === p.l.group) === n)
   const busy = saving !== null || loading
 
   return createPortal(
@@ -748,14 +907,47 @@ export function QuotationDialog({
                 */}
                 <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
                   <Field label="Quotation no." icon={Hash}>
-                    <div className="form-input text-muted-foreground truncate pl-9 font-mono">{saved?.quoteNumber ?? numberHint(brand)}</div>
+                    <div
+                      className={`form-input truncate pl-9 font-mono ${saved?.quoteNumber || nextNumber ? 'text-foreground' : 'text-muted-foreground'}`}
+                      title={saved ? undefined : 'The next quotation number. It is given when the quotation is saved: if another is saved first, this one takes the next.'}
+                    >
+                      {saved?.quoteNumber ?? (nextNumber || numberHint(brand))}
+                    </div>
                   </Field>
                   <Field label="Date" htmlFor="qt-date" required>
                     <input id="qt-date" type="date" className="form-input" value={quoteDate} onChange={(e) => setQuoteDate(e.target.value || today())} />
                   </Field>
-                  <Field label="Customer" icon={User} htmlFor="qt-customer" required className="sm:col-span-2">
-                    <SmartSelect id="qt-customer" className="form-input pl-9" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
-                      <option value="">Choose a customer</option>
+                  <Field
+                    label="Customer Name"
+                    icon={User}
+                    htmlFor="qt-customer"
+                    required
+                    className="sm:col-span-2"
+                    help={
+                      customerId && can('masters', 'edit') ? (
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                          onClick={() => setCustomerForm({ editId: customerId })}
+                        >
+                          <Pencil size={11} /> Edit customer details
+                        </button>
+                      ) : undefined
+                    }
+                  >
+                    <SmartSelect
+                      id="qt-customer"
+                      className="form-input pl-9"
+                      value={customerId}
+                      onChange={(e) => setCustomerId(e.target.value)}
+                      // A customer not yet in Masters is added here, without leaving the quotation.
+                      createNoun="customer"
+                      onCreate={can('masters', 'create') ? (typed) => setCustomerForm({ typed }) : undefined}
+                    >
+                      {/* The hint in the box only, not a choice in the list (9 Dec 2026). */}
+                      <option value="" hidden>
+                        Choose a customer
+                      </option>
                       {customers.map((c) => (
                         <option key={c.id} value={c.id} data-sub={c.billingCity ?? undefined}>
                           {c.code ? `${c.code} — ${c.name}` : c.name}
@@ -764,7 +956,7 @@ export function QuotationDialog({
                     </SmartSelect>
                   </Field>
                   <Field
-                    label="Brand"
+                    label="In house brand"
                     icon={Tag}
                     htmlFor="qt-brand"
                     required
@@ -788,7 +980,7 @@ export function QuotationDialog({
                         setBrandPicked(true)
                       }}
                     >
-                      {!brandId && <option value="">Choose the brand</option>}
+                      {!brandId && <option value="">Choose the in house brand</option>}
                       {brands.map((b) => (
                         <option key={b.id} value={b.id} data-sub={b.isDefault ? 'B2B and job work' : (b.code ?? undefined)}>
                           {b.name}
@@ -805,8 +997,8 @@ export function QuotationDialog({
                   <Field label="Valid until" htmlFor="qt-valid">
                     <input id="qt-valid" type="date" className="form-input" value={validUntil} min={quoteDate} onChange={(e) => setValidUntil(e.target.value)} />
                   </Field>
-                  <Field label="Salesperson" htmlFor="qt-sp">
-                    <input id="qt-sp" className="form-input" maxLength={120} value={salesperson} placeholder="Who took the enquiry" onChange={(e) => setSalesperson(e.target.value)} />
+                  <Field label="Salesperson" htmlFor="qt-sp" help={salespersonPicker.editLink}>
+                    {salespersonPicker.select}
                   </Field>
                   <Field label="Buyer's reference" htmlFor="qt-ref" className="sm:col-span-2">
                     <input id="qt-ref" className="form-input" maxLength={80} value={customerRef} placeholder="Their enquiry, email or tech pack" onChange={(e) => setCustomerRef(e.target.value)} />
@@ -840,18 +1032,28 @@ export function QuotationDialog({
                       </tr>
                     </thead>
                     <tbody data-grid>
-                      {totals.lines.map((p, i) => {
+                      {tableRows.map((p, i) => {
                         const st = p.style
                         const bomPrice = p.bom?.price ?? null
                         const offBom = bomPrice != null && Math.abs(p.rate - bomPrice) >= 0.005
                         const zebra = i % 2 ? 'zebra-row' : 'bg-card'
                         const picked = !!(p.l.itemId || p.l.styleCode.trim())
+                        // A style's colours, as one row (9 Dec 2026): its lines, and what the row shows for them.
+                        const row = p.l.group ? totals.lines.filter((x) => x.l.group === p.l.group) : [p]
+                        const coloured = !!st && st.colors.length > 0 && row.some((x) => x.l.color.trim())
+                        const own = !!p.l.group && !!ownRates[p.l.group]
+                        const ratesDiffer = row.some((x) => Math.abs(x.rate - p.rate) >= 0.005)
+                        const byColourRate = row.length > 1 && (own || ratesDiffer)
+                        const rowItems = [...new Set(row.map((x) => x.l.itemId).filter(Boolean))]
+                        const rowQty = row.reduce((s, x) => s + x.qty, 0)
+                        const rowAmount = row.reduce((s, x) => s + x.amount, 0)
                         return (
-                          <Fragment key={p.l.key}>
-                            <tr data-grid-row data-qt-line={p.l.key} className={`${zebra} [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}>
+                          // Keyed by its row, so ticking a colour that comes first does not redraw the row (and close its colour list).
+                          <Fragment key={p.l.group ?? p.l.key}>
+                            <tr data-grid-row data-qt-line={p.l.group ?? p.l.key} className={`${zebra} [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}>
                               <td>
                                 <div className="flex items-center">
-                                  <button type="button" className="btn-ghost text-muted-foreground hover:text-destructive p-1" onClick={() => setLines((ls) => (ls.length > 1 ? ls.filter((x) => x.key !== p.l.key) : [blank()]))} aria-label={`Remove row ${i + 1}`} aria-keyshortcuts="Alt+Delete" data-grid-remove>
+                                  <button type="button" className="btn-ghost text-muted-foreground hover:text-destructive p-1" onClick={() => removeRow(p.l.key)} aria-label={`Remove row ${i + 1}`} aria-keyshortcuts="Alt+Delete" data-grid-remove>
                                     <Trash2 size={13} />
                                   </button>
                                   <button type="button" className="btn-ghost text-muted-foreground hover:text-primary p-1" onClick={() => copyLine(p.l.key)} aria-label={`Copy row ${i + 1}`} title="Copy this line (Alt+C)" aria-keyshortcuts="Alt+C" data-grid-copy>
@@ -885,23 +1087,32 @@ export function QuotationDialog({
                               </td>
                               <td>
                                 {st && st.colors.length > 0 ? (
-                                  <SmartSelect className={cell} value={p.l.color} onChange={(e) => pickStyle(p.l.key, p.l.styleCode, e.target.value)} aria-label={`Row ${i + 1} colour`}>
-                                    <option value="">Any colour</option>
-                                    {p.l.color && !st.colors.some((c) => same(c, p.l.color)) && <option value={p.l.color}>{p.l.color}</option>}
-                                    {st.colors.map((c) => {
+                                  // The style's colours: one, several or all; none is "any colour", as before.
+                                  <ColourPicker
+                                    className={cell}
+                                    label={`Row ${i + 1} colours`}
+                                    choices={st.colors.map((c) => {
                                       const b = pickBom(st.boms, c)
-                                      return (
-                                        <option key={c} value={c} data-sub={b?.price != null ? `₹${inr(b.price)}` : undefined}>
-                                          {c}
-                                        </option>
-                                      )
+                                      return { id: c, colour: c, code: b?.price != null ? `₹${inr(b.price)}` : '' }
                                     })}
-                                  </SmartSelect>
+                                    picked={st.colors.filter((c) => row.some((x) => same(x.l.color, c)))}
+                                    onChange={(ids) => pickColours(p.l.key, ids)}
+                                  />
                                 ) : (
                                   <input className={cell} maxLength={50} value={p.l.color} placeholder="Colour" onChange={(e) => setLine(p.l.key, { color: e.target.value })} />
                                 )}
                               </td>
                               <td>
+                                {rowItems.length > 1 ? (
+                                  // Each colour billed as its own item (the style's item in that colour).
+                                  <div
+                                    className={`${cell} text-muted-foreground flex items-center truncate`}
+                                    title={row.map((x) => `${x.l.color}: ${x.item?.code ?? '—'}`).join(' · ')}
+                                    aria-label={`Row ${i + 1} item billed as, by colour`}
+                                  >
+                                    Each colour&apos;s own item
+                                  </div>
+                                ) : (
                                 <SmartSelect className={cell} value={p.l.itemId} onChange={(e) => pickItem(p.l.key, e.target.value)} aria-label={`Row ${i + 1} item billed as`}>
                                   <option value="">Choose the item</option>
                                   {(() => {
@@ -923,9 +1134,15 @@ export function QuotationDialog({
                                     )
                                   })()}
                                 </SmartSelect>
+                                )}
                               </td>
                               <td>
-                                {p.run ? (
+                                {coloured ? (
+                                  // A style's colours: what they add up to, typed in the grid under the row.
+                                  <div className={`flex h-8 items-center justify-end text-xs font-semibold tabular-nums ${rowQty <= 0 ? 'warn-text' : 'text-foreground'}`} title="Its colours add up to this" aria-label={`Row ${i + 1} pieces, the colours added up`}>
+                                    {rowQty.toLocaleString('en-IN')}
+                                  </div>
+                                ) : p.run ? (
                                   // With a size run the pieces are what the sizes under the line add up to.
                                   <div className={`flex h-8 items-center justify-end text-xs font-semibold tabular-nums ${p.qty <= 0 ? 'warn-text' : 'text-foreground'}`} title="The sizes under this line add up to this" aria-label={`Row ${i + 1} pieces, the sizes added up`}>
                                     {p.qty.toLocaleString('en-IN')}
@@ -935,7 +1152,11 @@ export function QuotationDialog({
                                 )}
                               </td>
                               <td>
-                                {p.bom ? (
+                                {byColourRate ? (
+                                  <div className="text-muted-foreground flex h-8 items-center justify-end text-xs" title="Each colour has its own rate, in the grid under the row">
+                                    By colour
+                                  </div>
+                                ) : p.bom ? (
                                   // Priced on the BOM: shown here, changed there.
                                   <div className={`${cell} bg-secondary/60 text-foreground flex items-center justify-end gap-1.5 tabular-nums`} title="This rate comes from the BOM. Change it on the BOM." aria-label={`Row ${i + 1} rate, from the BOM`}>
                                     <Lock size={11} className="text-muted-foreground shrink-0" />
@@ -980,7 +1201,7 @@ export function QuotationDialog({
                                 <StepInput decimals max={100} className={`${cell} text-right tabular-nums`} value={p.l.discount} placeholder="0" onValueChange={(v) => setLine(p.l.key, { discount: v })} aria-label={`Row ${i + 1} discount`} />
                               </td>
                               <td className="text-right text-xs tabular-nums">{p.gst != null ? `${p.gst}%` : p.l.itemId ? <span className="warn-text">none</span> : '—'}</td>
-                              <td className="text-foreground text-right text-xs font-semibold tabular-nums">{p.amount ? inr(p.amount) : '—'}</td>
+                              <td className="text-foreground text-right text-xs font-semibold tabular-nums">{rowAmount ? inr(rowAmount) : '—'}</td>
                             </tr>
                             {/* Under the line, its pieces size by size: the style's own
                               size run, or one picked here for a garment with none. */}
@@ -988,13 +1209,16 @@ export function QuotationDialog({
                               <tr data-grid-row="sizes" className={zebra}>
                                 <td />
                                 <td colSpan={8} className="px-2 pb-2.5 pt-0">
-                                  <div data-qt-sizes={p.l.key} className="border-border bg-secondary/40 flex flex-wrap items-end gap-x-4 gap-y-2 rounded-lg border px-3 py-2">
+                                  <div data-qt-sizes={p.l.group ?? p.l.key} className="border-border bg-secondary/40 flex flex-wrap items-end gap-x-4 gap-y-2 rounded-lg border px-3 py-2">
                                     <Mini label="Size run">
                                       {p.fixed ? (
                                         <span className="text-muted-foreground flex h-8 items-center text-[11px]">{groupById.get(p.groupId ?? '')?.name ?? 'The style’s own'}</span>
                                       ) : (
                                         <SmartSelect className={`${cell} w-48`} value={p.l.sizeGroupId} onChange={(e) => pickRun(p.l.key, e.target.value)} aria-label={`Row ${i + 1} size run`}>
-                                          <option value="">No sizes (pieces only)</option>
+                                          {/* A hint, not a choice: until a run is picked the pieces are one figure (9 Dec 2026). */}
+                                          <option value="" hidden>
+                                            Select size run
+                                          </option>
                                           {[
                                             ...runChoices,
                                             ...(p.l.sizeGroupId && !runChoices.some((g) => g.id === p.l.sizeGroupId) && groupById.get(p.l.sizeGroupId) ? [groupById.get(p.l.sizeGroupId)!] : []),
@@ -1006,7 +1230,34 @@ export function QuotationDialog({
                                         </SmartSelect>
                                       )}
                                     </Mini>
-                                    {p.run ? (
+                                    {coloured ? (
+                                      // The style's colours by size (9 Dec 2026): Enter goes down a size's column.
+                                      <div className="min-w-0 basis-full">
+                                        <ColourSizeGrid
+                                          name={`Row ${i + 1}`}
+                                          rateLabel="Rate"
+                                          run={p.run}
+                                          sameRate={!own}
+                                          showRates={byColourRate}
+                                          canSameRate={row.some((x) => !x.bom)}
+                                          onSameRate={(same) => p.l.group && setSameRate(p.l.group, same)}
+                                          rows={row.map((x) => ({
+                                            key: x.l.key,
+                                            colour: x.l.color,
+                                            code: x.item?.code ?? '',
+                                            sizes: x.l.sizes,
+                                            qty: x.l.qty,
+                                            pieces: x.qty,
+                                            rate: x.l.unitPrice,
+                                            amount: x.amount,
+                                            rateLocked: !!x.bom,
+                                          }))}
+                                          onSize={(key, sizeId, v) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, sizes: { ...l.sizes, [sizeId]: v } } : l)))}
+                                          onQty={(key, v) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, qty: v } : l)))}
+                                          onRate={(key, v) => setLine(key, { unitPrice: v, rateFromBom: false })}
+                                        />
+                                      </div>
+                                    ) : p.run ? (
                                       <>
                                         <SizeQtyGrid sizes={p.run} values={p.l.sizes} name={`Row ${i + 1}`} onChange={(sizeId, v) => setLine(p.l.key, { sizes: { ...p.l.sizes, [sizeId]: v } })} />
                                         <span className={`ml-auto self-center text-xs font-semibold tabular-nums ${p.qty <= 0 ? 'warn-text' : 'text-foreground'}`}>
@@ -1033,6 +1284,20 @@ export function QuotationDialog({
                 <button type="button" className="btn-secondary mt-3 h-8 px-3 text-xs" onClick={() => setLines((ls) => [...ls, blank()])} data-grid-add aria-keyshortcuts="Alt+A" title="Add item row (Alt+A)">
                   <Plus size={14} /> Add item row
                 </button>
+                {salespersonPicker.dialog}
+                {customerForm && (
+                  <CustomerMasterDialog
+                    editId={customerForm.editId}
+                    typed={customerForm.typed}
+                    onClose={() => setCustomerForm(null)}
+                    onDone={(c) => {
+                      // Saved in Masters → Customers: in the list, picked, and their GST read again.
+                      setCustomers((list) => [...list.filter((x) => x.id !== c.id), c].sort((a, b) => a.name.localeCompare(b.name)))
+                      setCustomerId(c.id)
+                      setCustomerVersion((v) => v + 1)
+                    }}
+                  />
+                )}
                 {/* The full style form, the same as Masters → Styles, over
                   this quotation. Saved, the style is picked on the line that
                   asked for it; nothing typed here is lost. */}

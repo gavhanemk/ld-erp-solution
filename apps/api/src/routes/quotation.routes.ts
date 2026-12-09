@@ -1,5 +1,5 @@
 import type { ChargeResolveOptions } from '../services/chargeConfiguration'
-import { nextBrandDocumentNumber, rebrandedNumber } from '../lib/brandNumber'
+import { nextBrandDocumentNumber, peekBrandDocumentNumber, rebrandedNumber } from '../lib/brandNumber'
 import { userCan } from '../middleware/auth'
 import { mayOverrideSaleChargeGst } from '../middleware/auth'
 import { overridesMade } from '../services/salesCharges'
@@ -398,6 +398,19 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
     }),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) },
   })
+})
+
+/**
+ * GET /api/sales/quotations/next-number?brandId=&date=
+ *
+ * The number the next quotation under a brand will take, for the form to
+ * show before saving (9 Dec 2026, the owner). Read only: the number is still
+ * given on save, so a quotation saved in between takes it and this one the next.
+ */
+router.get('/next-number', requirePermission(MODULE, 'view'), async (req, res) => {
+  const brandId = typeof req.query.brandId === 'string' && req.query.brandId ? req.query.brandId : null
+  const date = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? new Date(req.query.date) : new Date()
+  res.json({ success: true, data: { number: await peekBrandDocumentNumber(prisma, 'QT', brandId, date) } })
 })
 
 router.get('/:id', requirePermission(MODULE, 'view'), async (req, res) => {
