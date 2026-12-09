@@ -2,17 +2,34 @@ import { istDayEnd, istDayStart } from '../reports/definitions/shared'
 import { chargeEntryFields, resolveChargeConfigurations, type ChargeResolveOptions } from '../services/chargeConfiguration'
 import { chargeSnapshot, type ChargeTaxSnapshot } from '@ld-erp/shared'
 import { userCan } from '../middleware/auth'
+import { mayCloseShort } from '../lib/accessCatalog'
 import { Router } from 'express'
 import { z } from 'zod'
 import type { PackType, Prisma } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
 import { fitsPlaces, placesMessage, priceDocument, qtyPlaces, type ChargeGstMode, type GstSplit, type TaxByRate } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
+import { billedByPoLine, receivedByPoLine, syncOrderFromReceipts } from '../services/purchaseOrderSync.service'
+import {
+  cancelOwnShortageNote,
+  closeLinesBilledInFull,
+  detachOwnDraftNote,
+  findBillShortfalls,
+  liveShortClaimsByPoLine,
+  liveShortfallByGrnLine,
+  poLinesOfBill,
+  raiseShortageNote,
+  recheckNoteCloses,
+  reopenedInWords,
+  reopenLinesClosedBy,
+  settledInWords,
+  settleOwnNoteAfterEdit,
+} from '../services/purchaseShortfall.service'
 import { isAdmin, requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { expenseLinesWithoutDepartment, postWithin } from '../services/accounts/posting.service'
-import { nextDocumentNumber, seriesFor } from '../lib/docNumber'
-import { materialLots, nextReceiptLot } from '../lib/lotNumber'
+import { nextDocumentNumber, peekDocumentNumber, seriesFor } from '../lib/docNumber'
+import { materialLots, nextReceiptLot, peekReceiptLot } from '../lib/lotNumber'
 import {
   neverSent,
   nextPurchaseOrderNumber,
@@ -1158,7 +1175,17 @@ router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) =>
     include: req.query.view === 'receiving' ? poReceivingInclude : poInclude,
   })
   if (!po || po.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
-  res.json({ success: true, data: req.query.view === 'receiving' ? await withPackDefaults(po) : po })
+  if (req.query.view !== 'receiving') {
+    res.json({ success: true, data: po })
+    return
+  }
+  // Receiving shows, on each line, what a shortage note still claims back on it.
+  const withPacks = await withPackDefaults(po)
+  const claims = await liveShortClaimsByPoLine(prisma, po.lines.map((l) => l.id))
+  res.json({
+    success: true,
+    data: { ...withPacks, lines: withPacks.lines.map((l) => ({ ...l, shortClaims: claims.get(l.id) ?? [] })) },
+  })
 })
 
 /**
@@ -1981,11 +2008,16 @@ router.patch(
 )
 
 const shortCloseSchema = z.object({
-  reason: z
-    .string()
-    .min(5, 'Say why the rest of this line is not coming — one line is enough')
-    .max(500),
+  // Required, any length (owner, 9 Dec 2026).
+  reason: z.string().trim().min(1, 'Write the reason for closing').max(500),
 })
+
+/** Closing short, closing what remains, and reopening are for four roles only (see CLOSE_SHORT_ROLES). */
+function assertMayCloseShort(req: AuthRequest) {
+  if (!mayCloseShort(req.user)) {
+    throw new AppError('Only Super Admin, Admin, MD or Store Manager can close a line short.', 403, 'CLOSE_SHORT_ROLE')
+  }
+}
 
 /**
  * Tells one line of an order that the rest of it is not coming.
@@ -2007,8 +2039,9 @@ const shortCloseSchema = z.object({
  */
 router.patch(
   '/orders/:id/lines/:lineId/short-close',
-  requirePermission(MODULE, 'edit'),
+  requirePermission(MODULE, 'view'),
   async (req: AuthRequest, res) => {
+    assertMayCloseShort(req)
     const { reason } = shortCloseSchema.parse(req.body)
 
     // Whether this is a genuine shortfall or an outright cancellation reads
@@ -2081,11 +2114,19 @@ router.patch(
   }
 )
 
-/** Undoes a short-close — the supplier turned up with the balance after all. */
+/**
+ * Undoes a short-close — the supplier turned up with the balance after all.
+ *
+ * A line a shortage debit note closed can be reopened too (the late goods have
+ * to be received against something), but the note still claims those goods
+ * back, so the answer says which note to cancel once they are in.
+ */
 router.patch(
   '/orders/:id/lines/:lineId/reopen',
-  requirePermission(MODULE, 'edit'),
+  requirePermission(MODULE, 'view'),
   async (req: AuthRequest, res) => {
+    assertMayCloseShort(req)
+    let stillClaimed: string | null = null
     const after = await prisma.$transaction(async (tx) => {
       const po = await tx.purchaseOrder.findUnique({
         where: { id: req.params.id },
@@ -2099,6 +2140,21 @@ router.patch(
       // A sample's line counts its whole quantity again: the sample must still need it.
       await assertSampleReopen(tx, line)
 
+      if (line.shortCloseNoteId) {
+        const note = await tx.purchaseNote.findUnique({
+          where: { id: line.shortCloseNoteId },
+          select: {
+            noteNumber: true,
+            status: true,
+            lines: { where: { billLine: { grnLine: { poLineId: line.id } } }, select: { qty: true } },
+          },
+        })
+        if (note && note.status !== 'CANCELLED') {
+          const qty = round3(note.lines.reduce((s, l) => s + Number(l.qty), 0))
+          stillClaimed = `${note.noteNumber} still claims ${qty} back. Once the goods are received, cancel that note.`
+        }
+      }
+
       await tx.purchaseOrderLine.update({
         where: { id: line.id },
         data: {
@@ -2106,6 +2162,8 @@ router.patch(
           shortCloseReason: null,
           shortClosedAt: null,
           shortClosedById: null,
+          shortCloseNoteId: null,
+          shortCloseGrnId: null,
         },
       })
 
@@ -2125,7 +2183,59 @@ router.patch(
       after: full,
     })
 
-    res.json({ success: true, data: full, message: 'Line reopened — it counts as pending again.' })
+    res.json({
+      success: true,
+      data: full,
+      message: `Line reopened — it counts as pending again.${stillClaimed ? ` ${stillClaimed}` : ''}`,
+    })
+  }
+)
+
+/**
+ * Closes what remains of a whole order in one go: every line that still has a
+ * balance, with one reason. Lines already received in full or already closed
+ * are left as they are. An order nothing has arrived on is cancelled instead.
+ */
+router.patch(
+  '/orders/:id/short-close',
+  requirePermission(MODULE, 'view'),
+  async (req: AuthRequest, res) => {
+    assertMayCloseShort(req)
+    const { reason } = shortCloseSchema.parse(req.body)
+
+    let closed = 0
+    const after = await prisma.$transaction(async (tx) => {
+      const po = await tx.purchaseOrder.findUnique({ where: { id: req.params.id }, include: { lines: true } })
+      if (!po || po.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
+      if (po.status !== 'SENT' && po.status !== 'PARTIALLY_RECEIVED') {
+        throw new AppError(
+          `${po.poNumber} is ${po.status.toLowerCase().replace('_', ' ')} — only a sent order with goods still due can be closed short.`,
+          400,
+          'PO_NOT_RECEIVABLE'
+        )
+      }
+      if (po.lines.every((l) => Number(l.receivedQty) <= 0)) {
+        throw new AppError(`Nothing has arrived on ${po.poNumber} — cancel the order instead.`, 409, 'NOTHING_ARRIVED')
+      }
+      const open = po.lines.filter((l) => !l.shortClosed && Number(l.pendingQty) > 0)
+      if (!open.length) {
+        throw new AppError(`Nothing is still due on ${po.poNumber} — there is nothing to close.`, 400, 'NOTHING_PENDING')
+      }
+      await tx.purchaseOrderLine.updateMany({
+        where: { id: { in: open.map((l) => l.id) } },
+        data: { shortClosed: true, shortCloseReason: reason, shortClosedAt: new Date(), shortClosedById: req.user!.id },
+      })
+      closed = open.length
+      return syncOrderFromReceipts(tx, po.id)
+    })
+
+    const full = await prisma.purchaseOrder.findUnique({ where: { id: after.id }, include: poInclude })
+    await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'PurchaseOrder', entityId: after.id, after: full })
+    res.json({
+      success: true,
+      data: full,
+      message: `${closed === 1 ? 'One line' : `${closed} lines`} closed short on ${after.poNumber}. ${closed === 1 ? 'It' : 'They'} will not count as pending any more.`,
+    })
   }
 )
 
@@ -2948,8 +3058,9 @@ async function refuseIfNoted(
   bill: { id: string; billNumber: string },
   what: 'corrected' | 'cancelled'
 ) {
+  // The bill's own shortage note goes with the bill (cancelOwnShortageNote); only other notes block.
   const notes = await tx.purchaseNote.findMany({
-    where: { billId: bill.id, status: { not: 'CANCELLED' } },
+    where: { billId: bill.id, status: { not: 'CANCELLED' }, raisedForShortfall: false },
     select: { noteNumber: true, status: true },
   })
   if (!notes.length) return
@@ -2966,67 +3077,6 @@ async function refuseIfNoted(
     409,
     'BILL_HAS_NOTES'
   )
-}
-
-/**
- * How much of each order line has actually arrived, counted from the
- * receipts themselves rather than from a running total on the order.
- *
- * Summed from `receivedQty` — the whole delivery, rejects included — not
- * from `acceptedQty`. A reject is still a dispute over goods that turned up,
- * not goods the supplier still owes: the order does not stay open waiting
- * for a replacement that was never promised, and the line's own "still due"
- * is worked out against what showed up at the gate, the same figure the
- * bill it is settled against is capped by. What was actually taken into
- * stock is a different question, answered by `acceptedQty` on the receipt
- * line itself wherever stock is the thing being moved.
- *
- * The stored `receivedQty` is a convenience for the order screen; this is the
- * figure every decision is made against, for the same reason a stock balance is
- * summed from its movements — a total somebody keeps updating is a total that
- * can drift away from the documents underneath it.
- *
- * A cancelled receipt is left out, which is what lets a cancellation give the
- * quantity back to the order.
- */
-async function receivedByPoLine(
-  tx: Prisma.TransactionClient,
-  poLineIds: string[]
-): Promise<Map<string, number>> {
-  if (poLineIds.length === 0) return new Map()
-
-  const sums = await tx.gRNLine.groupBy({
-    by: ['poLineId'],
-    where: { poLineId: { in: poLineIds }, grn: { status: { not: 'CANCELLED' } } },
-    _sum: { receivedQty: true },
-  })
-
-  return new Map(sums.map((s) => [s.poLineId as string, Number(s._sum.receivedQty ?? 0)]))
-}
-
-/**
- * How much of each service order line has been billed, on bills that are not
- * cancelled. A service is never received at the gate, so this is the measure
- * of work done against the order.
- */
-async function billedByPoLine(
-  tx: Prisma.TransactionClient,
-  poLineIds: string[],
-  excludeBillId?: string
-): Promise<Map<string, number>> {
-  if (poLineIds.length === 0) return new Map()
-
-  const sums = await tx.purchaseInvoiceLine.groupBy({
-    by: ['poLineId'],
-    where: {
-      poLineId: { in: poLineIds },
-      bill: { status: { not: 'CANCELLED' } },
-      ...(excludeBillId ? { billId: { not: excludeBillId } } : {}),
-    },
-    _sum: { qty: true },
-  })
-
-  return new Map(sums.map((s) => [s.poLineId as string, Number(s._sum.qty ?? 0)]))
 }
 
 /**
@@ -3141,13 +3191,6 @@ async function rejectedByPoLine(
   return new Map(sums.map((s) => [s.poLineId as string, Number(s._sum.rejectedQty ?? 0)]))
 }
 
-/**
- * How far past its order a line may be booked before the receipt has to say
- * why. The Receive goods form carries the same figure, so its warning and
- * this refusal agree — change both together.
- */
-const OVER_RECEIPT_ALLOWANCE = 0.1
-
 /** The one order line a receipt line is booking against. */
 interface BookablePoLine {
   id: string
@@ -3158,6 +3201,9 @@ interface BookablePoLine {
   uomId?: string | null
   uomFactor?: Prisma.Decimal | number | string
   shortClosed: boolean
+  /** The receipt or shortage note that closed it, when a document did. */
+  shortCloseGrnId?: string | null
+  shortCloseNoteId?: string | null
   /** With its design and colour, so a refusal names which of two same-name fabrics. */
   item: { name: string; designNo?: string | null; color?: string | null; styleId?: string | null }
   /** Set when the line buys for a sample: it is received into a sample store only. */
@@ -3183,53 +3229,38 @@ interface GrnLineInput {
  * Shared between raising a receipt and correcting one already on the books —
  * both are "here is what this receipt now says", and the checks (a line still
  * on the order, and not closed short) apply exactly the same either way.
- * `already` is the order's own running total *excluding this receipt's own
- * current lines* — the caller works that out, because only it knows whether
- * there is a "this receipt" to exclude.
  *
  * **There is no limit on how much a receipt may book in.** A delivery can be
  * short or over by any amount and it is never refused: fabric comes in the
  * lengths the mill sends, and a lorry at the gate is not the place to argue
- * about it. An allowance of a few per cent was tried and removed — it only
- * taught the store keeper to type a number the scale did not show. The
- * order's own quantity is still what the bill is matched against, so nothing
- * is paid for twice.
+ * about it. The order's own quantity is still what the bill is matched
+ * against, so nothing is paid for twice.
  *
- * What it does ask for is a reason once a line runs well past its order —
- * more than `OVER_RECEIPT_ALLOWANCE` over. Without one, a slipped zero (500
- * keyed for 50) went into stock unquestioned and surfaced weeks later as a
- * stock count nobody could explain. Ordinary over-delivery stays free; only
- * the size of a typo has to be explained, and the explanation can be anything.
+ * "Why more than ordered" is optional however far over a line runs (owner,
+ * 9 Dec 2026). The Receive goods window still warns past 10% so a slipped
+ * zero (500 keyed for 50) is noticed, but it no longer stops the save.
  */
 function prepareGrnLines(
   poLines: Map<string, BookablePoLine>,
-  already: Map<string, number>,
   lines: GrnLineInput[],
-  overReason?: string | null
+  /** Set when correcting a receipt: its id and what it received on each order line before. */
+  own?: { grnId: string; received: Map<string, number> }
 ) {
-  const bookingByPoLine = new Map<string, number>()
+  const receivedHere = new Map<string, number>()
   for (const line of lines) {
-    const accepted = round3(round3(line.receivedQty) - round3(line.rejectedQty ?? 0))
-    bookingByPoLine.set(line.poLineId, round3((bookingByPoLine.get(line.poLineId) ?? 0) + accepted))
+    receivedHere.set(line.poLineId, round3((receivedHere.get(line.poLineId) ?? 0) + round3(line.receivedQty)))
   }
-
-  if ((overReason?.trim().length ?? 0) < 5) {
-    for (const [poLineId, booking] of bookingByPoLine) {
-      const poLine = poLines.get(poLineId)
-      const ordered = poLine ? Number(poLine.qty) : 0
-      if (!poLine || ordered <= 0) continue
-      const total = round3((already.get(poLineId) ?? 0) + booking)
-      if (total > round3(ordered * (1 + OVER_RECEIPT_ALLOWANCE))) {
-        throw new AppError(
-          `${itemInWords(poLine.item)}: ${total} received against ${ordered} ordered — more than ` +
-            `${OVER_RECEIPT_ALLOWANCE * 100}% over the order. Check the quantity; if it is right, ` +
-            `say why in "Why more than ordered".`,
-          400,
-          'OVER_RECEIPT_NEEDS_REASON'
-        )
-      }
-    }
-  }
+  /*
+   * A closed line takes no more goods. A correction of a receipt is not more
+   * goods when the receipt closed that line itself, when a shortage note
+   * closed it (the correction is saying those goods did arrive), or when it
+   * does not raise what the receipt booked on that line.
+   */
+  const closedButCorrectable = (poLineId: string, poLine: BookablePoLine) =>
+    !!own &&
+    (poLine.shortCloseGrnId === own.grnId ||
+      !!poLine.shortCloseNoteId ||
+      (receivedHere.get(poLineId) ?? 0) <= (own.received.get(poLineId) ?? 0) + 0.0005)
 
   const prepared = lines.map((line) => {
     const poLine = poLines.get(line.poLineId)
@@ -3241,7 +3272,7 @@ function prepareGrnLines(
       )
     }
 
-    if (poLine.shortClosed) {
+    if (poLine.shortClosed && !closedButCorrectable(line.poLineId, poLine)) {
       throw new AppError(
         `${itemInWords(poLine.item)} was closed short — reopen that line on the order before receiving more against it.`,
         400,
@@ -3353,73 +3384,6 @@ async function assertWarehousesUsable(
       'WAREHOUSE_INACTIVE'
     )
   }
-}
-
-/**
- * Puts the order back in step with what has been received.
- *
- * Called after every receipt, every cancellation, and every short-close, so
- * the order's status and its pending quantities are a reading of the receipts
- * rather than a guess made at the time. Rejected goods still count as
- * received: the supplier sent them, and a receipt with a rejection on it is
- * a quality dispute settled with a debit note, not a shortfall the order
- * keeps waiting on. A line ordered at 10 and delivered at 10 — 2 of them
- * refused — is not owed another 2; it is done, and the 2 are the debit
- * note's problem now.
- *
- * A line closed short counts as done here without counting as received: its
- * `pendingQty` is pinned at 0 regardless of the ordered-versus-received
- * arithmetic that decides every other line, and it does not hold the order
- * back from COMPLETED the way an ordinary shortfall would.
- */
-async function syncOrderFromReceipts(tx: Prisma.TransactionClient, poId: string) {
-  const po = await tx.purchaseOrder.findUnique({ where: { id: poId }, include: { lines: true } })
-  if (!po || po.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
-
-  // A service has no goods receipt: what it has billed is what is done.
-  const received =
-    po.isService
-      ? await billedByPoLine(
-          tx,
-          po.lines.map((l) => l.id)
-        )
-      : await receivedByPoLine(
-          tx,
-          po.lines.map((l) => l.id)
-        )
-
-  let anyReceived = false
-  let allComplete = true
-
-  for (const line of po.lines) {
-    const got = received.get(line.id) ?? 0
-    const ordered = Number(line.qty)
-
-    if (got > 0) anyReceived = true
-    if (!line.shortClosed && got < ordered) allComplete = false
-
-    await tx.purchaseOrderLine.update({
-      where: { id: line.id },
-      data: {
-        receivedQty: got,
-        pendingQty: line.shortClosed ? 0 : round3(Math.max(0, ordered - got)),
-      },
-    })
-  }
-
-  // A cancelled order stays cancelled. Receiving against one is refused long
-  // before this runs, so the only way to be here is the cancellation of an old
-  // receipt — and that must not quietly reopen the order.
-  const status =
-    po.status === 'CANCELLED'
-      ? 'CANCELLED'
-      : anyReceived
-        ? allComplete
-          ? 'COMPLETED'
-          : 'PARTIALLY_RECEIVED'
-        : 'SENT'
-
-  return tx.purchaseOrder.update({ where: { id: po.id }, data: { status } })
 }
 
 router.get('/grn', requirePermission(MODULE, 'view'), async (req, res) => {
@@ -3670,6 +3634,26 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
   })
 })
 
+/**
+ * The GRN No and receipt lot the next receipt against an order will be given,
+ * shown on Receive goods before saving (owner, 9 Dec 2026). Nothing is used
+ * up: a receipt saved in between takes them, and saving then gives the next.
+ */
+router.get('/grn/next-numbers', requirePermission(MODULE, 'view'), async (req, res) => {
+  const poId = typeof req.query.poId === 'string' ? req.query.poId : ''
+  const date = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? new Date(`${req.query.date}T12:00:00`) : new Date()
+  const po = await prisma.purchaseOrder.findUnique({ where: { id: poId }, select: { poNumber: true, deletedAt: true } })
+  if (!po || po.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
+  const data = await prisma.$transaction(async (tx) => {
+    const grnNumber = await peekDocumentNumber(tx, 'GRN', date)
+    // No GRN numbering set up for that year yet: nothing to show (saving sets it up).
+    if (!grnNumber) return null
+    const receiptLot = await peekReceiptLot(tx, { poNumber: po.poNumber, grnNumber, date })
+    return { grnNumber, receiptLot }
+  })
+  res.json({ success: true, data })
+})
+
 router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
   /*
    * The edit screen needs more than the receipt itself: the order's own
@@ -3760,6 +3744,9 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
   // pcs); never half a box. From here on every quantity is in pieces.
   if (data.lines) data.lines = await grnLinesToStock(prisma, data.lines)
   const when = data.grnDate ?? new Date()
+  // "Close the rest" is for the four closing roles only.
+  if (data.closeRest?.length) assertMayCloseShort(req)
+  let closedRest = 0
 
   const grn = await prisma.$transaction(async (tx) => {
     const po = await tx.purchaseOrder.findUnique({
@@ -3802,12 +3789,8 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
     }
 
     const poLines = new Map(po.lines.map((l) => [l.id, l]))
-    const already = await receivedByPoLine(
-      tx,
-      po.lines.map((l) => l.id)
-    )
 
-    const { prepared } = prepareGrnLines(poLines, already, data.lines, data.overReceiptReason)
+    const { prepared } = prepareGrnLines(poLines, data.lines)
 
     await assertWarehousesUsable(tx, [...new Set(prepared.map((p) => p.warehouseId))])
     await assertGrnSampleStores(tx, prepared)
@@ -3932,6 +3915,30 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
 
     await syncOrderFromReceipts(tx, po.id)
 
+    // "Close the rest": what is still due on those lines is not coming. A
+    // line with nothing left (or not on this order) is skipped; cancelling
+    // this receipt reopens what it closed.
+    if (data.closeRest?.length) {
+      const toClose = await tx.purchaseOrderLine.findMany({
+        where: { id: { in: data.closeRest }, poId: po.id, shortClosed: false, pendingQty: { gt: 0 } },
+        select: { id: true },
+      })
+      if (toClose.length) {
+        await tx.purchaseOrderLine.updateMany({
+          where: { id: { in: toClose.map((l) => l.id) } },
+          data: {
+            shortClosed: true,
+            shortCloseReason: data.closeRestReason!.trim(),
+            shortClosedAt: new Date(),
+            shortClosedById: req.user!.id,
+            shortCloseGrnId: created.id,
+          },
+        })
+        closedRest = toClose.length
+        await syncOrderFromReceipts(tx, po.id)
+      }
+    }
+
     return tx.gRN.findUniqueOrThrow({ where: { id: created.id }, include: grnInclude })
   })
 
@@ -3952,7 +3959,9 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
     message:
       (rejected > 0
         ? `${grn.grnNumber} saved. ${rejected} was rejected and has not gone into stock.`
-        : `${grn.grnNumber} saved and the stock is in.`) + stickersNote(made.count),
+        : `${grn.grnNumber} saved and the stock is in.`) +
+      (closedRest ? ` The rest of ${closedRest === 1 ? 'one line is' : `${closedRest} lines are`} closed — not coming.` : '') +
+      stickersNote(made.count),
     data: grn,
     made,
   })
@@ -3976,6 +3985,7 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
   // pcs); never half a box. From here on every quantity is in pieces.
   if (data.lines) data.lines = await grnLinesToStock(prisma, data.lines)
   const when = data.grnDate ?? new Date()
+  let claimNote = ''
 
   const grn = await prisma.$transaction(async (tx) => {
     await lockRow(tx, 'grn', req.params.id)
@@ -4034,22 +4044,18 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 
     const poLines = new Map(po.lines.map((l) => [l.id, l]))
 
-    // This receipt's own old lines must not count against themselves when
-    // the new ones are checked against the order's balance — they are the
-    // thing being replaced, not a second delivery on top of it.
-    const already = await receivedByPoLine(
-      tx,
-      po.lines.map((l) => l.id)
-    )
+    // What this receipt booked on each order line before the correction, so a
+    // correction that adds nothing to a closed line is not taken as more goods.
+    const ownReceived = new Map<string, number>()
     for (const line of before.lines) {
       if (!line.poLineId) continue
-      already.set(
-        line.poLineId,
-        round3((already.get(line.poLineId) ?? 0) - Number(line.receivedQty))
-      )
+      ownReceived.set(line.poLineId, round3((ownReceived.get(line.poLineId) ?? 0) + Number(line.receivedQty)))
     }
 
-    const { prepared } = prepareGrnLines(poLines, already, data.lines, data.overReceiptReason)
+    const { prepared } = prepareGrnLines(poLines, data.lines, {
+      grnId: before.id,
+      received: ownReceived,
+    })
 
     // Cutting a line down takes stock back out: only what of it has not
     // already been issued or sent on can come back.
@@ -4183,11 +4189,14 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       tx,
       before.lines.map((l) => l.id)
     )
+    // What a bill claims beyond the goods is already claimed back on its shortage
+    // note, so the receipt only has to hold up the rest.
+    const claimedBack = await liveShortfallByGrnLine(tx, before.lines.map((l) => l.id))
 
     for (const line of before.lines) {
       const claim = billed.get(line.id)
       const notedQty = noted.get(line.id) ?? 0
-      const claimedQty = Math.max(claim?.qty ?? 0, notedQty)
+      const claimedQty = Math.max(round3((claim?.qty ?? 0) - (claimedBack.get(line.id) ?? 0)), notedQty)
       if (claimedQty <= 0) continue
 
       const match = pairs.find((pair) => pair.old?.id === line.id)
@@ -4345,6 +4354,18 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
     await repackGrnStickers(tx, before, repacked, req.user?.id ?? null)
     await assertPoolsHold(tx, sampleRequests, `Correcting ${before.grnNumber}`)
 
+    // More counted in on a line a shortage note claims back: those may be the
+    // very goods, so the answer names the note (nothing is undone for them).
+    const raised = [...new Set(data.lines.map((l) => l.poLineId))].filter((id) => {
+      const now = round3(data.lines.filter((l) => l.poLineId === id).reduce((s, l) => s + Number(l.receivedQty), 0))
+      return now > (ownReceived.get(id) ?? 0) + 0.0005
+    })
+    const claims = await liveShortClaimsByPoLine(tx, raised)
+    claimNote = [...claims.values()]
+      .flat()
+      .map((c) => ` ${c.noteNumber} claims ${c.qty} of this — cancel it if these are those goods.`)
+      .join('')
+
     return tx.gRN.findUniqueOrThrow({ where: { id: before.id }, include: grnInclude })
   })
 
@@ -4358,7 +4379,7 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 
   // And any it is now short of, made the usual way.
   const made = await autoStickers({ sourceType: 'GRN', sourceId: grn.id }, req.user?.id ?? null)
-  res.json({ success: true, message: `${grn.grnNumber} corrected.${stickersNote(made.count)}`, data: grn, made })
+  res.json({ success: true, message: `${grn.grnNumber} corrected.${claimNote}${stickersNote(made.count)}`, data: grn, made })
 })
 
 /**
@@ -4421,6 +4442,10 @@ router.delete('/grn/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
         })
       }
     }
+
+    // Lines it closed with "Close the rest" are waited for again (the delete
+    // would only blank the link and leave them closed).
+    await reopenLinesClosedBy(tx, { grnId: grn.id })
 
     try {
       await tx.gRN.delete({ where: { id: grn.id } })
@@ -4614,6 +4639,7 @@ router.patch(
   requirePermission(MODULE, 'edit'),
   async (req: AuthRequest, res) => {
     const { reason } = cancelGrnSchema.parse(req.body ?? {})
+    let reopened: Awaited<ReturnType<typeof reopenLinesClosedBy>> = []
 
     const after = await prisma.$transaction(async (tx) => {
       await lockRow(tx, 'grn', req.params.id)
@@ -4670,6 +4696,8 @@ router.patch(
         include: grnInclude,
       })
 
+      // Lines it closed with "Close the rest" are waited for again.
+      reopened = await reopenLinesClosedBy(tx, { grnId: before.id })
       await syncOrderFromReceipts(tx, before.poId)
       await assertPoolsHold(tx, sampleRequests, `Cancelling ${before.grnNumber}`)
 
@@ -4686,7 +4714,7 @@ router.patch(
 
     res.json({
       success: true,
-      message: `${after.grnNumber} cancelled and the stock taken back out.`,
+      message: `${after.grnNumber} cancelled and the stock taken back out.${reopenedInWords(reopened)}`,
       data: after,
     })
   }
@@ -5140,7 +5168,7 @@ async function checkAgainstReceipts(
     wantedById.set(line.grnLineId, (wantedById.get(line.grnLineId) ?? 0) + line.qty)
   }
 
-  for (const [grnLineId, wanted] of wantedById) {
+  for (const grnLineId of wantedById.keys()) {
     const receipt = receiptById.get(grnLineId)
     if (!receipt) {
       throw new AppError('That goods receipt line no longer exists', 400, 'INVALID_GRN_LINE')
@@ -5190,18 +5218,12 @@ async function checkAgainstReceipts(
       )
     }
 
-    // Quantities are held to three decimals; comparing raw floats would refuse
-    // a bill that is short by a millionth of a metre.
-    if (round3(wanted) > room + 0.0005) {
-      const name = itemInWords(receipt.item)
-      throw new AppError(
-        already > 0
-          ? `The bill claims ${round3(wanted)} of ${name}, but only ${room} is left to bill on ${receipt.grn.grnNumber} — ${already} of the ${delivered} delivered has already been billed.`
-          : `The bill claims ${round3(wanted)} of ${name}, but only ${delivered} was delivered on ${receipt.grn.grnNumber}. Check the bill against the receipt before booking it.`,
-        409,
-        'BILLED_MORE_THAN_RECEIVED'
-      )
-    }
+    /*
+     * Billing more than the room left is no longer refused here (9 Dec 2026):
+     * the bill is booked as the supplier's invoice and the excess is claimed
+     * back on a shortage debit note — see findBillShortfalls, which also
+     * refuses the two cases that are mistakes rather than short deliveries.
+     */
   }
 }
 
@@ -5722,6 +5744,8 @@ export async function bookBill(
   // Priced in the supplier's packs; checked against receipts in pieces.
   const { packed, stockLines } = await packBillLines(tx, data.lines)
   await checkAgainstReceipts(tx, stockLines, data.supplierId)
+  // What the bill claims beyond what arrived, claimed back on a note below.
+  const shortfalls = await findBillShortfalls(tx, stockLines)
 
   // The rate half of the match. Quantity was already checked above; this is
   // what stops a supplier billing the goods that did arrive at their own
@@ -5952,10 +5976,29 @@ export async function bookBill(
   // A service order is done as far as it has been billed.
   for (const poId of servicePos) await syncOrderFromReceipts(tx, poId)
 
+  // Billed beyond what arrived: claimed back in draft, and the order line
+  // closed once the supplier's bills cover the whole of it.
+  let shortageNote: { id: string; noteNumber: string } | null = null
+  if (shortfalls.length) {
+    shortageNote = await raiseShortageNote(tx, {
+      bill: { id: created.id, billNumber: created.billNumber, poId: created.poId, supplierId: data.supplierId, billDate },
+      isIntraState: tax.isIntraState,
+      userId,
+      shortfalls,
+    })
+  }
+  // Whichever bill carries the claim, an order line its bills now cover in full is closed.
+  const closedOn = await closeLinesBilledInFull(tx, {
+    billNumber: created.billNumber,
+    poLineIds: await poLinesOfBill(tx, created.id),
+    userId,
+  })
+  for (const poId of closedOn) await syncOrderFromReceipts(tx, poId)
+
   // Into the books: the purchase or expense, the input GST and the supplier's bill.
   await postWithin(tx, 'PURCHASE_BILL', created.id, userId)
 
-  return { bill: created, debitNoteRaised: toDebitNote.length > 0 }
+  return { bill: created, debitNoteRaised: toDebitNote.length > 0, shortageNote }
 }
 
 /** A legacy import comes in without departments only by someone who approves in Accounts. */
@@ -5979,12 +6022,16 @@ router.post('/bills', requirePermission(MODULE, 'create'), async (req: AuthReque
     after: bill.bill,
   })
 
+  const said = [
+    bill.debitNoteRaised ? `${bill.bill.billNumber} booked at the order's rate. A debit note is waiting in draft for the difference.` : '',
+    bill.shortageNote
+      ? `${bill.debitNoteRaised ? '' : `${bill.bill.billNumber} booked as invoiced. `}${bill.shortageNote.noteNumber} is waiting in draft for what was billed but did not arrive.`
+      : '',
+  ].filter(Boolean)
   res.status(201).json({
     success: true,
     data: bill.bill,
-    message: bill.debitNoteRaised
-      ? `${bill.bill.billNumber} booked at the order's rate. A debit note is waiting in draft for the difference.`
-      : undefined,
+    message: said.length ? said.join(' ') : undefined,
   })
 })
 
@@ -6046,6 +6093,8 @@ router.post('/expenses/cash', requirePermission(MODULE, 'create'), async (req: A
 
 router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const data = updateBillSchema.parse(req.body)
+  /** What the correction did to the bill's own shortage note, and any line it reopened. */
+  let editSaid = ''
 
   const before = await prisma.purchaseInvoice.findUnique({
     where: { id: req.params.id },
@@ -6076,6 +6125,22 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
     // The lines are replaced wholesale further down, and a note is pinned to
     // the very rows that replacement deletes.
     await refuseIfNoted(tx, before, 'corrected')
+    // Its own shortage note: a draft is removed and made again from the
+    // corrected lines below; a posted one has gone to the books, so the bill
+    // is cancelled and booked again instead.
+    const ownNote = await tx.purchaseNote.findFirst({
+      where: { billId: before.id, raisedForShortfall: true, status: { not: 'CANCELLED' } },
+      select: { noteNumber: true, status: true },
+    })
+    if (ownNote?.status === 'POSTED') {
+      throw new AppError(
+        `Cancel ${before.billNumber} and book it again — ${ownNote.noteNumber} is cancelled with it.`,
+        409,
+        'BILL_HAS_NOTES'
+      )
+    }
+    const wasNote = ownNote ? await detachOwnDraftNote(tx, before.id) : null
+    const poLinesBefore = await poLinesOfBill(tx, before.id)
 
     const supplierId = data.supplierId ?? before.supplierId
     const lines =
@@ -6122,6 +6187,7 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
     }
 
     await checkAgainstReceipts(tx, stockLines, supplierId, before.id)
+    const shortfalls = await findBillShortfalls(tx, stockLines, before.id)
 
     const tax = await purchaseTaxContext(tx, supplierId)
     const charges = await resolveBillCharges(tx, data.charges ?? before.charges.map(c => ({
@@ -6179,7 +6245,9 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
     const jobWorkChallanId = data.jobWorkChallanId !== undefined ? data.jobWorkChallanId || null : before.jobWorkChallanId
     if (jobWorkChallanId) await assertJobWorkChallanOf(tx, jobWorkChallanId, supplierId)
 
-    return tx.purchaseInvoice.update({
+    // Awaited, not returned: the steps after it (adjustments, orders, books)
+    // were written to run on every edit and never did while this returned.
+    const saved = await tx.purchaseInvoice.update({
       where: { id: before.id },
       data: {
         supplierId,
@@ -6247,6 +6315,22 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
       },
     })
 
+    // Billed beyond what arrived, as corrected: its draft note kept when the
+    // shortfall is the same, made again when it is not; closes follow the bills.
+    const settled = await settleOwnNoteAfterEdit(tx, {
+      was: wasNote,
+      bill: { id: saved.id, billNumber: saved.billNumber, poId: saved.poId, supplierId, billDate: saved.billDate },
+      shortfalls,
+      isIntraState: tax.isIntraState,
+      userId: req.user!.id,
+    })
+    editSaid = settledInWords(settled)
+    const poLinesNow = await poLinesOfBill(tx, saved.id)
+    const reopenedOn = await recheckNoteCloses(tx, [...poLinesBefore, ...poLinesNow])
+    editSaid += reopenedInWords(reopenedOn)
+    const closedOn = await closeLinesBilledInFull(tx, { billNumber: saved.billNumber, poLineIds: poLinesNow, userId: req.user!.id })
+    for (const poId of closedOn) await syncOrderFromReceipts(tx, poId)
+
     /*
      * The derived money — what the notes take off, what is left to pay, and
      * whether the bill counts as settled — is written by the one function
@@ -6293,7 +6377,7 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
     after: updated,
   })
 
-  res.json({ success: true, data: updated })
+  res.json({ success: true, data: updated, message: editSaid ? `${updated.billNumber} corrected.${editSaid}` : undefined })
 })
 
 router.patch(
@@ -6329,7 +6413,11 @@ router.patch(
     //
     // One transaction, so the books can refuse it: a bill dated in a closed
     // period cannot be cancelled, and its voucher is cancelled with it.
+    let ownNote: Awaited<ReturnType<typeof cancelOwnShortageNote>> = null
+    let alsoReopened: Awaited<ReturnType<typeof recheckNoteCloses>> = []
     const after = await prisma.$transaction(async (tx) => {
+      // Its own shortage note goes with it, and the lines it closed reopen.
+      ownNote = await cancelOwnShortageNote(tx, before.id, req.user!.id, reason ? `Bill cancelled: ${reason}` : `${before.billNumber} cancelled`)
       const cancelled = await tx.purchaseInvoice.update({
         where: { id: before.id },
         data: {
@@ -6347,6 +6435,8 @@ router.patch(
         cancelled.lines.map((l) => l.poLine?.poId).filter((id): id is string => Boolean(id))
       )
       for (const poId of servicePos) await syncOrderFromReceipts(tx, poId)
+      // A line another bill's note closed as "billed in full" is no longer so.
+      alsoReopened = await recheckNoteCloses(tx, await poLinesOfBill(tx, before.id))
 
       await postWithin(tx, 'PURCHASE_BILL', before.id, req.user!.id)
       return cancelled
@@ -6361,7 +6451,12 @@ router.patch(
       after,
     })
 
-    res.json({ success: true, data: after, message: `${after.billNumber} cancelled.` })
+    const own = ownNote as Awaited<ReturnType<typeof cancelOwnShortageNote>>
+    res.json({
+      success: true,
+      data: after,
+      message: `${after.billNumber} cancelled.${own ? ` ${own.noteNumber} cancelled with it.${reopenedInWords(own.reopened)}` : ''}${reopenedInWords(alsoReopened)}`,
+    })
   }
 )
 
@@ -6403,14 +6498,15 @@ async function billDeleteImpact(db: Prisma.TransactionClient | typeof prisma, id
       totalAmount: true,
       supplier: { select: { name: true } },
       payments: { select: { id: true, paymentNumber: true, amount: true, status: true } },
-      adjustments: { select: { id: true, noteNumber: true, status: true } },
+      adjustments: { select: { id: true, noteNumber: true, status: true, raisedForShortfall: true } },
       returns: { select: { id: true, returnNumber: true, status: true } },
     },
   })
   if (!bill) throw new AppError('That bill no longer exists', 404, 'NOT_FOUND')
   const blockers = [
+    // The bill's own shortage note is cancelled with it, posted or not.
     ...bill.adjustments
-      .filter((n) => n.status === LIVE_NOTE)
+      .filter((n) => n.status === LIVE_NOTE && !n.raisedForShortfall)
       .map((n) => `${n.noteNumber} is posted against it — cancel that note first`),
     ...bill.returns
       .filter((r) => r.status !== 'CANCELLED')
@@ -6445,6 +6541,8 @@ router.delete('/bills/:id', requirePermission(MODULE, 'delete'), async (req: Aut
   const { reason } = deleteReasonSchema.parse(req.body ?? {})
 
   const deleted = await prisma.$transaction(async (tx) => {
+    // Its own shortage note is cancelled first (reopening what it closed); it then goes with the bill.
+    await cancelOwnShortageNote(tx, req.params.id, req.user!.id, `Bill deleted${reason ? `: ${reason}` : ''}`)
     const impact = await billDeleteImpact(tx, req.params.id)
     if (impact.blockers.length) {
       throw new AppError(`${impact.bill.billNumber} cannot be deleted yet: ${impact.blockers.join('; ')}.`, 409, 'BILL_IN_USE')
@@ -6455,6 +6553,7 @@ router.delete('/bills/:id', requirePermission(MODULE, 'delete'), async (req: Aut
       include: { ...billInclude, payments: true, adjustments: true, returns: true },
     })
 
+    const poLinesBefore = await poLinesOfBill(tx, impact.bill.id)
     const paymentIds = impact.bill.payments.map((p) => p.id)
     const noteIds = impact.bill.adjustments.filter((n) => n.status !== LIVE_NOTE).map((n) => n.id)
     const returnIds = impact.bill.returns.map((r) => r.id)
@@ -6468,6 +6567,8 @@ router.delete('/bills/:id', requirePermission(MODULE, 'delete'), async (req: Aut
     // A service order counts what was billed against it; the bill is gone.
     const servicePos = new Set(before.lines.map((l) => l.poLine?.poId).filter((x): x is string => Boolean(x)))
     for (const poId of servicePos) await syncOrderFromReceipts(tx, poId)
+    // A line another bill's note closed as "billed in full" is no longer so.
+    await recheckNoteCloses(tx, poLinesBefore)
 
     // The documents are gone, so each voucher is cancelled with the reason and
     // kept readable. A locked period refuses the whole delete.

@@ -29,6 +29,14 @@ const ADMIN_ROLES = [SUPER_ROLE, 'Admin']
 /** Super Admin or Admin — the roles allowed a few exceptions, like approving their own requisitions. */
 export const isAdminRole = (role?: string | null) => !!role && ADMIN_ROLES.includes(role)
 
+/**
+ * The roles that may close an order line short, close what remains of an
+ * order, reopen one, or tick "Close the rest" while receiving — fixed by the
+ * owner (9 Dec 2026). The server checks the same list (CLOSE_SHORT_ROLES).
+ */
+export const CLOSE_SHORT_ROLES = [SUPER_ROLE, 'Admin', 'MD', 'Store Manager']
+export const canCloseShort = (role?: string | null) => !!role && CLOSE_SHORT_ROLES.includes(role)
+
 const STORAGE_KEY = 'access'
 let state: AccessState = { loaded: false, role: null, superAdmin: false, permissions: [], screens: [] }
 const listeners = new Set<(s: AccessState) => void>()

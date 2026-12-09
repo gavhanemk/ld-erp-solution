@@ -1,6 +1,6 @@
 'use client'
 
-import { Fragment, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
@@ -163,6 +163,8 @@ function PurchaseBillsTable() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const fromGrn = searchParams.get('fromGrn')
+  /** The last save came back with something to say: stay on this list to say it. */
+  const savedSaid = useRef(false)
 
   /*
    * A search handed over in the address — the link from a return challan to
@@ -1038,9 +1040,18 @@ function PurchaseBillsTable() {
           // list in its own right — so closing the form, saved or not,
           // goes back to the Goods Receipt screen it was raised from rather
           // than stranding the user on the bill list they never asked for.
-          if (fromGrn) router.replace('/purchase/grn')
+          // Except when the save had something to say (a debit note raised
+          // for a rate or a shortage): that is said here, beside the bill.
+          if (fromGrn) router.replace(savedSaid.current ? '/purchase/bills' : '/purchase/grn')
+          savedSaid.current = false
         }}
-        onSaved={() => void load()}
+        onSaved={(msg) => {
+          if (msg) {
+            savedSaid.current = true
+            setMessage(msg)
+          }
+          void load()
+        }}
       />
 
       {filesFor && (

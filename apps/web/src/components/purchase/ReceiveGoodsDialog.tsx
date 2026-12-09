@@ -29,6 +29,7 @@ import {
   type Paginated,
   type Single,
 } from '@/lib/api'
+import { canCloseShort } from '@/lib/access'
 import { amountInWords } from '@ld-erp/shared'
 import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
 import {
@@ -115,6 +116,8 @@ interface OrderLine {
   uom?: { id: string; symbol: string; decimalPlaces?: number } | null
   /** Set once the balance of this line has been written off as not coming. */
   shortClosed?: boolean
+  /** Shortage debit notes that still claim part of this line back (the receiving view lists them). */
+  shortClaims?: Array<{ noteNumber: string; qty: number }>
   shortCloseReason?: string | null
   shortClosedBy?: { id: string; name: string } | null
   /**
@@ -536,19 +539,35 @@ function ReceivedIn({ line, alloc, disabled, onChange }: { line: OrderLine; allo
   )
 }
 
+/** Under a line: any shortage debit note that still claims part of it back. */
+function ShortClaims({ line, unit }: { line: OrderLine; unit: string }) {
+  return (
+    <>
+      {(line.shortClaims ?? []).map((c) => (
+        <div key={c.noteNumber} className="warn-text mt-1 break-words text-[11px]">
+          {c.noteNumber} claims {Number(c.qty.toFixed(3))} {unit} of this back — if these are those goods, cancel that
+          note after saving.
+        </div>
+      ))}
+    </>
+  )
+}
+
 function wellPastOrder(ordered: number, already: number, taking: number): boolean {
   return ordered > 0 && already + taking > ordered * (1 + OVER_RECEIPT_ALLOWANCE) + 0.0001
 }
 
 function OverNote({ extra, unit, wellOver }: { extra: number; unit: string; wellOver: boolean }) {
   const qty = `${Number(extra.toFixed(3))} ${unit}`.trim()
+  // Everyday words for the store (9 Dec 2026): "the order needs" is what is
+  // still due, so a part already received is not counted twice.
   return wellOver ? (
-    <div className="mt-1 text-[11px] font-medium text-amber-400">
-      {qty} more than is still due — over {OVER_RECEIPT_ALLOWANCE * 100}% past the order. Check the
-      quantity.
+    <div className="warn-text mt-1 text-[11px] font-medium">
+      This is {qty} more than the order needs. Please check the quantity. You can write the reason
+      below.
     </div>
   ) : (
-    <div className="text-muted-foreground mt-1 text-[11px]">{qty} more than is still due.</div>
+    <div className="text-muted-foreground mt-1 text-[11px]">This is {qty} more than the order needs.</div>
   )
 }
 
@@ -565,11 +584,16 @@ function LotNo({ lot, label }: { lot?: string; label: string }) {
       value={lot ?? ''}
       readOnly
       tabIndex={-1}
-      placeholder="Auto on save"
-      title={lot || 'Given automatically when the receipt is saved'}
+      placeholder="—"
+      title={lot ? `${lot} — confirmed when the receipt is saved` : 'Shown once a quantity is typed'}
       aria-label={label}
     />
   )
+}
+
+/** A material's lot under its receipt's, as the server numbers it (lib/lotNumber materialLot). */
+function materialLotOf(receiptLot: string, n: number): string {
+  return receiptLot.replace(/^(.*-L\d+)(-\d{2}-\d{2})$/, (_, head: string, year: string) => `${head}-${String(n).padStart(2, '0')}${year}`)
 }
 
 /** A stable empty list, so a line with no rows yet does not defeat the memo below. */
@@ -634,6 +658,7 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
   setAlloc,
   addAlloc,
   removeAlloc,
+  lotPreview,
 }: {
   line: OrderLine
   allocs: Alloc[]
@@ -641,6 +666,8 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
   setAlloc: (lineId: string, key: string, patch: Partial<Alloc>) => void
   addAlloc: (lineId: string) => void
   removeAlloc: (lineId: string, key: string) => void
+  /** The lot each new row will be given (by row key), shown before saving. */
+  lotPreview?: Record<string, string>
 }) {
   const ordered = num(line.qty)
   const already = num(line.receivedQty)
@@ -700,7 +727,7 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
                   )}
                   {line.shortClosed && (
                     <div
-                      className="mt-1 text-[11px] text-amber-400"
+                      className="warn-text mt-1 text-[11px]"
                       title={line.shortCloseReason ?? undefined}
                     >
                       {shortCloseNoun(line.receivedQty)}
@@ -708,6 +735,7 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
                       expected
                     </div>
                   )}
+                  <ShortClaims line={line} unit={unit} />
                 </td>
                 <td rowSpan={allocs.length} className="text-right align-top text-sm tabular-nums">
                   {ordered} {unit}
@@ -749,7 +777,7 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
               <QtyProblem className="text-right" text={qtyRules.placesProblem(alloc.received, typedIn(line, alloc))} />
             </td>
             <td>
-              <LotNo lot={alloc.lot} label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`} />
+              <LotNo lot={alloc.lot ?? lotPreview?.[alloc.key]} label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`} />
             </td>
             <td>
               <PackedAs line={line} alloc={alloc} disabled={done} onChange={(patch) => setAlloc(line.id, alloc.key, patch)} />
@@ -822,6 +850,7 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
   setAlloc,
   addAlloc,
   removeAlloc,
+  lotPreview,
 }: {
   line: OrderLine
   allocs: Alloc[]
@@ -829,6 +858,8 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
   setAlloc: (lineId: string, key: string, patch: Partial<Alloc>) => void
   addAlloc: (lineId: string) => void
   removeAlloc: (lineId: string, key: string) => void
+  /** The lot each new row will be given (by row key), shown before saving. */
+  lotPreview?: Record<string, string>
 }) {
   const ordered = num(line.qty)
   const already = num(line.receivedQty)
@@ -876,11 +907,12 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
         />
       )}
       {line.shortClosed && (
-        <div className="mt-1 text-[11px] text-amber-400" title={line.shortCloseReason ?? undefined}>
+        <div className="warn-text mt-1 text-[11px]" title={line.shortCloseReason ?? undefined}>
           {shortCloseNoun(line.receivedQty)}
           {line.shortClosedBy ? ` by ${line.shortClosedBy.name}` : ''} — no more expected
         </div>
       )}
+      <ShortClaims line={line} unit={unit} />
 
       <div className="border-border/70 mt-2 grid grid-cols-3 gap-2 border-t pt-2">
         <div>
@@ -960,7 +992,7 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
               </div>
               <div className="space-y-1">
                 <label className={fieldLabel}>Lot no</label>
-                <LotNo lot={alloc.lot} label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`} />
+                <LotNo lot={alloc.lot ?? lotPreview?.[alloc.key]} label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`} />
               </div>
             </div>
             <div className="space-y-1">
@@ -1101,6 +1133,8 @@ export function ReceiveGoodsDialog({
   const [entries, setEntries] = useState<Record<string, Alloc[]>>({})
   const [vehicleNo, setVehicleNo] = useState('')
   const [grnDate, setGrnDate] = useState('')
+  /** The GRN No and receipt lot a new receipt will be given, shown before saving. */
+  const [nextNumbers, setNextNumbers] = useState<{ grnNumber: string; receiptLot: string } | null>(null)
   const [grnTime, setGrnTime] = useState('')
   const [notes, setNotes] = useState('')
   const [delivery, setDelivery] = useState<Delivery>(BLANK_DELIVERY)
@@ -1157,6 +1191,23 @@ export function ReceiveGoodsDialog({
    * one worth keeping.
    */
   const [overReceiptReason, setOverReceiptReason] = useState('')
+
+  /**
+   * "Close the rest": lines whose balance after this receipt is not coming,
+   * with one reason. Super Admin, Admin, MD and Store Manager only, and on a
+   * new receipt only (a saved one is closed from the order instead).
+   */
+  const mayCloseRest = !editing && canCloseShort(currentUser()?.role)
+  const [closeRest, setCloseRest] = useState<Set<string>>(() => new Set())
+  const [closeRestReason, setCloseRestReason] = useState('')
+  const toggleCloseRest = useCallback((lineId: string, on: boolean) => {
+    setCloseRest((prev) => {
+      const next = new Set(prev)
+      if (on) next.add(lineId)
+      else next.delete(lineId)
+      return next
+    })
+  }, [])
 
   /** Why an already-booked receipt is being corrected. Required on every edit. */
   const [editReason, setEditReason] = useState('')
@@ -1296,6 +1347,8 @@ export function ReceiveGoodsDialog({
     // A fresh order starts with a blank note — carrying one over from
     // whatever order was open before would attach it to the wrong receipt.
     setOverReceiptReason('')
+    setCloseRest(new Set())
+    setCloseRestReason('')
 
     if (!poId) {
       setOrder(null)
@@ -1610,6 +1663,61 @@ export function ReceiveGoodsDialog({
       return next
     })
   const canFillAsOrdered = !editing && (order?.lines ?? []).some((line) => !line.shortClosed && num(line.qty) - num(line.receivedQty) > 0 && (entries[line.id] ?? []).every((a) => String(a.received).trim() === ''))
+  /*
+   * The GRN No and lot this receipt will be given, asked for whenever the
+   * order or the date changes (the year is in both). Only a look: a receipt
+   * saved elsewhere in between takes them, and saving then gives the next.
+   */
+  useEffect(() => {
+    if (editing || !order?.id) {
+      setNextNumbers(null)
+      return
+    }
+    let gone = false
+    const date = grnDate || new Date().toISOString().slice(0, 10)
+    api
+      .get<{ data: { grnNumber: string; receiptLot: string } | null }>(`/purchase/grn/next-numbers?poId=${order.id}&date=${date}`)
+      .then((res) => !gone && setNextNumbers(res.data))
+      .catch(() => !gone && setNextNumbers(null))
+    return () => {
+      gone = true
+    }
+  }, [editing, order?.id, grnDate])
+
+  /** Each new row's lot, as saving numbers them: one per material, in the order they first appear. */
+  const lotPreview = useMemo(() => {
+    const out: Record<string, string> = {}
+    if (!order || !nextNumbers) return out
+    const byItem = new Map<string, string>()
+    for (const line of order.lines) {
+      for (const a of entries[line.id] ?? []) {
+        if (a.lot || num(a.received) <= 0) continue
+        let lot = byItem.get(line.item.id)
+        if (!lot) {
+          lot = materialLotOf(nextNumbers.receiptLot, byItem.size + 1)
+          byItem.set(line.item.id, lot)
+        }
+        out[a.key] = lot
+      }
+    }
+    return out
+  }, [order, entries, nextNumbers])
+
+  /**
+   * The lines this receipt leaves short — something arrived, less than is
+   * still due — each with its balance. Offered to the four closing roles on a
+   * new receipt, in the "Less than ordered arrived" section under the lines.
+   */
+  const shortLines = mayCloseRest
+    ? (order?.lines ?? []).flatMap((line) => {
+        if (line.shortClosed) return []
+        const taking = (entries[line.id] ?? []).reduce((sum, a) => sum + stockOf(line, a), 0)
+        const balance = num(line.qty) - num(line.receivedQty) - taking
+        return taking > 0 && balance > 0.0005 ? [{ line, balance: Number(balance.toFixed(3)) }] : []
+      })
+    : []
+  /** Of those, the ones ticked "Close balance" — what is sent, and what needs the reason. */
+  const closingRest = shortLines.filter((s) => closeRest.has(s.line.id)).map((s) => s.line)
 
   const setField = (patch: Partial<Delivery>) => setDelivery((prev) => ({ ...prev, ...patch }))
 
@@ -1713,13 +1821,11 @@ export function ReceiveGoodsDialog({
       return setError('Enter the challan date, under Delivery Paperwork.')
     }
 
-    // Well past the order is usually a slipped zero. Nothing is refused for
-    // it — the store keeper only has to say it is real.
-    if (needsOverReason) {
-      document.getElementById('grn-over-reason')?.focus()
-      return setError(
-        `A line is more than ${OVER_RECEIPT_ALLOWANCE * 100}% over its order. Check the quantity; if it is right, say why in "Why more than ordered".`
-      )
+    // Well past the order is usually a slipped zero; the line's own note warns
+    // of it. Saying why is optional (owner, 9 Dec 2026), so nothing stops here.
+    if (closingRest.length && !closeRestReason.trim()) {
+      document.getElementById('grn-close-rest-reason')?.focus()
+      return setError('Write the reason for closing the balance.')
     }
 
     /*
@@ -1781,6 +1887,7 @@ export function ReceiveGoodsDialog({
       supplierAddressId: supplierAddressId || null,
       shippingWarehouseId: shippingWarehouseId || null,
       overReceiptReason: text(overReceiptReason),
+      ...(closingRest.length ? { closeRest: closingRest.map((l) => l.id), closeRestReason: closeRestReason.trim() } : {}),
 
       gateEntryNo: text(delivery.gateEntryNo),
       gateEntryDate: when(delivery.gateEntryDate),
@@ -1859,7 +1966,11 @@ export function ReceiveGoodsDialog({
       const { failed } = (await attachmentsRef.current?.uploadPending(res.data.id)) ?? {
         failed: [],
       }
-      const base = res.message ?? `${res.data.grnNumber} saved and the stock is in.`
+      const moved =
+        !editing && nextNumbers && nextNumbers.grnNumber !== res.data.grnNumber
+          ? ` ${nextNumbers.grnNumber} was taken by a receipt saved a moment earlier, so this one is ${res.data.grnNumber}.`
+          : ''
+      const base = (res.message ?? `${res.data.grnNumber} saved and the stock is in.`) + moved
       onSaved(
         failed.length
           ? `${base} ${failed.length === 1 ? 'A file' : `${failed.length} files`} did not attach: ${failed.join(', ')}.`
@@ -2067,7 +2178,7 @@ export function ReceiveGoodsDialog({
       company: header.company,
       template: header.template,
       grn: {
-        grnNumber: (editing && facts.grnNumber) || PREVIEW_NUMBER,
+        grnNumber: (editing && facts.grnNumber) || nextNumbers?.grnNumber || PREVIEW_NUMBER,
         // No date given: the receipt is dated the moment it is saved.
         grnDate: sent.grnDate ?? new Date().toISOString(),
         vehicleNo: sent.vehicleNo,
@@ -2169,15 +2280,6 @@ export function ReceiveGoodsDialog({
     const taking = (entries[line.id] ?? []).reduce((sum, a) => sum + stockOf(line, a), 0)
     return taking > pending
   })
-  // A line far enough past its order that the reason stops being optional.
-  const wellOverOrder = (order?.lines ?? []).some((line) =>
-    wellPastOrder(
-      num(line.qty),
-      num(line.receivedQty),
-      (entries[line.id] ?? []).reduce((sum, a) => sum + stockOf(line, a), 0)
-    )
-  )
-  const needsOverReason = wellOverOrder && overReceiptReason.trim().length < 5
 
   const form = createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
@@ -2248,26 +2350,6 @@ export function ReceiveGoodsDialog({
             </div>
           )}
 
-          {booksOverOrder && (
-            <label className="block">
-              <span className="form-label">
-                Why more than ordered{' '}
-                {wellOverOrder ? (
-                  <span className="text-red-400">*</span>
-                ) : (
-                  <span className="text-muted-foreground font-normal">(optional)</span>
-                )}
-              </span>
-              <input
-                id="grn-over-reason"
-                className={`form-input h-9 ${needsOverReason ? 'border-amber-500/70' : ''}`}
-                value={overReceiptReason}
-                onChange={(e) => setOverReceiptReason(e.target.value)}
-                placeholder="e.g. supplier combined this with next month's delivery"
-              />
-            </label>
-          )}
-
           {editing && (
             <label className="block">
               <span className="form-label">Why this receipt is being corrected (required)</span>
@@ -2293,8 +2375,23 @@ export function ReceiveGoodsDialog({
               `sm:contents` dissolves both groups at the tablet width up —
               the five fields fall back into the plain `sm:grid-cols-2
               lg:grid-cols-5` row this section already had, unchanged. */}
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
               <div className="grid grid-cols-[repeat(auto-fit,minmax(105px,1fr))] gap-2.5 sm:contents">
+                {/* The receipt's own number, before saving too (owner, 9 Dec 2026). */}
+                <label className="block">
+                  <span className="form-label">GRN No</span>
+                  <input
+                    className="form-input text-muted-foreground h-9 font-mono text-xs"
+                    value={editing ? (facts?.grnNumber ?? '') : (nextNumbers?.grnNumber ?? '')}
+                    placeholder="—"
+                    readOnly
+                    tabIndex={-1}
+                    aria-label="GRN No"
+                  />
+                  {!editing && nextNumbers && (
+                    <span className="text-muted-foreground mt-1 block text-[11px]">Confirmed when you save</span>
+                  )}
+                </label>
                 <label className="block">
                   <span className="form-label">Purchase order</span>
                   {/* Fixed when the form was opened against an order — Receive
@@ -2650,6 +2747,7 @@ export function ReceiveGoodsDialog({
                         setAlloc={setAlloc}
                         addAlloc={addAlloc}
                         removeAlloc={removeAlloc}
+                        lotPreview={lotPreview}
                       />
                     ))}
                   </tbody>
@@ -2670,9 +2768,92 @@ export function ReceiveGoodsDialog({
                     setAlloc={setAlloc}
                     addAlloc={addAlloc}
                     removeAlloc={removeAlloc}
+                    lotPreview={lotPreview}
                   />
                 ))}
               </div>
+
+              {/* Why more than ordered, right under the lines it is about. */}
+              {booksOverOrder && (
+                <label className="block sm:max-w-[50%]">
+                  <span className="form-label">
+                    Why more than ordered{' '}
+                    <span className="text-muted-foreground font-normal">(optional)</span>
+                  </span>
+                  <input
+                    id="grn-over-reason"
+                    className="form-input h-9"
+                    value={overReceiptReason}
+                    onChange={(e) => setOverReceiptReason(e.target.value)}
+                    placeholder="e.g. supplier combined this with next month's delivery"
+                  />
+                </label>
+              )}
+
+              {/* A short delivery, said once and plainly: which lines, how much is
+                still to come, a tick to close it, and why (owner, 9 Dec 2026). */}
+              {shortLines.length > 0 && (
+                <section aria-label="Less than ordered arrived" className="border-border rounded-lg border">
+                  <div className="border-border border-b px-3 py-2">
+                    <h4 className="text-foreground text-sm font-semibold">Less than ordered arrived</h4>
+                    <p className="text-muted-foreground mt-0.5 text-xs">
+                      If the balance will not come, tick it to close it. The order will stop waiting for it.
+                    </p>
+                  </div>
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wider">
+                        <th className="px-3 py-1.5 text-left">Item</th>
+                        <th className="px-3 py-1.5 text-right">Balance</th>
+                        <th className="w-28 px-3 py-1.5 text-center">Close balance</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {shortLines.map(({ line, balance }) => {
+                        const unit = line.item.uom?.symbol ?? ''
+                        return (
+                          <tr key={line.id} className="border-border border-t">
+                            <td className="min-w-0 break-words px-3 py-2">
+                              <span className="text-foreground">{line.item.name}</span>
+                              {itemShade(line.item) && (
+                                <span className="text-muted-foreground block text-[11px]">{itemShade(line.item)}</span>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
+                              {balance} {unit}
+                            </td>
+                            <td className="px-3 py-2 text-center">
+                              <input
+                                type="checkbox"
+                                className="h-4 w-4 cursor-pointer"
+                                aria-label={`Close the balance of ${balance} ${unit} for ${line.item.name}`}
+                                checked={closeRest.has(line.id)}
+                                onChange={(e) => toggleCloseRest(line.id, e.target.checked)}
+                              />
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                  {closingRest.length > 0 && (
+                    <div className="border-border border-t px-3 py-2.5">
+                      <label className="block">
+                        <span className="form-label">
+                          Reason for closing <span className="text-red-400">*</span>
+                        </span>
+                        <input
+                          id="grn-close-rest-reason"
+                          className="form-input h-9"
+                          value={closeRestReason}
+                          onChange={(e) => setCloseRestReason(e.target.value)}
+                          placeholder="e.g. supplier has no more stock"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </section>
+              )}
 
               {/* Note and attachments, side by side — neither is more than a
                 few lines tall on its own, and stacking them just to stack them

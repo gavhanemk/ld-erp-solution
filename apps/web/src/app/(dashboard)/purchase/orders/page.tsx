@@ -20,10 +20,11 @@ import {
   Paperclip,
   LayoutDashboard,
   Loader2,
+  Scissors,
 } from 'lucide-react'
 import Link from 'next/link'
 import { api, ApiError, currentUser, masterResource, type Paginated } from '@/lib/api'
-import { isAdminRole } from '@/lib/access'
+import { canCloseShort, isAdminRole } from '@/lib/access'
 import {
   neverSentDraft,
   PurchaseOrderDialog,
@@ -495,6 +496,27 @@ export default function PurchaseOrdersPage() {
     }
   }
 
+  /** Closing, reopening and "Close remaining" are for Super Admin, Admin, MD and Store Manager. */
+  const mayClose = canCloseShort(currentUser()?.role)
+  /** The lines "Close remaining" would close: still due and not already closed. */
+  const openBalance = (po: PurchaseOrder) => (po.lines ?? []).filter((l) => !l.shortClosed && Number(l.pendingQty) > 0)
+  const [closingRest, setClosingRest] = useState<PurchaseOrder | null>(null)
+  const closeRemaining = async (po: PurchaseOrder, reason: string) => {
+    setBusy(true)
+    setMessage(null)
+    setError(null)
+    try {
+      const res = await api.patch<{ message?: string }>(`/purchase/orders/${po.id}/short-close`, { reason })
+      setClosingRest(null)
+      await load()
+      if (res.message) setMessage(res.message)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not save that.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const act = async (po: PurchaseOrder, what: 'cancel') => {
     if (!confirm(`Cancel ${po.poNumber}?`)) return
     setBusy(true)
@@ -598,6 +620,20 @@ export default function PurchaseOrdersPage() {
         label: 'Goods receipt history',
         icon: <History size={15} />,
         onClick: () => setHistoryFor(po),
+      })
+    }
+
+    // Every balance still due, closed in one go (an order nothing arrived on is cancelled instead).
+    if (
+      mayClose &&
+      po.status === 'PARTIALLY_RECEIVED' &&
+      openBalance(po).length > 0
+    ) {
+      items.push({
+        key: 'close-remaining',
+        label: 'Close remaining',
+        icon: <Scissors size={15} />,
+        onClick: () => setClosingRest(po),
       })
     }
 
@@ -1380,6 +1416,7 @@ export default function PurchaseOrdersPage() {
                                               >
                                                 {shortCloseNoun(line.receivedQty)}
                                                 {line.id &&
+                                                  mayClose &&
                                                   (po.status === 'SENT' ||
                                                     po.status === 'PARTIALLY_RECEIVED') && (
                                                     <button
@@ -1409,7 +1446,7 @@ export default function PurchaseOrdersPage() {
                                                     than in a menu at the end of the row —
                                                     the decision is about this line's
                                                     balance and nothing else on the row. */}
-                                                  {line.id && (
+                                                  {line.id && mayClose && (
                                                     <button
                                                       type="button"
                                                       className="text-muted-foreground hover:text-foreground ml-1.5 underline underline-offset-2"
@@ -1582,6 +1619,7 @@ export default function PurchaseOrdersPage() {
           }
           danger={lineConfirm.type === 'close'}
           requireReason={lineConfirm.type === 'close'}
+          minLength={1}
           busy={busy}
           onCancel={() => setLineConfirm(null)}
           onConfirm={(reason) =>
@@ -1593,6 +1631,32 @@ export default function PurchaseOrdersPage() {
             )
           }
         />
+      )}
+
+      {/* Every balance still due on the order, closed with one reason. */}
+      {closingRest && (
+        <ReasonDialog
+          title={`Close what remains of ${closingRest.poNumber}?`}
+          description="These lines will stop counting as pending. What has already arrived is not touched, and each line can be reopened if the goods turn up after all."
+          confirmLabel="Close remaining"
+          danger
+          requireReason
+          minLength={1}
+          busy={busy}
+          onCancel={() => setClosingRest(null)}
+          onConfirm={(reason) => void closeRemaining(closingRest, reason)}
+        >
+          <ul className="border-border divide-border max-h-56 divide-y overflow-y-auto rounded-md border text-sm">
+            {openBalance(closingRest).map((l) => (
+              <li key={l.id ?? nameInWords(l.item)} className="flex items-start justify-between gap-3 px-3 py-1.5">
+                <span className="min-w-0 break-words">{nameInWords(l.item) ?? 'A line'}</span>
+                <span className="shrink-0 tabular-nums">
+                  {Number(l.pendingQty)} {l.item?.uom?.symbol ?? ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </ReasonDialog>
       )}
     </div>
   )

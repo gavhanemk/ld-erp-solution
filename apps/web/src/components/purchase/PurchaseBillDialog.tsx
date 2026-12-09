@@ -2286,9 +2286,10 @@ export function PurchaseBillDialog({
     }
   }
 
-  // Over-billing is shown but not blocked here — the API refuses it, and its
-  // message says exactly how much is left on which receipt. A rate mismatch
-  // does block, because the answer is a choice only a person can make.
+  // Billed beyond what arrived is booked as invoiced (9 Dec 2026): the box
+  // says how much is short, and the server raises a draft debit note for it
+  // (it refuses only a bill above both the order and what arrived). A rate
+  // mismatch still blocks, because the answer is a choice only a person can make.
   const overBilled = lines.filter((l) => l.pendingQty != null && pcsOf(l) > l.pendingQty + 1e-9)
   const rateDrift = lines.filter(
     (l) => l.orderedRate != null && Math.abs(num(l.unitPrice) - l.orderedRate) > 0.005
@@ -3092,14 +3093,20 @@ export function PurchaseBillDialog({
             {(overBilled.length > 0 || rateDrift.length > 0) && (
               <div className="flex items-start gap-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
                 <TriangleAlert size={16} className="warn-text mt-0.5 shrink-0" />
-                <div className="warn-text space-y-1 text-xs">
-                  {overBilled.map((l, i) => (
-                    <p key={`o${i}`}>
-                      {nameInWords(itemById.get(l.itemId)) ?? 'A line'}: the bill claims {Number(pcsOf(l).toFixed(3))} {itemById.get(l.itemId)?.uom?.symbol ?? ''} but
-                      only {l.pendingQty} is left to bill on {l.grnNumber ?? l.poNumber}. Saving this will be
-                      refused.
-                    </p>
-                  ))}
+                <div className="warn-text min-w-0 space-y-1 text-xs">
+                  {overBilled.map((l, i) => {
+                    const unit = itemById.get(l.itemId)?.uom?.symbol ?? ''
+                    const billed = Number(pcsOf(l).toFixed(3))
+                    const room = Number(l.pendingQty)
+                    const short = Number((billed - room).toFixed(3))
+                    return (
+                      <p key={`o${i}`} className="break-words">
+                        {nameInWords(itemById.get(l.itemId)) ?? 'A line'}: Billed {billed} {unit} · received {room} {unit}
+                        {l.grnNumber ? ` on ${l.grnNumber}` : ''} · short {short} {unit} — a debit note for {short} {unit} plus
+                        tax is raised in draft.
+                      </p>
+                    )
+                  })}
                 </div>
               </div>
             )}
