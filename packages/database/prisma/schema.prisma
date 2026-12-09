@@ -3057,6 +3057,14 @@ model PurchaseOrderLine {
   shortClosedAt    DateTime?
   shortClosedById  String?
   shortClosedBy    User?     @relation("PurchaseOrderLineShortClosedBy", fields: [shortClosedById], references: [id])
+  /// The document that closed it, when a document did rather than a person:
+  /// the shortage debit note a bill raised, or the receipt saved with "Close
+  /// the rest". Cancelling that document reopens the line. Null for a close
+  /// made by hand.
+  shortCloseNoteId String?
+  shortCloseNote   PurchaseNote? @relation("PoLineClosedByNote", fields: [shortCloseNoteId], references: [id], onDelete: SetNull)
+  shortCloseGrnId  String?
+  shortCloseGrn    GRN?          @relation("PoLineClosedByGrn", fields: [shortCloseGrnId], references: [id], onDelete: SetNull)
 
   grnLines  GRNLine[]
   billLines PurchaseInvoiceLine[]
@@ -3074,6 +3082,8 @@ model PurchaseOrderLine {
   @@index([mrLineId])
   @@index([enquiryLineId])
   @@index([sampleMaterialId])
+  @@index([shortCloseNoteId])
+  @@index([shortCloseGrnId])
   @@map("purchase_order_lines")
 }
 
@@ -3193,6 +3203,8 @@ model GRN {
   qcRecords     InwardQC[]
   attachments   GRNAttachment[]
   purchaseNotes PurchaseNote[]
+  /// Order lines this receipt closed with "Close the rest".
+  closedPoLines PurchaseOrderLine[] @relation("PoLineClosedByGrn")
 
   @@map("grn")
 }
@@ -7052,6 +7064,10 @@ model PurchaseNote {
   reason     PurchaseNoteReason
   /// Required when the reason is OTHER; a free remark otherwise.
   reasonNote String?
+  /// Raised by a bill itself for what it billed beyond what arrived. Goes
+  /// with that bill (cancelled with it, remade when it is edited) and keeps
+  /// its items and quantities. A shortage note raised by hand is false.
+  raisedForShortfall Boolean @default(false)
 
   /// Who raised it. Ours or theirs.
   issuedBy PurchaseAdjustmentIssuer @default(OUR_COMPANY)
@@ -7159,6 +7175,8 @@ model PurchaseNote {
 
   lines       PurchaseNoteLine[]
   attachments PurchaseNoteAttachment[]
+  /// Order lines this shortage note closed.
+  closedPoLines PurchaseOrderLine[] @relation("PoLineClosedByNote")
 
   /// A supplier's own document booked twice claims the same adjustment twice,
   /// which is the mistake the duplicate-bill guard exists for. Postgres treats
