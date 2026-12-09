@@ -19,6 +19,7 @@ import type { CustomerContext, CustomerOption } from './CustomerPanel'
 import { orderTotals } from './orderTotals'
 import { SaleCharges, chargeDraftsOf, chargesToPrice, chargesToSave, type SaleChargeDraft, type SaleChargeType } from './SaleCharges'
 import { SizeQtyGrid, type SizeOption } from './SizeQtyGrid'
+import { CustomerMasterDialog } from './CustomerMasterDialog'
 
 interface ItemOption {
   id: string
@@ -261,6 +262,10 @@ export function QuotationDialog({
   const [bomLoading, setBomLoading] = useState<string | null>(null)
   const [saved, setSaved] = useState<SavedQuote | null>(null)
   const [customerId, setCustomerId] = useState('')
+  // The Customer master's form over this one: a new customer, or the picked one's details changed.
+  const [customerForm, setCustomerForm] = useState<{ editId?: string; typed?: string } | null>(null)
+  // Bumped when the picked customer's details change, so their GST is read again.
+  const [customerVersion, setCustomerVersion] = useState(0)
   // The own brand the quotation (and the order it becomes) is under.
   const [brands, setBrands] = useState<OwnBrand[]>([])
   const [brandId, setBrandId] = useState('')
@@ -417,7 +422,7 @@ export function QuotationDialog({
     return () => {
       alive = false
     }
-  }, [open, customerId])
+  }, [open, customerId, customerVersion])
 
   const itemById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
   const chargeTypeById = useMemo(() => new Map(chargeTypes.map((c) => [c.id, c])), [chargeTypes])
@@ -753,8 +758,33 @@ export function QuotationDialog({
                   <Field label="Date" htmlFor="qt-date" required>
                     <input id="qt-date" type="date" className="form-input" value={quoteDate} onChange={(e) => setQuoteDate(e.target.value || today())} />
                   </Field>
-                  <Field label="Customer" icon={User} htmlFor="qt-customer" required className="sm:col-span-2">
-                    <SmartSelect id="qt-customer" className="form-input pl-9" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+                  <Field
+                    label="Customer"
+                    icon={User}
+                    htmlFor="qt-customer"
+                    required
+                    className="sm:col-span-2"
+                    help={
+                      customerId && can('masters', 'edit') ? (
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                          onClick={() => setCustomerForm({ editId: customerId })}
+                        >
+                          <Pencil size={11} /> Edit customer details
+                        </button>
+                      ) : undefined
+                    }
+                  >
+                    <SmartSelect
+                      id="qt-customer"
+                      className="form-input pl-9"
+                      value={customerId}
+                      onChange={(e) => setCustomerId(e.target.value)}
+                      // A customer not yet in Masters is added here, without leaving the quotation.
+                      createNoun="customer"
+                      onCreate={can('masters', 'create') ? (typed) => setCustomerForm({ typed }) : undefined}
+                    >
                       <option value="">Choose a customer</option>
                       {customers.map((c) => (
                         <option key={c.id} value={c.id} data-sub={c.billingCity ?? undefined}>
@@ -764,7 +794,7 @@ export function QuotationDialog({
                     </SmartSelect>
                   </Field>
                   <Field
-                    label="Brand"
+                    label="In house brand"
                     icon={Tag}
                     htmlFor="qt-brand"
                     required
@@ -788,7 +818,7 @@ export function QuotationDialog({
                         setBrandPicked(true)
                       }}
                     >
-                      {!brandId && <option value="">Choose the brand</option>}
+                      {!brandId && <option value="">Choose the in house brand</option>}
                       {brands.map((b) => (
                         <option key={b.id} value={b.id} data-sub={b.isDefault ? 'B2B and job work' : (b.code ?? undefined)}>
                           {b.name}
@@ -1033,6 +1063,19 @@ export function QuotationDialog({
                 <button type="button" className="btn-secondary mt-3 h-8 px-3 text-xs" onClick={() => setLines((ls) => [...ls, blank()])} data-grid-add aria-keyshortcuts="Alt+A" title="Add item row (Alt+A)">
                   <Plus size={14} /> Add item row
                 </button>
+                {customerForm && (
+                  <CustomerMasterDialog
+                    editId={customerForm.editId}
+                    typed={customerForm.typed}
+                    onClose={() => setCustomerForm(null)}
+                    onDone={(c) => {
+                      // Saved in Masters → Customers: in the list, picked, and their GST read again.
+                      setCustomers((list) => [...list.filter((x) => x.id !== c.id), c].sort((a, b) => a.name.localeCompare(b.name)))
+                      setCustomerId(c.id)
+                      setCustomerVersion((v) => v + 1)
+                    }}
+                  />
+                )}
                 {/* The full style form, the same as Masters → Styles, over
                   this quotation. Saved, the style is picked on the line that
                   asked for it; nothing typed here is lost. */}

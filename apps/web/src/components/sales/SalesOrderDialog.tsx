@@ -23,6 +23,7 @@ import {
   ShoppingBag,
   StickyNote,
   Tag,
+  Pencil,
   Trash2,
   User,
   UserRound,
@@ -52,6 +53,7 @@ import {
   type CustomerOption,
 } from './CustomerPanel'
 import { isAdminRole } from '@/lib/access'
+import { CustomerMasterDialog } from './CustomerMasterDialog'
 
 interface ItemOption {
   id: string
@@ -403,6 +405,10 @@ export function SalesOrderDialog({
   /** Job work: our own trims used on it covered by the job charge, or billed to the customer, as agreed. */
   const [ownBilling, setOwnBilling] = useState<'IN_JOB_CHARGE' | 'BILLED'>('IN_JOB_CHARGE')
   const [customerId, setCustomerId] = useState('')
+  // The Customer master's form over this one: a new customer, or the picked one's details changed.
+  const [customerForm, setCustomerForm] = useState<{ editId?: string; typed?: string } | null>(null)
+  // Bumped when the picked customer's details change, so their credit and GST are read again.
+  const [customerVersion, setCustomerVersion] = useState(0)
   // The own brand the order is made under, carried by everything made for it.
   const [brands, setBrands] = useState<OwnBrand[]>([])
   const [brandId, setBrandId] = useState('')
@@ -792,7 +798,7 @@ export function SalesOrderDialog({
     return () => {
       alive = false
     }
-  }, [open, customerId, placeOfSupply])
+  }, [open, customerId, placeOfSupply, customerVersion])
 
   const customer = customers.find((c) => c.id === customerId) ?? null
 
@@ -807,10 +813,11 @@ export function SalesOrderDialog({
     return { run: run && run.length ? (run as SizeOption[]) : null, fixed: !!styleRun, groupId }
   }
 
-  const pickCustomer = (id: string) => {
+  /** A customer picked — or `row`, one just added or changed in the Customer form, not yet in the list. */
+  const pickCustomer = (id: string, row?: CustomerOption) => {
     setCustomerId(id)
     setPlaceOfSupply('')
-    const c = customers.find((x) => x.id === id)
+    const c = row ?? customers.find((x) => x.id === id)
     if (!c) return
     if (!typeTouched) setIsJobWork(c.type === 'JOB_WORK')
     if (!addressTouched) setDeliveryAddress(deliveryAddressOf(c))
@@ -823,6 +830,17 @@ export function SalesOrderDialog({
       const pct = broker?.brokeragePercent ?? c.brokeragePercent
       setBrokerPct(pct != null ? String(Number(pct)) : '')
     }
+  }
+
+  /**
+   * A customer saved in the Customer form: into the list, and onto this order
+   * — a new one picked, a changed one's addresses and broker followed (unless
+   * changed here by hand) and their credit and GST read again.
+   */
+  const customerSaved = (c: CustomerOption) => {
+    setCustomers((list) => [...list.filter((x) => x.id !== c.id), c].sort((a, b) => a.name.localeCompare(b.name)))
+    pickCustomer(c.id, c)
+    setCustomerVersion((v) => v + 1)
   }
 
   const pickBroker = (id: string) => {
@@ -1674,7 +1692,24 @@ export function SalesOrderDialog({
                       onChange={(e) => setOrderDate(e.target.value || today())}
                     />
                   </Field>
-                  <Field label="Customer" icon={User} htmlFor="so-customer" required className="sm:col-span-2">
+                  <Field
+                    label="Customer"
+                    icon={User}
+                    htmlFor="so-customer"
+                    required
+                    className="sm:col-span-2"
+                    help={
+                      customerId && can('masters', 'edit') ? (
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                          onClick={() => setCustomerForm({ editId: customerId })}
+                        >
+                          <Pencil size={11} /> Edit customer details
+                        </button>
+                      ) : undefined
+                    }
+                  >
                     <SmartSelect
                       id="so-customer"
                       className="form-input pl-9"
@@ -1682,6 +1717,9 @@ export function SalesOrderDialog({
                       onChange={(e) => pickCustomer(e.target.value)}
                       disabled={amend}
                       title={amend ? 'The customer cannot change on an amendment' : undefined}
+                      // A customer not yet in Masters is added here, without leaving the order.
+                      createNoun="customer"
+                      onCreate={can('masters', 'create') && !amend ? (typed) => setCustomerForm({ typed }) : undefined}
                     >
                       <option value="">Choose a customer</option>
                       {customers.map((c) => (
@@ -1692,7 +1730,7 @@ export function SalesOrderDialog({
                     </SmartSelect>
                   </Field>
                   <Field
-                    label="Brand"
+                    label="In house brand"
                     icon={Tag}
                     htmlFor="so-brand"
                     required
@@ -1716,7 +1754,7 @@ export function SalesOrderDialog({
                         setBrandPicked(true)
                       }}
                     >
-                      {!brandId && <option value="">Choose the brand</option>}
+                      {!brandId && <option value="">Choose the in house brand</option>}
                       {brands.map((b) => (
                         <option key={b.id} value={b.id} data-sub={b.isDefault ? 'B2B and job work' : (b.code ?? undefined)}>
                           {b.name}
@@ -2367,6 +2405,14 @@ export function SalesOrderDialog({
             setReleaseAsk(null)
             void save(true, reason)
           }}
+        />
+      )}
+      {customerForm && (
+        <CustomerMasterDialog
+          editId={customerForm.editId}
+          typed={customerForm.typed}
+          onClose={() => setCustomerForm(null)}
+          onDone={customerSaved}
         />
       )}
     </div>,
