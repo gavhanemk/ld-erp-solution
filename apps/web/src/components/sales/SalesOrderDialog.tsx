@@ -10,7 +10,6 @@ import {
   FileText,
   Handshake,
   Hash,
-  Image as ImageIcon,
   Loader2,
   MapPin,
   Package,
@@ -1435,7 +1434,6 @@ export function SalesOrderDialog({
     const picked = row.filter((x) => x.line.itemId)
     const own = !!parent && !!ownRates[parent]
     const rowQty = row.reduce((s, x) => s + x.qty, 0)
-    const sketch = p.item?.imageUrl || style?.imageUrl || null
     return {
       category: (
         <SmartSelect
@@ -1750,19 +1748,6 @@ export function SalesOrderDialog({
           />
           Tax exempt
         </label>
-      ),
-      sketch: sketch ? (
-        <a href={sketch} target="_blank" rel="noreferrer" title="Open the sketch" className="shrink-0">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={sketch} alt="" className="border-border h-12 w-12 rounded-md border object-cover" />
-        </a>
-      ) : (
-        <div
-          className="border-border text-muted-foreground flex h-12 w-12 shrink-0 items-center justify-center rounded-md border border-dashed"
-          title="No sketch on the style or item yet"
-        >
-          <ImageIcon size={16} />
-        </div>
       ),
     }
   }
@@ -2301,7 +2286,6 @@ export function SalesOrderDialog({
                                         {f.bRate}
                                       </Mini>
                                       {f.exempt}
-                                      {f.sketch}
                                     </div>
                                   </div>
                                 </td>
@@ -2394,10 +2378,7 @@ export function SalesOrderDialog({
                               {isJobWork && <Mini label="GST %">{f.jobGst}</Mini>}
                               <Mini label="B-grade rate">{f.bRate}</Mini>
                             </div>
-                            <div className="flex items-center justify-between">
-                              {f.exempt}
-                              {f.sketch}
-                            </div>
+                            {f.exempt}
                           </>
                         )}
                         <div className="border-border flex items-center justify-between border-t pt-2 text-xs">
