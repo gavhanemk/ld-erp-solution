@@ -183,10 +183,18 @@ Both null for every existing row and for every manual close. Index each.
   - Cancelling the bill cancels its shortage note in the same step (a posted one
     is reversed the way a note cancel reverses it today) and so reopens the line.
     `refuseIfNoted` ignores the bill's own shortage note; other notes still block.
-  - Editing an unpaid bill whose shortage note is still a draft cancels that draft
-    and runs the shortfall logic again (new note, new close). If the shortage note
+  - Editing an unpaid bill whose shortage note is still a draft keeps that note
+    (and whatever accounts settled on it) when the corrected bill claims the same
+    shortfall on the same receipt lines at the same price; otherwise the draft is
+    removed and made again, and the answer names both notes. If the shortage note
     is posted, the edit is refused: "Cancel PB-… and book it again — DN-… is
-    cancelled with it."
+    cancelled with it." (Changed after the whole-branch review, 9 Dec 2026.)
+  - After any bill is booked, corrected, cancelled or deleted, an order line its
+    bills now cover in full is closed against the newest live shortage note on
+    it, and a line a note closed whose bills no longer cover the order reopens.
+    Shortfalls are netted against other bills' live notes, and the ceiling
+    (billed ≤ larger of ordered and received) is checked on every order line a
+    bill touches, so goods a cancelled note covered cannot be billed twice.
   - The note cannot be cancelled or deleted on its own while its bill still claims
     more than arrived (`NOTE_STILL_NEEDED`): "PB-… still bills 20 mtr more than
     arrived. Cancel the bill, or correct the receipt if the goods did arrive."
