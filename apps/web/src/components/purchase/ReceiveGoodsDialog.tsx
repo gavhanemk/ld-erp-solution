@@ -594,8 +594,8 @@ function OverNote({ extra, unit, wellOver }: { extra: number; unit: string; well
   // still due, so a part already received is not counted twice.
   return wellOver ? (
     <div className="warn-text mt-1 text-[11px] font-medium">
-      This is {qty} more than the order needs. Please check the quantity. If it is correct, write the
-      reason below.
+      This is {qty} more than the order needs. Please check the quantity. You can write the reason
+      below.
     </div>
   ) : (
     <div className="text-muted-foreground mt-1 text-[11px]">This is {qty} more than the order needs.</div>
@@ -1811,14 +1811,8 @@ export function ReceiveGoodsDialog({
       return setError('Enter the challan date, under Delivery Paperwork.')
     }
 
-    // Well past the order is usually a slipped zero. Nothing is refused for
-    // it — the store keeper only has to say it is real.
-    if (needsOverReason) {
-      document.getElementById('grn-over-reason')?.focus()
-      return setError(
-        'One line is much more than the order needs. Please check the quantity. If it is correct, write the reason in "Why more than ordered".'
-      )
-    }
+    // Well past the order is usually a slipped zero; the line's own note warns
+    // of it. Saying why is optional (owner, 9 Dec 2026), so nothing stops here.
     if (closingRest.length && closeRestReason.trim().length < 5) {
       document.getElementById('grn-close-rest-reason')?.focus()
       return setError('Say why the rest is not coming, in "Why the rest is not coming".')
@@ -2272,15 +2266,6 @@ export function ReceiveGoodsDialog({
     const taking = (entries[line.id] ?? []).reduce((sum, a) => sum + stockOf(line, a), 0)
     return taking > pending
   })
-  // A line far enough past its order that the reason stops being optional.
-  const wellOverOrder = (order?.lines ?? []).some((line) =>
-    wellPastOrder(
-      num(line.qty),
-      num(line.receivedQty),
-      (entries[line.id] ?? []).reduce((sum, a) => sum + stockOf(line, a), 0)
-    )
-  )
-  const needsOverReason = wellOverOrder && overReceiptReason.trim().length < 5
 
   const form = createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
@@ -2770,15 +2755,11 @@ export function ReceiveGoodsDialog({
                     <label className="block min-w-0">
                       <span className="form-label">
                         Why more than ordered{' '}
-                        {wellOverOrder ? (
-                          <span className="text-red-400">*</span>
-                        ) : (
-                          <span className="text-muted-foreground font-normal">(optional)</span>
-                        )}
+                        <span className="text-muted-foreground font-normal">(optional)</span>
                       </span>
                       <input
                         id="grn-over-reason"
-                        className={`form-input h-9 ${needsOverReason ? 'border-amber-500/70' : ''}`}
+                        className="form-input h-9"
                         value={overReceiptReason}
                         onChange={(e) => setOverReceiptReason(e.target.value)}
                         placeholder="e.g. supplier combined this with next month's delivery"

@@ -3193,13 +3193,6 @@ async function rejectedByPoLine(
   return new Map(sums.map((s) => [s.poLineId as string, Number(s._sum.rejectedQty ?? 0)]))
 }
 
-/**
- * How far past its order a line may be booked before the receipt has to say
- * why. The Receive goods form carries the same figure, so its warning and
- * this refusal agree — change both together.
- */
-const OVER_RECEIPT_ALLOWANCE = 0.1
-
 /** The one order line a receipt line is booking against. */
 interface BookablePoLine {
   id: string
@@ -3238,37 +3231,25 @@ interface GrnLineInput {
  * Shared between raising a receipt and correcting one already on the books —
  * both are "here is what this receipt now says", and the checks (a line still
  * on the order, and not closed short) apply exactly the same either way.
- * `already` is the order's own running total *excluding this receipt's own
- * current lines* — the caller works that out, because only it knows whether
- * there is a "this receipt" to exclude.
  *
  * **There is no limit on how much a receipt may book in.** A delivery can be
  * short or over by any amount and it is never refused: fabric comes in the
  * lengths the mill sends, and a lorry at the gate is not the place to argue
- * about it. An allowance of a few per cent was tried and removed — it only
- * taught the store keeper to type a number the scale did not show. The
- * order's own quantity is still what the bill is matched against, so nothing
- * is paid for twice.
+ * about it. The order's own quantity is still what the bill is matched
+ * against, so nothing is paid for twice.
  *
- * What it does ask for is a reason once a line runs well past its order —
- * more than `OVER_RECEIPT_ALLOWANCE` over. Without one, a slipped zero (500
- * keyed for 50) went into stock unquestioned and surfaced weeks later as a
- * stock count nobody could explain. Ordinary over-delivery stays free; only
- * the size of a typo has to be explained, and the explanation can be anything.
+ * "Why more than ordered" is optional however far over a line runs (owner,
+ * 9 Dec 2026). The Receive goods window still warns past 10% so a slipped
+ * zero (500 keyed for 50) is noticed, but it no longer stops the save.
  */
 function prepareGrnLines(
   poLines: Map<string, BookablePoLine>,
-  already: Map<string, number>,
   lines: GrnLineInput[],
-  overReason?: string | null,
   /** Set when correcting a receipt: its id and what it received on each order line before. */
   own?: { grnId: string; received: Map<string, number> }
 ) {
-  const bookingByPoLine = new Map<string, number>()
   const receivedHere = new Map<string, number>()
   for (const line of lines) {
-    const accepted = round3(round3(line.receivedQty) - round3(line.rejectedQty ?? 0))
-    bookingByPoLine.set(line.poLineId, round3((bookingByPoLine.get(line.poLineId) ?? 0) + accepted))
     receivedHere.set(line.poLineId, round3((receivedHere.get(line.poLineId) ?? 0) + round3(line.receivedQty)))
   }
   /*
@@ -3282,24 +3263,6 @@ function prepareGrnLines(
     (poLine.shortCloseGrnId === own.grnId ||
       !!poLine.shortCloseNoteId ||
       (receivedHere.get(poLineId) ?? 0) <= (own.received.get(poLineId) ?? 0) + 0.0005)
-
-  if ((overReason?.trim().length ?? 0) < 5) {
-    for (const [poLineId, booking] of bookingByPoLine) {
-      const poLine = poLines.get(poLineId)
-      const ordered = poLine ? Number(poLine.qty) : 0
-      if (!poLine || ordered <= 0) continue
-      const total = round3((already.get(poLineId) ?? 0) + booking)
-      if (total > round3(ordered * (1 + OVER_RECEIPT_ALLOWANCE))) {
-        throw new AppError(
-          `${itemInWords(poLine.item)}: ${total} received against ${ordered} ordered — more than ` +
-            `${OVER_RECEIPT_ALLOWANCE * 100}% over the order. Check the quantity; if it is right, ` +
-            `say why in "Why more than ordered".`,
-          400,
-          'OVER_RECEIPT_NEEDS_REASON'
-        )
-      }
-    }
-  }
 
   const prepared = lines.map((line) => {
     const poLine = poLines.get(line.poLineId)
@@ -3808,12 +3771,8 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
     }
 
     const poLines = new Map(po.lines.map((l) => [l.id, l]))
-    const already = await receivedByPoLine(
-      tx,
-      po.lines.map((l) => l.id)
-    )
 
-    const { prepared } = prepareGrnLines(poLines, already, data.lines, data.overReceiptReason)
+    const { prepared } = prepareGrnLines(poLines, data.lines)
 
     await assertWarehousesUsable(tx, [...new Set(prepared.map((p) => p.warehouseId))])
     await assertGrnSampleStores(tx, prepared)
@@ -4067,24 +4026,15 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 
     const poLines = new Map(po.lines.map((l) => [l.id, l]))
 
-    // This receipt's own old lines must not count against themselves when
-    // the new ones are checked against the order's balance — they are the
-    // thing being replaced, not a second delivery on top of it.
-    const already = await receivedByPoLine(
-      tx,
-      po.lines.map((l) => l.id)
-    )
+    // What this receipt booked on each order line before the correction, so a
+    // correction that adds nothing to a closed line is not taken as more goods.
     const ownReceived = new Map<string, number>()
     for (const line of before.lines) {
       if (!line.poLineId) continue
-      already.set(
-        line.poLineId,
-        round3((already.get(line.poLineId) ?? 0) - Number(line.receivedQty))
-      )
       ownReceived.set(line.poLineId, round3((ownReceived.get(line.poLineId) ?? 0) + Number(line.receivedQty)))
     }
 
-    const { prepared } = prepareGrnLines(poLines, already, data.lines, data.overReceiptReason, {
+    const { prepared } = prepareGrnLines(poLines, data.lines, {
       grnId: before.id,
       received: ownReceived,
     })

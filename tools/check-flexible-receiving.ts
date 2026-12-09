@@ -495,6 +495,13 @@ async function receivingSection() {
     check('correction up to 1,000 saves and names the note', okay(recount) && String(recount.body?.message ?? '').includes(s.note.noteNumber), recount.body)
   }
 
+  // "Why more than ordered" is optional (owner, 9 Dec 2026), however far over.
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const g = await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 1522 }])
+    check('a receipt 52% over the order saves without "Why more than ordered"', okay(g), g.body?.code ?? g.body?.message)
+  }
+
   // Late goods: reopen, receive the 20, then the note can go.
   {
     const s = await shortBill()
