@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Bar, BarChart, CartesianGrid, LabelList, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Bar, BarChart, CartesianGrid, LabelList, Legend, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { ChartTip, TONE, inr, markLabel } from '@/components/dashboard/DashKit'
 import type { HomeData, TrendPoint } from './types'
 
@@ -192,11 +192,43 @@ export function MadeVsTarget({ data }: { data: HomeData }) {
 
 /* ─────────────── 3. Money in vs money out ─────────────── */
 
+/**
+ * An axis in even, round steps (₹5 L, ₹10 L, ₹20 L…) with room above the
+ * tallest bar and below the deepest, so the values on them clear the dates.
+ */
+function evenScale(up: number, down: number) {
+  const span = Math.max(up, down) || 1
+  const rough = span / 3
+  const power = 10 ** Math.floor(Math.log10(rough))
+  const f = rough / power
+  const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * power
+  const top = up > 0 ? Math.ceil((up * 1.12) / step) * step : 0
+  const bottom = down > 0 ? -Math.ceil((down * 1.3) / step) * step : 0
+  const ticks: number[] = []
+  for (let v = bottom; v <= top + step / 2; v += step) ticks.push(Math.round(v))
+  return { top, bottom, ticks }
+}
+
+/** One of the three money figures over the chart, with a coloured edge. */
+function MoneyStat({ label, value, tone, foot }: { label: string; value: string; tone: string; foot: string }) {
+  return (
+    <div className="min-w-0 rounded-lg border border-border bg-secondary/30 px-3 py-2.5" style={{ borderLeftColor: tone, borderLeftWidth: 3 }}>
+      <p className="truncate text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">{label}</p>
+      <p className="mt-0.5 truncate text-lg font-semibold tabular-nums text-foreground">{value}</p>
+      <p className="truncate text-[11px] text-muted-foreground" title={foot}>
+        {foot}
+      </p>
+    </div>
+  )
+}
+
 export function MoneyInOut({ data }: { data: HomeData }) {
   const router = useRouter()
   const m = data.money
   if (!m) return null
-  const rows = data.trend.map((t) => ({ ...t, in: Number(t.collected ?? 0), out: Number(t.paid ?? 0) }))
+  // Money in stands above the line and money out hangs below it, so each bar reads as that week's flow.
+  const rows = data.trend.map((t) => ({ ...t, in: Number(t.collected ?? 0), out: -Number(t.paid ?? 0) }))
+  const scale = evenScale(Math.max(0, ...rows.map((r) => r.in)), Math.max(0, ...rows.map((r) => -r.out)))
   const cin = m.collected.value
   const cout = m.paid.value
   const net = cin - cout
@@ -208,26 +240,59 @@ export function MoneyInOut({ data }: { data: HomeData }) {
   if (!cin && !cout) return <NoData text="No money collected from customers and nothing paid to suppliers in this period." href="/sales/payments" action="Open Payments Received" />
   return (
     <>
-      <Takeaway tone={net < 0 ? 'text-rose-500' : 'text-emerald-500'}>
+      <Takeaway>
         Collected {inr(cin)}, paid {inr(cout)} —{' '}
-        {Math.abs(net) < 1 ? 'as much came in as went out.' : net > 0 ? `${inr(net)} more came in than went out.` : `${inr(-net)} more went out than came in.`}
+        <span className={net < 0 ? 'text-rose-500' : 'text-emerald-500'}>
+          {Math.abs(net) < 1 ? 'as much came in as went out.' : net > 0 ? `${inr(net)} more came in than went out.` : `${inr(-net)} more went out than came in.`}
+        </span>
       </Takeaway>
-      <ResponsiveContainer width="100%" height={240}>
-        <BarChart data={rows} margin={{ top: 18, right: 4, left: 0, bottom: 0 }} barGap={2}>
+      <div className="mb-4 grid grid-cols-3 gap-2">
+        <MoneyStat label="Money in" value={inr(cin)} tone={TONE.emerald} foot={`from customers · before ${inr(m.collected.previous)}`} />
+        <MoneyStat label="Money out" value={inr(cout)} tone={TONE.rose} foot={`to suppliers · before ${inr(m.paid.previous)}`} />
+        <MoneyStat
+          label="Net"
+          value={net > 0 ? `+${inr(net)}` : inr(net)}
+          tone={net < 0 ? TONE.rose : TONE.emerald}
+          foot={net < 0 ? 'more went out than came in' : 'more came in than went out'}
+        />
+      </div>
+      <ResponsiveContainer width="100%" height={250}>
+        <BarChart data={rows} stackOffset="sign" margin={{ top: 20, right: 8, left: 0, bottom: 6 }} maxBarSize={48}>
           <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
           <XAxis dataKey="label" tick={axis} tickLine={false} axisLine={false} interval="preserveStartEnd" />
-          <YAxis tick={axis} tickLine={false} axisLine={false} width={60} tickFormatter={(v) => axisInr(Number(v))} />
+          {/* Room above the tallest bar and below the deepest, so their values clear the dates. */}
+          <YAxis
+            tick={axis}
+            tickLine={false}
+            axisLine={false}
+            width={60}
+            tickFormatter={(v) => axisInr(Number(v))}
+            domain={[scale.bottom, scale.top]}
+            ticks={scale.ticks}
+          />
+          <ReferenceLine y={0} stroke="hsl(var(--muted-foreground))" strokeOpacity={0.6} />
           <Tooltip content={<ChartTip />} cursor={{ fill: 'hsl(var(--secondary))', opacity: 0.5 }} />
-          <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11 }} />
-          <Bar name="Collected" dataKey="in" fill={TONE.emerald} radius={[3, 3, 0, 0]} isAnimationActive={false} cursor="pointer" onClick={(d: { key?: string }) => d.key && open('in', d.key)}>
+          <Bar name="Money in" dataKey="in" stackId="flow" fill={TONE.emerald} radius={[4, 4, 0, 0]} isAnimationActive={false} cursor="pointer" onClick={(d: { key?: string }) => d.key && open('in', d.key)}>
             <LabelList dataKey="in" content={markLabel(TONE.emerald, inr)} />
           </Bar>
-          <Bar name="Paid" dataKey="out" fill={TONE.rose} radius={[3, 3, 0, 0]} isAnimationActive={false} cursor="pointer" onClick={(d: { key?: string }) => d.key && open('out', d.key)}>
-            <LabelList dataKey="out" content={markLabel(TONE.rose, inr)} />
+          <Bar name="Money out" dataKey="out" stackId="flow" fill={TONE.rose} radius={[4, 4, 0, 0]} isAnimationActive={false} cursor="pointer" onClick={(d: { key?: string }) => d.key && open('out', d.key)}>
+            <LabelList dataKey="out" content={markLabel(TONE.rose, inr, { below: true })} />
           </Bar>
         </BarChart>
       </ResponsiveContainer>
-      <p className="mt-1 text-[11px] text-muted-foreground">Each bar a {bucketWord(data.period.bucket)} · click a bar for its receipts or payments</p>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+        <span className="flex items-center gap-3">
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm" style={{ background: TONE.emerald }} />
+            Money in (above the line)
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm" style={{ background: TONE.rose }} />
+            Money out (below)
+          </span>
+        </span>
+        <span>Each bar a {bucketWord(data.period.bucket)} · click a bar for its receipts or payments</span>
+      </div>
     </>
   )
 }

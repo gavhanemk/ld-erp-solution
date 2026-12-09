@@ -10,7 +10,7 @@ import { api, ApiError } from '@/lib/api'
 import { DashCard, TONE, inr } from '@/components/dashboard/DashKit'
 import { ApprovalsPanel, LiveFeed, useApprovals } from './HomePanels'
 import { MadeVsTarget, MoneyInOut, OrdersInOut } from './HomeBars'
-import type { Check, HomeData, Partner } from './types'
+import type { Ageing, Check, HomeData, Partner } from './types'
 import { itemShade } from '@/lib/items'
 
 /**
@@ -151,6 +151,101 @@ function MiniTable({
             </tr>
           </tfoot>
         )}
+      </table>
+    </div>
+  )
+}
+
+const AGE_LABEL: Record<string, string> = {
+  notDue: 'Not yet due',
+  d30: '1 – 30 days',
+  d60: '31 – 60 days',
+  d90: '61 – 90 days',
+  older: 'Over 90 days',
+}
+
+/**
+ * What customers owe us and what we owe suppliers, side by side, by how far
+ * past the due date: an amount and how many invoices or bills in each, the
+ * overdue part on its own line, then the total.
+ */
+function OutstandingTable({ receivable, payable }: { receivable: Ageing; payable: Ageing }) {
+  if (!receivable.total && !payable.total)
+    return <p className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">Nothing outstanding — every invoice and bill is settled.</p>
+  const pick = (a: Ageing, key: string) => a.buckets.find((b) => b.key === key) ?? { key, label: key, value: 0, count: 0 }
+  const keys = receivable.buckets.map((b) => b.key)
+  const overdue = (a: Ageing) => {
+    const late = a.buckets.filter((b) => b.key !== 'notDue')
+    return { value: late.reduce((t, b) => t + b.value, 0), count: late.reduce((t, b) => t + b.count, 0) }
+  }
+  const amount = (v: number, late = false) =>
+    v ? <span className={`tabular-nums ${late ? 'text-rose-500' : 'text-foreground'}`}>{inr(v)}</span> : <span className="text-muted-foreground">—</span>
+  const count = (n: number) => (n ? <span className="tabular-nums text-muted-foreground">{n.toLocaleString('en-IN')}</span> : <span className="text-muted-foreground">—</span>)
+  const th = 'border-b border-border px-3 py-2 font-semibold'
+  const td = 'border-b border-border/60 px-3 py-2'
+  const rOver = overdue(receivable)
+  const pOver = overdue(payable)
+  const totalCount = (a: Ageing) => a.buckets.reduce((t, b) => t + b.count, 0)
+  return (
+    <div className="overflow-x-auto rounded-lg border border-border">
+      <table className="w-full min-w-[440px] border-separate border-spacing-0 text-[13px]">
+        <thead className="bg-secondary/70 text-[10.5px] uppercase tracking-wider text-muted-foreground">
+          <tr>
+            <th rowSpan={2} className={`${th} border-r text-left align-bottom`}>
+              Past due date
+            </th>
+            <th colSpan={2} className="border-b border-r border-border px-3 pb-1.5 pt-2 text-center font-semibold">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full" style={{ background: TONE.emerald }} />
+                Customers owe us
+              </span>
+            </th>
+            <th colSpan={2} className="border-b border-border px-3 pb-1.5 pt-2 text-center font-semibold">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full" style={{ background: TONE.rose }} />
+                We owe suppliers
+              </span>
+            </th>
+          </tr>
+          <tr>
+            <th className={`${th} text-right`}>Amount</th>
+            <th className={`${th} border-r text-right`}>Invoices</th>
+            <th className={`${th} text-right`}>Amount</th>
+            <th className={`${th} text-right`}>Bills</th>
+          </tr>
+        </thead>
+        <tbody>
+          {keys.map((key) => {
+            const r = pick(receivable, key)
+            const p = pick(payable, key)
+            const late = key !== 'notDue'
+            return (
+              <tr key={key} className="transition-colors hover:bg-secondary/40">
+                <td className={`${td} border-r border-r-border text-foreground`}>{AGE_LABEL[key] ?? r.label}</td>
+                <td className={`${td} text-right`}>{amount(r.value, late)}</td>
+                <td className={`${td} border-r border-r-border text-right`}>{count(r.count)}</td>
+                <td className={`${td} text-right`}>{amount(p.value, late)}</td>
+                <td className={`${td} text-right`}>{count(p.count)}</td>
+              </tr>
+            )
+          })}
+          <tr className="bg-rose-500/5 font-medium">
+            <td className={`${td} border-r border-r-border text-rose-500`}>Overdue</td>
+            <td className={`${td} text-right`}>{amount(rOver.value, true)}</td>
+            <td className={`${td} border-r border-r-border text-right`}>{count(rOver.count)}</td>
+            <td className={`${td} text-right`}>{amount(pOver.value, true)}</td>
+            <td className={`${td} text-right`}>{count(pOver.count)}</td>
+          </tr>
+        </tbody>
+        <tfoot>
+          <tr className="bg-secondary/50 font-semibold text-foreground">
+            <td className="border-r border-border px-3 py-2">Total outstanding</td>
+            <td className="px-3 py-2 text-right tabular-nums">{inr(receivable.total)}</td>
+            <td className="border-r border-border px-3 py-2 text-right tabular-nums">{totalCount(receivable).toLocaleString('en-IN')}</td>
+            <td className="px-3 py-2 text-right tabular-nums">{inr(payable.total)}</td>
+            <td className="px-3 py-2 text-right tabular-nums">{totalCount(payable).toLocaleString('en-IN')}</td>
+          </tr>
+        </tfoot>
       </table>
     </div>
   )
@@ -737,59 +832,39 @@ export function HomeDashboard() {
             </DashCard>
           )}
           {m && (
-            <DashCard icon={Scale} title="Who owes whom" hint="Outstanding today, by how late it is" href="/reports/supplier-outstanding" hrefLabel="Supplier outstanding">
-              <MiniTable
-                heads={[{ label: 'Age' }, { label: 'We owe suppliers', right: true }, { label: 'Customers owe us', right: true }]}
-                rows={m.receivable.buckets.map((b, i) => {
-                  const pay = m.payable.buckets.find((x) => x.key === b.key) ?? m.payable.buckets[i]
-                  const overdue = b.key !== 'notDue'
-                  const cell = (v: number, n: number) =>
-                    v ? (
-                      <span className={overdue ? 'text-rose-500' : 'text-foreground'}>
-                        {inr(v)} <span className="text-[11px] text-muted-foreground">· {n}</span>
-                      </span>
-                    ) : (
-                      <span className="text-muted-foreground">—</span>
-                    )
-                  return [b.label, cell(pay?.value ?? 0, pay?.count ?? 0), cell(b.value, b.count)]
-                })}
-                total={['Total', inr(m.payable.total), inr(m.receivable.total)]}
-                empty="Nobody owes anybody anything."
-              />
-              <div className="mt-3 grid grid-cols-2 gap-3 border-t border-border/60 pt-3 text-xs">
-                <div>
-                  <p className="text-muted-foreground">Due this week — we pay</p>
-                  <p className="text-base font-semibold tabular-nums text-foreground">{inr(m.payable.dueWeek)}</p>
+            <DashCard icon={Scale} title="Outstanding — to collect and to pay" hint="Unpaid customer invoices and supplier bills as of today, by how far past their due date">
+              <OutstandingTable receivable={m.receivable} payable={m.payable} />
+              <div className="mt-3 grid grid-cols-3 gap-2">
+                <div className="min-w-0 rounded-lg border border-border bg-secondary/30 px-3 py-2">
+                  <p className="truncate text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">To collect this week</p>
+                  <p className="mt-0.5 truncate text-base font-semibold tabular-nums text-foreground">{inr(m.receivable.dueWeek)}</p>
                 </div>
-                <div>
-                  <p className="text-muted-foreground">Due this week — we collect</p>
-                  <p className="text-base font-semibold tabular-nums text-foreground">{inr(m.receivable.dueWeek)}</p>
+                <div className="min-w-0 rounded-lg border border-border bg-secondary/30 px-3 py-2">
+                  <p className="truncate text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">To pay this week</p>
+                  <p className="mt-0.5 truncate text-base font-semibold tabular-nums text-foreground">{inr(m.payable.dueWeek)}</p>
+                </div>
+                <div className="min-w-0 rounded-lg border border-border bg-secondary/30 px-3 py-2">
+                  <p className="truncate text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">Net position</p>
+                  <p className={`mt-0.5 truncate text-base font-semibold tabular-nums ${m.receivable.total >= m.payable.total ? 'text-emerald-500' : 'text-rose-500'}`}>
+                    {m.receivable.total >= m.payable.total ? '+' : ''}
+                    {inr(m.receivable.total - m.payable.total)}
+                  </p>
                 </div>
               </div>
-              <p className="mt-2 text-[11px] text-muted-foreground">Figures are amounts · the small number is how many bills</p>
+              <p className="mt-2 text-[11px] text-muted-foreground">
+                {m.receivable.total >= m.payable.total
+                  ? `Customers owe us ${inr(m.receivable.total - m.payable.total)} more than we owe suppliers.`
+                  : `We owe suppliers ${inr(m.payable.total - m.receivable.total)} more than customers owe us.`}{' '}
+                <Link href="/sales/payments" className="text-primary hover:underline">
+                  Customer outstanding
+                </Link>{' '}
+                ·{' '}
+                <Link href="/reports/supplier-outstanding" className="text-primary hover:underline">
+                  Supplier outstanding
+                </Link>
+              </p>
             </DashCard>
           )}
-        </div>
-
-        {/* ── Waiting for a signature, and what just happened ── */}
-        <div className="grid gap-5 xl:grid-cols-3">
-          <div id="approvals" className="scroll-mt-4 xl:col-span-2">
-            <DashCard
-              className="h-full"
-              icon={FileCheck2}
-              title="Waiting for approval"
-              hint={
-                approvals.approvals
-                  ? `${plural(approvals.approvals.length, 'document')} waiting · approve here, or open the document first`
-                  : 'Purchase orders, sales orders and requisitions waiting for a sign-off'
-              }
-            >
-              <ApprovalsPanel {...approvals} />
-            </DashCard>
-          </div>
-          <DashCard icon={History} title="Latest entries" hint="The latest entries across the system">
-            <LiveFeed feed={data.activity.feed} />
-          </DashCard>
         </div>
 
         {/* ── Partners and the floor ── */}
@@ -881,6 +956,27 @@ export function HomeDashboard() {
             </DashCard>
           </div>
         )}
+
+        {/* ── Waiting for a signature, and what just happened ── */}
+        <div className="grid gap-5 xl:grid-cols-3">
+          <div id="approvals" className="scroll-mt-4 xl:col-span-2">
+            <DashCard
+              className="h-full"
+              icon={FileCheck2}
+              title="Waiting for approval"
+              hint={
+                approvals.approvals
+                  ? `${plural(approvals.approvals.length, 'document')} waiting · approve here, or open the document first`
+                  : 'Purchase orders, sales orders and requisitions waiting for a sign-off'
+              }
+            >
+              <ApprovalsPanel {...approvals} />
+            </DashCard>
+          </div>
+          <DashCard icon={History} title="Latest entries" hint="The latest entries across the system">
+            <LiveFeed feed={data.activity.feed} />
+          </DashCard>
+        </div>
       </div>
     </div>
   )
