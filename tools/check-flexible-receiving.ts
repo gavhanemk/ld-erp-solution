@@ -409,6 +409,88 @@ async function noteSection() {
   }
 }
 
+/** A correction of a receipt with the same lines and a new vehicle number; `qty` overrides each line's received. */
+async function correctGrn(grnId: string, poId: string, qty?: number) {
+  const ls = await grnLines(grnId)
+  return call('PATCH', `/purchase/grn/${grnId}`, {
+    challanNo: `ZZ-${stamp}`,
+    challanDate: today,
+    vehicleNo: 'MH01ZZ1234',
+    editReason: 'ZZTEST vehicle number',
+    lines: ls.map((l) => ({ poLineId: l.poLineId, warehouseId: l.warehouseId, receivedQty: qty ?? Number(l.receivedQty), inStockUnit: true })),
+    ...(qty ? { overReceiptReason: 'ZZTEST recount' } : {}),
+  })
+}
+
+async function receivingSection() {
+  await loginAs('Store Manager')
+  await loginAs('Other')
+  const reason = 'Supplier has closed this lot'
+
+  // Close the rest while receiving.
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const g = await asUser('Store Manager', () => receive(o.poId, [{ poLineId: o.lineIds[0], qty: 980 }], { closeRest: [o.lineIds[0]], closeRestReason: reason }))
+    const l = await poLine(o.lineIds[0])
+    const po = await prisma.purchaseOrder.findUniqueOrThrow({ where: { id: o.poId } })
+    check('Store Manager receives 980 with closeRest → line closed, linked, PO COMPLETED', okay(g) && l.shortClosed && l.shortCloseGrnId === g.body?.data?.id && po.status === 'COMPLETED', { g: g.body, l, status: po.status })
+
+    const fixed = await correctGrn(g.body.data.id, o.poId)
+    check('correcting a GRN on a line it closed itself is allowed', okay(fixed), fixed.body)
+
+    const cancel = await call('PATCH', `/purchase/grn/${g.body.data.id}/cancel`, { reason: 'ZZTEST wrong receipt' })
+    const after = await poLine(o.lineIds[0])
+    check('cancel that GRN → line reopens, pending 1,000', okay(cancel) && !after.shortClosed && after.shortCloseGrnId === null && near(Number(after.pendingQty), 1000), { cancel: cancel.body, after })
+  }
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const g = await asUser('Store Manager', () => receive(o.poId, [{ poLineId: o.lineIds[0], qty: 980 }], { closeRest: [o.lineIds[0]], closeRestReason: reason }))
+    const del = await call('DELETE', `/purchase/grn/${g.body?.data?.id}`)
+    const after = await poLine(o.lineIds[0])
+    check('delete that GRN → line reopens', okay(del) && !after.shortClosed && near(Number(after.pendingQty), 1000), { del: del.body, after })
+  }
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const byOther = await asUser('Other', () => receive(o.poId, [{ poLineId: o.lineIds[0], qty: 980 }], { closeRest: [o.lineIds[0]], closeRestReason: reason }))
+    check('Other role with closeRest → 403 CLOSE_SHORT_ROLE', byOther.status === 403 && byOther.body?.code === 'CLOSE_SHORT_ROLE', byOther)
+    const o2 = await makeOrder([{ qty: 1000, rate: 100 }])
+    const noReason = await asUser('Store Manager', () => receive(o2.poId, [{ poLineId: o2.lineIds[0], qty: 980 }], { closeRest: [o2.lineIds[0]] }))
+    check('closeRest without reason → 400 asking why', noReason.status === 400 && /why the rest is not coming/i.test(JSON.stringify(noReason.body)), noReason)
+  }
+  {
+    const o = await makeOrder([{ qty: 50, rate: 10 }, { qty: 1000, rate: 100 }])
+    const g = await asUser('Store Manager', () =>
+      receive(o.poId, [{ poLineId: o.lineIds[0], qty: 50 }, { poLineId: o.lineIds[1], qty: 980 }], { closeRest: o.lineIds, closeRestReason: reason })
+    )
+    const [full, short] = [await poLine(o.lineIds[0]), await poLine(o.lineIds[1])]
+    check('closeRest on a line received in full → skipped, no error', okay(g) && !full.shortClosed && short.shortClosed, { g: g.body?.code, full: full.shortClosed, short: short.shortClosed })
+  }
+
+  // A receipt behind a bill that claims more than it.
+  {
+    const s = await shortBill()
+    const fixed = await correctGrn(s.gl.grnId, s.o.poId)
+    check('980 received, 1,000 billed with a live note: vehicle number correction allowed', okay(fixed), fixed.body)
+
+    const view = await call('GET', `/purchase/orders/${s.o.poId}?view=receiving`)
+    const claims = view.body?.data?.lines?.[0]?.shortClaims
+    check('receiving view shows shortClaims for a line with a live note', Array.isArray(claims) && claims.length === 1 && claims[0].noteNumber === s.note.noteNumber && near(claims[0].qty, 20), claims)
+
+    const recount = await correctGrn(s.gl.grnId, s.o.poId, 1000)
+    check('correction up to 1,000 saves and names the note', okay(recount) && String(recount.body?.message ?? '').includes(s.note.noteNumber), recount.body)
+  }
+
+  // Late goods: reopen, receive the 20, then the note can go.
+  {
+    const s = await shortBill()
+    const reopen = await asUser('Store Manager', () => call('PATCH', `/purchase/orders/${s.o.poId}/lines/${s.poLineId}/reopen`, {}))
+    check('reopen of a note-closed line names the note', okay(reopen) && String(reopen.body?.message ?? '').includes(s.note.noteNumber), reopen.body)
+    const late = await receive(s.o.poId, [{ poLineId: s.poLineId, qty: 20 }])
+    const cancel = await call('POST', `/purchase/notes/${s.note.id}/cancel`, { reason: 'Goods came' })
+    check('late goods: reopen, receive 20, note cancel now allowed', okay(late) && okay(cancel), { late: late.body?.code, cancel: cancel.body })
+  }
+}
+
 async function main() {
   const email = process.env.E2E_EMAIL
   const password = process.env.E2E_PASSWORD
@@ -423,6 +505,7 @@ async function main() {
   if (runs('roles')) await rolesSection()
   if (runs('bill')) await billSection()
   if (runs('note')) await noteSection()
+  if (runs('receiving')) await receivingSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1

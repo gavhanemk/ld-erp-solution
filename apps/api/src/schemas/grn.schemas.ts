@@ -214,8 +214,24 @@ export const createGrnSchema = z
   .object({
     poId: z.string().min(1, 'Pick the purchase order these goods came against'),
     ...grnFields,
+    /*
+     * "Close the rest": order lines whose balance after this receipt is not
+     * coming. Super Admin, Admin, MD and Store Manager only (checked on the
+     * server); one reason for all of them.
+     */
+    closeRest: z.array(z.string().min(1)).max(500).optional(),
+    closeRestReason: z.string().trim().max(500).optional().nullable(),
   })
   .superRefine(refineGrnFields)
+  .superRefine((data, ctx) => {
+    if (data.closeRest?.length && (data.closeRestReason?.trim().length ?? 0) < 5) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['closeRestReason'],
+        message: 'Say why the rest is not coming — one line is enough',
+      })
+    }
+  })
 
 /**
  * Correcting a receipt already on the books — quantities included.

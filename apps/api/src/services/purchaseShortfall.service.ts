@@ -418,3 +418,51 @@ export async function removeOwnDraftShortageNote(tx: Prisma.TransactionClient, b
   await releaseDocumentNumber(tx, DOC_RULES[note.docType].series, note.noteNumber)
   return note.noteNumber
 }
+
+/** Live shortage-note lines (a bill's own, not cancelled), with the receipt line and order line their bill line points at. */
+async function liveShortageLines(tx: Prisma.TransactionClient, where: Prisma.PurchaseNoteLineWhereInput) {
+  return tx.purchaseNoteLine.findMany({
+    where: { ...where, note: { raisedForShortfall: true, status: { not: 'CANCELLED' } } },
+    select: {
+      qty: true,
+      note: { select: { noteNumber: true } },
+      billLine: { select: { grnLineId: true, grnLine: { select: { poLineId: true } } } },
+    },
+  })
+}
+
+/**
+ * What live shortage notes claim back on each receipt line (through the bill
+ * line that billed it). A correction of that receipt only has to hold up what
+ * the bill claims less this.
+ */
+export async function liveShortfallByGrnLine(tx: Prisma.TransactionClient, grnLineIds: string[]): Promise<Map<string, number>> {
+  if (!grnLineIds.length) return new Map()
+  const rows = await liveShortageLines(tx, { billLine: { grnLineId: { in: grnLineIds } } })
+  const out = new Map<string, number>()
+  for (const r of rows) {
+    const id = r.billLine?.grnLineId
+    if (id) out.set(id, round3((out.get(id) ?? 0) + Number(r.qty)))
+  }
+  return out
+}
+
+/** Live shortage claims on each order line: which note, and how much it claims back. */
+export async function liveShortClaimsByPoLine(
+  tx: Prisma.TransactionClient,
+  poLineIds: string[]
+): Promise<Map<string, Array<{ noteNumber: string; qty: number }>>> {
+  if (!poLineIds.length) return new Map()
+  const rows = await liveShortageLines(tx, { billLine: { grnLine: { poLineId: { in: poLineIds } } } })
+  const out = new Map<string, Array<{ noteNumber: string; qty: number }>>()
+  for (const r of rows) {
+    const id = r.billLine?.grnLine?.poLineId
+    if (!id) continue
+    const list = out.get(id) ?? []
+    const same = list.find((c) => c.noteNumber === r.note.noteNumber)
+    if (same) same.qty = round3(same.qty + Number(r.qty))
+    else list.push({ noteNumber: r.note.noteNumber, qty: round3(Number(r.qty)) })
+    out.set(id, list)
+  }
+  return out
+}

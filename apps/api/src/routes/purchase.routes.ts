@@ -14,9 +14,12 @@ import {
   cancelOwnShortageNote,
   closeLinesBilledInFull,
   findBillShortfalls,
+  liveShortClaimsByPoLine,
+  liveShortfallByGrnLine,
   raiseShortageNote,
   removeOwnDraftShortageNote,
   reopenedInWords,
+  reopenLinesClosedBy,
 } from '../services/purchaseShortfall.service'
 import { isAdmin, requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
@@ -1168,7 +1171,17 @@ router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) =>
     include: req.query.view === 'receiving' ? poReceivingInclude : poInclude,
   })
   if (!po || po.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
-  res.json({ success: true, data: req.query.view === 'receiving' ? await withPackDefaults(po) : po })
+  if (req.query.view !== 'receiving') {
+    res.json({ success: true, data: po })
+    return
+  }
+  // Receiving shows, on each line, what a shortage note still claims back on it.
+  const withPacks = await withPackDefaults(po)
+  const claims = await liveShortClaimsByPoLine(prisma, po.lines.map((l) => l.id))
+  res.json({
+    success: true,
+    data: { ...withPacks, lines: withPacks.lines.map((l) => ({ ...l, shortClaims: claims.get(l.id) ?? [] })) },
+  })
 })
 
 /**
@@ -3193,6 +3206,9 @@ interface BookablePoLine {
   uomId?: string | null
   uomFactor?: Prisma.Decimal | number | string
   shortClosed: boolean
+  /** The receipt or shortage note that closed it, when a document did. */
+  shortCloseGrnId?: string | null
+  shortCloseNoteId?: string | null
   /** With its design and colour, so a refusal names which of two same-name fabrics. */
   item: { name: string; designNo?: string | null; color?: string | null; styleId?: string | null }
   /** Set when the line buys for a sample: it is received into a sample store only. */
@@ -3240,13 +3256,28 @@ function prepareGrnLines(
   poLines: Map<string, BookablePoLine>,
   already: Map<string, number>,
   lines: GrnLineInput[],
-  overReason?: string | null
+  overReason?: string | null,
+  /** Set when correcting a receipt: its id and what it received on each order line before. */
+  own?: { grnId: string; received: Map<string, number> }
 ) {
   const bookingByPoLine = new Map<string, number>()
+  const receivedHere = new Map<string, number>()
   for (const line of lines) {
     const accepted = round3(round3(line.receivedQty) - round3(line.rejectedQty ?? 0))
     bookingByPoLine.set(line.poLineId, round3((bookingByPoLine.get(line.poLineId) ?? 0) + accepted))
+    receivedHere.set(line.poLineId, round3((receivedHere.get(line.poLineId) ?? 0) + round3(line.receivedQty)))
   }
+  /*
+   * A closed line takes no more goods. A correction of a receipt is not more
+   * goods when the receipt closed that line itself, when a shortage note
+   * closed it (the correction is saying those goods did arrive), or when it
+   * does not raise what the receipt booked on that line.
+   */
+  const closedButCorrectable = (poLineId: string, poLine: BookablePoLine) =>
+    !!own &&
+    (poLine.shortCloseGrnId === own.grnId ||
+      !!poLine.shortCloseNoteId ||
+      (receivedHere.get(poLineId) ?? 0) <= (own.received.get(poLineId) ?? 0) + 0.0005)
 
   if ((overReason?.trim().length ?? 0) < 5) {
     for (const [poLineId, booking] of bookingByPoLine) {
@@ -3276,7 +3307,7 @@ function prepareGrnLines(
       )
     }
 
-    if (poLine.shortClosed) {
+    if (poLine.shortClosed && !closedButCorrectable(line.poLineId, poLine)) {
       throw new AppError(
         `${itemInWords(poLine.item)} was closed short — reopen that line on the order before receiving more against it.`,
         400,
@@ -3728,6 +3759,9 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
   // pcs); never half a box. From here on every quantity is in pieces.
   if (data.lines) data.lines = await grnLinesToStock(prisma, data.lines)
   const when = data.grnDate ?? new Date()
+  // "Close the rest" is for the four closing roles only.
+  if (data.closeRest?.length) assertMayCloseShort(req)
+  let closedRest = 0
 
   const grn = await prisma.$transaction(async (tx) => {
     const po = await tx.purchaseOrder.findUnique({
@@ -3900,6 +3934,30 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
 
     await syncOrderFromReceipts(tx, po.id)
 
+    // "Close the rest": what is still due on those lines is not coming. A
+    // line with nothing left (or not on this order) is skipped; cancelling
+    // this receipt reopens what it closed.
+    if (data.closeRest?.length) {
+      const toClose = await tx.purchaseOrderLine.findMany({
+        where: { id: { in: data.closeRest }, poId: po.id, shortClosed: false, pendingQty: { gt: 0 } },
+        select: { id: true },
+      })
+      if (toClose.length) {
+        await tx.purchaseOrderLine.updateMany({
+          where: { id: { in: toClose.map((l) => l.id) } },
+          data: {
+            shortClosed: true,
+            shortCloseReason: data.closeRestReason!.trim(),
+            shortClosedAt: new Date(),
+            shortClosedById: req.user!.id,
+            shortCloseGrnId: created.id,
+          },
+        })
+        closedRest = toClose.length
+        await syncOrderFromReceipts(tx, po.id)
+      }
+    }
+
     return tx.gRN.findUniqueOrThrow({ where: { id: created.id }, include: grnInclude })
   })
 
@@ -3920,7 +3978,9 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
     message:
       (rejected > 0
         ? `${grn.grnNumber} saved. ${rejected} was rejected and has not gone into stock.`
-        : `${grn.grnNumber} saved and the stock is in.`) + stickersNote(made.count),
+        : `${grn.grnNumber} saved and the stock is in.`) +
+      (closedRest ? ` The rest of ${closedRest === 1 ? 'one line is' : `${closedRest} lines are`} closed — not coming.` : '') +
+      stickersNote(made.count),
     data: grn,
     made,
   })
@@ -3944,6 +4004,7 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
   // pcs); never half a box. From here on every quantity is in pieces.
   if (data.lines) data.lines = await grnLinesToStock(prisma, data.lines)
   const when = data.grnDate ?? new Date()
+  let claimNote = ''
 
   const grn = await prisma.$transaction(async (tx) => {
     await lockRow(tx, 'grn', req.params.id)
@@ -4009,15 +4070,20 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       tx,
       po.lines.map((l) => l.id)
     )
+    const ownReceived = new Map<string, number>()
     for (const line of before.lines) {
       if (!line.poLineId) continue
       already.set(
         line.poLineId,
         round3((already.get(line.poLineId) ?? 0) - Number(line.receivedQty))
       )
+      ownReceived.set(line.poLineId, round3((ownReceived.get(line.poLineId) ?? 0) + Number(line.receivedQty)))
     }
 
-    const { prepared } = prepareGrnLines(poLines, already, data.lines, data.overReceiptReason)
+    const { prepared } = prepareGrnLines(poLines, already, data.lines, data.overReceiptReason, {
+      grnId: before.id,
+      received: ownReceived,
+    })
 
     // Cutting a line down takes stock back out: only what of it has not
     // already been issued or sent on can come back.
@@ -4151,11 +4217,14 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       tx,
       before.lines.map((l) => l.id)
     )
+    // What a bill claims beyond the goods is already claimed back on its shortage
+    // note, so the receipt only has to hold up the rest.
+    const claimedBack = await liveShortfallByGrnLine(tx, before.lines.map((l) => l.id))
 
     for (const line of before.lines) {
       const claim = billed.get(line.id)
       const notedQty = noted.get(line.id) ?? 0
-      const claimedQty = Math.max(claim?.qty ?? 0, notedQty)
+      const claimedQty = Math.max(round3((claim?.qty ?? 0) - (claimedBack.get(line.id) ?? 0)), notedQty)
       if (claimedQty <= 0) continue
 
       const match = pairs.find((pair) => pair.old?.id === line.id)
@@ -4313,6 +4382,18 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
     await repackGrnStickers(tx, before, repacked, req.user?.id ?? null)
     await assertPoolsHold(tx, sampleRequests, `Correcting ${before.grnNumber}`)
 
+    // More counted in on a line a shortage note claims back: those may be the
+    // very goods, so the answer names the note (nothing is undone for them).
+    const raised = [...new Set(data.lines.map((l) => l.poLineId))].filter((id) => {
+      const now = round3(data.lines.filter((l) => l.poLineId === id).reduce((s, l) => s + Number(l.receivedQty), 0))
+      return now > (ownReceived.get(id) ?? 0) + 0.0005
+    })
+    const claims = await liveShortClaimsByPoLine(tx, raised)
+    claimNote = [...claims.values()]
+      .flat()
+      .map((c) => ` ${c.noteNumber} claims ${c.qty} of this — cancel it if these are those goods.`)
+      .join('')
+
     return tx.gRN.findUniqueOrThrow({ where: { id: before.id }, include: grnInclude })
   })
 
@@ -4326,7 +4407,7 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 
   // And any it is now short of, made the usual way.
   const made = await autoStickers({ sourceType: 'GRN', sourceId: grn.id }, req.user?.id ?? null)
-  res.json({ success: true, message: `${grn.grnNumber} corrected.${stickersNote(made.count)}`, data: grn, made })
+  res.json({ success: true, message: `${grn.grnNumber} corrected.${claimNote}${stickersNote(made.count)}`, data: grn, made })
 })
 
 /**
@@ -4389,6 +4470,10 @@ router.delete('/grn/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
         })
       }
     }
+
+    // Lines it closed with "Close the rest" are waited for again (the delete
+    // would only blank the link and leave them closed).
+    await reopenLinesClosedBy(tx, { grnId: grn.id })
 
     try {
       await tx.gRN.delete({ where: { id: grn.id } })
@@ -4582,6 +4667,7 @@ router.patch(
   requirePermission(MODULE, 'edit'),
   async (req: AuthRequest, res) => {
     const { reason } = cancelGrnSchema.parse(req.body ?? {})
+    let reopened: Awaited<ReturnType<typeof reopenLinesClosedBy>> = []
 
     const after = await prisma.$transaction(async (tx) => {
       await lockRow(tx, 'grn', req.params.id)
@@ -4638,6 +4724,8 @@ router.patch(
         include: grnInclude,
       })
 
+      // Lines it closed with "Close the rest" are waited for again.
+      reopened = await reopenLinesClosedBy(tx, { grnId: before.id })
       await syncOrderFromReceipts(tx, before.poId)
       await assertPoolsHold(tx, sampleRequests, `Cancelling ${before.grnNumber}`)
 
@@ -4654,7 +4742,7 @@ router.patch(
 
     res.json({
       success: true,
-      message: `${after.grnNumber} cancelled and the stock taken back out.`,
+      message: `${after.grnNumber} cancelled and the stock taken back out.${reopenedInWords(reopened)}`,
       data: after,
     })
   }
