@@ -2008,10 +2008,8 @@ router.patch(
 )
 
 const shortCloseSchema = z.object({
-  reason: z
-    .string()
-    .min(5, 'Say why the rest of this line is not coming — one line is enough')
-    .max(500),
+  // Required, any length (owner, 9 Dec 2026).
+  reason: z.string().trim().min(1, 'Write the reason for closing').max(500),
 })
 
 /** Closing short, closing what remains, and reopening are for four roles only (see CLOSE_SHORT_ROLES). */

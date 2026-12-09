@@ -106,7 +106,7 @@ export function ReasonDialog({
             />
             {tried && tooShort && (
               <span className="mt-1.5 block text-xs text-red-400" role="alert">
-                Write a reason of at least {minLength} letters.
+                {minLength <= 1 ? 'Write the reason.' : `Write a reason of at least ${minLength} letters.`}
               </span>
             )}
           </label>

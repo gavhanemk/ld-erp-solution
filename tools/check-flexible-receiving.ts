@@ -469,8 +469,15 @@ async function receivingSection() {
     const byOther = await asUser('Other', () => receive(o.poId, [{ poLineId: o.lineIds[0], qty: 980 }], { closeRest: [o.lineIds[0]], closeRestReason: reason }))
     check('Other role with closeRest → 403 CLOSE_SHORT_ROLE', byOther.status === 403 && byOther.body?.code === 'CLOSE_SHORT_ROLE', byOther)
     const o2 = await makeOrder([{ qty: 1000, rate: 100 }])
-    const noReason = await asUser('Store Manager', () => receive(o2.poId, [{ poLineId: o2.lineIds[0], qty: 980 }], { closeRest: [o2.lineIds[0]] }))
-    check('closeRest without reason → 400 asking why', noReason.status === 400 && /why the rest is not coming/i.test(JSON.stringify(noReason.body)), noReason)
+    const noReason = await asUser('Store Manager', () => receive(o2.poId, [{ poLineId: o2.lineIds[0], qty: 980 }], { closeRest: [o2.lineIds[0]], closeRestReason: '   ' }))
+    check('closing the balance with a blank reason → 400 asking for the reason', noReason.status === 400 && /reason for closing/i.test(JSON.stringify(noReason.body)), noReason)
+    // Required, but any length (owner, 9 Dec 2026).
+    const short = await asUser('Store Manager', () => receive(o2.poId, [{ poLineId: o2.lineIds[0], qty: 980 }], { closeRest: [o2.lineIds[0]], closeRestReason: 'x' }))
+    check('closing the balance with a one-letter reason is accepted', okay(short) && (await poLine(o2.lineIds[0])).shortClosed, short.body?.code ?? short.body?.message)
+    const o3 = await makeOrder([{ qty: 1000, rate: 100 }])
+    await receive(o3.poId, [{ poLineId: o3.lineIds[0], qty: 980 }])
+    const lineClose = await asUser('Store Manager', () => call('PATCH', `/purchase/orders/${o3.poId}/lines/${o3.lineIds[0]}/short-close`, { reason: 'ok' }))
+    check('close short with a two-letter reason is accepted', okay(lineClose), lineClose.body?.code ?? lineClose.body?.message)
   }
   {
     const o = await makeOrder([{ qty: 50, rate: 10 }, { qty: 1000, rate: 100 }])

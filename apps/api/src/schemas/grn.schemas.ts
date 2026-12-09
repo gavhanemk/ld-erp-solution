@@ -224,11 +224,12 @@ export const createGrnSchema = z
   })
   .superRefine(refineGrnFields)
   .superRefine((data, ctx) => {
-    if (data.closeRest?.length && (data.closeRestReason?.trim().length ?? 0) < 5) {
+    // Required, any length (owner, 9 Dec 2026).
+    if (data.closeRest?.length && !data.closeRestReason?.trim()) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['closeRestReason'],
-        message: 'Say why the rest is not coming — one line is enough',
+        message: 'Write the reason for closing the balance',
       })
     }
   })

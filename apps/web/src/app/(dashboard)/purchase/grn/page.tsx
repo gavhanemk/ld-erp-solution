@@ -2764,6 +2764,7 @@ export default function GoodsReceiptPage() {
           }
           danger={lineConfirm.type === 'close'}
           requireReason={lineConfirm.type === 'close'}
+          minLength={1}
           busy={busy === lineConfirm.line.id}
           onCancel={() => setLineConfirm(null)}
           onConfirm={(reason) =>

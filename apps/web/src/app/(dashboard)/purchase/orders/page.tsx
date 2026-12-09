@@ -1619,6 +1619,7 @@ export default function PurchaseOrdersPage() {
           }
           danger={lineConfirm.type === 'close'}
           requireReason={lineConfirm.type === 'close'}
+          minLength={1}
           busy={busy}
           onCancel={() => setLineConfirm(null)}
           onConfirm={(reason) =>
@@ -1640,6 +1641,7 @@ export default function PurchaseOrdersPage() {
           confirmLabel="Close remaining"
           danger
           requireReason
+          minLength={1}
           busy={busy}
           onCancel={() => setClosingRest(null)}
           onConfirm={(reason) => void closeRemaining(closingRest, reason)}

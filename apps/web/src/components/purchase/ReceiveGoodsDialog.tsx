@@ -539,26 +539,8 @@ function ReceivedIn({ line, alloc, disabled, onChange }: { line: OrderLine; allo
   )
 }
 
-/**
- * Under a line: any shortage debit note that still claims part of it back,
- * and — for Super Admin, Admin, MD and Store Manager — "Close the rest" when
- * this receipt leaves it short. Unticked to start: a first lot of 300 of 1,000
- * is a part delivery, not a shortfall (owner, 9 Dec 2026).
- */
-function RestAndClaims({
-  line,
-  unit,
-  remaining,
-  closeRest,
-  onCloseRest,
-}: {
-  line: OrderLine
-  unit: string
-  /** What the line would still be owed after this receipt. */
-  remaining: number
-  closeRest: boolean
-  onCloseRest?: (lineId: string, on: boolean) => void
-}) {
+/** Under a line: any shortage debit note that still claims part of it back. */
+function ShortClaims({ line, unit }: { line: OrderLine; unit: string }) {
   return (
     <>
       {(line.shortClaims ?? []).map((c) => (
@@ -567,19 +549,6 @@ function RestAndClaims({
           note after saving.
         </div>
       ))}
-      {onCloseRest && !line.shortClosed && remaining > 0.0005 && (
-        <label className="text-foreground mt-1.5 flex cursor-pointer items-start gap-1.5 text-[11px]">
-          <input
-            type="checkbox"
-            className="mt-0.5 shrink-0"
-            checked={closeRest}
-            onChange={(e) => onCloseRest(line.id, e.target.checked)}
-          />
-          <span className="min-w-0 break-words">
-            Close the rest — {Number(remaining.toFixed(3))} {unit} not coming
-          </span>
-        </label>
-      )}
     </>
   )
 }
@@ -684,8 +653,6 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
   setAlloc,
   addAlloc,
   removeAlloc,
-  closeRest,
-  onCloseRest,
 }: {
   line: OrderLine
   allocs: Alloc[]
@@ -693,9 +660,6 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
   setAlloc: (lineId: string, key: string, patch: Partial<Alloc>) => void
   addAlloc: (lineId: string) => void
   removeAlloc: (lineId: string, key: string) => void
-  closeRest: boolean
-  /** Undefined for anyone outside the four closing roles, and while correcting a receipt. */
-  onCloseRest?: (lineId: string, on: boolean) => void
 }) {
   const ordered = num(line.qty)
   const already = num(line.receivedQty)
@@ -763,10 +727,7 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
                       expected
                     </div>
                   )}
-                  {lineAccepted > 0 && (
-                    <RestAndClaims line={line} unit={unit} remaining={pending - lineAccepted} closeRest={closeRest} onCloseRest={onCloseRest} />
-                  )}
-                  {lineAccepted <= 0 && <RestAndClaims line={line} unit={unit} remaining={0} closeRest={false} />}
+                  <ShortClaims line={line} unit={unit} />
                 </td>
                 <td rowSpan={allocs.length} className="text-right align-top text-sm tabular-nums">
                   {ordered} {unit}
@@ -881,8 +842,6 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
   setAlloc,
   addAlloc,
   removeAlloc,
-  closeRest,
-  onCloseRest,
 }: {
   line: OrderLine
   allocs: Alloc[]
@@ -890,9 +849,6 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
   setAlloc: (lineId: string, key: string, patch: Partial<Alloc>) => void
   addAlloc: (lineId: string) => void
   removeAlloc: (lineId: string, key: string) => void
-  closeRest: boolean
-  /** Undefined for anyone outside the four closing roles, and while correcting a receipt. */
-  onCloseRest?: (lineId: string, on: boolean) => void
 }) {
   const ordered = num(line.qty)
   const already = num(line.receivedQty)
@@ -945,13 +901,7 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
           {line.shortClosedBy ? ` by ${line.shortClosedBy.name}` : ''} — no more expected
         </div>
       )}
-      <RestAndClaims
-        line={line}
-        unit={unit}
-        remaining={lineAccepted > 0 ? pending - lineAccepted : 0}
-        closeRest={closeRest}
-        onCloseRest={lineAccepted > 0 ? onCloseRest : undefined}
-      />
+      <ShortClaims line={line} unit={unit} />
 
       <div className="border-border/70 mt-2 grid grid-cols-3 gap-2 border-t pt-2">
         <div>
@@ -1700,14 +1650,21 @@ export function ReceiveGoodsDialog({
       return next
     })
   const canFillAsOrdered = !editing && (order?.lines ?? []).some((line) => !line.shortClosed && num(line.qty) - num(line.receivedQty) > 0 && (entries[line.id] ?? []).every((a) => String(a.received).trim() === ''))
-  /** Ticked "Close the rest" lines this receipt still leaves short — what is sent, and what needs the reason. */
-  const closingRest = mayCloseRest
-    ? (order?.lines ?? []).filter((line) => {
-        if (!closeRest.has(line.id) || line.shortClosed) return false
+  /**
+   * The lines this receipt leaves short — something arrived, less than is
+   * still due — each with its balance. Offered to the four closing roles on a
+   * new receipt, in the "Less than ordered arrived" section under the lines.
+   */
+  const shortLines = mayCloseRest
+    ? (order?.lines ?? []).flatMap((line) => {
+        if (line.shortClosed) return []
         const taking = (entries[line.id] ?? []).reduce((sum, a) => sum + stockOf(line, a), 0)
-        return taking > 0 && num(line.qty) - num(line.receivedQty) - taking > 0.0005
+        const balance = num(line.qty) - num(line.receivedQty) - taking
+        return taking > 0 && balance > 0.0005 ? [{ line, balance: Number(balance.toFixed(3)) }] : []
       })
     : []
+  /** Of those, the ones ticked "Close balance" — what is sent, and what needs the reason. */
+  const closingRest = shortLines.filter((s) => closeRest.has(s.line.id)).map((s) => s.line)
 
   const setField = (patch: Partial<Delivery>) => setDelivery((prev) => ({ ...prev, ...patch }))
 
@@ -1813,9 +1770,9 @@ export function ReceiveGoodsDialog({
 
     // Well past the order is usually a slipped zero; the line's own note warns
     // of it. Saying why is optional (owner, 9 Dec 2026), so nothing stops here.
-    if (closingRest.length && closeRestReason.trim().length < 5) {
+    if (closingRest.length && !closeRestReason.trim()) {
       document.getElementById('grn-close-rest-reason')?.focus()
-      return setError('Say why the rest is not coming, in "Why the rest is not coming".')
+      return setError('Write the reason for closing the balance.')
     }
 
     /*
@@ -2718,8 +2675,6 @@ export function ReceiveGoodsDialog({
                         setAlloc={setAlloc}
                         addAlloc={addAlloc}
                         removeAlloc={removeAlloc}
-                        closeRest={closeRest.has(line.id)}
-                        onCloseRest={mayCloseRest ? toggleCloseRest : undefined}
                       />
                     ))}
                   </tbody>
@@ -2740,47 +2695,90 @@ export function ReceiveGoodsDialog({
                     setAlloc={setAlloc}
                     addAlloc={addAlloc}
                     removeAlloc={removeAlloc}
-                    closeRest={closeRest.has(line.id)}
-                    onCloseRest={mayCloseRest ? toggleCloseRest : undefined}
                   />
                 ))}
               </div>
 
-              {/* The reasons the lines above ask for, right under them: more
-                than ordered, and the rest not coming. Side by side when both
-                are asked for, one under the other on a phone. */}
-              {(booksOverOrder || closingRest.length > 0) && (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {booksOverOrder && (
-                    <label className="block min-w-0">
-                      <span className="form-label">
-                        Why more than ordered{' '}
-                        <span className="text-muted-foreground font-normal">(optional)</span>
-                      </span>
-                      <input
-                        id="grn-over-reason"
-                        className="form-input h-9"
-                        value={overReceiptReason}
-                        onChange={(e) => setOverReceiptReason(e.target.value)}
-                        placeholder="e.g. supplier combined this with next month's delivery"
-                      />
-                    </label>
-                  )}
+              {/* Why more than ordered, right under the lines it is about. */}
+              {booksOverOrder && (
+                <label className="block sm:max-w-[50%]">
+                  <span className="form-label">
+                    Why more than ordered{' '}
+                    <span className="text-muted-foreground font-normal">(optional)</span>
+                  </span>
+                  <input
+                    id="grn-over-reason"
+                    className="form-input h-9"
+                    value={overReceiptReason}
+                    onChange={(e) => setOverReceiptReason(e.target.value)}
+                    placeholder="e.g. supplier combined this with next month's delivery"
+                  />
+                </label>
+              )}
+
+              {/* A short delivery, said once and plainly: which lines, how much is
+                still to come, a tick to close it, and why (owner, 9 Dec 2026). */}
+              {shortLines.length > 0 && (
+                <section aria-label="Less than ordered arrived" className="border-border rounded-lg border">
+                  <div className="border-border border-b px-3 py-2">
+                    <h4 className="text-foreground text-sm font-semibold">Less than ordered arrived</h4>
+                    <p className="text-muted-foreground mt-0.5 text-xs">
+                      If the balance will not come, tick it to close it. The order will stop waiting for it.
+                    </p>
+                  </div>
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wider">
+                        <th className="px-3 py-1.5 text-left">Item</th>
+                        <th className="px-3 py-1.5 text-right">Balance</th>
+                        <th className="w-28 px-3 py-1.5 text-center">Close balance</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {shortLines.map(({ line, balance }) => {
+                        const unit = line.item.uom?.symbol ?? ''
+                        return (
+                          <tr key={line.id} className="border-border border-t">
+                            <td className="min-w-0 break-words px-3 py-2">
+                              <span className="text-foreground">{line.item.name}</span>
+                              {itemShade(line.item) && (
+                                <span className="text-muted-foreground block text-[11px]">{itemShade(line.item)}</span>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
+                              {balance} {unit}
+                            </td>
+                            <td className="px-3 py-2 text-center">
+                              <input
+                                type="checkbox"
+                                className="h-4 w-4 cursor-pointer"
+                                aria-label={`Close the balance of ${balance} ${unit} for ${line.item.name}`}
+                                checked={closeRest.has(line.id)}
+                                onChange={(e) => toggleCloseRest(line.id, e.target.checked)}
+                              />
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
                   {closingRest.length > 0 && (
-                    <label className="block min-w-0">
-                      <span className="form-label">
-                        Why the rest is not coming <span className="text-red-400">*</span>
-                      </span>
-                      <input
-                        id="grn-close-rest-reason"
-                        className="form-input h-9"
-                        value={closeRestReason}
-                        onChange={(e) => setCloseRestReason(e.target.value)}
-                        placeholder="e.g. supplier has closed this lot"
-                      />
-                    </label>
+                    <div className="border-border border-t px-3 py-2.5">
+                      <label className="block">
+                        <span className="form-label">
+                          Reason for closing <span className="text-red-400">*</span>
+                        </span>
+                        <input
+                          id="grn-close-rest-reason"
+                          className="form-input h-9"
+                          value={closeRestReason}
+                          onChange={(e) => setCloseRestReason(e.target.value)}
+                          placeholder="e.g. supplier has no more stock"
+                        />
+                      </label>
+                    </div>
                   )}
-                </div>
+                </section>
               )}
 
               {/* Note and attachments, side by side — neither is more than a
