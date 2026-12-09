@@ -820,14 +820,11 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
       else {
         under = await fgParentFor(style)
         if (!under) {
-          const own = m.items.filter((i) => i.styleId === style.id && !i.parentItemId)
-          const old = own.find((i) => low(i.color) === low(colorName ?? color))
+          // A colour made one item per colour before colours were variants keeps its own item;
+          // another colour makes the style's one item, as New Item does beside those old items.
+          const old = m.items.find((i) => i.styleId === style.id && !i.parentItemId && low(i.color) === low(colorName ?? color))
           if (old) existing = old
-          else if (own.length) {
-            problems.push(
-              `${style.code}'s finished goods were made one item per colour (${own.map((i) => i.code).join(', ')}), before colours were variants. Add ${color} on Edit Item of ${own[0].code} in Masters → Items, then import its stock.`,
-            )
-          } else fgNew = style
+          else fgNew = style
         }
       }
     }
