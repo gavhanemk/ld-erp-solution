@@ -590,13 +590,15 @@ function wellPastOrder(ordered: number, already: number, taking: number): boolea
 
 function OverNote({ extra, unit, wellOver }: { extra: number; unit: string; wellOver: boolean }) {
   const qty = `${Number(extra.toFixed(3))} ${unit}`.trim()
+  // Everyday words for the store (9 Dec 2026): "the order needs" is what is
+  // still due, so a part already received is not counted twice.
   return wellOver ? (
     <div className="warn-text mt-1 text-[11px] font-medium">
-      {qty} more than is still due — over {OVER_RECEIPT_ALLOWANCE * 100}% past the order. Check the
-      quantity.
+      This is {qty} more than the order needs. Please check the quantity. If it is correct, write the
+      reason below.
     </div>
   ) : (
-    <div className="text-muted-foreground mt-1 text-[11px]">{qty} more than is still due.</div>
+    <div className="text-muted-foreground mt-1 text-[11px]">This is {qty} more than the order needs.</div>
   )
 }
 
@@ -1814,7 +1816,7 @@ export function ReceiveGoodsDialog({
     if (needsOverReason) {
       document.getElementById('grn-over-reason')?.focus()
       return setError(
-        `A line is more than ${OVER_RECEIPT_ALLOWANCE * 100}% over its order. Check the quantity; if it is right, say why in "Why more than ordered".`
+        'One line is much more than the order needs. Please check the quantity. If it is correct, write the reason in "Why more than ordered".'
       )
     }
     if (closingRest.length && closeRestReason.trim().length < 5) {
