@@ -2349,26 +2349,6 @@ export function ReceiveGoodsDialog({
             </div>
           )}
 
-          {booksOverOrder && (
-            <label className="block">
-              <span className="form-label">
-                Why more than ordered{' '}
-                {wellOverOrder ? (
-                  <span className="text-red-400">*</span>
-                ) : (
-                  <span className="text-muted-foreground font-normal">(optional)</span>
-                )}
-              </span>
-              <input
-                id="grn-over-reason"
-                className={`form-input h-9 ${needsOverReason ? 'border-amber-500/70' : ''}`}
-                value={overReceiptReason}
-                onChange={(e) => setOverReceiptReason(e.target.value)}
-                placeholder="e.g. supplier combined this with next month's delivery"
-              />
-            </label>
-          )}
-
           {editing && (
             <label className="block">
               <span className="form-label">Why this receipt is being corrected (required)</span>
@@ -2779,20 +2759,45 @@ export function ReceiveGoodsDialog({
                 ))}
               </div>
 
-              {/* Right under the lines whose "Close the rest" asked for it. */}
-              {closingRest.length > 0 && (
-                <label className="block">
-                  <span className="form-label">
-                    Why the rest is not coming <span className="text-red-400">*</span>
-                  </span>
-                  <input
-                    id="grn-close-rest-reason"
-                    className="form-input h-9"
-                    value={closeRestReason}
-                    onChange={(e) => setCloseRestReason(e.target.value)}
-                    placeholder="e.g. supplier has closed this lot"
-                  />
-                </label>
+              {/* The reasons the lines above ask for, right under them: more
+                than ordered, and the rest not coming. Side by side when both
+                are asked for, one under the other on a phone. */}
+              {(booksOverOrder || closingRest.length > 0) && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {booksOverOrder && (
+                    <label className="block min-w-0">
+                      <span className="form-label">
+                        Why more than ordered{' '}
+                        {wellOverOrder ? (
+                          <span className="text-red-400">*</span>
+                        ) : (
+                          <span className="text-muted-foreground font-normal">(optional)</span>
+                        )}
+                      </span>
+                      <input
+                        id="grn-over-reason"
+                        className={`form-input h-9 ${needsOverReason ? 'border-amber-500/70' : ''}`}
+                        value={overReceiptReason}
+                        onChange={(e) => setOverReceiptReason(e.target.value)}
+                        placeholder="e.g. supplier combined this with next month's delivery"
+                      />
+                    </label>
+                  )}
+                  {closingRest.length > 0 && (
+                    <label className="block min-w-0">
+                      <span className="form-label">
+                        Why the rest is not coming <span className="text-red-400">*</span>
+                      </span>
+                      <input
+                        id="grn-close-rest-reason"
+                        className="form-input h-9"
+                        value={closeRestReason}
+                        onChange={(e) => setCloseRestReason(e.target.value)}
+                        placeholder="e.g. supplier has closed this lot"
+                      />
+                    </label>
+                  )}
+                </div>
               )}
 
               {/* Note and attachments, side by side — neither is more than a
