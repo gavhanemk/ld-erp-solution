@@ -112,6 +112,11 @@ logic" (their benchmark is the SAB ERP they used before).
 
 Both null for every existing row and for every manual close. Index each.
 
+`purchase_notes`:
+- `raisedForShortfall Boolean @default(false)` — marks the shortage note a bill
+  raised by itself, so it can go with its bill and be locked; a shortage note a
+  person raises by hand stays `false` and behaves as today.
+
 ### Roles (server and screen)
 
 - One constant, `CLOSE_SHORT_ROLES = ['Super Admin', 'Admin', 'MD', 'Store Manager']`,
