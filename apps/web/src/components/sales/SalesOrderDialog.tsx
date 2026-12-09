@@ -115,6 +115,8 @@ interface HsnOption {
 
 interface BrokerOption {
   id: string
+  /** SELF is the master's record for a direct sale. */
+  code?: string | null
   name: string
   brokeragePercent: string | number | null
 }
@@ -2063,11 +2065,15 @@ export function SalesOrderDialog({
                       onCreate={can('masters', 'create') ? (typed) => setBrokerForm({ typed }) : undefined}
                     >
                       <option value="">Direct (no broker)</option>
-                      {brokers.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
+                      {/* The master's SELF record is a direct sale too: "Direct (no broker)" says it once (9 Dec 2026).
+                        Still shown where an order or its customer already names it. */}
+                      {brokers
+                        .filter((b) => (b.code ?? '').trim().toUpperCase() !== 'SELF' || b.id === brokerId)
+                        .map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
                     </SmartSelect>
                   </Field>
                   <Field label="Brokerage %" htmlFor="so-brokerage">
