@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client'
-import { nextDocumentNumber } from './docNumber'
+import { nextDocumentNumber, peekDocumentNumber } from './docNumber'
 import { numbersInUse } from './numberSeries'
 
 /**
@@ -44,6 +44,17 @@ export async function nextBrandDocumentNumber(
 ): Promise<string> {
   const prefix = await brandDocPrefix(tx, brandId)
   return nextDocumentNumber(tx, docType, documentDate, prefix ? { prefix } : {})
+}
+
+/** The number the next brand-numbered document will take, as a preview: nothing is taken (lib/docNumber). */
+export async function peekBrandDocumentNumber(
+  tx: Prisma.TransactionClient,
+  docType: string,
+  brandId: string | null | undefined,
+  documentDate: Date = new Date(),
+): Promise<string | null> {
+  const prefix = await brandDocPrefix(tx, brandId)
+  return peekDocumentNumber(tx, docType, documentDate, prefix ? { prefix } : {})
 }
 
 /** The number with another prefix: everything before the first separator is swapped. */

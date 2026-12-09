@@ -1031,6 +1031,19 @@ const transporterFields = z.object({
 export const createTransporterSchema = transporterFields
 export const updateTransporterSchema = transporterFields.partial()
 
+/** A salesperson (9 Dec 2026): who takes an order, picked on a quotation and sales order. */
+const salespersonFields = z.object({
+  // Left out on a new record: the server makes one up (SP-001).
+  code: code.optional(),
+  name,
+  phone,
+  email,
+  notes: optionalText,
+  isActive,
+})
+export const createSalespersonSchema = salespersonFields
+export const updateSalespersonSchema = salespersonFields.partial()
+
 const brokerFields = z.object({
   // Left out on a new record: the server makes one up. Still validated when
   // somebody does supply one, so an imported code cannot be malformed.
