@@ -29,6 +29,7 @@ import {
   type Paginated,
   type Single,
 } from '@/lib/api'
+import { canCloseShort } from '@/lib/access'
 import { amountInWords } from '@ld-erp/shared'
 import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
 import {
@@ -115,6 +116,8 @@ interface OrderLine {
   uom?: { id: string; symbol: string; decimalPlaces?: number } | null
   /** Set once the balance of this line has been written off as not coming. */
   shortClosed?: boolean
+  /** Shortage debit notes that still claim part of this line back (the receiving view lists them). */
+  shortClaims?: Array<{ noteNumber: string; qty: number }>
   shortCloseReason?: string | null
   shortClosedBy?: { id: string; name: string } | null
   /**
@@ -536,6 +539,51 @@ function ReceivedIn({ line, alloc, disabled, onChange }: { line: OrderLine; allo
   )
 }
 
+/**
+ * Under a line: any shortage debit note that still claims part of it back,
+ * and — for Super Admin, Admin, MD and Store Manager — "Close the rest" when
+ * this receipt leaves it short. Unticked to start: a first lot of 300 of 1,000
+ * is a part delivery, not a shortfall (owner, 9 Dec 2026).
+ */
+function RestAndClaims({
+  line,
+  unit,
+  remaining,
+  closeRest,
+  onCloseRest,
+}: {
+  line: OrderLine
+  unit: string
+  /** What the line would still be owed after this receipt. */
+  remaining: number
+  closeRest: boolean
+  onCloseRest?: (lineId: string, on: boolean) => void
+}) {
+  return (
+    <>
+      {(line.shortClaims ?? []).map((c) => (
+        <div key={c.noteNumber} className="mt-1 break-words text-[11px] text-amber-400">
+          {c.noteNumber} claims {Number(c.qty.toFixed(3))} {unit} of this back — if these are those goods, cancel that
+          note after saving.
+        </div>
+      ))}
+      {onCloseRest && !line.shortClosed && remaining > 0.0005 && (
+        <label className="text-foreground mt-1.5 flex cursor-pointer items-start gap-1.5 text-[11px]">
+          <input
+            type="checkbox"
+            className="mt-0.5 shrink-0"
+            checked={closeRest}
+            onChange={(e) => onCloseRest(line.id, e.target.checked)}
+          />
+          <span className="min-w-0 break-words">
+            Close the rest — {Number(remaining.toFixed(3))} {unit} not coming
+          </span>
+        </label>
+      )}
+    </>
+  )
+}
+
 function wellPastOrder(ordered: number, already: number, taking: number): boolean {
   return ordered > 0 && already + taking > ordered * (1 + OVER_RECEIPT_ALLOWANCE) + 0.0001
 }
@@ -634,6 +682,8 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
   setAlloc,
   addAlloc,
   removeAlloc,
+  closeRest,
+  onCloseRest,
 }: {
   line: OrderLine
   allocs: Alloc[]
@@ -641,6 +691,9 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
   setAlloc: (lineId: string, key: string, patch: Partial<Alloc>) => void
   addAlloc: (lineId: string) => void
   removeAlloc: (lineId: string, key: string) => void
+  closeRest: boolean
+  /** Undefined for anyone outside the four closing roles, and while correcting a receipt. */
+  onCloseRest?: (lineId: string, on: boolean) => void
 }) {
   const ordered = num(line.qty)
   const already = num(line.receivedQty)
@@ -708,6 +761,10 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
                       expected
                     </div>
                   )}
+                  {lineAccepted > 0 && (
+                    <RestAndClaims line={line} unit={unit} remaining={pending - lineAccepted} closeRest={closeRest} onCloseRest={onCloseRest} />
+                  )}
+                  {lineAccepted <= 0 && <RestAndClaims line={line} unit={unit} remaining={0} closeRest={false} />}
                 </td>
                 <td rowSpan={allocs.length} className="text-right align-top text-sm tabular-nums">
                   {ordered} {unit}
@@ -822,6 +879,8 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
   setAlloc,
   addAlloc,
   removeAlloc,
+  closeRest,
+  onCloseRest,
 }: {
   line: OrderLine
   allocs: Alloc[]
@@ -829,6 +888,9 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
   setAlloc: (lineId: string, key: string, patch: Partial<Alloc>) => void
   addAlloc: (lineId: string) => void
   removeAlloc: (lineId: string, key: string) => void
+  closeRest: boolean
+  /** Undefined for anyone outside the four closing roles, and while correcting a receipt. */
+  onCloseRest?: (lineId: string, on: boolean) => void
 }) {
   const ordered = num(line.qty)
   const already = num(line.receivedQty)
@@ -881,6 +943,13 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
           {line.shortClosedBy ? ` by ${line.shortClosedBy.name}` : ''} — no more expected
         </div>
       )}
+      <RestAndClaims
+        line={line}
+        unit={unit}
+        remaining={lineAccepted > 0 ? pending - lineAccepted : 0}
+        closeRest={closeRest}
+        onCloseRest={lineAccepted > 0 ? onCloseRest : undefined}
+      />
 
       <div className="border-border/70 mt-2 grid grid-cols-3 gap-2 border-t pt-2">
         <div>
@@ -1158,6 +1227,23 @@ export function ReceiveGoodsDialog({
    */
   const [overReceiptReason, setOverReceiptReason] = useState('')
 
+  /**
+   * "Close the rest": lines whose balance after this receipt is not coming,
+   * with one reason. Super Admin, Admin, MD and Store Manager only, and on a
+   * new receipt only (a saved one is closed from the order instead).
+   */
+  const mayCloseRest = !editing && canCloseShort(currentUser()?.role)
+  const [closeRest, setCloseRest] = useState<Set<string>>(() => new Set())
+  const [closeRestReason, setCloseRestReason] = useState('')
+  const toggleCloseRest = useCallback((lineId: string, on: boolean) => {
+    setCloseRest((prev) => {
+      const next = new Set(prev)
+      if (on) next.add(lineId)
+      else next.delete(lineId)
+      return next
+    })
+  }, [])
+
   /** Why an already-booked receipt is being corrected. Required on every edit. */
   const [editReason, setEditReason] = useState('')
 
@@ -1296,6 +1382,8 @@ export function ReceiveGoodsDialog({
     // A fresh order starts with a blank note — carrying one over from
     // whatever order was open before would attach it to the wrong receipt.
     setOverReceiptReason('')
+    setCloseRest(new Set())
+    setCloseRestReason('')
 
     if (!poId) {
       setOrder(null)
@@ -1610,6 +1698,14 @@ export function ReceiveGoodsDialog({
       return next
     })
   const canFillAsOrdered = !editing && (order?.lines ?? []).some((line) => !line.shortClosed && num(line.qty) - num(line.receivedQty) > 0 && (entries[line.id] ?? []).every((a) => String(a.received).trim() === ''))
+  /** Ticked "Close the rest" lines this receipt still leaves short — what is sent, and what needs the reason. */
+  const closingRest = mayCloseRest
+    ? (order?.lines ?? []).filter((line) => {
+        if (!closeRest.has(line.id) || line.shortClosed) return false
+        const taking = (entries[line.id] ?? []).reduce((sum, a) => sum + stockOf(line, a), 0)
+        return taking > 0 && num(line.qty) - num(line.receivedQty) - taking > 0.0005
+      })
+    : []
 
   const setField = (patch: Partial<Delivery>) => setDelivery((prev) => ({ ...prev, ...patch }))
 
@@ -1721,6 +1817,10 @@ export function ReceiveGoodsDialog({
         `A line is more than ${OVER_RECEIPT_ALLOWANCE * 100}% over its order. Check the quantity; if it is right, say why in "Why more than ordered".`
       )
     }
+    if (closingRest.length && closeRestReason.trim().length < 5) {
+      document.getElementById('grn-close-rest-reason')?.focus()
+      return setError('Say why the rest is not coming, in "Why the rest is not coming".')
+    }
 
     /*
      * Caught here as well as on the server. The server's message names the
@@ -1781,6 +1881,7 @@ export function ReceiveGoodsDialog({
       supplierAddressId: supplierAddressId || null,
       shippingWarehouseId: shippingWarehouseId || null,
       overReceiptReason: text(overReceiptReason),
+      ...(closingRest.length ? { closeRest: closingRest.map((l) => l.id), closeRestReason: closeRestReason.trim() } : {}),
 
       gateEntryNo: text(delivery.gateEntryNo),
       gateEntryDate: when(delivery.gateEntryDate),
@@ -2650,6 +2751,8 @@ export function ReceiveGoodsDialog({
                         setAlloc={setAlloc}
                         addAlloc={addAlloc}
                         removeAlloc={removeAlloc}
+                        closeRest={closeRest.has(line.id)}
+                        onCloseRest={mayCloseRest ? toggleCloseRest : undefined}
                       />
                     ))}
                   </tbody>
@@ -2670,9 +2773,27 @@ export function ReceiveGoodsDialog({
                     setAlloc={setAlloc}
                     addAlloc={addAlloc}
                     removeAlloc={removeAlloc}
+                    closeRest={closeRest.has(line.id)}
+                    onCloseRest={mayCloseRest ? toggleCloseRest : undefined}
                   />
                 ))}
               </div>
+
+              {/* Right under the lines whose "Close the rest" asked for it. */}
+              {closingRest.length > 0 && (
+                <label className="block">
+                  <span className="form-label">
+                    Why the rest is not coming <span className="text-red-400">*</span>
+                  </span>
+                  <input
+                    id="grn-close-rest-reason"
+                    className="form-input h-9"
+                    value={closeRestReason}
+                    onChange={(e) => setCloseRestReason(e.target.value)}
+                    placeholder="e.g. supplier has closed this lot"
+                  />
+                </label>
+              )}
 
               {/* Note and attachments, side by side — neither is more than a
                 few lines tall on its own, and stacking them just to stack them
