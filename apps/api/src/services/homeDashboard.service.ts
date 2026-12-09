@@ -475,7 +475,8 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
               COALESCE(SUM(s."outQty" * COALESCE(s."unitRate", 0)), 0)::float8 AS "outValue",
               COUNT(*)::int AS moves
             FROM ld_erp.stock_ledger s
-            WHERE s."transactionDate" >= ${prevFrom} AND s.ownership = 'OWNED'
+            JOIN ld_erp.items i ON i.id = s."itemId"
+            WHERE s."transactionDate" >= ${prevFrom} AND s.ownership = 'OWNED' AND i.type::text <> 'FIXED_ASSET'
             GROUP BY 1, 2`,
           prisma.materialRequisition.count({ where: { status: 'PENDING', closedAt: null } }),
           prisma.materialRequisition.count({ where: { status: 'APPROVED', closedAt: null, issuedAt: null } }),
@@ -492,10 +493,14 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
           select: { id: true, type: true },
         })
         const typeOf = new Map(types.map((t) => [t.id, t.type as string]))
+        // Fixed assets are not stock (9 Dec 2026, as the books keep them out of closing stock):
+        // they are counted apart, never in the stock value.
+        const assets = owned.filter((r) => typeOf.get(r.itemId) === 'FIXED_ASSET')
+        const stock = owned.filter((r) => typeOf.get(r.itemId) !== 'FIXED_ASSET')
         // A garment still on a process's floor is semi-finished, whatever it will become.
         const floors = new Set((await prisma.warehouse.findMany({ where: { departmentId: { not: null } }, select: { id: true } })).map((w) => w.id))
         const byType = new Map<string, { type: string; label: string; value: number; items: Set<string> }>()
-        for (const r of owned) {
+        for (const r of stock) {
           const own = typeOf.get(r.itemId) ?? 'RAW_MATERIAL'
           const t = own === 'FINISHED_GOOD' && floors.has(r.warehouseId) ? 'SEMI_FINISHED' : own
           const g = byType.get(t) ?? { type: t, label: ITEM_TYPES[t] ?? t, value: 0, items: new Set<string>() }
@@ -576,10 +581,11 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
           },
         )
 
-        const stockValue = owned.reduce((t, r) => t + r.value, 0)
+        const stockValue = stock.reduce((t, r) => t + r.value, 0)
         return {
           stockValue: r2(stockValue),
-          items: new Set(owned.map((r) => r.itemId)).size,
+          items: new Set(stock.map((r) => r.itemId)).size,
+          fixedAssets: { value: r2(assets.reduce((t, r) => t + r.value, 0)), items: new Set(assets.map((r) => r.itemId)).size },
           byType: [...byType.values()]
             .map((g) => ({ type: g.type, label: g.label, value: r2(g.value), items: g.items.size }))
             .sort((a, b) => b.value - a.value),

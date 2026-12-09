@@ -96,6 +96,8 @@ export interface HomeData {
     stockValue: number
     items: number
     byType: Array<{ type: string; label: string; value: number; items: number }>
+    /** Not stock: kept in the asset register, out of the stock value (9 Dec 2026). */
+    fixedAssets: { value: number; items: number }
     toReorder: number
     comingUp: number
     /** With a fabric's design no. and colour (optional), so same-name items read apart. */

@@ -781,6 +781,12 @@ export function HomeDashboard() {
                 total={inv.byType.length > 1 ? ['Total', inv.items.toLocaleString('en-IN'), inr(inv.stockValue), '100%'] : undefined}
                 empty="No stock yet."
               />
+              {inv.fixedAssets.items > 0 && (
+                <p className="mt-3 border-t border-border/60 pt-3 text-xs text-muted-foreground">
+                  Not in the stock value: <span className="font-semibold tabular-nums text-foreground">{inr(inv.fixedAssets.value)}</span> of fixed assets
+                  ({plural(inv.fixedAssets.items, 'item')}) — they belong to the asset register, not to closing stock.
+                </p>
+              )}
             </DashCard>
             <DashCard icon={Warehouse} title="To reorder" hint="Lowest stock against its reorder level" href="/inventory/stock?low=true" hrefLabel={inv.toReorder ? `All ${inv.toReorder}` : 'Stock'}>
               <MiniTable
