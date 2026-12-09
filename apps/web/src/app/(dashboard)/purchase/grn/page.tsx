@@ -24,7 +24,8 @@ import {
   ClipboardCheck,
   Tags,
 } from 'lucide-react'
-import { api, ApiError, type Paginated } from '@/lib/api'
+import { api, ApiError, currentUser, type Paginated } from '@/lib/api'
+import { canCloseShort } from '@/lib/access'
 import { ReceiveGoodsDialog } from '@/components/purchase/ReceiveGoodsDialog'
 import { GrnQcDialog, QC_RESULT } from '@/components/purchase/GrnQcDialog'
 import { QcNowPrompt } from '@/components/purchase/QcNowPrompt'
@@ -394,6 +395,8 @@ export default function GoodsReceiptPage() {
   /** Which waiting order has its lines open — a store keeper checks one at a time. */
   const [openOrder, setOpenOrder] = useState<string | null>(null)
 
+  /** Closing short and reopening are for Super Admin, Admin, MD and Store Manager. */
+  const mayClose = canCloseShort(currentUser()?.role)
   /** A line being closed short or reopened — the reason box (if any) asks once both are known. */
   const [lineConfirm, setLineConfirm] = useState<{
     type: 'close' | 'reopen'
@@ -2133,42 +2136,51 @@ export default function GoodsReceiptPage() {
                                                               Number(line.receivedQty)
                                                           )}
                                                         </span>
-                                                        <span className="text-muted-foreground">
-                                                          ·
-                                                        </span>
-                                                        <button
-                                                          type="button"
-                                                          className="text-primary underline"
-                                                          onClick={() =>
-                                                            setLineConfirm({
-                                                              type: 'reopen',
-                                                              po,
-                                                              line,
-                                                            })
-                                                          }
-                                                        >
-                                                          Reopen
-                                                        </button>
+                                                        {/* Super Admin, Admin, MD and Store Manager only. */}
+                                                        {mayClose && (
+                                                          <>
+                                                            <span className="text-muted-foreground">
+                                                              ·
+                                                            </span>
+                                                            <button
+                                                              type="button"
+                                                              className="text-primary underline"
+                                                              onClick={() =>
+                                                                setLineConfirm({
+                                                                  type: 'reopen',
+                                                                  po,
+                                                                  line,
+                                                                })
+                                                              }
+                                                            >
+                                                              Reopen
+                                                            </button>
+                                                          </>
+                                                        )}
                                                       </div>
                                                     ) : Number(line.pendingQty) > 0 ? (
                                                       <div className="flex items-center justify-end gap-1 whitespace-normal">
                                                         <span>{qty(line.pendingQty)}</span>
-                                                        <span className="text-muted-foreground">
-                                                          ·
-                                                        </span>
-                                                        <button
-                                                          type="button"
-                                                          className="text-primary underline"
-                                                          onClick={() =>
-                                                            setLineConfirm({
-                                                              type: 'close',
-                                                              po,
-                                                              line,
-                                                            })
-                                                          }
-                                                        >
-                                                          {shortCloseVerb(line.receivedQty)}
-                                                        </button>
+                                                        {mayClose && (
+                                                          <>
+                                                            <span className="text-muted-foreground">
+                                                              ·
+                                                            </span>
+                                                            <button
+                                                              type="button"
+                                                              className="text-primary underline"
+                                                              onClick={() =>
+                                                                setLineConfirm({
+                                                                  type: 'close',
+                                                                  po,
+                                                                  line,
+                                                                })
+                                                              }
+                                                            >
+                                                              {shortCloseVerb(line.receivedQty)}
+                                                            </button>
+                                                          </>
+                                                        )}
                                                       </div>
                                                     ) : (
                                                       <span className="text-muted-foreground">
@@ -2752,6 +2764,7 @@ export default function GoodsReceiptPage() {
           }
           danger={lineConfirm.type === 'close'}
           requireReason={lineConfirm.type === 'close'}
+          minLength={1}
           busy={busy === lineConfirm.line.id}
           onCancel={() => setLineConfirm(null)}
           onConfirm={(reason) =>

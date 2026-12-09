@@ -53,9 +53,10 @@ export async function nextDocumentNumber(
 
 /**
  * The number the next document will take, as a preview (9 Dec 2026: a sales
- * order shows its number before it is saved). Nothing is taken and no year's
- * series is opened; the number is still given on save, so a document saved
- * in between takes it and this one the next. Null when no series is set up.
+ * order shows its number before it is saved; so does a goods receipt). Nothing
+ * is taken and no year's series is opened; the number is still given on save,
+ * so a document saved in between takes it and this one the next. Null when no
+ * series is set up.
  */
 export async function peekDocumentNumber(
   tx: Prisma.TransactionClient,
