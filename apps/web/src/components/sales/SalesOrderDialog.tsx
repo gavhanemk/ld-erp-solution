@@ -1691,7 +1691,10 @@ export function SalesOrderDialog({
           onChange={(e) => pickRun(line.key, e.target.value)}
           aria-label={`Row ${i + 1} size run`}
         >
-          <option value="">No sizes (pieces only)</option>
+          {/* A hint, not a choice: until a run is picked the pieces are one figure (9 Dec 2026). */}
+          <option value="" hidden>
+            Select size run
+          </option>
           {[
             ...runChoices,
             ...(line.sizeGroupId && !runChoices.some((g) => g.id === line.sizeGroupId) && groupById.get(line.sizeGroupId)

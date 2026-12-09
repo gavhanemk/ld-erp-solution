@@ -1215,7 +1215,10 @@ export function QuotationDialog({
                                         <span className="text-muted-foreground flex h-8 items-center text-[11px]">{groupById.get(p.groupId ?? '')?.name ?? 'The style’s own'}</span>
                                       ) : (
                                         <SmartSelect className={`${cell} w-48`} value={p.l.sizeGroupId} onChange={(e) => pickRun(p.l.key, e.target.value)} aria-label={`Row ${i + 1} size run`}>
-                                          <option value="">No sizes (pieces only)</option>
+                                          {/* A hint, not a choice: until a run is picked the pieces are one figure (9 Dec 2026). */}
+                                          <option value="" hidden>
+                                            Select size run
+                                          </option>
                                           {[
                                             ...runChoices,
                                             ...(p.l.sizeGroupId && !runChoices.some((g) => g.id === p.l.sizeGroupId) && groupById.get(p.l.sizeGroupId) ? [groupById.get(p.l.sizeGroupId)!] : []),
