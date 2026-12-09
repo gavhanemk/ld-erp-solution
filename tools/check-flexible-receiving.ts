@@ -205,6 +205,114 @@ async function rolesSection() {
   check('close remaining refused NOTHING_ARRIVED on a PO with no receipt', empty.status === 409 && empty.body?.code === 'NOTHING_ARRIVED', empty)
 }
 
+const shortageNoteOf = (billId: string) =>
+  prisma.purchaseNote.findFirst({ where: { billId, reason: 'SHORT_QUANTITY', status: { not: 'CANCELLED' } }, include: { lines: true } })
+const firstGrnLine = async (r: Res) => (await grnLines(r.body.data.id))[0]
+
+async function billSection() {
+  // 1,000 ordered, 980 arrived, the supplier bills 1,000.
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const g = await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 980 }])
+    const gl = await firstGrnLine(g)
+    const b = await bill([{ itemId: o.itemIds[0], grnLineId: gl.id, qty: 1000, unitPrice: 100 }])
+    const note = okay(b) ? await shortageNoteOf(b.body.data.id) : null
+    check(
+      'bill 1,000 on 980 received books; note SHORT_QUANTITY DRAFT raisedForShortfall, qty 20, rate = bill rate',
+      okay(b) && !!note && note.status === 'DRAFT' && note.raisedForShortfall && note.lines.length === 1 && near(Number(note.lines[0].qty), 20) && near(Number(note.lines[0].unitPrice), 100),
+      { b: b.body, note }
+    )
+    check('the bill message names the note', okay(b) && !!note && String(b.body.message ?? '').includes(note.noteNumber), b.body?.message)
+    const line = await poLine(o.lineIds[0])
+    const po = await prisma.purchaseOrder.findUniqueOrThrow({ where: { id: o.poId } })
+    check('PO line closed short, linked to the note, PO COMPLETED', line.shortClosed && line.shortCloseNoteId === note?.id && po.status === 'COMPLETED', { line, status: po.status })
+    const twice = await bill([{ itemId: o.itemIds[0], grnLineId: gl.id, qty: 10, unitPrice: 100 }])
+    check('GRN_ALREADY_BILLED still refused', twice.status === 409 && twice.body?.code === 'GRN_ALREADY_BILLED', twice)
+  }
+
+  // Two lorries: 500 + 480 of 1,000.
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const g1 = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 500 }]))
+    const g2 = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 480 }]))
+    const one = await bill([{ itemId: o.itemIds[0], grnLineId: g1.id, qty: 1000, unitPrice: 100 }])
+    check('two lorries, one on the bill → UNBILLED_RECEIPT_FIRST', one.status === 409 && one.body?.code === 'UNBILLED_RECEIPT_FIRST', one)
+    const both = await bill([
+      { itemId: o.itemIds[0], grnLineId: g1.id, qty: 500, unitPrice: 100 },
+      { itemId: o.itemIds[0], grnLineId: g2.id, qty: 500, unitPrice: 100 },
+    ])
+    const note = okay(both) ? await shortageNoteOf(both.body.data.id) : null
+    check('both lorries on the bill → shortfall 20', okay(both) && !!note && near(note.lines.reduce((s, l) => s + Number(l.qty), 0), 20), { both: both.body, note })
+  }
+
+  // More than both the order and what arrived.
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const gl = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 980 }]))
+    const b = await bill([{ itemId: o.itemIds[0], grnLineId: gl.id, qty: 1100, unitPrice: 100 }])
+    check('1,100 billed on 1,000 ordered / 980 received → BILLED_MORE_THAN_ORDERED_AND_RECEIVED', b.status === 409 && b.body?.code === 'BILLED_MORE_THAN_ORDERED_AND_RECEIVED', b)
+  }
+
+  // Over-delivery billed as delivered.
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const gl = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 1522 }], { overReceiptReason: 'Supplier sent the whole lot' }))
+    const b = await bill([{ itemId: o.itemIds[0], grnLineId: gl.id, qty: 1522, unitPrice: 100 }])
+    check('1,522 received billed 1,522 → no note', okay(b) && !(await shortageNoteOf(b.body.data.id)), b.body)
+  }
+
+  // The supplier's bills do not cover the order yet.
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const gl = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 980 }]))
+    const b = await bill([{ itemId: o.itemIds[0], grnLineId: gl.id, qty: 990, unitPrice: 100 }])
+    const note = okay(b) ? await shortageNoteOf(b.body.data.id) : null
+    const line = await poLine(o.lineIds[0])
+    check('billed 990 of 1,000 with 980 received → note 10, line stays open', !!note && near(Number(note.lines[0].qty), 10) && !line.shortClosed && near(Number(line.pendingQty), 20), { b: b.body, note, line })
+  }
+
+  // Review Focus 1: bought in boxes of 20.
+  {
+    const o = await makeOrder([{ qty: 10, rate: 99, packOf: 20 }])
+    const gl = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 9 }]))
+    const b = await bill([{ itemId: o.itemIds[0], grnLineId: gl.id, uomId: ctx.box, qty: 10, unitPrice: 99 }])
+    const note = okay(b) ? await shortageNoteOf(b.body.data.id) : null
+    const nl = note?.lines[0]
+    check('packed shortfall: 20 pcs at ₹99 a box of 20, taxable ₹99', !!nl && near(Number(nl.qty), 20) && near(Number(nl.uomFactor), 20) && near(Number(nl.unitPrice), 99) && near(Number(nl.taxableValue), 99), { b: b.body, nl })
+  }
+
+  // Review Focus 2: rejects are part of what arrived.
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const gl = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 980, rejected: 30 }]))
+    const b = await bill([{ itemId: o.itemIds[0], grnLineId: gl.id, qty: 1000, unitPrice: 100 }])
+    const note = okay(b) ? await shortageNoteOf(b.body.data.id) : null
+    check("rejects don't add to the shortfall (20)", !!note && near(Number(note.lines[0].qty), 20), { b: b.body, note })
+  }
+
+  // Review Focus 3: a higher rate held to the order's, and a shortage, on one line.
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100, discount: 5 }])
+    const gl = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 980 }]))
+    const b = await bill([{ itemId: o.itemIds[0], grnLineId: gl.id, qty: 1000, unitPrice: 110, discount: 5, rateAction: 'DEBIT_NOTE' }])
+    const rateNote = okay(b) ? await prisma.purchaseNote.findFirst({ where: { billId: b.body.data.id, reason: 'WRONG_RATE' } }) : null
+    const note = okay(b) ? await shortageNoteOf(b.body.data.id) : null
+    check('rate and shortage: a WRONG_RATE note and a SHORT_QUANTITY note at the order rate net of 5% (₹95)', !!rateNote && !!note && near(Number(note.lines[0].qty), 20) && near(Number(note.lines[0].unitPrice), 95), { b: b.body, rateNote: !!rateNote, note })
+  }
+
+  // Review Focus 4: the line closes only once the bills cover the order.
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const g1 = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 500 }]))
+    const b1 = await bill([{ itemId: o.itemIds[0], grnLineId: g1.id, qty: 500, unitPrice: 100 }])
+    const open = await poLine(o.lineIds[0])
+    const g2 = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 480 }]))
+    const b2 = await bill([{ itemId: o.itemIds[0], grnLineId: g2.id, qty: 500, unitPrice: 100 }])
+    const closed = await poLine(o.lineIds[0])
+    check('close waits for the whole order: open after bill 1, closed after bill 2', okay(b1) && okay(b2) && !open.shortClosed && closed.shortClosed && !!closed.shortCloseNoteId, { b1: b1.body?.code, b2: b2.body?.code, open: open.shortClosed, closed })
+  }
+}
+
 async function main() {
   const email = process.env.E2E_EMAIL
   const password = process.env.E2E_PASSWORD
@@ -217,6 +325,7 @@ async function main() {
 
   if (runs('schema')) await schemaSection()
   if (runs('roles')) await rolesSection()
+  if (runs('bill')) await billSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1

@@ -10,6 +10,7 @@ import { prisma } from '@ld-erp/database'
 import { fitsPlaces, placesMessage, priceDocument, qtyPlaces, type ChargeGstMode, type GstSplit, type TaxByRate } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
 import { billedByPoLine, receivedByPoLine, syncOrderFromReceipts } from '../services/purchaseOrderSync.service'
+import { closeLinesBilledInFull, findBillShortfalls, raiseShortageNote } from '../services/purchaseShortfall.service'
 import { isAdmin, requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { expenseLinesWithoutDepartment, postWithin } from '../services/accounts/posting.service'
@@ -5099,7 +5100,7 @@ async function checkAgainstReceipts(
     wantedById.set(line.grnLineId, (wantedById.get(line.grnLineId) ?? 0) + line.qty)
   }
 
-  for (const [grnLineId, wanted] of wantedById) {
+  for (const grnLineId of wantedById.keys()) {
     const receipt = receiptById.get(grnLineId)
     if (!receipt) {
       throw new AppError('That goods receipt line no longer exists', 400, 'INVALID_GRN_LINE')
@@ -5149,18 +5150,12 @@ async function checkAgainstReceipts(
       )
     }
 
-    // Quantities are held to three decimals; comparing raw floats would refuse
-    // a bill that is short by a millionth of a metre.
-    if (round3(wanted) > room + 0.0005) {
-      const name = itemInWords(receipt.item)
-      throw new AppError(
-        already > 0
-          ? `The bill claims ${round3(wanted)} of ${name}, but only ${room} is left to bill on ${receipt.grn.grnNumber} — ${already} of the ${delivered} delivered has already been billed.`
-          : `The bill claims ${round3(wanted)} of ${name}, but only ${delivered} was delivered on ${receipt.grn.grnNumber}. Check the bill against the receipt before booking it.`,
-        409,
-        'BILLED_MORE_THAN_RECEIVED'
-      )
-    }
+    /*
+     * Billing more than the room left is no longer refused here (9 Dec 2026):
+     * the bill is booked as the supplier's invoice and the excess is claimed
+     * back on a shortage debit note — see findBillShortfalls, which also
+     * refuses the two cases that are mistakes rather than short deliveries.
+     */
   }
 }
 
@@ -5681,6 +5676,8 @@ export async function bookBill(
   // Priced in the supplier's packs; checked against receipts in pieces.
   const { packed, stockLines } = await packBillLines(tx, data.lines)
   await checkAgainstReceipts(tx, stockLines, data.supplierId)
+  // What the bill claims beyond what arrived, claimed back on a note below.
+  const shortfalls = await findBillShortfalls(tx, stockLines)
 
   // The rate half of the match. Quantity was already checked above; this is
   // what stops a supplier billing the goods that did arrive at their own
@@ -5911,10 +5908,30 @@ export async function bookBill(
   // A service order is done as far as it has been billed.
   for (const poId of servicePos) await syncOrderFromReceipts(tx, poId)
 
+  // Billed beyond what arrived: claimed back in draft, and the order line
+  // closed once the supplier's bills cover the whole of it.
+  let shortageNote: { id: string; noteNumber: string } | null = null
+  if (shortfalls.length) {
+    shortageNote = await raiseShortageNote(tx, {
+      bill: { id: created.id, billNumber: created.billNumber, poId: created.poId, supplierId: data.supplierId, billDate },
+      isIntraState: tax.isIntraState,
+      userId,
+      shortfalls,
+    })
+    const touched = await closeLinesBilledInFull(tx, {
+      noteId: shortageNote.id,
+      noteNumber: shortageNote.noteNumber,
+      billNumber: created.billNumber,
+      poLineIds: shortfalls.map((s) => s.poLineId),
+      userId,
+    })
+    for (const poId of touched) await syncOrderFromReceipts(tx, poId)
+  }
+
   // Into the books: the purchase or expense, the input GST and the supplier's bill.
   await postWithin(tx, 'PURCHASE_BILL', created.id, userId)
 
-  return { bill: created, debitNoteRaised: toDebitNote.length > 0 }
+  return { bill: created, debitNoteRaised: toDebitNote.length > 0, shortageNote }
 }
 
 /** A legacy import comes in without departments only by someone who approves in Accounts. */
@@ -5938,12 +5955,16 @@ router.post('/bills', requirePermission(MODULE, 'create'), async (req: AuthReque
     after: bill.bill,
   })
 
+  const said = [
+    bill.debitNoteRaised ? `${bill.bill.billNumber} booked at the order's rate. A debit note is waiting in draft for the difference.` : '',
+    bill.shortageNote
+      ? `${bill.debitNoteRaised ? '' : `${bill.bill.billNumber} booked as invoiced. `}${bill.shortageNote.noteNumber} is waiting in draft for what was billed but did not arrive.`
+      : '',
+  ].filter(Boolean)
   res.status(201).json({
     success: true,
     data: bill.bill,
-    message: bill.debitNoteRaised
-      ? `${bill.bill.billNumber} booked at the order's rate. A debit note is waiting in draft for the difference.`
-      : undefined,
+    message: said.length ? said.join(' ') : undefined,
   })
 })
 
