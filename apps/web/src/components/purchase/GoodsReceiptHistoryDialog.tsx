@@ -1,22 +1,33 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { AlertCircle, Calendar, Loader2, PackageCheck, Truck, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { AlertCircle, History, ListChecks, Loader2, PackageCheck, Printer, Truck } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
-import { useEscape } from '@/lib/useEscape'
-import { itemShade, type ShadeFields } from '@/lib/items'
+import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
+
+/** Who did something: name and login ID (and employee code when set). */
+interface Who {
+  name: string
+  login: string
+  code: string | null
+}
 
 interface HistoryLine {
   id: string
-  poLineId: string | null
-  orderedQty: string | number
-  receivedQty: string | number
-  rejectedQty: string | number
-  acceptedQty: string | number
-  batchNumber?: string | null
-  item: { id: string; code: string; name: string; uom?: { symbol: string } | null } & ShadeFields
-  warehouse?: { id: string; name: string } | null
+  no: number
+  item: { code: string; name: string; shade: string; uom: string }
+  ordered: number
+  received: number
+  rejected: number
+  intoStock: number
+  closedShort: number
+  stillDue: number
+  status: 'COMPLETE' | 'PARTLY_RECEIVED' | 'NOT_RECEIVED' | 'CLOSED_SHORT'
+  closedBy: Who | null
+  closedAt: string | null
+  closeReason: string | null
+  closedVia: string | null
 }
 
 interface HistoryReceipt {
@@ -24,50 +35,115 @@ interface HistoryReceipt {
   grnNumber: string
   grnDate: string
   status: 'DRAFT' | 'QC_PENDING' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED'
-  challanNo?: string | null
-  challanDate?: string | null
-  gateEntryNo?: string | null
-  notes?: string | null
-  createdBy?: { id: string; name: string } | null
-  lines: HistoryLine[]
+  challanNo: string | null
+  challanDate: string | null
+  gateEntryNo: string | null
+  vehicleNo: string | null
+  lotNo: string | null
+  notes: string | null
+  createdAt: string
+  createdBy: Who | null
+  qc: 'PENDING' | 'CHECKED' | null
+  qcRejected: number
+  bills: Array<{ billNumber: string; status: string }>
+  lines: Array<{
+    id: string
+    lineNo: number | null
+    item: { code: string; name: string; shade: string; uom: string }
+    lot: string | null
+    store: string | null
+    received: number
+    rejected: number
+    intoStock: number
+  }>
 }
 
-function stage(status: HistoryReceipt['status']): { label: string; cls: string } {
-  switch (status) {
-    case 'ACCEPTED':
-      return { label: 'Received', cls: 'badge-success' }
-    case 'CANCELLED':
-      return { label: 'Cancelled', cls: 'badge-neutral' }
-    case 'QC_PENDING':
-      return { label: 'Waiting for checking', cls: 'badge-warning' }
-    case 'REJECTED':
-      return { label: 'Refused', cls: 'badge-danger' }
-    default:
-      return { label: 'Draft', cls: 'badge-info' }
+interface ActivityRow {
+  at: string
+  what: string
+  document: string
+  by: Who | null
+  ip: string | null
+  details: string | null
+}
+
+interface History {
+  order: { id: string; poNumber: string; poDate: string; status: string; supplier: string | null; createdAt: string; createdBy: Who | null }
+  totals: {
+    unit: string | null
+    ordered: number
+    received: number
+    rejected: number
+    intoStock: number
+    closedShort: number
+    stillDue: number
+    deliveries: number
+    cancelledDeliveries: number
+    lots: number
   }
+  lines: HistoryLine[]
+  receipts: HistoryReceipt[]
+  activity: ActivityRow[]
 }
 
-const qty = (v: string | number) => Number(v).toLocaleString('en-IN', { maximumFractionDigits: 3 })
-
-const onDate = (v?: string | null) =>
+const qty = (v: number) => Number(v).toLocaleString('en-IN', { maximumFractionDigits: 3 })
+const day = (v?: string | null) =>
+  v ? new Date(v).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'
+const dayTime = (v?: string | null) =>
   v
-    ? new Date(v).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+    ? new Date(v).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })
     : '—'
 
+const LINE_STATUS: Record<HistoryLine['status'], { label: string; cls: string }> = {
+  COMPLETE: { label: 'Complete', cls: 'badge-success' },
+  PARTLY_RECEIVED: { label: 'Partly received', cls: 'badge-warning' },
+  NOT_RECEIVED: { label: 'Not received', cls: 'badge-neutral' },
+  CLOSED_SHORT: { label: 'Closed short', cls: 'badge-info' },
+}
+const ORDER_STATUS: Record<string, string> = {
+  DRAFT: 'Draft',
+  SENT: 'Sent',
+  PARTIALLY_RECEIVED: 'Part received',
+  COMPLETED: 'Completed',
+  CANCELLED: 'Cancelled',
+}
+const RECEIPT_STATUS: Record<HistoryReceipt['status'], { label: string; cls: string }> = {
+  ACCEPTED: { label: 'Received', cls: 'badge-success' },
+  QC_PENDING: { label: 'Waiting for checking', cls: 'badge-warning' },
+  REJECTED: { label: 'Refused', cls: 'badge-danger' },
+  CANCELLED: { label: 'Cancelled', cls: 'badge-neutral' },
+  DRAFT: { label: 'Draft', cls: 'badge-info' },
+}
+
+/** A person as the audit trail names them: name, then login ID underneath. */
+function Person({ who, ip }: { who: Who | null; ip?: string | null }) {
+  if (!who) return <span className="text-muted-foreground">—</span>
+  return (
+    <span className="block min-w-0" title={ip ? `From ${ip}` : undefined}>
+      <span className="text-foreground block">{who.name}</span>
+      <span className="text-muted-foreground block break-all font-mono text-[10.5px]">
+        {who.login}
+        {who.code ? ` · ${who.code}` : ''}
+      </span>
+    </span>
+  )
+}
+
+/** A table that scrolls sideways inside its card, never the page. */
+function Table({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="border-border overflow-x-auto rounded-lg border">
+      <table className="subtable w-full text-sm [&_td]:align-top">{children}</table>
+    </div>
+  )
+}
+
 /**
- * Every delivery booked against one order, in one place.
- *
- * The orders screen used to carry this as a link that jumped to the goods
- * receipt screen with the order number typed into its search box. That found
- * the right rows, but it answered a different question: it showed the
- * receipts as a list among all the others, and left somebody holding an order
- * to work out for themselves how much of each line had actually turned up
- * across four lorries.
- *
- * This answers the question that was asked. The summary is the order read
- * back through its deliveries — ordered, arrived, refused, into stock and
- * what is still owed, a line at a time — and the deliveries themselves are
- * underneath it in the order they happened.
+ * Everything that has happened on one purchase order's receiving side, for
+ * the office and for audit (owner, 9 Dec 2026): the order line by line, every
+ * delivery with its lots, stores, check and bills, and who did what and when.
+ * Read from GET /purchase/orders/:id/history; a line closed short is shown as
+ * closed — with who, when and why — not as still due.
  */
 export function GoodsReceiptHistoryDialog({
   poId,
@@ -80,321 +156,295 @@ export function GoodsReceiptHistoryDialog({
   supplierName?: string | null
   onClose: () => void
 }) {
-  const [receipts, setReceipts] = useState<HistoryReceipt[]>([])
-  const [loading, setLoading] = useState(true)
+  const [data, setData] = useState<History | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      try {
-        const res = await api.get<{ success: boolean; data: HistoryReceipt[] }>(
-          `/purchase/grn?poId=${poId}&limit=100`
-        )
-        if (!cancelled) setReceipts(res.data)
-      } catch (err) {
-        if (!cancelled) {
-          setError(
-            err instanceof ApiError ? err.message : 'Could not read this order’s deliveries.'
-          )
-        }
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    })()
+    let gone = false
+    api
+      .get<{ data: History }>(`/purchase/orders/${poId}/history`)
+      .then((res) => !gone && setData(res.data))
+      .catch((err) => !gone && setError(err instanceof ApiError ? err.message : 'Could not read this order’s history.'))
     return () => {
-      cancelled = true
+      gone = true
     }
   }, [poId])
 
-  // Escape closes this window only — not the ones behind it.
-  useEscape(onClose)
+  const t = data?.totals
+  const unit = t?.unit ? ` ${t.unit}` : ''
+  const figure = (v: number | undefined, withUnit = true) => (!v ? '—' : `${qty(v)}${withUnit ? unit : ''}`)
+  const printHref = `/print/goods-receipt-history/${poId}`
 
-  /**
-   * The order line by line, read back through its deliveries.
-   *
-   * Cancelled receipts are counted as nothing. They are still listed below,
-   * because a delivery that was booked and then called off is part of what
-   * happened — but letting one add to "into stock" would say the mill holds
-   * goods it sent back.
-   *
-   * Ordered is taken once per order line rather than summed: every receipt
-   * line carries the quantity its order line was raised for, so adding them
-   * up would multiply the order by the number of lorries.
-   */
-  const summary = useMemo(() => {
-    const rows = new Map<
-      string,
-      {
-        name: string
-        /** Its design and colour, so two lines of one fabric name read apart. */
-        shade: string
-        code: string
-        uom: string
-        ordered: number
-        received: number
-        rejected: number
-        accepted: number
+  return (
+    <FormFrame
+      icon={PackageCheck}
+      title="Goods Receipt History"
+      subtitle={
+        <>
+          <span className="text-foreground font-mono">{poNumber}</span>
+          {(data?.order.supplier ?? supplierName) ? ` · ${data?.order.supplier ?? supplierName}` : ''}
+          {data ? ` · ordered ${day(data.order.poDate)} · ${ORDER_STATUS[data.order.status] ?? data.order.status}` : ''}
+        </>
       }
-    >()
-
-    for (const receipt of receipts) {
-      const counts = receipt.status !== 'CANCELLED'
-      for (const line of receipt.lines) {
-        const key = line.poLineId ?? line.item.id
-        const row = rows.get(key) ?? {
-          name: line.item.name,
-          shade: itemShade(line.item),
-          code: line.item.code,
-          uom: line.item.uom?.symbol ?? '',
-          ordered: Number(line.orderedQty),
-          received: 0,
-          rejected: 0,
-          accepted: 0,
-        }
-        if (counts) {
-          row.received += Number(line.receivedQty)
-          row.rejected += Number(line.rejectedQty)
-          row.accepted += Number(line.acceptedQty)
-        }
-        rows.set(key, row)
+      width="max-w-7xl"
+      onClose={onClose}
+      error={error}
+      primary={
+        <a href={printHref} target="_blank" rel="noreferrer" className="btn-primary flex items-center gap-2">
+          <Printer size={15} /> Print
+        </a>
       }
-    }
-
-    return [...rows.values()]
-  }, [receipts])
-
-  const live = receipts.filter((r) => r.status !== 'CANCELLED').length
-
-  return createPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3"
-      onClick={onClose}
+      footer={
+        <button type="button" className="btn-secondary" onClick={onClose}>
+          Close
+        </button>
+      }
     >
-      <div
-        className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="grn-history-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="border-border flex shrink-0 items-start justify-between gap-3 border-b px-5 py-4">
-          <div className="min-w-0">
-            <h2
-              id="grn-history-title"
-              className="text-foreground flex items-center gap-2 text-base font-semibold"
-            >
-              <PackageCheck size={17} className="text-primary shrink-0" />
-              Goods Receipt History
-            </h2>
-            <p className="text-muted-foreground mt-0.5 text-sm">
-              What has arrived against <span className="text-foreground font-mono">{poNumber}</span>
-              {supplierName ? ` from ${supplierName}` : ''}.
-            </p>
+      {!data && !error && (
+        <p className="text-muted-foreground flex items-center gap-2 px-1 py-6 text-sm">
+          <Loader2 size={14} className="animate-spin" /> Loading the order’s history…
+        </p>
+      )}
+
+      {data && t && (
+        <>
+          {/* ── Figures ─────────────────────────────────────────────── */}
+          <div role="region" aria-label="Order figures" className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+            {(
+              [
+                ['Ordered', figure(t.ordered), ''],
+                ['Received', figure(t.received), ''],
+                ['Closed short', figure(t.closedShort), t.closedShort ? 'teal-ink' : ''],
+                ['Still due', figure(t.stillDue), t.stillDue ? 'warn-text' : ''],
+                ['Deliveries', String(t.deliveries), ''],
+                ['Lots', String(t.lots), ''],
+              ] as Array<[string, string, string]>
+            ).map(([label, value, tone]) => (
+              <div key={label} className="border-border bg-card rounded-xl border px-3.5 py-2.5">
+                <p className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wider">{label}</p>
+                <p className={`text-foreground mt-0.5 text-lg font-semibold tabular-nums ${tone}`}>{value}</p>
+              </div>
+            ))}
           </div>
-          <button
-            type="button"
-            className="btn-ghost shrink-0 p-1"
-            onClick={onClose}
-            aria-label="Close"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          {loading ? (
-            <p className="text-muted-foreground flex items-center gap-2 text-sm">
-              <Loader2 size={14} className="animate-spin" /> Loading...
+          {t.cancelledDeliveries > 0 && (
+            <p className="text-muted-foreground -mt-1 px-1 text-xs">
+              {t.cancelledDeliveries} cancelled {t.cancelledDeliveries === 1 ? 'delivery is' : 'deliveries are'} listed below but not counted.
             </p>
-          ) : error ? (
-            <p className="flex items-center gap-2 text-sm text-red-400">
-              <AlertCircle size={14} /> {error}
-            </p>
-          ) : receipts.length === 0 ? (
-            <div className="border-border bg-secondary/40 rounded-lg border px-4 py-8 text-center">
-              <Truck size={22} className="text-muted-foreground mx-auto opacity-60" />
-              <p className="text-foreground mt-2 text-sm font-medium">Nothing has arrived yet</p>
-              <p className="text-muted-foreground mt-1 text-xs">
-                When a delivery is booked against {poNumber}, it will be listed here.
-              </p>
-            </div>
-          ) : (
-            <>
-              {/* ── The order, read back through its deliveries ──────── */}
-              <section>
-                <h3 className="text-muted-foreground mb-1.5 text-[11px] font-semibold uppercase tracking-wider">
-                  Where the order stands
-                </h3>
-                <div className="border-border overflow-x-auto rounded-lg border">
-                  <table className="subtable w-full">
-                    <thead>
-                      <tr>
-                        <th>Item</th>
-                        <th className="text-right">Ordered</th>
-                        <th className="text-right">Received</th>
-                        <th className="text-right">Rejected</th>
-                        <th className="text-right">Into stock</th>
-                        <th className="text-right">Still due</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {summary.map((row) => {
-                        const due = Math.max(0, row.ordered - row.accepted)
-                        return (
-                          <tr key={row.code + row.name}>
-                            <td>
-                              <div className="text-foreground">{row.name}</div>
-                              {row.shade && (
-                                <div className="text-muted-foreground text-[10px]">{row.shade}</div>
-                              )}
-                              <div className="text-muted-foreground font-mono text-[10px]">
-                                {row.code}
-                              </div>
-                            </td>
-                            <td className="text-right tabular-nums">{qty(row.ordered)}</td>
-                            <td className="text-right tabular-nums">{qty(row.received)}</td>
-                            <td className="text-right tabular-nums">
-                              {row.rejected > 0 ? (
-                                <span className="text-red-400">{qty(row.rejected)}</span>
-                              ) : (
-                                <span className="text-muted-foreground">—</span>
-                              )}
-                            </td>
-                            <td className="text-right tabular-nums">
-                              {qty(row.accepted)} {row.uom}
-                            </td>
-                            <td className="text-right tabular-nums">
-                              {due > 0 ? (
-                                <span className="text-amber-400">{qty(due)}</span>
-                              ) : (
-                                <span className="text-emerald-400">—</span>
-                              )}
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-                {/* Short-closed lines read "still due —" here without ever
-                  having been delivered in full. That is the order screen's
-                  business to explain, not this one's, but the count of
-                  deliveries belongs here so nobody reads one lorry as four. */}
-                <p className="text-muted-foreground mt-1.5 text-[11px]">
-                  {live} {live === 1 ? 'delivery' : 'deliveries'} counted
-                  {receipts.length > live
-                    ? ` · ${receipts.length - live} cancelled and not counted`
-                    : ''}
-                </p>
-              </section>
-
-              {/* ── Each delivery, as it happened ────────────────────── */}
-              <section className="space-y-2.5">
-                <h3 className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wider">
-                  The deliveries
-                </h3>
-
-                {receipts.map((receipt) => {
-                  const s = stage(receipt.status)
-                  const off = receipt.status === 'CANCELLED'
-                  return (
-                    <div
-                      key={receipt.id}
-                      className={`border-border bg-card overflow-hidden rounded-lg border ${
-                        off ? 'opacity-60' : ''
-                      }`}
-                    >
-                      <div className="border-border flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2">
-                        <a
-                          href={`/print/goods-receipt/${receipt.id}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-mono text-xs teal-ink hover:underline"
-                          title={`Open the printed sheet for ${receipt.grnNumber}`}
-                        >
-                          {receipt.grnNumber}
-                        </a>
-                        <span className={s.cls}>{s.label}</span>
-                        <span className="text-muted-foreground flex items-center gap-1 text-[11px]">
-                          <Calendar size={11} />
-                          {onDate(receipt.grnDate)}
-                        </span>
-                        {receipt.challanNo && (
-                          <span className="text-muted-foreground text-[11px]">
-                            Challan{' '}
-                            <span className="text-foreground font-mono">{receipt.challanNo}</span>
-                            {receipt.challanDate ? ` · ${onDate(receipt.challanDate)}` : ''}
-                          </span>
-                        )}
-                        {receipt.gateEntryNo && (
-                          <span className="text-muted-foreground text-[11px]">
-                            Gate {receipt.gateEntryNo}
-                          </span>
-                        )}
-                        {receipt.createdBy?.name && (
-                          <span className="text-muted-foreground ml-auto text-[11px]">
-                            booked by {receipt.createdBy.name}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="overflow-x-auto">
-                        <table className="subtable w-full">
-                          <thead>
-                            <tr>
-                              <th>Item</th>
-                              <th>Store</th>
-                              <th className="text-right">Received</th>
-                              <th className="text-right">Rejected</th>
-                              <th className="text-right">Into stock</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {receipt.lines.map((line) => (
-                              <tr key={line.id}>
-                                <td>
-                                  <div className="text-foreground">{line.item.name}</div>
-                                  {itemShade(line.item) && (
-                                    <div className="text-muted-foreground text-[10px]">{itemShade(line.item)}</div>
-                                  )}
-                                  <div className="text-muted-foreground font-mono text-[10px]">
-                                    {line.item.code}
-                                    {line.batchNumber ? ` · batch ${line.batchNumber}` : ''}
-                                  </div>
-                                </td>
-                                <td>{line.warehouse?.name ?? '—'}</td>
-                                <td className="text-right tabular-nums">{qty(line.receivedQty)}</td>
-                                <td className="text-right tabular-nums">
-                                  {Number(line.rejectedQty) > 0 ? (
-                                    <span className="text-red-400">{qty(line.rejectedQty)}</span>
-                                  ) : (
-                                    <span className="text-muted-foreground">—</span>
-                                  )}
-                                </td>
-                                <td className="text-right tabular-nums">
-                                  {qty(line.acceptedQty)} {line.item.uom?.symbol ?? ''}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-
-                      {receipt.notes && (
-                        <p className="border-border text-muted-foreground border-t px-3 py-2 text-xs">
-                          {receipt.notes}
-                        </p>
-                      )}
-                    </div>
-                  )
-                })}
-              </section>
-            </>
           )}
-        </div>
-      </div>
-    </div>,
-    document.body
+
+          {/* ── 1. Order lines ─────────────────────────────────────── */}
+          <div role="region" aria-label="Order lines">
+            <Section icon={ListChecks} title="1. Order lines">
+              <Table>
+                <thead>
+                  <tr>
+                    <th className="w-10 text-center">#</th>
+                    <th>Item</th>
+                    <th className="text-right">Ordered</th>
+                    <th className="text-right">Received</th>
+                    <th className="text-right">Rejected</th>
+                    <th className="text-right">Into stock</th>
+                    <th className="text-right">Closed short</th>
+                    <th className="text-right">Still due</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.lines.map((l) => {
+                    const s = LINE_STATUS[l.status]
+                    return (
+                      <tr key={l.id}>
+                        <td className="text-muted-foreground text-center tabular-nums">{l.no}</td>
+                        <td className="min-w-[14rem]">
+                          <span className="text-foreground block">{l.item.name}</span>
+                          <span className="text-muted-foreground block font-mono text-[10.5px]">
+                            {l.item.code}
+                            {l.item.shade ? ` · ${l.item.shade}` : ''}
+                          </span>
+                        </td>
+                        <td className="text-right tabular-nums">{qty(l.ordered)} {l.item.uom}</td>
+                        <td className="text-right tabular-nums">{qty(l.received)}</td>
+                        <td className="text-right tabular-nums">{l.rejected ? qty(l.rejected) : <span className="text-muted-foreground">—</span>}</td>
+                        <td className="text-right tabular-nums">{qty(l.intoStock)}</td>
+                        <td className="text-right tabular-nums">{l.closedShort ? qty(l.closedShort) : <span className="text-muted-foreground">—</span>}</td>
+                        <td className="text-right tabular-nums">{l.stillDue ? <span className="warn-text font-medium">{qty(l.stillDue)}</span> : <span className="text-muted-foreground">—</span>}</td>
+                        <td className="min-w-[16rem]">
+                          <span className={s.cls}>{s.label}</span>
+                          {l.status === 'CLOSED_SHORT' && (
+                            <div className="text-muted-foreground mt-1.5 space-y-0.5 text-xs">
+                              <Person who={l.closedBy} />
+                              <span className="block">
+                                {dayTime(l.closedAt)}
+                                {l.closedVia ? ` · ${l.closedVia}` : ''}
+                              </span>
+                              {l.closeReason && <span className="text-foreground block">“{l.closeReason}”</span>}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </Table>
+            </Section>
+          </div>
+
+          {/* ── 2. Deliveries ──────────────────────────────────────── */}
+          <div role="region" aria-label="Deliveries">
+            <Section icon={Truck} title="2. Deliveries (GRNs)">
+              {data.receipts.length === 0 ? (
+                <p className="text-muted-foreground py-4 text-center text-sm">Nothing has arrived against {poNumber} yet.</p>
+              ) : (
+                <Table>
+                  <thead>
+                    <tr>
+                      <th>GRN</th>
+                      <th>Paperwork</th>
+                      <th className="w-10 text-center">#</th>
+                      <th>Item</th>
+                      <th>Lot No</th>
+                      <th>Store</th>
+                      <th className="text-right">Received</th>
+                      <th className="text-right">Rejected</th>
+                      <th className="text-right">Into stock</th>
+                      <th>QC</th>
+                      <th>Bill</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.receipts.map((r) => {
+                      const s = RECEIPT_STATUS[r.status]
+                      const off = r.status === 'CANCELLED'
+                      const span = Math.max(1, r.lines.length)
+                      const head = (
+                        <>
+                          {/* The receipt: its number, the day it came in, where it stands, who booked it. */}
+                          <td rowSpan={span} className="min-w-[14.5rem]">
+                            <a
+                              href={`/print/goods-receipt/${r.id}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="teal-ink font-mono text-xs hover:underline"
+                              title={`Open ${r.grnNumber}`}
+                            >
+                              {r.grnNumber}
+                            </a>
+                            <span className="text-muted-foreground block text-[11px]">Received on {day(r.grnDate)}</span>
+                            <span className={`${s.cls} mt-1 block w-max`}>{s.label}</span>
+                            <span className="border-border/70 mt-2 block border-t pt-1.5 text-xs">
+                              <span className="text-muted-foreground block text-[10.5px] font-semibold uppercase tracking-wider">Booked by</span>
+                              <Person who={r.createdBy} />
+                              <span className="text-muted-foreground block text-[11px]">{dayTime(r.createdAt)}</span>
+                            </span>
+                          </td>
+                          {/* The paper that came with the lorry. */}
+                          <td rowSpan={span} className="whitespace-nowrap text-xs">
+                            <span className="block">
+                              <span className="text-muted-foreground">Challan </span>
+                              {r.challanNo ? <span className="font-mono">{r.challanNo}</span> : '—'}
+                            </span>
+                            {r.challanDate && <span className="text-muted-foreground block">dated {day(r.challanDate)}</span>}
+                            <span className="block">
+                              <span className="text-muted-foreground">Gate </span>
+                              {r.gateEntryNo || '—'}
+                            </span>
+                            <span className="block">
+                              <span className="text-muted-foreground">Vehicle </span>
+                              {r.vehicleNo || '—'}
+                            </span>
+                          </td>
+                        </>
+                      )
+                      const tail = (
+                        <>
+                          <td rowSpan={span} className="whitespace-nowrap">
+                            {r.qc === 'CHECKED' ? (
+                              <span className="badge-success">Checked{r.qcRejected ? ` · ${qty(r.qcRejected)} rejected` : ''}</span>
+                            ) : r.qc === 'PENDING' ? (
+                              <span className="badge-warning">Pending</span>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </td>
+                          <td rowSpan={span} className="whitespace-nowrap">
+                            {r.bills.length ? (
+                              r.bills.map((b) => (
+                                <span key={b.billNumber} className={`block font-mono text-xs ${b.status === 'CANCELLED' ? 'text-muted-foreground line-through' : ''}`}>
+                                  {b.billNumber}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-muted-foreground">{off ? '—' : 'Not billed'}</span>
+                            )}
+                          </td>
+                        </>
+                      )
+                      return r.lines.map((l, i) => (
+                        <tr key={l.id} className={off ? 'opacity-60' : ''}>
+                          {i === 0 && head}
+                          <td className="text-muted-foreground text-center tabular-nums">{l.lineNo ?? '—'}</td>
+                          <td className="min-w-[9rem]">
+                            <span className="text-foreground block">{l.item.name}</span>
+                            <span className="text-muted-foreground block font-mono text-[10.5px]">
+                              {l.item.code}
+                              {l.item.shade ? ` · ${l.item.shade}` : ''}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap font-mono text-[11px]">{l.lot || <span className="text-muted-foreground">—</span>}</td>
+                          <td className="whitespace-nowrap">{l.store ?? '—'}</td>
+                          <td className="text-right tabular-nums">{qty(l.received)} {l.item.uom}</td>
+                          <td className="text-right tabular-nums">{l.rejected ? qty(l.rejected) : <span className="text-muted-foreground">—</span>}</td>
+                          <td className="text-right tabular-nums">{qty(l.intoStock)}</td>
+                          {i === 0 && tail}
+                        </tr>
+                      ))
+                    })}
+                  </tbody>
+                </Table>
+              )}
+            </Section>
+          </div>
+
+          {/* ── 3. Activity log ────────────────────────────────────── */}
+          <div role="region" aria-label="Activity log">
+            <Section icon={History} title="3. Activity log">
+              <p className="text-muted-foreground -mt-1 mb-2 text-xs">
+                Who did what, newest first. Point at a name to see the computer’s network address where it was recorded.
+              </p>
+              <Table>
+                <thead>
+                  <tr>
+                    <th>When</th>
+                    <th>What</th>
+                    <th>Document</th>
+                    <th>Done by</th>
+                    <th>Details / reason</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.activity.map((a, i) => (
+                    <tr key={`${a.at}-${i}`}>
+                      <td className="whitespace-nowrap tabular-nums">{dayTime(a.at)}</td>
+                      <td className="text-foreground min-w-[12rem]">{a.what}</td>
+                      <td className="whitespace-nowrap font-mono text-xs">{a.document}</td>
+                      <td className="min-w-[12rem]">
+                        <Person who={a.by} ip={a.ip} />
+                      </td>
+                      <td className="text-muted-foreground min-w-[14rem]">{a.details || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            </Section>
+          </div>
+        </>
+      )}
+
+      {error && !data && (
+        <p className="flex items-center gap-2 text-sm text-red-400">
+          <AlertCircle size={14} /> {error}
+        </p>
+      )}
+    </FormFrame>
   )
 }

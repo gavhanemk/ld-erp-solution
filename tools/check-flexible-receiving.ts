@@ -600,6 +600,65 @@ async function numbersSection() {
   check('saving gives the GRN No and lots that were shown', saved?.grnNumber === first.body?.data?.grnNumber && saved?.lotNo === lot && lots.has(material(1)) && lots.has(material(2)), { shown: first.body?.data, saved: saved && { grn: saved.grnNumber, lot: saved.lotNo, lines: [...lots] } })
 }
 
+/** Goods Receipt History: lines, receipts, lots, who did what (owner, 9 Dec 2026). */
+async function historySection() {
+  await loginAs('Store Manager')
+  const history = async (poId: string) => (await call('GET', `/purchase/orders/${poId}/history`)).body?.data
+  const smLogin = async () => (await prisma.user.findFirst({ where: { name: { startsWith: `ZZTEST Store Manager ${stamp}` } }, select: { email: true } }))?.email
+
+  // 980 received, the rest closed by the Store Manager.
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const g = await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 980 }])
+    await asUser('Store Manager', () => call('PATCH', `/purchase/orders/${o.poId}/short-close`, { reason: 'supplier has no more stock' }))
+    const h = await history(o.poId)
+    const line = h?.lines?.[0]
+    const login = await smLogin()
+    check('history: a closed line reads Closed short 20, still due 0, with who, when and why',
+      line?.status === 'CLOSED_SHORT' && near(line.closedShort, 20) && near(line.stillDue, 0) && line.closedBy?.login === login && line.closeReason === 'supplier has no more stock' && !!line.closedAt,
+      line)
+    check('history: totals add up (ordered 1,000 · received 980 · closed 20 · due 0 · 1 delivery · 1 lot)',
+      near(h?.totals?.ordered, 1000) && near(h?.totals?.received, 980) && near(h?.totals?.closedShort, 20) && near(h?.totals?.stillDue, 0) && h?.totals?.deliveries === 1 && h?.totals?.lots === 1,
+      h?.totals)
+    const r = h?.receipts?.[0]
+    check('history: the receipt with its lot, store, QC, bill and who booked it (login ID)',
+      r?.grnNumber === g.body?.data?.grnNumber && !!r?.lines?.[0]?.lot && r?.lines?.[0]?.store === 'Store' && near(r?.lines?.[0]?.received, 980) && r?.qc === 'PENDING' && Array.isArray(r?.bills) && !!r?.createdBy?.login && !!r?.createdAt,
+      r)
+    const whats = (h?.activity ?? []).map((a: any) => a.what)
+    const closed = (h?.activity ?? []).find((a: any) => /^Balance closed/.test(a.what))
+    check('history: activity has order created, goods received, balance closed (by the Store Manager, with the reason)',
+      whats.some((w: string) => w === 'Order created') && whats.some((w: string) => /^Goods received/.test(w)) && closed?.by?.login === login && closed?.details === 'supplier has no more stock',
+      h?.activity)
+    check('history: activity is newest first', (h?.activity ?? []).every((a: any, i: number, all: any[]) => i === 0 || new Date(all[i - 1].at) >= new Date(a.at)), (h?.activity ?? []).map((a: any) => a.at))
+  }
+
+  // A bill over what arrived: its bill, its shortage note and the close that came with it.
+  {
+    const s = await shortBill()
+    const h = await history(s.o.poId)
+    const whats = (h?.activity ?? []).map((a: any) => `${a.what} | ${a.document}`)
+    const bill = await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: s.billId } })
+    check('history: bill booked, shortage note raised and the balance it closed are all in the activity',
+      whats.some((w: string) => w.startsWith('Bill booked') && w.includes(bill.billNumber)) && whats.some((w: string) => w.startsWith('Debit note raised') && w.includes(s.note.noteNumber)) && whats.some((w: string) => w.startsWith('Balance closed')),
+      whats)
+    check('history: the closed line names the note that closed it', h?.lines?.[0]?.closedVia === s.note.noteNumber, h?.lines?.[0])
+    check('history: the receipt lists its bill', (h?.receipts?.[0]?.bills ?? []).some((b: any) => b.billNumber === bill.billNumber), h?.receipts?.[0]?.bills)
+  }
+
+  // Cancelled receipt and a reopened line.
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const g = await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 500 }])
+    await asUser('Store Manager', () => call('PATCH', `/purchase/orders/${o.poId}/lines/${o.lineIds[0]}/short-close`, { reason: 'wait' }))
+    await asUser('Store Manager', () => call('PATCH', `/purchase/orders/${o.poId}/lines/${o.lineIds[0]}/reopen`, {}))
+    await call('PATCH', `/purchase/grn/${g.body.data.id}/cancel`, { reason: 'ZZTEST wrong receipt' })
+    const h = await history(o.poId)
+    const whats = (h?.activity ?? []).map((a: any) => a.what)
+    check('history: a reopen and a cancelled receipt are in the activity', whats.includes('Line reopened') && whats.includes('Receipt cancelled'), whats)
+    check('history: a cancelled receipt counts for nothing (received 0, due 1,000)', near(h?.totals?.received, 0) && near(h?.totals?.stillDue, 1000) && h?.receipts?.[0]?.status === 'CANCELLED', h?.totals)
+  }
+}
+
 async function main() {
   const email = process.env.E2E_EMAIL
   const password = process.env.E2E_PASSWORD
@@ -619,6 +678,7 @@ async function main() {
   if (runs('receiving')) await receivingSection()
   if (runs('review')) await reviewSection()
   if (runs('numbers')) await numbersSection()
+  if (runs('history')) await historySection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1
