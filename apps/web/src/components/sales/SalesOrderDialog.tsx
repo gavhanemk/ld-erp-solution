@@ -1933,7 +1933,10 @@ export function SalesOrderDialog({
                       createNoun="customer"
                       onCreate={can('masters', 'create') && !amend ? (typed) => setCustomerForm({ typed }) : undefined}
                     >
-                      <option value="">Choose a customer</option>
+                      {/* The hint in the box only, not a choice in the list (9 Dec 2026). */}
+                      <option value="" hidden>
+                        Choose a customer
+                      </option>
                       {customers.map((c) => (
                         <option key={c.id} value={c.id} data-sub={c.billingCity ?? undefined}>
                           {c.code ? `${c.code} — ${c.name}` : c.name}
