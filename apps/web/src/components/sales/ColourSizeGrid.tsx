@@ -15,6 +15,8 @@ export interface ColourRow {
   pieces: number
   rate: string
   amount: number
+  /** The rate is the BOM's, shown here and changed on the BOM (a quotation). */
+  rateLocked?: boolean
 }
 
 const inr = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -39,6 +41,8 @@ export function ColourSizeGrid({
   onRate,
   rateLabel,
   name,
+  showRates,
+  canSameRate = true,
 }: {
   rows: ColourRow[]
   /** The size run; none means the pieces are one figure per colour. */
@@ -51,7 +55,12 @@ export function ColourSizeGrid({
   rateLabel: string
   /** What the boxes are for, for screen readers: "Row 2". */
   name: string
+  /** Each colour's rate shown in its row even with "Same rate" on (the colours' BOM prices differ). */
+  showRates?: boolean
+  /** False: the rates are not the form's to make the same (every colour priced on its BOM). */
+  canSameRate?: boolean
 }) {
+  const rateCol = showRates ?? !sameRate
   const step = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
     const box = e.currentTarget
@@ -94,7 +103,7 @@ export function ColourSizeGrid({
                   ))
                 : <th className={`${th} w-20 text-right`}>Pieces</th>}
               {run && <th className={`${th} w-16 text-right`}>Pcs</th>}
-              {!sameRate && <th className={`${th} w-24 text-right`}>{rateLabel} ₹/pc</th>}
+              {rateCol && <th className={`${th} w-24 text-right`}>{rateLabel} ₹/pc</th>}
               <th className={`${th} w-28 text-right`}>Amount</th>
             </tr>
           </thead>
@@ -139,7 +148,11 @@ export function ColourSizeGrid({
                     {r.pieces.toLocaleString('en-IN')}
                   </td>
                 )}
-                {!sameRate && (
+                {rateCol && (r.rateLocked ? (
+                  <td className="text-foreground px-1 py-0.5 text-right tabular-nums" title="The BOM's price for this colour">
+                    {r.rate.trim() ? inr(Number(r.rate)) : '—'}
+                  </td>
+                ) : (
                   <td className="px-0.5 py-0.5">
                     <StepInput
                       data-cell
@@ -152,7 +165,7 @@ export function ColourSizeGrid({
                       aria-label={`${name}, ${r.colour}, ${rateLabel}`}
                     />
                   </td>
-                )}
+                ))}
                 <td className="text-foreground px-1 py-0.5 text-right tabular-nums">{r.amount ? inr(r.amount) : '—'}</td>
               </tr>
             ))}
@@ -167,14 +180,14 @@ export function ColourSizeGrid({
                   </td>
                 )) : <td className="text-foreground px-1 py-1 text-right font-semibold tabular-nums">{pieces.toLocaleString('en-IN')}</td>}
                 {run && <td className="text-foreground px-1 py-1 text-right font-semibold tabular-nums">{pieces.toLocaleString('en-IN')}</td>}
-                {!sameRate && <td />}
+                {rateCol && <td />}
                 <td className="text-foreground px-1 py-1 text-right font-semibold tabular-nums">{amount ? inr(amount) : '—'}</td>
               </tr>
             </tfoot>
           )}
         </table>
       </div>
-      {rows.length > 1 && (
+      {rows.length > 1 && canSameRate && (
         <label className="text-muted-foreground flex w-fit cursor-pointer items-center gap-1.5 text-[11px]">
           <input type="checkbox" className="accent-primary h-3.5 w-3.5" checked={sameRate} onChange={(e) => onSameRate(e.target.checked)} />
           Same rate for all colours

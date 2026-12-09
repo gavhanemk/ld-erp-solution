@@ -2198,7 +2198,8 @@ export function SalesOrderDialog({
                         const f = boxes(p, i, true)
                         const zebra = i % 2 === 1 ? 'zebra-row' : 'bg-card'
                         return (
-                          <Fragment key={p.line.key}>
+                          // Keyed by the garment on a garment's row, so ticking a colour that comes first does not redraw it.
+                          <Fragment key={p.line.parentItemId ? `g-${p.line.parentItemId}` : p.line.key}>
                             <tr data-grid-row className={`${zebra} [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}>
                               <td className={`${COL.num} sticky left-0 z-10 bg-inherit`}>
                                 <div className="text-muted-foreground flex h-8 items-center justify-center text-xs tabular-nums">
@@ -2355,7 +2356,7 @@ export function SalesOrderDialog({
                     const f = boxes(p, i, false)
                     const rowQty = p.line.parentItemId ? coloursRow(p.line.parentItemId).reduce((s, x) => s + x.qty, 0) : p.qty
                     return (
-                      <div key={p.line.key} className="border-border bg-card space-y-2.5 rounded-lg border p-3">
+                      <div key={p.line.parentItemId ? `g-${p.line.parentItemId}` : p.line.key} className="border-border bg-card space-y-2.5 rounded-lg border p-3">
                         <div className="flex items-center justify-between">
                           <span className="text-muted-foreground text-xs font-semibold">Row {i + 1}</span>
                           <div className="flex items-center">
