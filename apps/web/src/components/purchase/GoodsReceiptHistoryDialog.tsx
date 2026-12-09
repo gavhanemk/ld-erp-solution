@@ -55,6 +55,8 @@ interface HistoryReceipt {
     received: number
     rejected: number
     intoStock: number
+    /** Why this line brought more than the order needed, when said. */
+    extraReason: string | null
   }>
 }
 
@@ -389,6 +391,7 @@ export function GoodsReceiptHistoryDialog({
                               {l.item.code}
                               {l.item.shade ? ` · ${l.item.shade}` : ''}
                             </span>
+                            {l.extraReason && <span className="warn-text mt-0.5 block text-[11px]">Extra: {l.extraReason}</span>}
                           </td>
                           <td className="whitespace-nowrap font-mono text-[11px]">{l.lot || <span className="text-muted-foreground">—</span>}</td>
                           <td className="whitespace-nowrap">{l.store ?? '—'}</td>

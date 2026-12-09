@@ -47,6 +47,8 @@ const lineSchema = z.object({
     .optional(),
   // A note on each of those packages, in the same order: "short width".
   packNotes: z.array(z.string().trim().max(120, 'A package note is 120 characters at most')).max(1000).optional(),
+  /** Why this line brought more than the order still needed (optional; one per line, 9 Dec 2026). */
+  overReason: z.string().trim().max(500).optional().nullable(),
 })
 
 /**

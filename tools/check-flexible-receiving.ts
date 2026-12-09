@@ -659,6 +659,47 @@ async function historySection() {
   }
 }
 
+/** A reason per over-received line (owner, 9 Dec 2026). */
+async function overSection() {
+  const o = await makeOrder([{ qty: 50, rate: 100 }, { qty: 50, rate: 100 }, { qty: 50, rate: 100 }])
+  const g = await call('POST', '/purchase/grn', {
+    poId: o.poId,
+    challanNo: `ZZ-${stamp}-over`,
+    challanDate: today,
+    lines: [
+      { poLineId: o.lineIds[0], warehouseId: ctx.storeId, receivedQty: 100, overReason: 'supplier sent the full roll' },
+      { poLineId: o.lineIds[1], warehouseId: ctx.storeId, receivedQty: 65 },
+      { poLineId: o.lineIds[2], warehouseId: ctx.storeId, receivedQty: 50 },
+    ],
+  })
+  const reasonOf = async (grnId: string, poLineId: string) =>
+    (await prisma.gRNLine.findFirst({ where: { grnId, poLineId }, select: { overReceiptReason: true } }))?.overReceiptReason ?? null
+  check('each over line keeps its own reason (one with, one without, the exact line none)',
+    okay(g) && (await reasonOf(g.body.data.id, o.lineIds[0])) === 'supplier sent the full roll' && (await reasonOf(g.body.data.id, o.lineIds[1])) === null && (await reasonOf(g.body.data.id, o.lineIds[2])) === null,
+    g.body?.code ?? g.body?.message)
+
+  const lines = await grnLines(g.body.data.id)
+  const fixed = await call('PATCH', `/purchase/grn/${g.body.data.id}`, {
+    challanNo: `ZZ-${stamp}-over`,
+    challanDate: today,
+    editReason: 'ZZTEST reasons',
+    lines: lines.map((l) => ({
+      poLineId: l.poLineId,
+      warehouseId: l.warehouseId,
+      receivedQty: Number(l.receivedQty),
+      inStockUnit: true,
+      overReason: l.poLineId === o.lineIds[1] ? 'extra given free' : (l.overReceiptReason ?? undefined),
+    })),
+  })
+  check('correcting the receipt saves a line reason and keeps the others',
+    okay(fixed) && (await reasonOf(g.body.data.id, o.lineIds[1])) === 'extra given free' && (await reasonOf(g.body.data.id, o.lineIds[0])) === 'supplier sent the full roll',
+    fixed.body?.code ?? fixed.body?.message)
+
+  const h = (await call('GET', `/purchase/orders/${o.poId}/history`)).body?.data
+  const rl = h?.receipts?.[0]?.lines ?? []
+  check('the history shows each line its reason', rl.some((l: any) => l.extraReason === 'supplier sent the full roll') && rl.some((l: any) => l.extraReason === 'extra given free'), rl)
+}
+
 async function main() {
   const email = process.env.E2E_EMAIL
   const password = process.env.E2E_PASSWORD
@@ -679,6 +720,7 @@ async function main() {
   if (runs('review')) await reviewSection()
   if (runs('numbers')) await numbersSection()
   if (runs('history')) await historySection()
+  if (runs('over')) await overSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1

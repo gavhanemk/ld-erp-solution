@@ -101,6 +101,7 @@ export async function purchaseOrderHistory(db: Db, poId: string) {
           rejectedQty: true,
           acceptedQty: true,
           batchNumber: true,
+          overReceiptReason: true,
           warehouse: { select: { name: true } },
           item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
           billLines: { select: { bill: { select: { id: true, billNumber: true, status: true } } } },
@@ -176,6 +177,7 @@ export async function purchaseOrderHistory(db: Db, poId: string) {
         received: Number(l.receivedQty),
         rejected: Number(l.rejectedQty),
         intoStock: Number(l.acceptedQty),
+        extraReason: l.overReceiptReason ?? null,
       })),
     }
   })

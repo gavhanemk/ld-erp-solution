@@ -41,7 +41,7 @@ interface Payload {
     challanNo: string | null
     createdAt: string
     createdBy: Who | null
-    lines: Array<{ id: string; lineNo: number | null; item: { code: string; name: string; uom: string }; lot: string | null; store: string | null; received: number; intoStock: number }>
+    lines: Array<{ id: string; lineNo: number | null; item: { code: string; name: string; uom: string }; lot: string | null; store: string | null; received: number; intoStock: number; extraReason: string | null }>
   }>
   activity: Array<{ at: string; what: string; document: string; by: Who | null; details: string | null }>
 }
@@ -142,7 +142,17 @@ export default function GoodsReceiptHistoryPrint() {
         date: <span style={{ whiteSpace: 'nowrap' }}>{shortDate(r.grnDate)}</span>,
         challan: r.challanNo ?? <Dash />,
         no: l.lineNo ?? '',
-        item: l.item.name,
+        item: (
+          <>
+            {l.item.name}
+            {l.extraReason ? (
+              <>
+                <br />
+                <span style={{ fontSize: '7pt' }}>Extra: {l.extraReason}</span>
+              </>
+            ) : null}
+          </>
+        ),
         lot: l.lot ? <span style={CODE}>{l.lot}</span> : <Dash />,
         store: l.store ?? <Dash />,
         received: `${qty(l.received)} ${l.item.uom}`,

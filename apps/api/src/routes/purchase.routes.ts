@@ -3232,6 +3232,8 @@ interface GrnLineInput {
   packUnit?: string | null
   packQtys?: number[]
   packNotes?: string[]
+  /** Why this line brought more than the order still needed (optional). */
+  overReason?: string | null
 }
 
 /**
@@ -3326,6 +3328,7 @@ function prepareGrnLines(
       packUnit: packQtys.length && line.packType ? line.packUnit?.trim() || null : null,
       packQtys,
       packNotes: notes.some(Boolean) ? notes : [],
+      overReason: line.overReason?.trim() || null,
       orderedQty: ordered,
       received,
       rejected,
@@ -3894,6 +3897,7 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
             packUnit: p.packUnit,
             packQtys: p.packQtys,
             packNotes: p.packNotes,
+            overReceiptReason: p.overReason,
             uomId: p.uomId,
             uomFactor: p.uomFactor,
             unitRate: p.unitRate,
@@ -4260,6 +4264,7 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
           packUnit: p.packUnit,
           packQtys: p.packQtys,
           packNotes: p.packNotes,
+          overReceiptReason: p.overReason,
           uomId: p.uomId,
           uomFactor: p.uomFactor,
           unitRate: p.unitRate,
@@ -4331,6 +4336,7 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
               packUnit: p.packUnit,
               packQtys: p.packQtys,
               packNotes: p.packNotes,
+              overReceiptReason: p.overReason,
               uomId: p.uomId,
               uomFactor: p.uomFactor,
               unitRate: p.unitRate,
