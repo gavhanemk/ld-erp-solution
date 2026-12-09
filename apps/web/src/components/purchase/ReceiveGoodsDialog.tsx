@@ -584,11 +584,16 @@ function LotNo({ lot, label }: { lot?: string; label: string }) {
       value={lot ?? ''}
       readOnly
       tabIndex={-1}
-      placeholder="Auto on save"
-      title={lot || 'Given automatically when the receipt is saved'}
+      placeholder="—"
+      title={lot ? `${lot} — confirmed when the receipt is saved` : 'Shown once a quantity is typed'}
       aria-label={label}
     />
   )
+}
+
+/** A material's lot under its receipt's, as the server numbers it (lib/lotNumber materialLot). */
+function materialLotOf(receiptLot: string, n: number): string {
+  return receiptLot.replace(/^(.*-L\d+)(-\d{2}-\d{2})$/, (_, head: string, year: string) => `${head}-${String(n).padStart(2, '0')}${year}`)
 }
 
 /** A stable empty list, so a line with no rows yet does not defeat the memo below. */
@@ -653,6 +658,7 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
   setAlloc,
   addAlloc,
   removeAlloc,
+  lotPreview,
 }: {
   line: OrderLine
   allocs: Alloc[]
@@ -660,6 +666,8 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
   setAlloc: (lineId: string, key: string, patch: Partial<Alloc>) => void
   addAlloc: (lineId: string) => void
   removeAlloc: (lineId: string, key: string) => void
+  /** The lot each new row will be given (by row key), shown before saving. */
+  lotPreview?: Record<string, string>
 }) {
   const ordered = num(line.qty)
   const already = num(line.receivedQty)
@@ -769,7 +777,7 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
               <QtyProblem className="text-right" text={qtyRules.placesProblem(alloc.received, typedIn(line, alloc))} />
             </td>
             <td>
-              <LotNo lot={alloc.lot} label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`} />
+              <LotNo lot={alloc.lot ?? lotPreview?.[alloc.key]} label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`} />
             </td>
             <td>
               <PackedAs line={line} alloc={alloc} disabled={done} onChange={(patch) => setAlloc(line.id, alloc.key, patch)} />
@@ -842,6 +850,7 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
   setAlloc,
   addAlloc,
   removeAlloc,
+  lotPreview,
 }: {
   line: OrderLine
   allocs: Alloc[]
@@ -849,6 +858,8 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
   setAlloc: (lineId: string, key: string, patch: Partial<Alloc>) => void
   addAlloc: (lineId: string) => void
   removeAlloc: (lineId: string, key: string) => void
+  /** The lot each new row will be given (by row key), shown before saving. */
+  lotPreview?: Record<string, string>
 }) {
   const ordered = num(line.qty)
   const already = num(line.receivedQty)
@@ -981,7 +992,7 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
               </div>
               <div className="space-y-1">
                 <label className={fieldLabel}>Lot no</label>
-                <LotNo lot={alloc.lot} label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`} />
+                <LotNo lot={alloc.lot ?? lotPreview?.[alloc.key]} label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`} />
               </div>
             </div>
             <div className="space-y-1">
@@ -1122,6 +1133,8 @@ export function ReceiveGoodsDialog({
   const [entries, setEntries] = useState<Record<string, Alloc[]>>({})
   const [vehicleNo, setVehicleNo] = useState('')
   const [grnDate, setGrnDate] = useState('')
+  /** The GRN No and receipt lot a new receipt will be given, shown before saving. */
+  const [nextNumbers, setNextNumbers] = useState<{ grnNumber: string; receiptLot: string } | null>(null)
   const [grnTime, setGrnTime] = useState('')
   const [notes, setNotes] = useState('')
   const [delivery, setDelivery] = useState<Delivery>(BLANK_DELIVERY)
@@ -1650,6 +1663,46 @@ export function ReceiveGoodsDialog({
       return next
     })
   const canFillAsOrdered = !editing && (order?.lines ?? []).some((line) => !line.shortClosed && num(line.qty) - num(line.receivedQty) > 0 && (entries[line.id] ?? []).every((a) => String(a.received).trim() === ''))
+  /*
+   * The GRN No and lot this receipt will be given, asked for whenever the
+   * order or the date changes (the year is in both). Only a look: a receipt
+   * saved elsewhere in between takes them, and saving then gives the next.
+   */
+  useEffect(() => {
+    if (editing || !order?.id) {
+      setNextNumbers(null)
+      return
+    }
+    let gone = false
+    const date = grnDate || new Date().toISOString().slice(0, 10)
+    api
+      .get<{ data: { grnNumber: string; receiptLot: string } }>(`/purchase/grn/next-numbers?poId=${order.id}&date=${date}`)
+      .then((res) => !gone && setNextNumbers(res.data))
+      .catch(() => !gone && setNextNumbers(null))
+    return () => {
+      gone = true
+    }
+  }, [editing, order?.id, grnDate])
+
+  /** Each new row's lot, as saving numbers them: one per material, in the order they first appear. */
+  const lotPreview = useMemo(() => {
+    const out: Record<string, string> = {}
+    if (!order || !nextNumbers) return out
+    const byItem = new Map<string, string>()
+    for (const line of order.lines) {
+      for (const a of entries[line.id] ?? []) {
+        if (a.lot || num(a.received) <= 0) continue
+        let lot = byItem.get(line.item.id)
+        if (!lot) {
+          lot = materialLotOf(nextNumbers.receiptLot, byItem.size + 1)
+          byItem.set(line.item.id, lot)
+        }
+        out[a.key] = lot
+      }
+    }
+    return out
+  }, [order, entries, nextNumbers])
+
   /**
    * The lines this receipt leaves short — something arrived, less than is
    * still due — each with its balance. Offered to the four closing roles on a
@@ -1913,7 +1966,11 @@ export function ReceiveGoodsDialog({
       const { failed } = (await attachmentsRef.current?.uploadPending(res.data.id)) ?? {
         failed: [],
       }
-      const base = res.message ?? `${res.data.grnNumber} saved and the stock is in.`
+      const moved =
+        !editing && nextNumbers && nextNumbers.grnNumber !== res.data.grnNumber
+          ? ` ${nextNumbers.grnNumber} was taken by a receipt saved a moment earlier, so this one is ${res.data.grnNumber}.`
+          : ''
+      const base = (res.message ?? `${res.data.grnNumber} saved and the stock is in.`) + moved
       onSaved(
         failed.length
           ? `${base} ${failed.length === 1 ? 'A file' : `${failed.length} files`} did not attach: ${failed.join(', ')}.`
@@ -2121,7 +2178,7 @@ export function ReceiveGoodsDialog({
       company: header.company,
       template: header.template,
       grn: {
-        grnNumber: (editing && facts.grnNumber) || PREVIEW_NUMBER,
+        grnNumber: (editing && facts.grnNumber) || nextNumbers?.grnNumber || PREVIEW_NUMBER,
         // No date given: the receipt is dated the moment it is saved.
         grnDate: sent.grnDate ?? new Date().toISOString(),
         vehicleNo: sent.vehicleNo,
@@ -2318,8 +2375,23 @@ export function ReceiveGoodsDialog({
               `sm:contents` dissolves both groups at the tablet width up —
               the five fields fall back into the plain `sm:grid-cols-2
               lg:grid-cols-5` row this section already had, unchanged. */}
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
               <div className="grid grid-cols-[repeat(auto-fit,minmax(105px,1fr))] gap-2.5 sm:contents">
+                {/* The receipt's own number, before saving too (owner, 9 Dec 2026). */}
+                <label className="block">
+                  <span className="form-label">GRN No</span>
+                  <input
+                    className="form-input text-muted-foreground h-9 font-mono text-xs"
+                    value={editing ? (facts?.grnNumber ?? '') : (nextNumbers?.grnNumber ?? '')}
+                    placeholder="—"
+                    readOnly
+                    tabIndex={-1}
+                    aria-label="GRN No"
+                  />
+                  {!editing && nextNumbers && (
+                    <span className="text-muted-foreground mt-1 block text-[11px]">Confirmed when you save</span>
+                  )}
+                </label>
                 <label className="block">
                   <span className="form-label">Purchase order</span>
                   {/* Fixed when the form was opened against an order — Receive
@@ -2675,6 +2747,7 @@ export function ReceiveGoodsDialog({
                         setAlloc={setAlloc}
                         addAlloc={addAlloc}
                         removeAlloc={removeAlloc}
+                        lotPreview={lotPreview}
                       />
                     ))}
                   </tbody>
@@ -2695,6 +2768,7 @@ export function ReceiveGoodsDialog({
                     setAlloc={setAlloc}
                     addAlloc={addAlloc}
                     removeAlloc={removeAlloc}
+                    lotPreview={lotPreview}
                   />
                 ))}
               </div>

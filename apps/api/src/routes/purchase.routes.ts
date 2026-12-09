@@ -28,8 +28,8 @@ import {
 import { isAdmin, requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { expenseLinesWithoutDepartment, postWithin } from '../services/accounts/posting.service'
-import { nextDocumentNumber, seriesFor } from '../lib/docNumber'
-import { materialLots, nextReceiptLot } from '../lib/lotNumber'
+import { nextDocumentNumber, peekDocumentNumber, seriesFor } from '../lib/docNumber'
+import { materialLots, nextReceiptLot, peekReceiptLot } from '../lib/lotNumber'
 import {
   neverSent,
   nextPurchaseOrderNumber,
@@ -3632,6 +3632,24 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
       taxMode,
     },
   })
+})
+
+/**
+ * The GRN No and receipt lot the next receipt against an order will be given,
+ * shown on Receive goods before saving (owner, 9 Dec 2026). Nothing is used
+ * up: a receipt saved in between takes them, and saving then gives the next.
+ */
+router.get('/grn/next-numbers', requirePermission(MODULE, 'view'), async (req, res) => {
+  const poId = typeof req.query.poId === 'string' ? req.query.poId : ''
+  const date = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? new Date(`${req.query.date}T12:00:00`) : new Date()
+  const po = await prisma.purchaseOrder.findUnique({ where: { id: poId }, select: { poNumber: true, deletedAt: true } })
+  if (!po || po.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
+  const data = await prisma.$transaction(async (tx) => {
+    const grnNumber = await peekDocumentNumber(tx, 'GRN', date)
+    const receiptLot = await peekReceiptLot(tx, { poNumber: po.poNumber, grnNumber, date })
+    return { grnNumber, receiptLot }
+  })
+  res.json({ success: true, data })
 })
 
 router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {

@@ -51,6 +51,20 @@ export async function nextDocumentNumber(
   return checkedNumber(formatDocumentNumber({ ...updated, prefix: opts.prefix ?? updated.prefix }))
 }
 
+/**
+ * The number the next document dated `documentDate` will be given, without
+ * giving it — for a form to show before saving. A document saved in between
+ * takes it, so the one saved may come out a number later.
+ */
+export async function peekDocumentNumber(
+  tx: Prisma.TransactionClient,
+  docType: string,
+  documentDate: Date = new Date(),
+): Promise<string> {
+  const series = await seriesFor(tx, docType, documentDate)
+  return checkedNumber(formatDocumentNumber({ ...series, lastNumber: series.lastNumber + 1 }))
+}
+
 /** The series a document dated `documentDate` is numbered from — its own financial year's. */
 export async function seriesFor(
   tx: Prisma.TransactionClient,

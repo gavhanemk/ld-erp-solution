@@ -584,6 +584,22 @@ async function reviewSection() {
   }
 }
 
+/** The GRN No and Lot No shown before saving are the ones saving gives (owner, 9 Dec 2026). */
+async function numbersSection() {
+  const o = await makeOrder([{ qty: 1000, rate: 100 }, { qty: 50, rate: 10 }])
+  const ask = () => call('GET', `/purchase/grn/next-numbers?poId=${o.poId}&date=${today}`)
+  const first = await ask()
+  const again = await ask()
+  check('next numbers: a GRN No and a receipt lot', okay(first) && /^GRN-\d{4}-\d{4}$/.test(first.body?.data?.grnNumber ?? '') && /^P\d{3,}-G\d{3,}-L\d{3,}-\d{2}-\d{2}$/.test(first.body?.data?.receiptLot ?? ''), first.body)
+  check('asking twice uses no number up', okay(again) && again.body?.data?.grnNumber === first.body?.data?.grnNumber && again.body?.data?.receiptLot === first.body?.data?.receiptLot, { first: first.body?.data, again: again.body?.data })
+  const g = await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 980 }, { poLineId: o.lineIds[1], qty: 50 }])
+  const saved = await prisma.gRN.findUnique({ where: { id: g.body?.data?.id ?? '' }, include: { lines: { orderBy: { id: 'asc' } } } })
+  const lot = first.body?.data?.receiptLot as string
+  const material = (n: number) => lot.replace(/^(.*-L\d+)(-\d{2}-\d{2})$/, (_, a, b) => `${a}-${String(n).padStart(2, '0')}${b}`)
+  const lots = new Set(saved?.lines.map((l) => l.batchNumber))
+  check('saving gives the GRN No and lots that were shown', saved?.grnNumber === first.body?.data?.grnNumber && saved?.lotNo === lot && lots.has(material(1)) && lots.has(material(2)), { shown: first.body?.data, saved: saved && { grn: saved.grnNumber, lot: saved.lotNo, lines: [...lots] } })
+}
+
 async function main() {
   const email = process.env.E2E_EMAIL
   const password = process.env.E2E_PASSWORD
@@ -602,6 +618,7 @@ async function main() {
   if (runs('note')) await noteSection()
   if (runs('receiving')) await receivingSection()
   if (runs('review')) await reviewSection()
+  if (runs('numbers')) await numbersSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1

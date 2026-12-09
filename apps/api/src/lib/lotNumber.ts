@@ -48,8 +48,30 @@ export async function nextReceiptLot(
     data: { lastNumber: { increment: 1 } },
     select: { lastNumber: true },
   })
-  const fy = financialYearOf(doc.date, company.fyStartMonth ?? 4) // "2627"
-  return `P${pad(runningOf(doc.poNumber), 3)}-G${pad(runningOf(doc.grnNumber), 3)}-L${pad(series.lastNumber, 3)}-${fy.slice(0, 2)}-${fy.slice(2)}`
+  return receiptLotOf(doc, series.lastNumber, financialYearOf(doc.date, company.fyStartMonth ?? 4))
+}
+
+/** P015-G042-L001-26-27, from its order, its receipt, its lot count and its year ("2627"). */
+function receiptLotOf(doc: { poNumber: string; grnNumber: string }, lot: number, fy: string): string {
+  return `P${pad(runningOf(doc.poNumber), 3)}-G${pad(runningOf(doc.grnNumber), 3)}-L${pad(lot, 3)}-${fy.slice(0, 2)}-${fy.slice(2)}`
+}
+
+/**
+ * The lot the next receipt will be given, without giving it — for the Receive
+ * goods form to show before saving (owner, 9 Dec 2026). A receipt saved in
+ * between takes it, so the one saved may come out a number later.
+ */
+export async function peekReceiptLot(
+  tx: Prisma.TransactionClient,
+  doc: { poNumber: string; grnNumber: string; date: Date },
+): Promise<string> {
+  const company = await tx.company.findFirst({ select: { id: true, fyStartMonth: true } })
+  if (!company) throw new AppError('Company profile is not set up yet', 409, 'NO_COMPANY')
+  const series = await tx.numberSeries.findUnique({
+    where: { companyId_docType_financialYear: { companyId: company.id, docType: LOT_DOC_TYPE, financialYear: '' } },
+    select: { lastNumber: true },
+  })
+  return receiptLotOf(doc, (series?.lastNumber ?? 0) + 1, financialYearOf(doc.date, company.fyStartMonth ?? 4))
 }
 
 /** A material's lot under its receipt's: P015-G042-L001-26-27, 2 → P015-G042-L001-02-26-27. */
