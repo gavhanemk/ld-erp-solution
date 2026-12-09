@@ -38,6 +38,17 @@ export const SUPER_ROLE = 'Super Admin'
 /** The roles that may approve their own requisitions and other such exceptions. */
 export const ADMIN_ROLES = [SUPER_ROLE, 'Admin']
 
+/**
+ * The roles that may close an order line short, close what remains of a whole
+ * order, or reopen one — fixed in the code by the owner (9 Dec 2026), not a
+ * tick in Role access. MD has no purchase edit right and is still allowed.
+ */
+export const CLOSE_SHORT_ROLES = [SUPER_ROLE, 'Admin', 'MD', 'Store Manager'] as const
+export function mayCloseShort(user?: { role?: string; superAdmin?: boolean } | null): boolean {
+  if (!user) return false
+  return !!user.superAdmin || (CLOSE_SHORT_ROLES as readonly string[]).includes(user.role ?? '')
+}
+
 export interface Screen {
   key: string
   label: string

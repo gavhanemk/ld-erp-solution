@@ -62,8 +62,15 @@ export async function loginAs(role: 'MD' | 'Store Manager' | 'Other') {
   const FOUR = ['Super Admin', 'Admin', 'MD', 'Store Manager']
   const canEditPurchase = (r: (typeof roles)[number]) =>
     (r.permissions ?? []).some((p) => (typeof p === 'string' ? /^purchase(\.orders)?:edit$/.test(p) : /^purchase(\.orders)?$/.test(p.module) && p.action === 'edit'))
-  const target = role === 'Other' ? roles.find((r) => !FOUR.includes(r.name) && canEditPurchase(r)) : roles.find((r) => r.name === role)
-  if (!target) throw new Error(role === 'Other' ? 'No role outside the four can edit purchase documents — make one in Role access first.' : `No role named ${role}.`)
+  let target = role === 'Other' ? roles.find((r) => !FOUR.includes(r.name) && canEditPurchase(r)) : roles.find((r) => r.name === role)
+  // The test copy may have no such role: make a purchase clerk who can do everything but close short.
+  if (!target && role === 'Other') {
+    const permissions = ['purchase.orders', 'purchase.grn', 'purchase.bills', 'purchase.notes'].flatMap((s) => ['view', 'create', 'edit'].map((a) => `${s}:${a}`))
+    const made = await asUser('Admin', () => call('POST', '/settings/roles', { name: 'ZZTEST Purchase Clerk', description: 'Flexible receiving checks', permissions }))
+    if (!okay(made)) throw new Error(`Could not make the purchase clerk role: ${JSON.stringify(made.body)}`)
+    target = made.body.data
+  }
+  if (!target) throw new Error(`No role named ${role}.`)
   const email = `zztest.${role.toLowerCase().replace(/\s+/g, '')}.${stamp}@ldcottonmills.com`
   const password = `Zz${stamp}test1`
   const made = await asUser('Admin', () => call('POST', '/settings/users', { name: `ZZTEST ${role} ${stamp}`, email, password, roleId: target.id }))
@@ -153,6 +160,51 @@ async function schemaSection() {
   check('note has raisedForShortfall (false on old notes)', !note || note.raisedForShortfall === false, note)
 }
 
+async function rolesSection() {
+  await loginAs('MD')
+  await loginAs('Store Manager')
+  await loginAs('Other')
+
+  // A line 980 of 1,000 short, and a line received in full.
+  const o = await makeOrder([{ qty: 1000, rate: 100 }, { qty: 50, rate: 10 }])
+  const [short, full] = o.lineIds
+  const g = await receive(o.poId, [{ poLineId: short, qty: 980 }, { poLineId: full, qty: 50 }])
+  check('setup: receipt saved', okay(g), g.body)
+
+  const byOther = await asUser('Other', () => call('PATCH', `/purchase/orders/${o.poId}/lines/${short}/short-close`, { reason: 'Supplier will not send it' }))
+  check('Other role: close short refused 403 CLOSE_SHORT_ROLE', byOther.status === 403 && byOther.body?.code === 'CLOSE_SHORT_ROLE', byOther)
+  const remainingByOther = await asUser('Other', () => call('PATCH', `/purchase/orders/${o.poId}/short-close`, { reason: 'Supplier will not send it' }))
+  check('Other role: close remaining refused 403 CLOSE_SHORT_ROLE', remainingByOther.status === 403 && remainingByOther.body?.code === 'CLOSE_SHORT_ROLE', remainingByOther)
+
+  const byMd = await asUser('MD', () => call('PATCH', `/purchase/orders/${o.poId}/lines/${short}/short-close`, { reason: 'Supplier will not send it' }))
+  check('MD can close short (no purchase edit right needed)', okay(byMd) && (await poLine(short)).shortClosed, byMd)
+
+  const reopenByOther = await asUser('Other', () => call('PATCH', `/purchase/orders/${o.poId}/lines/${short}/reopen`, {}))
+  check('Other role: reopen refused 403 CLOSE_SHORT_ROLE', reopenByOther.status === 403 && reopenByOther.body?.code === 'CLOSE_SHORT_ROLE', reopenByOther)
+
+  // Links set by hand here stand in for a note or receipt (Tasks 3 and 5 set them for real).
+  const someGrn = await prisma.gRN.findFirstOrThrow({ where: { poId: o.poId } })
+  await prisma.purchaseOrderLine.update({ where: { id: short }, data: { shortCloseGrnId: someGrn.id } })
+  const reopened = await asUser('Store Manager', () => call('PATCH', `/purchase/orders/${o.poId}/lines/${short}/reopen`, {}))
+  const after = await poLine(short)
+  check('reopen clears both links', okay(reopened) && !after.shortClosed && after.shortCloseGrnId === null && after.shortCloseNoteId === null, { reopened: reopened.body, after })
+
+  // Review Focus 5: only the line with a balance closes; the order completes.
+  const rem = await asUser('Store Manager', () => call('PATCH', `/purchase/orders/${o.poId}/short-close`, { reason: 'Supplier closed this lot' }))
+  const [s2, f2] = [await poLine(short), await poLine(full)]
+  const po = await prisma.purchaseOrder.findUniqueOrThrow({ where: { id: o.poId } })
+  check('Store Manager can close remaining', okay(rem), rem.body)
+  check('close remaining closes only lines with a balance; PO COMPLETED', s2.shortClosed && near(Number(s2.pendingQty), 0) && !f2.shortClosed && f2.shortCloseReason === null && po.status === 'COMPLETED', { s2, f2, status: po.status })
+
+  const again = await asUser('Store Manager', () => call('PATCH', `/purchase/orders/${o.poId}/short-close`, { reason: 'Supplier closed this lot' }))
+  // With no balance left the order is COMPLETED, so the order-status refusal is the one that answers.
+  check('close remaining refused once nothing is still due (completed order)', again.status === 400 && again.body?.code === 'PO_NOT_RECEIVABLE', again)
+
+  const none = await makeOrder([{ qty: 100, rate: 10 }])
+  const empty = await asUser('Store Manager', () => call('PATCH', `/purchase/orders/${none.poId}/short-close`, { reason: 'Supplier closed this lot' }))
+  check('close remaining refused NOTHING_ARRIVED on a PO with no receipt', empty.status === 409 && empty.body?.code === 'NOTHING_ARRIVED', empty)
+}
+
 async function main() {
   const email = process.env.E2E_EMAIL
   const password = process.env.E2E_PASSWORD
@@ -164,6 +216,7 @@ async function main() {
   await setup()
 
   if (runs('schema')) await schemaSection()
+  if (runs('roles')) await rolesSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1

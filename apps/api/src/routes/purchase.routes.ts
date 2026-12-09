@@ -2,6 +2,7 @@ import { istDayEnd, istDayStart } from '../reports/definitions/shared'
 import { chargeEntryFields, resolveChargeConfigurations, type ChargeResolveOptions } from '../services/chargeConfiguration'
 import { chargeSnapshot, type ChargeTaxSnapshot } from '@ld-erp/shared'
 import { userCan } from '../middleware/auth'
+import { mayCloseShort } from '../lib/accessCatalog'
 import { Router } from 'express'
 import { z } from 'zod'
 import type { PackType, Prisma } from '@prisma/client'
@@ -1988,6 +1989,13 @@ const shortCloseSchema = z.object({
     .max(500),
 })
 
+/** Closing short, closing what remains, and reopening are for four roles only (see CLOSE_SHORT_ROLES). */
+function assertMayCloseShort(req: AuthRequest) {
+  if (!mayCloseShort(req.user)) {
+    throw new AppError('Only Super Admin, Admin, MD or Store Manager can close a line short.', 403, 'CLOSE_SHORT_ROLE')
+  }
+}
+
 /**
  * Tells one line of an order that the rest of it is not coming.
  *
@@ -2008,8 +2016,9 @@ const shortCloseSchema = z.object({
  */
 router.patch(
   '/orders/:id/lines/:lineId/short-close',
-  requirePermission(MODULE, 'edit'),
+  requirePermission(MODULE, 'view'),
   async (req: AuthRequest, res) => {
+    assertMayCloseShort(req)
     const { reason } = shortCloseSchema.parse(req.body)
 
     // Whether this is a genuine shortfall or an outright cancellation reads
@@ -2082,11 +2091,19 @@ router.patch(
   }
 )
 
-/** Undoes a short-close — the supplier turned up with the balance after all. */
+/**
+ * Undoes a short-close — the supplier turned up with the balance after all.
+ *
+ * A line a shortage debit note closed can be reopened too (the late goods have
+ * to be received against something), but the note still claims those goods
+ * back, so the answer says which note to cancel once they are in.
+ */
 router.patch(
   '/orders/:id/lines/:lineId/reopen',
-  requirePermission(MODULE, 'edit'),
+  requirePermission(MODULE, 'view'),
   async (req: AuthRequest, res) => {
+    assertMayCloseShort(req)
+    let stillClaimed: string | null = null
     const after = await prisma.$transaction(async (tx) => {
       const po = await tx.purchaseOrder.findUnique({
         where: { id: req.params.id },
@@ -2100,6 +2117,21 @@ router.patch(
       // A sample's line counts its whole quantity again: the sample must still need it.
       await assertSampleReopen(tx, line)
 
+      if (line.shortCloseNoteId) {
+        const note = await tx.purchaseNote.findUnique({
+          where: { id: line.shortCloseNoteId },
+          select: {
+            noteNumber: true,
+            status: true,
+            lines: { where: { billLine: { grnLine: { poLineId: line.id } } }, select: { qty: true } },
+          },
+        })
+        if (note && note.status !== 'CANCELLED') {
+          const qty = round3(note.lines.reduce((s, l) => s + Number(l.qty), 0))
+          stillClaimed = `${note.noteNumber} still claims ${qty} back. Once the goods are received, cancel that note.`
+        }
+      }
+
       await tx.purchaseOrderLine.update({
         where: { id: line.id },
         data: {
@@ -2107,6 +2139,8 @@ router.patch(
           shortCloseReason: null,
           shortClosedAt: null,
           shortClosedById: null,
+          shortCloseNoteId: null,
+          shortCloseGrnId: null,
         },
       })
 
@@ -2126,7 +2160,59 @@ router.patch(
       after: full,
     })
 
-    res.json({ success: true, data: full, message: 'Line reopened — it counts as pending again.' })
+    res.json({
+      success: true,
+      data: full,
+      message: `Line reopened — it counts as pending again.${stillClaimed ? ` ${stillClaimed}` : ''}`,
+    })
+  }
+)
+
+/**
+ * Closes what remains of a whole order in one go: every line that still has a
+ * balance, with one reason. Lines already received in full or already closed
+ * are left as they are. An order nothing has arrived on is cancelled instead.
+ */
+router.patch(
+  '/orders/:id/short-close',
+  requirePermission(MODULE, 'view'),
+  async (req: AuthRequest, res) => {
+    assertMayCloseShort(req)
+    const { reason } = shortCloseSchema.parse(req.body)
+
+    let closed = 0
+    const after = await prisma.$transaction(async (tx) => {
+      const po = await tx.purchaseOrder.findUnique({ where: { id: req.params.id }, include: { lines: true } })
+      if (!po || po.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
+      if (po.status !== 'SENT' && po.status !== 'PARTIALLY_RECEIVED') {
+        throw new AppError(
+          `${po.poNumber} is ${po.status.toLowerCase().replace('_', ' ')} — only a sent order with goods still due can be closed short.`,
+          400,
+          'PO_NOT_RECEIVABLE'
+        )
+      }
+      if (po.lines.every((l) => Number(l.receivedQty) <= 0)) {
+        throw new AppError(`Nothing has arrived on ${po.poNumber} — cancel the order instead.`, 409, 'NOTHING_ARRIVED')
+      }
+      const open = po.lines.filter((l) => !l.shortClosed && Number(l.pendingQty) > 0)
+      if (!open.length) {
+        throw new AppError(`Nothing is still due on ${po.poNumber} — there is nothing to close.`, 400, 'NOTHING_PENDING')
+      }
+      await tx.purchaseOrderLine.updateMany({
+        where: { id: { in: open.map((l) => l.id) } },
+        data: { shortClosed: true, shortCloseReason: reason, shortClosedAt: new Date(), shortClosedById: req.user!.id },
+      })
+      closed = open.length
+      return syncOrderFromReceipts(tx, po.id)
+    })
+
+    const full = await prisma.purchaseOrder.findUnique({ where: { id: after.id }, include: poInclude })
+    await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'PurchaseOrder', entityId: after.id, after: full })
+    res.json({
+      success: true,
+      data: full,
+      message: `${closed === 1 ? 'One line' : `${closed} lines`} closed short on ${after.poNumber}. ${closed === 1 ? 'It' : 'They'} will not count as pending any more.`,
+    })
   }
 )
 
