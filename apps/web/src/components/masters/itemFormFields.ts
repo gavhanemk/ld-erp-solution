@@ -198,8 +198,6 @@ export const itemFormFields: FormField[] = [
     emptyLabel: 'None under this category',
     mustFill: 'ifOptions',
     resets: ['variantCombinations'],
-    // Its process comes with it (Fabric → Cutting), over an empty Process box or one it filled.
-    fills: { field: 'departmentId', from: (row) => row.departmentId },
     // Always on the form; its list comes from the Category, so it says to pick that first.
     emptyLabelFor: (v) => (v.mainCategoryId ? undefined : 'Pick the Category first'),
     optionsFrom: {
@@ -271,8 +269,8 @@ export const itemFormFields: FormField[] = [
   },
   /*
    * The process that uses the item (9 Dec 2026, the owner: back on the form,
-   * optional; it was the Department box until 24 Oct). Filled from the
-   * sub-category; left empty, the server takes the category's, as it has since.
+   * optional; it was the Department box until 24 Oct). Picked by hand only —
+   * not filled from the sub-category — and saved empty when left empty.
    */
   {
     name: 'departmentId',
@@ -281,7 +279,9 @@ export const itemFormFields: FormField[] = [
     section: 'Identity',
     // Only the departments that are a process in Routing Masters (and the one an item already has).
     optionsFrom: { resource: 'departments', filter: (row, values) => Boolean(row.isProcess) || row.id === values.departmentId },
-    help: 'Optional — filled from the Sub Category',
+    // Left empty, the item has no process: sent as none, so the server does not take the category's.
+    nullWhenEmpty: true,
+    help: 'Optional',
   },
   /*
    * A finished good is the style, one item, its colours its variants (8 Dec
