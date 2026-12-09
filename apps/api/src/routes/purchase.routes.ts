@@ -13,13 +13,17 @@ import { billedByPoLine, receivedByPoLine, syncOrderFromReceipts } from '../serv
 import {
   cancelOwnShortageNote,
   closeLinesBilledInFull,
+  detachOwnDraftNote,
   findBillShortfalls,
   liveShortClaimsByPoLine,
   liveShortfallByGrnLine,
+  poLinesOfBill,
   raiseShortageNote,
-  removeOwnDraftShortageNote,
+  recheckNoteCloses,
   reopenedInWords,
   reopenLinesClosedBy,
+  settledInWords,
+  settleOwnNoteAfterEdit,
 } from '../services/purchaseShortfall.service'
 import { isAdmin, requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
@@ -6014,15 +6018,14 @@ export async function bookBill(
       userId,
       shortfalls,
     })
-    const touched = await closeLinesBilledInFull(tx, {
-      noteId: shortageNote.id,
-      noteNumber: shortageNote.noteNumber,
-      billNumber: created.billNumber,
-      poLineIds: shortfalls.map((s) => s.poLineId),
-      userId,
-    })
-    for (const poId of touched) await syncOrderFromReceipts(tx, poId)
   }
+  // Whichever bill carries the claim, an order line its bills now cover in full is closed.
+  const closedOn = await closeLinesBilledInFull(tx, {
+    billNumber: created.billNumber,
+    poLineIds: await poLinesOfBill(tx, created.id),
+    userId,
+  })
+  for (const poId of closedOn) await syncOrderFromReceipts(tx, poId)
 
   // Into the books: the purchase or expense, the input GST and the supplier's bill.
   await postWithin(tx, 'PURCHASE_BILL', created.id, userId)
@@ -6122,6 +6125,8 @@ router.post('/expenses/cash', requirePermission(MODULE, 'create'), async (req: A
 
 router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const data = updateBillSchema.parse(req.body)
+  /** What the correction did to the bill's own shortage note, and any line it reopened. */
+  let editSaid = ''
 
   const before = await prisma.purchaseInvoice.findUnique({
     where: { id: req.params.id },
@@ -6166,7 +6171,8 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
         'BILL_HAS_NOTES'
       )
     }
-    if (ownNote) await removeOwnDraftShortageNote(tx, before.id)
+    const wasNote = ownNote ? await detachOwnDraftNote(tx, before.id) : null
+    const poLinesBefore = await poLinesOfBill(tx, before.id)
 
     const supplierId = data.supplierId ?? before.supplierId
     const lines =
@@ -6341,23 +6347,21 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
       },
     })
 
-    // Billed beyond what arrived, as corrected: a fresh shortage note and close.
-    if (shortfalls.length) {
-      const note = await raiseShortageNote(tx, {
-        bill: { id: saved.id, billNumber: saved.billNumber, poId: saved.poId, supplierId, billDate: saved.billDate },
-        isIntraState: tax.isIntraState,
-        userId: req.user!.id,
-        shortfalls,
-      })
-      const closedOn = await closeLinesBilledInFull(tx, {
-        noteId: note.id,
-        noteNumber: note.noteNumber,
-        billNumber: saved.billNumber,
-        poLineIds: shortfalls.map((s) => s.poLineId),
-        userId: req.user!.id,
-      })
-      for (const poId of closedOn) await syncOrderFromReceipts(tx, poId)
-    }
+    // Billed beyond what arrived, as corrected: its draft note kept when the
+    // shortfall is the same, made again when it is not; closes follow the bills.
+    const settled = await settleOwnNoteAfterEdit(tx, {
+      was: wasNote,
+      bill: { id: saved.id, billNumber: saved.billNumber, poId: saved.poId, supplierId, billDate: saved.billDate },
+      shortfalls,
+      isIntraState: tax.isIntraState,
+      userId: req.user!.id,
+    })
+    editSaid = settledInWords(settled)
+    const poLinesNow = await poLinesOfBill(tx, saved.id)
+    const reopenedOn = await recheckNoteCloses(tx, [...poLinesBefore, ...poLinesNow])
+    editSaid += reopenedInWords(reopenedOn)
+    const closedOn = await closeLinesBilledInFull(tx, { billNumber: saved.billNumber, poLineIds: poLinesNow, userId: req.user!.id })
+    for (const poId of closedOn) await syncOrderFromReceipts(tx, poId)
 
     /*
      * The derived money — what the notes take off, what is left to pay, and
@@ -6405,7 +6409,7 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
     after: updated,
   })
 
-  res.json({ success: true, data: updated })
+  res.json({ success: true, data: updated, message: editSaid ? `${updated.billNumber} corrected.${editSaid}` : undefined })
 })
 
 router.patch(
@@ -6442,6 +6446,7 @@ router.patch(
     // One transaction, so the books can refuse it: a bill dated in a closed
     // period cannot be cancelled, and its voucher is cancelled with it.
     let ownNote: Awaited<ReturnType<typeof cancelOwnShortageNote>> = null
+    let alsoReopened: Awaited<ReturnType<typeof recheckNoteCloses>> = []
     const after = await prisma.$transaction(async (tx) => {
       // Its own shortage note goes with it, and the lines it closed reopen.
       ownNote = await cancelOwnShortageNote(tx, before.id, req.user!.id, reason ? `Bill cancelled: ${reason}` : `${before.billNumber} cancelled`)
@@ -6462,6 +6467,8 @@ router.patch(
         cancelled.lines.map((l) => l.poLine?.poId).filter((id): id is string => Boolean(id))
       )
       for (const poId of servicePos) await syncOrderFromReceipts(tx, poId)
+      // A line another bill's note closed as "billed in full" is no longer so.
+      alsoReopened = await recheckNoteCloses(tx, await poLinesOfBill(tx, before.id))
 
       await postWithin(tx, 'PURCHASE_BILL', before.id, req.user!.id)
       return cancelled
@@ -6480,7 +6487,7 @@ router.patch(
     res.json({
       success: true,
       data: after,
-      message: `${after.billNumber} cancelled.${own ? ` ${own.noteNumber} cancelled with it.${reopenedInWords(own.reopened)}` : ''}`,
+      message: `${after.billNumber} cancelled.${own ? ` ${own.noteNumber} cancelled with it.${reopenedInWords(own.reopened)}` : ''}${reopenedInWords(alsoReopened)}`,
     })
   }
 )
@@ -6578,6 +6585,7 @@ router.delete('/bills/:id', requirePermission(MODULE, 'delete'), async (req: Aut
       include: { ...billInclude, payments: true, adjustments: true, returns: true },
     })
 
+    const poLinesBefore = await poLinesOfBill(tx, impact.bill.id)
     const paymentIds = impact.bill.payments.map((p) => p.id)
     const noteIds = impact.bill.adjustments.filter((n) => n.status !== LIVE_NOTE).map((n) => n.id)
     const returnIds = impact.bill.returns.map((r) => r.id)
@@ -6591,6 +6599,8 @@ router.delete('/bills/:id', requirePermission(MODULE, 'delete'), async (req: Aut
     // A service order counts what was billed against it; the bill is gone.
     const servicePos = new Set(before.lines.map((l) => l.poLine?.poId).filter((x): x is string => Boolean(x)))
     for (const poId of servicePos) await syncOrderFromReceipts(tx, poId)
+    // A line another bill's note closed as "billed in full" is no longer so.
+    await recheckNoteCloses(tx, poLinesBefore)
 
     // The documents are gone, so each voucher is cancelled with the reason and
     // kept readable. A locked period refuses the whole delete.

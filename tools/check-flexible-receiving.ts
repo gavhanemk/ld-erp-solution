@@ -372,18 +372,33 @@ async function noteSection() {
     check('bill cancel cancels its note and reopens the line (pending 20)', okay(bc) && n.status === 'CANCELLED' && !l.shortClosed && l.shortCloseNoteId === null && near(Number(l.pendingQty), 20), { bc: bc.body, note: n.status, l })
   }
 
-  // Editing an unpaid bill remakes its draft note and the close.
+  // Editing an unpaid bill: the draft note stays when the edit doesn't touch what it claims.
   {
     const s = await shortBill()
-    const edit = await call('PATCH', `/purchase/bills/${s.billId}`, { notes: 'ZZTEST corrected' })
-    // The draft is removed (its number given back) and made again from the corrected bill.
+    await call('PATCH', `/purchase/notes/${s.note.id}`, noteBody(s.note, {}, { notes: 'ZZTEST accounts remark' }))
+    const edit = await call('PATCH', `/purchase/bills/${s.billId}`, { notes: 'ZZTEST due date only' })
+    const kept = await prisma.purchaseNote.findUnique({ where: { id: s.note.id }, include: { lines: true } })
+    const l = await poLine(s.poLineId)
+    check(
+      'a bill edit that leaves the shortfall alone keeps the draft note (same note, accounts remark kept, still linked)',
+      okay(edit) && kept?.status === 'DRAFT' && kept.notes === 'ZZTEST accounts remark' && !!kept.lines[0]?.billLineId && l.shortClosed && l.shortCloseNoteId === s.note.id,
+      { edit: edit.body, kept: kept && { status: kept.status, notes: kept.notes, billLineId: kept.lines[0]?.billLineId }, l: { closed: l.shortClosed, note: l.shortCloseNoteId } }
+    )
+  }
+  // …and is made again when the edit changes what it claims, saying so.
+  {
+    const s = await shortBill()
+    const lines = await prisma.purchaseInvoiceLine.findMany({ where: { billId: s.billId } })
+    const edit = await call('PATCH', `/purchase/bills/${s.billId}`, {
+      lines: lines.map((l) => ({ itemId: l.itemId, grnLineId: l.grnLineId, qty: Number(l.qty), unitPrice: 99, gstRate: Number(l.gstRate) })),
+    })
     const old = await prisma.purchaseNote.findUnique({ where: { id: s.note.id } })
     const fresh = await shortageNoteOf(s.billId)
     const l = await poLine(s.poLineId)
     check(
-      'unpaid bill edit with a draft note remakes the note and the close',
-      okay(edit) && old === null && !!fresh && fresh.id !== s.note.id && near(Number(fresh.lines[0].qty), 20) && l.shortClosed && l.shortCloseNoteId === fresh.id,
-      { edit: edit.body, old: old?.status, fresh: fresh?.noteNumber, l }
+      'a bill edit that changes the rate remakes the note at the new rate, closes with it, and names both notes',
+      okay(edit) && old === null && !!fresh && near(Number(fresh.lines[0].unitPrice), 99) && l.shortCloseNoteId === fresh.id && String(edit.body?.message ?? '').includes(s.note.noteNumber) && String(edit.body?.message ?? '').includes(fresh.noteNumber),
+      { edit: edit.body, old: old?.status, fresh: fresh && { n: fresh.noteNumber, rate: fresh.lines[0]?.unitPrice }, l: l.shortCloseNoteId }
     )
   }
 
@@ -491,12 +506,78 @@ async function receivingSection() {
   }
 }
 
+/** Findings of the whole-branch review (9 Dec 2026). */
+async function reviewSection() {
+  await loginAs('Store Manager')
+
+  // #1: late goods, note cancelled, the late receipt can't be billed again.
+  {
+    const s = await shortBill()
+    await asUser('Store Manager', () => call('PATCH', `/purchase/orders/${s.o.poId}/lines/${s.poLineId}/reopen`, {}))
+    const late = await firstGrnLine(await receive(s.o.poId, [{ poLineId: s.poLineId, qty: 20 }]))
+    const cancel = await call('POST', `/purchase/notes/${s.note.id}/cancel`, { reason: 'Goods came' })
+    const again = await bill([{ itemId: s.o.itemIds[0], grnLineId: late.id, qty: 20, unitPrice: 100 }])
+    check('late goods, note cancelled: billing the late receipt again is refused', okay(cancel) && again.status === 409 && again.body?.code === 'BILLED_MORE_THAN_ORDERED_AND_RECEIVED', { cancel: cancel.body?.code, again: again.body })
+  }
+
+  // #2: the over-billing bill comes first, an exact one finishes the order.
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const g1 = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 500 }]))
+    const b1 = await bill([{ itemId: o.itemIds[0], grnLineId: g1.id, qty: 520, unitPrice: 100 }])
+    const n1 = okay(b1) ? await shortageNoteOf(b1.body.data.id) : null
+    const g2 = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 480 }]))
+    const b2 = await bill([{ itemId: o.itemIds[0], grnLineId: g2.id, qty: 480, unitPrice: 100 }])
+    const l = await poLine(o.lineIds[0])
+    check('over-billing bill first, exact bill second: the line closes, linked to the first note', okay(b2) && !!n1 && l.shortClosed && l.shortCloseNoteId === n1.id && !(await shortageNoteOf(b2.body.data.id)), { b2: b2.body?.code, n1: n1?.noteNumber, l: { c: l.shortClosed, n: l.shortCloseNoteId } })
+  }
+
+  // #3: two bills each over by 10; claims are netted, and cancelling a bill re-checks the close.
+  const twoOver = async () => {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const g1 = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 490 }]))
+    const b1 = await bill([{ itemId: o.itemIds[0], grnLineId: g1.id, qty: 500, unitPrice: 100 }])
+    const g2 = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 490 }]))
+    const b2 = await bill([{ itemId: o.itemIds[0], grnLineId: g2.id, qty: 500, unitPrice: 100 }])
+    return { o, b1: b1.body.data.id as string, b2: b2.body.data.id as string, n1: (await shortageNoteOf(b1.body.data.id))!, n2: (await shortageNoteOf(b2.body.data.id))! }
+  }
+  {
+    const t = await twoOver()
+    await asUser('Store Manager', () => call('PATCH', `/purchase/orders/${t.o.poId}/lines/${t.o.lineIds[0]}/reopen`, {}))
+    await receive(t.o.poId, [{ poLineId: t.o.lineIds[0], qty: 10 }])
+    const c1 = await call('POST', `/purchase/notes/${t.n1.id}/cancel`, { reason: 'Goods came' })
+    const c2 = await call('POST', `/purchase/notes/${t.n2.id}/cancel`, { reason: 'Goods came' })
+    check('two notes of 10 and 10 late goods: one can be cancelled, the other is still needed', okay(c1) && c2.status === 409 && c2.body?.code === 'NOTE_STILL_NEEDED', { c1: c1.body?.code, c2: c2.body?.code })
+  }
+  {
+    const t = await twoOver()
+    const closedBy = (await poLine(t.o.lineIds[0])).shortCloseNoteId
+    const bc = await call('PATCH', `/purchase/bills/${t.b1}/cancel`, { reason: 'Wrong bill' })
+    const l = await poLine(t.o.lineIds[0])
+    check("cancelling bill 1 reopens a line bill 2's note closed, now the bills don't cover the order", closedBy === t.n2.id && okay(bc) && !l.shortClosed, { closedBy, n2: t.n2.id, bc: bc.body?.code, l: l.shortClosed })
+  }
+
+  // #6: measured on the order line — a bill split +20 / −20 across two receipts claims nothing.
+  {
+    const o = await makeOrder([{ qty: 1000, rate: 100 }])
+    const g1 = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 500 }]))
+    const g2 = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 480 }]))
+    const b = await bill([
+      { itemId: o.itemIds[0], grnLineId: g1.id, qty: 480, unitPrice: 100 },
+      { itemId: o.itemIds[0], grnLineId: g2.id, qty: 500, unitPrice: 100 },
+    ])
+    check('a bill split +20 / −20 across two receipts raises no note', okay(b) && !(await shortageNoteOf(b.body.data.id)), b.body?.code ?? b.body?.message)
+  }
+}
+
 async function main() {
   const email = process.env.E2E_EMAIL
   const password = process.env.E2E_PASSWORD
   if (!email || !password) { console.error('Set E2E_EMAIL and E2E_PASSWORD.'); process.exitCode = 2; return }
   const [{ current_database: dbName }] = await prisma.$queryRaw<{ current_database: string }[]>`select current_database()`
   if (dbName !== 'lderp_register') { console.error(`Refusing to run: ${dbName} is not lderp_register.`); process.exitCode = 2; return }
+  // Every write goes through the API (users, roles, orders…): it must be this computer's test API.
+  if (!['localhost', '127.0.0.1'].includes(new URL(API).hostname)) { console.error(`Refusing to run: ${API} is not a local test API.`); process.exitCode = 2; return }
   tokens.set('Admin', await login(email, password))
   if (!tokens.get('Admin')) throw new Error('login failed')
   await setup()
@@ -506,6 +587,7 @@ async function main() {
   if (runs('bill')) await billSection()
   if (runs('note')) await noteSection()
   if (runs('receiving')) await receivingSection()
+  if (runs('review')) await reviewSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1

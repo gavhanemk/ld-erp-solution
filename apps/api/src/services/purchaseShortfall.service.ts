@@ -72,16 +72,20 @@ export async function billedOnPoLines(tx: Prisma.TransactionClient, poLineIds: s
 }
 
 /**
- * The shortfall on each line of a bill: what it bills beyond the room left on
- * its receipt line (delivered, less what other live bills already billed).
+ * The shortfall a bill claims back, measured on each order line it touches:
+ * what all live bills (this one included) bill beyond what all live receipts
+ * brought in, less what other bills' shortage notes already claim. It is put
+ * on this bill's lines that bill more than their own receipt line holds.
  * Rejected goods count as delivered — they arrived, and a rejection is settled
  * by its own return or note.
  *
- * Refuses, before anything is claimed:
- * - `UNBILLED_RECEIPT_FIRST` — another live receipt of the same order line
- *   still has something to bill and is not on this bill;
- * - `BILLED_MORE_THAN_ORDERED_AND_RECEIVED` — the order line would be billed
- *   beyond both what was ordered and what arrived (a slipped digit).
+ * Refused, before anything is claimed:
+ * - `BILLED_MORE_THAN_ORDERED_AND_RECEIVED` — for every order line the bill
+ *   touches, shortfall or not: billed beyond both what was ordered and what
+ *   arrived is a slipped digit, or the same goods billed a second time;
+ * - `UNBILLED_RECEIPT_FIRST` — a shortfall is claimed while another live
+ *   receipt of the same order line still has something to bill and is not on
+ *   this bill.
  */
 export async function findBillShortfalls(
   tx: Prisma.TransactionClient,
@@ -96,22 +100,9 @@ export async function findBillShortfalls(
     select: { id: true, receivedQty: true, poLineId: true, itemId: true },
   })
   const receiptById = new Map(receipts.map((r) => [r.id, r]))
-  const billedElsewhere = await billedByGrnLine(tx, grnLineIds, excludeBillId)
+  const poLineIds = [...new Set(receipts.map((r) => r.poLineId).filter((x): x is string => !!x))]
+  if (!poLineIds.length) return []
 
-  // Room is used up line by line, so two bill lines on one receipt line share it.
-  const roomLeft = new Map(receipts.map((r) => [r.id, round3(Number(r.receivedQty) - (billedElsewhere.get(r.id) ?? 0))]))
-  const shortfalls: BillShortfall[] = []
-  lines.forEach((l, lineIndex) => {
-    const r = l.grnLineId ? receiptById.get(l.grnLineId) : undefined
-    if (!r || !r.poLineId) return
-    const room = Math.max(0, roomLeft.get(r.id) ?? 0)
-    const over = round3(l.qty - room)
-    roomLeft.set(r.id, round3((roomLeft.get(r.id) ?? 0) - l.qty))
-    if (over > EPS) shortfalls.push({ lineIndex, grnLineId: r.id, poLineId: r.poLineId, itemId: r.itemId, qty: over })
-  })
-  if (!shortfalls.length) return []
-
-  const poLineIds = [...new Set(shortfalls.map((s) => s.poLineId))]
   const orderLines = await tx.purchaseOrderLine.findMany({
     where: { id: { in: poLineIds } },
     select: {
@@ -125,16 +116,37 @@ export async function findBillShortfalls(
     },
   })
   const allReceiptIds = orderLines.flatMap((ol) => ol.grnLines.map((g) => g.id))
-  const billedAll = await billedByGrnLine(tx, allReceiptIds, excludeBillId)
+  const billedElsewhere = await billedByGrnLine(tx, allReceiptIds, excludeBillId)
+  const claimedElsewhere = await liveClaimsOnPoLines(tx, poLineIds, { excludeBillId })
   const onThisBill = new Set(grnLineIds)
 
+  const shortfalls: BillShortfall[] = []
   for (const ol of orderLines) {
     const unit = ol.item.uom?.symbol ? ` ${ol.item.uom.symbol}` : ''
+    const mine = lines
+      .map((l, lineIndex) => ({ l, lineIndex, r: l.grnLineId ? receiptById.get(l.grnLineId) : undefined }))
+      .filter((x): x is { l: (typeof lines)[number]; lineIndex: number; r: NonNullable<typeof x.r> } => x.r?.poLineId === ol.id)
+    const received = round3(ol.grnLines.reduce((s, g) => s + Number(g.receivedQty), 0))
+    const billedOther = round3(ol.grnLines.reduce((s, g) => s + (billedElsewhere.get(g.id) ?? 0), 0))
+    const billedHere = round3(mine.reduce((s, x) => s + x.l.qty, 0))
+    const ordered = Number(ol.qty)
+
+    if (round3(billedOther + billedHere) > Math.max(ordered, received) + EPS) {
+      throw new AppError(
+        `The bill claims ${round3(billedOther + billedHere)}${unit} of ${itemInWords(ol.item)} with the bills before it, more than both the ${ordered}${unit} ordered and the ${received}${unit} that arrived. Check the quantity on the bill.`,
+        409,
+        'BILLED_MORE_THAN_ORDERED_AND_RECEIVED'
+      )
+    }
+
+    const short = round3(billedOther + billedHere - received - (claimedElsewhere.get(ol.id) ?? 0))
+    if (short <= EPS) continue
+
     const unbilled = ol.grnLines.find(
-      (g) => !onThisBill.has(g.id) && round3(Number(g.receivedQty) - (billedAll.get(g.id) ?? 0)) > EPS
+      (g) => !onThisBill.has(g.id) && round3(Number(g.receivedQty) - (billedElsewhere.get(g.id) ?? 0)) > EPS
     )
     if (unbilled) {
-      const left = round3(Number(unbilled.receivedQty) - (billedAll.get(unbilled.id) ?? 0))
+      const left = round3(Number(unbilled.receivedQty) - (billedElsewhere.get(unbilled.id) ?? 0))
       throw new AppError(
         `${unbilled.grn.grnNumber} also brought ${left}${unit} of ${itemInWords(ol.item)} — add it to this bill before claiming a shortfall.`,
         409,
@@ -142,23 +154,31 @@ export async function findBillShortfalls(
       )
     }
 
-    const received = round3(ol.grnLines.reduce((s, g) => s + Number(g.receivedQty), 0))
-    const billedOther = round3(ol.grnLines.reduce((s, g) => s + (billedAll.get(g.id) ?? 0), 0))
-    const billedHere = round3(
-      lines.reduce((s, l) => s + (l.grnLineId && ol.grnLines.some((g) => g.id === l.grnLineId) ? l.qty : 0), 0)
-    )
-    const ordered = Number(ol.qty)
-    const cap = Math.max(ordered, received)
-    if (round3(billedOther + billedHere) > cap + EPS) {
-      throw new AppError(
-        `The bill claims ${round3(billedOther + billedHere)}${unit} of ${itemInWords(ol.item)}, more than both the ${ordered}${unit} ordered and the ${received}${unit} that arrived. Check the quantity on the bill.`,
-        409,
-        'BILLED_MORE_THAN_ORDERED_AND_RECEIVED'
-      )
+    // Onto the lines that bill more than their own receipt holds (room shared
+    // by two lines on one receipt); anything left onto this order line's last.
+    const roomLeft = new Map<string, number>()
+    let left = short
+    for (const x of mine) {
+      if (left <= EPS) break
+      const room = roomLeft.has(x.r.id)
+        ? roomLeft.get(x.r.id)!
+        : round3(Number(x.r.receivedQty) - (billedElsewhere.get(x.r.id) ?? 0))
+      roomLeft.set(x.r.id, round3(room - x.l.qty))
+      const over = round3(Math.min(left, x.l.qty - Math.max(0, room)))
+      if (over > EPS) {
+        shortfalls.push({ lineIndex: x.lineIndex, grnLineId: x.r.id, poLineId: ol.id, itemId: x.r.itemId, qty: over })
+        left = round3(left - over)
+      }
+    }
+    if (left > EPS && mine.length) {
+      const last = mine[mine.length - 1]
+      const same = shortfalls.find((sf) => sf.lineIndex === last.lineIndex)
+      if (same) same.qty = round3(same.qty + left)
+      else shortfalls.push({ lineIndex: last.lineIndex, grnLineId: last.r.id, poLineId: ol.id, itemId: last.r.itemId, qty: left })
     }
   }
 
-  return shortfalls
+  return shortfalls.sort((a, b) => a.lineIndex - b.lineIndex)
 }
 
 /**
@@ -255,17 +275,19 @@ export async function raiseShortageNote(
 
 /**
  * Closes short each order line the supplier's live bills now cover in full
- * (billed ≥ ordered) that still has a balance, linked to the shortage note so
- * cancelling the note reopens it. Returns the orders touched; the caller brings
- * them up to date.
+ * (billed ≥ ordered) that still has a balance and that a live shortage note
+ * claims part of — linked to that note (the newest), so cancelling it reopens
+ * the line. Run after any bill is booked or corrected, whichever bill carries
+ * the note. Returns the orders touched; the caller brings them up to date.
  */
 export async function closeLinesBilledInFull(
   tx: Prisma.TransactionClient,
-  a: { noteId: string; noteNumber: string; billNumber: string; poLineIds: string[]; userId: string }
+  a: { billNumber: string; poLineIds: string[]; userId: string }
 ): Promise<string[]> {
   const ids = [...new Set(a.poLineIds)]
   if (!ids.length) return []
   const billed = await billedOnPoLines(tx, ids)
+  const notes = await liveShortageNotesOnPoLines(tx, ids)
   const lines = await tx.purchaseOrderLine.findMany({
     where: { id: { in: ids } },
     select: { id: true, poId: true, qty: true, pendingQty: true, shortClosed: true },
@@ -274,19 +296,51 @@ export async function closeLinesBilledInFull(
   for (const l of lines) {
     if (l.shortClosed || Number(l.pendingQty) <= EPS) continue
     if ((billed.get(l.id) ?? 0) + EPS < Number(l.qty)) continue
+    const note = notes.get(l.id)
+    if (!note) continue
     await tx.purchaseOrderLine.update({
       where: { id: l.id },
       data: {
         shortClosed: true,
-        shortCloseReason: `Billed in full on ${a.billNumber}; shortfall claimed on ${a.noteNumber}`,
+        shortCloseReason: `Billed in full on ${a.billNumber}; shortfall claimed on ${note.noteNumber}`,
         shortClosedAt: new Date(),
         shortClosedById: a.userId,
-        shortCloseNoteId: a.noteId,
+        shortCloseNoteId: note.id,
       },
     })
     touched.add(l.poId)
   }
   return [...touched]
+}
+
+/**
+ * Reopens order lines a shortage note closed once the supplier's live bills no
+ * longer cover the order (a bill behind them cancelled, deleted or cut down):
+ * the close said "billed in full", and that is no longer so.
+ */
+export async function recheckNoteCloses(
+  tx: Prisma.TransactionClient,
+  poLineIds: string[]
+): Promise<Array<{ poNumber: string; itemName: string; skipped?: string }>> {
+  const ids = [...new Set(poLineIds)]
+  if (!ids.length) return []
+  const billed = await billedOnPoLines(tx, ids)
+  const lines = await tx.purchaseOrderLine.findMany({
+    where: { id: { in: ids }, shortClosed: true, shortCloseNoteId: { not: null } },
+    select: { id: true, qty: true, shortCloseNoteId: true },
+  })
+  const out: Array<{ poNumber: string; itemName: string; skipped?: string }> = []
+  for (const l of lines) {
+    if ((billed.get(l.id) ?? 0) + EPS >= Number(l.qty)) continue
+    out.push(...(await reopenLinesClosedBy(tx, { noteId: l.shortCloseNoteId!, onlyPoLineId: l.id })))
+  }
+  return out
+}
+
+/** The order lines a bill's receipt lines belong to. */
+export async function poLinesOfBill(tx: Prisma.TransactionClient, billId: string): Promise<string[]> {
+  const rows = await tx.purchaseInvoiceLine.findMany({ where: { billId }, select: { grnLine: { select: { poLineId: true } } } })
+  return [...new Set(rows.map((r) => r.grnLine?.poLineId).filter((x): x is string => !!x))]
 }
 
 /**
@@ -297,11 +351,11 @@ export async function closeLinesBilledInFull(
  */
 export async function reopenLinesClosedBy(
   tx: Prisma.TransactionClient,
-  by: { noteId: string } | { grnId: string }
+  by: ({ noteId: string } | { grnId: string }) & { onlyPoLineId?: string }
 ): Promise<Array<{ poNumber: string; itemName: string; skipped?: string }>> {
   const link = 'noteId' in by ? { shortCloseNoteId: by.noteId } : { shortCloseGrnId: by.grnId }
   const lines = await tx.purchaseOrderLine.findMany({
-    where: { ...link, shortClosed: true },
+    where: { ...link, shortClosed: true, ...(by.onlyPoLineId ? { id: by.onlyPoLineId } : {}) },
     select: {
       id: true,
       poId: true,
@@ -344,10 +398,11 @@ export function reopenedInWords(lines: Array<{ poNumber: string; itemName: strin
 }
 
 /**
- * Whether a bill's own shortage note is still needed: its bill still bills
- * more than its order lines received. Measured on the whole order line, so a
- * late delivery on a fresh receipt counts. Null when nothing is over-claimed
- * any more (or the note is not a bill's own shortage note).
+ * Whether a bill's own shortage note is still needed: on an order line it
+ * claims, the live bills still bill more than the live receipts brought in,
+ * beyond what the other live shortage notes already claim. Measured on the
+ * whole order line, so a late delivery on a fresh receipt counts. Null when
+ * nothing is left for this note to claim (or it is not a bill's own note).
  */
 export async function shortfallStillNeeded(
   tx: Prisma.TransactionClient,
@@ -357,15 +412,27 @@ export async function shortfallStillNeeded(
     where: { id: noteId },
     select: {
       raisedForShortfall: true,
-      bill: { select: { billNumber: true, status: true, lines: { select: { grnLine: { select: { poLineId: true } } } } } },
+      bill: { select: { billNumber: true, status: true } },
+      lines: { select: { qty: true, billLine: { select: { grnLine: { select: { poLineId: true } } } } } },
     },
   })
   if (!note?.raisedForShortfall || !note.bill || note.bill.status === 'CANCELLED') return null
-  const poLineIds = [...new Set(note.bill.lines.map((l) => l.grnLine?.poLineId).filter((x): x is string => !!x))]
+  const own = new Map<string, number>()
+  for (const l of note.lines) {
+    const id = l.billLine?.grnLine?.poLineId
+    if (id) own.set(id, round3((own.get(id) ?? 0) + Number(l.qty)))
+  }
+  const poLineIds = [...own.keys()]
   const billed = await billedOnPoLines(tx, poLineIds)
   const received = await receivedByPoLine(tx, poLineIds)
-  const over = round3(poLineIds.reduce((s, id) => s + Math.max(0, (billed.get(id) ?? 0) - (received.get(id) ?? 0)), 0))
-  return over > EPS ? { billNumber: note.bill.billNumber, qty: over } : null
+  const others = await liveClaimsOnPoLines(tx, poLineIds, { excludeNoteId: noteId })
+  const still = round3(
+    poLineIds.reduce((s, id) => {
+      const over = (billed.get(id) ?? 0) - (received.get(id) ?? 0) - (others.get(id) ?? 0)
+      return s + Math.min(own.get(id) ?? 0, Math.max(0, over))
+    }, 0)
+  )
+  return still > EPS ? { billNumber: note.bill.billNumber, qty: still } : null
 }
 
 /**
@@ -397,27 +464,6 @@ export async function cancelOwnShortageNote(
   return { noteNumber: note.noteNumber, reopened }
 }
 
-/**
- * Removes a bill's own shortage note while it is still a draft, because the
- * bill is being corrected: its lines are pinned to the very bill lines the
- * correction replaces, and a draft has gone nowhere, so it is deleted (its
- * number given back) and made again from the corrected bill. The lines it
- * closed reopen first.
- */
-export async function removeOwnDraftShortageNote(tx: Prisma.TransactionClient, billId: string): Promise<string | null> {
-  const note = await tx.purchaseNote.findFirst({
-    where: { billId, raisedForShortfall: true, status: { notIn: ['CANCELLED', 'POSTED'] } },
-    select: { id: true, noteNumber: true, docType: true, _count: { select: { attachments: true } } },
-  })
-  if (!note) return null
-  if (note._count.attachments) {
-    throw new AppError(`${note.noteNumber} has file(s) on it. Remove them before correcting the bill.`, 409, 'HAS_FILES')
-  }
-  await reopenLinesClosedBy(tx, { noteId: note.id })
-  await tx.purchaseNote.delete({ where: { id: note.id } })
-  await releaseDocumentNumber(tx, DOC_RULES[note.docType].series, note.noteNumber)
-  return note.noteNumber
-}
 
 /** Live shortage-note lines (a bill's own, not cancelled), with the receipt line and order line their bill line points at. */
 async function liveShortageLines(tx: Prisma.TransactionClient, where: Prisma.PurchaseNoteLineWhereInput) {
@@ -425,10 +471,44 @@ async function liveShortageLines(tx: Prisma.TransactionClient, where: Prisma.Pur
     where: { ...where, note: { raisedForShortfall: true, status: { not: 'CANCELLED' } } },
     select: {
       qty: true,
-      note: { select: { noteNumber: true } },
+      note: { select: { id: true, noteNumber: true, billId: true, createdAt: true } },
       billLine: { select: { grnLineId: true, grnLine: { select: { poLineId: true } } } },
     },
   })
+}
+
+/** What live shortage notes claim on each order line, leaving out one bill's notes or one note. */
+async function liveClaimsOnPoLines(
+  tx: Prisma.TransactionClient,
+  poLineIds: string[],
+  leaveOut: { excludeBillId?: string; excludeNoteId?: string }
+): Promise<Map<string, number>> {
+  if (!poLineIds.length) return new Map()
+  const rows = await liveShortageLines(tx, { billLine: { grnLine: { poLineId: { in: poLineIds } } } })
+  const out = new Map<string, number>()
+  for (const r of rows) {
+    if (leaveOut.excludeBillId && r.note.billId === leaveOut.excludeBillId) continue
+    if (leaveOut.excludeNoteId && r.note.id === leaveOut.excludeNoteId) continue
+    const id = r.billLine?.grnLine?.poLineId
+    if (id) out.set(id, round3((out.get(id) ?? 0) + Number(r.qty)))
+  }
+  return out
+}
+
+/** The newest live shortage note claiming part of each order line. */
+async function liveShortageNotesOnPoLines(
+  tx: Prisma.TransactionClient,
+  poLineIds: string[]
+): Promise<Map<string, { id: string; noteNumber: string }>> {
+  const rows = await liveShortageLines(tx, { billLine: { grnLine: { poLineId: { in: poLineIds } } } })
+  const out = new Map<string, { id: string; noteNumber: string; at: Date }>()
+  for (const r of rows) {
+    const id = r.billLine?.grnLine?.poLineId
+    if (!id) continue
+    const was = out.get(id)
+    if (!was || r.note.createdAt > was.at) out.set(id, { id: r.note.id, noteNumber: r.note.noteNumber, at: r.note.createdAt })
+  }
+  return new Map([...out].map(([k, v]) => [k, { id: v.id, noteNumber: v.noteNumber }]))
 }
 
 /**
@@ -465,4 +545,104 @@ export async function liveShortClaimsByPoLine(
     out.set(id, list)
   }
   return out
+}
+
+/** A bill's own draft shortage note, as it stood before the bill was corrected. */
+export interface OwnDraftNote {
+  id: string
+  noteNumber: string
+  docType: keyof typeof DOC_RULES
+  lines: Array<{ id: string; qty: number; grnLineId: string | null; unitPrice: number; discount: number; gstRate: number; uomFactor: number }>
+}
+
+/**
+ * Takes a bill's own draft shortage note off the bill lines a correction is
+ * about to replace (its lines are pinned to them), remembering what it
+ * claimed against what. settleOwnNoteAfterEdit puts it back or remakes it.
+ */
+export async function detachOwnDraftNote(tx: Prisma.TransactionClient, billId: string): Promise<OwnDraftNote | null> {
+  const note = await tx.purchaseNote.findFirst({
+    where: { billId, raisedForShortfall: true, status: { notIn: ['CANCELLED', 'POSTED'] } },
+    select: {
+      id: true,
+      noteNumber: true,
+      docType: true,
+      lines: { select: { id: true, qty: true, billLine: { select: { grnLineId: true, unitPrice: true, discount: true, gstRate: true, uomFactor: true } } } },
+    },
+  })
+  if (!note) return null
+  await tx.purchaseNoteLine.updateMany({ where: { noteId: note.id }, data: { billLineId: null } })
+  return {
+    id: note.id,
+    noteNumber: note.noteNumber,
+    docType: note.docType,
+    lines: note.lines.map((l) => ({
+      id: l.id,
+      qty: Number(l.qty),
+      grnLineId: l.billLine?.grnLineId ?? null,
+      unitPrice: Number(l.billLine?.unitPrice ?? 0),
+      discount: Number(l.billLine?.discount ?? 0),
+      gstRate: Number(l.billLine?.gstRate ?? 0),
+      uomFactor: Number(l.billLine?.uomFactor ?? 1),
+    })),
+  }
+}
+
+/**
+ * After a bill is corrected: its own draft shortage note stays as it was —
+ * with whatever accounts had settled on it — when the corrected bill claims
+ * the same shortfall on the same receipt lines at the same price; it is
+ * pointed at the new bill lines. Otherwise it is removed (number given back,
+ * the lines it closed reopened) and, if anything is still short, made again.
+ */
+export async function settleOwnNoteAfterEdit(
+  tx: Prisma.TransactionClient,
+  a: {
+    was: OwnDraftNote | null
+    bill: { id: string; billNumber: string; poId: string | null; supplierId: string; billDate: Date }
+    shortfalls: BillShortfall[]
+    isIntraState: boolean
+    userId: string
+  }
+): Promise<{ kept?: string; removed?: string; raised?: string }> {
+  const billLines = await tx.purchaseInvoiceLine.findMany({
+    where: { billId: a.bill.id },
+    select: { id: true, sortOrder: true, grnLineId: true, unitPrice: true, discount: true, gstRate: true, uomFactor: true },
+  })
+  const atIndex = new Map(billLines.map((l) => [l.sortOrder, l]))
+  const was = a.was
+  if (was) {
+    const pairs = a.shortfalls.map((sf) => ({ sf, nl: was.lines.find((l) => l.grnLineId === sf.grnLineId), bl: atIndex.get(sf.lineIndex) }))
+    const same =
+      a.shortfalls.length === was.lines.length &&
+      pairs.every(
+        ({ sf, nl, bl }) =>
+          !!nl &&
+          !!bl &&
+          Math.abs(nl.qty - sf.qty) < EPS &&
+          Math.abs(nl.unitPrice - Number(bl.unitPrice)) < EPS &&
+          Math.abs(nl.discount - Number(bl.discount ?? 0)) < EPS &&
+          Math.abs(nl.gstRate - Number(bl.gstRate ?? 0)) < EPS &&
+          Math.abs(nl.uomFactor - Number(bl.uomFactor ?? 1)) < EPS
+      )
+    if (same) {
+      for (const { nl, bl } of pairs) await tx.purchaseNoteLine.update({ where: { id: nl!.id }, data: { billLineId: bl!.id } })
+      return { kept: was.noteNumber }
+    }
+    await reopenLinesClosedBy(tx, { noteId: was.id })
+    await tx.purchaseNote.delete({ where: { id: was.id } })
+    await releaseDocumentNumber(tx, DOC_RULES[was.docType].series, was.noteNumber)
+  }
+  const raised = a.shortfalls.length
+    ? (await raiseShortageNote(tx, { bill: a.bill, isIntraState: a.isIntraState, userId: a.userId, shortfalls: a.shortfalls })).noteNumber
+    : undefined
+  return { ...(was ? { removed: was.noteNumber } : {}), ...(raised ? { raised } : {}) }
+}
+
+/** The bill-edit answer about its shortage note: kept, replaced, removed or raised. */
+export function settledInWords(s: { kept?: string; removed?: string; raised?: string }): string {
+  if (s.removed && s.raised) return ` ${s.removed} was replaced by ${s.raised} for what is now short.`
+  if (s.removed) return ` ${s.removed} was removed — nothing is billed beyond what arrived any more.`
+  if (s.raised) return ` ${s.raised} is waiting in draft for what was billed but did not arrive.`
+  return ''
 }
