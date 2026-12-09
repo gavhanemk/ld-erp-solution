@@ -198,6 +198,8 @@ export const itemFormFields: FormField[] = [
     emptyLabel: 'None under this category',
     mustFill: 'ifOptions',
     resets: ['variantCombinations'],
+    // Its process comes with it (Fabric → Cutting), over an empty Process box or one it filled.
+    fills: { field: 'departmentId', from: (row) => row.departmentId },
     // Always on the form; its list comes from the Category, so it says to pick that first.
     emptyLabelFor: (v) => (v.mainCategoryId ? undefined : 'Pick the Category first'),
     optionsFrom: {
@@ -268,6 +270,20 @@ export const itemFormFields: FormField[] = [
     help: 'GST comes from this code in Masters → HSN / SAC Codes',
   },
   /*
+   * The process that uses the item (9 Dec 2026, the owner: back on the form,
+   * optional; it was the Department box until 24 Oct). Filled from the
+   * sub-category; left empty, the server takes the category's, as it has since.
+   */
+  {
+    name: 'departmentId',
+    label: 'Process',
+    type: 'select',
+    section: 'Identity',
+    // Only the departments that are a process in Routing Masters (and the one an item already has).
+    optionsFrom: { resource: 'departments', filter: (row, values) => Boolean(row.isProcess) || row.id === values.departmentId },
+    help: 'Optional — filled from the Sub Category',
+  },
+  /*
    * A finished good is the style, one item, its colours its variants (8 Dec
    * 2026, the owner): the style's colours as blocks to tick, all ticked on a
    * new item; on Edit, the made ones fixed and new ones to add.
@@ -324,8 +340,9 @@ export const itemFormFields: FormField[] = [
     label: 'Description',
     type: 'textarea',
     section: 'Identity',
-    // Beside Unit and HSN when the row has room; the whole row when a style, colour or design number fills it.
-    spanIf: (v, rows) => (v.group === 'FINISHED_GOODS' || isFabric(v, rows) || typedColourBox(v, rows) ? undefined : 2),
+    // Beside Unit, HSN and Process when the row has room (9 Dec 2026: Process took the second column it had);
+    // the whole row when a style, colour or design number fills it.
+    spanIf: (v, rows) => (v.group === 'FINISHED_GOODS' || isFabric(v, rows) || typedColourBox(v, rows) ? undefined : 1),
   },
   {
     name: 'standardRate',
