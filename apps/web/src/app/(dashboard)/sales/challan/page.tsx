@@ -157,11 +157,16 @@ export default function DeliveryChallanPage() {
     const params = new URLSearchParams(window.location.search)
     const dispatch = params.get('dispatch')
     const q = params.get('q')
-    if (params.get('tab') === 'challans' || q) setTab('challans')
+    // A dashboard bar: the challans of its days (?from=&to=).
+    const from = params.get('from')
+    const to = params.get('to')
+    if (params.get('tab') === 'challans' || q || from || to) setTab('challans')
     if (q) {
       setSearch(q)
       setDebounced(q)
     }
+    if (from) setFromDate(from)
+    if (to) setToDate(to)
     if (dispatch && can('sales', 'create')) setForm({ open: true, soId: dispatch, challanId: null })
   }, [])
 

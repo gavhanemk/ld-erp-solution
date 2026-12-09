@@ -256,6 +256,11 @@ export default function SalesOrdersPage() {
       setSearch(q)
       setDebounced(q)
     }
+    // A dashboard bar: the orders booked in its days.
+    const from = params.get('from')
+    const to = params.get('to')
+    if (from) setFromDate(from)
+    if (to) setToDate(to)
     // Convert to order, from a quotation.
     const fromQuote = params.get('fromQuote')
     if (fromQuote && can('sales', 'create')) setDialog({ open: true, orderId: null, amend: false, fromQuoteId: fromQuote })

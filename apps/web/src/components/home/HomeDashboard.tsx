@@ -3,30 +3,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
-  Activity, AlertCircle, BookOpen, Boxes, CalendarDays, CheckCircle2, ClipboardList, Factory, FileCheck2,
-  History, IndianRupee, Layers, LineChart, Radar as RadarIcon, RefreshCw, Scale, ShoppingBag, ShoppingCart,
-  Truck, TrendingUp, Users, Wallet, Warehouse, Workflow,
+  AlertCircle, ArrowLeftRight, Boxes, CheckCircle2, Factory, FileCheck2, History, IndianRupee, PackageCheck,
+  RefreshCw, Scale, ShoppingBag, ShoppingCart, Table2, Truck, Users, Wallet, Warehouse,
 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
-import { DashCard, EmptyChart, Highlights, KpiTile, SplitBar, TONE, inr } from '@/components/dashboard/DashKit'
-import { Sparkline } from '@/components/purchase/PurchaseDashboardCharts'
-import {
-  ActivityHeatmap, AgeingChart, EfficiencyGauge, FortnightBars, IN, ITEM_TYPE, MODULE, ModuleRadar, OUT, PartnerBars,
-  SLATE, StageBar, StockDonut, TrendChart, moduleOf, trendViews,
-} from './HomeCharts'
-import { ApprovalsPanel, AttentionPanel, LiveFeed, MillFlow, useApprovals } from './HomePanels'
-import type { Check, HomeData } from './types'
+import { DashCard, TONE, inr } from '@/components/dashboard/DashKit'
+import { ApprovalsPanel, LiveFeed, useApprovals } from './HomePanels'
+import { MadeVsTarget, MoneyInOut, OrdersInOut } from './HomeBars'
+import type { Check, HomeData, Partner } from './types'
 import { itemShade } from '@/lib/items'
 
 /**
- * The home screen: the whole mill on one page.
+ * The home screen, numbers first (9 Dec 2026, the owner).
  *
- * It opens on what needs doing — the checks that are not clear, the
- * documents waiting for a signature — then follows the mill from buying to
- * cash, then the detail module by module. Where things stand is as of now;
- * what moved is for the chosen period, against the period before. Every
- * figure opens the screen behind it, and a module this role may not see is
- * left out rather than shown at nought.
+ * What needs doing today, then eight figures against the period before, the
+ * period in one table, three charts that each say their point in a sentence,
+ * and small tables for the detail. Where things stand is as of now; what
+ * moved is for the chosen period. Every figure opens the screen behind it,
+ * and a module this role may not see is left out rather than shown at nought.
  */
 
 const PERIODS = [
@@ -36,20 +30,117 @@ const PERIODS = [
   { days: 365, label: '1Y' },
 ]
 
-/** Ageing buckets, calm to alarming; the last a deeper rose than the kit's. */
-const LONG_OVERDUE = '#9f1239'
-const AGE_COLOURS = [IN, TONE.amber, TONE.orange, TONE.rose, LONG_OVERDUE]
+const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-IN')} ${n === 1 ? one : many}`
+const pcs = (n: number) => `${Math.round(n).toLocaleString('en-IN')} pcs`
+const share = (part: number, whole: number) => (whole > 0 ? `${Math.round((part / whole) * 100)}%` : '—')
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+const TONE_HEX: Record<Check['tone'], string> = { rose: TONE.rose, amber: TONE.amber, violet: TONE.violet, blue: TONE.blue }
+const TONE_ORDER: Record<Check['tone'], number> = { rose: 0, amber: 1, violet: 2, blue: 3 }
 
-/** Up or down on the period before, quietly — more buying is not good or bad by itself. */
-function Delta({ change, words }: { change: number | null; words: string }) {
-  if (change == null) return null
+/**
+ * Up or down on the period before. `good` says which way is good news: more
+ * sales is, more buying is neither. Past ten times it reads ">999%".
+ */
+function ChangeTag({ change, now, good = 'up' }: { change: number | null; now: number; good?: 'up' | 'none' }) {
+  if (change == null)
+    return <span className="text-muted-foreground">{now ? 'nothing before' : '—'}</span>
+  const pct = Math.round(Math.abs(change) * 100)
+  const up = change >= 0
+  const tone = good === 'none' || pct === 0 ? 'text-muted-foreground' : up ? 'text-emerald-500' : 'text-rose-500'
   return (
-    <span title={`Against ${words}`}>
-      {' '}
-      · {change >= 0 ? '▲' : '▼'} {Math.abs(Math.round(change * 100))}%
+    <span className={`font-semibold tabular-nums ${tone}`}>
+      {pct === 0 ? '±0%' : `${up ? '▲' : '▼'} ${pct > 999 ? '>999' : pct}%`}
     </span>
+  )
+}
+
+/** One key figure: what it is, the number, a line under it, and against the period before. */
+function Figure({
+  icon: Icon,
+  tone,
+  label,
+  value,
+  sub,
+  foot,
+  href,
+  alert = false,
+}: {
+  icon: React.ElementType
+  tone: string
+  label: string
+  value: string
+  sub: React.ReactNode
+  foot: React.ReactNode
+  href: string
+  alert?: boolean
+}) {
+  return (
+    <Link href={href} className="glass-card group flex min-w-0 flex-col rounded-xl p-4 transition-all hover:border-primary/40 hover:shadow-md">
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate text-xs font-medium text-muted-foreground">{label}</span>
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg" style={{ background: `${tone}18`, color: tone }}>
+          <Icon size={15} />
+        </span>
+      </div>
+      <p className={`mt-1 truncate text-2xl font-semibold tabular-nums tracking-tight ${alert ? 'text-rose-500' : 'text-foreground'}`}>{value}</p>
+      <p className="mt-0.5 truncate text-xs text-muted-foreground">{sub}</p>
+      <div className="mt-auto flex items-center gap-1.5 truncate border-t border-border/60 pt-2 text-[11px] text-muted-foreground" style={{ marginTop: 10 }}>
+        {foot}
+      </div>
+    </Link>
+  )
+}
+
+/** A small table: headings over their figures, an optional total row. */
+function MiniTable({
+  heads,
+  rows,
+  total,
+  empty,
+}: {
+  heads: Array<{ label: React.ReactNode; right?: boolean }>
+  rows: React.ReactNode[][]
+  total?: React.ReactNode[]
+  empty: string
+}) {
+  if (!rows.length) return <p className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">{empty}</p>
+  const cell = (i: number) => `px-2 py-1.5 ${heads[i]?.right ? 'whitespace-nowrap text-right tabular-nums' : 'text-left'} ${i === 0 ? 'w-full max-w-0' : ''}`
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-[13px]">
+        <thead>
+          <tr className="border-b border-border text-[11px] text-muted-foreground">
+            {heads.map((h, i) => (
+              <th key={i} className={`${cell(i)} font-medium`}>
+                {h.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, ri) => (
+            <tr key={ri} className="border-b border-border/50 last:border-0">
+              {r.map((c, i) => (
+                <td key={i} className={`${cell(i)} ${i === 0 ? 'text-foreground' : ''}`}>
+                  {i === 0 ? <div className="truncate">{c}</div> : c}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+        {total && (
+          <tfoot>
+            <tr className="border-t border-border font-semibold text-foreground">
+              {total.map((c, i) => (
+                <td key={i} className={cell(i)}>
+                  {c}
+                </td>
+              ))}
+            </tr>
+          </tfoot>
+        )}
+      </table>
+    </div>
   )
 }
 
@@ -59,8 +150,6 @@ export function HomeDashboard() {
   const [ready, setReady] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [view, setView] = useState('')
-  const [partners, setPartners] = useState<'suppliers' | 'customers' | ''>('')
   const approvals = useApprovals()
 
   // The period the address asked for, read once.
@@ -118,7 +207,7 @@ export function HomeDashboard() {
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div>
         <h1 className="page-title">Dashboard</h1>
-        <p className="mt-0.5 text-sm text-muted-foreground">LD Cotton Mills at a glance · where things stand now, and what moved over {periodWords}</p>
+        <p className="mt-0.5 text-sm text-muted-foreground">LD Cotton Mills in figures · what moved over {periodWords}, against {beforeWords}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <span className="flex h-9 items-center gap-2 rounded-lg border border-border bg-card px-3 text-xs text-muted-foreground shadow-sm" title="Refreshes itself every minute">
@@ -160,31 +249,38 @@ export function HomeDashboard() {
         ) : (
           <>
             <div className="glass-card h-12 animate-pulse rounded-xl" />
-            <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
-              {Array.from({ length: 6 }).map((_, i) => (
+            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+              {Array.from({ length: 8 }).map((_, i) => (
                 <div key={i} className="glass-card h-32 animate-pulse rounded-xl" />
               ))}
             </div>
-            <div className="glass-card h-56 animate-pulse rounded-xl" />
-            <div className="grid gap-5 xl:grid-cols-3">
-              <div className="glass-card h-80 animate-pulse rounded-xl xl:col-span-2" />
-              <div className="glass-card h-80 animate-pulse rounded-xl" />
-            </div>
+            <div className="glass-card h-72 animate-pulse rounded-xl" />
           </>
         )}
       </div>
     )
 
   const { sales: s, purchase: p, inventory: inv, production: pr, money: m } = data
+  const range = `from=${data.period.from}&to=${data.period.to}`
+  const versus = (change: number | null, now: number, previous: number, fmt: (v: number) => string, good: 'up' | 'none' = 'up') =>
+    previous ? (
+      <>
+        <ChangeTag change={change} now={now} good={good} />
+        <span className="truncate">vs {fmt(previous)} in {beforeWords}</span>
+      </>
+    ) : (
+      <span className="truncate">{now ? `Nothing in ${beforeWords}` : `None now or in ${beforeWords}`}</span>
+    )
+  const count = (v: number) => v.toLocaleString('en-IN')
 
-  /* ── what the checks say, with the approvals queue as one more ── */
+  /* ── what needs doing: the checks that are not clear, and the approvals queue ── */
   const checks: Check[] = [
     ...(approvals.approvals
       ? [
           {
             key: 'approvals',
             module: 'approvals' as const,
-            label: 'Documents waiting for approval',
+            label: 'Waiting for approval',
             clear: 'Nothing is waiting for approval',
             count: approvals.approvals.length,
             value: null,
@@ -195,178 +291,263 @@ export function HomeDashboard() {
       : []),
     ...data.checks,
   ]
+  const openChecks = checks.filter((c) => c.count > 0).sort((a, b) => TONE_ORDER[a.tone] - TONE_ORDER[b.tone] || b.count - a.count)
+  const clearCount = checks.length - openChecks.length
   const toApprovals = () => document.getElementById('approvals')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 
-  /* ── a few plain sentences about the figures ── */
-  const highlights: Array<{ icon: React.ElementType; text: React.ReactNode; tone?: string }> = []
-  const urgent = checks.filter((c) => c.count && c.tone === 'rose')
-  if (!checks.some((c) => c.count)) highlights.push({ icon: CheckCircle2, tone: TONE.emerald, text: `All ${checks.length} checks are clear` })
-  else if (urgent.length)
-    highlights.push({
-      icon: AlertCircle,
-      tone: TONE.rose,
-      text: (
-        <span>
-          <b className="font-semibold">{urgent.reduce((n, c) => n + c.count, 0)}</b> urgent: {urgent[0].label.toLowerCase()}
-        </span>
-      ),
-    })
-  if (p?.ordered.value) {
-    const top = p.suppliers[0]
-    highlights.push({
-      icon: ShoppingBag,
-      tone: MODULE.purchase.colour,
-      text:
-        top && p.suppliers.length > 1 ? (
-          <span>
-            <b className="font-semibold">{top.name}</b> takes {Math.round((top.value / p.ordered.value) * 100)}% of the buying
-          </span>
-        ) : (
-          <span>
-            <b className="font-semibold">{inr(p.ordered.value)}</b> bought over {periodWords}
-          </span>
-        ),
-    })
-  }
-  if (inv?.stockValue && inv.byType[0])
-    highlights.push({
-      icon: Layers,
-      tone: MODULE.inventory.colour,
-      text: (
-        <span>
-          <b className="font-semibold">{inv.byType[0].label}</b> is {Math.round((inv.byType[0].value / inv.stockValue) * 100)}% of the stock value
-        </span>
-      ),
-    })
-  if (m?.payable.total)
-    highlights.push({
-      icon: Wallet,
-      tone: TONE.amber,
-      text: (
-        <span>
-          <b className="font-semibold">{inr(m.payable.total)}</b> owed to suppliers · {m.payable.dueWeek ? `${inr(m.payable.dueWeek)} due this week` : 'nothing due this week'}
-        </span>
-      ),
-    })
-  const busiest = data.activity.modules[0]
-  if (busiest)
-    highlights.push({
-      icon: TrendingUp,
-      tone: moduleOf(busiest.module).colour,
-      text: (
-        <span>
-          <b className="font-semibold">{moduleOf(busiest.module).label}</b> was busiest · {busiest.total} entries
-        </span>
-      ),
-    })
-
-  /* ── the figures that matter most, in the order the mill works ── */
-  const tiles: React.ReactNode[] = []
+  /* ── the eight figures, in the order the mill works ── */
+  const figures: React.ReactNode[] = []
   if (s)
-    tiles.push(
-      <KpiTile key="book" icon={ShoppingCart} tone={IN} label="Order book" value={inr(s.openValue)} sub={`${plural(s.openOrders, 'open order')}${s.late ? ` · ${s.late} late` : ''}`} href="/sales/orders" title="Confirmed and not yet fully dispatched, before GST">
-        <Sparkline data={data.trend.map((t) => t.booked ?? 0)} colour={IN} />
-      </KpiTile>,
-    )
-  if (p)
-    tiles.push(
-      <KpiTile
-        key="buy"
-        icon={ShoppingBag}
-        tone={MODULE.purchase.colour}
-        label="Purchases"
-        value={inr(p.ordered.value)}
-        sub={
-          <>
-            {plural(p.ordered.orders, 'order')} over {periodWords.replace('the last ', '')}
-            <Delta change={p.ordered.change} words={beforeWords} />
-          </>
+    figures.push(
+      <Figure
+        key="booked"
+        icon={ShoppingCart}
+        tone={TONE.blue}
+        label="Sales booked"
+        value={inr(s.booked.value)}
+        sub={`${plural(s.booked.orders, 'order')} · ${pcs(s.booked.pieces)}`}
+        foot={versus(s.booked.change, s.booked.value, s.booked.previous, inr)}
+        href={`/sales/orders?${range}`}
+      />,
+      <Figure
+        key="dispatched"
+        icon={Truck}
+        tone={TONE.teal}
+        label="Dispatched"
+        value={inr(s.dispatched.value)}
+        sub={`${pcs(s.dispatched.pieces)} sent out`}
+        foot={versus(s.dispatched.change, s.dispatched.value, s.dispatched.previous, inr)}
+        href={`/sales/challan?tab=challans&${range}`}
+      />,
+      <Figure
+        key="book"
+        icon={PackageCheck}
+        tone={TONE.violet}
+        label="Order book (open now)"
+        value={inr(s.openValue)}
+        sub={plural(s.openOrders, 'open order')}
+        foot={
+          s.late ? (
+            <span className="font-semibold text-rose-500">{s.late} past delivery date</span>
+          ) : s.dueWeek ? (
+            <span>{s.dueWeek} due this week</span>
+          ) : (
+            <span>Nothing late</span>
+          )
         }
-        href="/purchase/dashboard"
-        title="Ordered in the period, before GST"
-      >
-        <Sparkline data={data.trend.map((t) => t.ordered ?? 0)} colour={MODULE.purchase.colour} />
-      </KpiTile>,
-    )
-  if (inv)
-    tiles.push(
-      <KpiTile
-        key="stock"
-        icon={Warehouse}
-        tone={MODULE.inventory.colour}
-        label="Stock value"
-        value={inr(inv.stockValue)}
-        sub={`${plural(inv.items, 'item')}${inv.toReorder ? ` · ${inv.toReorder} to reorder` : ''}`}
-        href="/inventory/dashboard"
-      >
-        <SplitBar parts={inv.byType.map((t) => ({ value: t.value, colour: ITEM_TYPE[t.type] ?? SLATE, label: `${t.label}: ${inr(t.value)}` }))} />
-      </KpiTile>,
+        href="/sales/orders"
+      />,
     )
   if (pr)
-    tiles.push(
-      <KpiTile
+    figures.push(
+      <Figure
         key="made"
         icon={Factory}
-        tone={MODULE.production.colour}
-        label="Made today"
-        value={pr.today.achieved.toLocaleString('en-IN')}
-        sub={pr.today.target ? `of ${pr.today.target.toLocaleString('en-IN')} target · ${pr.today.efficiency}%` : 'no target set today'}
-        href="/production/orders"
-      >
-        <Sparkline data={pr.fortnight.map((f) => f.achieved)} colour={MODULE.production.colour} />
-      </KpiTile>,
-    )
-  if (m) {
-    const ageBar = (a: typeof m.receivable) => (
-      <SplitBar parts={a.buckets.map((b, i) => ({ value: b.value, colour: AGE_COLOURS[i], label: `${b.label}: ${inr(b.value)}` }))} />
-    )
-    tiles.push(
-      <KpiTile
-        key="collect"
-        icon={IndianRupee}
-        tone={IN}
-        label="To collect"
-        value={inr(m.receivable.total)}
-        valueClass={m.receivable.overdue ? 'text-rose-500' : 'text-foreground'}
-        sub={m.receivable.overdue ? `${inr(m.receivable.overdue)} overdue` : 'nothing overdue'}
-      >
-        {ageBar(m.receivable)}
-      </KpiTile>,
-      <KpiTile
-        key="pay"
-        icon={Wallet}
-        tone={OUT}
-        label="To pay"
-        value={inr(m.payable.total)}
-        sub={m.payable.overdue ? `${inr(m.payable.overdue)} overdue` : m.payable.dueWeek ? `${inr(m.payable.dueWeek)} due this week` : 'nothing due this week'}
-        href="/reports/supplier-outstanding"
-      >
-        {ageBar(m.payable)}
-      </KpiTile>,
-    )
-  }
-  // Fewer modules, other figures, so the row is never thin.
-  if (inv)
-    tiles.push(
-      <KpiTile key="mr" icon={ClipboardList} tone={TONE.violet} label="Requisitions waiting" value={String(inv.mrPending + inv.mrToIssue)} sub={`${inv.mrPending} to approve · ${inv.mrToIssue} to issue`} href="/inventory/requisitions">
-        <SplitBar parts={[{ value: inv.mrPending, colour: TONE.violet, label: 'to approve' }, { value: inv.mrToIssue, colour: TONE.blue, label: 'to issue' }]} />
-      </KpiTile>,
-      <KpiTile key="jw" icon={Truck} tone={TONE.sky} label="Out at job workers" value={String(inv.jobWorkOpen)} valueClass={inv.jobWorkLate ? 'text-rose-500' : 'text-foreground'} sub={inv.jobWorkLate ? `${inv.jobWorkLate} past the return date` : 'challans still open'} href="/inventory/job-work" />,
+        tone={TONE.orange}
+        label="Pieces made"
+        value={pr.made.pieces.toLocaleString('en-IN')}
+        sub={pr.today.target ? `Today ${pr.today.achieved.toLocaleString('en-IN')} of ${pr.today.target.toLocaleString('en-IN')} target` : `Today ${pcs(pr.today.achieved)} · no target set`}
+        foot={versus(pr.made.change, pr.made.pieces, pr.made.previous, count)}
+        href="/production/floor"
+      />,
     )
   if (p)
-    tiles.push(
-      <KpiTile key="open-po" icon={ShoppingBag} tone={TONE.sky} label="Open purchase orders" value={String(p.openOrders)} sub={`${inr(p.openValue)} still to arrive`} href="/purchase/dashboard" />,
+    figures.push(
+      <Figure
+        key="ordered"
+        icon={ShoppingBag}
+        tone={TONE.sky}
+        label="Purchases ordered"
+        value={inr(p.ordered.value)}
+        sub={`${plural(p.ordered.orders, 'PO', 'POs')} · ${inr(p.received)} received`}
+        foot={versus(p.ordered.change, p.ordered.value, p.ordered.previous, inr, 'none')}
+        href="/purchase/orders"
+      />,
+    )
+  if (inv)
+    figures.push(
+      <Figure
+        key="stock"
+        icon={Warehouse}
+        tone={TONE.emerald}
+        label="Stock value (now)"
+        value={inr(inv.stockValue)}
+        sub={plural(inv.items, 'item')}
+        foot={inv.toReorder ? <span className="font-semibold text-amber-500">{inv.toReorder} to reorder</span> : <span>Nothing below reorder level</span>}
+        href="/inventory/dashboard"
+      />,
+    )
+  if (m)
+    figures.push(
+      <Figure
+        key="collect"
+        icon={IndianRupee}
+        tone={TONE.teal}
+        label="To collect"
+        value={inr(m.receivable.total)}
+        sub={`Collected ${inr(m.collected.value)} in the period`}
+        foot={m.receivable.overdue ? <span className="font-semibold text-rose-500">{inr(m.receivable.overdue)} overdue</span> : <span>Nothing overdue</span>}
+        href="/sales/payments"
+      />,
+      <Figure
+        key="pay"
+        icon={Wallet}
+        tone={TONE.rose}
+        label="To pay"
+        value={inr(m.payable.total)}
+        sub={`Paid ${inr(m.paid.value)} in the period`}
+        foot={
+          m.payable.overdue ? (
+            <span className="font-semibold text-rose-500">{inr(m.payable.overdue)} overdue</span>
+          ) : m.payable.dueWeek ? (
+            <span>{inr(m.payable.dueWeek)} due this week</span>
+          ) : (
+            <span>Nothing due this week</span>
+          )
+        }
+        href="/reports/supplier-outstanding"
+      />,
     )
 
-  /* ── the trend card's views, as far as this role may see ── */
-  const views = trendViews(data)
-  const current = views.find((v) => v.key === view) ?? views.find((v) => v.series.some((x) => data.trend.some((t) => Number(t[x.key] ?? 0) > 0))) ?? views[0]
-  const bucketWord = data.period.bucket === 'day' ? 'day' : data.period.bucket === 'week' ? 'week' : 'month'
+  /* ── the period in one table ── */
+  type Row = {
+    area: string
+    what: string
+    href: string
+    now: React.ReactNode
+    prev?: React.ReactNode
+    change?: React.ReactNode
+    open?: React.ReactNode
+    action?: React.ReactNode
+  }
+  const late = (t: string) => <span className="font-medium text-rose-500">{t}</span>
+  const soon = (t: string) => <span className="font-medium text-amber-500">{t}</span>
+  const rows: Row[] = []
+  if (s)
+    rows.push(
+      {
+        area: 'Sales',
+        what: 'Orders booked',
+        href: `/sales/orders?${range}`,
+        now: <>{inr(s.booked.value)} <span className="text-muted-foreground">· {pcs(s.booked.pieces)}</span></>,
+        prev: inr(s.booked.previous),
+        change: <ChangeTag change={s.booked.change} now={s.booked.value} />,
+        open: `${inr(s.openValue)} · ${plural(s.openOrders, 'order')}`,
+        action: s.late ? late(`${s.late} late`) : s.drafts ? soon(`${plural(s.drafts, 'draft')}`) : undefined,
+      },
+      {
+        area: 'Sales',
+        what: 'Dispatched',
+        href: `/sales/challan?tab=challans&${range}`,
+        now: <>{inr(s.dispatched.value)} <span className="text-muted-foreground">· {pcs(s.dispatched.pieces)}</span></>,
+        prev: inr(s.dispatched.previous),
+        change: <ChangeTag change={s.dispatched.change} now={s.dispatched.value} />,
+        action: s.dueWeek ? soon(`${s.dueWeek} due this week`) : undefined,
+      },
+    )
+  if (s && m)
+    rows.push({
+      area: 'Sales',
+      what: 'Invoiced',
+      href: '/sales/invoices',
+      now: inr(m.invoiced.value),
+      prev: inr(m.invoiced.previous),
+      change: <ChangeTag change={m.invoiced.change} now={m.invoiced.value} />,
+    })
+  if (p)
+    rows.push(
+      {
+        area: 'Purchase',
+        what: 'Ordered',
+        href: '/purchase/orders',
+        now: <>{inr(p.ordered.value)} <span className="text-muted-foreground">· {plural(p.ordered.orders, 'PO', 'POs')}</span></>,
+        prev: inr(p.ordered.previous),
+        change: <ChangeTag change={p.ordered.change} now={p.ordered.value} good="none" />,
+        open: `${inr(p.openValue)} to arrive · ${plural(p.openOrders, 'PO', 'POs')}`,
+        action: p.late ? late(`${p.late} late · ${inr(p.lateValue)}`) : p.drafts ? soon(`${plural(p.drafts, 'draft')}`) : undefined,
+      },
+      {
+        area: 'Purchase',
+        what: 'Goods received',
+        href: '/purchase/grn',
+        now: inr(p.received),
+        open: p.unbilledValue ? `${inr(p.unbilledValue)} not billed` : undefined,
+        action: p.unbilled ? soon(`${plural(p.unbilled, 'PO', 'POs')} to bill`) : undefined,
+      },
+    )
+  if (pr)
+    rows.push({
+      area: 'Production',
+      what: 'Pieces made',
+      href: '/production/floor',
+      now: pcs(pr.made.pieces),
+      prev: pcs(pr.made.previous),
+      change: <ChangeTag change={pr.made.change} now={pr.made.pieces} />,
+      open: `${plural(pr.activeOrders, 'MO', 'MOs')} running`,
+      action: pr.lateOrders ? late(`${pr.lateOrders} late`) : undefined,
+    })
+  if (inv)
+    rows.push(
+      {
+        area: 'Stores',
+        what: 'Stock in / out',
+        href: '/inventory/dashboard',
+        now: `${inr(inv.period.inValue)} in · ${inr(inv.period.outValue)} out`,
+        open: `${inr(inv.stockValue)} in stock`,
+        action: inv.toReorder ? soon(`${inv.toReorder} to reorder`) : undefined,
+      },
+      {
+        area: 'Stores',
+        what: 'Requisitions',
+        href: '/inventory/requisitions',
+        now: <span className="text-muted-foreground">—</span>,
+        open: `${inv.mrPending} to approve · ${inv.mrToIssue} to issue`,
+        action: inv.mrPending + inv.mrToIssue ? soon(`${inv.mrPending + inv.mrToIssue} waiting`) : undefined,
+      },
+      {
+        area: 'Stores',
+        what: 'Out at job workers',
+        href: '/inventory/job-work',
+        now: <span className="text-muted-foreground">—</span>,
+        open: plural(inv.jobWorkOpen, 'challan'),
+        action: inv.jobWorkLate ? late(`${inv.jobWorkLate} past return date`) : undefined,
+      },
+    )
+  if (m)
+    rows.push(
+      {
+        area: 'Money',
+        what: 'Collected',
+        href: `/sales/payments?tab=receipts&${range}`,
+        now: inr(m.collected.value),
+        prev: inr(m.collected.previous),
+        change: <ChangeTag change={m.collected.change} now={m.collected.value} />,
+        open: `${inr(m.receivable.total)} to collect`,
+        action: m.receivable.overdue ? late(`${inr(m.receivable.overdue)} overdue`) : undefined,
+      },
+      {
+        area: 'Money',
+        what: 'Paid',
+        href: '/purchase/payments',
+        now: inr(m.paid.value),
+        prev: inr(m.paid.previous),
+        change: <ChangeTag change={m.paid.change} now={m.paid.value} good="none" />,
+        open: `${inr(m.payable.total)} to pay`,
+        action: m.payable.overdue ? late(`${inr(m.payable.overdue)} overdue`) : m.payable.dueWeek ? soon(`${inr(m.payable.dueWeek)} due this week`) : undefined,
+      },
+    )
 
-  const partnerTab = partners || (p?.suppliers.length || !s ? 'suppliers' : 'customers')
-  const productionEmpty = Boolean(pr && !pr.stages.some((st) => st.count) && !pr.fortnight.some((f) => f.target || f.achieved))
-  // With nothing on the floor yet, the stock card has the room.
-  const stockWide = !pr || productionEmpty
+  /* ── partners as a small table ── */
+  const partnerRows = (list: Partner[], whole: number) =>
+    list.slice(0, 6).map((x, i) => [
+      <span key="n" className="flex min-w-0 items-center gap-2">
+        <span className="w-4 shrink-0 text-[11px] text-muted-foreground">{i + 1}</span>
+        <span className="truncate" title={x.name}>{x.name}</span>
+      </span>,
+      x.orders,
+      inr(x.value),
+      share(x.value, whole),
+    ])
 
   return (
     <div className="space-y-5">
@@ -374,48 +555,146 @@ export function HomeDashboard() {
       {error && <ErrorBox text={error} />}
 
       <div className={`space-y-5 transition-opacity ${loading ? 'opacity-60' : ''}`}>
-        <Highlights items={highlights.slice(0, 5)} />
-
-        {tiles.length > 0 && <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">{tiles.slice(0, 6)}</div>}
-
-        {/* ── The mill as one flow ── */}
-        <DashCard
-          icon={Workflow}
-          title="How the mill is flowing"
-          hint={`From buying to cash — what moved through each stage over ${periodWords}, and where each stands right now`}
-          className="bg-gradient-to-br from-primary/5 via-transparent to-transparent"
-        >
-          <MillFlow data={data} />
-        </DashCard>
-
-        {/* ── What needs a look, and the business over time ── */}
-        <div className="grid gap-5 xl:grid-cols-3">
-          <DashCard icon={Activity} title="Needs a look" hint="Checks run across every module, as of now">
-            <AttentionPanel checks={checks} onApprovals={toApprovals} />
-          </DashCard>
-          <DashCard className="xl:col-span-2" icon={LineChart} title="The business over time" hint={current ? `${current.hint} · each ${bucketWord}` : undefined}>
-            {current ? (
-              <>
-                <div className="mb-4 inline-flex max-w-full overflow-x-auto rounded-lg border border-border bg-secondary p-0.5 text-xs">
-                  {views.map((v) => (
-                    <button
-                      key={v.key}
-                      type="button"
-                      onClick={() => setView(v.key)}
-                      className={`whitespace-nowrap rounded-md px-3 py-1 font-medium transition-colors ${
-                        current.key === v.key ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      {v.label}
+        {/* ── What needs doing today ── */}
+        <div className="glass-card flex flex-wrap items-center gap-2 rounded-xl px-4 py-3">
+          {openChecks.length === 0 ? (
+            <span className="flex items-center gap-2 text-sm font-medium text-emerald-500">
+              <CheckCircle2 size={16} /> All {checks.length} checks are clear — nothing is late, overdue or waiting.
+            </span>
+          ) : (
+            <>
+              <span className="mr-1 flex items-center gap-1.5 text-sm font-semibold text-foreground">
+                <AlertCircle size={16} className="text-rose-500" /> Needs action
+              </span>
+              {openChecks.map((c) => {
+                const body = (
+                  <>
+                    <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: TONE_HEX[c.tone] }} />
+                    <b className="font-semibold tabular-nums text-foreground">{c.count}</b>
+                    <span className="text-foreground">{c.label}</span>
+                    {c.value ? <span className="whitespace-nowrap tabular-nums text-muted-foreground">· {inr(c.value)}</span> : null}
+                  </>
+                )
+                const cls = 'flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-xs transition-colors hover:border-primary/50'
+                if (c.key === 'approvals')
+                  return (
+                    <button key={c.key} type="button" onClick={toApprovals} className={cls}>
+                      {body}
                     </button>
-                  ))}
-                </div>
-                <TrendChart data={data.trend} view={current} />
-              </>
-            ) : (
-              <EmptyChart h={250} text="Your role does not include any module with a trend to show." />
-            )}
+                  )
+                return c.href ? (
+                  <Link key={c.key} href={c.href} className={cls}>
+                    {body}
+                  </Link>
+                ) : (
+                  <span key={c.key} className={cls}>
+                    {body}
+                  </span>
+                )
+              })}
+              {clearCount > 0 && (
+                <span className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground">
+                  <CheckCircle2 size={12} className="text-emerald-500" /> {clearCount} other {clearCount === 1 ? 'check is' : 'checks are'} clear
+                </span>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* ── Eight figures ── */}
+        {figures.length > 0 && <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">{figures}</div>}
+
+        {/* ── The period in one table ── */}
+        {rows.length > 0 && (
+          <DashCard icon={Table2} title="The period in figures" hint={`${periodWords[0].toUpperCase()}${periodWords.slice(1)} against ${beforeWords} · open now and what needs action are as of today`}>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[760px] text-[13px]">
+                <thead>
+                  <tr className="border-b border-border text-[11px] text-muted-foreground">
+                    <th className="px-2 py-1.5 text-left font-medium">Area</th>
+                    <th className="px-2 py-1.5 text-left font-medium">What</th>
+                    <th className="px-2 py-1.5 text-right font-medium">This period</th>
+                    <th className="px-2 py-1.5 text-right font-medium">Before</th>
+                    <th className="px-2 py-1.5 text-right font-medium">Change</th>
+                    <th className="px-2 py-1.5 text-right font-medium">Open now</th>
+                    <th className="px-2 py-1.5 text-left font-medium">Needs action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r, i) => {
+                    const first = i === 0 || rows[i - 1].area !== r.area
+                    return (
+                      <tr key={`${r.area}-${r.what}`} className={`${first && i > 0 ? 'border-t border-border' : ''} hover:bg-secondary/50`}>
+                          <td className="px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{first ? r.area : ''}</td>
+                          <td className="px-2 py-1.5">
+                            <Link href={r.href} className="text-foreground hover:text-primary hover:underline">
+                              {r.what}
+                            </Link>
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-semibold tabular-nums text-foreground">{r.now}</td>
+                          <td className="px-2 py-1.5 text-right tabular-nums text-muted-foreground">{r.prev ?? '—'}</td>
+                          <td className="px-2 py-1.5 text-right">{r.change ?? <span className="text-muted-foreground">—</span>}</td>
+                          <td className="px-2 py-1.5 text-right tabular-nums text-foreground">{r.open ?? <span className="text-muted-foreground">—</span>}</td>
+                          <td className="px-2 py-1.5">{r.action ?? <span className="text-emerald-500">Clear</span>}</td>
+                        </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
           </DashCard>
+        )}
+
+        {/* ── The three charts, and who owes whom ── */}
+        <div className="grid gap-5 lg:grid-cols-2">
+          {s && (
+            <DashCard icon={ArrowLeftRight} title="Orders in vs orders out" hint="Sales orders booked against goods dispatched — is the order book growing or shrinking?" href="/sales/orders" hrefLabel="Orders">
+              <OrdersInOut data={data} />
+            </DashCard>
+          )}
+          {pr && (
+            <DashCard icon={Factory} title="Production: made vs target" hint="Pieces made each day against the day's target, last 14 days" href="/production/floor" hrefLabel="Floor">
+              <MadeVsTarget data={data} />
+            </DashCard>
+          )}
+          {m && (
+            <DashCard icon={IndianRupee} title="Money in vs money out" hint="Collected from customers against paid to suppliers" href="/sales/payments" hrefLabel="Payments">
+              <MoneyInOut data={data} />
+            </DashCard>
+          )}
+          {m && (
+            <DashCard icon={Scale} title="Who owes whom" hint="Outstanding today, by how late it is" href="/reports/supplier-outstanding" hrefLabel="Supplier outstanding">
+              <MiniTable
+                heads={[{ label: 'Age' }, { label: 'We owe suppliers', right: true }, { label: 'Customers owe us', right: true }]}
+                rows={m.receivable.buckets.map((b, i) => {
+                  const pay = m.payable.buckets.find((x) => x.key === b.key) ?? m.payable.buckets[i]
+                  const overdue = b.key !== 'notDue'
+                  const cell = (v: number, n: number) =>
+                    v ? (
+                      <span className={overdue ? 'text-rose-500' : 'text-foreground'}>
+                        {inr(v)} <span className="text-[11px] text-muted-foreground">· {n}</span>
+                      </span>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )
+                  return [b.label, cell(pay?.value ?? 0, pay?.count ?? 0), cell(b.value, b.count)]
+                })}
+                total={['Total', inr(m.payable.total), inr(m.receivable.total)]}
+                empty="Nobody owes anybody anything."
+              />
+              <div className="mt-3 grid grid-cols-2 gap-3 border-t border-border/60 pt-3 text-xs">
+                <div>
+                  <p className="text-muted-foreground">Due this week — we pay</p>
+                  <p className="text-base font-semibold tabular-nums text-foreground">{inr(m.payable.dueWeek)}</p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground">Due this week — we collect</p>
+                  <p className="text-base font-semibold tabular-nums text-foreground">{inr(m.receivable.dueWeek)}</p>
+                </div>
+              </div>
+              <p className="mt-2 text-[11px] text-muted-foreground">Figures are amounts · the small number is how many bills</p>
+            </DashCard>
+          )}
         </div>
 
         {/* ── Waiting for a signature, and what just happened ── */}
@@ -434,219 +713,94 @@ export function HomeDashboard() {
               <ApprovalsPanel {...approvals} />
             </DashCard>
           </div>
-          <DashCard icon={History} title="Just happened" hint="The latest entries across the system">
+          <DashCard icon={History} title="Latest entries" hint="The latest entries across the system">
             <LiveFeed feed={data.activity.feed} />
           </DashCard>
         </div>
 
-        {/* ── Money either way, order books, partners ── */}
-        {(m || s || p) && (
+        {/* ── Partners and the floor ── */}
+        {(s || p || pr) && (
           <div className="grid gap-5 lg:grid-cols-2 xl:grid-cols-3">
-            {m && (
-              <DashCard icon={Scale} title="Who owes whom" hint="What we owe and what we are owed, by how late it is" href="/reports/supplier-outstanding" hrefLabel="Outstanding">
-                <AgeingChart receivable={m.receivable} payable={m.payable} />
+            {s && (
+              <DashCard icon={Users} title="Top customers" hint={`By orders booked over ${periodWords}, before GST`} href="/sales/orders" hrefLabel="Orders">
+                <MiniTable
+                  heads={[{ label: 'Customer' }, { label: 'Orders', right: true }, { label: 'Value', right: true }, { label: 'Share', right: true }]}
+                  rows={partnerRows(s.customers, s.booked.value)}
+                  empty="No sales orders booked in this period."
+                />
               </DashCard>
             )}
-            {(s || p) && (
-              <DashCard icon={BookOpen} title="Order books" hint="Every order by stage, first to last, with the value in each (before GST)">
-                <div className="space-y-5">
-                  {s && <StageBar title="Sales orders" stages={s.status} empty="No sales orders yet." />}
-                  {p && <StageBar title="Purchase orders" stages={p.status} empty="No purchase orders yet." />}
-                  <div className="grid grid-cols-2 gap-3 border-t border-border/60 pt-4">
-                    {s && (
-                      <Link href="/sales/orders" className="rounded-lg p-2 transition-colors hover:bg-secondary">
-                        <p className="text-[11px] text-muted-foreground">Sales in hand</p>
-                        <p className="text-base font-semibold tabular-nums text-foreground">{inr(s.openValue)}</p>
-                        <p className="text-[11px] text-muted-foreground">{s.dueWeek ? `${s.dueWeek} due this week` : `${plural(s.openOrders, 'order')} open`}</p>
-                      </Link>
-                    )}
-                    {p && (
-                      <Link href="/purchase/dashboard" className="rounded-lg p-2 transition-colors hover:bg-secondary">
-                        <p className="text-[11px] text-muted-foreground">Goods still to come</p>
-                        <p className="text-base font-semibold tabular-nums text-foreground">{inr(p.openValue)}</p>
-                        <p className="text-[11px] text-muted-foreground">{p.late ? <span className="text-rose-500">{p.late} late</span> : `${plural(p.openOrders, 'order')} open`}</p>
-                      </Link>
-                    )}
-                  </div>
-                </div>
+            {p && (
+              <DashCard icon={ShoppingBag} title="Top suppliers" hint={`By purchase orders over ${periodWords}, before GST`} href="/purchase/orders" hrefLabel="POs">
+                <MiniTable
+                  heads={[{ label: 'Supplier' }, { label: 'POs', right: true }, { label: 'Value', right: true }, { label: 'Share', right: true }]}
+                  rows={partnerRows(p.suppliers, p.ordered.value)}
+                  empty="Nothing ordered in this period."
+                />
               </DashCard>
             )}
-            {(s || p) && (
-              <DashCard
-                icon={Users}
-                title="Biggest partners"
-                hint={`By order value over ${periodWords}, before GST`}
-              >
-                {s && p && (
-                  <div className="mb-3 inline-flex rounded-lg border border-border bg-secondary p-0.5 text-xs">
-                    {(['suppliers', 'customers'] as const).map((k) => (
-                      <button
-                        key={k}
-                        type="button"
-                        onClick={() => setPartners(k)}
-                        className={`rounded-md px-2.5 py-1 font-medium capitalize transition-colors ${partnerTab === k ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
-                      >
-                        {k}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {partnerTab === 'suppliers' && p ? (
-                  <PartnerBars data={p.suppliers} colour={MODULE.purchase.colour} empty="Nothing was ordered in this period." />
-                ) : (
-                  <PartnerBars data={s?.customers ?? []} colour={IN} empty="No sales orders were booked in this period." />
-                )}
-              </DashCard>
-            )}
-          </div>
-        )}
-
-        {/* ── The floor and the stores ── */}
-        {(pr || inv) && (
-          <div className="grid gap-5 xl:grid-cols-3">
             {pr && (
-              <DashCard
-                className={productionEmpty ? 'order-last' : inv ? 'xl:col-span-2' : 'xl:col-span-3'}
-                icon={Factory}
-                title="Production floor"
-                hint="Today's efficiency, the last two weeks against target, and where the manufacturing orders are"
-                href="/production/orders"
-                hrefLabel="Orders"
-              >
-                {productionEmpty ? (
-                  <div className="flex h-full flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border px-6 py-10 text-center">
-                    <span className="flex h-12 w-12 items-center justify-center rounded-xl" style={{ background: `${MODULE.production.colour}1f`, color: MODULE.production.colour }}>
-                      <Factory size={22} />
-                    </span>
-                    <p className="text-sm font-medium text-foreground">Production is not being logged yet</p>
-                    <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
-                      Once manufacturing orders are released and the floor enters its output, today&apos;s efficiency, line by line, and the last two weeks will show here.
-                    </p>
-                    <Link href="/production/orders" className="btn-secondary h-8 text-xs">
-                      Manufacturing orders
-                    </Link>
-                  </div>
-                ) : (
-                  <div className="space-y-5">
-                    <div className="grid gap-5 md:grid-cols-3">
-                      <div className="flex flex-col items-center justify-center">
-                        <EfficiencyGauge efficiency={pr.today.efficiency} achieved={pr.today.achieved} target={pr.today.target} />
-                        <div className="mt-3 w-full space-y-1.5">
-                          {pr.lines.slice(0, 4).map((l) => (
-                            <div key={l.line} className="flex items-center gap-2 text-[11px]">
-                              <span className="w-20 truncate text-foreground" title={l.isJobWork ? 'Job work unit' : 'Our own line'}>
-                                {l.line}
-                              </span>
-                              <div className="h-1.5 flex-1 rounded-full bg-secondary">
-                                <div className="h-1.5 rounded-full" style={{ width: `${Math.min(100, l.efficiency ?? 0)}%`, background: MODULE.production.colour }} />
-                              </div>
-                              <span className="w-9 text-right tabular-nums text-muted-foreground">{l.efficiency == null ? '—' : `${l.efficiency}%`}</span>
-                            </div>
-                          ))}
-                          {pr.today.rejection > 0 && (
-                            <p className="pt-1 text-center text-[11px] text-rose-500">{pr.today.rejection.toLocaleString('en-IN')} pieces rejected today</p>
-                          )}
-                        </div>
-                      </div>
-                      <div className="md:col-span-2">
-                        <FortnightBars data={pr.fortnight} />
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-4">
-                      {pr.stages
-                        .filter((st) => !['DRAFT', 'CLOSED'].includes(st.status))
-                        .map((st, i, all) => (
-                          <span key={st.status} className="flex items-center gap-1.5">
-                            <Link
-                              href={`/production/orders?stage=${st.status}`}
-                              title={`Manufacturing orders at ${st.label}`}
-                              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] hover:underline ${st.count ? 'border-transparent font-semibold text-foreground' : 'border-border text-muted-foreground'}`}
-                              style={st.count ? { background: `${MODULE.production.colour}1f` } : undefined}
-                            >
-                              {st.label}
-                              <span className="tabular-nums">{st.count}</span>
-                            </Link>
-                            {i < all.length - 1 && <span className="text-muted-foreground">›</span>}
-                          </span>
-                        ))}
-                    </div>
-                  </div>
-                )}
-              </DashCard>
-            )}
-            {inv && (
-              <DashCard
-                className={!pr ? 'xl:col-span-3' : stockWide ? 'xl:col-span-2' : ''}
-                icon={Boxes}
-                title="What the stock is"
-                hint="Value by kind of item, and the lowest stock against its reorder level"
-                href="/inventory/dashboard"
-                hrefLabel="Stores"
-              >
-                <div className={stockWide ? 'grid gap-6 md:grid-cols-2' : ''}>
-                <StockDonut data={inv.byType} total={inv.stockValue} />
-                {inv.reorder.length > 0 && (
-                  <div className={stockWide ? 'space-y-2.5 md:border-l md:border-border/60 md:pl-6' : 'mt-4 space-y-2.5 border-t border-border/60 pt-4'}>
-                    {stockWide && <p className="text-xs font-medium text-foreground">Lowest stock</p>}
-                    {inv.reorder.slice(0, stockWide ? 6 : 4).map((r) => (
-                      <Link key={r.itemId} href={`/inventory/stock/${r.itemId}`} className="block">
-                        <div className="flex items-baseline justify-between gap-2 text-xs">
-                          <span className="min-w-0 truncate text-foreground hover:text-primary">
-                            {r.name}
-                            {itemShade(r) && <span className="text-muted-foreground"> · {itemShade(r)}</span>}
-                          </span>
-                          <span className="shrink-0 tabular-nums text-muted-foreground">
-                            {r.onHand.toLocaleString('en-IN')} / {r.reorderLevel.toLocaleString('en-IN')} {r.uom}
-                          </span>
-                        </div>
-                        <div className="mt-1 h-1.5 rounded-full bg-secondary">
-                          <div
-                            className="h-1.5 rounded-full"
-                            style={{ width: `${Math.max(2, Math.min(100, r.cover))}%`, background: r.cover < 25 ? TONE.rose : r.cover < 75 ? TONE.amber : TONE.emerald }}
-                          />
-                        </div>
-                      </Link>
-                    ))}
-                    {inv.toReorder > (stockWide ? 6 : 4) && (
-                      <Link href="/inventory/stock?low=true" className="block pt-1 text-xs font-medium text-primary hover:underline">
-                        All {inv.toReorder} items to reorder
-                      </Link>
-                    )}
-                  </div>
-                )}
-                </div>
+              <DashCard icon={Factory} title="Production lines today" hint="Each line's target, what it made and rejected" href="/production/floor" hrefLabel="Floor">
+                <MiniTable
+                  heads={[{ label: 'Line' }, { label: 'Target', right: true }, { label: 'Made', right: true }, { label: 'Rejected', right: true }, { label: 'Efficiency', right: true }]}
+                  rows={pr.lines.map((l) => [
+                    <span key="l" className="truncate" title={l.isJobWork ? 'Job work unit' : 'Our own line'}>
+                      {l.line}
+                      {l.isJobWork && <span className="text-[11px] text-muted-foreground"> · job work</span>}
+                    </span>,
+                    l.target ? l.target.toLocaleString('en-IN') : '—',
+                    l.achieved.toLocaleString('en-IN'),
+                    l.rejection ? <span key="r" className="text-rose-500">{l.rejection.toLocaleString('en-IN')}</span> : '—',
+                    l.efficiency == null ? '—' : `${l.efficiency}%`,
+                  ])}
+                  total={
+                    pr.lines.length > 1
+                      ? [
+                          'All lines',
+                          pr.today.target ? pr.today.target.toLocaleString('en-IN') : '—',
+                          pr.today.achieved.toLocaleString('en-IN'),
+                          pr.today.rejection ? pr.today.rejection.toLocaleString('en-IN') : '—',
+                          pr.today.efficiency == null ? '—' : `${pr.today.efficiency}%`,
+                        ]
+                      : undefined
+                  }
+                  empty="No production entered today."
+                />
               </DashCard>
             )}
           </div>
         )}
 
-        {/* ── The rhythm of the place ── */}
-        <div className="grid gap-5 xl:grid-cols-3">
-          <DashCard className="xl:col-span-2" icon={CalendarDays} title="Mill activity" hint="Every entry across the system, a square a day, over the last twelve weeks — point at a day for its detail">
-            <ActivityHeatmap data={data.activity.heat} />
-          </DashCard>
-          <DashCard icon={RadarIcon} title="Where the work happens" hint={`Entries made in each module over ${periodWords}`}>
-            <ModuleRadar data={data.activity.modules} />
-            {data.activity.modules.length > 0 && (
-              <div className="mt-2 divide-y divide-border/60">
-                {data.activity.modules.map((mod) => (
-                  <div key={mod.module} className="flex items-center gap-2 py-1.5 text-[11px]">
-                    <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: moduleOf(mod.module).colour }} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-foreground">{moduleOf(mod.module).label}</span>
-                      <span className="block truncate text-muted-foreground">
-                        {mod.created} added · {mod.changed} changed
-                        {mod.approved ? ` · ${mod.approved} signed off` : ''}
-                        {mod.removed ? ` · ${mod.removed} removed` : ''}
-                      </span>
-                    </span>
-                    <span className="text-sm font-semibold tabular-nums text-foreground">{mod.total}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </DashCard>
-        </div>
+        {/* ── The stores ── */}
+        {inv && (
+          <div className="grid gap-5 lg:grid-cols-2">
+            <DashCard icon={Boxes} title="Stock by type" hint="What the stock is worth now, by kind of item" href="/inventory/dashboard" hrefLabel="Stores">
+              <MiniTable
+                heads={[{ label: 'Type' }, { label: 'Items', right: true }, { label: 'Value', right: true }, { label: 'Share', right: true }]}
+                rows={inv.byType.map((t) => [t.label, t.items.toLocaleString('en-IN'), inr(t.value), share(t.value, inv.stockValue)])}
+                total={inv.byType.length > 1 ? ['Total', inv.items.toLocaleString('en-IN'), inr(inv.stockValue), '100%'] : undefined}
+                empty="No stock yet."
+              />
+            </DashCard>
+            <DashCard icon={Warehouse} title="To reorder" hint="Lowest stock against its reorder level" href="/inventory/stock?low=true" hrefLabel={inv.toReorder ? `All ${inv.toReorder}` : 'Stock'}>
+              <MiniTable
+                heads={[{ label: 'Item' }, { label: 'On hand', right: true }, { label: 'Reorder at', right: true }, { label: 'Cover', right: true }]}
+                rows={inv.reorder.slice(0, 6).map((r) => [
+                  <Link key="i" href={`/inventory/stock/${r.itemId}`} className="block truncate hover:text-primary hover:underline" title={r.name}>
+                    {r.name}
+                    {itemShade(r) && <span className="text-muted-foreground"> · {itemShade(r)}</span>}
+                  </Link>,
+                  `${r.onHand.toLocaleString('en-IN')} ${r.uom}`,
+                  `${r.reorderLevel.toLocaleString('en-IN')} ${r.uom}`,
+                  <span key="c" className={r.cover < 25 ? 'font-semibold text-rose-500' : r.cover < 75 ? 'text-amber-500' : 'text-emerald-500'}>
+                    {Math.round(r.cover)}%
+                  </span>,
+                ])}
+                empty="Nothing is below its reorder level."
+              />
+            </DashCard>
+          </div>
+        )}
       </div>
     </div>
   )
