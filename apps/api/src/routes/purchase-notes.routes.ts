@@ -40,6 +40,19 @@ import {
   TRANSITIONS,
   type NoteLineInput,
 } from '../services/purchaseNote.service'
+import { reopenedInWords, reopenLinesClosedBy, shortfallStillNeeded } from '../services/purchaseShortfall.service'
+
+/** A bill's own shortage note can't be cancelled or deleted while the bill still bills more than arrived. */
+async function refuseWhileShortfallStands(tx: Prisma.TransactionClient, noteId: string, noteNumber: string) {
+  const need = await shortfallStillNeeded(tx, noteId)
+  if (need) {
+    throw new AppError(
+      `${need.billNumber} still bills ${need.qty} more than arrived, which ${noteNumber} claims back. Cancel the bill, or correct the receipt if the goods did arrive.`,
+      409,
+      'NOTE_STILL_NEEDED'
+    )
+  }
+}
 import {
   createNoteSchema,
   gstTreatmentSchema,
@@ -738,10 +751,35 @@ router.patch('/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest,
             lines: { select: { billLineId: true, qty: true } },
           },
         },
+        raisedForShortfall: true,
+        reason: true,
+        bill: { select: { billNumber: true } },
+        lines: { select: { itemId: true, billLineId: true, qty: true } },
       },
     })
     if (!before) throw new AppError('That note no longer exists', 404, 'NOT_FOUND')
     assertEditable(before.status, before.noteNumber)
+
+    /*
+     * A bill's own shortage note claims exactly what that bill billed beyond
+     * what arrived. Its rate, GST and remarks are accounts' to settle; what it
+     * claims, against which bill lines, and that it is a short delivery, are
+     * not — changing those would leave the order line closed for goods nobody
+     * is claiming any more.
+     */
+    if (before.raisedForShortfall) {
+      const key = (l: { itemId: string; billLineId?: string | null; qty: number | Prisma.Decimal }) =>
+        `${l.itemId}|${l.billLineId ?? ''}|${Number(l.qty).toFixed(3)}`
+      const was = before.lines.map(key).sort().join(',')
+      const now = (data.lines ?? []).map(key).sort().join(',')
+      if (data.billId !== before.billId || data.reason !== before.reason || was !== now) {
+        throw new AppError(
+          `${before.noteNumber} claims what ${before.bill?.billNumber ?? 'its bill'} billed beyond what arrived, so its items and quantities stay as they are. Change the rate, GST or remarks here.`,
+          409,
+          'NOTE_FROM_SHORTFALL'
+        )
+      }
+    }
 
     /*
      * A note raised from a return challan prices goods that have already left.
@@ -1113,6 +1151,7 @@ router.post('/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRe
         noteNumber: true,
         status: true,
         reason: true,
+        raisedForShortfall: true,
         // Reversing a movement needs to know which way it went. Without this
         // the reversal of a supplier debit note's goods-in would itself have
         // been a goods-in.
@@ -1141,6 +1180,8 @@ router.post('/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRe
         'NOTE_FROM_RETURN'
       )
     }
+    // A bill's own shortage note stands while the bill still bills more than arrived.
+    if (before.raisedForShortfall) await refuseWhileShortfallStands(tx, before.id, before.noteNumber)
 
     const wasPosted = before.status === 'POSTED'
     const moved = wasPosted ? await moveNoteStock(tx, before, 'REVERSE') : 0
@@ -1158,8 +1199,10 @@ router.post('/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRe
 
     if (wasPosted && before.billId) await syncBillAdjustments(tx, before.billId)
     await postWithin(tx, 'PURCHASE_NOTE', before.id, req.user!.id)
+    // Lines this note closed are waited for again.
+    const reopened = await reopenLinesClosedBy(tx, { noteId: before.id })
 
-    return { note, moved, wasPosted }
+    return { note, moved, wasPosted, reopened }
   })
 
   await writeAuditLog(req, {
@@ -1178,7 +1221,8 @@ router.post('/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRe
       (result.wasPosted ? ' The adjustment has been taken back off the bill.' : '') +
       (result.moved
         ? ` ${result.moved} line${result.moved === 1 ? '' : 's'} put back into stock.`
-        : ''),
+        : '') +
+      reopenedInWords(result.reopened),
   })
 })
 
@@ -1217,6 +1261,9 @@ router.delete('/:id', requirePermission(MODULE, 'delete'), async (req: AuthReque
         'HAS_FILES'
       )
     }
+    if (before.raisedForShortfall) await refuseWhileShortfallStands(tx, before.id, before.noteNumber)
+    // Lines it closed are waited for again (the link would only be blanked by the delete).
+    await reopenLinesClosedBy(tx, { noteId: before.id })
     await tx.purchaseNote.delete({ where: { id: before.id } })
     // The newest draft gives its number back (27 Nov 2026; lib/numberSeries).
     await releaseDocumentNumber(tx, DOC_RULES[before.docType].series, before.noteNumber)

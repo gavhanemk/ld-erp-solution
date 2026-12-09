@@ -10,7 +10,14 @@ import { prisma } from '@ld-erp/database'
 import { fitsPlaces, placesMessage, priceDocument, qtyPlaces, type ChargeGstMode, type GstSplit, type TaxByRate } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
 import { billedByPoLine, receivedByPoLine, syncOrderFromReceipts } from '../services/purchaseOrderSync.service'
-import { closeLinesBilledInFull, findBillShortfalls, raiseShortageNote } from '../services/purchaseShortfall.service'
+import {
+  cancelOwnShortageNote,
+  closeLinesBilledInFull,
+  findBillShortfalls,
+  raiseShortageNote,
+  removeOwnDraftShortageNote,
+  reopenedInWords,
+} from '../services/purchaseShortfall.service'
 import { isAdmin, requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { expenseLinesWithoutDepartment, postWithin } from '../services/accounts/posting.service'
@@ -3036,8 +3043,9 @@ async function refuseIfNoted(
   bill: { id: string; billNumber: string },
   what: 'corrected' | 'cancelled'
 ) {
+  // The bill's own shortage note goes with the bill (cancelOwnShortageNote); only other notes block.
   const notes = await tx.purchaseNote.findMany({
-    where: { billId: bill.id, status: { not: 'CANCELLED' } },
+    where: { billId: bill.id, status: { not: 'CANCELLED' }, raisedForShortfall: false },
     select: { noteNumber: true, status: true },
   })
   if (!notes.length) return
@@ -6056,6 +6064,21 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
     // The lines are replaced wholesale further down, and a note is pinned to
     // the very rows that replacement deletes.
     await refuseIfNoted(tx, before, 'corrected')
+    // Its own shortage note: a draft is removed and made again from the
+    // corrected lines below; a posted one has gone to the books, so the bill
+    // is cancelled and booked again instead.
+    const ownNote = await tx.purchaseNote.findFirst({
+      where: { billId: before.id, raisedForShortfall: true, status: { not: 'CANCELLED' } },
+      select: { noteNumber: true, status: true },
+    })
+    if (ownNote?.status === 'POSTED') {
+      throw new AppError(
+        `Cancel ${before.billNumber} and book it again — ${ownNote.noteNumber} is cancelled with it.`,
+        409,
+        'BILL_HAS_NOTES'
+      )
+    }
+    if (ownNote) await removeOwnDraftShortageNote(tx, before.id)
 
     const supplierId = data.supplierId ?? before.supplierId
     const lines =
@@ -6102,6 +6125,7 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
     }
 
     await checkAgainstReceipts(tx, stockLines, supplierId, before.id)
+    const shortfalls = await findBillShortfalls(tx, stockLines, before.id)
 
     const tax = await purchaseTaxContext(tx, supplierId)
     const charges = await resolveBillCharges(tx, data.charges ?? before.charges.map(c => ({
@@ -6159,7 +6183,9 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
     const jobWorkChallanId = data.jobWorkChallanId !== undefined ? data.jobWorkChallanId || null : before.jobWorkChallanId
     if (jobWorkChallanId) await assertJobWorkChallanOf(tx, jobWorkChallanId, supplierId)
 
-    return tx.purchaseInvoice.update({
+    // Awaited, not returned: the steps after it (adjustments, orders, books)
+    // were written to run on every edit and never did while this returned.
+    const saved = await tx.purchaseInvoice.update({
       where: { id: before.id },
       data: {
         supplierId,
@@ -6226,6 +6252,24 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
         },
       },
     })
+
+    // Billed beyond what arrived, as corrected: a fresh shortage note and close.
+    if (shortfalls.length) {
+      const note = await raiseShortageNote(tx, {
+        bill: { id: saved.id, billNumber: saved.billNumber, poId: saved.poId, supplierId, billDate: saved.billDate },
+        isIntraState: tax.isIntraState,
+        userId: req.user!.id,
+        shortfalls,
+      })
+      const closedOn = await closeLinesBilledInFull(tx, {
+        noteId: note.id,
+        noteNumber: note.noteNumber,
+        billNumber: saved.billNumber,
+        poLineIds: shortfalls.map((s) => s.poLineId),
+        userId: req.user!.id,
+      })
+      for (const poId of closedOn) await syncOrderFromReceipts(tx, poId)
+    }
 
     /*
      * The derived money — what the notes take off, what is left to pay, and
@@ -6309,7 +6353,10 @@ router.patch(
     //
     // One transaction, so the books can refuse it: a bill dated in a closed
     // period cannot be cancelled, and its voucher is cancelled with it.
+    let ownNote: Awaited<ReturnType<typeof cancelOwnShortageNote>> = null
     const after = await prisma.$transaction(async (tx) => {
+      // Its own shortage note goes with it, and the lines it closed reopen.
+      ownNote = await cancelOwnShortageNote(tx, before.id, req.user!.id, reason ? `Bill cancelled: ${reason}` : `${before.billNumber} cancelled`)
       const cancelled = await tx.purchaseInvoice.update({
         where: { id: before.id },
         data: {
@@ -6341,7 +6388,12 @@ router.patch(
       after,
     })
 
-    res.json({ success: true, data: after, message: `${after.billNumber} cancelled.` })
+    const own = ownNote as Awaited<ReturnType<typeof cancelOwnShortageNote>>
+    res.json({
+      success: true,
+      data: after,
+      message: `${after.billNumber} cancelled.${own ? ` ${own.noteNumber} cancelled with it.${reopenedInWords(own.reopened)}` : ''}`,
+    })
   }
 )
 
@@ -6383,14 +6435,15 @@ async function billDeleteImpact(db: Prisma.TransactionClient | typeof prisma, id
       totalAmount: true,
       supplier: { select: { name: true } },
       payments: { select: { id: true, paymentNumber: true, amount: true, status: true } },
-      adjustments: { select: { id: true, noteNumber: true, status: true } },
+      adjustments: { select: { id: true, noteNumber: true, status: true, raisedForShortfall: true } },
       returns: { select: { id: true, returnNumber: true, status: true } },
     },
   })
   if (!bill) throw new AppError('That bill no longer exists', 404, 'NOT_FOUND')
   const blockers = [
+    // The bill's own shortage note is cancelled with it, posted or not.
     ...bill.adjustments
-      .filter((n) => n.status === LIVE_NOTE)
+      .filter((n) => n.status === LIVE_NOTE && !n.raisedForShortfall)
       .map((n) => `${n.noteNumber} is posted against it — cancel that note first`),
     ...bill.returns
       .filter((r) => r.status !== 'CANCELLED')
@@ -6425,6 +6478,8 @@ router.delete('/bills/:id', requirePermission(MODULE, 'delete'), async (req: Aut
   const { reason } = deleteReasonSchema.parse(req.body ?? {})
 
   const deleted = await prisma.$transaction(async (tx) => {
+    // Its own shortage note is cancelled first (reopening what it closed); it then goes with the bill.
+    await cancelOwnShortageNote(tx, req.params.id, req.user!.id, `Bill deleted${reason ? `: ${reason}` : ''}`)
     const impact = await billDeleteImpact(tx, req.params.id)
     if (impact.blockers.length) {
       throw new AppError(`${impact.bill.billNumber} cannot be deleted yet: ${impact.blockers.join('; ')}.`, 409, 'BILL_IN_USE')

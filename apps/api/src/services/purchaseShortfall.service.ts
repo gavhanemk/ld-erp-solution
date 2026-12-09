@@ -15,7 +15,11 @@ import type { Prisma } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { nextDocumentNumber } from '../lib/docNumber'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
-import { priceNote } from './purchaseNote.service'
+import { DOC_RULES, priceNote, syncBillAdjustments } from './purchaseNote.service'
+import { releaseDocumentNumber } from '../lib/numberSeries'
+import { receivedByPoLine, syncOrderFromReceipts } from './purchaseOrderSync.service'
+import { assertSampleReopen } from './sampleSourcing.service'
+import { postWithin } from './accounts/posting.service'
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000
 const EPS = 0.0005
@@ -283,4 +287,134 @@ export async function closeLinesBilledInFull(
     touched.add(l.poId)
   }
   return [...touched]
+}
+
+/**
+ * Reopens the order lines a document closed — a shortage note, or a receipt
+ * saved with "Close the rest" — because that document is being cancelled or
+ * removed. A sample's line keeps its own reopen check; where that refuses, the
+ * line stays closed and says why. The orders are brought up to date.
+ */
+export async function reopenLinesClosedBy(
+  tx: Prisma.TransactionClient,
+  by: { noteId: string } | { grnId: string }
+): Promise<Array<{ poNumber: string; itemName: string; skipped?: string }>> {
+  const link = 'noteId' in by ? { shortCloseNoteId: by.noteId } : { shortCloseGrnId: by.grnId }
+  const lines = await tx.purchaseOrderLine.findMany({
+    where: { ...link, shortClosed: true },
+    select: {
+      id: true,
+      poId: true,
+      qty: true,
+      receivedQty: true,
+      sampleMaterialId: true,
+      po: { select: { poNumber: true } },
+      item: { select: { name: true, ...ITEM_SHADE } },
+    },
+  })
+  const out: Array<{ poNumber: string; itemName: string; skipped?: string }> = []
+  const pos = new Set<string>()
+  for (const l of lines) {
+    const said = { poNumber: l.po.poNumber, itemName: itemInWords(l.item) }
+    try {
+      await assertSampleReopen(tx, l)
+    } catch (e) {
+      if (e instanceof AppError) {
+        out.push({ ...said, skipped: e.message })
+        continue
+      }
+      throw e
+    }
+    await tx.purchaseOrderLine.update({
+      where: { id: l.id },
+      data: { shortClosed: false, shortCloseReason: null, shortClosedAt: null, shortClosedById: null, shortCloseNoteId: null, shortCloseGrnId: null },
+    })
+    pos.add(l.poId)
+    out.push(said)
+  }
+  for (const poId of pos) await syncOrderFromReceipts(tx, poId)
+  return out
+}
+
+/** "PO-… · item is pending again." for each line reopened; a skipped one says why it stayed closed. */
+export function reopenedInWords(lines: Array<{ poNumber: string; itemName: string; skipped?: string }>): string {
+  return lines
+    .map((l) => (l.skipped ? ` ${l.poNumber} · ${l.itemName} stays closed: ${l.skipped}` : ` ${l.poNumber} · ${l.itemName} is pending again.`))
+    .join('')
+}
+
+/**
+ * Whether a bill's own shortage note is still needed: its bill still bills
+ * more than its order lines received. Measured on the whole order line, so a
+ * late delivery on a fresh receipt counts. Null when nothing is over-claimed
+ * any more (or the note is not a bill's own shortage note).
+ */
+export async function shortfallStillNeeded(
+  tx: Prisma.TransactionClient,
+  noteId: string
+): Promise<{ billNumber: string; qty: number } | null> {
+  const note = await tx.purchaseNote.findUnique({
+    where: { id: noteId },
+    select: {
+      raisedForShortfall: true,
+      bill: { select: { billNumber: true, status: true, lines: { select: { grnLine: { select: { poLineId: true } } } } } },
+    },
+  })
+  if (!note?.raisedForShortfall || !note.bill || note.bill.status === 'CANCELLED') return null
+  const poLineIds = [...new Set(note.bill.lines.map((l) => l.grnLine?.poLineId).filter((x): x is string => !!x))]
+  const billed = await billedOnPoLines(tx, poLineIds)
+  const received = await receivedByPoLine(tx, poLineIds)
+  const over = round3(poLineIds.reduce((s, id) => s + Math.max(0, (billed.get(id) ?? 0) - (received.get(id) ?? 0)), 0))
+  return over > EPS ? { billNumber: note.bill.billNumber, qty: over } : null
+}
+
+/**
+ * Cancels the shortage note a bill raised for itself, because the bill is
+ * being cancelled, deleted or corrected: a posted one is taken back off the
+ * bill and out of the books the way a note cancel does it. The lines it
+ * closed reopen. Returns its number, or null when the bill has none.
+ */
+export async function cancelOwnShortageNote(
+  tx: Prisma.TransactionClient,
+  billId: string,
+  userId: string,
+  reason: string
+): Promise<{ noteNumber: string; reopened: Array<{ poNumber: string; itemName: string; skipped?: string }> } | null> {
+  const note = await tx.purchaseNote.findFirst({
+    where: { billId, raisedForShortfall: true, status: { not: 'CANCELLED' } },
+    select: { id: true, noteNumber: true, status: true },
+  })
+  if (!note) return null
+  const wasPosted = note.status === 'POSTED'
+  await tx.purchaseNote.update({
+    where: { id: note.id },
+    data: { status: 'CANCELLED', closedById: userId, closedAt: new Date(), closedReason: reason },
+  })
+  // A short delivery never moved goods, so there is no stock to put back.
+  if (wasPosted) await syncBillAdjustments(tx, billId)
+  await postWithin(tx, 'PURCHASE_NOTE', note.id, userId)
+  const reopened = await reopenLinesClosedBy(tx, { noteId: note.id })
+  return { noteNumber: note.noteNumber, reopened }
+}
+
+/**
+ * Removes a bill's own shortage note while it is still a draft, because the
+ * bill is being corrected: its lines are pinned to the very bill lines the
+ * correction replaces, and a draft has gone nowhere, so it is deleted (its
+ * number given back) and made again from the corrected bill. The lines it
+ * closed reopen first.
+ */
+export async function removeOwnDraftShortageNote(tx: Prisma.TransactionClient, billId: string): Promise<string | null> {
+  const note = await tx.purchaseNote.findFirst({
+    where: { billId, raisedForShortfall: true, status: { notIn: ['CANCELLED', 'POSTED'] } },
+    select: { id: true, noteNumber: true, docType: true, _count: { select: { attachments: true } } },
+  })
+  if (!note) return null
+  if (note._count.attachments) {
+    throw new AppError(`${note.noteNumber} has file(s) on it. Remove them before correcting the bill.`, 409, 'HAS_FILES')
+  }
+  await reopenLinesClosedBy(tx, { noteId: note.id })
+  await tx.purchaseNote.delete({ where: { id: note.id } })
+  await releaseDocumentNumber(tx, DOC_RULES[note.docType].series, note.noteNumber)
+  return note.noteNumber
 }

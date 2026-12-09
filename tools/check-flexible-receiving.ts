@@ -313,6 +313,102 @@ async function billSection() {
   }
 }
 
+/** 1,000 ordered, 980 arrived, billed 1,000: the bill, its shortage note and the order line. */
+async function shortBill(extra: Partial<{ rate: number; rateAction: 'DEBIT_NOTE' }> = {}) {
+  const o = await makeOrder([{ qty: 1000, rate: 100 }])
+  const gl = await firstGrnLine(await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 980 }]))
+  const b = await bill([{ itemId: o.itemIds[0], grnLineId: gl.id, qty: 1000, unitPrice: extra.rate ?? 100, ...(extra.rateAction ? { rateAction: extra.rateAction } : {}) }])
+  if (!okay(b)) throw new Error(`shortBill: ${JSON.stringify(b.body)}`)
+  const note = (await shortageNoteOf(b.body.data.id))!
+  return { o, gl, billId: b.body.data.id as string, note, poLineId: o.lineIds[0] }
+}
+
+/** The note as an edit body, with `change` applied to its one line. */
+function noteBody(note: NonNullable<Awaited<ReturnType<typeof shortageNoteOf>>>, change: Record<string, unknown> = {}, top: Record<string, unknown> = {}) {
+  return {
+    reason: note.reason,
+    reasonNote: note.reasonNote,
+    issuedBy: note.issuedBy,
+    docType: note.docType,
+    effect: note.effect,
+    supplierId: note.supplierId,
+    billId: note.billId,
+    poId: note.poId,
+    noteDate: note.noteDate.toISOString().slice(0, 10),
+    lines: note.lines.map((l) => ({
+      itemId: l.itemId,
+      billLineId: l.billLineId,
+      description: l.description,
+      hsnCode: l.hsnCode,
+      originalQty: l.originalQty == null ? null : Number(l.originalQty),
+      originalRate: l.originalRate == null ? null : Number(l.originalRate),
+      qty: Number(l.qty),
+      unitPrice: Number(l.unitPrice),
+      gstRate: Number(l.gstRate),
+      ...change,
+    })),
+    ...top,
+  }
+}
+
+async function noteSection() {
+  // The note can't go on its own while the bill still claims more than arrived.
+  {
+    const s = await shortBill()
+    const cancel = await call('POST', `/purchase/notes/${s.note.id}/cancel`, { reason: 'Not needed' })
+    check('note cancel refused NOTE_STILL_NEEDED while the bill over-claims', cancel.status === 409 && cancel.body?.code === 'NOTE_STILL_NEEDED', cancel)
+    const del = await call('DELETE', `/purchase/notes/${s.note.id}`)
+    check('draft note delete refused the same', del.status === 409 && del.body?.code === 'NOTE_STILL_NEEDED', del)
+
+    const qtyEdit = await call('PATCH', `/purchase/notes/${s.note.id}`, noteBody(s.note, { qty: 10 }))
+    check('note edit of qty refused NOTE_FROM_SHORTFALL', qtyEdit.status === 409 && qtyEdit.body?.code === 'NOTE_FROM_SHORTFALL', qtyEdit)
+    const remark = await call('PATCH', `/purchase/notes/${s.note.id}`, noteBody(s.note, {}, { notes: 'ZZTEST remark' }))
+    check('note edit of remarks allowed', okay(remark), remark.body)
+
+    // Cancelling the bill takes the note with it and reopens the line.
+    const bc = await call('PATCH', `/purchase/bills/${s.billId}/cancel`, { reason: 'Wrong bill' })
+    const n = await prisma.purchaseNote.findUniqueOrThrow({ where: { id: s.note.id } })
+    const l = await poLine(s.poLineId)
+    check('bill cancel cancels its note and reopens the line (pending 20)', okay(bc) && n.status === 'CANCELLED' && !l.shortClosed && l.shortCloseNoteId === null && near(Number(l.pendingQty), 20), { bc: bc.body, note: n.status, l })
+  }
+
+  // Editing an unpaid bill remakes its draft note and the close.
+  {
+    const s = await shortBill()
+    const edit = await call('PATCH', `/purchase/bills/${s.billId}`, { notes: 'ZZTEST corrected' })
+    // The draft is removed (its number given back) and made again from the corrected bill.
+    const old = await prisma.purchaseNote.findUnique({ where: { id: s.note.id } })
+    const fresh = await shortageNoteOf(s.billId)
+    const l = await poLine(s.poLineId)
+    check(
+      'unpaid bill edit with a draft note remakes the note and the close',
+      okay(edit) && old === null && !!fresh && fresh.id !== s.note.id && near(Number(fresh.lines[0].qty), 20) && l.shortClosed && l.shortCloseNoteId === fresh.id,
+      { edit: edit.body, old: old?.status, fresh: fresh?.noteNumber, l }
+    )
+  }
+
+  // A posted note: the bill is cancelled and booked again, not edited.
+  {
+    const s = await shortBill()
+    const gst = await call('PATCH', `/purchase/notes/${s.note.id}/gst-treatment`, { gstTreatment: 'ITC_REVERSAL_ONLY' })
+    const post = await call('POST', `/purchase/notes/${s.note.id}/post`, {})
+    check('setup: shortage note posted', okay(gst) && okay(post), { gst: gst.body, post: post.body })
+    const edit = await call('PATCH', `/purchase/bills/${s.billId}`, { notes: 'ZZTEST corrected' })
+    check('posted note: bill edit refused BILL_HAS_NOTES', edit.status === 409 && edit.body?.code === 'BILL_HAS_NOTES' && /book it again/.test(edit.body?.message ?? ''), edit)
+
+    const del = await call('DELETE', `/purchase/bills/${s.billId}`, { reason: 'ZZTEST wrong bill' })
+    const l = await poLine(s.poLineId)
+    check('bill delete (admin) cancels the posted note and reopens the line', okay(del) && !l.shortClosed && near(Number(l.pendingQty), 20), { del: del.body, l })
+  }
+
+  // Another note on the bill still blocks cancelling it.
+  {
+    const s = await shortBill({ rate: 110, rateAction: 'DEBIT_NOTE' })
+    const bc = await call('PATCH', `/purchase/bills/${s.billId}/cancel`, { reason: 'Wrong bill' })
+    check('another note on the bill still blocks cancel (BILL_HAS_NOTES)', bc.status === 409 && bc.body?.code === 'BILL_HAS_NOTES', bc)
+  }
+}
+
 async function main() {
   const email = process.env.E2E_EMAIL
   const password = process.env.E2E_PASSWORD
@@ -326,6 +422,7 @@ async function main() {
   if (runs('schema')) await schemaSection()
   if (runs('roles')) await rolesSection()
   if (runs('bill')) await billSection()
+  if (runs('note')) await noteSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1
