@@ -562,7 +562,7 @@ function RestAndClaims({
   return (
     <>
       {(line.shortClaims ?? []).map((c) => (
-        <div key={c.noteNumber} className="mt-1 break-words text-[11px] text-amber-400">
+        <div key={c.noteNumber} className="warn-text mt-1 break-words text-[11px]">
           {c.noteNumber} claims {Number(c.qty.toFixed(3))} {unit} of this back — if these are those goods, cancel that
           note after saving.
         </div>
@@ -591,7 +591,7 @@ function wellPastOrder(ordered: number, already: number, taking: number): boolea
 function OverNote({ extra, unit, wellOver }: { extra: number; unit: string; wellOver: boolean }) {
   const qty = `${Number(extra.toFixed(3))} ${unit}`.trim()
   return wellOver ? (
-    <div className="mt-1 text-[11px] font-medium text-amber-400">
+    <div className="warn-text mt-1 text-[11px] font-medium">
       {qty} more than is still due — over {OVER_RECEIPT_ALLOWANCE * 100}% past the order. Check the
       quantity.
     </div>
@@ -753,7 +753,7 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
                   )}
                   {line.shortClosed && (
                     <div
-                      className="mt-1 text-[11px] text-amber-400"
+                      className="warn-text mt-1 text-[11px]"
                       title={line.shortCloseReason ?? undefined}
                     >
                       {shortCloseNoun(line.receivedQty)}
@@ -938,7 +938,7 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
         />
       )}
       {line.shortClosed && (
-        <div className="mt-1 text-[11px] text-amber-400" title={line.shortCloseReason ?? undefined}>
+        <div className="warn-text mt-1 text-[11px]" title={line.shortCloseReason ?? undefined}>
           {shortCloseNoun(line.receivedQty)}
           {line.shortClosedBy ? ` by ${line.shortClosedBy.name}` : ''} — no more expected
         </div>
