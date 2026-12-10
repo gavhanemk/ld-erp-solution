@@ -11,7 +11,8 @@ A store keeper can only give package sizes and a free note, and stickers carry a
 
 - the **shade (dye) lot** matters for cutting, because rolls of different shade lots must not be mixed
   in one lay, so it has to be easy to see which rolls share one;
-- the **supplier's own barcode** should scan like ours;
+- every roll gets **our own sticker**. Suppliers' rolls carry no barcode of their own (owner,
+  10 Dec 2026), so there is no supplier barcode anywhere in this design;
 - every roll should have a **number inside its material lot** that never changes and is never reused.
 
 ## Goals
@@ -19,19 +20,18 @@ A store keeper can only give package sizes and a free note, and stickers carry a
 1. Every package listed on a purchase receipt for an item whose category has **"Track by package"**
    on is a **roll** with an automatic roll number inside its material lot (01, 02…).
 2. Per roll: a **quantity** (every sticker needs one; "Fill the rows" can still split evenly), and,
-   all optional, **supplier barcode, design no., supplier's shade lot, note**.
+   all optional, **design no., supplier's shade lot, note**.
 3. **One sticker per roll.** The sticker keeps its **PK code** as the barcode/QR and prints
    **"Lot P015-G042-L001-01-26-27 · Roll 3 of 12"** under it, with design / shade lot in its note.
-   Our sticker is printed **even when the roll has a supplier barcode**.
-4. Scanning the **PK code, our roll key, or the supplier barcode** finds the roll in Stores, Issue
+4. Scanning the **PK code or our roll key** finds the roll in Stores, Issue
    and Track & Trace.
 5. Editing a receipt **keeps roll numbers**. An added roll gets the next number, and a removed
    roll's number is never given again.
 6. Purchase material lots become proper **`Lot`** records (`sourceType 'GRN'`), linked from GRN lines.
 7. The **GRN print** and **Goods Receipt History** show the rolls with their lots and shade lots.
 8. **Track & Trace** finds a roll and shows its timeline.
-9. **Roll details can be filled in or changed at any time**, even after QC or issue: barcode, design
-   no., shade lot and note, with who and when recorded. Quantities still change only through the
+9. **Roll details can be filled in or changed at any time**, even after QC or issue: design no.,
+   shade lot and note, with who and when recorded. Quantities still change only through the
    receipt.
 
 ## Non-goals
@@ -68,9 +68,9 @@ A store keeper can only give package sizes and a free note, and stickers carry a
 - **A. A roll list on the receipt, in the "Enter sizes" window (chosen by the owner).** One row per
   roll in a new table under the GRN line, and a `Lot` record per material lot holding the next roll
   number. The existing "Enter sizes" window grows the extra columns. Roll numbers survive edits and
-  re-stickering, the supplier barcode is indexed for scanning, and there's one familiar place to type.
+  re-stickering, the roll key is indexed for scanning, and there's one familiar place to type.
 - **B. More parallel lists on the GRN line plus a "Lot Configuration" section like Job Work In.** No
-  new table, but barcodes in arrays can't be searched quickly, roll numbers are hard to keep through
+  new table, but details in arrays can't be searched quickly, roll numbers are hard to keep through
   edits, and the store keeper gets a second place to type package details. Rejected.
 - Also ruled out: roll details stored only on the stickers (`StockPackage`). Stickers are voided and
   made again when a receipt is corrected, so roll numbers would be lost. Also ruled out: sharing Job
@@ -82,10 +82,10 @@ A store keeper can only give package sizes and a free note, and stickers carry a
   and scans.
 - Roll grid: **every item with "Track by package" on**. On the test copy that is all raw-material
   categories (fabric, thread, buttons, labels, packing material, trims), not just fabric.
-- A roll with a supplier barcode **still gets our sticker printed**.
+- **No supplier barcodes**: suppliers' rolls don't carry one; every roll gets our own sticker.
 - Approach **A**.
 - **Roll details any time** (owner's answer to the review question): a "Roll details" window for
-  barcode / design / shade lot / note, open after QC and after issue, audited.
+  design / shade lot / note, open after QC and after issue, audited.
 - Accepted consequence: a purchase lot becomes a `Lot` record, so a sticker's lot number can no longer
   be retyped by hand. This is the same as Job Work lots today (`lotLocked` in `planStickers`).
 
@@ -100,8 +100,7 @@ A store keeper can only give package sizes and a free note, and stickers carry a
 - **`GRNLine.lotId`** → `Lot`, nullable, `ON DELETE SET NULL`, indexed. `batchNumber` stays as it is
   (the lot as text, read by stock ledger, reports and stickers).
 - **New `GRNRoll`** (`grn_rolls`): `id`, `lineId` → `GRNLine` (cascade), `rollNo Int`,
-  `rollKey String` (indexed), `barcode String?` (the supplier's; indexed, **not unique**, because two
-  suppliers can use the same numbers), `qty Decimal(12,3)`, `designNo String?`, `shadeLot String?`,
+  `rollKey String` (indexed), `qty Decimal(12,3)`, `designNo String?`, `shadeLot String?`,
   `note String?`, `sortOrder Int`, `createdAt`.
 - **`StockPackage.grnRollId`** → `GRNRoll`, nullable, `ON DELETE SET NULL`, indexed. A package split
   off a roll keeps its roll (my call: it is still part of that roll).
@@ -125,7 +124,7 @@ A store keeper can only give package sizes and a free note, and stickers carry a
 
 ### Saving (purchase.routes.ts `POST /grn`, `PATCH /grn/:id`, `prepareGrnLines`)
 
-- Each GRN line in the request may carry `rolls: [{ rollNo?, barcode?, qty, designNo?, shadeLot?,
+- Each GRN line in the request may carry `rolls: [{ rollNo?, qty, designNo?, shadeLot?,
   note? }]` (at most 500 a line). Text is trimmed, and blank becomes null.
 - **`packQtys` / `packNotes` keep being written, derived from the rolls.** Stickers, the print, the
   history and the repack logic all read those today and keep working unchanged. Rolls must add up
@@ -138,7 +137,7 @@ A store keeper can only give package sizes and a free note, and stickers carry a
   The mechanism for the last case is the builder's call. Either work out the item rule's split at save
   time (watch `learnPack` in `planStickers`, which must not start "learning" a pack size the store
   keeper never typed), or make the roll rows when the stickers are made.
-- **Edit, sizes unchanged, details changed** (barcode / design / shade lot / note): update the roll
+- **Edit, sizes unchanged, details changed** (design / shade lot / note): update the roll
   rows, and update the notes of the stickers linked by `grnRollId` (not by code order, as today).
 - **Edit, sizes or count changed, on a line with rolls:** re-sticker **per roll** (my call, because
   remaking all 12 stickers when one roll changes means re-labelling 12 rolls):
@@ -160,17 +159,16 @@ A store keeper can only give package sizes and a free note, and stickers carry a
 - `whatCameIn`, GRN branch: for a line with rolls, the sticker sizes are the rolls' quantities in roll
   order. Each sticker's note is built as "Design D-12 · Shade 4471 · torn edge", using only the parts
   given. Each sticker gets its roll's id (`grnRollId`) through `labelGroup` / `createPackages`.
-- The supplier barcode is **not** put in `StockPackage.barcode`. That column is unique, and filling it
-  marks a sticker as already printed (`printCount: 1`), which would hide it from "Ready to print". It
-  lives on the roll and is found through the roll (below).
+- The roll key is **not** put in `StockPackage.barcode`: filling that column marks a sticker as already
+  printed (`printCount: 1`), which would hide it from "Ready to print". The key lives on the roll and is
+  found through it (below).
 - Label data (`GET /packages/labels` and the sticker print page): a package with a roll prints
   **"Lot <material lot> · Roll N of M"** under its code, where M is the lot's `rollCount`. The note
   line already prints for GRN stickers.
 
 ### Roll details window (owner, 10 Dec 2026)
 
-- A window listing a receipt's rolls (Roll · Qty, read only · Supplier barcode · Design no. · Shade
-  lot · Note). It opens from the Goods Receipt list ("…" → Roll details) and from a package's details
+- A window listing a receipt's rolls (Roll · Qty, read only · Design no. · Shade lot · Note). It opens from the Goods Receipt list ("…" → Roll details) and from a package's details
   when the package belongs to a roll.
 - It works on any receipt with rolls, **including after QC and after issue**. It never touches
   quantities, stock, bills or QC.
@@ -192,24 +190,21 @@ A store keeper can only give package sizes and a free note, and stickers carry a
 
 ### Scanning (package.service.ts `scanWhere`)
 
-- A scanned or typed value that is not a PK code is also looked up in `GRNRoll`, by `rollKey` or by
-  `barcode` (ignoring case). It finds the packages with that `grnRollId`. Every screen that already
-  uses `scanWhere` (Stores, Issue) gets this for free.
-- If a supplier barcode matches rolls of more than one receipt, the screens' existing "more than one
-  package" handling applies. The builder should check that each caller copes with several matches.
-- A value of 1–9 digits is read as our PK code first, as now. Only when no sticker has that code is
-  it looked up as a supplier barcode (my call; real supplier barcodes are usually 12–13 digits).
+- A scanned or typed value that is not a PK code is also looked up in `GRNRoll` by `rollKey` (ignoring
+  case, cleaned as `normaliseCode` cleans a code). It finds the packages with that `grnRollId`: the
+  roll, or its pieces after a split. Every screen that already uses `scanWhere` (Stores, Issue) gets
+  this for free.
 
 ### The form (ReceiveGoodsDialog.tsx, PackageSizesDialog.tsx, packages/PackageRows.tsx)
 
 - The **"Enter sizes" window becomes the roll grid** for tracked items. Columns: **Roll** (its number
-  once saved, "new" before) · **Supplier barcode** · **Qty** (StepInput) · **Design no.** · **Shade
+  once saved, "new" before) · **Qty** (StepInput) · **Design no.** · **Shade
   lot** · **Note** · remove.
   - The top bar stays: How many · Of what · Each holding · Fill the rows · Paste a packing list.
-  - Pasting accepts a plain list of sizes as today, or rows copied from Excel with barcode, size,
+  - Pasting accepts a plain list of sizes as today, or rows copied from Excel with size,
     design and shade lot columns.
   - Enter moves down the column.
-  - **Fill the rows** fills only the Qty column and keeps barcodes, designs and shade lots already
+  - **Fill the rows** fills only the Qty column and keeps designs and shade lots already
     typed.
   - Save stays enabled. A row without a quantity is shown inline and scrolled to, never a silently
     disabled button (owner's rule).
@@ -224,14 +219,14 @@ A store keeper can only give package sizes and a free note, and stickers carry a
 ### GRN print and Goods Receipt History
 
 - **GRN print** (GoodsReceiptDocument): the receipt lot in the header facts. Per line, its material
-  lot and a roll table (Roll · Supplier barcode · Qty · Design · Shade lot) with subtotals per shade
+  lot and a roll table (Roll · Qty · Design · Shade lot) with subtotals per shade
   lot. Lines without rolls print as today.
 - **Goods Receipt History** (window, print and `purchaseOrderHistory`): each delivery line lists its
   rolls under it with the same columns. The activity log is unchanged.
 
 ### Track & Trace (trace.service.ts, /inventory/trace)
 
-- Search also accepts a PK code, roll key, supplier barcode or lot number. It finds the package and
+- Search also accepts a PK code, roll key or lot number. It finds the package and
   its roll.
 - A roll's timeline shows:
   - received on the GRN (PO, supplier, lot, roll no., shade lot);
@@ -256,7 +251,7 @@ A store keeper can only give package sizes and a free note, and stickers carry a
 3. Stickers: one per roll, "Lot … · Roll N of M", notes, Ready to print; per-roll re-stickering on
    correction; "Change stickers" rebuilding rolls.
 4. Roll details window (any time, audited).
-5. Scanning: roll key and supplier barcode in Stores and Issue.
+5. Scanning: roll key in Stores and Issue.
 6. GRN print and Goods Receipt History.
 7. Track & Trace: find a roll, and its timeline.
 
@@ -272,7 +267,6 @@ A store keeper can only give package sizes and a free note, and stickers carry a
 - One lot per item per receipt, even across two stores (as `materialLots` already does); rolls
   numbered across it.
 - A split package keeps its roll.
-- Supplier barcode kept on the roll, not on the sticker.
 - Shade lots shown as a summary line, not colour bands (plain UI).
 - Old receipts are not given rolls retroactively.
 - Track & Trace's new package search also finds Job Work rolls.
@@ -284,4 +278,3 @@ A store keeper can only give package sizes and a free note, and stickers carry a
   them.
 - "Change stickers" on a line with rolls replaces its rolls, and the numbers continue. Hand-made
   stickers for leftovers have no roll.
-- A short number scans as our PK code first, and as a supplier barcode only when no sticker matches.
