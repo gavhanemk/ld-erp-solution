@@ -10,6 +10,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { qcSummaryOf } from './grnQc.service'
+import { rollChangesInWords } from './purchaseRolls.service'
 
 type Db = Prisma.TransactionClient | PrismaClient
 const round3 = (n: number) => Math.round(n * 1000) / 1000
@@ -235,6 +236,8 @@ async function activityOf(
       OR: [
         { entityType: 'PurchaseOrder', entityId: po.id },
         { entityType: 'GRN', entityId: { in: receipts.map((r) => r.id) } },
+        // Roll details changed on its receipts (10 Dec 2026).
+        { entityType: 'GRNRoll', entityId: { in: receipts.map((r) => r.id) } },
         { entityType: 'GRN', action: 'DELETE', before: { path: ['poId'], equals: po.id } },
         { entityType: 'PurchaseInvoice', entityId: { in: billIds } },
       ],
@@ -312,6 +315,20 @@ async function activityOf(
     } else if (log.action === 'DELETE') {
       add({ ...base, what: 'Receipt deleted', details: null })
     }
+  }
+  for (const log of logs.filter((l) => l.entityType === 'GRNRoll')) {
+    const r = grnById.get(log.entityId)
+    type Snap = { rolls?: Array<{ rollNo: number; designNo: string | null; shadeLot: string | null; note: string | null }> }
+    const was = (log.before as Snap | null)?.rolls ?? []
+    const now = (log.after as Snap | null)?.rolls ?? []
+    add({
+      document: r?.grnNumber ?? 'GRN',
+      by: whoOf(log.user),
+      ip: log.ipAddress ?? null,
+      at: log.createdAt,
+      what: 'Roll details changed',
+      details: rollChangesInWords(now.map((a) => ({ rollNo: a.rollNo, before: was.find((b) => b.rollNo === a.rollNo) ?? { designNo: null, shadeLot: null, note: null }, after: a }))) || null,
+    })
   }
   for (const r of receipts) {
     if (!grnCreated.has(r.id)) add({ at: r.createdAt, what: receivedWords(r), document: r.grnNumber, by: whoOf(r.createdBy), ip: null, details: r.challanNo ? `Challan ${r.challanNo}` : null })

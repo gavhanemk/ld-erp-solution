@@ -261,8 +261,13 @@ async function detail(id: string) {
   ])
 
   const storeName = new Map(stores.map((s) => [s.id, s.name]))
+  // The purchase roll it is (10 Dec 2026): "Roll 2 of 3", and its receipt for Roll details.
+  const rollRow = pkg.grnRollId
+    ? await prisma.gRNRoll.findUnique({ where: { id: pkg.grnRollId }, select: { id: true, rollNo: true, rollKey: true, line: { select: { grnId: true, lot: { select: { rollCount: true } } } } } })
+    : null
   return {
     ...pkg,
+    roll: rollRow ? { id: rollRow.id, grnId: rollRow.line.grnId, rollNo: rollRow.rollNo, rollKey: rollRow.rollKey, of: rollRow.line.lot?.rollCount ?? null } : null,
     qty: Number(pkg.qty),
     initialQty: Number(pkg.initialQty),
     unit: pkg.item.uom?.symbol ?? '',

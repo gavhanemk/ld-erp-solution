@@ -6,7 +6,7 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { parseSizes, splitEvenly } from '@/components/packages/packageTypes'
-import { PackageRows, emptyRow, type SizeRow } from '@/components/packages/PackageRows'
+import { PackageRows, emptyRow, shadeLotSummary, type SizeRow } from '@/components/packages/PackageRows'
 
 export type PackageRow = SizeRow
 
@@ -155,21 +155,7 @@ export function PackageSizesDialog({
   }, [filled.length, empty, diff, total, received, unit, noun, one, rollColumns])
 
   // Which rolls share a shade lot: they are cut together, the others apart.
-  const shades = useMemo(() => {
-    if (!rollColumns) return null
-    const counts = new Map<string, number>()
-    let without = 0
-    for (const r of rows) {
-      if (!(num(r.qty) > 0)) continue
-      const lot = (r.shadeLot ?? '').trim()
-      if (lot) counts.set(lot, (counts.get(lot) ?? 0) + 1)
-      else without++
-    }
-    if (!counts.size) return null
-    const parts = [...counts].map(([lot, n]) => `${lot} × ${n} ${plural('roll', n)}`)
-    if (without) parts.push(`no shade lot × ${without} ${plural('roll', without)}`)
-    return `Shade lots: ${parts.join(' · ')}`
-  }, [rows, rollColumns])
+  const shades = rollColumns ? shadeLotSummary(rows) : null
 
   return (
     <FormFrame

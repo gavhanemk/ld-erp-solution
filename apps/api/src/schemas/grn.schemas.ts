@@ -302,3 +302,18 @@ export const cancelGrnSchema = z.object({
 export const deleteGrnSchema = z.object({
   reason: z.string().max(500).optional(),
 })
+
+/** Roll details (10 Dec 2026): a receipt's rolls' design no., shade lot and note, changed any time. */
+export const rollDetailsSchema = z.object({
+  rolls: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        designNo: z.string().trim().max(60, 'A design no. is 60 characters at most').optional().nullable(),
+        shadeLot: z.string().trim().max(60, 'A shade lot is 60 characters at most').optional().nullable(),
+        note: z.string().trim().max(120, 'A roll note is 120 characters at most').optional().nullable(),
+      }),
+    )
+    .min(1, 'Nothing to save')
+    .max(1000),
+})

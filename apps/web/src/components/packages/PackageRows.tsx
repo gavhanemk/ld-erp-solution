@@ -27,6 +27,26 @@ export const sizesOf = (rows: SizeRow[]) => rows.map((r) => Number(r.qty)).filte
 /** The notes, lined up with `sizesOf`. */
 export const notesOf = (rows: SizeRow[]) => rows.filter((r) => Number(r.qty) > 0).map((r) => r.note.trim())
 
+/**
+ * Which rolls share a shade lot — they are cut together, the others apart:
+ * "Shade lots: 4471 × 2 rolls · 4472 × 1 roll". Null when none is given.
+ */
+export function shadeLotSummary(rows: SizeRow[]): string | null {
+  const counts = new Map<string, number>()
+  let without = 0
+  for (const r of rows) {
+    if (!(Number(r.qty) > 0)) continue
+    const lot = (r.shadeLot ?? '').trim()
+    if (lot) counts.set(lot, (counts.get(lot) ?? 0) + 1)
+    else without++
+  }
+  if (!counts.size) return null
+  const rolls = (n: number) => `${n} ${n === 1 ? 'roll' : 'rolls'}`
+  const parts = [...counts].map(([lot, n]) => `${lot} × ${rolls(n)}`)
+  if (without) parts.push(`no shade lot × ${rolls(without)}`)
+  return `Shade lots: ${parts.join(' · ')}`
+}
+
 /** A roll's number as the grid shows it: 01, 02… */
 export const rollLabel = (n: number | null | undefined) => (n ? String(n).padStart(2, '0') : 'new')
 
@@ -50,6 +70,7 @@ export function PackageRows({
   max = 500,
   noteLabel = 'Note (optional)',
   rollColumns = false,
+  fixed = false,
 }: {
   rows: SizeRow[]
   onChange: (rows: SizeRow[]) => void
@@ -63,12 +84,17 @@ export function PackageRows({
   noteLabel?: string
   /** Each row is a roll: Roll · Qty · Design no. · Shade lot · Note. */
   rollColumns?: boolean
+  /**
+   * The rows are saved rolls whose details only change (Roll details): no
+   * quantity typed, none added or taken off, each named by its roll number.
+   */
+  fixed?: boolean
 }) {
   const list = useRef<HTMLDivElement>(null)
   const box = (col: Col, i: number) => list.current?.querySelector<HTMLInputElement>(`[data-row-col="${col}-${i}"]`) ?? null
   const set = (i: number, patch: Partial<SizeRow>) => onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)))
   const add = (col: Col = 'size') => {
-    if (rows.length >= max) return
+    if (fixed || rows.length >= max) return
     onChange([...rows, emptyRow()])
     setTimeout(() => box(col, rows.length)?.focus(), 0)
   }
@@ -82,6 +108,8 @@ export function PackageRows({
     } else add(col)
   }
   const what = rollColumns ? 'roll' : 'package'
+  // A row's number in its labels: the roll's own when the list is fixed (rolls 1, 2, 4), else its place.
+  const no = (r: SizeRow, i: number) => (fixed && r.rollNo ? r.rollNo : i + 1)
   const text = (col: Col, i: number, value: string, patch: (v: string) => Partial<SizeRow>, label: string, placeholder: string, maxLength: number) => (
     <input
       id={`${idPrefix}-${col}-${i}`}
@@ -127,22 +155,23 @@ export function PackageRows({
                     value={r.qty}
                     onValueChange={(v) => set(i, { qty: v })}
                     onKeyDown={onKey('size', i)}
-                    disabled={!!r.locked}
+                    disabled={fixed || !!r.locked}
                     data-size-row={i}
                     data-row-col={`size-${i}`}
-                    aria-label={rollColumns ? `Qty of roll ${i + 1}` : `Size of package ${i + 1}`}
+                    aria-label={rollColumns ? `Qty of roll ${no(r, i)}` : `Size of package ${i + 1}`}
                   />
                 </td>
                 {rollColumns && (
-                  <td>{text('design', i, r.designNo ?? '', (v) => ({ designNo: v }), `Design no. of roll ${i + 1}`, 'e.g. D-12', 60)}</td>
+                  <td>{text('design', i, r.designNo ?? '', (v) => ({ designNo: v }), `Design no. of roll ${no(r, i)}`, 'e.g. D-12', 60)}</td>
                 )}
                 {rollColumns && (
-                  <td>{text('shade', i, r.shadeLot ?? '', (v) => ({ shadeLot: v }), `Shade lot of roll ${i + 1}`, 'e.g. 4471', 60)}</td>
+                  <td>{text('shade', i, r.shadeLot ?? '', (v) => ({ shadeLot: v }), `Shade lot of roll ${no(r, i)}`, 'e.g. 4471', 60)}</td>
                 )}
                 {withNotes && (
-                  <td>{text('note', i, r.note, (v) => ({ note: v }), `Note on ${what} ${i + 1}`, 'e.g. short width, torn bag', 120)}</td>
+                  <td>{text('note', i, r.note, (v) => ({ note: v }), `Note on ${what} ${no(r, i)}`, 'e.g. short width, torn bag', 120)}</td>
                 )}
                 <td>
+                  {!fixed && (
                   <button
                     type="button"
                     className="btn-ghost text-muted-foreground hover:text-destructive p-1.5"
@@ -153,15 +182,18 @@ export function PackageRows({
                   >
                     <Trash2 size={14} />
                   </button>
+                  )}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <button type="button" className="btn-ghost border-border h-9 w-full justify-center border border-dashed text-sm" onClick={() => add()} disabled={rows.length >= max}>
-        <Plus size={14} /> {rollColumns ? 'Add a roll' : 'Add a package'}
-      </button>
+      {!fixed && (
+        <button type="button" className="btn-ghost border-border h-9 w-full justify-center border border-dashed text-sm" onClick={() => add()} disabled={rows.length >= max}>
+          <Plus size={14} /> {rollColumns ? 'Add a roll' : 'Add a package'}
+        </button>
+      )}
     </div>
   )
 }

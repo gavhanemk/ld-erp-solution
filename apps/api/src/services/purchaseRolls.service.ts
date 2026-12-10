@@ -285,3 +285,57 @@ export async function replaceRollsAfterRestick(tx: Db, grnLineId: string, newPac
   const rollCount = await tx.gRNRoll.count({ where: { line: { lotId: lot.id } } })
   await tx.lot.update({ where: { id: lot.id }, data: { nextRollNo: next, rollCount } })
 }
+
+type Details = { designNo: string | null; shadeLot: string | null; note: string | null }
+
+/**
+ * Roll details (owner, 10 Dec 2026): a receipt's rolls' design no., shade lot
+ * and note, changed at any time — after QC, after issue — without touching a
+ * quantity, stock, a bill or the QC. Each changed roll's live stickers take its
+ * new details as their note. Refused on a cancelled receipt, and for a roll of
+ * another receipt.
+ */
+export async function saveRollDetails(
+  tx: Db,
+  grnId: string,
+  rolls: Array<{ id: string; designNo?: string | null; shadeLot?: string | null; note?: string | null }>,
+): Promise<{ grnNumber: string; changed: Array<{ id: string; rollNo: number; before: Details; after: Details }> }> {
+  const grn = await tx.gRN.findUnique({ where: { id: grnId }, select: { id: true, grnNumber: true, status: true } })
+  if (!grn) throw new AppError('That goods receipt does not exist', 404, 'NOT_FOUND')
+  if (grn.status === 'CANCELLED') throw new AppError(`${grn.grnNumber} is cancelled: its rolls are no longer in stock.`, 409, 'GRN_CANCELLED')
+  const saved = await tx.gRNRoll.findMany({
+    where: { id: { in: rolls.map((r) => r.id) } },
+    select: { id: true, rollNo: true, designNo: true, shadeLot: true, note: true, line: { select: { grnId: true } } },
+  })
+  if (saved.length !== new Set(rolls.map((r) => r.id)).size || saved.some((r) => r.line.grnId !== grnId)) {
+    throw new AppError('One of those rolls is not on this receipt. Reopen it and try again.', 400, 'ROLL_NOT_ON_RECEIPT')
+  }
+  const changed: Array<{ id: string; rollNo: number; before: Details; after: Details }> = []
+  for (const r of rolls) {
+    const was = saved.find((x) => x.id === r.id)!
+    const before: Details = { designNo: was.designNo, shadeLot: was.shadeLot, note: was.note }
+    const after: Details = {
+      designNo: r.designNo === undefined ? was.designNo : clean(r.designNo),
+      shadeLot: r.shadeLot === undefined ? was.shadeLot : clean(r.shadeLot),
+      note: r.note === undefined ? was.note : clean(r.note),
+    }
+    if (before.designNo === after.designNo && before.shadeLot === after.shadeLot && before.note === after.note) continue
+    await tx.gRNRoll.update({ where: { id: r.id }, data: after })
+    await tx.stockPackage.updateMany({ where: { grnRollId: r.id, status: { not: 'VOID' } }, data: { notes: rollNote(after) } })
+    changed.push({ id: r.id, rollNo: was.rollNo, before, after })
+  }
+  return { grnNumber: grn.grnNumber, changed }
+}
+
+/** "Roll 2: shade 4471 → 4475; design — → D-14", for the history. */
+export function rollChangesInWords(changes: Array<{ rollNo: number; before: Details; after: Details }>): string {
+  const word: Record<keyof Details, string> = { designNo: 'design', shadeLot: 'shade', note: 'note' }
+  return changes
+    .map((c) => {
+      const parts = (Object.keys(word) as Array<keyof Details>)
+        .filter((k) => (c.before[k] ?? null) !== (c.after[k] ?? null))
+        .map((k) => `${word[k]} ${c.before[k] || '—'} → ${c.after[k] || '—'}`)
+      return `Roll ${c.rollNo}: ${parts.join(', ')}`
+    })
+    .join('; ')
+}

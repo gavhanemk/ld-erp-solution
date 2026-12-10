@@ -6,7 +6,7 @@
  *
  *   DATABASE_URL="postgresql://postgres:demo@localhost:5433/lderp_register?schema=ld_erp" \
  *   E2E_EMAIL=... E2E_PASSWORD=... E2E_API=http://localhost:5108/api \
- *   npx tsx ../../tools/check-purchase-rolls.ts [--only=key,save,sum,edit,split,old,untracked,delete,stickers,correct,restick]
+ *   npx tsx ../../tools/check-purchase-rolls.ts [--only=key,save,sum,edit,split,old,untracked,delete,stickers,correct,restick,details]
  */
 import { prisma } from '../packages/database/src/index'
 import * as lotNumber from '../apps/api/src/lib/lotNumber'
@@ -375,6 +375,47 @@ async function restickSection() {
   check('each new sticker is its new roll', live.length === 2 && same(live.map((p) => p.grnRollId), line.rolls.map((x) => x.id)), live.map((p) => p.grnRollId))
 }
 
+async function detailsSection() {
+  const { g, poId, poLineId } = await threeRollReceipt()
+  if (!okay(g)) return check('details: the receipt saves', false, g.body)
+  const id = g.body.data.id
+  let [line] = await linesOf(id)
+  const view = await call('GET', `/purchase/grn/${id}/rolls`)
+  check('Roll details lists the receipt\u2019s rolls with their lot', view.body?.data?.lines?.[0]?.lot === line.batchNumber && same((view.body?.data?.lines?.[0]?.rolls ?? []).map((r: any) => r.rollNo), [1, 2, 3]), view.body)
+
+  // QC recorded: a correction is refused, roll details still save.
+  const qc = await call('POST', '/purchase/qc', { grnId: id, lines: [{ grnLineId: line.id, rejectedQty: 0 }] })
+  check('QC can be recorded on the receipt', okay(qc), qc.body)
+  const fix = await correct(id, poLineId, [{ qty: 300, rolls: [{ rollNo: 1, qty: 100 }, { rollNo: 2, qty: 100 }, { rollNo: 3, qty: 100 }] }])
+  check('after QC a correction is still refused', fix.status === 409, fix.status)
+  const save = await call('PATCH', `/purchase/grn/${id}/rolls`, { rolls: [{ id: line.rolls[1].id, designNo: 'D-14', shadeLot: '4475', note: 'checked at cutting' }] })
+  check('after QC roll 2\u2019s details save', okay(save), save.body)
+  ;[line] = await linesOf(id)
+  check('roll 2 has its new design and shade lot', line.rolls[1].designNo === 'D-14' && line.rolls[1].shadeLot === '4475' && line.rolls[1].note === 'checked at cutting', line.rolls[1])
+  check('the others are unchanged', line.rolls[0].shadeLot === '4471' && line.rolls[2].shadeLot === '4472')
+  const pk = await prisma.stockPackage.findFirst({ where: { grnRollId: line.rolls[1].id, status: { not: 'VOID' } } })
+  check('roll 2\u2019s sticker carries the new details', pk?.notes === 'Design D-14 · Shade 4475 · checked at cutting', pk?.notes)
+  const audit = await prisma.auditLog.findFirst({ where: { entityType: 'GRNRoll', entityId: id }, orderBy: { createdAt: 'desc' } })
+  check('the change is in the audit log', !!audit && audit.action === 'UPDATE', audit)
+
+  const hist = await call('GET', `/purchase/orders/${poId}/history`)
+  const act = (hist.body?.data?.activity ?? []).find((a: any) => a.what === 'Roll details changed')
+  check('Goods receipt history shows "Roll details changed"', !!act && /Roll 2: .*shade 4471 → 4475/.test(act.details ?? ''), act ?? hist.body?.data?.activity?.slice(0, 3))
+
+  const scan = await call('GET', `/packages/scan/${pk?.code}`)
+  check('the sticker\u2019s details name its roll', scan.body?.data?.roll?.rollNo === 2 && scan.body?.data?.roll?.grnId === id && scan.body?.data?.roll?.of === 3, scan.body?.data?.roll)
+
+  // Another receipt's roll, and a cancelled receipt.
+  const other = await threeRollReceipt()
+  const [otherLine] = await linesOf(other.g.body.data.id)
+  const wrong = await call('PATCH', `/purchase/grn/${id}/rolls`, { rolls: [{ id: otherLine.rolls[0].id, shadeLot: 'X' }] })
+  check('a roll of another receipt is refused', wrong.status === 400 && wrong.body?.code === 'ROLL_NOT_ON_RECEIPT', wrong.body)
+  const cancel = await call('PATCH', `/purchase/grn/${other.g.body.data.id}/cancel`, { reason: 'ZZTEST wrong receipt' })
+  check('a receipt can be cancelled', okay(cancel), cancel.body)
+  const late = await call('PATCH', `/purchase/grn/${other.g.body.data.id}/rolls`, { rolls: [{ id: otherLine.rolls[0].id, shadeLot: 'X' }] })
+  check('a cancelled receipt\u2019s rolls are refused', late.status === 409 && late.body?.code === 'GRN_CANCELLED', late.body)
+}
+
 async function deleteSection() {
   const { g } = await threeRollReceipt()
   if (!okay(g)) return check('delete: the receipt saves', false, g.body)
@@ -399,7 +440,7 @@ async function main() {
   const sections: Array<[string, () => Promise<void>]> = [
     ['key', keySection], ['save', saveSection], ['sum', sumSection], ['edit', editSection],
     ['split', splitSection], ['old', oldSection], ['untracked', untrackedSection], ['delete', deleteSection],
-    ['stickers', stickersSection], ['correct', correctSection], ['restick', restickSection],
+    ['stickers', stickersSection], ['correct', correctSection], ['restick', restickSection], ['details', detailsSection],
   ]
   for (const [name, fn] of sections) {
     if (!runs(name)) continue

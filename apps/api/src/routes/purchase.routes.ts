@@ -75,6 +75,7 @@ import {
   cancelGrnSchema,
   createGrnSchema,
   deleteGrnSchema,
+  rollDetailsSchema,
   updateGrnSchema,
 } from '../schemas/grn.schemas'
 import {
@@ -89,6 +90,7 @@ import { autoStickers, packDefaults, repackGrnStickers, stickersNote, trimGrnSti
 import {
   assertRollsUnused,
   dropLooseGrnLots,
+  saveRollDetails,
   rollNote,
   rollsFromStickers,
   saveGrnRolls,
@@ -3729,6 +3731,68 @@ router.get('/grn/next-numbers', requirePermission(MODULE, 'view'), async (req, r
     return { grnNumber, receiptLot }
   })
   res.json({ success: true, data })
+})
+
+/**
+ * Roll details (owner, 10 Dec 2026): a receipt's rolls, lot by lot, with their
+ * design no., shade lot and note — readable and changeable at any time, after
+ * QC and after issue. Quantities are not changed here.
+ */
+router.get('/grn/:id/rolls', requirePermission(MODULE, 'view'), async (req, res) => {
+  const grn = await prisma.gRN.findUnique({
+    where: { id: req.params.id },
+    select: {
+      grnNumber: true,
+      status: true,
+      lines: {
+        where: { rolls: { some: {} } },
+        orderBy: { id: 'asc' },
+        select: {
+          id: true,
+          batchNumber: true,
+          item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
+          warehouse: { select: { name: true } },
+          rolls: { orderBy: { sortOrder: 'asc' }, select: { id: true, rollNo: true, rollKey: true, qty: true, designNo: true, shadeLot: true, note: true } },
+        },
+      },
+    },
+  })
+  if (!grn) throw new AppError('That goods receipt does not exist', 404, 'NOT_FOUND')
+  res.json({
+    success: true,
+    data: {
+      grnNumber: grn.grnNumber,
+      status: grn.status,
+      lines: grn.lines.map((l) => ({
+        lineId: l.id,
+        item: { code: l.item.code, name: l.item.name, uom: l.item.uom?.symbol ?? '' },
+        store: l.warehouse.name,
+        lot: l.batchNumber,
+        rolls: l.rolls.map((r) => ({ ...r, qty: Number(r.qty) })),
+      })),
+    },
+  })
+})
+
+router.patch('/grn/:id/rolls', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = rollDetailsSchema.parse(req.body)
+  const result = await prisma.$transaction((tx) => saveRollDetails(tx, req.params.id, data.rolls))
+  if (result.changed.length) {
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'UPDATE',
+      entityType: 'GRNRoll',
+      entityId: req.params.id,
+      before: { grnNumber: result.grnNumber, rolls: result.changed.map((c) => ({ rollNo: c.rollNo, ...c.before })) },
+      after: { grnNumber: result.grnNumber, rolls: result.changed.map((c) => ({ rollNo: c.rollNo, ...c.after })) },
+    })
+  }
+  const n = result.changed.length
+  res.json({
+    success: true,
+    message: n ? `${result.grnNumber}: ${n === 1 ? '1 roll' : `${n} rolls`} saved.` : 'Nothing changed.',
+    data: { changed: n },
+  })
 })
 
 router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {

@@ -23,7 +23,9 @@ import {
   Paperclip,
   ClipboardCheck,
   Tags,
+  Layers,
 } from 'lucide-react'
+import { RollDetailsDialog } from '@/components/purchase/RollDetailsDialog'
 import { api, ApiError, currentUser, type Paginated } from '@/lib/api'
 import { canCloseShort } from '@/lib/access'
 import { ReceiveGoodsDialog } from '@/components/purchase/ReceiveGoodsDialog'
@@ -416,6 +418,8 @@ export default function GoodsReceiptPage() {
 
   /** The receipt being corrected, or null when the form above is closed. */
   const [editGrnId, setEditGrnId] = useState<string | null>(null)
+  // Roll details (10 Dec 2026): a receipt's rolls' design, shade lot and note, any time.
+  const [rollsGrnId, setRollsGrnId] = useState<string | null>(null)
   const [qcGrnId, setQcGrnId] = useState<string | null>(null)
   /**
    * The receipt just saved, waiting on "Quality check it now?". Asked once
@@ -1051,6 +1055,8 @@ export default function GoodsReceiptPage() {
     if (grn.status !== 'CANCELLED') {
       // The QR stickers for what came in on it, any time after it is saved.
       items.push({ key: 'stickers', label: 'Print stickers', icon: <Tags size={14} />, onClick: () => void printDocStickers({ type: 'GRN', id: grn.id }).then(setMessage) })
+      // Each roll's design no., shade lot and note: open after QC and after issue too.
+      items.push({ key: 'rolls', label: 'Roll details', icon: <Layers size={14} />, onClick: () => setRollsGrnId(grn.id) })
       /*
        * Billing: whichever of the two this receipt is actually at.
        *
@@ -2704,6 +2710,8 @@ export default function GoodsReceiptPage() {
           }}
         />
       )}
+
+      {rollsGrnId !== null && <RollDetailsDialog grnId={rollsGrnId} onClose={() => setRollsGrnId(null)} />}
 
       {editGrnId !== null && (
         <ReceiveGoodsDialog
