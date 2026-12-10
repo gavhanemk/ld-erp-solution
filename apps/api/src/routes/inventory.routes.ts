@@ -4390,6 +4390,9 @@ router.get('/customer-grn/lines', requirePermission(MODULE, 'view'), async (_req
               },
             },
             lot: { select: { lotNumber: true } },
+            // How many packages it came in, and what: the list's "5 Rolls" (10 Dec 2026).
+            packUom: { select: { name: true } },
+            _count: { select: { rolls: true } },
           },
         },
       },
@@ -4480,6 +4483,8 @@ router.get('/customer-grn/lines', requirePermission(MODULE, 'view'), async (_req
       /** The receipt's lot and this material's lot under it (5 Dec 2026). */
       receiptLotNo: r.lotNo,
       lotNumber: l.lot?.lotNumber ?? null,
+      packageCount: l._count.rolls,
+      packUnit: l.packUom?.name ?? null,
     })),
   )
 
