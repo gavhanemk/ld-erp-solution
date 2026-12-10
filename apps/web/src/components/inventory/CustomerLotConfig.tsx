@@ -177,6 +177,7 @@ export function LotLineCard({
   keyOf,
   firstNo = 1,
   toolbar,
+  emptyText,
 }: {
   /** The line's number on the screen: 3, or 3.2 for a colour row. */
   no: string
@@ -203,6 +204,8 @@ export function LotLineCard({
   firstNo?: number
   /** Beside "Split received evenly": Receive goods' "Paste a packing list". */
   toolbar?: React.ReactNode
+  /** Said, with only Received in the heading, when the line lists no packages. */
+  emptyText?: React.ReactNode
 }) {
   const boxRef = useRef<HTMLDivElement>(null)
   const one = packWord(packName, 1)
@@ -253,15 +256,23 @@ export function LotLineCard({
         </span>
         {lot.lotNumber && figure('Lot', lot.lotNumber)}
         {figure('Received', `${fmt(received)} ${unit}`)}
-        {figure(Caps, String(n))}
-        {figure(`In ${many}`, `${fmt(s.total)} ${unit}`)}
-        {figure('Balance', `${fmt(balance)} ${unit}`, balanceTone)}
-        <span className={complete ? 'badge-success' : 'badge-neutral'}>{complete ? 'Matches' : 'Pending'}</span>
+        {!(emptyText && n === 0) && (
+          <>
+            {figure(Caps, String(n))}
+            {figure(`In ${many}`, `${fmt(s.total)} ${unit}`)}
+            {figure('Balance', `${fmt(balance)} ${unit}`, balanceTone)}
+            <span className={complete ? 'badge-success' : 'badge-neutral'}>{complete ? 'Matches' : 'Pending'}</span>
+          </>
+        )}
       </div>
 
       {n === 0 ? (
         <p className="text-muted-foreground px-4 py-3 text-sm">
-          Enter the number of {many} in <span className="text-foreground font-medium">Packages</span> on line {no}.
+          {emptyText ?? (
+            <>
+              Enter the number of {many} in <span className="text-foreground font-medium">Packages</span> on line {no}.
+            </>
+          )}
         </p>
       ) : (
         <div className="space-y-2.5 p-3">

@@ -17,6 +17,7 @@ import {
   Paperclip,
   Pencil,
   CheckCheck,
+  Layers,
 } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import {
@@ -55,7 +56,7 @@ import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
 import { StepInput } from '@/components/ui/StepInput'
 import { parseSizes, splitEvenly } from '@/components/packages/packageTypes'
-import { PackageSizesDialog } from '@/components/purchase/PackageSizesDialog'
+import { LotLineCard, emptyRoll, resizeRolls, type LotRoll } from '@/components/inventory/CustomerLotConfig'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import {
   defaultStoreFor,
@@ -171,15 +172,14 @@ interface Alloc {
   packType?: string
   /** The unit picked from Units of Measure: "Lump". Its rules are packType's. */
   packUnit?: string
-  exact?: boolean
-  sizes?: string
-  /** A note on each of those packages, in the same order: "short width". */
-  notes?: string[]
   /**
-   * Each package as a roll (10 Dec 2026), lined up with `sizes` / `notes`: its
-   * number once saved, design no. and shade lot; `locked` when already used.
+   * Its packages as the rows of the Lot Configuration (10 Dec 2026, like Job
+   * Work In): each roll's size, design no., shade lot and note, and once saved
+   * its number and key. As many as "Packed as" says.
    */
-  rolls?: Array<{ rollNo: number | null; designNo: string; shadeLot: string; locked?: string | null }>
+  rows?: LotRoll[]
+  /** A row's size was typed by hand: the rows stop following what was received. */
+  handTyped?: boolean
   /** Typed in the item's own unit (a loose delivery), not the pack it was ordered in. */
   loose?: boolean
 }
@@ -232,10 +232,66 @@ const typedIn = (line: OrderLine, a: Alloc) =>
 const inPacks = (line: OrderLine, pcs: number) =>
   line.uomId && factorOf(line) !== 1 ? `= ${Number((pcs / factorOf(line)).toFixed(3)).toLocaleString('en-IN')} ${line.uom?.symbol ?? ''}` : null
 
+/**
+ * A row's packages as the Lot Configuration shows them: as many as "Packed
+ * as", splitting what was received evenly until a size is typed by hand.
+ * Pieces and cartons split whole: 10 in 3 packages is 3, 3 and 4.
+ */
+function rowsOf(a: Alloc, places = 3): LotRoll[] {
+  const n = Math.max(0, Math.floor(num(a.packs)))
+  if (!n) return []
+  const kept = a.rows ?? []
+  const rows = kept.length >= n ? kept.slice(0, n) : [...kept, ...Array.from({ length: n - kept.length }, () => emptyRoll())]
+  if (a.handTyped) return rows
+  const each = splitEvenly(num(a.received), n, places)
+  return rows.map((r, i) => (r.locked ? r : { ...r, meters: each[i] != null ? String(each[i]) : '' }))
+}
+
 function packQtysOf(a: Alloc, places = 3): number[] {
-  if (a.exact) return parseSizes(a.sizes ?? '')
-  // Pieces and cartons split whole: 10 in 3 packages is 3, 3 and 4.
-  return splitEvenly(num(a.received), Math.floor(num(a.packs)), places)
+  return rowsOf(a, places).map((r) => round3(num(r.meters)))
+}
+
+/** A roll's key as the server will give it: the material lot with the roll's number before the year (lib/lotNumber). */
+function rollKeyOf(materialLot: string, n: number): string {
+  const m = materialLot.match(/^(.*)(-\d{2}-\d{2})$/)
+  return m ? `${m[1]}-${String(n).padStart(2, '0')}${m[2]}` : `${materialLot}-${String(n).padStart(2, '0')}`
+}
+
+/**
+ * A packing list pasted in: one size a line, or rows copied from a sheet with
+ * tabs between size, design no., shade lot and note.
+ */
+function parsePackingList(text: string): Array<{ qty: number; designNo: string; shadeLot: string; note: string }> {
+  if (!text.includes('\t')) return parseSizes(text).map((qty) => ({ qty, designNo: '', shadeLot: '', note: '' }))
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.split('\t').map((c) => c.trim()))
+    .map(([size, designNo = '', shadeLot = '', note = '']) => ({ qty: round3(num((size ?? '').replace(/,/g, ''))), designNo, shadeLot, note }))
+    .filter((r) => r.qty > 0)
+}
+
+/** The Lot Configuration's own columns on a purchase receipt. */
+const ROLL_COLUMNS = [
+  { field: 'designNo' as const, label: 'Design no.', placeholder: 'e.g. D-12', maxLength: 60 },
+  { field: 'shadeLot' as const, label: 'Shade lot', placeholder: 'e.g. 4471', maxLength: 60 },
+  { field: 'note' as const, label: 'Note', placeholder: 'e.g. short width', maxLength: 120 },
+]
+
+/** Which rolls share a shade lot: "Shade lots: 4471 × 2 rolls · 4472 × 1 roll". */
+function shadeSummary(rows: LotRoll[]): string | null {
+  const counts = new Map<string, number>()
+  let without = 0
+  for (const r of rows) {
+    if (!(num(r.meters) > 0)) continue
+    const lot = (r.shadeLot ?? '').trim()
+    if (lot) counts.set(lot, (counts.get(lot) ?? 0) + 1)
+    else without++
+  }
+  if (!counts.size) return null
+  const rolls = (n: number) => `${n} ${n === 1 ? 'roll' : 'rolls'}`
+  const parts = [...counts].map(([lot, n]) => `${lot} × ${rolls(n)}`)
+  if (without) parts.push(`no shade lot × ${rolls(without)}`)
+  return `Shade lots: ${parts.join(' · ')}`
 }
 
 /**
@@ -246,28 +302,26 @@ function packQtysOf(a: Alloc, places = 3): number[] {
 function PackedAs({
   line,
   alloc,
+  row = 1,
   disabled,
   onChange,
 }: {
   line: OrderLine
   alloc: Alloc
+  /** Its place among the line's location rows: the second one's boxes say so. */
+  row?: number
   disabled: boolean
   onChange: (patch: Partial<Alloc>) => void
 }) {
-  // The Package sizes window, open over the receipt.
-  const [sizing, setSizing] = useState(false)
   // "Add new unit" typed here: the Unit of Measure form, open over the receipt.
   const [newUnit, setNewUnit] = useState<string | null>(null)
   const units = usePackUnits()
-  const places = useQtyRules().places(typedIn(line, alloc))
   const pack = line.pack
   if (pack && !pack.tracked) {
     return <span className="text-muted-foreground text-xs">No stickers</span>
   }
-  const unit = line.item.uom?.symbol ?? ''
   const received = num(alloc.received)
-  const qtys = packQtysOf(alloc, places)
-  const total = round3(qtys.reduce((sum, q) => sum + q, 0))
+  const n = Math.max(0, Math.floor(num(alloc.packs)))
   const type = alloc.packType || pack?.packType || 'BUNDLE'
   // The unit shown: the one picked, else the item's usual one, else the master's unit for the type, else the type's own name.
   const packUnit =
@@ -277,140 +331,45 @@ function PackedAs({
     typeName(type)
   const unitChoices = units.some((u) => u.name === packUnit) ? units.map((u) => u.name) : [packUnit, ...units.map((u) => u.name)]
   const pickUnit = (name: string) => onChange({ packUnit: name, packType: packTypeOfUnit(name) })
-  const mismatch = alloc.exact && qtys.length > 0 && Math.abs(total - received) > 0.0005
-  const count = <b className="text-foreground font-semibold">{packWord(type, qtys.length)}</b>
-  const noted = alloc.exact ? (alloc.notes ?? []).filter((n) => n.trim()).length : 0
-  // The supplier's shade lots on its rolls: one is named, more are counted.
-  const shadeLots = [...new Set((alloc.rolls ?? []).slice(0, qtys.length).map((r) => r.shadeLot.trim()).filter(Boolean))]
-  const shadeText = shadeLots.length === 1 ? ` · shade ${shadeLots[0]}` : shadeLots.length > 1 ? ` · ${shadeLots.length} shade lots` : ''
-  const allSame = qtys.length > 0 && qtys.every((q) => q === qtys[0])
-
-  let hint: React.ReactNode = null
-  if (alloc.exact) {
-    hint = qtys.length ? (
-      <>
-        {count}
-        {allSame && !mismatch ? ` · ${qtyFmt(qtys[0])} ${unit} each` : `, ${qtyFmt(total)} of ${qtyFmt(received)} ${unit}`}
-        {shadeText}
-        {noted ? ` · ${noted} with a note` : ''}
-      </>
-    ) : (
-      'Enter the size of each package'
-    )
-  } else if (qtys.length) {
-    const last = qtys[qtys.length - 1]
-    hint = (
-      <>
-        {count} · {qtyFmt(qtys[0])} {unit} each{last !== qtys[0] ? `, last ${qtyFmt(last)}` : ''}
-      </>
-    )
-  } else if (received > 0) {
-    hint = pack?.perPack ? `Empty: ${Math.ceil(stockOf(line, alloc) / pack.perPack)} stickers` : 'Empty: 1 sticker for all'
-  }
+  // The count sets the Lot Configuration's rows; what was typed in them stays.
+  const setCount = (v: string) => onChange({ packs: v, rows: resizeRolls({ packUomId: '', lotNumber: '', rolls: alloc.rows ?? [] }, Math.floor(num(v))) })
 
   return (
     <div>
-      {/* Sizes typed one by one get the whole width, the kind of package under them. */}
-      <div className={alloc.exact ? 'flex flex-col gap-1' : 'flex gap-1'}>
-        {alloc.exact ? (
-          // The sizes, as entered in the Package sizes window: click to change them.
-          <button
-            type="button"
-            className="form-input h-9 w-full min-w-0 truncate text-left text-sm"
-            onClick={() => setSizing(true)}
-            disabled={disabled}
-            title="Change the size of each package"
-            aria-label={`Size of each package of ${line.item.name}`}
-          >
-            {qtys.length ? `${qtys.slice(0, 4).map(qtyFmt).join(', ')}${qtys.length > 4 ? ` +${qtys.length - 4} more` : ''}` : 'Enter sizes…'}
-          </button>
-        ) : (
-          <StepInput
-            className="form-input h-9 w-14 shrink-0 text-right"
-            value={alloc.packs ?? ''}
-            onValueChange={(v) => onChange({ packs: v })}
-            disabled={disabled}
-            placeholder="—"
-            aria-label={`How many packages of ${line.item.name}`}
-          />
-        )}
+      <div className="flex gap-1">
+        <StepInput
+          className="form-input h-9 w-14 shrink-0 text-right"
+          value={alloc.packs ?? ''}
+          onValueChange={setCount}
+          disabled={disabled}
+          placeholder="—"
+          aria-label={`How many packages of ${line.item.name}${row > 1 ? `, row ${row}` : ''}`}
+        />
         <SmartSelect
-          className={alloc.exact ? 'form-input h-9 w-full' : 'form-input h-9 min-w-0 flex-1'}
+          className="form-input h-9 min-w-0 flex-1"
           value={packUnit}
           onChange={(e) => pickUnit(e.target.value)}
           disabled={disabled}
-          aria-label={`What one package of ${line.item.name} is`}
+          aria-label={`What one package of ${line.item.name} is${row > 1 ? `, row ${row}` : ''}`}
           onCreate={can('masters', 'create') ? (typed) => setNewUnit(typed) : undefined}
           createNoun="unit"
         >
-          {unitChoices.map((n) => (
-            <option key={n} value={n}>
-              {n}
+          {unitChoices.map((u) => (
+            <option key={u} value={u}>
+              {u}
             </option>
           ))}
         </SmartSelect>
       </div>
-      <div className={`mt-1 text-[11px] ${mismatch ? 'text-red-400' : 'text-muted-foreground'}`}>
-        {hint}
-        {!disabled && (received > 0 || alloc.exact) && (
+      <div className="text-muted-foreground mt-1 text-[11px]">
+        {n > 0 ? (
           <>
-            <button type="button" className="text-primary ml-1.5 hover:underline" onClick={() => setSizing(true)}>
-              {alloc.exact ? 'Edit sizes' : 'Enter sizes'}
-            </button>
-            {alloc.exact && (
-              <button
-                type="button"
-                className="text-primary ml-1.5 hover:underline"
-                onClick={() =>
-                  onChange({
-                    exact: false,
-                    packs: qtys.length ? String(qtys.length) : '',
-                    notes: [],
-                    // The rolls keep their numbers; what was noted on each goes with the notes.
-                    rolls: alloc.rolls?.map((r) => ({ rollNo: r.rollNo, designNo: '', shadeLot: '', locked: r.locked })),
-                  })
-                }
-              >
-                All the same
-              </button>
-            )}
+            <b className="text-foreground font-semibold">{packWord(type, n)}</b> · sizes in Lot Configuration
           </>
-        )}
+        ) : received > 0 ? (
+          pack?.perPack ? `Empty: ${Math.ceil(stockOf(line, alloc) / pack.perPack)} stickers` : 'Empty: 1 sticker for all'
+        ) : null}
       </div>
-      {sizing && (
-        <PackageSizesDialog
-          item={nameWithShade(line.item)}
-          unit={unit}
-          received={received}
-          packType={packUnit}
-          packNouns={unitChoices.map((n) => ({ value: n, label: n }))}
-          perPack={pack?.perPack ?? null}
-          places={places}
-          initial={qtys.map((q, i) => ({
-            qty: String(q),
-            note: alloc.exact ? (alloc.notes?.[i] ?? '') : '',
-            rollNo: alloc.rolls?.[i]?.rollNo ?? null,
-            designNo: alloc.rolls?.[i]?.designNo ?? '',
-            shadeLot: alloc.rolls?.[i]?.shadeLot ?? '',
-            locked: alloc.rolls?.[i]?.locked ?? null,
-          }))}
-          rollColumns
-          onClose={() => setSizing(false)}
-          onSave={(r) => {
-            const lockedOf = new Map((alloc.rolls ?? []).filter((x) => x.rollNo).map((x) => [x.rollNo, x.locked ?? null]))
-            onChange({
-              exact: true,
-              sizes: r.rows.map((x) => x.qty).join(', '),
-              notes: r.rows.map((x) => x.note),
-              rolls: r.rows.map((x) => ({ rollNo: x.rollNo, designNo: x.designNo, shadeLot: x.shadeLot, locked: x.rollNo ? (lockedOf.get(x.rollNo) ?? null) : null })),
-              packUnit: r.packType,
-              packType: packTypeOfUnit(r.packType),
-              ...(r.received != null ? { received: String(r.received) } : {}),
-            })
-            setSizing(false)
-          }}
-        />
-      )}
       {/* A unit not in the list, added to Masters → Units of Measure and picked here. */}
       <MasterFormDialog<PackUnit>
         open={newUnit !== null}
@@ -515,7 +474,7 @@ interface EditingGrn {
     packNotes?: string[]
     overReceiptReason?: string | null
     /** Its rolls with their numbers (10 Dec 2026); `locked` when one has been used. */
-    rolls?: Array<{ rollNo: number; designNo: string | null; shadeLot: string | null; note: string | null; locked: string | null }>
+    rolls?: Array<{ rollNo: number; rollKey?: string | null; designNo: string | null; shadeLot: string | null; note: string | null; locked: string | null }>
   }>
   po: {
     id: string
@@ -818,7 +777,7 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
               <LotNo lot={alloc.lot ?? lotPreview?.[alloc.key]} label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`} />
             </td>
             <td>
-              <PackedAs line={line} alloc={alloc} disabled={done} onChange={(patch) => setAlloc(line.id, alloc.key, patch)} />
+              <PackedAs line={line} alloc={alloc} row={i + 1} disabled={done} onChange={(patch) => setAlloc(line.id, alloc.key, patch)} />
             </td>
             <td>
               <SmartSelect
@@ -1055,7 +1014,7 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
             </div>
             <div className="space-y-1">
               <label className={fieldLabel}>Packed as</label>
-              <PackedAs line={line} alloc={alloc} disabled={done} onChange={(patch) => setAlloc(line.id, alloc.key, patch)} />
+              <PackedAs line={line} alloc={alloc} row={i + 1} disabled={done} onChange={(patch) => setAlloc(line.id, alloc.key, patch)} />
             </div>
           </div>
         )
@@ -1554,19 +1513,18 @@ export function ReceiveGoodsDialog({
           const per = loose ? 1 : f
           const received = String(round3(Number(l.receivedQty) / per))
           const packQtys = savedPcs.map((q) => round3(q / per))
-          // Split evenly, it reads back as a count; otherwise as the sizes typed.
-          const even = packQtysOf(
-            { key: '', warehouseId: '', received, packs: String(packQtys.length) },
-            qtyRules.places(orderLine ? typedIn(orderLine, { key: '', warehouseId: '', received, loose }) : undefined),
-          )
-          // A line with rolls reads its notes off them (the line's own notes carry design and shade too).
+          // Its rows as saved: each roll's size, details, number and key (a line
+          // from before rolls reads its notes off the line instead).
           const rolls = l.rolls?.length === packQtys.length ? l.rolls : []
-          const packNotes = rolls.length ? rolls.map((r) => r.note ?? '') : (l.packNotes ?? []).slice(0, packQtys.length)
-          const rollDetails = rolls.map((r) => ({ rollNo: r.rollNo, designNo: r.designNo ?? '', shadeLot: r.shadeLot ?? '', locked: r.locked ?? null }))
-          // Notes, designs and shade lots on the packages keep it as sizes, so they are seen and kept.
-          const exact =
-            packQtys.length > 0 &&
-            (even.join(',') !== packQtys.join(',') || packNotes.some((n) => n.trim()) || rollDetails.some((r) => r.designNo || r.shadeLot))
+          const rows: LotRoll[] = packQtys.map((q, i) => ({
+            ...emptyRoll(String(q)),
+            rollNo: rolls[i]?.rollNo ?? null,
+            rollKey: rolls[i]?.rollKey ?? '',
+            designNo: rolls[i]?.designNo ?? '',
+            shadeLot: rolls[i]?.shadeLot ?? '',
+            note: (rolls.length ? rolls[i]?.note : l.packNotes?.[i]) ?? '',
+            locked: rolls[i]?.locked ?? null,
+          }))
           arr.push({
             key: makeKey(),
             warehouseId: l.warehouseId,
@@ -1575,11 +1533,10 @@ export function ReceiveGoodsDialog({
             lot: l.batchNumber ?? '',
             packType: l.packType ?? '',
             packUnit: l.packUnit ?? '',
-            packs: packQtys.length && !exact ? String(packQtys.length) : '',
-            exact,
-            sizes: exact ? packQtys.join(', ') : '',
-            notes: exact ? packNotes : [],
-            ...(rollDetails.length ? { rolls: rollDetails } : {}),
+            packs: packQtys.length ? String(packQtys.length) : '',
+            rows,
+            // Saved sizes stand as they are: they do not re-split.
+            handTyped: true,
           })
         }
         // A line this receipt never touched still gets a row — empty, same
@@ -1826,6 +1783,62 @@ export function ReceiveGoodsDialog({
    * as" — a sticker each. The Packages box follows it until somebody types a
    * number of their own; clearing the box hands it back.
    */
+  // "Paste a packing list" open under one card, and what was pasted.
+  const [pasteFor, setPasteFor] = useState<string | null>(null)
+  const [pasted, setPasted] = useState('')
+
+  /*
+   * The Lot Configuration's cards (10 Dec 2026): one per receipt row that
+   * brings in an item kept in packages, in the order the lines are saved — so
+   * one item in two stores numbers on across both, as the server numbers it.
+   */
+  const lotCards = useMemo(() => {
+    const out: Array<{
+      lineId: string
+      alloc: Alloc
+      no: string
+      title: string
+      unit: string
+      places: number
+      packName: string
+      lot: string | null
+      rows: LotRoll[]
+      firstNo: number
+      keyOf?: (k: number) => string | null
+    }> = []
+    const before = new Map<string, number>()
+    ;(order?.lines ?? []).forEach((line, li) => {
+      if (line.pack?.tracked === false) return
+      ;(entries[line.id] ?? []).forEach((alloc, ai) => {
+        if (!(num(alloc.received) > 0)) return
+        const typed = typedIn(line, alloc)
+        const places = qtyRules.places(typed)
+        const rows = rowsOf(alloc, places)
+        const firstNo = 1 + (before.get(line.item.id) ?? 0)
+        before.set(line.item.id, firstNo - 1 + rows.length)
+        const lot = alloc.lot || lotPreview[alloc.key] || null
+        const type = alloc.packType || line.pack?.packType || 'BUNDLE'
+        out.push({
+          lineId: line.id,
+          alloc,
+          no: ai === 0 ? String(li + 1) : `${li + 1}.${ai + 1}`,
+          title: `${line.item.code} · ${nameWithShade(line.item)}`,
+          unit: ('uom' in typed && typed.uom?.symbol) || line.item.uom?.symbol || '',
+          places,
+          packName: alloc.packUnit || (type === line.pack?.packType ? line.pack?.packUnit : undefined) || typeName(type),
+          lot,
+          rows,
+          firstNo,
+          // A new receipt shows each key before saving; a correction's new rows get theirs on saving.
+          keyOf: !editing && lot ? (k: number) => rollKeyOf(lot, firstNo + k) : undefined,
+        })
+      })
+    })
+    return out
+  }, [order, entries, lotPreview, editing, qtyRules])
+  const receiptLotShown =
+    nextNumbers?.receiptLot && !editing ? nextNumbers.receiptLot : (lotCards.find((c) => c.lot)?.lot?.replace(/-\d{2}(-\d{2}-\d{2})$/, '$1') ?? null)
+
   const packSummary = useMemo(() => {
     const byType = new Map<string, number>()
     for (const line of order?.lines ?? []) {
@@ -1948,17 +1961,20 @@ export function ReceiveGoodsDialog({
     // 2.5 cartons received: said under its box, and again here.
     const halfReceived = rows.find(({ line, alloc }) => qtyRules.placesProblem(alloc.received, typedIn(line, alloc)))
     if (halfReceived) return setError(`${nameInWords(halfReceived.line.item)}: ${qtyRules.placesProblem(halfReceived.alloc.received, typedIn(halfReceived.line, halfReceived.alloc))}`)
+    // The Lot Configuration's rows have to be filled and add up to what arrived.
     const offPacks = rows.find(({ line, alloc }) => {
-      if (!alloc.exact || line.pack?.tracked === false) return false
-      const qtys = packQtysOf(alloc)
-      return !qtys.length || Math.abs(round3(qtys.reduce((sum, q) => sum + q, 0)) - num(alloc.received)) > 0.0005
+      if (line.pack?.tracked === false) return false
+      const qtys = packQtysOf(alloc, qtyRules.places(typedIn(line, alloc)))
+      return qtys.length > 0 && (qtys.some((q) => !(q > 0)) || Math.abs(round3(qtys.reduce((sum, q) => sum + q, 0)) - num(alloc.received)) > 0.0005)
     })
     if (offPacks) {
-      const qtys = packQtysOf(offPacks.alloc)
+      const qtys = packQtysOf(offPacks.alloc, qtyRules.places(typedIn(offPacks.line, offPacks.alloc)))
+      const empty = qtys.findIndex((q) => !(q > 0))
+      document.querySelector(`[data-lotcard="${offPacks.alloc.key}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
       return setError(
-        qtys.length
-          ? `${nameInWords(offPacks.line.item)}: the packages add up to ${qtyFmt(qtys.reduce((sum, q) => sum + q, 0))}, but ${qtyFmt(num(offPacks.alloc.received))} arrived. Make them match.`
-          : `${nameInWords(offPacks.line.item)}: enter the size of each package (Enter sizes), or choose "All the same".`
+        empty >= 0
+          ? `${nameInWords(offPacks.line.item)}: package ${empty + 1} has no quantity. Fill it in Lot Configuration.`
+          : `${nameInWords(offPacks.line.item)}: the packages add up to ${qtyFmt(qtys.reduce((sum, q) => sum + q, 0))}, but ${qtyFmt(num(offPacks.alloc.received))} arrived. Make them match in Lot Configuration.`
       )
     }
 
@@ -2005,20 +2021,17 @@ export function ReceiveGoodsDialog({
 
       lines: rows.map(({ line, alloc }) => {
         // How it came packed: a sticker for each package, made on saving.
-        const packQtys = line.pack?.tracked === false ? [] : packQtysOf(alloc, qtyRules.places(typedIn(line, alloc)))
-        // A note on each package, lined up with its size.
-        const packNotes = alloc.exact ? packQtys.map((_, i) => (alloc.notes?.[i] ?? '').trim()) : []
-        // Each package as a roll, its number kept on a correction (services/purchaseRolls on the server).
-        const rolls = packQtys.map((qty, i) => {
-          const r = alloc.rolls?.[i]
-          return {
-            ...(r?.rollNo ? { rollNo: r.rollNo } : {}),
-            qty,
-            designNo: r?.designNo.trim() || null,
-            shadeLot: r?.shadeLot.trim() || null,
-            note: packNotes[i] || null,
-          }
-        })
+        // Its packages: the Lot Configuration's rows, each a roll whose number a correction keeps (services/purchaseRolls).
+        const lotRows = line.pack?.tracked === false ? [] : rowsOf(alloc, qtyRules.places(typedIn(line, alloc)))
+        const packQtys = lotRows.map((r) => round3(num(r.meters)))
+        const packNotes = lotRows.map((r) => (r.note ?? '').trim())
+        const rolls = lotRows.map((r) => ({
+          ...(r.rollNo ? { rollNo: r.rollNo } : {}),
+          qty: round3(num(r.meters)),
+          designNo: r.designNo.trim() || null,
+          shadeLot: r.shadeLot?.trim() || null,
+          note: r.note?.trim() || null,
+        }))
         const packType = alloc.packType || line.pack?.packType || 'BUNDLE'
         // The unit picked, else the item's usual one when it came packed that way.
         const packUnit = alloc.packUnit || (packType === line.pack?.packType ? line.pack?.packUnit : null)
@@ -2894,6 +2907,91 @@ export function ReceiveGoodsDialog({
                   />
                 ))}
               </div>
+
+              {/* Lot Configuration (10 Dec 2026, like Job Work In): each line's lot,
+                and a row a roll with its size, design, shade lot and key. */}
+              {lotCards.length > 0 && (
+                <div role="region" aria-label="Lot Configuration" className="space-y-3">
+                  <div className="border-border flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+                    <h4 className="text-foreground flex items-center gap-2 text-sm font-semibold">
+                      <Layers size={15} className="text-primary" /> Lot Configuration
+                    </h4>
+                    <span className="text-muted-foreground text-xs">
+                      {receiptLotShown ? (
+                        <>
+                          Receipt lot <span className="text-foreground font-mono">{receiptLotShown}</span>
+                          {editing ? '' : ' · confirmed when you save'}
+                        </>
+                      ) : (
+                        'Lots are given when you save'
+                      )}
+                    </span>
+                  </div>
+                  {lotCards.map((c) => (
+                    <div key={c.alloc.key} data-lotcard={c.alloc.key} className="space-y-1.5">
+                      <LotLineCard
+                        no={c.no}
+                        title={c.title}
+                        unit={c.unit}
+                        places={c.places}
+                        received={num(c.alloc.received)}
+                        packName={c.packName}
+                        lot={{ packUomId: '', lotNumber: c.lot ?? '', rolls: c.rows }}
+                        onChange={(patch) => {
+                          const next = patch.rolls ?? c.rows
+                          // Sizes that are still the even split keep following what arrived.
+                          const even = splitEvenly(num(c.alloc.received), next.length, c.places)
+                          const handTyped = next.some((r, i) => !r.locked && r.meters !== (even[i] != null ? String(even[i]) : ''))
+                          setAlloc(c.lineId, c.alloc.key, { rows: next, handTyped })
+                        }}
+                        columns={ROLL_COLUMNS}
+                        keyOf={c.keyOf}
+                        firstNo={c.firstNo}
+                        emptyText="Stickers by the item's own rule; numbered when saved."
+                        toolbar={
+                          c.rows.length > 0 && (
+                            <button type="button" className="text-primary text-xs font-medium hover:underline" onClick={() => setPasteFor(pasteFor === c.alloc.key ? null : c.alloc.key)}>
+                              {pasteFor === c.alloc.key ? 'Close' : 'Paste a packing list'}
+                            </button>
+                          )
+                        }
+                      />
+                      {pasteFor === c.alloc.key && (
+                        <div className="space-y-1.5">
+                          <textarea
+                            className="form-input min-h-[5rem] w-full text-sm"
+                            placeholder={'One size a line, or rows copied from a sheet:\nsize · design no. · shade lot · note'}
+                            value={pasted}
+                            onChange={(e) => setPasted(e.target.value)}
+                            aria-label={`Packing list for line ${c.no}`}
+                          />
+                          <button
+                            type="button"
+                            className="btn-secondary h-8 text-xs"
+                            disabled={!parsePackingList(pasted).length}
+                            onClick={() => {
+                              const list = parsePackingList(pasted)
+                              const rows = list.map((x, i) => ({
+                                ...(c.rows[i] ?? emptyRoll()),
+                                meters: String(x.qty),
+                                designNo: x.designNo || c.rows[i]?.designNo || '',
+                                shadeLot: x.shadeLot || c.rows[i]?.shadeLot || '',
+                                note: x.note || c.rows[i]?.note || '',
+                              }))
+                              setAlloc(c.lineId, c.alloc.key, { packs: String(rows.length), rows, handTyped: true })
+                              setPasteFor(null)
+                              setPasted('')
+                            }}
+                          >
+                            Use {parsePackingList(pasted).length || ''} sizes
+                          </button>
+                        </div>
+                      )}
+                      {shadeSummary(c.rows) && <p className="text-muted-foreground text-xs">{shadeSummary(c.rows)}</p>}
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {/* More than the order needs, line by line: what is extra, and why —
                 each line its own reason, all optional (owner, 9 Dec 2026). */}
