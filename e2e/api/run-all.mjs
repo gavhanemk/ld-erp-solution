@@ -1,5 +1,5 @@
 // Runs every API scenario suite in turn against the demo, then a summary table.
-//   npm run test:api                 all seven
+//   npm run test:api                 all eight
 //   npm run test:api -- cgrn itc04   only the suites whose file name holds one of these words
 // Exits non-zero when any check failed or any suite stopped early.
 import { spawn } from 'node:child_process'

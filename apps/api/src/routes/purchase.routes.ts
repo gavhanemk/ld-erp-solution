@@ -85,7 +85,7 @@ import {
   type BillChargeInput,
   type BillLineInput,
 } from '../schemas/bill.schemas'
-import { createPaymentSchema } from '../schemas/payment.schemas'
+import { bulkPaymentSchema, createPaymentSchema } from '../schemas/payment.schemas'
 import { autoStickers, packDefaults, repackGrnStickers, stickersNote, trimGrnStickers, withdrawStickers } from '../services/stickers.service'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits, packLines, packQtyOf, stockRateOf, toStock } from '../services/unitQuantity.service'
 import { assertNoVariantParents } from '../lib/variants'
@@ -7142,6 +7142,69 @@ router.post('/payments', requirePermission(MODULE, 'create'), async (req: AuthRe
     success: true,
     data: payment,
     message: `${payment.paymentNumber} recorded against ${payment.invoice?.billNumber}.`,
+  })
+})
+
+/**
+ * Book Payment (owner, 10 Dec 2026): several bills of one supplier paid in
+ * one go, with the payment details given once.
+ *
+ * Each bill still gets a payment of its own, through the same recordPayment
+ * as the Pay button — so every bill's balance, history, reversal and accounts
+ * entry work exactly as before. All of them are saved in one transaction: if
+ * one bill is refused (paid elsewhere a moment ago, more than is owed), none
+ * is saved and the message names that bill.
+ */
+router.post('/payments/bulk', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const { bills, ...details } = bulkPaymentSchema.parse(req.body)
+  // One moment for the whole run, so every payment in it carries the same date.
+  const shared = { ...details, paymentDate: details.paymentDate ?? new Date() }
+
+  const payments = await prisma.$transaction(
+    async (tx) => {
+      const owners = await tx.purchaseInvoice.findMany({
+        where: { id: { in: bills.map((b) => b.billId) } },
+        select: { supplierId: true },
+        distinct: ['supplierId'],
+      })
+      if (owners.length > 1) {
+        throw new AppError(
+          `These bills are from ${owners.length} suppliers. One payment run is one supplier's — pay them separately.`,
+          400,
+          'MIXED_SUPPLIERS'
+        )
+      }
+      // One at a time, in the order sent: each takes the next number and
+      // posts its own accounts entry.
+      const made = []
+      for (const b of bills) {
+        made.push(
+          await recordPayment(tx, { ...shared, billId: b.billId, amount: b.amount, tdsAmount: 0 }, req.user!.id)
+        )
+      }
+      return made
+    },
+    { timeout: 60_000, maxWait: 10_000 }
+  )
+
+  for (const payment of payments) {
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'CREATE',
+      entityType: 'SupplierPayment',
+      entityId: payment.id,
+      after: payment,
+    })
+  }
+
+  const total = payments.reduce((s, p) => s + Number(p.amount), 0)
+  res.status(201).json({
+    success: true,
+    data: payments,
+    message:
+      payments.length === 1
+        ? `${payments[0].paymentNumber} recorded against ${payments[0].invoice?.billNumber}.`
+        : `${payments.length} payments recorded: ${payments.map((p) => p.paymentNumber).join(', ')} — ₹${total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`,
   })
 })
 
