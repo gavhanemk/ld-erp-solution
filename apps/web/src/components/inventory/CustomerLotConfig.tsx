@@ -175,6 +175,7 @@ export function LotLineCard({
   columns,
   keyOf,
   keyLabel,
+  lotLabel,
   firstNo = 1,
   toolbar,
   emptyText,
@@ -201,10 +202,13 @@ export function LotLineCard({
   /** The key a row will be given, shown before saving; "given on save" without it. */
   keyOf?: (k: number) => string | null
   /**
-   * The key's heading, set right after the mark instead of last: "Lot No",
-   * so a box reads Box · Lot No · Qty · Note (owner, 10 Dec 2026).
+   * The key's heading, set right after the mark (and the lot) instead of last:
+   * "Unique Key", so a box reads Box · Lot No · Unique Key · Qty · Note
+   * (owner, 10 Dec 2026).
    */
   keyLabel?: string
+  /** The heading of a column giving the line's lot on every row: "Lot No". */
+  lotLabel?: string
   /** The first row's number: an item received into two stores numbers on across both. */
   firstNo?: number
   /** Beside "Split received evenly": Receive goods' "Paste a packing list". */
@@ -308,10 +312,11 @@ export function LotLineCard({
             {blocks.map((block) => (
               <table
                 key={block[0]}
-                className={`border-border w-full table-fixed overflow-hidden rounded-lg border text-[13px] ${columns?.length ? 'min-w-[40rem]' : ''}`}
+                className={`border-border w-full table-fixed overflow-hidden rounded-lg border text-[13px] ${columns?.length ? (lotLabel ? 'min-w-[56rem]' : 'min-w-[40rem]') : ''}`}
               >
                 <colgroup>
                   <col style={{ width: columns?.length ? 88 : 64 }} />
+                  {lotLabel && <col style={{ width: 230 }} />}
                   {keyLabel && <col style={{ width: 250 }} />}
                   <col style={columns?.length ? { width: 120 } : undefined} />
                   {columns?.map((c) => <col key={c.field} />)}
@@ -320,6 +325,7 @@ export function LotLineCard({
                 <thead className="bg-secondary/70 border-border border-b">
                   <tr className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">
                     <th className="px-3 py-2 text-left">{Cap}</th>
+                    {lotLabel && <th className="px-3 py-2 text-left">{lotLabel}</th>}
                     {keyLabel && <th className="px-3 py-2 text-left">{keyLabel}</th>}
                     <th className="px-3 py-2 text-right">Qty ({unit || '—'})</th>
                     {columns?.map((c) => (
@@ -349,6 +355,11 @@ export function LotLineCard({
                           {mark}-{String(firstNo + k).padStart(2, '0')}
                           {r.locked && <span className="warn-text block font-sans text-[10px] leading-tight">{r.locked}</span>}
                         </td>
+                        {lotLabel && (
+                          <td className="text-muted-foreground truncate px-3 py-1.5 font-mono text-xs" title={lot.lotNumber || undefined}>
+                            {lot.lotNumber || <span className="font-sans italic">given on save</span>}
+                          </td>
+                        )}
                         {keyLabel && keyCell}
                         <td className="px-2 py-1">
                           <StepInput

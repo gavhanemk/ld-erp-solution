@@ -6,7 +6,7 @@ import { StepInput } from '@/components/ui/StepInput'
 
 /**
  * One package as typed: its size, and a note when one is worth keeping. On a
- * purchase receipt it is a roll (10 Dec 2026): its number and Lot No (its key)
+ * purchase receipt it is a roll (10 Dec 2026): its number and Unique Key
  * once saved; `locked` says why a roll already used can no longer change size.
  */
 export interface SizeRow {
@@ -37,7 +37,7 @@ type Col = 'size' | 'note'
  * is typed down the way it is read. A long list scrolls inside its own box.
  *
  * `rollColumns` (a purchase receipt's rolls) adds the roll's number and its
- * Lot No.
+ * Unique Key.
  */
 export function PackageRows({
   rows,
@@ -60,7 +60,7 @@ export function PackageRows({
   max?: number
   /** The heading over the notes: "Roll no. / note". */
   noteLabel?: string
-  /** Each row is a roll: Roll · Lot No · Qty · Note. */
+  /** Each row is a roll: Roll · Unique Key · Qty · Note. */
   rollColumns?: boolean
   /**
    * The rows are saved rolls whose details only change (Roll details): no
@@ -109,7 +109,7 @@ export function PackageRows({
           <thead className="sticky top-0 z-10">
             <tr className="bg-secondary">
               <th style={{ width: rollColumns ? 64 : 44 }}>{rollColumns ? 'Roll' : '#'}</th>
-              {rollColumns && <th style={{ width: 250 }}>Lot No</th>}
+              {rollColumns && <th style={{ width: 250 }}>Unique Key</th>}
               <th style={{ width: withNotes ? (rollColumns ? 130 : 160) : undefined, textAlign: 'right' }}>
                 {rollColumns ? `Qty (${unit})` : `Size (${unit})`}
               </th>

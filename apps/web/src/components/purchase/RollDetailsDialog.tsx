@@ -22,7 +22,7 @@ type Row = SizeRow & { id: string }
 
 /**
  * Roll details (owner, 10 Dec 2026): a receipt's rolls, lot by lot, each with
- * its Lot No and a note — the note filled in or changed at any time, after QC and after issue, as the fabric is opened and
+ * its Unique Key and a note — the note filled in or changed at any time, after QC and after issue, as the fabric is opened and
  * measured. Quantities are not changed here: that is a correction of the
  * receipt. Each change is recorded, and the rolls' stickers take it as their
  * note.
@@ -81,7 +81,7 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
     <FormFrame
       icon={Layers}
       title="Roll details"
-      subtitle={data ? `${data.grnNumber} · each roll's Lot No and note — change the note at any time` : 'Loading…'}
+      subtitle={data ? `${data.grnNumber} · each roll's Unique Key and note — change the note at any time` : 'Loading…'}
       onClose={onClose}
       width="max-w-5xl"
       primaryInHeader={false}

@@ -91,13 +91,13 @@ export interface GoodsReceiptLine {
   packs: { count: number; packType: string; packUnit?: string | null; sizes: number[] } | null
   /** Its material lot (P015-G042-L001-01-26-27). */
   lot?: string | null
-  /** Its rolls (10 Dec 2026), each with its Lot No. */
+  /** Its rolls (10 Dec 2026), each with its Unique Key. */
   rolls?: Array<{ rollNo: number; rollKey: string; qty: number; note: string | null }>
 }
 
 const ROLL_COLUMNS: DocColumn[] = [
   { key: 'roll', head: 'Roll', weight: 6, align: 'center' },
-  { key: 'lotNo', head: 'Lot No', weight: 26 },
+  { key: 'lotNo', head: 'Unique Key', weight: 26 },
   { key: 'qty', head: 'Qty', weight: 10, align: 'right' },
   { key: 'note', head: 'Note', weight: 40 },
 ]

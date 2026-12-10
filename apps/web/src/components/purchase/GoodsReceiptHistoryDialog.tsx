@@ -57,7 +57,7 @@ interface HistoryReceipt {
     intoStock: number
     /** Why this line brought more than the order needed, when said. */
     extraReason: string | null
-    /** Its rolls (10 Dec 2026), each with its Lot No. */
+    /** Its rolls (10 Dec 2026), each with its Unique Key. */
     rolls?: Array<{ rollNo: number; rollKey: string; qty: number; note: string | null }>
   }>
 }
@@ -407,7 +407,7 @@ export function GoodsReceiptHistoryDialog({
                   </tbody>
                 </Table>
               )}
-              {/* Each delivery line's rolls (10 Dec 2026): number in its lot, Lot No, size, note. */}
+              {/* Each delivery line's rolls (10 Dec 2026): number in its lot, Unique Key, size, note. */}
               {data.receipts.some((r) => r.lines.some((l) => l.rolls?.length)) && (
                 <div className="mt-4 space-y-3" role="region" aria-label="Rolls received">
                   <h4 className="text-foreground text-sm font-semibold">Rolls received</h4>
@@ -430,7 +430,7 @@ export function GoodsReceiptHistoryDialog({
                             <thead>
                               <tr>
                                 <th className="w-14">Roll</th>
-                                <th>Lot No</th>
+                                <th>Unique Key</th>
                                 <th className="text-right">Qty</th>
                                 <th>Note</th>
                               </tr>

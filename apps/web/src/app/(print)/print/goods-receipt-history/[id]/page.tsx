@@ -243,6 +243,7 @@ export default function GoodsReceiptHistoryPrint() {
                 ['Item', 'left'],
                 ['Roll', 'left'],
                 ['Lot No', 'left'],
+                ['Unique Key', 'left'],
                 ['Qty', 'right'],
                 ['Note', 'left'],
               ]}
@@ -252,6 +253,7 @@ export default function GoodsReceiptHistoryPrint() {
                     r.grnNumber,
                     l.item.name,
                     String(ro.rollNo).padStart(2, '0'),
+                    l.lot ?? '',
                     ro.rollKey,
                     `${qty(ro.qty)} ${l.item.uom}`,
                     ro.note ?? '',

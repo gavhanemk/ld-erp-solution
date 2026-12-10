@@ -76,8 +76,8 @@ export function PackageTrace({ p }: { p: PackageStory; open: (t: Target) => void
           {pk.rack ? ` · rack ${pk.rack}` : ''} · {qty(pk.qty)} {pk.unit} in it of {qty(pk.initialQty)}
         </p>
         <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-4">
-          <Fact label="Lot">{pk.lotNo ? <span className="font-mono">{pk.lotNo}</span> : '—'}</Fact>
-          <Fact label="Lot No">{p.roll ? <span className="font-mono">{p.roll.rollKey}</span> : '—'}</Fact>
+          <Fact label="Lot No">{pk.lotNo ? <span className="font-mono">{pk.lotNo}</span> : '—'}</Fact>
+          <Fact label="Unique Key">{p.roll ? <span className="font-mono">{p.roll.rollKey}</span> : '—'}</Fact>
           <Fact label="Roll">
             {p.roll ? (p.roll.of ? `${p.roll.rollNo} of ${p.roll.of}` : p.roll.inLot ? `${p.roll.rollNo} · ${p.roll.inLot} in lot` : p.roll.rollNo) : '—'}
           </Fact>
