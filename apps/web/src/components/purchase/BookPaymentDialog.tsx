@@ -2,14 +2,21 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertCircle, IndianRupee, Loader2, ReceiptText, X } from 'lucide-react'
-import { api, ApiError } from '@/lib/api'
+import { AlertCircle, Eye, IndianRupee, Landmark, Loader2, ReceiptText, X } from 'lucide-react'
+import { api, ApiError, masterResource } from '@/lib/api'
 import { useEscape } from '@/lib/useEscape'
 import { formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
-import { money } from '@/components/purchase/paymentFields'
+import {
+  PAYMENT_MODES,
+  accountLabel,
+  money,
+  todayValue,
+  type PaymentBankAccount,
+  type PaymentWarehouse,
+} from '@/components/purchase/paymentFields'
 
 /**
  * Book Payment (owner, 10 Dec 2026): several bills of one supplier paid at
@@ -61,6 +68,16 @@ export function ordersOf(b: PayableRow): Ref[] {
 
 const near = (a: number, b: number) => Math.abs(a - b) < 0.005
 
+/** A date as the yyyy-mm-dd a date box holds, in local (India) time. */
+const dayOf = (iso: string) => {
+  const d = new Date(iso)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+// The same rules as one payment (payment.schemas.ts on the API).
+const NEEDS_REFERENCE = new Set(['NEFT', 'RTGS', 'UPI'])
+const IS_CHEQUE = new Set(['CHEQUE', 'PDC'])
+
 export function BookPaymentDialog({
   onSaved,
   onClose,
@@ -79,7 +96,37 @@ export function BookPaymentDialog({
   /** The ticked bills and their Pay now, as typed. */
   const [ticked, setTicked] = useState<Map<string, string>>(new Map())
 
+  // How the money left — given once, copied onto every bill's payment.
+  const [warehouseId, setWarehouseId] = useState('')
+  const [paymentDate, setPaymentDate] = useState(todayValue())
+  const [mode, setMode] = useState<string>('NEFT')
+  const [bankAccountId, setBankAccountId] = useState('')
+  const [referenceNo, setReferenceNo] = useState('')
+  const [chequeNo, setChequeNo] = useState('')
+  const [chequeDate, setChequeDate] = useState('')
+  const [notes, setNotes] = useState('')
+  const [warehouses, setWarehouses] = useState<PaymentWarehouse[]>([])
+  const [accounts, setAccounts] = useState<PaymentBankAccount[]>([])
+  /** Preview was pressed: from then on what is missing is shown, kept up to date. */
+  const [tried, setTried] = useState(false)
+  const [confirming, setConfirming] = useState(false)
+  const [sending, setSending] = useState(false)
+
+  const isCheque = IS_CHEQUE.has(mode)
+  const isCash = mode === 'CASH'
+
   useEscape(onClose)
+
+  useEffect(() => {
+    void (async () => {
+      const [w, a] = await Promise.allSettled([
+        masterResource<PaymentWarehouse>('warehouses').list({ limit: 100, active: true }),
+        masterResource<PaymentBankAccount>('bank-accounts').list({ limit: 100, active: true }),
+      ])
+      if (w.status === 'fulfilled') setWarehouses(w.value.data)
+      if (a.status === 'fulfilled') setAccounts(a.value.data)
+    })()
+  }, [])
 
   useEffect(() => {
     let live = true
@@ -195,6 +242,67 @@ export function BookPaymentDialog({
       return next
     })
 
+  /** Everything that stops the payment, in plain words — the same rules the server applies. */
+  const problems = useMemo(() => {
+    const out: string[] = []
+    if (tickedBills.length === 0) out.push('Tick at least one bill')
+    for (const b of tickedBills) {
+      const p = rowProblem(b.id)
+      if (p) out.push(`${b.billNumber}: ${p}`)
+    }
+    if (!paymentDate) out.push('Put the date it was paid')
+    else if (paymentDate > todayValue()) out.push('A payment cannot be dated in the future')
+    else
+      for (const b of tickedBills)
+        if (paymentDate < dayOf(b.billDate)) out.push(`${b.billNumber} is dated after this payment. Check the date.`)
+    if (NEEDS_REFERENCE.has(mode) && !referenceNo.trim()) out.push('Put the transaction reference in')
+    if (isCheque && !chequeNo.trim()) out.push('Put the cheque number in')
+    if (isCheque && !chequeDate) out.push('Put the date written on the cheque')
+    if (!isCash && !bankAccountId) out.push('Say which account it was paid from')
+    return out
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tickedBills, ticked, paymentDate, mode, referenceNo, chequeNo, chequeDate, bankAccountId])
+  const shownProblems = tried ? problems : []
+
+  /** Preview & Confirm Payment: says what is missing, or opens the confirm window. */
+  const preview = () => {
+    setTried(true)
+    if (problems.length) {
+      document.getElementById('book-pay-problems')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      return
+    }
+    setError(null)
+    setConfirming(true)
+  }
+
+  /** Confirm: every ticked bill paid, together — or none, with the server's reason. */
+  const save = async () => {
+    setSending(true)
+    try {
+      const res = await api.post<{ message?: string }>('/purchase/payments/bulk', {
+        warehouseId: warehouseId || null,
+        bankAccountId: bankAccountId || null,
+        paymentDate,
+        mode,
+        referenceNo: referenceNo.trim() || null,
+        chequeNo: isCheque ? chequeNo.trim() : null,
+        chequeDate: isCheque ? chequeDate : null,
+        notes: notes.trim() || null,
+        bills: tickedBills.map((b) => ({ billId: b.id, amount: Number(ticked.get(b.id)) })),
+      })
+      onSaved(res.message ?? `${tickedBills.length} payments recorded.`)
+    } catch (err) {
+      setConfirming(false)
+      setError(err instanceof ApiError ? err.message : 'The payments could not be saved. Nothing was recorded.')
+      document.getElementById('book-pay-title')?.scrollIntoView({ block: 'nearest' })
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const modeLabel = PAYMENT_MODES.find((m) => m.value === mode)?.label ?? mode
+  const account = accounts.find((a) => a.id === bankAccountId)
+
   const afterText = (b: PayableRow) => {
     const typed = ticked.get(b.id)
     if (typed === undefined) return '—'
@@ -227,6 +335,18 @@ export function BookPaymentDialog({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            {/* Desktop only; on a phone the footer has it. Ctrl+S presses it. */}
+            <button
+              type="button"
+              className="btn-primary hidden md:inline-flex"
+              onClick={preview}
+              disabled={sending}
+              data-hotkey="save"
+              aria-keyshortcuts="Control+S Meta+S"
+            >
+              <Eye size={15} />
+              Preview & Confirm Payment
+            </button>
             <button type="button" onClick={onClose} className="btn-ghost p-1.5" aria-label="Close">
               <X size={18} />
             </button>
@@ -238,6 +358,17 @@ export function BookPaymentDialog({
             <div id="book-pay-error" className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
               <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
               <p className="text-sm text-red-400">{error}</p>
+            </div>
+          )}
+          {/* What stops the payment, kept up to date once Preview was pressed — never a silently dead button. */}
+          {shownProblems.length > 0 && (
+            <div id="book-pay-problems" className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
+              <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
+              <ul className="space-y-0.5 text-sm text-red-400">
+                {shownProblems.map((p) => (
+                  <li key={p}>{p}</li>
+                ))}
+              </ul>
             </div>
           )}
 
@@ -467,17 +598,270 @@ export function BookPaymentDialog({
               </>
             )}
           </Section>
+
+          {/* Given once for the whole payment — the same boxes and rules as the Pay form. */}
+          <Section icon={Landmark} title="Payment Details">
+            <div className="grid grid-cols-1 gap-x-5 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label className="form-label" htmlFor="book-pay-location">
+                  Location
+                </label>
+                <SmartSelect id="book-pay-location" className="form-input" value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
+                  <option value="">Head office</option>
+                  {warehouses.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </SmartSelect>
+              </div>
+              <div>
+                <label className="form-label" htmlFor="book-pay-date">
+                  Paid On<span className="ml-0.5 text-red-400">*</span>
+                </label>
+                <input
+                  id="book-pay-date"
+                  className="form-input"
+                  type="date"
+                  value={paymentDate}
+                  max={todayValue()}
+                  onChange={(e) => setPaymentDate(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="form-label" htmlFor="book-pay-mode">
+                  Payment Mode<span className="ml-0.5 text-red-400">*</span>
+                </label>
+                <SmartSelect
+                  id="book-pay-mode"
+                  className="form-input"
+                  value={mode}
+                  onChange={(e) => {
+                    const next = e.target.value
+                    setMode(next)
+                    if (!IS_CHEQUE.has(next)) {
+                      setChequeNo('')
+                      setChequeDate('')
+                    }
+                  }}
+                >
+                  {PAYMENT_MODES.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </SmartSelect>
+              </div>
+              <div>
+                <label className="form-label" htmlFor="book-pay-account">
+                  Paid Through
+                  {!isCash && <span className="ml-0.5 text-red-400">*</span>}
+                </label>
+                <SmartSelect
+                  id="book-pay-account"
+                  className="form-input"
+                  value={bankAccountId}
+                  onChange={(e) => setBankAccountId(e.target.value)}
+                  aria-invalid={tried && !isCash && !bankAccountId ? true : undefined}
+                >
+                  <option value="">{isCash ? 'Cash in hand' : 'Select an account...'}</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {accountLabel(a)}
+                    </option>
+                  ))}
+                </SmartSelect>
+              </div>
+              {isCheque && (
+                <>
+                  <div>
+                    <label className="form-label" htmlFor="book-pay-cheque-no">
+                      Cheque Number<span className="ml-0.5 text-red-400">*</span>
+                    </label>
+                    <input
+                      id="book-pay-cheque-no"
+                      className="form-input"
+                      value={chequeNo}
+                      onChange={(e) => setChequeNo(e.target.value)}
+                      placeholder="As written on the cheque"
+                    />
+                  </div>
+                  <div>
+                    <label className="form-label" htmlFor="book-pay-cheque-date">
+                      Cheque Date<span className="ml-0.5 text-red-400">*</span>
+                    </label>
+                    <input
+                      id="book-pay-cheque-date"
+                      className="form-input"
+                      type="date"
+                      value={chequeDate}
+                      onChange={(e) => setChequeDate(e.target.value)}
+                    />
+                  </div>
+                </>
+              )}
+              <div className={isCheque ? 'sm:col-span-2' : 'sm:col-span-2 lg:col-span-2'}>
+                <label className="form-label" htmlFor="book-pay-reference">
+                  Reference
+                  {NEEDS_REFERENCE.has(mode) && <span className="ml-0.5 text-red-400">*</span>}
+                </label>
+                <input
+                  id="book-pay-reference"
+                  className="form-input"
+                  value={referenceNo}
+                  onChange={(e) => setReferenceNo(e.target.value)}
+                  aria-invalid={tried && NEEDS_REFERENCE.has(mode) && !referenceNo.trim() ? true : undefined}
+                  placeholder={
+                    isCheque ? 'Anything else that finds it at the bank' : isCash ? 'Voucher number, or who took the cash' : 'UTR or transaction reference'
+                  }
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="form-label" htmlFor="book-pay-notes">
+                  Notes
+                </label>
+                <input id="book-pay-notes" className="form-input" value={notes} onChange={(e) => setNotes(e.target.value)} />
+              </div>
+            </div>
+          </Section>
         </div>
 
-        {/* The total, always in view. */}
+        {/* The total, always in view; on a phone the button too. */}
         <div className="border-border bg-secondary/40 flex shrink-0 flex-wrap items-center justify-between gap-3 border-t px-5 py-3">
           <span className="text-muted-foreground text-sm">Total payment</span>
-          <span className="text-foreground text-lg font-semibold tabular-nums">
-            {tickedBills.length} {tickedBills.length === 1 ? 'bill' : 'bills'} · ₹{money(total)}
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="text-foreground text-lg font-semibold tabular-nums">
+              {tickedBills.length} {tickedBills.length === 1 ? 'bill' : 'bills'} · ₹{money(total)}
+            </span>
+            <button type="button" className="btn-primary md:hidden" onClick={preview} disabled={sending} data-hotkey="save">
+              <Eye size={15} />
+              Preview & Confirm
+            </button>
+          </div>
         </div>
       </div>
+
+      {confirming && (
+        <ConfirmPaymentWindow
+          supplierName={supplier?.name ?? ''}
+          bills={tickedBills.map((b) => ({ bill: b, paying: Number(ticked.get(b.id)) }))}
+          total={total}
+          details={[
+            ['Paid On', formatDate(paymentDate)],
+            ['Payment Mode', modeLabel],
+            ['Paid Through', isCash && !account ? 'Cash in hand' : account ? accountLabel(account) : '—'],
+            ...(isCheque ? ([['Cheque', `${chequeNo} · ${formatDate(chequeDate)}`]] as Array<[string, string]>) : []),
+            ...(referenceNo.trim() ? ([['Reference', referenceNo.trim()]] as Array<[string, string]>) : []),
+            ['Location', warehouses.find((w) => w.id === warehouseId)?.name ?? 'Head office'],
+            ...(notes.trim() ? ([['Notes', notes.trim()]] as Array<[string, string]>) : []),
+          ]}
+          sending={sending}
+          onBack={() => setConfirming(false)}
+          onConfirm={() => void save()}
+        />
+      )}
     </div>,
     document.body
+  )
+}
+
+/**
+ * The last look before saving: each bill, what it is paid and what it is
+ * left owing, the payment details and the total. Back keeps everything;
+ * Confirm saves all of them together.
+ */
+function ConfirmPaymentWindow({
+  supplierName,
+  bills,
+  total,
+  details,
+  sending,
+  onBack,
+  onConfirm,
+}: {
+  supplierName: string
+  bills: Array<{ bill: PayableRow; paying: number }>
+  total: number
+  details: Array<[string, string]>
+  sending: boolean
+  onBack: () => void
+  onConfirm: () => void
+}) {
+  useEscape(() => !sending && onBack())
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-3">
+      <div
+        className="glass-card flex max-h-full w-full max-w-3xl flex-col overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="confirm-pay-title"
+      >
+        <div className="border-border border-b px-5 py-3.5">
+          <h3 id="confirm-pay-title" className="text-foreground text-lg font-semibold">
+            Confirm Payment
+          </h3>
+          <p className="text-muted-foreground text-[13px]">
+            {supplierName} · one payment per bill, saved together
+          </p>
+        </div>
+        <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
+          <div className="border-border overflow-x-auto rounded-lg border">
+            <table className="w-full min-w-[560px] border-collapse text-xs">
+              <thead>
+                <tr className="bg-secondary">
+                  {['Bill No', 'Supplier Bill No', 'Outstanding', 'Paying', 'Balance after', ''].map((h, i) => (
+                    <th
+                      key={`${h}-${i}`}
+                      className={`border-border text-muted-foreground border-b px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider ${
+                        i >= 2 && i <= 4 ? 'text-right' : 'text-left'
+                      }`}
+                    >
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {bills.map(({ bill, paying }) => {
+                  const left = Number(bill.balanceAmount) - paying
+                  return (
+                    <tr key={bill.id} className="border-border/50 border-b last:border-0">
+                      <td className="text-foreground px-2 py-1.5 font-mono">{bill.billNumber}</td>
+                      <td className="px-2 py-1.5 font-mono">{bill.supplierInvoiceNo || '—'}</td>
+                      <td className="text-muted-foreground px-2 py-1.5 text-right tabular-nums">₹{money(bill.balanceAmount)}</td>
+                      <td className="text-foreground px-2 py-1.5 text-right font-medium tabular-nums">₹{money(paying)}</td>
+                      <td className="px-2 py-1.5 text-right tabular-nums">₹{money(Math.max(0, left))}</td>
+                      <td className="whitespace-nowrap px-2 py-1.5">{near(left, 0) ? 'Fully paid' : 'Partly paid'}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+          <dl className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
+            {details.map(([k, v]) => (
+              <div key={k} className="flex gap-2">
+                <dt className="text-muted-foreground w-28 shrink-0">{k}</dt>
+                <dd className="text-foreground min-w-0 break-words">{v}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+        <div className="border-border flex flex-wrap items-center justify-between gap-3 border-t px-5 py-3">
+          <span className="text-foreground text-lg font-semibold tabular-nums">
+            {bills.length} {bills.length === 1 ? 'bill' : 'bills'} · ₹{money(total)}
+          </span>
+          <div className="flex items-center gap-2">
+            <button type="button" className="btn-secondary" onClick={onBack} disabled={sending}>
+              Back
+            </button>
+            <button type="button" className="btn-primary" onClick={onConfirm} disabled={sending} data-hotkey="save">
+              {sending ? <Loader2 size={15} className="animate-spin" /> : <IndianRupee size={15} />}
+              Confirm
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   )
 }
