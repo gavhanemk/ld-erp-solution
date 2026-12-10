@@ -40,7 +40,7 @@ interface Label extends ShadeFields {
   /** Bundle 2 of 5, when a receipt line came in more than one. */
   seq?: { n: number; of: number } | null
   /** A purchase roll's number in its lot (10 Dec 2026): printed "Lot … · Roll 2 of 3". */
-  roll?: { no: number; of: number; lot: string } | null
+  roll?: { no: number; of: number | null; inLot: number | null; lot: string } | null
   rack?: string | null
   /** Its item's own number of copies, when not its kind's usual. */
   copies?: number | null
@@ -294,7 +294,8 @@ function Sticker({
    * lot, with its design and shade lot. The lot number fills the lot line on a
    * 75 × 50 sticker, so the roll there would be cut off.
    */
-  const rollLine = p.roll && shows(t, 'lot') ? `Roll ${p.roll.no} of ${p.roll.of}` : null
+  const rollLine =
+    p.roll && shows(t, 'lot') ? (p.roll.of ? `Roll ${p.roll.no} of ${p.roll.of}` : `Roll ${p.roll.no}${p.roll.inLot ? ` · ${p.roll.inLot} in lot` : ''}`) : null
   // A customer's material says so across the top, so it is never taken for ours.
   const where = shows(t, 'store') ? p.store : ''
   const qtyBox = (
@@ -354,7 +355,7 @@ function Sticker({
         )}
         <span className="pk-tag" style={{ fontSize: d.tag }}>
           {(p.packType === 'OTHER' && p.packUnit ? p.packUnit : packLabel(p.packType)).toUpperCase()}
-          {p.roll && shows(t, 'packNo') ? ` ${p.roll.no}/${p.roll.of}` : p.seq && shows(t, 'packNo') ? ` ${p.seq.n}/${p.seq.of}` : ''}
+          {p.roll && shows(t, 'packNo') ? (p.roll.of ? ` ${p.roll.no}/${p.roll.of}` : ` R${p.roll.no}`) : p.seq && shows(t, 'packNo') ? ` ${p.seq.n}/${p.seq.of}` : ''}
         </span>
       </div>
       <div ref={bodyRef} className="pk-body" style={{ gap: d.gap }}>
@@ -384,7 +385,7 @@ function Sticker({
             // Room for one line: the lot first, as it is what a roll is picked by,
             // then its design and colour; the document gives way first.
             <div style={{ fontSize: d.line, ...clip }}>
-              {p.lotNo && shows(t, 'lot') && !bandLot ? <b>Lot {p.roll ? `${p.roll.lot} · R${p.roll.no}/${p.roll.of}` : p.lotNo} · </b> : null}
+              {p.lotNo && shows(t, 'lot') && !bandLot ? <b>Lot {p.roll ? `${p.roll.lot} · R${p.roll.no}${p.roll.of ? `/${p.roll.of}` : ''}` : p.lotNo} · </b> : null}
               {shade ? `${shade}${shows(t, 'document') ? ' · ' : ''}` : null}
               {shows(t, 'document') ? (p.grnNumber ?? day(p.date)) : null}
             </div>

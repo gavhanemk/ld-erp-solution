@@ -90,6 +90,8 @@ import { autoStickers, packDefaults, repackGrnStickers, stickersNote, trimGrnSti
 import {
   assertRollsUnused,
   dropLooseGrnLots,
+  linkStickersToRolls,
+  refreshRollNotes,
   rollsForPrint,
   saveRollDetails,
   rollNote,
@@ -3789,8 +3791,9 @@ router.patch('/grn/:id/rolls', requirePermission(MODULE, 'edit'), async (req: Au
       action: 'UPDATE',
       entityType: 'GRNRoll',
       entityId: req.params.id,
-      before: { grnNumber: result.grnNumber, rolls: result.changed.map((c) => ({ rollNo: c.rollNo, ...c.before })) },
-      after: { grnNumber: result.grnNumber, rolls: result.changed.map((c) => ({ rollNo: c.rollNo, ...c.after })) },
+      // Each roll by its id and key too: two items on one receipt both have a roll 2.
+      before: { grnNumber: result.grnNumber, rolls: result.changed.map((c) => ({ id: c.id, rollKey: c.rollKey, rollNo: c.rollNo, ...c.before })) },
+      after: { grnNumber: result.grnNumber, rolls: result.changed.map((c) => ({ id: c.id, rollKey: c.rollKey, rollNo: c.rollNo, ...c.after })) },
     })
   }
   const n = result.changed.length
@@ -4526,10 +4529,13 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
     })
     await assertRollsUnused(tx, rollChange.resized)
     await withdrawRollStickers(tx, before, rollChange.resized, userId)
-    // Each roll's sticker carries its details as now saved.
-    for (const r of await tx.gRNRoll.findMany({ where: { line: { grnId: before.id } }, select: { id: true, designNo: true, shadeLot: true, note: true } })) {
-      await tx.stockPackage.updateMany({ where: { grnRollId: r.id, status: { not: 'VOID' } }, data: { notes: rollNote(r) } })
-    }
+    // Only the rolls whose details changed: a note typed on a sticker stays.
+    await refreshRollNotes(tx, rollChange.detailsChanged)
+    // An older line given rolls with its packages as they were: its stickers are its rolls.
+    await linkStickersToRolls(
+      tx,
+      pairs.filter(({ old }) => old && !withRolls.has(old.id) && !repacked.includes(old.id)).map(({ old }) => old!.id)
+    )
     await dropLooseGrnLots(tx, goneLots)
 
     for (const p of prepared) {
@@ -4583,6 +4589,8 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 
   // And any it is now short of, made the usual way.
   const made = await autoStickers({ sourceType: 'GRN', sourceId: grn.id }, req.user?.id ?? null)
+  // A line left to the item's rule on this correction: its stickers are its rolls.
+  await rollsFromStickers(grn.id, req.user?.id ?? null)
   res.json({ success: true, message: `${grn.grnNumber} corrected.${claimNote}${stickersNote(made.count)}`, data: grn, made })
 })
 

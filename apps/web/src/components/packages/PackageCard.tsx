@@ -180,7 +180,7 @@ export function PackageCard({
               <Fact label="Roll">
                 <span className="font-semibold">
                   Roll {pkg.roll.rollNo}
-                  {pkg.roll.of ? ` of ${pkg.roll.of}` : ''}
+                  {pkg.roll.of ? ` of ${pkg.roll.of}` : pkg.roll.inLot ? ` · ${pkg.roll.inLot} in lot` : ''}
                 </span>
                 <button type="button" className="text-primary ml-2 text-xs font-semibold hover:underline" onClick={() => setRollsOpen(true)}>
                   Roll details

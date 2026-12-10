@@ -6,7 +6,7 @@
  *
  *   DATABASE_URL="postgresql://postgres:demo@localhost:5433/lderp_register?schema=ld_erp" \
  *   E2E_EMAIL=... E2E_PASSWORD=... E2E_API=http://localhost:5108/api \
- *   npx tsx ../../tools/check-purchase-rolls.ts [--only=key,save,sum,edit,split,old,untracked,delete,stickers,correct,restick,details,scan,print,trace]
+ *   npx tsx ../../tools/check-purchase-rolls.ts [--only=key,save,sum,edit,split,old,untracked,delete,stickers,correct,restick,details,scan,print,trace,scale,review]
  */
 import { prisma } from '../packages/database/src/index'
 import * as lotNumber from '../apps/api/src/lib/lotNumber'
@@ -280,7 +280,7 @@ async function stickersSection() {
 
   const label = await call('GET', `/packages/labels?ids=${packs[1]?.id}`)
   const roll = label.body?.data?.packages?.[0]?.roll
-  check("roll 2’s sticker prints Lot … · Roll 2 of 3", same(roll, { no: 2, of: 3, lot: line.batchNumber }), roll ?? label.body)
+  check("roll 2’s sticker prints Lot … · Roll 2 of 3", roll?.no === 2 && roll?.of === 3 && roll?.inLot === 3 && roll?.lot === line.batchNumber, roll ?? label.body)
 
   // Left on "1 sticker for all": the stickers the item's rule makes are its rolls.
   const o = await makeOrder(1000)
@@ -490,6 +490,128 @@ async function traceSection() {
   check('the trace names the roll', tr.body?.data?.roll?.rollNo === 2 && tr.body?.data?.roll?.shadeLot === '4479', tr.body?.data?.roll)
 }
 
+/** Queries the test API has run so far (it logs each one): to see what a request costs. */
+const QUERY_LOG = process.env.QUERY_LOG ?? ''
+async function queriesSoFar(): Promise<number> {
+  if (!QUERY_LOG) return NaN
+  const { readFileSync } = await import('fs')
+  return (readFileSync(QUERY_LOG, 'utf8').match(/^prisma:query /gm) ?? []).length
+}
+async function costOf(fn: () => Promise<unknown>): Promise<number> {
+  const before = await queriesSoFar()
+  await fn()
+  await new Promise((r) => setTimeout(r, 1500))
+  return (await queriesSoFar()) - before
+}
+
+async function scaleSection() {
+  if (!QUERY_LOG) return console.log('NOTE  QUERY_LOG not set: the scale checks need the test API\u2019s log')
+  const small = await makeOrder(1000)
+  const big = await makeOrder(1000)
+  const rollsOf = (n: number) => Array.from({ length: n }, (_, i) => ({ qty: 10, shadeLot: i % 2 ? '4471' : '4472' }))
+  const gs = await receive(small.poId, small.poLineId, [{ qty: 30, rolls: rollsOf(3) }])
+  const gb = await receive(big.poId, big.poLineId, [{ qty: 600, rolls: rollsOf(60) }])
+  check('a receipt of 60 rolls saves', okay(gb), gb.body)
+  if (!okay(gs) || !okay(gb)) return
+  const sameRolls = (n: number) => Array.from({ length: n }, (_, i) => ({ rollNo: i + 1, qty: 10, shadeLot: i % 2 ? '4471' : '4472' }))
+  const cs = await costOf(() => correct(gs.body.data.id, small.poLineId, [{ qty: 30, rolls: sameRolls(3) }], { vehicleNo: 'MH01ZZ0001' }))
+  const cb = await costOf(() => correct(gb.body.data.id, big.poLineId, [{ qty: 600, rolls: sameRolls(60) }], { vehicleNo: 'MH01ZZ0001' }))
+  check('correcting the vehicle no. of 60 rolls costs about the same queries as of 3', cb - cs < 15, { three: cs, sixty: cb })
+  const [ls] = await linesOf(gs.body.data.id)
+  const [lb] = await linesOf(gb.body.data.id)
+  const ds = await costOf(() => call('PATCH', `/purchase/grn/${gs.body.data.id}/rolls`, { rolls: ls.rolls.map((r) => ({ id: r.id, shadeLot: 'S9' })) }))
+  const db = await costOf(() => call('PATCH', `/purchase/grn/${gb.body.data.id}/rolls`, { rolls: lb.rolls.map((r) => ({ id: r.id, shadeLot: 'S9' })) }))
+  check('saving the shade lot of 60 rolls costs about the same queries as of 3', db - ds < 15, { three: ds, sixty: db })
+  const [lb2] = await linesOf(gb.body.data.id)
+  check('…and all 60 are saved', lb2.rolls.every((r) => r.shadeLot === 'S9'))
+}
+
+async function reviewSection() {
+  // I2: two tracked items on one receipt each have a roll 2; a change to one is not the other's.
+  itemNo++
+  const mk = async () => (await call('POST', '/masters/items', { name: `ZZTEST Rolls ${stamp}-${++itemNo}`, type: 'RAW_MATERIAL', categoryId: ctx.trackedCategoryId, uomId: ctx.mtr })).body.data.id as string
+  const [ia, ib] = [await mk(), await mk()]
+  const po = await call('POST', '/purchase/orders', { supplierId: ctx.supplierId, deliveryWarehouseId: ctx.storeId, lines: [ia, ib].map((itemId) => ({ itemId, qty: 1000, unitRate: 100, gstRate: 5 })) })
+  await call('PATCH', `/purchase/orders/${po.body.data.id}/send`)
+  const [la, lb] = po.body.data.lines as Array<{ id: string; itemId: string }>
+  const two = await call('POST', '/purchase/grn', {
+    poId: po.body.data.id, challanNo: `ZZ-${stamp}`, challanDate: today,
+    lines: [la, lb].map((l) => ({ poLineId: l.id, warehouseId: ctx.storeId, receivedQty: 200, packType: 'ROLL', rolls: [{ qty: 100, shadeLot: 'A1' }, { qty: 100, shadeLot: 'A2' }] })),
+  })
+  check('a receipt of two tracked items saves', okay(two), two.body)
+  if (okay(two)) {
+    const lines = await linesOf(two.body.data.id)
+    const fa = lines.find((l) => l.itemId === la.itemId)!
+    const fb = lines.find((l) => l.itemId === lb.itemId)!
+    await call('PATCH', `/purchase/grn/${two.body.data.id}/rolls`, { rolls: [{ id: fa.rolls[1].id, shadeLot: 'A9' }] })
+    const pb = await prisma.stockPackage.findFirst({ where: { grnRollId: fb.rolls[1].id, status: 'IN_STOCK' } })
+    const tb = await call('GET', `/trace/package/${pb?.id}`)
+    check('a change to the first item\u2019s roll 2 is not on the second item\u2019s roll 2', !(tb.body?.data?.steps ?? []).some((s: any) => s.title === 'Roll details changed'), (tb.body?.data?.steps ?? []).map((s: any) => s.title))
+    const pa = await prisma.stockPackage.findFirst({ where: { grnRollId: fa.rolls[1].id, status: 'IN_STOCK' } })
+    const ta = await call('GET', `/trace/package/${pa?.id}`)
+    check('…and is on its own', (ta.body?.data?.steps ?? []).some((s: any) => s.title === 'Roll details changed' && /A2 → A9/.test(s.detail ?? '')))
+  }
+
+  // I1: after "Change stickers" the rolls are 4 and 5 of a lot of 2: no "Roll 4 of 2".
+  {
+    const { g } = await threeRollReceipt()
+    const [line] = await linesOf(g.body.data.id)
+    await call('POST', '/packages/restick', { ids: (await stickersOf(line.id)).map((p) => p.id), qtys: [150, 150], packType: 'ROLL' })
+    const [after] = await linesOf(g.body.data.id)
+    const pk4 = await prisma.stockPackage.findFirst({ where: { grnRollId: after.rolls[0].id, status: 'IN_STOCK' } })
+    const lab = (await call('GET', `/packages/labels?ids=${pk4?.id}`)).body?.data?.packages?.[0]?.roll
+    check('after Change stickers roll 4 does not say "of 2"', lab?.no === 4 && lab?.of === null && lab?.inLot === 2, lab)
+  }
+
+  // I3a: one roll's sticker changed into two: both pieces stay that roll.
+  {
+    const { g } = await threeRollReceipt()
+    const [line] = await linesOf(g.body.data.id)
+    const p2 = await prisma.stockPackage.findFirst({ where: { grnRollId: line.rolls[1].id, status: 'IN_STOCK' } })
+    const r = await call('POST', '/packages/restick', { ids: [p2!.id], qtys: [40, 60], packType: 'ROLL' })
+    check('"Change stickers" on roll 2 alone works', okay(r), r.body)
+    const live = await prisma.stockPackage.findMany({ where: { grnLineId: line.id, status: 'IN_STOCK' } })
+    const r2 = live.filter((p) => p.grnRollId === line.rolls[1].id)
+    check('…its two new stickers are still roll 2', r2.length === 2, live.map((p) => [Number(p.initialQty), p.grnRollId]))
+    const scan = await call('GET', `/packages/scan/${encodeURIComponent(line.rolls[1].rollKey)}`)
+    check('…and roll 2\u2019s key finds one of them', scan.body?.data?.status === 'IN_STOCK' && r2.some((p) => p.id === scan.body?.data?.id), scan.body?.data?.code)
+  }
+
+  // I3b: a correction leaving the sizes to the item's rule: its stickers are rolls again.
+  {
+    const { g, poLineId } = await threeRollReceipt()
+    const c = await correct(g.body.data.id, poLineId, [{ qty: 300 }])
+    check('a correction clearing the package sizes saves', okay(c), c.body)
+    const [line] = await linesOf(g.body.data.id)
+    const live = await stickersOf(line.id)
+    check('…its new stickers are numbered rolls', live.length > 0 && live.every((p) => !!p.grnRollId && line.rolls.some((r) => r.id === p.grnRollId)), { rolls: rollNos(line), stickers: live.map((p) => p.grnRollId) })
+  }
+
+  // I3c: an older receipt corrected with only a package note changed: its stickers are its rolls.
+  {
+    const { g, poLineId } = await threeRollReceipt()
+    const [line] = await linesOf(g.body.data.id)
+    await prisma.gRNRoll.deleteMany({ where: { lineId: line.id } })
+    await prisma.gRNLine.update({ where: { id: line.id }, data: { lotId: null } })
+    const c = await correct(g.body.data.id, poLineId, [{ qty: 300, rolls: [{ qty: 100, designNo: 'D-12', shadeLot: '4471', note: 'checked' }, THREE[1], THREE[2]] }])
+    check('an older receipt with one note changed saves', okay(c), c.body)
+    const [after] = await linesOf(g.body.data.id)
+    const live = await stickersOf(after.id)
+    check('…its stickers are linked to its new rolls, in order', after.rolls.length === 3 && same(live.map((p) => p.grnRollId), after.rolls.map((r) => r.id)), { rolls: after.rolls.map((r) => r.id), stickers: live.map((p) => p.grnRollId) })
+  }
+
+  // I4: a note typed on a sticker survives a correction of the vehicle no.
+  {
+    const { g, poLineId } = await threeRollReceipt()
+    const [line] = await linesOf(g.body.data.id)
+    const p1 = await prisma.stockPackage.findFirst({ where: { grnRollId: line.rolls[0].id, status: 'IN_STOCK' } })
+    await call('POST', `/packages/${p1!.id}/edit`, { notes: 'kept for sample' })
+    await correct(g.body.data.id, poLineId, [{ qty: 300, rolls: THREE.map((r, i) => ({ ...r, rollNo: i + 1 })) }], { vehicleNo: 'MH01ZZ7777' })
+    const after = await prisma.stockPackage.findUnique({ where: { id: p1!.id } })
+    check('a note typed on a sticker survives a correction of the vehicle no.', after?.notes === 'kept for sample', after?.notes)
+  }
+}
+
 async function deleteSection() {
   const { g } = await threeRollReceipt()
   if (!okay(g)) return check('delete: the receipt saves', false, g.body)
@@ -514,7 +636,7 @@ async function main() {
   const sections: Array<[string, () => Promise<void>]> = [
     ['key', keySection], ['save', saveSection], ['sum', sumSection], ['edit', editSection],
     ['split', splitSection], ['old', oldSection], ['untracked', untrackedSection], ['delete', deleteSection],
-    ['stickers', stickersSection], ['correct', correctSection], ['restick', restickSection], ['details', detailsSection], ['scan', scanSection], ['print', printSection], ['trace', traceSection],
+    ['stickers', stickersSection], ['correct', correctSection], ['restick', restickSection], ['details', detailsSection], ['scan', scanSection], ['print', printSection], ['trace', traceSection], ['scale', scaleSection], ['review', reviewSection],
   ]
   for (const [name, fn] of sections) {
     if (!runs(name)) continue

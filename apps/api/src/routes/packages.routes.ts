@@ -62,6 +62,7 @@ import { onceFor } from '../lib/onceFor'
 import { findOptions, findPackages, findSchema } from '../services/packageFind.service'
 import { fillJobCardBlanks } from '../services/jobCard.service'
 import { ITEM_SHADE } from '../lib/fabric'
+import { rollPlace } from '../services/purchaseRolls.service'
 
 /*
  * Labelled packages of stock and what is done to them by scanning.
@@ -263,11 +264,12 @@ async function detail(id: string) {
   const storeName = new Map(stores.map((s) => [s.id, s.name]))
   // The purchase roll it is (10 Dec 2026): "Roll 2 of 3", and its receipt for Roll details.
   const rollRow = pkg.grnRollId
-    ? await prisma.gRNRoll.findUnique({ where: { id: pkg.grnRollId }, select: { id: true, rollNo: true, rollKey: true, line: { select: { grnId: true, lot: { select: { rollCount: true } } } } } })
+    ? await prisma.gRNRoll.findUnique({ where: { id: pkg.grnRollId }, select: { id: true, rollNo: true, rollKey: true, line: { select: { grnId: true, lot: { select: { rollCount: true, nextRollNo: true } } } } } })
     : null
+  const place = rollRow ? rollPlace(rollRow.rollNo, rollRow.line.lot) : null
   return {
     ...pkg,
-    roll: rollRow ? { id: rollRow.id, grnId: rollRow.line.grnId, rollNo: rollRow.rollNo, rollKey: rollRow.rollKey, of: rollRow.line.lot?.rollCount ?? null } : null,
+    roll: rollRow ? { id: rollRow.id, grnId: rollRow.line.grnId, rollNo: rollRow.rollNo, rollKey: rollRow.rollKey, of: place?.of ?? null, inLot: place?.inLot ?? null } : null,
     qty: Number(pkg.qty),
     initialQty: Number(pkg.initialQty),
     unit: pkg.item.uom?.symbol ?? '',
@@ -685,7 +687,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
     prisma.stockPackage.findMany({
       where: { id: { in: ids }, status: 'IN_STOCK' },
       // A purchase roll's number in its lot (10 Dec 2026): "Lot … · Roll 2 of 3".
-      include: { ...pkgInclude, grnRoll: { select: { rollNo: true, line: { select: { lot: { select: { lotNumber: true, rollCount: true } } } } } } },
+      include: { ...pkgInclude, grnRoll: { select: { rollNo: true, line: { select: { lot: { select: { lotNumber: true, rollCount: true, nextRollNo: true } } } } } } },
       orderBy: { code: 'asc' },
     }),
     stickerTemplates(),
@@ -768,7 +770,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
           poNumber: g?.po?.poNumber ?? null,
           styleNo: r.grnLineId ? (styleOf.get(r.grnLineId) ?? null) : null,
           seq: seqOf.get(r.id) ?? null,
-          roll: r.grnRoll?.line.lot ? { no: r.grnRoll.rollNo, of: r.grnRoll.line.lot.rollCount, lot: r.grnRoll.line.lot.lotNumber } : null,
+          roll: r.grnRoll?.line.lot ? { ...rollPlace(r.grnRoll.rollNo, r.grnRoll.line.lot), lot: r.grnRoll.line.lot.lotNumber } : null,
           // Rejected at receipt: printed HOLD, so nobody takes it to the floor.
           held: r.grade === 'R',
         }

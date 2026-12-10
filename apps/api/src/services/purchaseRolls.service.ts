@@ -1,4 +1,4 @@
-import { prisma, type Prisma } from '@ld-erp/database'
+import { prisma, Prisma } from '@ld-erp/database'
 import { rollKeyOf } from '../lib/lotNumber'
 import { logger } from '../utils/logger'
 import { AppError } from '../middleware/errorHandler'
@@ -46,10 +46,11 @@ export async function saveGrnRolls(
   userId: string | null,
   /** Called with the rolls about to be taken off, while their stickers still point at them. */
   opts: { beforeRemove?: (rollIds: string[]) => Promise<void> } = {},
-): Promise<{ added: string[]; removed: string[]; resized: string[] }> {
+): Promise<{ added: string[]; removed: string[]; resized: string[]; detailsChanged: RollDetailsRow[] }> {
   const added: string[] = []
   const removed: string[] = []
   const resized: string[] = []
+  const detailsChanged: RollDetailsRow[] = []
 
   const groups = new Map<string, LineRolls[]>()
   for (const l of lines) {
@@ -74,6 +75,13 @@ export async function saveGrnRolls(
     const used = new Set(existing.filter((r) => !writing.some((l) => l.lineId === r.lineId)).map((r) => r.rollNo))
     let next = lot.nextRollNo
 
+    /*
+     * Written in as few statements as there are kinds of change, not one a
+     * roll: the live database is far away and a receipt's whole save has 20
+     * seconds (packages/database). A roll that did not change is not written.
+     */
+    const changed: RollRow[] = []
+    const fresh: Array<Omit<RollRow, 'id'>> = []
     for (const line of writing) {
       for (const [i, r] of (line.rolls ?? []).entries()) {
         const sent = r.rollNo ?? null
@@ -90,15 +98,20 @@ export async function saveGrnRolls(
           note: clean(r.note),
           sortOrder: i,
         }
-        if (keep) {
-          const was = byNo.get(sent)!
-          await tx.gRNRoll.update({ where: { id: was.id }, data })
-          if (Math.abs(Number(was.qty) - data.qty) > 0.0005) resized.push(was.id)
-        } else {
-          added.push((await tx.gRNRoll.create({ data, select: { id: true } })).id)
+        if (!keep) {
+          fresh.push(data)
+          continue
         }
+        const was = byNo.get(sent)!
+        const sized = Math.abs(Number(was.qty) - data.qty) > 0.0005
+        const detailed = was.designNo !== data.designNo || was.shadeLot !== data.shadeLot || was.note !== data.note
+        if (sized) resized.push(was.id)
+        if (detailed) detailsChanged.push({ id: was.id, designNo: data.designNo, shadeLot: data.shadeLot, note: data.note })
+        if (sized || detailed || was.lineId !== data.lineId || was.sortOrder !== data.sortOrder || was.rollKey !== data.rollKey) changed.push({ id: was.id, ...data })
       }
     }
+    await writeRolls(tx, changed)
+    if (fresh.length) added.push(...(await tx.gRNRoll.createManyAndReturn({ data: fresh, select: { id: true } })).map((r) => r.id))
 
     const gone = existing.filter((r) => !used.has(r.rollNo))
     if (gone.length) {
@@ -111,7 +124,7 @@ export async function saveGrnRolls(
     await tx.lot.update({ where: { id: lot.id }, data: { qty, rollCount, nextRollNo: next } })
   }
 
-  return { added, removed, resized }
+  return { added, removed, resized, detailsChanged }
 }
 
 /** Takes away the lot records no receipt line points to any more (a receipt deleted, a line taken off). */
@@ -146,15 +159,14 @@ export async function rollsFromStickers(grnId: string, userId: string | null): P
         if (!packs.length) continue
         const lot = await tx.lot.findUniqueOrThrow({ where: { id: line.lotId! } })
         let next = lot.nextRollNo
-        for (const [i, pk] of packs.entries()) {
-          const rollNo = next++
-          const roll = await tx.gRNRoll.create({
-            data: { lineId: line.id, rollNo, rollKey: rollKeyOf(lot.lotNumber, rollNo), qty: round3(Number(pk.initialQty)), sortOrder: i },
-            select: { id: true },
-          })
-          await tx.stockPackage.update({ where: { id: pk.id }, data: { grnRollId: roll.id } })
-          made++
-        }
+        const numbered = packs.map((pk, i) => ({ packageId: pk.id, rollNo: next++, qty: round3(Number(pk.initialQty)), sortOrder: i }))
+        const rolls = await tx.gRNRoll.createManyAndReturn({
+          data: numbered.map((n) => ({ lineId: line.id, rollNo: n.rollNo, rollKey: rollKeyOf(lot.lotNumber, n.rollNo), qty: n.qty, sortOrder: n.sortOrder })),
+          select: { id: true, rollNo: true },
+        })
+        const idOf = new Map(rolls.map((r) => [r.rollNo, r.id]))
+        await linkPackages(tx, numbered.map((n) => ({ packageId: n.packageId, rollId: idOf.get(n.rollNo)! })))
+        made += rolls.length
         await tx.gRNLine.update({
           where: { id: line.id },
           data: { packQtys: packs.map((p) => round3(Number(p.initialQty))), packType: packs[0].packType },
@@ -274,14 +286,13 @@ export async function replaceRollsAfterRestick(tx: Db, grnLineId: string, newPac
   const packs = await tx.stockPackage.findMany({ where: { id: { in: newPackageIds } }, select: { id: true, initialQty: true }, orderBy: { code: 'asc' } })
   let next = lot.nextRollNo
   const kept = await tx.gRNRoll.count({ where: { lineId: line.id } })
-  for (const [i, pk] of packs.entries()) {
-    const rollNo = next++
-    const roll = await tx.gRNRoll.create({
-      data: { lineId: line.id, rollNo, rollKey: rollKeyOf(lot.lotNumber, rollNo), qty: round3(Number(pk.initialQty)), sortOrder: kept + i },
-      select: { id: true },
-    })
-    await tx.stockPackage.update({ where: { id: pk.id }, data: { grnRollId: roll.id } })
-  }
+  const numbered = packs.map((pk, i) => ({ packageId: pk.id, rollNo: next++, qty: round3(Number(pk.initialQty)), sortOrder: kept + i }))
+  const rolls = await tx.gRNRoll.createManyAndReturn({
+    data: numbered.map((n) => ({ lineId: line.id, rollNo: n.rollNo, rollKey: rollKeyOf(lot.lotNumber, n.rollNo), qty: n.qty, sortOrder: n.sortOrder })),
+    select: { id: true, rollNo: true },
+  })
+  const idOf = new Map(rolls.map((r) => [r.rollNo, r.id]))
+  await linkPackages(tx, numbered.map((n) => ({ packageId: n.packageId, rollId: idOf.get(n.rollNo)! })))
   const rollCount = await tx.gRNRoll.count({ where: { line: { lotId: lot.id } } })
   await tx.lot.update({ where: { id: lot.id }, data: { nextRollNo: next, rollCount } })
 }
@@ -299,18 +310,18 @@ export async function saveRollDetails(
   tx: Db,
   grnId: string,
   rolls: Array<{ id: string; designNo?: string | null; shadeLot?: string | null; note?: string | null }>,
-): Promise<{ grnNumber: string; changed: Array<{ id: string; rollNo: number; before: Details; after: Details }> }> {
+): Promise<{ grnNumber: string; changed: Array<{ id: string; rollNo: number; rollKey: string; before: Details; after: Details }> }> {
   const grn = await tx.gRN.findUnique({ where: { id: grnId }, select: { id: true, grnNumber: true, status: true } })
   if (!grn) throw new AppError('That goods receipt does not exist', 404, 'NOT_FOUND')
   if (grn.status === 'CANCELLED') throw new AppError(`${grn.grnNumber} is cancelled: its rolls are no longer in stock.`, 409, 'GRN_CANCELLED')
   const saved = await tx.gRNRoll.findMany({
     where: { id: { in: rolls.map((r) => r.id) } },
-    select: { id: true, rollNo: true, designNo: true, shadeLot: true, note: true, line: { select: { grnId: true } } },
+    select: { id: true, rollNo: true, rollKey: true, designNo: true, shadeLot: true, note: true, line: { select: { grnId: true } } },
   })
   if (saved.length !== new Set(rolls.map((r) => r.id)).size || saved.some((r) => r.line.grnId !== grnId)) {
     throw new AppError('One of those rolls is not on this receipt. Reopen it and try again.', 400, 'ROLL_NOT_ON_RECEIPT')
   }
-  const changed: Array<{ id: string; rollNo: number; before: Details; after: Details }> = []
+  const changed: Array<{ id: string; rollNo: number; rollKey: string; before: Details; after: Details }> = []
   for (const r of rolls) {
     const was = saved.find((x) => x.id === r.id)!
     const before: Details = { designNo: was.designNo, shadeLot: was.shadeLot, note: was.note }
@@ -320,10 +331,12 @@ export async function saveRollDetails(
       note: r.note === undefined ? was.note : clean(r.note),
     }
     if (before.designNo === after.designNo && before.shadeLot === after.shadeLot && before.note === after.note) continue
-    await tx.gRNRoll.update({ where: { id: r.id }, data: after })
-    await tx.stockPackage.updateMany({ where: { grnRollId: r.id, status: { not: 'VOID' } }, data: { notes: rollNote(after) } })
-    changed.push({ id: r.id, rollNo: was.rollNo, before, after })
+    changed.push({ id: r.id, rollNo: was.rollNo, rollKey: was.rollKey, before, after })
   }
+  // In two statements however many rolls changed (a far database: see saveGrnRolls).
+  const rows = changed.map((c) => ({ id: c.id, ...c.after }))
+  await writeRollDetails(tx, rows)
+  await refreshRollNotes(tx, rows)
   return { grnNumber: grn.grnNumber, changed }
 }
 
@@ -360,4 +373,90 @@ export function shadeLotTotals(rolls: Array<{ qty: number; shadeLot: string | nu
 export function rollsForPrint(rolls: Array<{ rollNo: number; qty: Prisma.Decimal | number; designNo: string | null; shadeLot: string | null; note: string | null }>) {
   const list = rolls.map((r) => ({ rollNo: r.rollNo, qty: Number(r.qty), designNo: r.designNo, shadeLot: r.shadeLot, note: r.note }))
   return { rolls: list, shades: list.some((r) => r.shadeLot) ? shadeLotTotals(list) : [] }
+}
+
+type RollRow = { id: string; lineId: string; rollNo: number; rollKey: string; qty: number; designNo: string | null; shadeLot: string | null; note: string | null; sortOrder: number }
+export type RollDetailsRow = { id: string; designNo: string | null; shadeLot: string | null; note: string | null }
+
+/** Rolls rewritten in one statement. */
+async function writeRolls(tx: Db, rows: RollRow[]): Promise<void> {
+  if (!rows.length) return
+  const values = Prisma.join(
+    rows.map((r) => Prisma.sql`(${r.id}, ${r.lineId}, ${r.rollNo}::int, ${r.rollKey}, ${r.qty}::numeric, ${r.designNo}::text, ${r.shadeLot}::text, ${r.note}::text, ${r.sortOrder}::int)`),
+  )
+  await tx.$executeRaw`
+    UPDATE ld_erp.grn_rolls AS g
+       SET "lineId" = v.line_id, "rollNo" = v.roll_no, "rollKey" = v.roll_key, qty = v.qty,
+           "designNo" = v.design_no, "shadeLot" = v.shade_lot, note = v.note, "sortOrder" = v.sort_order, "updatedAt" = now()
+      FROM (VALUES ${values}) AS v(id, line_id, roll_no, roll_key, qty, design_no, shade_lot, note, sort_order)
+     WHERE g.id = v.id`
+}
+
+/** Rolls' design no., shade lot and note rewritten in one statement. */
+async function writeRollDetails(tx: Db, rows: RollDetailsRow[]): Promise<void> {
+  if (!rows.length) return
+  const values = Prisma.join(rows.map((r) => Prisma.sql`(${r.id}, ${r.designNo}::text, ${r.shadeLot}::text, ${r.note}::text)`))
+  await tx.$executeRaw`
+    UPDATE ld_erp.grn_rolls AS g
+       SET "designNo" = v.design_no, "shadeLot" = v.shade_lot, note = v.note, "updatedAt" = now()
+      FROM (VALUES ${values}) AS v(id, design_no, shade_lot, note)
+     WHERE g.id = v.id`
+}
+
+/**
+ * The live stickers of rolls whose details changed take them as their note,
+ * in one statement. Only those rolls: a correction of something else leaves
+ * every sticker's note — one typed on it, a split's — as it is.
+ */
+export async function refreshRollNotes(tx: Db, rows: RollDetailsRow[]): Promise<void> {
+  if (!rows.length) return
+  const values = Prisma.join(rows.map((r) => Prisma.sql`(${r.id}, ${rollNote(r)}::text)`))
+  await tx.$executeRaw`
+    UPDATE ld_erp.stock_packages AS p
+       SET notes = v.notes
+      FROM (VALUES ${values}) AS v(roll_id, notes)
+     WHERE p."grnRollId" = v.roll_id AND p.status <> 'VOID'`
+}
+
+/** Stickers linked to their rolls in one statement. */
+async function linkPackages(tx: Db, pairs: Array<{ packageId: string; rollId: string }>): Promise<void> {
+  if (!pairs.length) return
+  const values = Prisma.join(pairs.map((x) => Prisma.sql`(${x.packageId}, ${x.rollId})`))
+  await tx.$executeRaw`
+    UPDATE ld_erp.stock_packages AS p
+       SET "grnRollId" = v.roll_id
+      FROM (VALUES ${values}) AS v(package_id, roll_id)
+     WHERE p.id = v.package_id`
+}
+
+/**
+ * Lines given rolls for the first time on a correction whose packages were
+ * not remade (an older receipt with only a package note changed): its live
+ * stickers are its rolls, in code order, when they match them one for one in
+ * size. Otherwise the stickers are remade and linked as they are made.
+ */
+export async function linkStickersToRolls(tx: Db, lineIds: string[]): Promise<void> {
+  for (const lineId of lineIds) {
+    const [rolls, packs] = await Promise.all([
+      tx.gRNRoll.findMany({ where: { lineId }, select: { id: true, qty: true }, orderBy: { sortOrder: 'asc' } }),
+      tx.stockPackage.findMany({
+        where: { grnLineId: lineId, parentId: null, status: { not: 'VOID' }, mergedFrom: { none: {} } },
+        select: { id: true, initialQty: true, grnRollId: true },
+        orderBy: { code: 'asc' },
+      }),
+    ])
+    if (!rolls.length || packs.length !== rolls.length || packs.some((p) => p.grnRollId)) continue
+    if (packs.some((p, i) => Math.abs(Number(p.initialQty) - Number(rolls[i].qty)) > 0.0005)) continue
+    await linkPackages(tx, packs.map((p, i) => ({ packageId: p.id, rollId: rolls[i].id })))
+  }
+}
+
+/**
+ * A roll's place in its lot for a sticker or a screen: "Roll 2 of 3" while the
+ * lot's rolls are numbered 1..M; once a number has been retired (a roll taken
+ * off, stickers changed) "Roll 6 · 5 in lot", never "Roll 6 of 5".
+ */
+export function rollPlace(rollNo: number, lot: { rollCount: number; nextRollNo: number } | null) {
+  if (!lot) return { no: rollNo, of: null as number | null, inLot: null as number | null }
+  return { no: rollNo, of: lot.nextRollNo - 1 === lot.rollCount ? lot.rollCount : null, inLot: lot.rollCount }
 }

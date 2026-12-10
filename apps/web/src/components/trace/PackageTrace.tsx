@@ -24,6 +24,7 @@ export interface PackageStory {
   roll: {
     rollNo: number
     of: number | null
+    inLot: number | null
     rollKey: string
     lot: string | null
     designNo: string | null
@@ -60,7 +61,7 @@ export function PackageTrace({ p }: { p: PackageStory; open: (t: Target) => void
           {p.roll && (
             <span className="badge badge-info">
               Roll {p.roll.rollNo}
-              {p.roll.of ? ` of ${p.roll.of}` : ''}
+              {p.roll.of ? ` of ${p.roll.of}` : p.roll.inLot ? ` · ${p.roll.inLot} in lot` : ''}
             </span>
           )}
           <Link href={`/inventory/scan?code=${encodeURIComponent(pk.code)}`} className="text-primary ml-auto inline-flex items-center gap-1 text-sm font-medium hover:underline">

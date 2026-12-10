@@ -738,6 +738,7 @@ export async function restickStickers(
       sourceRef: true,
       grnLineId: true,
       sourceLineId: true,
+      grnRollId: true,
       children: { select: { id: true } },
       item: { select: { name: true, uom: { select: { symbol: true } } } },
     },
@@ -841,6 +842,9 @@ export async function restickStickers(
       await replaceRollsAfterRestick(tx, first.grnLineId, created.map((c) => c.id))
       // And the item keeps it, where it has no qty per sticker yet.
       await learnPackSize(tx, first.itemId, wanted, packType ?? first.packType, packUnit)
+    } else if (created.length && first.grnRollId && list.every((p) => p.grnRollId === first.grnRollId)) {
+      // One roll's stickers changed, not the line's: the new ones are still that roll, as a split's pieces are.
+      await tx.stockPackage.updateMany({ where: { id: { in: created.map((c) => c.id) } }, data: { grnRollId: first.grnRollId } })
     }
   }
   return { created, before: list.map((p) => p.code), unit, leftLoose }

@@ -321,16 +321,18 @@ async function activityOf(
   }
   for (const log of logs.filter((l) => l.entityType === 'GRNRoll')) {
     const r = grnById.get(log.entityId)
-    type Snap = { rolls?: Array<{ rollNo: number; designNo: string | null; shadeLot: string | null; note: string | null }> }
+    type Snap = { rolls?: Array<{ id?: string; rollNo: number; designNo: string | null; shadeLot: string | null; note: string | null }> }
     const was = (log.before as Snap | null)?.rolls ?? []
     const now = (log.after as Snap | null)?.rolls ?? []
+    // Paired by the roll's id (two items' roll 2 on one receipt are different rolls).
+    const pair = (a: { id?: string; rollNo: number }) => was.find((b) => (a.id ? b.id === a.id : b.rollNo === a.rollNo))
     add({
       document: r?.grnNumber ?? 'GRN',
       by: whoOf(log.user),
       ip: log.ipAddress ?? null,
       at: log.createdAt,
       what: 'Roll details changed',
-      details: rollChangesInWords(now.map((a) => ({ rollNo: a.rollNo, before: was.find((b) => b.rollNo === a.rollNo) ?? { designNo: null, shadeLot: null, note: null }, after: a }))) || null,
+      details: rollChangesInWords(now.map((a) => ({ rollNo: a.rollNo, before: pair(a) ?? { designNo: null, shadeLot: null, note: null }, after: a }))) || null,
     })
   }
   for (const r of receipts) {

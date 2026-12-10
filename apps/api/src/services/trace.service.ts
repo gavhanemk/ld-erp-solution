@@ -6,7 +6,7 @@ import { netSizeChanges, sizeChangeHistory } from './sizeChanges.service'
 import type { garmentDetail } from '../routes/garments.routes'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { scanWhere } from './package.service'
-import { rollChangesInWords } from './purchaseRolls.service'
+import { rollChangesInWords, rollPlace } from './purchaseRolls.service'
 
 /*
  * Track & trace: one place to look anything up — a garment by its tag, an
@@ -137,7 +137,7 @@ async function packageHits(q: string): Promise<Hit[]> {
     status: true,
     lotNo: true,
     item: { select: { name: true } },
-    grnRoll: { select: { rollNo: true, line: { select: { lot: { select: { rollCount: true } } } } } },
+    grnRoll: { select: { rollNo: true, line: { select: { lot: { select: { rollCount: true, nextRollNo: true } } } } } },
   } as const
   const [scanned, ofLot] = await Promise.all([
     prisma.stockPackage.findMany({ where: await scanWhere(prisma, q), select, take: 5 }),
@@ -152,7 +152,7 @@ async function packageHits(q: string): Promise<Hit[]> {
       title: p.code,
       sub: [
         p.item.name,
-        p.grnRoll ? `Roll ${p.grnRoll.rollNo}${p.grnRoll.line.lot ? ` of ${p.grnRoll.line.lot.rollCount}` : ''}` : null,
+        p.grnRoll ? rollWords(rollPlace(p.grnRoll.rollNo, p.grnRoll.line.lot)) : null,
         p.lotNo ? `Lot ${p.lotNo}` : null,
         p.status !== 'IN_STOCK' ? (PACKAGE_STATUS[p.status] ?? p.status) : null,
       ]
@@ -160,6 +160,10 @@ async function packageHits(q: string): Promise<Hit[]> {
         .join(' · '),
     }))
 }
+
+/** "Roll 2 of 3", or "Roll 6 · 5 in lot" once a number has been retired. */
+const rollWords = (r: { no: number; of: number | null; inLot: number | null }) =>
+  r.of ? `Roll ${r.no} of ${r.of}` : r.inLot ? `Roll ${r.no} · ${r.inLot} in lot` : `Roll ${r.no}`
 
 const PACKAGE_STATUS: Record<string, string> = { IN_STOCK: 'In store', EMPTY: 'Used up', SPLIT: 'Cut into pieces', VOID: 'Sticker withdrawn', MERGED: 'Put into another package' }
 
@@ -214,7 +218,8 @@ export async function packageTrace(id: string) {
           designNo: true,
           shadeLot: true,
           note: true,
-          line: { select: { grnId: true, lot: { select: { lotNumber: true, rollCount: true } } } },
+          id: true,
+          line: { select: { grnId: true, lot: { select: { lotNumber: true, rollCount: true, nextRollNo: true } } } },
         },
       },
       moves: { orderBy: { createdAt: 'asc' }, include: { createdBy: { select: { name: true } } } },
@@ -222,10 +227,13 @@ export async function packageTrace(id: string) {
   })
   if (!pkg) throw new AppError('That sticker does not exist', 404, 'NOT_FOUND')
   const unit = pkg.item.uom?.symbol ?? ''
+  const place = pkg.grnRoll ? rollPlace(pkg.grnRoll.rollNo, pkg.grnRoll.line.lot) : null
   const roll = pkg.grnRoll
     ? {
+        id: pkg.grnRoll.id,
         rollNo: pkg.grnRoll.rollNo,
-        of: pkg.grnRoll.line.lot?.rollCount ?? null,
+        of: place?.of ?? null,
+        inLot: place?.inLot ?? null,
         rollKey: pkg.grnRoll.rollKey,
         lot: pkg.grnRoll.line.lot?.lotNumber ?? pkg.lotNo,
         designNo: pkg.grnRoll.designNo,
@@ -252,7 +260,7 @@ export async function packageTrace(id: string) {
         line.grn.po?.supplier?.name,
         line.grn.po ? `PO ${line.grn.po.poNumber}` : null,
         pkg.lotNo ? `Lot ${pkg.lotNo}` : null,
-        roll ? `Roll ${roll.rollNo}${roll.of ? ` of ${roll.of}` : ''}` : null,
+        roll ? rollWords({ no: roll.rollNo, of: roll.of, inLot: roll.inLot }) : null,
         roll?.designNo ? `Design ${roll.designNo}` : null,
         roll?.shadeLot ? `Shade ${roll.shadeLot}` : null,
       ]
@@ -297,11 +305,13 @@ export async function packageTrace(id: string) {
       select: { before: true, after: true, createdAt: true, user: { select: { name: true } } },
       orderBy: { createdAt: 'asc' },
     })
-    type Snap = { rolls?: Array<{ rollNo: number; designNo: string | null; shadeLot: string | null; note: string | null }> }
+    type Snap = { rolls?: Array<{ id?: string; rollNo: number; designNo: string | null; shadeLot: string | null; note: string | null }> }
+    // This roll by its id: another item on the same receipt has a roll of the same number.
+    const mine = (r: { id?: string; rollNo: number }) => (r.id ? r.id === roll.id : r.rollNo === roll.rollNo)
     for (const log of logs) {
-      const now = ((log.after as Snap | null)?.rolls ?? []).find((r) => r.rollNo === roll.rollNo)
+      const now = ((log.after as Snap | null)?.rolls ?? []).find(mine)
       if (!now) continue
-      const was = ((log.before as Snap | null)?.rolls ?? []).find((r) => r.rollNo === roll.rollNo) ?? { designNo: null, shadeLot: null, note: null }
+      const was = ((log.before as Snap | null)?.rolls ?? []).find(mine) ?? { designNo: null, shadeLot: null, note: null }
       steps.push({
         at: log.createdAt,
         phase: 'purchase',
