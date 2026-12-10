@@ -677,7 +677,12 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
     prisma.company.findFirst({ select: { name: true, logoUrl: true } }),
     // Only stickers still on stock: a used-up, split or withdrawn code is
     // never printed again, so it can never end up on another roll.
-    prisma.stockPackage.findMany({ where: { id: { in: ids }, status: 'IN_STOCK' }, include: pkgInclude, orderBy: { code: 'asc' } }),
+    prisma.stockPackage.findMany({
+      where: { id: { in: ids }, status: 'IN_STOCK' },
+      // A purchase roll's number in its lot (10 Dec 2026): "Lot … · Roll 2 of 3".
+      include: { ...pkgInclude, grnRoll: { select: { rollNo: true, line: { select: { lot: { select: { lotNumber: true, rollCount: true } } } } } } },
+      orderBy: { code: 'asc' },
+    }),
     stickerTemplates(),
   ])
   // A GRN's stickers, and the ones split from them, which keep its id.
@@ -758,6 +763,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
           poNumber: g?.po?.poNumber ?? null,
           styleNo: r.grnLineId ? (styleOf.get(r.grnLineId) ?? null) : null,
           seq: seqOf.get(r.id) ?? null,
+          roll: r.grnRoll?.line.lot ? { no: r.grnRoll.rollNo, of: r.grnRoll.line.lot.rollCount, lot: r.grnRoll.line.lot.lotNumber } : null,
           // Rejected at receipt: printed HOLD, so nobody takes it to the floor.
           held: r.grade === 'R',
         }

@@ -86,7 +86,7 @@ import {
 } from '../schemas/bill.schemas'
 import { createPaymentSchema } from '../schemas/payment.schemas'
 import { autoStickers, packDefaults, repackGrnStickers, stickersNote, trimGrnStickers, withdrawStickers } from '../services/stickers.service'
-import { dropLooseGrnLots, rollNote, saveGrnRolls, type LineRolls, type RollInput } from '../services/purchaseRolls.service'
+import { dropLooseGrnLots, rollNote, rollsFromStickers, saveGrnRolls, type LineRolls, type RollInput } from '../services/purchaseRolls.service'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits, packLines, packQtyOf, stockRateOf, toStock } from '../services/unitQuantity.service'
 import { assertNoVariantParents } from '../lib/variants'
 import { EXPENSE_BILL, GOODS_BILL } from '../lib/billKind'
@@ -3405,7 +3405,7 @@ function prepareGrnLines(
  * the unit they were typed in, then multiplied out: received, rejected and
  * each package's size.
  */
-async function grnLinesToStock<L extends { poLineId: string; receivedQty: number; rejectedQty?: number; packQtys?: number[]; inStockUnit?: boolean }>(
+async function grnLinesToStock<L extends { poLineId: string; receivedQty: number; rejectedQty?: number; packQtys?: number[]; rolls?: RollInput[]; inStockUnit?: boolean }>(
   db: typeof prisma,
   lines: L[],
 ): Promise<L[]> {
@@ -3421,12 +3421,13 @@ async function grnLinesToStock<L extends { poLineId: string; receivedQty: number
     const factor = loose ? 1 : Number(po.uomFactor) || 1
     const places = loose ? qtyPlaces(po.item) : qtyPlaces({ uom: po.uom })
     const unit = loose ? po.item.uom.symbol : po.uom!.symbol
-    for (const [what, v] of [['received', l.receivedQty], ['rejected', l.rejectedQty], ...(l.packQtys ?? []).map((q) => ['one package', q] as const)] as const) {
+    for (const [what, v] of [['received', l.receivedQty], ['rejected', l.rejectedQty], ...(l.packQtys ?? []).map((q) => ['one package', q] as const), ...(l.rolls ?? []).map((r) => ['one roll', r.qty] as const)] as const) {
       if (v == null || !(Number(v) > 0)) continue
       if (!fitsPlaces(Number(v), places)) throw new AppError(`${itemInWords(po.item)} (${what}): ${Number(v)} ${unit}. ${placesMessage(places)}`, 400, 'QTY_NOT_IN_UNIT')
     }
     const x = (q: number | undefined) => (q == null ? q : Math.round(Number(q) * factor * 1000) / 1000)
-    return { ...l, receivedQty: x(l.receivedQty)!, rejectedQty: x(l.rejectedQty), packQtys: l.packQtys?.map((q) => x(q)!) }
+    // Rolls too (10 Dec 2026): 2 rolls of 1 box each are 20 pieces each, as their packages are.
+    return { ...l, receivedQty: x(l.receivedQty)!, rejectedQty: x(l.rejectedQty), packQtys: l.packQtys?.map((q) => x(q)!), rolls: l.rolls?.map((r) => ({ ...r, qty: x(r.qty)! })) }
   })
 }
 
@@ -4038,6 +4039,8 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
   const rejected = grn.lines.reduce((sum, l) => sum + Number(l.rejectedQty), 0)
   // Its stickers, made now by the item rules, ready to print.
   const made = await autoStickers({ sourceType: 'GRN', sourceId: grn.id }, req.user?.id ?? null)
+  // A line left to the item's rule ("1 sticker for all"): its stickers are its rolls.
+  await rollsFromStickers(grn.id, req.user?.id ?? null)
 
   res.status(201).json({
     success: true,

@@ -1,5 +1,6 @@
-import type { Prisma } from '@prisma/client'
+import { prisma, type Prisma } from '@ld-erp/database'
 import { rollKeyOf } from '../lib/lotNumber'
+import { logger } from '../utils/logger'
 
 /**
  * Purchase rolls (owner, 10 Dec 2026; docs/superpowers/specs/2026-12-10-purchase-rolls-design.md).
@@ -114,4 +115,53 @@ export async function dropLooseGrnLots(tx: Db, lotIds: string[]): Promise<void> 
   const ids = [...new Set(lotIds.filter(Boolean))]
   if (!ids.length) return
   await tx.lot.deleteMany({ where: { id: { in: ids }, sourceType: 'GRN', grnLines: { none: {} }, customerGrnLines: { none: {} } } })
+}
+
+/**
+ * A receipt line left to the item's own rule ("1 sticker for all", or the
+ * item's usual pack): the stickers made for it are its rolls, one each, in
+ * code order, numbered in its lot (10 Dec 2026). The line's package sizes are
+ * written from them, so a correction shows them as its rolls. Called after
+ * the stickers are made; never throws, as making stickers never does.
+ */
+export async function rollsFromStickers(grnId: string, userId: string | null): Promise<number> {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const lines = await tx.gRNLine.findMany({
+        where: { grnId, lotId: { not: null }, rolls: { none: {} } },
+        select: { id: true, lotId: true },
+        orderBy: { id: 'asc' },
+      })
+      let made = 0
+      for (const line of lines) {
+        const packs = await tx.stockPackage.findMany({
+          where: { grnLineId: line.id, parentId: null, status: { not: 'VOID' }, mergedFrom: { none: {} } },
+          select: { id: true, initialQty: true, packType: true },
+          orderBy: { code: 'asc' },
+        })
+        if (!packs.length) continue
+        const lot = await tx.lot.findUniqueOrThrow({ where: { id: line.lotId! } })
+        let next = lot.nextRollNo
+        for (const [i, pk] of packs.entries()) {
+          const rollNo = next++
+          const roll = await tx.gRNRoll.create({
+            data: { lineId: line.id, rollNo, rollKey: rollKeyOf(lot.lotNumber, rollNo), qty: round3(Number(pk.initialQty)), sortOrder: i },
+            select: { id: true },
+          })
+          await tx.stockPackage.update({ where: { id: pk.id }, data: { grnRollId: roll.id } })
+          made++
+        }
+        await tx.gRNLine.update({
+          where: { id: line.id },
+          data: { packQtys: packs.map((p) => round3(Number(p.initialQty))), packType: packs[0].packType },
+        })
+        const rollCount = await tx.gRNRoll.count({ where: { line: { lotId: lot.id } } })
+        await tx.lot.update({ where: { id: lot.id }, data: { nextRollNo: next, rollCount } })
+      }
+      return made
+    })
+  } catch (err) {
+    logger.warn(`Rolls were not made from the stickers of GRN ${grnId}: ${err instanceof Error ? err.message : String(err)}`)
+    return 0
+  }
 }

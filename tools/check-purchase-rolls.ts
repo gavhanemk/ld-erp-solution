@@ -6,7 +6,7 @@
  *
  *   DATABASE_URL="postgresql://postgres:demo@localhost:5433/lderp_register?schema=ld_erp" \
  *   E2E_EMAIL=... E2E_PASSWORD=... E2E_API=http://localhost:5108/api \
- *   npx tsx ../../tools/check-purchase-rolls.ts [--only=key,save,sum,edit,split,old,untracked,delete]
+ *   npx tsx ../../tools/check-purchase-rolls.ts [--only=key,save,sum,edit,split,old,untracked,delete,stickers]
  */
 import { prisma } from '../packages/database/src/index'
 import * as lotNumber from '../apps/api/src/lib/lotNumber'
@@ -46,7 +46,7 @@ async function login(email: string, password: string) {
 
 // ── Test data ────────────────────────────────────────────────────────────────
 
-let ctx: { supplierId: string; storeId: string; otherStoreId: string; mtr: string; trackedCategoryId: string; untrackedItemId: string }
+let ctx: { supplierId: string; storeId: string; otherStoreId: string; mtr: string; pcs: string; box: string; trackedCategoryId: string; untrackedItemId: string }
 
 async function setup() {
   const units = (await call('GET', '/masters/uoms?limit=100')).body.data as Array<{ id: string; symbol: string }>
@@ -76,6 +76,8 @@ async function setup() {
     storeId: store.id,
     otherStoreId: other.id,
     mtr: units.find((u) => u.symbol === 'mtr')!.id,
+    pcs: units.find((u) => u.symbol === 'pcs')!.id,
+    box: units.find((u) => u.symbol === 'box')!.id,
     trackedCategoryId: tracked.id,
     untrackedItemId: untrackedItem.id,
   }
@@ -83,16 +85,18 @@ async function setup() {
 
 let itemNo = 0
 /** A sent order for one fresh ZZTEST item in metres. */
-async function makeOrder(qty: number, opts: { untracked?: boolean } = {}) {
+async function makeOrder(qty: number, opts: { untracked?: boolean; packOf?: number } = {}) {
   itemNo++
   const itemId = opts.untracked
     ? ctx.untrackedItemId
-    : ((await call('POST', '/masters/items', { name: `ZZTEST Rolls ${stamp}-${itemNo}`, type: 'RAW_MATERIAL', categoryId: ctx.trackedCategoryId, uomId: ctx.mtr })).body?.data?.id as string)
+    : ((await call('POST', '/masters/items', { name: `ZZTEST Rolls ${stamp}-${itemNo}`, type: 'RAW_MATERIAL', categoryId: ctx.trackedCategoryId, uomId: opts.packOf ? ctx.pcs : ctx.mtr })).body?.data?.id as string)
   if (!itemId) throw new Error('item could not be made')
+  // Bought in boxes of `packOf`: the order line is in boxes, stock in pieces.
+  if (opts.packOf) await call('PATCH', `/masters/items/${itemId}/buy-units`, { units: [{ uomId: ctx.box, factor: opts.packOf, isDefault: true }] })
   const po = await call('POST', '/purchase/orders', {
     supplierId: ctx.supplierId,
     deliveryWarehouseId: ctx.storeId,
-    lines: [{ itemId, qty, unitRate: 100, gstRate: 5 }],
+    lines: [{ itemId, qty, unitRate: 100, gstRate: 5, ...(opts.packOf ? { uomId: ctx.box } : {}) }],
   })
   if (!okay(po)) throw new Error(`order: ${JSON.stringify(po.body)}`)
   const sent = await call('PATCH', `/purchase/orders/${po.body.data.id}/send`)
@@ -257,6 +261,52 @@ async function untrackedSection() {
   check('its lot is still a lot record', !!line.lot && line.lot.lotNumber === line.batchNumber, line.lot)
 }
 
+/** A line's live stickers, oldest code first. */
+const stickersOf = (lineId: string) =>
+  prisma.stockPackage.findMany({ where: { grnLineId: lineId, status: { not: 'VOID' } }, orderBy: { code: 'asc' } })
+
+async function stickersSection() {
+  const { g } = await threeRollReceipt()
+  if (!okay(g)) return check('stickers: the receipt saves', false, g.body)
+  const [line] = await linesOf(g.body.data.id)
+  const packs = await stickersOf(line.id)
+  check('three rolls make three stickers', packs.length === 3, packs.length)
+  check('each sticker is its roll, in roll order', same(packs.map((p) => p.grnRollId), line.rolls.map((r) => r.id)), packs.map((p) => p.grnRollId))
+  check("each sticker holds its roll’s quantity", packs.every((p, i) => Number(p.initialQty) === Number(line.rolls[i]?.qty)), packs.map((p) => p.initialQty))
+  check("each sticker’s note is its roll’s details", same(packs.map((p) => p.notes), ['Design D-12 · Shade 4471', 'Shade 4471', 'Shade 4472 · torn edge']), packs.map((p) => p.notes))
+  check('none is marked printed', packs.every((p) => p.printCount === 0), packs.map((p) => p.printCount))
+  const ready = await call('GET', `/packages/ready?sourceType=GRN&sourceId=${g.body.data.id}`)
+  check('all three wait in Ready to print', ready.body?.data?.count === 3, ready.body?.data?.count)
+
+  const label = await call('GET', `/packages/labels?ids=${packs[1]?.id}`)
+  const roll = label.body?.data?.packages?.[0]?.roll
+  check("roll 2’s sticker prints Lot … · Roll 2 of 3", same(roll, { no: 2, of: 3, lot: line.batchNumber }), roll ?? label.body)
+
+  // Left on "1 sticker for all": the stickers the item's rule makes are its rolls.
+  const o = await makeOrder(1000)
+  const plain = await receive(o.poId, o.poLineId, [{ qty: 250 }])
+  check('a receipt with no packages listed saves', okay(plain), plain.body)
+  if (okay(plain)) {
+    const [pl] = await linesOf(plain.body.data.id)
+    const pp = await stickersOf(pl.id)
+    check('its stickers became numbered rolls', pp.length > 0 && same(rollNos(pl), pp.map((_, i) => i + 1)), [rollNos(pl), pp.length])
+    check('…each sticker linked to its roll', pp.every((p, i) => p.grnRollId === pl.rolls[i]?.id), pp.map((p) => p.grnRollId))
+    check('…and its lot counts them', pl.lot?.rollCount === pp.length && pl.lot?.nextRollNo === pp.length + 1, pl.lot)
+  }
+
+  // Ordered in boxes of 20, received as 2 boxes in two rolls of one box each.
+  const b = await makeOrder(5, { packOf: 20 })
+  const boxed = await receive(b.poId, b.poLineId, [{ qty: 2, rolls: [{ qty: 1, shadeLot: 'B1' }, { qty: 1, shadeLot: 'B2' }] }])
+  check('rolls on a line ordered in boxes save', okay(boxed), boxed.body)
+  if (okay(boxed)) {
+    const [bl] = await linesOf(boxed.body.data.id)
+    const bp = await stickersOf(bl.id)
+    check('the line holds 40 pieces in two packages of 20', Number(bl.acceptedQty) === 40 && same(bl.packQtys.map(Number), [20, 20]), [bl.acceptedQty, bl.packQtys])
+    check('its rolls hold 20 pieces each, like the packages', same(bl.rolls.map((r) => Number(r.qty)), [20, 20]), bl.rolls.map((r) => r.qty))
+    check('two stickers of 20, each its roll', bp.length === 2 && bp.every((p, i) => Number(p.initialQty) === 20 && p.grnRollId === bl.rolls[i]?.id), bp.map((p) => [p.initialQty, p.grnRollId]))
+  }
+}
+
 async function deleteSection() {
   const { g } = await threeRollReceipt()
   if (!okay(g)) return check('delete: the receipt saves', false, g.body)
@@ -281,6 +331,7 @@ async function main() {
   const sections: Array<[string, () => Promise<void>]> = [
     ['key', keySection], ['save', saveSection], ['sum', sumSection], ['edit', editSection],
     ['split', splitSection], ['old', oldSection], ['untracked', untrackedSection], ['delete', deleteSection],
+    ['stickers', stickersSection],
   ]
   for (const [name, fn] of sections) {
     if (!runs(name)) continue

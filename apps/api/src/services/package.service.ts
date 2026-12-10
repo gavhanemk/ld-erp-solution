@@ -527,6 +527,8 @@ export async function createPackages(
      * labelled already — nothing to print.
      */
     barcodesEach?: Array<string | null>
+    /** The purchase roll each package is, in the order of `qtys` (10 Dec 2026). Not a label: it still prints. */
+    rollIdsEach?: Array<string | null>
     parentId?: string | null
     userId: string | null
     /** Skip the loose check: a split re-labels stock that is already in a package. */
@@ -570,6 +572,7 @@ export async function createPackages(
   for (const [i, q] of qtys.entries()) {
     const note = input.notesEach?.[i]?.trim() || input.notes || null
     const barcode = input.barcodesEach?.[i]?.trim() || null
+    const grnRollId = input.rollIdsEach?.[i] ?? null
     const code = await nextPackageCode(tx)
     const pkg = await tx.stockPackage.create({
       data: {
@@ -596,6 +599,7 @@ export async function createPackages(
         createdById: input.userId,
         // Its own barcode is already on it: labelled, nothing to print.
         ...(barcode ? { barcode, printCount: 1, lastPrintedAt: new Date() } : {}),
+        ...(grnRollId ? { grnRollId } : {}),
       },
     })
     await recordPackageMove(tx, {
