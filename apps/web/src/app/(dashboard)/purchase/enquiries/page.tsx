@@ -145,7 +145,7 @@ interface EnquiryColumn {
 const ENQUIRY_COLUMNS: EnquiryColumn[] = [
   { key: 'number', label: 'Purchase Enquiry No', locked: true, wrapHead: true, cellClass: 'whitespace-nowrap' },
   { key: 'location', label: 'Location', cellClass: 'text-muted-foreground max-w-[9rem] truncate text-xs' },
-  { key: 'date', label: 'Purchase Enquiry Date', wrapHead: true, cellClass: 'whitespace-nowrap text-xs' },
+  { key: 'date', label: 'Enquiry Date', wrapHead: true, cellClass: 'whitespace-nowrap text-xs' },
   { key: 'neededBy', label: 'Needed by', wrapHead: true, cellClass: 'whitespace-nowrap text-xs' },
   { key: 'reference', label: 'Reference', cellClass: 'whitespace-nowrap' },
   { key: 'items', label: 'Items', numeric: true, cellClass: 'text-xs tabular-nums' },
@@ -666,7 +666,7 @@ export default function PurchaseEnquiriesPage() {
                       </div>
                     </div>
                     <div className="text-muted-foreground mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-                      <span>Purchase Enquiry Date</span>
+                      <span>Enquiry Date</span>
                       <span className="text-foreground">{formatDate(e.enquiryDate)}</span>
                       {e.best && (
                         <>
