@@ -2905,8 +2905,9 @@ function QcBadge({ grn, onCheck }: { grn: Receipt; onCheck: (grnId: string) => v
   let cls = r?.cls ?? 'badge-neutral'
   if (qc.rejectedQty > 0 && held <= 0) {
     if (used > 0 && returned <= 0) {
-      label = qc.result === 'FAIL' ? 'QC rejects used' : 'QC passed · rejects used'
-      cls = 'badge-success'
+      // Not "passed": the check rejected them and a person used them anyway (owner, 10 Dec 2026).
+      label = 'QC rejects used'
+      cls = 'badge-neutral'
     } else if (returned > 0 && used <= 0) {
       label = 'QC rejects returned'
       cls = 'badge-neutral'
