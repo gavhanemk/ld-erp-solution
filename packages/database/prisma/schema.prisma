@@ -3291,7 +3291,42 @@ model GRNLine {
   brandId String?
   brand   Brand?  @relation("GrnLineBrand", fields: [brandId], references: [id], onDelete: Restrict)
 
+  /// Its material lot as a lot record (10 Dec 2026): holds the next roll number.
+  /// Null on a receipt from before rolls, until its packages are changed.
+  lotId String?
+  lot   Lot?    @relation(fields: [lotId], references: [id], onDelete: SetNull)
+  /// Each package listed on the receipt, numbered inside its lot.
+  rolls GRNRoll[]
+
+  @@index([lotId])
   @@map("grn_lines")
+}
+
+/// One roll or package of a purchase receipt line (10 Dec 2026): its number
+/// inside the material lot (never reused), the key made from the two
+/// (P015-G042-L001-01-03-26-27), and what the store keeper noted about it.
+/// `packQtys` / `packNotes` on the line are written from these.
+model GRNRoll {
+  id        String   @id @default(cuid())
+  lineId    String
+  line      GRNLine  @relation(fields: [lineId], references: [id], onDelete: Cascade)
+  rollNo    Int
+  rollKey   String
+  qty       Decimal  @db.Decimal(10, 3)
+  designNo  String?
+  /// The supplier's dye / shade lot: rolls of different shade lots are not cut together.
+  shadeLot  String?
+  note      String?
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  /// Its stickers: the roll's own, and the pieces split from it.
+  packages StockPackage[]
+
+  @@index([lineId])
+  @@index([rollKey])
+  @@map("grn_rolls")
 }
 
 /// What the lot renumbering of 5 Dec 2026 changed (migration
@@ -6115,6 +6150,8 @@ model Lot {
   createdById String?
 
   customerGrnLines CustomerGRNLine[]
+  /// A purchase receipt's lines in this lot (sourceType 'GRN', 10 Dec 2026).
+  grnLines         GRNLine[]
 
   @@index([sourceType, sourceId])
   @@index([itemId])
@@ -7675,6 +7712,9 @@ model StockPackage {
   printCount      Int            @default(0)
   lastPrintedAt   DateTime?
   grnLineId       String?
+  /// The purchase roll it is (10 Dec 2026), or a piece of after a split.
+  grnRollId       String?
+  grnRoll         GRNRoll?       @relation(fields: [grnRollId], references: [id], onDelete: SetNull)
   /// The line of the document it was labelled from, where that is not a GRN
   /// line: an opening stock line. Tells which line's stock is on stickers.
   sourceLineId    String?
@@ -7702,6 +7742,7 @@ model StockPackage {
   @@index([parentId])
   @@index([mergedIntoId])
   @@index([sourceLineId])
+  @@index([grnRollId])
   @@index([warehouseId, rack])
   @@map("stock_packages")
 }

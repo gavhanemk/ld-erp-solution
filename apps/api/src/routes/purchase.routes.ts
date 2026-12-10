@@ -86,6 +86,7 @@ import {
 } from '../schemas/bill.schemas'
 import { createPaymentSchema } from '../schemas/payment.schemas'
 import { autoStickers, packDefaults, repackGrnStickers, stickersNote, trimGrnStickers, withdrawStickers } from '../services/stickers.service'
+import { dropLooseGrnLots, rollNote, saveGrnRolls, type LineRolls, type RollInput } from '../services/purchaseRolls.service'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits, packLines, packQtyOf, stockRateOf, toStock } from '../services/unitQuantity.service'
 import { assertNoVariantParents } from '../lib/variants'
 import { EXPENSE_BILL, GOODS_BILL } from '../lib/billKind'
@@ -3236,8 +3237,40 @@ interface GrnLineInput {
   packUnit?: string | null
   packQtys?: number[]
   packNotes?: string[]
+  /** Each package as a roll (10 Dec 2026); when sent, it decides packQtys / packNotes. */
+  rolls?: RollInput[]
   /** Why this line brought more than the order still needed (optional). */
   overReason?: string | null
+}
+
+/**
+ * The rolls to write for a receipt's lines (10 Dec 2026), each matched to its
+ * saved line. A line kept from before that has no rolls and whose packages
+ * are as they were gets `null`: an older receipt corrected for its paperwork
+ * is not given rolls.
+ */
+async function rollsOfLines(
+  tx: Prisma.TransactionClient,
+  grnId: string,
+  rows: Array<{
+    p: { poLine: { id: string; itemId: string }; warehouseId: string; batchNumber: string | null; accepted: number; packQtys: number[]; packNotes: string[]; rolls: RollInput[] }
+    old: { id: string; packQtys: Array<Prisma.Decimal | number>; packNotes: string[] } | null
+  }>
+): Promise<LineRolls[]> {
+  const lines = await tx.gRNLine.findMany({
+    where: { grnId },
+    select: { id: true, poLineId: true, warehouseId: true, _count: { select: { rolls: true } } },
+  })
+  return rows.flatMap(({ p, old }) => {
+    const line = lines.find((l) => l.id === old?.id) ?? lines.find((l) => l.poLineId === p.poLine.id && l.warehouseId === p.warehouseId)
+    if (!line) return []
+    const asBefore =
+      !!old &&
+      line._count.rolls === 0 &&
+      old.packQtys.map((q) => round3(Number(q))).join(',') === p.packQtys.join(',') &&
+      (old.packNotes ?? []).join('') === p.packNotes.join('')
+    return [{ lineId: line.id, itemId: p.poLine.itemId, lotNumber: p.batchNumber, accepted: p.accepted, rolls: asBefore ? null : p.rolls }]
+  })
 }
 
 /**
@@ -3262,7 +3295,9 @@ function prepareGrnLines(
   poLines: Map<string, BookablePoLine>,
   lines: GrnLineInput[],
   /** Set when correcting a receipt: its id and what it received on each order line before. */
-  own?: { grnId: string; received: Map<string, number> }
+  own?: { grnId: string; received: Map<string, number> },
+  /** Whether an item is kept in packages ("Track by package"); only those keep rolls and package sizes. */
+  tracked: (itemId: string) => boolean = () => true
 ) {
   const receivedHere = new Map<string, number>()
   for (const line of lines) {
@@ -3319,9 +3354,20 @@ function prepareGrnLines(
     const accepted = received
     const ordered = Number(poLine.qty)
 
-    const packQtys = (line.packQtys ?? []).map(round3)
+    /*
+     * Each package is a roll (10 Dec 2026): the rolls sent, or for an older
+     * client the sizes and notes it sent. The line's package sizes and notes
+     * are written from them, so stickers, the print and the history read the
+     * receipt as before. An item not kept in packages keeps neither.
+     */
+    const rolls: RollInput[] = !tracked(poLine.itemId)
+      ? []
+      : line.rolls?.length
+        ? line.rolls
+        : (line.packQtys ?? []).map((qty, i) => ({ qty, note: line.packNotes?.[i] ?? null }))
+    const packQtys = rolls.map((r) => round3(r.qty))
     // A note for each package, lined up with its size; none without sizes.
-    const notes = packQtys.map((_, i) => (line.packNotes?.[i] ?? '').trim())
+    const notes = rolls.map((r) => rollNote(r) ?? '')
     return {
       poLine,
       warehouseId: line.warehouseId,
@@ -3332,6 +3378,7 @@ function prepareGrnLines(
       packUnit: packQtys.length && line.packType ? line.packUnit?.trim() || null : null,
       packQtys,
       packNotes: notes.some(Boolean) ? notes : [],
+      rolls,
       overReason: line.overReason?.trim() || null,
       orderedQty: ordered,
       received,
@@ -3715,6 +3762,11 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
             packType: true,
             packUnit: true,
             packQtys: true,
+            // Its rolls with their numbers (10 Dec 2026), so a correction keeps them.
+            rolls: {
+              select: { id: true, rollNo: true, rollKey: true, qty: true, designNo: true, shadeLot: true, note: true },
+              orderBy: { sortOrder: 'asc' },
+            },
           },
         },
       },
@@ -3738,7 +3790,13 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
     }
     res.json({
       success: true,
-      data: { ...grn, po: po && (await withPackDefaults(po)), otherReceived: Object.fromEntries(receivedElsewhere) },
+      data: {
+        ...grn,
+        // A roll already used is shown locked in the grid (filled from step 3b).
+        lines: grn.lines.map((l) => ({ ...l, rolls: l.rolls.map((r) => ({ ...r, locked: null as string | null })) })),
+        po: po && (await withPackDefaults(po)),
+        otherReceived: Object.fromEntries(receivedElsewhere),
+      },
     })
     return
   }
@@ -3808,8 +3866,9 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
     }
 
     const poLines = new Map(po.lines.map((l) => [l.id, l]))
+    const packRule = await packDefaults(po.lines.map((l) => l.itemId))
 
-    const { prepared } = prepareGrnLines(poLines, data.lines)
+    const { prepared } = prepareGrnLines(poLines, data.lines, undefined, (id) => packRule.get(id)?.tracked !== false)
 
     await assertWarehousesUsable(tx, [...new Set(prepared.map((p) => p.warehouseId))])
     await assertGrnSampleStores(tx, prepared)
@@ -3910,6 +3969,9 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
         },
       },
     })
+
+    // Each material's lot record and its numbered rolls (services/purchaseRolls).
+    await saveGrnRolls(tx, created, await rollsOfLines(tx, created.id, prepared.map((p) => ({ p, old: null }))), req.user?.id ?? null)
 
     // Only what was accepted becomes stock. Rejected goods never reach the
     // ledger — they are standing at the gate waiting to go back, and booking
@@ -4072,10 +4134,13 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       ownReceived.set(line.poLineId, round3((ownReceived.get(line.poLineId) ?? 0) + Number(line.receivedQty)))
     }
 
-    const { prepared } = prepareGrnLines(poLines, data.lines, {
-      grnId: before.id,
-      received: ownReceived,
-    })
+    const packRule = await packDefaults(po.lines.map((l) => l.itemId))
+    const { prepared } = prepareGrnLines(
+      poLines,
+      data.lines,
+      { grnId: before.id, received: ownReceived },
+      (id) => packRule.get(id)?.tracked !== false
+    )
 
     // Cutting a line down takes stock back out: only what of it has not
     // already been issued or sent on can come back.
@@ -4248,6 +4313,8 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
     }
 
     const goneIds = before.lines.filter((l) => !matchedOldIds.has(l.id)).map((l) => l.id)
+    // Their lot records go too, once no line is in them.
+    const goneLots = before.lines.filter((l) => !matchedOldIds.has(l.id)).map((l) => l.lotId as string)
     if (goneIds.length) await tx.gRNLine.deleteMany({ where: { id: { in: goneIds } } })
 
     // Lines packed differently now: their stickers are made again below.
@@ -4349,6 +4416,11 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
         },
       },
     })
+
+    // Lot records and rolls (services/purchaseRolls). An old line whose packages
+    // are as they were keeps none; a line taken off takes its lot with it.
+    await saveGrnRolls(tx, before, await rollsOfLines(tx, before.id, pairs.map(({ prepared: p, old }) => ({ p, old }))), req.user?.id ?? null)
+    await dropLooseGrnLots(tx, goneLots)
 
     for (const p of prepared) {
       if (p.accepted <= 0) continue
@@ -4471,6 +4543,8 @@ router.delete('/grn/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
 
     try {
       await tx.gRN.delete({ where: { id: grn.id } })
+      // Its rolls went with its lines; its lot records go too.
+      await dropLooseGrnLots(tx, grn.lines.map((l) => l.lotId as string))
       // The newest receipt gives its number back (27 Nov 2026; lib/numberSeries).
       await releaseDocumentNumber(tx, 'GRN', grn.grnNumber)
     } catch (err) {
