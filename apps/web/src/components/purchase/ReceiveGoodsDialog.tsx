@@ -55,8 +55,8 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
 import { StepInput } from '@/components/ui/StepInput'
-import { parseSizes, splitEvenly } from '@/components/packages/packageTypes'
-import { LotLineCard, emptyRoll, resizeRolls, type LotRoll } from '@/components/inventory/CustomerLotConfig'
+import { parseSizes } from '@/components/packages/packageTypes'
+import { LotLineCard, MAX_PACKS, emptyRoll, splitEvenly as splitLot, type LotRoll } from '@/components/inventory/CustomerLotConfig'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import {
   defaultStoreFor,
@@ -238,13 +238,24 @@ const inPacks = (line: OrderLine, pcs: number) =>
  * Pieces and cartons split whole: 10 in 3 packages is 3, 3 and 4.
  */
 function rowsOf(a: Alloc, places = 3): LotRoll[] {
-  const n = Math.max(0, Math.floor(num(a.packs)))
+  const n = Math.min(Math.max(0, Math.floor(num(a.packs))), MAX_PACKS)
   if (!n) return []
   const kept = a.rows ?? []
   const rows = kept.length >= n ? kept.slice(0, n) : [...kept, ...Array.from({ length: n - kept.length }, () => emptyRoll())]
   if (a.handTyped) return rows
-  const each = splitEvenly(num(a.received), n, places)
-  return rows.map((r, i) => (r.locked ? r : { ...r, meters: each[i] != null ? String(each[i]) : '' }))
+  return evenRows(rows, num(a.received), places)
+}
+
+/**
+ * What arrived shared evenly over the rows, the way the card's own "Split
+ * received evenly" shares it (one rule, so pressing it changes nothing): a
+ * roll already used keeps its size and the others share the rest.
+ */
+function evenRows(rows: LotRoll[], received: number, places: number): LotRoll[] {
+  const lockedTotal = round3(rows.filter((r) => r.locked).reduce((t, r) => t + num(r.meters), 0))
+  const each = splitLot(received - lockedTotal, rows.filter((r) => !r.locked).length, places)
+  let j = 0
+  return rows.map((r) => (r.locked ? r : { ...r, meters: each[j++] ?? '' }))
 }
 
 function packQtysOf(a: Alloc, places = 3): number[] {
@@ -331,8 +342,20 @@ function PackedAs({
     typeName(type)
   const unitChoices = units.some((u) => u.name === packUnit) ? units.map((u) => u.name) : [packUnit, ...units.map((u) => u.name)]
   const pickUnit = (name: string) => onChange({ packUnit: name, packType: packTypeOfUnit(name) })
-  // The count sets the Lot Configuration's rows; what was typed in them stays.
-  const setCount = (v: string) => onChange({ packs: v, rows: resizeRolls({ packUomId: '', lotNumber: '', rolls: alloc.rows ?? [] }, Math.floor(num(v))) })
+  /*
+   * The count sets how many of the Lot Configuration's rows show; the rows
+   * themselves are only ever added to, so retyping the count (3, backspace,
+   * 3) loses nothing — not a typed size, nor a correction's roll numbers.
+   * At most MAX_PACKS, as on Job Work In.
+   */
+  const setCount = (v: string) => {
+    const n = Math.min(Math.max(0, Math.floor(num(v))), MAX_PACKS)
+    const stored = alloc.rows ?? []
+    onChange({
+      packs: num(v) > MAX_PACKS ? String(MAX_PACKS) : v,
+      rows: n > stored.length ? [...stored, ...Array.from({ length: n - stored.length }, () => emptyRoll())] : stored,
+    })
+  }
 
   return (
     <div>
@@ -341,6 +364,7 @@ function PackedAs({
           className="form-input h-9 w-14 shrink-0 text-right"
           value={alloc.packs ?? ''}
           onValueChange={setCount}
+          max={MAX_PACKS}
           disabled={disabled}
           placeholder="—"
           aria-label={`How many packages of ${line.item.name}${row > 1 ? `, row ${row}` : ''}`}
@@ -2939,10 +2963,15 @@ export function ReceiveGoodsDialog({
                         lot={{ packUomId: '', lotNumber: c.lot ?? '', rolls: c.rows }}
                         onChange={(patch) => {
                           const next = patch.rolls ?? c.rows
-                          // Sizes that are still the even split keep following what arrived.
-                          const even = splitEvenly(num(c.alloc.received), next.length, c.places)
-                          const handTyped = next.some((r, i) => !r.locked && r.meters !== (even[i] != null ? String(even[i]) : ''))
-                          setAlloc(c.lineId, c.alloc.key, { rows: next, handTyped })
+                          /*
+                           * Sizes that are still the even split keep following what
+                           * arrived; a correction's saved sizes never do. Rows past
+                           * the count are kept, so a count raised again finds them.
+                           */
+                          const even = evenRows(next, num(c.alloc.received), c.places)
+                          const saved = c.rows.some((r) => r.rollNo)
+                          const handTyped = saved || next.some((r, i) => r.meters !== even[i].meters)
+                          setAlloc(c.lineId, c.alloc.key, { rows: [...next, ...(c.alloc.rows ?? []).slice(next.length)], handTyped })
                         }}
                         columns={ROLL_COLUMNS}
                         keyOf={c.keyOf}
@@ -2950,7 +2979,14 @@ export function ReceiveGoodsDialog({
                         emptyText="Stickers by the item's own rule; numbered when saved."
                         toolbar={
                           c.rows.length > 0 && (
-                            <button type="button" className="text-primary text-xs font-medium hover:underline" onClick={() => setPasteFor(pasteFor === c.alloc.key ? null : c.alloc.key)}>
+                            <button
+                              type="button"
+                              className="text-primary text-xs font-medium hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline"
+                              onClick={() => setPasteFor(pasteFor === c.alloc.key ? null : c.alloc.key)}
+                              // A list pasted over a used roll would change its size, which is refused on saving.
+                              disabled={c.rows.some((r) => r.locked)}
+                              title={c.rows.some((r) => r.locked) ? 'A used roll is on this line: change the other rows one by one.' : undefined}
+                            >
                               {pasteFor === c.alloc.key ? 'Close' : 'Paste a packing list'}
                             </button>
                           )

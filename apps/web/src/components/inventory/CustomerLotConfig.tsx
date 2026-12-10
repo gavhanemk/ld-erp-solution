@@ -229,8 +229,11 @@ export function LotLineCard({
 
   const setQty = (k: number, meters: string) => onChange({ rolls: lot.rolls.map((r, i) => (i === k ? { ...r, meters } : r)) })
   const split = () => {
-    const each = splitEvenly(received, n, places)
-    onChange({ rolls: lot.rolls.map((r, i) => ({ ...r, meters: each[i] })) })
+    // A roll already used keeps its size; the rest share what is left (a purchase correction).
+    const lockedTotal = round3(lot.rolls.filter((r) => r.locked).reduce((t, r) => t + num(r.meters), 0))
+    const each = splitEvenly(received - lockedTotal, lot.rolls.filter((r) => !r.locked).length, places)
+    let j = 0
+    onChange({ rolls: lot.rolls.map((r) => (r.locked ? r : { ...r, meters: each[j++] })) })
   }
   /** Enter moves to the next row, as in a sheet, and never sends the form. */
   const nextOnEnter = (k: number, col = 'qty') => (ev: KeyboardEvent<HTMLInputElement>) => {
