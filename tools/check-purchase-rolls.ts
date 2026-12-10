@@ -6,7 +6,7 @@
  *
  *   DATABASE_URL="postgresql://postgres:demo@localhost:5433/lderp_register?schema=ld_erp" \
  *   E2E_EMAIL=... E2E_PASSWORD=... E2E_API=http://localhost:5108/api \
- *   npx tsx ../../tools/check-purchase-rolls.ts [--only=key,save,sum,edit,split,old,untracked,delete,stickers,correct,restick,details,scan,print]
+ *   npx tsx ../../tools/check-purchase-rolls.ts [--only=key,save,sum,edit,split,old,untracked,delete,stickers,correct,restick,details,scan,print,trace]
  */
 import { prisma } from '../packages/database/src/index'
 import * as lotNumber from '../apps/api/src/lib/lotNumber'
@@ -465,6 +465,31 @@ async function printSection() {
   check('Goods receipt history lists the rolls under the delivery line', (hl?.rolls ?? []).length === 3 && hl.rolls[1].shadeLot === '4471' && hl.rolls[0].designNo === 'D-12', hl?.rolls)
 }
 
+async function traceSection() {
+  const { g } = await threeRollReceipt()
+  if (!okay(g)) return check('trace: the receipt saves', false, g.body)
+  const [line] = await linesOf(g.body.data.id)
+  const r2 = line.rolls[1]
+  const pk = await prisma.stockPackage.findFirst({ where: { grnRollId: r2.id, status: 'IN_STOCK' } })
+  const byKey = await call('GET', `/trace/search?q=${encodeURIComponent(r2.rollKey)}`)
+  const hit = (byKey.body?.data ?? []).find((h: any) => h.kind === 'PACKAGE')
+  check('Track & Trace finds roll 2 by its key', hit?.id === pk?.id, byKey.body?.data)
+  check('…named by its sticker code, roll and lot', hit?.title === pk?.code && /Roll 2 of 3/.test(hit?.sub ?? '') && (hit?.sub ?? '').includes(line.batchNumber!), hit)
+  const byCode = await call('GET', `/trace/search?q=${pk?.code}`)
+  check('…and by its PK code', (byCode.body?.data ?? []).some((h: any) => h.kind === 'PACKAGE' && h.id === pk?.id), byCode.body?.data)
+  const byLot = await call('GET', `/trace/search?q=${encodeURIComponent(line.batchNumber!)}`)
+  const lotHits = (byLot.body?.data ?? []).filter((h: any) => h.kind === 'PACKAGE')
+  check('searching the lot lists its three rolls', lotHits.length === 3, lotHits.map((h: any) => h.title))
+
+  await call('PATCH', `/purchase/grn/${g.body.data.id}/rolls`, { rolls: [{ id: r2.id, shadeLot: '4479' }] })
+  const tr = await call('GET', `/trace/package/${pk?.id}`)
+  const steps = (tr.body?.data?.steps ?? []) as Array<{ title: string; detail?: string }>
+  check('its timeline starts with the receipt', /^Received on GRN-/.test(steps[0]?.title ?? '') && /Roll 2 of 3/.test(steps[0]?.detail ?? ''), steps[0])
+  check('…then its sticker being made', steps.some((s) => s.title === 'Sticker made'), steps.map((s) => s.title))
+  check('…and the roll details being changed', steps.some((s) => s.title === 'Roll details changed' && /4471 → 4479/.test(s.detail ?? '')), steps.map((s) => [s.title, s.detail]))
+  check('the trace names the roll', tr.body?.data?.roll?.rollNo === 2 && tr.body?.data?.roll?.shadeLot === '4479', tr.body?.data?.roll)
+}
+
 async function deleteSection() {
   const { g } = await threeRollReceipt()
   if (!okay(g)) return check('delete: the receipt saves', false, g.body)
@@ -489,7 +514,7 @@ async function main() {
   const sections: Array<[string, () => Promise<void>]> = [
     ['key', keySection], ['save', saveSection], ['sum', sumSection], ['edit', editSection],
     ['split', splitSection], ['old', oldSection], ['untracked', untrackedSection], ['delete', deleteSection],
-    ['stickers', stickersSection], ['correct', correctSection], ['restick', restickSection], ['details', detailsSection], ['scan', scanSection], ['print', printSection],
+    ['stickers', stickersSection], ['correct', correctSection], ['restick', restickSection], ['details', detailsSection], ['scan', scanSection], ['print', printSection], ['trace', traceSection],
   ]
   for (const [name, fn] of sections) {
     if (!runs(name)) continue

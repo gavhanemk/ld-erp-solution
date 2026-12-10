@@ -2,20 +2,22 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { AlertCircle, ArrowLeft, ClipboardList, Factory, History, Loader2, Palette, ScanLine, Shirt, User } from 'lucide-react'
+import { AlertCircle, ArrowLeft, ClipboardList, Factory, History, Loader2, Package, Palette, ScanLine, Shirt, User } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { Scanner } from '@/components/packages/Scanner'
 import { looksLikeGarment } from '@/components/packages/GarmentCard'
 import { GarmentTrace, type GarmentStory } from '@/components/trace/GarmentTrace'
 import { OrderTrace, type OrderStory } from '@/components/trace/OrderTrace'
 import { CustomerTrace, StyleTrace, type CustomerStory, type StyleStory } from '@/components/trace/PartyTrace'
+import { PackageTrace, type PackageStory } from '@/components/trace/PackageTrace'
 import { hitTarget, useAfterPrint, type Hit, type Target } from '@/components/trace/traceTypes'
 import { FILTER_KEYS, FilterBar, PieceResults, type FilterOptions, type Filters } from '@/components/trace/TraceFilters'
 
-const KINDS = ['g', 'so', 'mo', 'c', 's'] as const
+const KINDS = ['g', 'so', 'mo', 'c', 's', 'p'] as const
 
 const HIT: Record<Hit['kind'], { label: string; icon: React.ElementType }> = {
   GARMENT: { label: 'Garment', icon: Shirt },
+  PACKAGE: { label: 'Sticker / roll', icon: Package },
   SO: { label: 'Order', icon: ClipboardList },
   MO: { label: 'Manufacturing order', icon: Factory },
   CUSTOMER: { label: 'Customer', icon: User },
@@ -27,6 +29,7 @@ type Loaded =
   | { kind: 'so' | 'mo'; body: OrderStory }
   | { kind: 'c'; body: CustomerStory }
   | { kind: 's'; body: StyleStory }
+  | { kind: 'p'; body: PackageStory }
 
 interface Recent {
   target: Target
@@ -43,7 +46,9 @@ const urlOf = (t: Target) =>
         ? `/trace/order/MO/${t.id}`
         : t.kind === 'c'
           ? `/trace/customer/${t.id}`
-          : `/trace/style/${t.id}`
+          : t.kind === 'p'
+            ? `/trace/package/${t.id}`
+            : `/trace/style/${t.id}`
 
 /** What a lookup is called in the recent list. */
 function summary(l: Loaded): { title: string; sub: string } {
@@ -60,6 +65,8 @@ function summary(l: Loaded): { title: string; sub: string } {
       return { title: l.body.customer.name, sub: `${l.body.figures.orders} orders` }
     case 's':
       return { title: l.body.style.code, sub: l.body.style.name }
+    case 'p':
+      return { title: l.body.package.code, sub: [l.body.package.item.name, l.body.roll ? `Roll ${l.body.roll.rollNo}` : null].filter(Boolean).join(' · ') }
   }
 }
 
@@ -292,7 +299,7 @@ function TraceScreen() {
           autoFocus={!target}
           clearOnCode={false}
           searchBox
-          placeholder={filtering ? 'Type to narrow the list: a tag, lot, challan, order or colour' : 'Scan a tag, or type a code, order, PO, challan, customer or style'}
+          placeholder={filtering ? 'Type to narrow the list: a tag, lot, challan, order or colour' : 'Scan a tag or sticker, or type a code, roll key, lot, order, PO, challan, customer or style'}
           onType={(t) => {
             setTyped(t)
             setResults(null)
@@ -351,6 +358,7 @@ function TraceScreen() {
           {(loaded.kind === 'so' || loaded.kind === 'mo') && <OrderTrace o={loaded.body} open={open} />}
           {loaded.kind === 'c' && <CustomerTrace c={loaded.body} open={open} />}
           {loaded.kind === 's' && <StyleTrace s={loaded.body} open={open} />}
+          {loaded.kind === 'p' && <PackageTrace p={loaded.body} open={open} />}
         </>
       )}
 
@@ -377,7 +385,7 @@ function TraceScreen() {
               </div>
               <div className="grid gap-1 p-1 sm:grid-cols-2">
                 {recent.map((r) => {
-                  const k = HIT[r.target.kind === 'g' ? 'GARMENT' : r.target.kind === 'so' ? 'SO' : r.target.kind === 'mo' ? 'MO' : r.target.kind === 'c' ? 'CUSTOMER' : 'STYLE']
+                  const k = HIT[r.target.kind === 'g' ? 'GARMENT' : r.target.kind === 'so' ? 'SO' : r.target.kind === 'mo' ? 'MO' : r.target.kind === 'c' ? 'CUSTOMER' : r.target.kind === 'p' ? 'PACKAGE' : 'STYLE']
                   return (
                     <button key={`${r.target.kind}-${r.target.id}`} type="button" onClick={() => open(r.target)} className="flex items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-secondary">
                       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">

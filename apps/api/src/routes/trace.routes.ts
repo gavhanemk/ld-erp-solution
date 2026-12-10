@@ -4,7 +4,7 @@ import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { requirePermission } from '../middleware/auth'
 import { normaliseGarmentCode } from '../services/garment.service'
-import { customerTrace, filterOptions, findPieces, garmentTrace, orderTrace, search, styleTrace } from '../services/trace.service'
+import { customerTrace, filterOptions, findPieces, garmentTrace, orderTrace, packageTrace, search, styleTrace } from '../services/trace.service'
 import { garmentDetail } from './garments.routes'
 
 /*
@@ -63,6 +63,11 @@ router.get('/order/:kind/:id', requirePermission(MODULE, 'view'), async (req, re
 
 router.get('/customer/:id', requirePermission(MODULE, 'view'), async (req, res) => {
   res.json({ success: true, data: await customerTrace(req.params.id) })
+})
+
+/** One sticker or roll (10 Dec 2026): where it came in, every move, its roll's details. */
+router.get('/package/:id', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await packageTrace(req.params.id) })
 })
 
 router.get('/style/:id', requirePermission(MODULE, 'view'), async (req, res) => {
