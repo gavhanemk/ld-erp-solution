@@ -10,6 +10,7 @@ import { prisma } from '@ld-erp/database'
 import { fitsPlaces, placesMessage, priceDocument, qtyPlaces, type ChargeGstMode, type GstSplit, type TaxByRate } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
 import { billedByPoLine, receivedByPoLine, syncOrderFromReceipts } from '../services/purchaseOrderSync.service'
+import { rememberVehicle, vehicleKeyOf } from '../services/supplierVehicles.service'
 import { purchaseOrderHistory } from '../services/purchaseHistory.service'
 import {
   cancelOwnShortageNote,
@@ -3826,6 +3827,9 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
     )
     prepared.forEach((p, i) => (p.batchNumber = lots[i]))
 
+    // The vehicle it came on, kept for this supplier and offered next time (owner, 10 Dec 2026).
+    await rememberVehicle(tx, po.supplierId, data.vehicleNo, req.user?.id ?? null)
+
     /*
      * The address this delivery's own paperwork is checked against.
      *
@@ -4291,6 +4295,11 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       if ((old.batchNumber ?? null) !== p.batchNumber) {
         await tx.stockPackage.updateMany({ where: { grnLineId: old.id, status: { not: 'VOID' } }, data: { lotNo: p.batchNumber } })
       }
+    }
+
+    // A vehicle number corrected to another vehicle: that one is kept for the supplier too.
+    if (data.vehicleNo && vehicleKeyOf(data.vehicleNo) !== vehicleKeyOf(before.vehicleNo ?? '')) {
+      await rememberVehicle(tx, po.supplierId, data.vehicleNo, req.user?.id ?? null)
     }
 
     await tx.gRN.update({
