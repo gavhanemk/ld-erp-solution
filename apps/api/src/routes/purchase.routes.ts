@@ -3447,9 +3447,46 @@ router.get('/grn', requirePermission(MODULE, 'view'), async (req, res) => {
     ]
   }
 
+  /*
+   * `unbilled=1`: only receipts with something still to bill — the list Book
+   * a Supplier Bill picks from (owner, 10 Dec 2026). Paging all receipts and
+   * dropping the billed ones on the screen lost every older unbilled delivery
+   * past the hundredth. "Still to bill" is a sum over bill lines, which a
+   * where clause cannot say, so a light first read picks the ids with
+   * billingStateOf — the same sum each row shows — and the page is read in full.
+   */
+  const unbilled = req.query.unbilled === '1' || req.query.unbilled === 'true'
+  if (unbilled && !status) where.status = { not: 'CANCELLED' }
+  const orderBy: Prisma.GRNOrderByWithRelationInput[] = [{ grnDate: 'desc' }, { createdAt: 'desc' }]
+  let pageWhere: Prisma.GRNWhereInput = where
+  let skip = (page - 1) * limit
+  let unbilledTotal: number | null = null
+  if (unbilled) {
+    const light = await prisma.gRN.findMany({
+      where,
+      select: {
+        id: true,
+        lines: {
+          select: {
+            acceptedQty: true,
+            receivedQty: true,
+            unitRate: true,
+            uomFactor: true,
+            billLines: grnInclude.lines.include.billLines,
+          },
+        },
+      },
+      orderBy,
+    })
+    const ids = light.filter((g) => billingStateOf(g).pendingQty > 0).map((g) => g.id)
+    unbilledTotal = ids.length
+    pageWhere = { id: { in: ids.slice(skip, skip + limit) } }
+    skip = 0
+  }
+
   const [rows, total] = await Promise.all([
     prisma.gRN.findMany({
-      where,
+      where: pageWhere,
       include: {
         ...grnInclude,
         // For the QC badge and action on each row — the list only needs to
@@ -3458,11 +3495,11 @@ router.get('/grn', requirePermission(MODULE, 'view'), async (req, res) => {
           select: { id: true, result: true, inspectionDate: true, checklistData: true },
         },
       },
-      orderBy: [{ grnDate: 'desc' }, { createdAt: 'desc' }],
-      skip: (page - 1) * limit,
+      orderBy,
+      skip,
       take: limit,
     }),
-    prisma.gRN.count({ where }),
+    unbilledTotal ?? prisma.gRN.count({ where }),
   ])
 
   res.json({

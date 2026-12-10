@@ -628,7 +628,6 @@ export function PurchaseBillDialog({
    * clerk had just cleared.
    */
   const [filterPo, setFilterPo] = useState('')
-  const [filterChallan, setFilterChallan] = useState('')
   const [filterBill, setFilterBill] = useState('')
   const [filterGrn, setFilterGrn] = useState('')
   /*
@@ -691,7 +690,6 @@ export function PurchaseBillDialog({
     setPayNow(Boolean(cash) && !record)
     setRateVarianceReason('')
     setFilterPo('')
-    setFilterChallan('')
     setFilterBill('')
     setFilterGrn('')
     setShowAllReceipts(false)
@@ -1008,7 +1006,9 @@ export function PurchaseBillDialog({
     setLoadingReceipts(true)
     api
       .get<Paginated<GrnOption>>(
-        `/purchase/grn?limit=100${supplierId ? `&supplierId=${supplierId}` : ''}`
+        // unbilled=1: the server keeps only receipts with something left to bill,
+        // so older unbilled deliveries are not pushed out by billed ones.
+        `/purchase/grn?limit=100&unbilled=1${supplierId ? `&supplierId=${supplierId}` : ''}`
       )
       .then((r) => {
         if (cancelled) return
@@ -1040,14 +1040,11 @@ export function PurchaseBillDialog({
    */
   useEffect(() => {
     if (filterPo && !grns.some((g) => g.po?.id === filterPo)) setFilterPo('')
-    if (filterChallan && !grns.some((g) => (g.challanNo ?? '') === filterChallan)) {
-      setFilterChallan('')
-    }
     if (filterBill && !grns.some((g) => (g.supplierInvoiceNo ?? '') === filterBill)) {
       setFilterBill('')
     }
     if (filterGrn && !grns.some((g) => g.id === filterGrn)) setFilterGrn('')
-  }, [grns, filterPo, filterChallan, filterBill, filterGrn])
+  }, [grns, filterPo, filterBill, filterGrn])
 
   // Escape closes this window only — not the ones behind it.
   useEscape(onClose, open)
@@ -1418,59 +1415,43 @@ export function PurchaseBillDialog({
    * empty the list.
    */
   const matchesPo = (g: GrnOption) => !filterPo || g.po?.id === filterPo
-  const matchesChallan = (g: GrnOption) => !filterChallan || (g.challanNo ?? '') === filterChallan
   const matchesBill = (g: GrnOption) => !filterBill || (g.supplierInvoiceNo ?? '') === filterBill
   const matchesGrn = (g: GrnOption) => !filterGrn || g.id === filterGrn
 
   const poChoices = useMemo(() => {
     const seen = new Map<string, string>()
     for (const g of receiptChoices) {
-      if (!g.po || !matchesChallan(g) || !matchesBill(g) || !matchesGrn(g)) continue
+      if (!g.po || !matchesBill(g) || !matchesGrn(g)) continue
       seen.set(g.po.id, g.po.poNumber)
     }
     return [...seen]
       .map(([id, poNumber]) => ({ id, poNumber }))
       .sort((a, b) => a.poNumber.localeCompare(b.poNumber))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [receiptChoices, filterChallan, filterBill, filterGrn])
-
-  const challanChoices = useMemo(() => {
-    const seen = new Set<string>()
-    for (const g of receiptChoices) {
-      // A receipt with no challan recorded has nothing to offer this box. It
-      // is still in the table below, wearing a dash, so it can be reached.
-      if (!g.challanNo || !matchesPo(g) || !matchesBill(g) || !matchesGrn(g)) continue
-      seen.add(g.challanNo)
-    }
-    return [...seen].sort((a, b) => a.localeCompare(b))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [receiptChoices, filterPo, filterBill, filterGrn])
+  }, [receiptChoices, filterBill, filterGrn])
 
   /** The supplier invoice numbers the gate caught, narrowed like the rest. */
   const billChoices = useMemo(() => {
     const seen = new Set<string>()
     for (const g of receiptChoices) {
-      if (!g.supplierInvoiceNo || !matchesPo(g) || !matchesChallan(g) || !matchesGrn(g)) continue
+      if (!g.supplierInvoiceNo || !matchesPo(g) || !matchesGrn(g)) continue
       seen.add(g.supplierInvoiceNo)
     }
     return [...seen].sort((a, b) => a.localeCompare(b))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [receiptChoices, filterPo, filterChallan, filterGrn])
+  }, [receiptChoices, filterPo, filterGrn])
 
   const grnChoices = useMemo(
-    () => receiptChoices.filter((g) => matchesPo(g) && matchesChallan(g) && matchesBill(g)),
+    () => receiptChoices.filter((g) => matchesPo(g) && matchesBill(g)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [receiptChoices, filterPo, filterChallan, filterBill]
+    [receiptChoices, filterPo, filterBill]
   )
 
   /** The rows the table actually shows — everything all four boxes allow. */
   const visibleReceipts = useMemo(
-    () =>
-      receiptChoices.filter(
-        (g) => matchesPo(g) && matchesChallan(g) && matchesBill(g) && matchesGrn(g)
-      ),
+    () => receiptChoices.filter((g) => matchesPo(g) && matchesBill(g) && matchesGrn(g)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [receiptChoices, filterPo, filterChallan, filterBill, filterGrn]
+    [receiptChoices, filterPo, filterBill, filterGrn]
   )
 
   /*
@@ -1540,9 +1521,7 @@ export function PurchaseBillDialog({
    * bill — that last one matters most: clearing a filter after ticking
    * something must not take what is on the bill off the screen.
    */
-  const anyReceiptFilter = Boolean(
-    supplierId || filterPo || filterChallan || filterBill || filterGrn
-  )
+  const anyReceiptFilter = Boolean(supplierId || filterPo || filterBill || filterGrn)
   const receiptsOpen = anyReceiptFilter || showAllReceipts || billedReceipts.length > 0
 
   /**
@@ -1564,58 +1543,61 @@ export function PurchaseBillDialog({
     }
   }
 
-  /**
-   * Picking a challan.
-   *
-   * The challan is the one number on the supplier's invoice that names a
-   * delivery, so choosing one is as close to "this is the delivery I am
-   * billing" as the clerk can get — and the receipts under it are ticked for
-   * them rather than left as a second step they can forget. The order narrows
-   * with it when the challan only ever came against one, which is the normal
-   * case.
+  /*
+   * Supplier Bill No and Receipt no. only filter (owner, 10 Dec 2026). They
+   * used to tick the receipts under them and fill PO No and the old challan
+   * box behind themselves, so "All receipts" took the receipt away but left
+   * those filters on, and receipts were ticked nobody had chosen. Now each box
+   * sets itself and nothing else, and only the checkboxes put a delivery on
+   * the bill. Each box's list is still narrowed by the others.
    */
-  const chooseChallan = (no: string) => {
-    setFilterChallan(no)
-    setFilterGrn('')
-    if (!no) return
-    const under = receiptChoices.filter((g) => (g.challanNo ?? '') === no)
-    const orders = new Set(under.map((g) => g.po?.id).filter(Boolean) as string[])
-    if (orders.size === 1) setFilterPo([...orders][0])
-    void pullMany(under)
-  }
-
-  /**
-   * Picking the supplier's own invoice number.
-   *
-   * The same move as the challan, from the other number printed on the same
-   * sheet. Whichever of the two the clerk reads first, they end up on the
-   * same deliveries.
-   */
+  // Choosing "All …" shows the whole list at once; it never folds it away again.
   const chooseBill = (no: string) => {
     setFilterBill(no)
-    setFilterGrn('')
-    if (!no) return
-    const under = receiptChoices.filter((g) => (g.supplierInvoiceNo ?? '') === no)
-    const orders = new Set(under.map((g) => g.po?.id).filter(Boolean) as string[])
-    if (orders.size === 1) setFilterPo([...orders][0])
-    const challans = new Set(under.map((g) => g.challanNo).filter(Boolean) as string[])
-    if (challans.size === 1) setFilterChallan([...challans][0])
-    void pullMany(under)
+    if (!no) setShowAllReceipts(true)
+  }
+  const chooseGrn = (id: string) => {
+    setFilterGrn(id)
+    if (!id) setShowAllReceipts(true)
   }
 
   /**
-   * Picking a receipt number, for whoever is working from our side of the
-   * paperwork. Its challan and its order fill themselves in behind it.
+   * Clear filters: PO No, Receipt no. and Supplier Bill No back to all, and
+   * the supplier too while nothing is ticked, then the whole list shown. With
+   * deliveries ticked the supplier stays — it is the bill's own supplier and
+   * the ticked deliveries are theirs (chooseSupplier refuses to change it).
    */
-  const chooseGrn = (id: string) => {
-    setFilterGrn(id)
-    if (!id) return
-    const g = receiptChoices.find((r) => r.id === id)
-    if (!g) return
-    if (g.po?.id) setFilterPo(g.po.id)
-    if (g.challanNo) setFilterChallan(g.challanNo)
-    if (g.supplierInvoiceNo) setFilterBill(g.supplierInvoiceNo)
-    void pullMany([g])
+  const clearFilters = () => {
+    setFilterPo('')
+    setFilterBill('')
+    setFilterGrn('')
+    if (billedReceipts.length === 0 && supplierId) chooseSupplier('')
+    setShowAllReceipts(true)
+  }
+
+  /*
+   * Select all, in the table's heading: ticks every delivery the filters
+   * leave on screen, or unticks them all when they are all ticked. Only a
+   * click does it — no filter ever ticks anything. One bill is one supplier's,
+   * so with deliveries of several suppliers on screen it says so instead.
+   */
+  const visibleOn = visibleReceipts.filter((g) => billedSet.has(g.grnNumber)).length
+  const allVisibleOn = visibleReceipts.length > 0 && visibleOn === visibleReceipts.length
+  const selectAll = () => {
+    if (pulling || visibleReceipts.length === 0) return
+    if (allVisibleOn) {
+      for (const g of visibleReceipts) dropReceipt(g.grnNumber)
+      return
+    }
+    const owners = new Set(visibleReceipts.map((g) => g.po?.supplier?.id).filter(Boolean))
+    if (owners.size > 1) {
+      setError(
+        `These ${visibleReceipts.length} deliveries are from ${owners.size} suppliers, and one bill is one supplier's. Pick the Supplier Name first, then Select all.`
+      )
+      return
+    }
+    setError(null)
+    void pullMany(visibleReceipts)
   }
 
   /**
@@ -1651,10 +1633,10 @@ export function PurchaseBillDialog({
     setSupplierId(id)
     // Everything below it was picked out of the other supplier's paperwork.
     setFilterPo('')
-    setFilterChallan('')
     setFilterBill('')
     setFilterGrn('')
-    setShowAllReceipts(false)
+    // "All suppliers" shows every waiting delivery rather than folding the list.
+    setShowAllReceipts(!id)
   }
 
   /**
@@ -1665,12 +1647,8 @@ export function PurchaseBillDialog({
    */
   const choosePo = (id: string) => {
     setFilterPo(id)
-    // Whatever was chosen below it may not belong to this order any more.
-    setFilterChallan((prev) =>
-      prev && receiptChoices.some((g) => g.po?.id === id && (g.challanNo ?? '') === prev)
-        ? prev
-        : ''
-    )
+    if (!id) setShowAllReceipts(true)
+    // Whatever was chosen beside it may not belong to this order any more.
     setFilterBill((prev) =>
       prev && receiptChoices.some((g) => g.po?.id === id && (g.supplierInvoiceNo ?? '') === prev)
         ? prev
@@ -2563,10 +2541,28 @@ export function PurchaseBillDialog({
                   </p>
                 ) : (
                   <>
-                    <p className="text-muted-foreground mb-2 text-[11px] leading-snug">
-                      One bill can settle several deliveries — tick every one it covers. Each box
-                      below narrows the others.
-                    </p>
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                      <p className="text-muted-foreground text-[11px] leading-snug">
+                        One bill can settle several deliveries — tick every one it covers. The
+                        boxes below only filter the list; they never tick anything.
+                      </p>
+                      {/* Clear filters (owner, 10 Dec 2026): all four boxes back to all — the
+                        supplier only while nothing is ticked — and the full list shown. */}
+                      <button
+                        type="button"
+                        className="btn-secondary h-7 shrink-0 gap-1 px-2.5 text-xs"
+                        onClick={clearFilters}
+                        disabled={pulling}
+                        title={
+                          billedReceipts.length > 0 && supplierId
+                            ? 'Clears PO No, Receipt no. and Supplier Bill No. The supplier stays while deliveries are ticked.'
+                            : 'Clears Supplier Name, PO No, Receipt no. and Supplier Bill No, and shows every delivery waiting to be billed.'
+                        }
+                      >
+                        <X size={13} aria-hidden />
+                        Clear filters
+                      </button>
+                    </div>
 
                     {/* ── The ways in ──────────────────────────────────────
                       The clerk is holding the supplier's invoice. It carries
@@ -2698,12 +2694,52 @@ export function PurchaseBillDialog({
                           with a heading over it. The money is named an
                           estimate because that is what it is: the supplier's
                           own invoice is what gets booked. */}
-                        <div className="border-border bg-card mt-2 max-h-60 overflow-auto rounded-lg border">
+                        {/* The counts, so the list can be trusted: what the filters show, and
+                          what is ticked — including any ticked delivery a filter now hides. */}
+                        <p className="text-muted-foreground mt-2 text-[11px] tabular-nums">
+                          Showing {visibleReceipts.length} of {receiptChoices.length}{' '}
+                          {receiptChoices.length === 1 ? 'delivery' : 'deliveries'} ·{' '}
+                          <span className={billedReceipts.length ? 'text-foreground font-medium' : ''}>
+                            {billedReceipts.length} ticked
+                          </span>
+                          {billedReceipts.length > visibleOn && (
+                            <span className="warn-text font-medium">
+                              {' '}
+                              ({billedReceipts.length - visibleOn} hidden by the filters — still on
+                              the bill)
+                            </span>
+                          )}
+                        </p>
+                        <div className="border-border bg-card mt-1 max-h-60 overflow-auto rounded-lg border">
                           <table className="w-full min-w-[760px] border-collapse text-xs">
                             <thead className="sticky top-0 z-10">
                               <tr className="bg-secondary">
+                                {/* Select all, before PO No (owner, 10 Dec 2026): ticks
+                                  every delivery on screen, or unticks them all. */}
+                                <th className="bg-secondary border-border text-muted-foreground w-14 border-b px-2 py-1.5 text-left text-[10px] font-semibold uppercase tracking-wider">
+                                  <label
+                                    className="flex cursor-pointer items-center gap-1"
+                                    title={
+                                      allVisibleOn
+                                        ? 'Untick every delivery shown'
+                                        : 'Tick every delivery shown'
+                                    }
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      className="accent-primary size-3.5"
+                                      checked={allVisibleOn}
+                                      ref={(el) => {
+                                        if (el) el.indeterminate = visibleOn > 0 && !allVisibleOn
+                                      }}
+                                      disabled={pulling || visibleReceipts.length === 0}
+                                      onChange={selectAll}
+                                      aria-label="Select all deliveries shown"
+                                    />
+                                    All
+                                  </label>
+                                </th>
                                 {[
-                                  ['', 'w-8', 'left'],
                                   ['PO No', 'w-24', 'left'],
                                   ['Challan', 'w-28', 'left'],
                                   ['Receipt', 'w-24', 'left'],
@@ -2730,7 +2766,7 @@ export function PurchaseBillDialog({
                                     colSpan={8}
                                     className="text-muted-foreground px-2 py-6 text-center text-xs"
                                   >
-                                    Nothing matches those filters. Clear one to widen the list.
+                                    Nothing matches those filters. Change one, or press Clear filters.
                                   </td>
                                 </tr>
                               ) : (
@@ -2865,7 +2901,7 @@ export function PurchaseBillDialog({
                         // warn-text: a darker amber on the light theme, readable on white (owner, 10 Dec 2026).
                         <p className="warn-text flex items-start gap-1.5 font-medium">
                           <TriangleAlert size={12} className="mt-px shrink-0" />
-                          Showing the {grns.length} most recent receipts of {receiptTotal}
+                          Showing the {grns.length} most recent unbilled receipts of {receiptTotal}
                           {supplierId ? ' for this supplier' : ''}. Pick the supplier first, or
                           start the bill from the delivery on the goods receipt screen.
                         </p>
