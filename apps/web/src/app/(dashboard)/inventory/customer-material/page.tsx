@@ -605,61 +605,47 @@ function CustomerMaterialScreen() {
     return [...m.values()]
   }
 
-  /** Where the receipt stands: draft, QC, approval, in stock or cancelled. */
-  const statusCell = (r: LineRow) => (
-    <>
-      r.cancelledAt || r.status === 'CANCELLED' ? (
-                              <>
-                                <span className="badge-neutral">Cancelled</span>
-                                {r.cancelReason && (
-                                  <div className="max-w-[160px] truncate text-[10px] text-muted-foreground" title={r.cancelReason}>
-                                    {r.cancelReason}
-                                  </div>
-                                )}
-                              </>
-                            ) : r.status === 'DRAFT' ? (
-                              <>
-                                <span className="badge-neutral">Draft</span>
-                                <div className="text-[10px] text-muted-foreground">not on the books</div>
-                              </>
-                            ) : r.status === 'SUBMITTED' ? (
-                              <>
-                                {/* Handed over and not checked yet ("QC later"): pressed, it opens the check, for whoever may do it. */}
-                                {mayQc && (mayApprove || r.receivedById !== me) ? (
-                                  <button
-                                    type="button"
-                                    className="badge-warning cursor-pointer hover:opacity-80"
-                                    title={`No QC on ${r.grnNumber} yet — press to check it now`}
-                                    onClick={(ev) => {
-                                      ev.stopPropagation()
-                                      setQcFor(r.receiptId)
-                                    }}
-                                  >
-                                    QC pending
-                                  </button>
-                                ) : (
-                                  <span className="badge-warning" title="Waiting for QC">
-                                    QC pending
-                                  </span>
-                                )}
-                                <div className="text-[10px] text-muted-foreground">on hold, not in stock</div>
-                              </>
-                            ) : r.status === 'INSPECTED' ? (
-                              <>
-                                <span className="badge-warning">Waiting for approval</span>
-                                <div className="text-[10px] text-muted-foreground">{fromSheet(r) ? 'from a sheet, no QC' : `QC by ${r.inspectedByName ?? '—'}`}; not in stock yet</div>
-                              </>
-                            ) : (
-                              <>
-                                <span className="badge-success">Approved</span>
-                                <div className="text-[10px] text-muted-foreground" title={r.postedByName ? `Approved by ${r.postedByName}` : undefined}>
-                                  {r.inspectedByName ? `QC by ${r.inspectedByName}` : 'no QC on record'}
-                                </div>
-                                {r.correctionOfId && <div className="text-[10px] text-muted-foreground">corrected copy</div>}
-                              </>
-                            )
-    </>
-  )
+  /** Where the receipt stands, as one badge; what lies behind it on hover. */
+  const statusCell = (r: LineRow): ReactNode => {
+    if (r.cancelledAt || r.status === 'CANCELLED') return <span className="badge-neutral" title={r.cancelReason ?? 'Cancelled'}>Cancelled</span>
+    if (r.status === 'DRAFT') return <span className="badge-neutral" title="Not handed over: not on the books yet">Draft</span>
+    if (r.status === 'SUBMITTED') {
+      // Handed over and not checked yet: pressed, it opens the check, for whoever may do it.
+      return mayQc && (mayApprove || r.receivedById !== me) ? (
+        <button
+          type="button"
+          className="badge-warning cursor-pointer hover:opacity-80"
+          title={`No QC on ${r.grnNumber} yet — press to check it now. On hold, not in stock.`}
+          onClick={(ev) => {
+            ev.stopPropagation()
+            setQcFor(r.receiptId)
+          }}
+        >
+          QC pending
+        </button>
+      ) : (
+        <span className="badge-warning" title="Waiting for QC: on hold, not in stock">
+          QC pending
+        </span>
+      )
+    }
+    if (r.status === 'INSPECTED')
+      return (
+        <span className="badge-warning" title={`${fromSheet(r) ? 'From a sheet, no QC' : `QC by ${r.inspectedByName ?? '—'}`}; not in stock yet`}>
+          Waiting for approval
+        </span>
+      )
+    return (
+      <span
+        className="badge-success"
+        title={[r.inspectedByName ? `QC by ${r.inspectedByName}` : 'No QC on record', r.postedByName ? `approved by ${r.postedByName}` : '', r.correctionOfId ? 'corrected copy' : '']
+          .filter(Boolean)
+          .join(' · ')}
+      >
+        Approved
+      </span>
+    )
+  }
 
   /** The receipt's own menu: what acts on the whole receipt. An item's own actions are on its row below. */
   const receiptMenu = (r: LineRow) =>
@@ -1394,18 +1380,21 @@ function CustomerMaterialScreen() {
                   <thead>
                     <tr className="bg-secondary">
                       <th style={{ width: 30 }} />
-                      <th className="whitespace-nowrap">Receipt</th>
-                      <th className="whitespace-nowrap">Customer</th>
-                      <th className="whitespace-nowrap">Their challan</th>
-                      <th className="whitespace-nowrap">Store</th>
-                      <th className="whitespace-nowrap">Receipt lot</th>
+                      <th className="whitespace-nowrap">Receipt No</th>
+                      <th className="whitespace-nowrap">Date</th>
+                      <th className="whitespace-nowrap">Customer Name</th>
+                      <th className="whitespace-nowrap">Their Challan</th>
+                      <th className="whitespace-nowrap">Location</th>
+                      <th className="whitespace-nowrap">Lot No</th>
                       <th className="whitespace-nowrap">Items</th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Challan</th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Arrived</th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Short / extra</th>
+                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Challan Qty</th>
+                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Received Qty</th>
+                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Short / Extra</th>
                       <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Rejected</th>
                       <th className="whitespace-nowrap">Status</th>
-                      <th />
+                      <th className="border-border bg-secondary sticky right-0 z-10 border-l" style={{ textAlign: 'right' }}>
+                        Actions
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1439,29 +1428,27 @@ function CustomerMaterialScreen() {
                                 {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                               </button>
                             </td>
-                            <td className="whitespace-nowrap">
-                              <div className="font-mono text-xs font-semibold text-teal-400">{r.grnNumber}</div>
-                              <div className="text-[10px] text-muted-foreground" title={r.receivedByName ? `Received by ${r.receivedByName}` : undefined}>
-                                {formatDate(r.receiptDate)}
-                              </div>
+                            <td className="whitespace-nowrap font-mono text-xs font-semibold text-teal-400">{r.grnNumber}</td>
+                            <td className="whitespace-nowrap text-xs" title={r.receivedByName ? `Received by ${r.receivedByName}` : undefined}>
+                              {formatDate(r.receiptDate)}
                             </td>
-                            <td className="min-w-[120px] text-sm">
+                            <td className="whitespace-nowrap text-sm" title={r.soNumber ? `For ${r.soNumber}` : undefined}>
                               {r.customerName}
-                              {r.soNumber && <div className="text-[10px] text-sky-400">for {r.soNumber}</div>}
+                              {r.soNumber && <span className="text-[11px] text-sky-400"> · {r.soNumber}</span>}
                             </td>
                             <td className="whitespace-nowrap text-xs">
                               {r.challanNumber ?? <span className="text-muted-foreground">—</span>}
-                              {r.challanDate && <div className="text-[10px] text-muted-foreground">{formatDate(r.challanDate)}</div>}
+                              {r.challanDate && <span className="text-muted-foreground"> · {formatDate(r.challanDate)}</span>}
                             </td>
-                            <td className="min-w-[90px] text-xs">{r.warehouseName}</td>
+                            <td className="whitespace-nowrap text-xs">{r.warehouseName}</td>
                             <td className="whitespace-nowrap font-mono text-[11px]">{r.receiptLotNo ?? <span className="text-muted-foreground">—</span>}</td>
-                            <td className="min-w-[180px]">
-                              <button type="button" className="text-left hover:text-teal-400" onClick={toggle} title="Show what arrived">
-                                <span className="text-sm font-medium">
+                            <td className="min-w-[200px]">
+                              <button type="button" className="block w-full text-left hover:text-teal-400" onClick={toggle} title={lines.map((l) => named(l)).join('\n')}>
+                                <div className="max-w-[280px] truncate text-sm font-medium">{lines.map((l) => named(l)).join(', ')}</div>
+                                <div className="text-[11px] text-muted-foreground">
                                   {lines.length} {lines.length === 1 ? 'item' : 'items'}
-                                  {lines.length < r.lineCount && <span className="text-muted-foreground font-normal"> of {r.lineCount}</span>}
-                                </span>
-                                <div className="max-w-[240px] truncate text-[11px] text-muted-foreground">{lines.map((l) => named(l)).join(', ')}</div>
+                                  {lines.length < r.lineCount && ` of ${r.lineCount}`}
+                                </div>
                               </button>
                             </td>
                             <td className="text-right tabular-nums text-muted-foreground">
@@ -1509,14 +1496,14 @@ function CustomerMaterialScreen() {
                               )}
                             </td>
                             <td className="whitespace-nowrap">{statusCell(r)}</td>
-                            <td className="whitespace-nowrap text-right">
+                            <td className="border-border bg-card sticky right-0 z-10 whitespace-nowrap border-l text-right">
                               <ActionMenu label={`Actions for ${r.grnNumber}`} items={receiptMenu(r)} />
                             </td>
                           </tr>
 
                           {expanded && (
                             <tr>
-                              <td colSpan={13} className="bg-secondary/40 !p-0">
+                              <td colSpan={14} className="bg-secondary/40 !p-0">
                                 <div className="sticky left-0 px-2 pb-2" style={{ width: '100cqw' }}>
                                   <RowPanel
                                     icon={FileText}
