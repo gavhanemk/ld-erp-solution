@@ -72,17 +72,32 @@ export function scannedWhere(raw: string): Prisma.StockPackageWhereInput {
  * The key is cleaned as a sticker code is (normaliseCode): typed with spaces,
  * in small letters or inside a phone's link, it is the same key.
  */
-export async function scanWhere(db: Pick<Prisma.TransactionClient, 'customerGRNRoll'>, raw: string): Promise<Prisma.StockPackageWhereInput> {
+export async function scanWhere(
+  db: Pick<Prisma.TransactionClient, 'customerGRNRoll' | 'gRNRoll' | 'stockPackage'>,
+  raw: string,
+): Promise<Prisma.StockPackageWhereInput> {
   const where = scannedWhere(raw)
   const key = normaliseCode(raw)
   if (!key || /^PK-\d+$/.test(key)) return where
-  const rolls = await db.customerGRNRoll.findMany({
-    where: { rollKey: { equals: key, mode: 'insensitive' } },
-    select: { barcode: true, rollKey: true },
-  })
+  const [rolls, ours] = await Promise.all([
+    db.customerGRNRoll.findMany({
+      where: { rollKey: { equals: key, mode: 'insensitive' } },
+      select: { barcode: true, rollKey: true },
+    }),
+    // A purchase roll's key (10 Dec 2026): P015-G042-L001-01-03-26-27.
+    db.gRNRoll.findMany({ where: { rollKey: { equals: key, mode: 'insensitive' } }, select: { id: true } }),
+  ])
+  const or = [...((where.OR as Prisma.StockPackageWhereInput[]) ?? [])]
   // The roll's package holds the customer's barcode when it came with one, else its key.
   const theirs = [...new Set(rolls.map((r) => r.barcode ?? r.rollKey).filter((b): b is string => !!b))]
-  return theirs.length ? { OR: [...((where.OR as Prisma.StockPackageWhereInput[]) ?? []), { barcode: { in: theirs } }] } : where
+  if (theirs.length) or.push({ barcode: { in: theirs } })
+  if (ours.length) {
+    // Its sticker, or after a split its pieces: one still in stock when there is one.
+    const rollIds = ours.map((r) => r.id)
+    const live = await db.stockPackage.findMany({ where: { grnRollId: { in: rollIds }, status: 'IN_STOCK' }, select: { id: true }, orderBy: { code: 'asc' } })
+    or.push(live.length ? { id: { in: live.map((p) => p.id) } } : { grnRollId: { in: rollIds } })
+  }
+  return or.length > ((where.OR as unknown[]) ?? []).length ? { OR: or } : where
 }
 
 /**
@@ -569,10 +584,14 @@ export async function createPackages(
   }
 
   const created = []
+  // Pieces of a purchase roll's sticker stay that roll (10 Dec 2026).
+  const inheritedRoll =
+    input.parentId && !input.rollIdsEach ? ((await tx.stockPackage.findUnique({ where: { id: input.parentId }, select: { grnRollId: true } }))?.grnRollId ?? null) : null
   for (const [i, q] of qtys.entries()) {
     const note = input.notesEach?.[i]?.trim() || input.notes || null
     const barcode = input.barcodesEach?.[i]?.trim() || null
-    const grnRollId = input.rollIdsEach?.[i] ?? null
+    // A piece cut from a roll's sticker is still that roll (10 Dec 2026).
+    const grnRollId = input.rollIdsEach?.[i] ?? inheritedRoll
     const code = await nextPackageCode(tx)
     const pkg = await tx.stockPackage.create({
       data: {

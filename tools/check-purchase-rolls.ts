@@ -6,7 +6,7 @@
  *
  *   DATABASE_URL="postgresql://postgres:demo@localhost:5433/lderp_register?schema=ld_erp" \
  *   E2E_EMAIL=... E2E_PASSWORD=... E2E_API=http://localhost:5108/api \
- *   npx tsx ../../tools/check-purchase-rolls.ts [--only=key,save,sum,edit,split,old,untracked,delete,stickers,correct,restick,details]
+ *   npx tsx ../../tools/check-purchase-rolls.ts [--only=key,save,sum,edit,split,old,untracked,delete,stickers,correct,restick,details,scan]
  */
 import { prisma } from '../packages/database/src/index'
 import * as lotNumber from '../apps/api/src/lib/lotNumber'
@@ -416,6 +416,41 @@ async function detailsSection() {
   check('a cancelled receipt\u2019s rolls are refused', late.status === 409 && late.body?.code === 'GRN_CANCELLED', late.body)
 }
 
+async function scanSection() {
+  const { g } = await threeRollReceipt()
+  if (!okay(g)) return check('scan: the receipt saves', false, g.body)
+  const [line] = await linesOf(g.body.data.id)
+  const r2 = line.rolls[1]
+  const pk = await prisma.stockPackage.findFirst({ where: { grnRollId: r2.id, status: 'IN_STOCK' } })
+  const byKey = await call('GET', `/packages/scan/${encodeURIComponent(r2.rollKey)}`)
+  check('scanning roll 2\u2019s key finds its sticker', byKey.body?.data?.id === pk?.id, byKey.body?.data?.code ?? byKey.body)
+  const messy = r2.rollKey.toLowerCase().split('-').join(' - ')
+  const byMessy = await call('GET', `/packages/scan/${encodeURIComponent(messy)}`)
+  check('…typed in small letters with spaces too', byMessy.body?.data?.id === pk?.id, [messy, byMessy.body?.data?.code ?? byMessy.body])
+  const byCode = await call('GET', `/packages/scan/${pk?.code}`)
+  check('scanning its PK code still works', byCode.body?.data?.id === pk?.id, byCode.body?.data?.code)
+
+  // Split in the store: the key finds a live piece of the roll.
+  const split = await call('POST', `/packages/${pk?.id}/split`, { qtys: [40] })
+  check('roll 2\u2019s sticker can be split', okay(split), split.body)
+  const pieces = await prisma.stockPackage.findMany({ where: { parentId: pk?.id } })
+  check('its pieces stay roll 2', pieces.length > 0 && pieces.every((p) => p.grnRollId === r2.id), pieces.map((p) => p.grnRollId))
+  const afterSplit = await call('GET', `/packages/scan/${encodeURIComponent(r2.rollKey)}`)
+  check('after the split the key finds a live piece of roll 2', afterSplit.body?.data?.status === 'IN_STOCK' && pieces.some((p) => p.id === afterSplit.body?.data?.id), afterSplit.body?.data && { code: afterSplit.body.data.code, status: afterSplit.body.data.status })
+
+  // A Job Work roll's key still finds its package.
+  const jw = await prisma.customerGRNRoll.findFirst({ where: { rollKey: { not: null } }, orderBy: { id: 'desc' } })
+  if (!jw?.rollKey) console.log('NOTE  no Job Work roll on the test copy: its key is not checked')
+  else {
+    const jwPkg = await prisma.stockPackage.findFirst({ where: { barcode: jw.barcode ?? jw.rollKey } })
+    if (!jwPkg) console.log('NOTE  the Job Work roll found has no sticker: its key is not checked')
+    else {
+      const byJw = await call('GET', `/packages/scan/${encodeURIComponent(jw.rollKey)}`)
+      check('a Job Work roll\u2019s key still finds its package', byJw.body?.data?.id === jwPkg.id, byJw.body?.data?.code ?? byJw.body)
+    }
+  }
+}
+
 async function deleteSection() {
   const { g } = await threeRollReceipt()
   if (!okay(g)) return check('delete: the receipt saves', false, g.body)
@@ -440,7 +475,7 @@ async function main() {
   const sections: Array<[string, () => Promise<void>]> = [
     ['key', keySection], ['save', saveSection], ['sum', sumSection], ['edit', editSection],
     ['split', splitSection], ['old', oldSection], ['untracked', untrackedSection], ['delete', deleteSection],
-    ['stickers', stickersSection], ['correct', correctSection], ['restick', restickSection], ['details', detailsSection],
+    ['stickers', stickersSection], ['correct', correctSection], ['restick', restickSection], ['details', detailsSection], ['scan', scanSection],
   ]
   for (const [name, fn] of sections) {
     if (!runs(name)) continue
