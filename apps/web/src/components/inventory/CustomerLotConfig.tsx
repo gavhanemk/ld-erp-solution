@@ -37,6 +37,11 @@ export interface LotRoll {
   barcode: string
   designNo: string
   lotNo: string
+  /** A purchase roll's supplier shade lot and note (Receive goods, 10 Dec 2026). */
+  shadeLot?: string
+  note?: string
+  /** Why a purchase roll already used in the store can no longer change size. */
+  locked?: string | null
 }
 
 export interface LotDraft {
@@ -168,6 +173,10 @@ export function LotLineCard({
   packName,
   lot,
   onChange,
+  columns,
+  keyOf,
+  firstNo = 1,
+  toolbar,
 }: {
   /** The line's number on the screen: 3, or 3.2 for a colour row. */
   no: string
@@ -182,6 +191,18 @@ export function LotLineCard({
   packName: string | undefined
   lot: LotDraft
   onChange: (patch: Partial<LotDraft>) => void
+  /*
+   * Receive goods only (10 Dec 2026); Job Work In passes none of these and
+   * looks as it always has.
+   */
+  /** Text columns between Qty and Key: a purchase roll's design no., shade lot, note. */
+  columns?: Array<{ field: 'designNo' | 'shadeLot' | 'note'; label: string; placeholder?: string; maxLength: number }>
+  /** The key a row will be given, shown before saving; "given on save" without it. */
+  keyOf?: (k: number) => string | null
+  /** The first row's number: an item received into two stores numbers on across both. */
+  firstNo?: number
+  /** Beside "Split received evenly": Receive goods' "Paste a packing list". */
+  toolbar?: React.ReactNode
 }) {
   const boxRef = useRef<HTMLDivElement>(null)
   const one = packWord(packName, 1)
@@ -195,9 +216,13 @@ export function LotLineCard({
   const n = lot.rolls.length
   const complete = n > 0 && s.blank === 0 && balance === 0
 
-  // Blocks of up to ten rows side by side, read down the first before the next.
+  // Blocks of up to ten rows side by side, read down the first before the next;
+  // one table when the rows carry more columns than fit side by side.
+  const per = columns?.length ? Math.max(n, 1) : BLOCK
   const blocks: number[][] = []
-  for (let i = 0; i < n; i += BLOCK) blocks.push(Array.from({ length: Math.min(BLOCK, n - i) }, (_, j) => i + j))
+  for (let i = 0; i < n; i += per) blocks.push(Array.from({ length: Math.min(per, n - i) }, (_, j) => i + j))
+  const setField = (k: number, field: 'designNo' | 'shadeLot' | 'note', value: string) =>
+    onChange({ rolls: lot.rolls.map((r, i) => (i === k ? { ...r, [field]: value } : r)) })
 
   const setQty = (k: number, meters: string) => onChange({ rolls: lot.rolls.map((r, i) => (i === k ? { ...r, meters } : r)) })
   const split = () => {
@@ -205,17 +230,18 @@ export function LotLineCard({
     onChange({ rolls: lot.rolls.map((r, i) => ({ ...r, meters: each[i] })) })
   }
   /** Enter moves to the next row, as in a sheet, and never sends the form. */
-  const nextOnEnter = (k: number) => (ev: KeyboardEvent<HTMLInputElement>) => {
+  const nextOnEnter = (k: number, col = 'qty') => (ev: KeyboardEvent<HTMLInputElement>) => {
     if (ev.key !== 'Enter') return
     ev.preventDefault()
-    boxRef.current?.querySelector<HTMLInputElement>(`input[data-roll="${k + 1}"]`)?.focus()
+    boxRef.current?.querySelector<HTMLInputElement>(col === 'qty' ? `input[data-roll="${k + 1}"]` : `input[data-roll-col="${col}-${k + 1}"]`)?.focus()
   }
   const figure = (label: string, value: string, tone = 'text-foreground') => (
     <span className="whitespace-nowrap">
       <span className="text-muted-foreground">{label}</span> <span className={`font-semibold tabular-nums ${tone}`}>{value}</span>
     </span>
   )
-  const balanceTone = balance < -0.0005 ? 'text-red-500' : balance > 0.0005 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'
+  // Theme classes, not dark: pairs: the page always carries "dark", so those leaked into the light theme.
+  const balanceTone = balance < -0.0005 ? 'text-red-500' : balance > 0.0005 ? 'warn-text' : 'teal-ink'
 
   return (
     <div ref={boxRef} className="border-border overflow-hidden rounded-lg border">
@@ -240,9 +266,11 @@ export function LotLineCard({
       ) : (
         <div className="space-y-2.5 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-amber-600 dark:text-amber-400">
+            <span className="warn-text">
               {s.blank > 0 ? `${s.blank} ${packWord(packName, s.blank)} without a quantity` : ''}
             </span>
+            <span className="ml-auto flex items-center gap-2">
+            {toolbar}
             <button
               type="button"
               className="btn-secondary h-7 px-2.5 py-0 text-xs"
@@ -252,29 +280,44 @@ export function LotLineCard({
             >
               Split received evenly
             </button>
+            </span>
           </div>
-          <div className="grid items-start gap-3" style={{ gridTemplateColumns: `repeat(${Math.min(blocks.length, 3)}, minmax(0, 1fr))` }}>
+          <div
+            className={columns?.length ? 'overflow-x-auto' : 'grid items-start gap-3'}
+            style={columns?.length ? undefined : { gridTemplateColumns: `repeat(${Math.min(blocks.length, 3)}, minmax(0, 1fr))` }}
+          >
             {blocks.map((block) => (
-              <table key={block[0]} className="border-border w-full table-fixed overflow-hidden rounded-lg border text-[13px]">
+              <table
+                key={block[0]}
+                className={`border-border w-full table-fixed overflow-hidden rounded-lg border text-[13px] ${columns?.length ? 'min-w-[52rem]' : ''}`}
+              >
                 <colgroup>
-                  <col style={{ width: 64 }} />
-                  <col />
-                  <col style={{ width: '42%' }} />
+                  <col style={{ width: columns?.length ? 88 : 64 }} />
+                  <col style={columns?.length ? { width: 120 } : undefined} />
+                  {columns?.map((c) => <col key={c.field} style={c.field === 'note' ? undefined : { width: 130 }} />)}
+                  <col style={{ width: columns?.length ? 230 : '42%' }} />
                 </colgroup>
                 <thead className="bg-secondary/70 border-border border-b">
                   <tr className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">
                     <th className="px-3 py-2 text-left">{Cap}</th>
                     <th className="px-3 py-2 text-right">Qty ({unit || '—'})</th>
+                    {columns?.map((c) => (
+                      <th key={c.field} className="px-3 py-2 text-left">
+                        {c.label}
+                      </th>
+                    ))}
                     <th className="px-3 py-2 text-left">Key</th>
                   </tr>
                 </thead>
                 <tbody className="divide-border/60 divide-y">
                   {block.map((k) => {
                     const r = lot.rolls[k]
+                    const shownKey = r.rollKey || keyOf?.(k) || ''
                     return (
                       <tr key={r.key}>
                         <td className="text-muted-foreground px-3 py-1.5 font-mono text-xs tabular-nums">
-                          {mark}-{String(k + 1).padStart(2, '0')}
+                          {mark}-{String(firstNo + k).padStart(2, '0')}
+                          {r.locked && <span className="warn-text block font-sans text-[10px] leading-tight">{r.locked}</span>}
                         </td>
                         <td className="px-2 py-1">
                           <StepInput
@@ -284,13 +327,28 @@ export function LotLineCard({
                             value={r.meters}
                             onValueChange={(v) => setQty(k, v)}
                             onKeyDown={nextOnEnter(k)}
+                            disabled={!!r.locked}
                             placeholder="0"
-                            aria-label={`${Cap} ${k + 1}, ${unit || 'quantity'}, line ${no}`}
+                            aria-label={`${Cap} ${firstNo + k}, ${unit || 'quantity'}, line ${no}`}
                           />
                         </td>
-                        <td className="truncate px-3 py-1.5" title={r.rollKey || undefined}>
-                          {r.rollKey ? (
-                            <span className="text-foreground font-mono text-xs">{r.rollKey}</span>
+                        {columns?.map((c) => (
+                          <td key={c.field} className="px-2 py-1">
+                            <input
+                              className="form-input h-8 w-full px-2 py-0 text-[13px]"
+                              value={r[c.field] ?? ''}
+                              maxLength={c.maxLength}
+                              placeholder={c.placeholder}
+                              onChange={(ev) => setField(k, c.field, ev.target.value)}
+                              onKeyDown={nextOnEnter(k, c.field)}
+                              data-roll-col={`${c.field}-${k}`}
+                              aria-label={`${c.label} of ${one} ${firstNo + k}, line ${no}`}
+                            />
+                          </td>
+                        ))}
+                        <td className="truncate px-3 py-1.5" title={shownKey || undefined}>
+                          {shownKey ? (
+                            <span className={`font-mono text-xs ${r.rollKey ? 'text-foreground' : 'text-muted-foreground'}`}>{shownKey}</span>
                           ) : (
                             <span className="text-muted-foreground text-xs italic">given on save</span>
                           )}
