@@ -60,3 +60,9 @@ A store keeper can:
 - type shade lots and save without any pop-up.
 
 A correction shows the saved keys. The browser checks for receiving, rolls, location, numbers and over lines pass, and so do the 128 roll checks and the 72 receiving checks. Job Work In looks the same as before.
+
+## Change, 10 Dec 2026 (owner, after trying it)
+
+- **Design no. and Shade lot are removed everywhere**: the Lot Configuration card, the Roll details window (Note only), the GRN print, Goods Receipt History (window and print) and Track & Trace. The database columns stay; they are simply no longer used.
+- **Each box's number shows as "Lot No", right after Box**: Box · Lot No · Qty · Note (P1417-G1359-L1398-01-03-26-27). It is the same number as before, renamed and moved forward. The GRN print, the history and Roll details show it too.
+- Job Work In is unchanged; its card still reads Roll · Qty · Key.
