@@ -6,15 +6,39 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { parseSizes, splitEvenly } from '@/components/packages/packageTypes'
-import { PackageRows, type SizeRow } from '@/components/packages/PackageRows'
+import { PackageRows, emptyRow, type SizeRow } from '@/components/packages/PackageRows'
 
 export type PackageRow = SizeRow
+
+/** One package as the window gives it back: its size and note, and as a roll its number, design and shade lot. */
+export interface SavedRow {
+  qty: number
+  note: string
+  rollNo: number | null
+  designNo: string
+  shadeLot: string
+}
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000
 const fmt = (n: number) => round3(n).toLocaleString('en-IN', { maximumFractionDigits: 3 })
 const num = (s: string) => {
   const n = Number(s)
   return Number.isFinite(n) ? n : 0
+}
+/** "roll" 2 → "rolls", "box" 2 → "boxes". */
+const plural = (word: string, n: number) => (n === 1 ? word : /(s|x|ch|sh)$/.test(word) ? `${word}es` : `${word}s`)
+
+/**
+ * A packing list pasted in: one size a line as before, or rows copied from a
+ * sheet with tabs between size, design no., shade lot and note.
+ */
+function parsePasted(text: string): Array<{ qty: number; designNo: string; shadeLot: string; note: string }> {
+  if (!text.includes('\t')) return parseSizes(text).map((qty) => ({ qty, designNo: '', shadeLot: '', note: '' }))
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.split('\t').map((c) => c.trim()))
+    .map(([size, designNo = '', shadeLot = '', note = '']) => ({ qty: round3(num((size ?? '').replace(/,/g, ''))), designNo, shadeLot, note }))
+    .filter((r) => r.qty > 0)
 }
 
 /**
@@ -28,6 +52,10 @@ const num = (s: string) => {
  * correct one by one. The total is checked against what arrived as it is
  * typed; when the parcels add up to something else, what arrived can be set
  * to their total from here.
+ *
+ * `rollColumns` (10 Dec 2026): each package is a roll, numbered when the
+ * receipt is saved, with its design no. and the supplier's shade lot, and a
+ * line under the grid saying which rolls share a shade lot.
  */
 export function PackageSizesDialog({
   item,
@@ -40,6 +68,7 @@ export function PackageSizesDialog({
   initial,
   onSave,
   onClose,
+  rollColumns = false,
 }: {
   item: string
   unit: string
@@ -52,10 +81,12 @@ export function PackageSizesDialog({
   /** How finely the item is counted: 0 splits pieces and cartons whole. */
   places?: number
   initial: PackageRow[]
-  onSave: (r: { rows: Array<{ qty: number; note: string }>; packType: string; received?: number }) => void
+  onSave: (r: { rows: SavedRow[]; packType: string; received?: number }) => void
   onClose: () => void
+  /** Each package is a roll: Roll · Qty · Design no. · Shade lot · Note. */
+  rollColumns?: boolean
 }) {
-  const [rows, setRows] = useState<PackageRow[]>(initial.length ? initial : [{ qty: '', note: '' }])
+  const [rows, setRows] = useState<PackageRow[]>(initial.length ? initial : [emptyRow()])
   const [type, setType] = useState(packType)
   const [fillCount, setFillCount] = useState(() =>
     perPack && received > 0 ? String(Math.max(1, Math.ceil(received / perPack))) : '',
@@ -64,6 +95,7 @@ export function PackageSizesDialog({
   const [pasting, setPasting] = useState(false)
   const [pasted, setPasted] = useState('')
   const noun = packNouns.find((n) => n.value === type)?.label.toLowerCase() ?? 'packages'
+  const one = rollColumns ? 'roll' : noun.replace(/s$/, '')
 
   const sizes = rows.map((r) => num(r.qty))
   const filled = sizes.filter((q) => q > 0)
@@ -72,49 +104,83 @@ export function PackageSizesDialog({
   const empty = rows.findIndex((r) => !(num(r.qty) > 0))
   const matches = filled.length > 0 && empty < 0 && Math.abs(diff) <= 0.0005
 
-  /** "10 packets of 50": the standard pack. Without a size, what arrived is split evenly. */
+  /*
+   * "10 packets of 50": the standard pack. Without a size, what arrived is
+   * split evenly. Only the sizes change: what was typed in the other columns
+   * stays on its row, and a roll already used keeps its size.
+   */
   const quickFill = () => {
     const n = Math.floor(num(fillCount))
     if (!(n >= 1)) return
     const each = num(fillSize)
     const qtys = each > 0 ? Array<number>(n).fill(round3(each)) : splitEvenly(received, n, places)
-    setRows(qtys.map((q, i) => ({ qty: String(q), note: rows[i]?.note ?? '' })))
+    setRows(qtys.map((q, i) => (rows[i]?.locked ? rows[i] : { ...(rows[i] ?? emptyRow()), qty: String(q) })))
   }
   const usePasted = () => {
-    const qtys = parseSizes(pasted)
-    if (!qtys.length) return
-    setRows(qtys.map((q) => ({ qty: String(q), note: '' })))
+    const list = parsePasted(pasted)
+    if (!list.length) return
+    // Pasted over the rows in order: a roll already numbered keeps its number.
+    setRows(list.map((p, i) => ({ ...(rows[i] ?? emptyRow()), qty: String(p.qty), designNo: p.designNo || rows[i]?.designNo || '', shadeLot: p.shadeLot || rows[i]?.shadeLot || '', note: p.note || rows[i]?.note || '' })))
     setPasting(false)
     setPasted('')
   }
 
   const save = (alsoReceived?: number) =>
     onSave({
-      rows: rows.filter((r) => num(r.qty) > 0).map((r) => ({ qty: round3(num(r.qty)), note: r.note.trim() })),
+      rows: rows
+        .filter((r) => num(r.qty) > 0)
+        .map((r) => ({ qty: round3(num(r.qty)), note: r.note.trim(), rollNo: r.rollNo ?? null, designNo: (r.designNo ?? '').trim(), shadeLot: (r.shadeLot ?? '').trim() })),
       packType: type,
       ...(alsoReceived != null ? { received: alsoReceived } : {}),
     })
 
+  // Save stays pressable: it says what is missing and goes to it (owner's rule).
+  const trySave = () => {
+    if (matches) return save()
+    if (empty >= 0 && filled.length) document.getElementById(`pack-size-${empty}`)?.focus()
+  }
+
   const status = useMemo(() => {
-    if (!filled.length) return { tone: 'muted', text: `Enter the size of each ${noun.replace(/s$/, '')}, or fill them in above.` }
-    if (empty >= 0) return { tone: 'warn', text: `Row ${empty + 1} has no size. Fill it in or remove it.` }
-    if (Math.abs(diff) <= 0.0005) return { tone: 'ok', text: `${filled.length} ${noun} · ${fmt(total)} ${unit}, the same as arrived.` }
+    if (!filled.length) return { tone: 'muted', text: `Enter the size of each ${one}, or fill them in above.` }
+    if (empty >= 0)
+      return {
+        tone: 'warn',
+        text: rollColumns ? `Roll ${empty + 1} has no quantity. Fill it in or remove it.` : `Row ${empty + 1} has no size. Fill it in or remove it.`,
+      }
+    if (Math.abs(diff) <= 0.0005) return { tone: 'ok', text: `${filled.length} ${plural(one, filled.length)} · ${fmt(total)} ${unit}, the same as arrived.` }
     return {
       tone: 'warn',
-      text: `${filled.length} ${noun} add up to ${fmt(total)} ${unit}, but ${fmt(received)} ${unit} arrived: ${fmt(Math.abs(diff))} ${unit} ${diff < 0 ? 'short' : 'over'}.`,
+      text: `${filled.length} ${plural(one, filled.length)} add up to ${fmt(total)} ${unit}, but ${fmt(received)} ${unit} arrived: ${fmt(Math.abs(diff))} ${unit} ${diff < 0 ? 'short' : 'over'}.`,
     }
-  }, [filled.length, empty, diff, total, received, unit, noun])
+  }, [filled.length, empty, diff, total, received, unit, noun, one, rollColumns])
+
+  // Which rolls share a shade lot: they are cut together, the others apart.
+  const shades = useMemo(() => {
+    if (!rollColumns) return null
+    const counts = new Map<string, number>()
+    let without = 0
+    for (const r of rows) {
+      if (!(num(r.qty) > 0)) continue
+      const lot = (r.shadeLot ?? '').trim()
+      if (lot) counts.set(lot, (counts.get(lot) ?? 0) + 1)
+      else without++
+    }
+    if (!counts.size) return null
+    const parts = [...counts].map(([lot, n]) => `${lot} × ${n} ${plural('roll', n)}`)
+    if (without) parts.push(`no shade lot × ${without} ${plural('roll', without)}`)
+    return `Shade lots: ${parts.join(' · ')}`
+  }, [rows, rollColumns])
 
   return (
     <FormFrame
       icon={Package}
       title="Package sizes"
-      subtitle={`${item} · ${fmt(received)} ${unit} arrived. One sticker is made for each package below.`}
+      subtitle={`${item} · ${fmt(received)} ${unit} arrived. One sticker is made for each ${one} below.`}
       onClose={onClose}
-      width="max-w-4xl"
+      width={rollColumns ? 'max-w-5xl' : 'max-w-4xl'}
       primaryInHeader={false}
       primary={
-        <button type="button" className="btn-primary" disabled={!matches} onClick={() => save()}>
+        <button type="button" className="btn-primary" onClick={trySave}>
           <CheckCircle2 size={15} /> Save sizes
         </button>
       }
@@ -167,25 +233,31 @@ export function PackageSizesDialog({
           </div>
           <p className="text-muted-foreground text-[11px]">
             The standard pack fills every row at once: 10 packets of 50. Leave "each holding" empty to split what arrived evenly. Then change any row that differs.
+            {rollColumns ? ' Filling changes only the quantities; design no. and shade lot stay.' : ''}
           </p>
           {pasting && (
             <div className="space-y-1.5">
               <textarea
                 id="pack-paste"
                 className="form-input min-h-[5rem] w-full text-sm"
-                placeholder={'One size a line, or with commas:\n100\n98.5\n101'}
+                placeholder={
+                  rollColumns
+                    ? 'One size a line, or rows copied from a sheet:\nsize · design no. · shade lot · note'
+                    : 'One size a line, or with commas:\n100\n98.5\n101'
+                }
                 value={pasted}
                 onChange={(e) => setPasted(e.target.value)}
               />
-              <button type="button" className="btn-secondary h-8 text-xs" onClick={usePasted} disabled={!parseSizes(pasted).length}>
-                Use {parseSizes(pasted).length || ''} sizes
+              <button type="button" className="btn-secondary h-8 text-xs" onClick={usePasted} disabled={!parsePasted(pasted).length}>
+                Use {parsePasted(pasted).length || ''} sizes
               </button>
             </div>
           )}
         </div>
 
         {/* One row a package: its size, and a note when one is worth keeping. */}
-        <PackageRows rows={rows} onChange={setRows} unit={unit} max={1000} />
+        <PackageRows rows={rows} onChange={setRows} unit={unit} max={1000} rollColumns={rollColumns} />
+        {shades && <p className="text-muted-foreground text-xs">{shades}</p>}
       </div>
     </FormFrame>
   )

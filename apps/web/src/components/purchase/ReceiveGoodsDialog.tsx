@@ -175,6 +175,11 @@ interface Alloc {
   sizes?: string
   /** A note on each of those packages, in the same order: "short width". */
   notes?: string[]
+  /**
+   * Each package as a roll (10 Dec 2026), lined up with `sizes` / `notes`: its
+   * number once saved, design no. and shade lot; `locked` when already used.
+   */
+  rolls?: Array<{ rollNo: number | null; designNo: string; shadeLot: string; locked?: string | null }>
   /** Typed in the item's own unit (a loose delivery), not the pack it was ordered in. */
   loose?: boolean
 }
@@ -275,12 +280,18 @@ function PackedAs({
   const mismatch = alloc.exact && qtys.length > 0 && Math.abs(total - received) > 0.0005
   const count = <b className="text-foreground font-semibold">{packWord(type, qtys.length)}</b>
   const noted = alloc.exact ? (alloc.notes ?? []).filter((n) => n.trim()).length : 0
+  // The supplier's shade lots on its rolls: one is named, more are counted.
+  const shadeLots = [...new Set((alloc.rolls ?? []).slice(0, qtys.length).map((r) => r.shadeLot.trim()).filter(Boolean))]
+  const shadeText = shadeLots.length === 1 ? ` · shade ${shadeLots[0]}` : shadeLots.length > 1 ? ` · ${shadeLots.length} shade lots` : ''
+  const allSame = qtys.length > 0 && qtys.every((q) => q === qtys[0])
 
   let hint: React.ReactNode = null
   if (alloc.exact) {
     hint = qtys.length ? (
       <>
-        {count}, {qtyFmt(total)} of {qtyFmt(received)} {unit}
+        {count}
+        {allSame && !mismatch ? ` · ${qtyFmt(qtys[0])} ${unit} each` : `, ${qtyFmt(total)} of ${qtyFmt(received)} ${unit}`}
+        {shadeText}
         {noted ? ` · ${noted} with a note` : ''}
       </>
     ) : (
@@ -350,7 +361,15 @@ function PackedAs({
               <button
                 type="button"
                 className="text-primary ml-1.5 hover:underline"
-                onClick={() => onChange({ exact: false, packs: qtys.length ? String(qtys.length) : '', notes: [] })}
+                onClick={() =>
+                  onChange({
+                    exact: false,
+                    packs: qtys.length ? String(qtys.length) : '',
+                    notes: [],
+                    // The rolls keep their numbers; what was noted on each goes with the notes.
+                    rolls: alloc.rolls?.map((r) => ({ rollNo: r.rollNo, designNo: '', shadeLot: '', locked: r.locked })),
+                  })
+                }
               >
                 All the same
               </button>
@@ -367,13 +386,23 @@ function PackedAs({
           packNouns={unitChoices.map((n) => ({ value: n, label: n }))}
           perPack={pack?.perPack ?? null}
           places={places}
-          initial={qtys.map((q, i) => ({ qty: String(q), note: alloc.exact ? (alloc.notes?.[i] ?? '') : '' }))}
+          initial={qtys.map((q, i) => ({
+            qty: String(q),
+            note: alloc.exact ? (alloc.notes?.[i] ?? '') : '',
+            rollNo: alloc.rolls?.[i]?.rollNo ?? null,
+            designNo: alloc.rolls?.[i]?.designNo ?? '',
+            shadeLot: alloc.rolls?.[i]?.shadeLot ?? '',
+            locked: alloc.rolls?.[i]?.locked ?? null,
+          }))}
+          rollColumns
           onClose={() => setSizing(false)}
           onSave={(r) => {
+            const lockedOf = new Map((alloc.rolls ?? []).filter((x) => x.rollNo).map((x) => [x.rollNo, x.locked ?? null]))
             onChange({
               exact: true,
               sizes: r.rows.map((x) => x.qty).join(', '),
               notes: r.rows.map((x) => x.note),
+              rolls: r.rows.map((x) => ({ rollNo: x.rollNo, designNo: x.designNo, shadeLot: x.shadeLot, locked: x.rollNo ? (lockedOf.get(x.rollNo) ?? null) : null })),
               packUnit: r.packType,
               packType: packTypeOfUnit(r.packType),
               ...(r.received != null ? { received: String(r.received) } : {}),
@@ -485,6 +514,8 @@ interface EditingGrn {
     packQtys?: Array<string | number>
     packNotes?: string[]
     overReceiptReason?: string | null
+    /** Its rolls with their numbers (10 Dec 2026); `locked` when one has been used. */
+    rolls?: Array<{ rollNo: number; designNo: string | null; shadeLot: string | null; note: string | null; locked: string | null }>
   }>
   po: {
     id: string
@@ -1528,9 +1559,14 @@ export function ReceiveGoodsDialog({
             { key: '', warehouseId: '', received, packs: String(packQtys.length) },
             qtyRules.places(orderLine ? typedIn(orderLine, { key: '', warehouseId: '', received, loose }) : undefined),
           )
-          const packNotes = (l.packNotes ?? []).slice(0, packQtys.length)
-          // Notes on the packages keep it as sizes, so they are seen and kept.
-          const exact = packQtys.length > 0 && (even.join(',') !== packQtys.join(',') || packNotes.some((n) => n.trim()))
+          // A line with rolls reads its notes off them (the line's own notes carry design and shade too).
+          const rolls = l.rolls?.length === packQtys.length ? l.rolls : []
+          const packNotes = rolls.length ? rolls.map((r) => r.note ?? '') : (l.packNotes ?? []).slice(0, packQtys.length)
+          const rollDetails = rolls.map((r) => ({ rollNo: r.rollNo, designNo: r.designNo ?? '', shadeLot: r.shadeLot ?? '', locked: r.locked ?? null }))
+          // Notes, designs and shade lots on the packages keep it as sizes, so they are seen and kept.
+          const exact =
+            packQtys.length > 0 &&
+            (even.join(',') !== packQtys.join(',') || packNotes.some((n) => n.trim()) || rollDetails.some((r) => r.designNo || r.shadeLot))
           arr.push({
             key: makeKey(),
             warehouseId: l.warehouseId,
@@ -1543,6 +1579,7 @@ export function ReceiveGoodsDialog({
             exact,
             sizes: exact ? packQtys.join(', ') : '',
             notes: exact ? packNotes : [],
+            ...(rollDetails.length ? { rolls: rollDetails } : {}),
           })
         }
         // A line this receipt never touched still gets a row — empty, same
@@ -1971,6 +2008,17 @@ export function ReceiveGoodsDialog({
         const packQtys = line.pack?.tracked === false ? [] : packQtysOf(alloc, qtyRules.places(typedIn(line, alloc)))
         // A note on each package, lined up with its size.
         const packNotes = alloc.exact ? packQtys.map((_, i) => (alloc.notes?.[i] ?? '').trim()) : []
+        // Each package as a roll, its number kept on a correction (services/purchaseRolls on the server).
+        const rolls = packQtys.map((qty, i) => {
+          const r = alloc.rolls?.[i]
+          return {
+            ...(r?.rollNo ? { rollNo: r.rollNo } : {}),
+            qty,
+            designNo: r?.designNo.trim() || null,
+            shadeLot: r?.shadeLot.trim() || null,
+            note: packNotes[i] || null,
+          }
+        })
         const packType = alloc.packType || line.pack?.packType || 'BUNDLE'
         // The unit picked, else the item's usual one when it came packed that way.
         const packUnit = alloc.packUnit || (packType === line.pack?.packType ? line.pack?.packUnit : null)
@@ -1989,6 +2037,7 @@ export function ReceiveGoodsDialog({
                 ...(packUnit ? { packUnit } : {}),
                 packQtys,
                 ...(packNotes.some(Boolean) ? { packNotes } : {}),
+                rolls,
               }
             : {}),
         }

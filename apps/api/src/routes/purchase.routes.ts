@@ -3762,6 +3762,9 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
             packType: true,
             packUnit: true,
             packQtys: true,
+            // Each package's note and the line's reason for any extra, so a correction keeps them.
+            packNotes: true,
+            overReceiptReason: true,
             // Its rolls with their numbers (10 Dec 2026), so a correction keeps them.
             rolls: {
               select: { id: true, rollNo: true, rollKey: true, qty: true, designNo: true, shadeLot: true, note: true },
