@@ -75,7 +75,18 @@ const paymentBase = z.object({
   notes: z.string().max(1000).optional().nullable(),
 })
 
-export const createPaymentSchema = paymentBase.superRefine((data, ctx) => {
+/**
+ * The rules on how the money left — date, mode, reference, cheque, account.
+ * Shared by one payment and by Book Payment's several (10 Dec 2026), so the
+ * two can never disagree about what a payment needs.
+ */
+function checkPaymentDetails(
+  data: Pick<
+    z.infer<typeof paymentBase>,
+    'paymentDate' | 'mode' | 'referenceNo' | 'chequeNo' | 'chequeDate' | 'bankAccountId'
+  >,
+  ctx: z.RefinementCtx
+) {
   // A payment dated in the future has not happened. Somebody has usually typed
   // next year by accident, and it would sit in the wrong GST period.
   if (data.paymentDate && data.paymentDate > new Date()) {
@@ -137,6 +148,34 @@ export const createPaymentSchema = paymentBase.superRefine((data, ctx) => {
       message: 'A cheque date only belongs on a cheque',
     })
   }
-})
+}
+
+export const createPaymentSchema = paymentBase.superRefine(checkPaymentDetails)
+
+/**
+ * Book Payment (owner, 10 Dec 2026): several bills of one supplier, the
+ * payment details given once. Each bill still gets a payment of its own; TDS
+ * is not taken here — a bill that withholds at payment is paid on its own.
+ */
+export const bulkPaymentSchema = paymentBase
+  .omit({ billId: true, amount: true, tdsAmount: true })
+  .extend({
+    bills: z
+      .array(z.object({ billId: id('a bill to pay'), amount: money }))
+      .min(1, 'Tick at least one bill')
+      .max(100, 'Pay at most 100 bills at a time'),
+  })
+  .superRefine((data, ctx) => {
+    checkPaymentDetails(data, ctx)
+    const ids = data.bills.map((b) => b.billId)
+    if (new Set(ids).size !== ids.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['bills'],
+        message: 'A bill is in the list twice',
+      })
+    }
+  })
 
 export type CreatePaymentInput = z.infer<typeof paymentBase>
+export type BulkPaymentInput = z.infer<typeof bulkPaymentSchema>

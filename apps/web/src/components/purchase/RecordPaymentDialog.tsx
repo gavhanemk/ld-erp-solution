@@ -18,6 +18,14 @@ import { useEscape } from '@/lib/useEscape'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import {
+  PAYMENT_MODES,
+  accountLabel,
+  money,
+  todayValue,
+  type PaymentBankAccount,
+  type PaymentWarehouse,
+} from '@/components/purchase/paymentFields'
+import {
   PREVIEW_NUMBER,
   PreviewConfirmDialog,
   usePreviewConfirm,
@@ -38,18 +46,8 @@ export interface PayableBill {
   supplier: { id: string; name: string }
 }
 
-interface Warehouse {
-  id: string
-  name: string
-  code: string
-}
-
-interface BankAccount {
-  id: string
-  accountName: string
-  bankName: string
-  accountNumber: string
-}
+type Warehouse = PaymentWarehouse
+type BankAccount = PaymentBankAccount
 
 /** What the voucher prints about the bill and the supplier, from GET /purchase/bills/:id. */
 interface BillFacts {
@@ -59,33 +57,10 @@ interface BillFacts {
   supplier: SupplierPaymentPayload['payment']['supplier']
 }
 
-const MODES = [
-  { value: 'NEFT', label: 'NEFT' },
-  { value: 'RTGS', label: 'RTGS' },
-  { value: 'UPI', label: 'UPI' },
-  { value: 'CHEQUE', label: 'Cheque' },
-  { value: 'PDC', label: 'Post-dated cheque' },
-  { value: 'CASH', label: 'Cash' },
-] as const
+const MODES = PAYMENT_MODES
 
 /** The same ceiling the API puts on any one document's files. */
 const MAX_FILES = 5
-
-const money = (v: string | number) =>
-  Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-
-/** Today, as the yyyy-mm-dd a date input wants, in local time rather than UTC. */
-function todayValue() {
-  const d = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-}
-
-/** The last four digits are how anybody at the mill actually names an account. */
-function accountLabel(a: BankAccount) {
-  const tail = a.accountNumber.slice(-4)
-  return `${a.accountName} — ${a.bankName} ···${tail}`
-}
 
 /**
  * Records money paid against one bill.

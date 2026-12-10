@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { RecordPaymentDialog, type PayableBill } from '@/components/purchase/RecordPaymentDialog'
+import { BookPaymentDialog } from '@/components/purchase/BookPaymentDialog'
 import { BillFilesDialog, billFiles } from '@/components/purchase/BillDetail'
 import { FilesCell } from '@/components/tables/FilesCell'
 import { RowPanel } from '@/components/tables/RowPanel'
@@ -282,6 +283,7 @@ export default function SupplierPaymentsPage() {
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [paying, setPaying] = useState<OutstandingBill | null>(null)
+  const [booking, setBooking] = useState(false)
   const [busy, setBusy] = useState(false)
   const canDelete = useCanDeletePurchase()
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null)
@@ -571,6 +573,11 @@ export default function SupplierPaymentsPage() {
             onReport={tab === 'outstanding' ? exportReport : undefined}
             disabled={loading}
           />
+          {/* Several bills of one supplier at once (owner, 10 Dec 2026). */}
+          <button className="btn-primary" onClick={() => setBooking(true)} data-hotkey="new">
+            <IndianRupee size={15} />
+            Book Payment
+          </button>
         </div>
       </div>
 
@@ -1369,6 +1376,18 @@ export default function SupplierPaymentsPage() {
           trail={filesFor.trail}
           label={filesFor.label}
           onClose={() => setFilesFor(null)}
+        />
+      )}
+
+      {booking && (
+        <BookPaymentDialog
+          onClose={() => setBooking(false)}
+          onSaved={(msg) => {
+            setBooking(false)
+            setError(null)
+            setMessage(msg)
+            void load()
+          }}
         />
       )}
 

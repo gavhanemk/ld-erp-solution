@@ -26,6 +26,8 @@ import { formatDate } from '@/lib/utils'
 import { itemShade, itemShadeCols } from '@/lib/items'
 import { useAppSettings } from '@/lib/appSettings'
 import { Pagination } from '@/components/tables/Pagination'
+import { ColumnsButton } from '@/components/tables/ColumnsButton'
+import { ScrollableTable } from '@/components/tables/ScrollableTable'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { DeleteOrderDialog } from '@/components/purchase/DeleteOrderDialog'
@@ -120,6 +122,51 @@ interface Meta {
   expiring: number
 }
 
+/**
+ * Every column the enquiry list can draw, in the order they sit (10 Dec 2026,
+ * the owner, as on Purchase Orders and Goods Receipt): one list for the header
+ * and every row, and a Columns button. The number, the best quote, its value
+ * and the status say which enquiry it is and where it stands, and always
+ * show; Reference waits to be asked for. The table scrolls sideways rather
+ * than dropping columns by itself, with Status and Actions pinned at the
+ * right, so a column turned on stays on.
+ */
+interface EnquiryColumn {
+  key: string
+  label: string
+  locked?: boolean
+  numeric?: boolean
+  /** A long heading over short figures may run onto two lines, so the column is as wide as what is under it. */
+  wrapHead?: boolean
+  headClass?: string
+  cellClass?: string
+}
+
+const ENQUIRY_COLUMNS: EnquiryColumn[] = [
+  { key: 'number', label: 'Purchase Enquiry No', locked: true, wrapHead: true, cellClass: 'whitespace-nowrap' },
+  { key: 'location', label: 'Location', cellClass: 'text-muted-foreground max-w-[9rem] truncate text-xs' },
+  { key: 'date', label: 'Enquiry Date', wrapHead: true, cellClass: 'whitespace-nowrap text-xs' },
+  { key: 'neededBy', label: 'Needed by', wrapHead: true, cellClass: 'whitespace-nowrap text-xs' },
+  { key: 'reference', label: 'Reference', cellClass: 'whitespace-nowrap' },
+  { key: 'items', label: 'Items', numeric: true, cellClass: 'text-xs tabular-nums' },
+  { key: 'asked', label: 'Asked', numeric: true, cellClass: 'text-xs tabular-nums' },
+  { key: 'answered', label: 'Answered', numeric: true },
+  // The spare width goes here, the supplier's name cut to fit (whole on hover).
+  { key: 'best', label: 'Best quote', locked: true, wrapHead: true, headClass: 'w-full', cellClass: 'w-full max-w-0' },
+  { key: 'value', label: 'Value', locked: true, numeric: true },
+  { key: 'status', label: 'Status', locked: true, cellClass: 'whitespace-nowrap' },
+  { key: 'order', label: 'Order' },
+]
+const ENQUIRY_TOGGLEABLE = ENQUIRY_COLUMNS.filter((c) => !c.locked)
+/** On until turned off — all but Reference. */
+const ENQUIRY_DEFAULT_COLS = ENQUIRY_TOGGLEABLE.filter((c) => c.key !== 'reference').map((c) => c.key)
+const ENQUIRY_COLUMNS_STORAGE_KEY = 'enquiry-list-columns-v1'
+/** Actions is a fixed width, so Status can be pinned just left of it. */
+const ACTIONS_WIDTH = 120
+const PINNED_STATUS = 'border-border sticky z-10 border-l'
+/** The sideways bar, easy to find and grab, as on Goods Receipt. */
+const EASY_SIDEWAYS_BAR = '[&::-webkit-scrollbar]:h-3 [&::-webkit-scrollbar-track]:bg-secondary [&::-webkit-scrollbar-track]:rounded-full'
+
 export default function PurchaseEnquiriesPage() {
   const { rowsPerPage } = useAppSettings()
 
@@ -149,6 +196,45 @@ export default function PurchaseEnquiriesPage() {
   })
   /** Which enquiry is open underneath its row, comparing what came back. */
   const [open, setOpen] = useState<string | null>(null)
+
+  /*
+   * The optional columns this browser shows, remembered across visits. Starts
+   * at the default so the server's page and the first paint agree; a saved
+   * choice is applied straight after.
+   */
+  const [visibleCols, setVisibleCols] = useState<Set<string>>(new Set(ENQUIRY_DEFAULT_COLS))
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(ENQUIRY_COLUMNS_STORAGE_KEY)
+      if (!saved) return
+      const known = new Set(ENQUIRY_TOGGLEABLE.map((c) => c.key))
+      setVisibleCols(new Set((JSON.parse(saved) as string[]).filter((k) => known.has(k))))
+    } catch {
+      // A corrupt or blocked store keeps the default columns.
+    }
+  }, [])
+  const toggleColumn = (key: string) => {
+    setVisibleCols((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      try {
+        window.localStorage.setItem(ENQUIRY_COLUMNS_STORAGE_KEY, JSON.stringify([...next]))
+      } catch {
+        // The choice still holds for the rest of this visit.
+      }
+      return next
+    })
+  }
+  const resetColumns = () => {
+    setVisibleCols(new Set(ENQUIRY_DEFAULT_COLS))
+    try {
+      window.localStorage.removeItem(ENQUIRY_COLUMNS_STORAGE_KEY)
+    } catch {
+      // Same as above.
+    }
+  }
+  const shownCols = ENQUIRY_COLUMNS.filter((c) => c.locked || visibleCols.has(c.key))
   const [closing, setClosing] = useState<EnquiryRecord | null>(null)
   /** The enquiry whose Delete was pressed: the window asks recycle bin or permanently. */
   const [deleting, setDeleting] = useState<EnquiryRecord | null>(null)
@@ -389,6 +475,7 @@ export default function PurchaseEnquiriesPage() {
           <button className="btn-ghost" onClick={() => void load()} disabled={loading}>
             <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </button>
+          <ColumnsButton columns={ENQUIRY_TOGGLEABLE} visible={visibleCols} onToggle={toggleColumn} onReset={resetColumns} />
           {can(MODULE, 'create') && (
             <button
               className="btn-primary"
@@ -579,7 +666,7 @@ export default function PurchaseEnquiriesPage() {
                       </div>
                     </div>
                     <div className="text-muted-foreground mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-                      <span>Date</span>
+                      <span>Enquiry Date</span>
                       <span className="text-foreground">{formatDate(e.enquiryDate)}</span>
                       {e.best && (
                         <>
@@ -636,47 +723,28 @@ export default function PurchaseEnquiriesPage() {
               })}
             </div>
 
-            <div className="list-rows w-full overflow-x-auto">
-              <table className="data-table table-compact w-full">
+            <div className="list-rows w-full">
+              {/* Columns from ENQUIRY_COLUMNS, one fact per column: the ones
+                always there and the ones this browser chose (Columns button).
+                Narrower than the columns need, the table scrolls sideways
+                with Status and Actions pinned at the right; the box fits the
+                screen under it, so its sideways bar is in view. */}
+              <ScrollableTable fitScreen={72} className={EASY_SIDEWAYS_BAR}>
+              <table className="data-table table-compact min-w-full">
                 <thead>
-                  {/* Filled, not just underlined. Eight columns of small grey
-                    capitals over white read as another row of data; a tint
-                    says where the list starts. Same as the order list. */}
+                  {/* Filled, not just underlined: a tint says where the list starts. */}
                   <tr className="bg-secondary">
                     <th style={{ width: 30 }} />
-                    {/* One fact per column.
-                      Five of these used to be a second line under another —
-                      the location under the number, "2 of 2 answered" under
-                      the supplier count, the order under the status. Stacked
-                      pairs read as one thing, so nothing in them can be
-                      scanned down or sorted on, and the cell they share ends
-                      up two lines tall on every row whether or not it has both.
-
-                      Which of them survives a narrow list is the `col-` tier:
-                      full at 1390px and up, then wide, then roomy. Never
-                      dropped: the number, the value, the status and the
-                      actions. */}
-                    <th className="whitespace-nowrap">Enquiry</th>
-                    <th className="col-full whitespace-nowrap">Location</th>
-                    <th className="col-roomy whitespace-nowrap">Date</th>
-                    <th className="col-full whitespace-nowrap">Needed by</th>
-                    <th className="col-full whitespace-nowrap">Reference</th>
-                    <th className="col-wide whitespace-nowrap" style={{ textAlign: 'right' }}>
-                      Items
-                    </th>
-                    <th className="col-roomy whitespace-nowrap" style={{ textAlign: 'right' }}>
-                      Asked
-                    </th>
-                    <th className="col-wide whitespace-nowrap" style={{ textAlign: 'right' }}>
-                      Answered
-                    </th>
-                    <th className="whitespace-nowrap">Best quote</th>
-                    <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>
-                      Value
-                    </th>
-                    <th className="whitespace-nowrap">Status</th>
-                    <th className="col-roomy whitespace-nowrap">Order</th>
-                    <th />
+                    {shownCols.map((c) => (
+                      <th
+                        key={c.key}
+                        className={`${c.wrapHead ? 'leading-tight' : 'whitespace-nowrap'} ${c.headClass ?? ''} ${c.key === 'status' ? `${PINNED_STATUS} bg-secondary` : ''}`}
+                        style={{ ...(c.numeric ? { textAlign: 'right' as const } : {}), ...(c.key === 'status' ? { right: ACTIONS_WIDTH } : {}) }}
+                      >
+                        {c.label}
+                      </th>
+                    ))}
+                    <th className="border-border bg-secondary sticky right-0 z-10 border-l" style={{ width: ACTIONS_WIDTH }} />
                   </tr>
                 </thead>
                 <tbody>
@@ -707,129 +775,116 @@ export default function PurchaseEnquiriesPage() {
                               {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                             </button>
                           </td>
-                          <td>
-                            <a
-                              href={'/print/purchase-enquiry/' + e.id}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="whitespace-nowrap font-mono text-xs teal-ink hover:underline"
-                              title={'Open the printed sheet for ' + e.enquiryNumber}
-                            >
-                              {e.enquiryNumber}
-                            </a>
-                          </td>
-                          <td className="col-full text-muted-foreground max-w-[9rem] truncate text-xs">
-                            <span title={e.location?.name ?? 'Head office'}>
-                              {e.location?.name ?? 'Head office'}
-                            </span>
-                          </td>
-                          <td className="col-roomy whitespace-nowrap text-xs">
-                            {formatDate(e.enquiryDate)}
-                          </td>
-                          <td className="col-full whitespace-nowrap text-xs">
-                            {e.requiredDate ? (
-                              formatDate(e.requiredDate)
-                            ) : (
-                              <span className="text-muted-foreground/60">—</span>
-                            )}
-                          </td>
-                          <td className="col-full whitespace-nowrap">
-                            {e.reference ? (
-                              <span className="font-mono text-xs">{e.reference}</span>
-                            ) : (
-                              <span className="text-muted-foreground/60 text-xs">—</span>
-                            )}
-                          </td>
-                          <td
-                            className="col-wide text-xs tabular-nums"
-                            style={{ textAlign: 'right' }}
-                          >
-                            {e.lines.length}
-                          </td>
-                          <td
-                            className="col-roomy text-xs tabular-nums"
-                            style={{ textAlign: 'right' }}
-                          >
-                            {e.supplierCount}
-                          </td>
-                          {/* Answered against asked, because "two of three are
-                            back" is the fact a buyer chasing quotes needs, and
-                            it cannot be read off either count alone. How long
-                            the slowest of them has had it goes underneath —
-                            it is the same fact, aged. */}
-                          <td className="col-wide" style={{ textAlign: 'right' }}>
-                            <p className="text-xs tabular-nums">
-                              {e.answeredCount} of {e.supplierCount}
-                            </p>
-                            {waiting && (
-                              <p className="text-muted-foreground text-[11px]">
-                                waiting {waitingFor(waiting.sentAt)}
-                              </p>
-                            )}
-                          </td>
-                          {/* The winner, named. The whole reason this document
-                            exists is to answer "which of them is cheapest",
-                            and a list that made the buyer open each enquiry to
-                            find out would not have answered it. */}
-                          <td>
-                            {e.best ? (
-                              <>
-                                <p
-                                  className="max-w-[11rem] truncate text-sm"
-                                  title={e.best.supplierName}
-                                >
-                                  {e.best.supplierName}
-                                </p>
-                                {!e.comparable && (
-                                  <p className="text-[11px] text-amber-400">
-                                    priced {e.best.pricedLines} of {e.lines.length}
-                                  </p>
-                                )}
-                              </>
-                            ) : (
-                              <span className="text-muted-foreground/60 text-xs">
-                                {e.supplierCount === 0 ? 'no supplier yet' : 'no rates yet'}
-                              </span>
-                            )}
-                          </td>
-                          <td style={{ textAlign: 'right' }}>
-                            {e.best ? (
-                              <>
-                                <p className="whitespace-nowrap text-sm font-medium tabular-nums">
-                                  ₹{money(e.best.amount)}
-                                </p>
-                                {e.expired && (
-                                  <p className="text-[11px] font-medium text-red-400">lapsed</p>
-                                )}
-                              </>
-                            ) : (
-                              <span className="text-muted-foreground/60 text-xs">—</span>
-                            )}
-                          </td>
-                          <td>
-                            <span className={s.cls}>{s.label}</span>
-                          </td>
-                          {/* The orders raised from it. Under the status they
-                            read as part of it; the status is derived from them,
-                            which is not the same thing as being them. */}
-                          <td className="col-roomy">
-                            {e.purchaseOrders.length > 0 ? (
-                              <div className="space-y-0.5">
-                                {e.purchaseOrders.map((po) => (
-                                  <Link
-                                    key={po.id}
-                                    href={'/purchase/orders?q=' + po.poNumber}
-                                    className="teal-ink block font-mono text-[11px] hover:underline"
+                          {shownCols.map((c) => {
+                            let cell: React.ReactNode
+                            const none = <span className="text-muted-foreground/60 text-xs">—</span>
+                            switch (c.key) {
+                              case 'number':
+                                cell = (
+                                  <a
+                                    href={'/print/purchase-enquiry/' + e.id}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="whitespace-nowrap font-mono text-xs teal-ink hover:underline"
+                                    title={'Open the printed sheet for ' + e.enquiryNumber}
                                   >
-                                    {po.poNumber}
-                                  </Link>
-                                ))}
-                              </div>
-                            ) : (
-                              <span className="text-muted-foreground/60 text-xs">—</span>
-                            )}
-                          </td>
-                          <td>
+                                    {e.enquiryNumber}
+                                  </a>
+                                )
+                                break
+                              case 'location':
+                                cell = <span title={e.location?.name ?? 'Head office'}>{e.location?.name ?? 'Head office'}</span>
+                                break
+                              case 'date':
+                                cell = formatDate(e.enquiryDate)
+                                break
+                              case 'neededBy':
+                                cell = e.requiredDate ? formatDate(e.requiredDate) : none
+                                break
+                              case 'reference':
+                                cell = e.reference ? <span className="font-mono text-xs">{e.reference}</span> : none
+                                break
+                              case 'items':
+                                cell = e.lines.length
+                                break
+                              case 'asked':
+                                cell = e.supplierCount
+                                break
+                              case 'answered':
+                                // Answered against asked, and how long the slowest has had it under that.
+                                cell = (
+                                  <>
+                                    <p className="whitespace-nowrap text-xs tabular-nums">
+                                      {e.answeredCount} of {e.supplierCount}
+                                    </p>
+                                    {waiting && <p className="text-muted-foreground whitespace-nowrap text-[11px]">waiting {waitingFor(waiting.sentAt)}</p>}
+                                  </>
+                                )
+                                break
+                              case 'best':
+                                // The winner, named: the reason this document exists.
+                                cell = e.best ? (
+                                  <>
+                                    <p className="truncate text-sm" title={e.best.supplierName}>
+                                      {e.best.supplierName}
+                                    </p>
+                                    {!e.comparable && (
+                                      <p className="truncate text-[11px] text-amber-400">
+                                        priced {e.best.pricedLines} of {e.lines.length}
+                                      </p>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span className="text-muted-foreground/60 truncate text-xs">
+                                    {e.supplierCount === 0 ? 'no supplier yet' : 'no rates yet'}
+                                  </span>
+                                )
+                                break
+                              case 'value':
+                                cell = e.best ? (
+                                  <>
+                                    <p className="whitespace-nowrap text-sm font-medium tabular-nums">₹{money(e.best.amount)}</p>
+                                    {e.expired && <p className="text-[11px] font-medium text-red-400">lapsed</p>}
+                                  </>
+                                ) : (
+                                  none
+                                )
+                                break
+                              case 'status':
+                                cell = <span className={s.cls}>{s.label}</span>
+                                break
+                              case 'order':
+                                // The orders raised from it, beside the status they set.
+                                cell =
+                                  e.purchaseOrders.length > 0 ? (
+                                    <div className="space-y-0.5">
+                                      {e.purchaseOrders.map((po) => (
+                                        <Link
+                                          key={po.id}
+                                          href={'/purchase/orders?q=' + po.poNumber}
+                                          className="teal-ink block whitespace-nowrap font-mono text-[11px] hover:underline"
+                                        >
+                                          {po.poNumber}
+                                        </Link>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    none
+                                  )
+                                break
+                            }
+                            return (
+                              <td
+                                key={c.key}
+                                className={`${c.cellClass ?? ''} ${c.key === 'status' ? `${PINNED_STATUS} bg-card` : ''}`}
+                                style={{ ...(c.numeric ? { textAlign: 'right' as const } : {}), ...(c.key === 'status' ? { right: ACTIONS_WIDTH } : {}) }}
+                              >
+                                {cell}
+                              </td>
+                            )
+                          })}
+                          {/* Pinned at the right edge: a row can be acted on however far the table scrolls. */}
+                          <td className="border-border bg-card sticky right-0 z-10 border-l">
                             <ActionMenu
                               label={`Actions for ${e.enquiryNumber}`}
                               items={rowActions(e)}
@@ -844,7 +899,7 @@ export default function PurchaseEnquiriesPage() {
                               a strip of buttons was a row that opened into a
                               wall. What came back from the suppliers has its own
                               window, off the Actions menu. */}
-                            <td colSpan={14} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                            <td colSpan={shownCols.length + 2} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
                               <RowPanel
                                 icon={FileText}
                                 title="Item Details"
@@ -923,6 +978,7 @@ export default function PurchaseEnquiriesPage() {
                   })}
                 </tbody>
               </table>
+              </ScrollableTable>
             </div>
           </div>
         )}

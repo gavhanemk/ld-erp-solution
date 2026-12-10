@@ -2457,6 +2457,7 @@ export function ReceiveGoodsDialog({
                   <SupplierVehicleInput
                     className="form-input h-9"
                     supplierId={order?.supplier?.id}
+                    supplierName={order?.supplier?.name}
                     value={vehicleNo}
                     onChange={setVehicleNo}
                   />
