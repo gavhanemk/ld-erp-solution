@@ -2674,7 +2674,7 @@ export function PurchaseBillDialog({
                           {receiptChoices.length === 1
                             ? '1 delivery is waiting to be billed.'
                             : `${receiptChoices.length} deliveries are waiting to be billed.`}{' '}
-                          Name the supplier above, or the challan on the invoice in your hand.
+                          Pick the supplier, PO No or receipt above to find the one on the invoice in your hand.
                         </span>
                         <button
                           type="button"
@@ -2822,7 +2822,7 @@ export function PurchaseBillDialog({
                                           qualifies, rather than in a column of
                                           its own that is empty on most rows. */}
                                         {part && (
-                                          <span className="block text-[10px] text-amber-500">
+                                          <span className="block text-[10px] warn-text">
                                             part billed
                                           </span>
                                         )}
@@ -2862,8 +2862,9 @@ export function PurchaseBillDialog({
                         a subset of what is owed is how a delivery goes unbilled
                         for a quarter. */}
                       {receiptTotal > grns.length && (
-                        <p className="flex items-start gap-1.5 text-amber-500">
-                          <TriangleAlert size={11} className="mt-px shrink-0" />
+                        // warn-text: a darker amber on the light theme, readable on white (owner, 10 Dec 2026).
+                        <p className="warn-text flex items-start gap-1.5 font-medium">
+                          <TriangleAlert size={12} className="mt-px shrink-0" />
                           Showing the {grns.length} most recent receipts of {receiptTotal}
                           {supplierId ? ' for this supplier' : ''}. Pick the supplier first, or
                           start the bill from the delivery on the goods receipt screen.
@@ -2912,7 +2913,7 @@ export function PurchaseBillDialog({
                     ))}
                   </SmartSelect>
                   {expenseMode && suppliers.length > 0 && supplierChoices.length === 0 && (
-                    <p className="mt-1 text-xs text-amber-500">
+                    <p className="mt-1 text-xs warn-text">
                       No service suppliers yet. Add one in Masters → Suppliers with category
                       Service, Transport or Other.
                     </p>
@@ -3094,8 +3095,8 @@ export function PurchaseBillDialog({
             {rateDrift.length > 0 && (
               <div className="space-y-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
                 <div className="flex items-start gap-2">
-                  <TriangleAlert size={15} className="mt-0.5 shrink-0 text-amber-400" />
-                  <p className="text-sm text-amber-300">
+                  <TriangleAlert size={15} className="mt-0.5 shrink-0 warn-text" />
+                  <p className="text-sm warn-text">
                     {rateDrift.length === 1
                       ? 'One line is billed at a different rate than the order agreed.'
                       : `${rateDrift.length} lines are billed at a different rate than the order agreed.`}{' '}
@@ -3124,7 +3125,7 @@ export function PurchaseBillDialog({
                       )}
                       <p className="text-muted-foreground mt-0.5 text-xs">
                         Order ₹{inr(ordered)} · billed ₹{inr(billed)} ·{' '}
-                        <span className={higher ? 'text-amber-400' : 'text-emerald-400'}>
+                        <span className={higher ? 'warn-text' : 'text-emerald-400'}>
                           {higher ? '+' : ''}
                           {inr(diff)} each, {higher ? '+' : ''}
                           {inr(totalDiff)} on this line
@@ -3137,7 +3138,7 @@ export function PurchaseBillDialog({
                           onClick={() => setLine(index, { rateAction: 'ACCEPT' })}
                           className={`rounded-md border px-2.5 py-1.5 text-xs transition ${
                             l.rateAction === 'ACCEPT'
-                              ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                              ? 'border-amber-500/60 bg-amber-500/15 warn-text'
                               : 'border-border text-muted-foreground hover:text-foreground'
                           }`}
                         >
@@ -3306,7 +3307,7 @@ export function PurchaseBillDialog({
                                   it, rather than left for whoever reconciles
                                   the payment to notice on their own. */}
                                 {Boolean(line.rejectedQty) && (
-                                  <p className="mt-0.5 text-[10px] text-amber-500">
+                                  <p className="mt-0.5 text-[10px] warn-text">
                                     {line.rejectedQty} rejected — raise a debit note for it
                                   </p>
                                 )}
@@ -3494,7 +3495,7 @@ export function PurchaseBillDialog({
                               </p>
                             )}
                             {Boolean(line.rejectedQty) && (
-                              <p className="mt-0.5 text-[10px] text-amber-500">
+                              <p className="mt-0.5 text-[10px] warn-text">
                                 {line.rejectedQty} rejected — raise a debit note for it
                               </p>
                             )}
@@ -3774,7 +3775,7 @@ export function PurchaseBillDialog({
                     extra={
                       <>
                         {isReverseCharge && totals.tax > 0 && (
-                          <p className="text-xs text-amber-400">
+                          <p className="text-xs warn-text">
                             Reverse charge: the ₹{inr(totals.tax)} of GST is ours to pay, not part of what
                             the supplier is paid.
                           </p>
