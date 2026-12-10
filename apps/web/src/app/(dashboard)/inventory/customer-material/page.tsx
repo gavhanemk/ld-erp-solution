@@ -1384,7 +1384,7 @@ function CustomerMaterialScreen() {
                     <tr className="bg-secondary">
                       <th style={{ width: 30 }} />
                       <th className="whitespace-nowrap">Receipt No</th>
-                      <th className="whitespace-nowrap">Date</th>
+                      <th className="whitespace-nowrap">Received Date</th>
                       <th className="whitespace-nowrap">Customer Name</th>
                       <th className="whitespace-nowrap">Their Challan</th>
                       <th className="whitespace-nowrap">Location</th>
