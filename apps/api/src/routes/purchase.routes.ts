@@ -6739,6 +6739,9 @@ const billTrailSelect = {
               id: true,
               grnNumber: true,
               grnDate: true,
+              // The order a receipt was against: a bill made from receipts
+              // reaches its PO through them (Book Payment's PO No filter).
+              po: { select: { id: true, poNumber: true } },
               attachments: {
                 select: {
                   id: true,
