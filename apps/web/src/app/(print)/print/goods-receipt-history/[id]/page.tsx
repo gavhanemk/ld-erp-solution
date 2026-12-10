@@ -41,7 +41,18 @@ interface Payload {
     challanNo: string | null
     createdAt: string
     createdBy: Who | null
-    lines: Array<{ id: string; lineNo: number | null; item: { code: string; name: string; uom: string }; lot: string | null; store: string | null; received: number; intoStock: number; extraReason: string | null }>
+    lines: Array<{
+      id: string
+      lineNo: number | null
+      item: { code: string; name: string; uom: string }
+      lot: string | null
+      store: string | null
+      received: number
+      intoStock: number
+      extraReason: string | null
+      /** Its rolls (10 Dec 2026). */
+      rolls?: Array<{ rollNo: number; qty: number; designNo: string | null; shadeLot: string | null; note: string | null }>
+    }>
   }>
   activity: Array<{ at: string; what: string; document: string; by: Who | null; details: string | null }>
 }
@@ -224,6 +235,35 @@ export default function GoodsReceiptHistoryPrint() {
               ),
             ])}
           />
+          {data.receipts.some((r) => r.lines.some((l) => l.rolls?.length)) && (
+            <MiniTable
+              title="Rolls received"
+              head={[
+                ['GRN No', 'left'],
+                ['Item', 'left'],
+                ['Lot No', 'left'],
+                ['Roll', 'left'],
+                ['Qty', 'right'],
+                ['Design no.', 'left'],
+                ['Shade lot', 'left'],
+                ['Note', 'left'],
+              ]}
+              rows={data.receipts.flatMap((r) =>
+                r.lines.flatMap((l) =>
+                  (l.rolls ?? []).map((ro) => [
+                    r.grnNumber,
+                    l.item.name,
+                    l.lot ?? '',
+                    String(ro.rollNo).padStart(2, '0'),
+                    `${qty(ro.qty)} ${l.item.uom}`,
+                    ro.designNo ?? '',
+                    ro.shadeLot ?? '',
+                    ro.note ?? '',
+                  ]),
+                ),
+              )}
+            />
+          )}
           <MiniTable
             title="Activity log"
             head={[

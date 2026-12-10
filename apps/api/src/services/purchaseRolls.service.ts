@@ -339,3 +339,25 @@ export function rollChangesInWords(changes: Array<{ rollNo: number; before: Deta
     })
     .join('; ')
 }
+
+/**
+ * A line's rolls by shade lot, for the GRN print and the receipt history:
+ * "Shade 4471: 2 rolls, 200 mtr". Rolls without a shade lot come last, together.
+ */
+export function shadeLotTotals(rolls: Array<{ qty: number; shadeLot: string | null }>): Array<{ shadeLot: string | null; rolls: number; qty: number }> {
+  const by = new Map<string | null, { shadeLot: string | null; rolls: number; qty: number }>()
+  for (const r of rolls) {
+    const key = r.shadeLot?.trim() || null
+    const t = by.get(key) ?? { shadeLot: key, rolls: 0, qty: 0 }
+    t.rolls++
+    t.qty = round3(t.qty + Number(r.qty))
+    by.set(key, t)
+  }
+  return [...by.values()].sort((a, b) => (a.shadeLot === null ? 1 : b.shadeLot === null ? -1 : 0))
+}
+
+/** A line's rolls as the print and the history show them, with their shade-lot totals. */
+export function rollsForPrint(rolls: Array<{ rollNo: number; qty: Prisma.Decimal | number; designNo: string | null; shadeLot: string | null; note: string | null }>) {
+  const list = rolls.map((r) => ({ rollNo: r.rollNo, qty: Number(r.qty), designNo: r.designNo, shadeLot: r.shadeLot, note: r.note }))
+  return { rolls: list, shades: list.some((r) => r.shadeLot) ? shadeLotTotals(list) : [] }
+}

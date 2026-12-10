@@ -90,6 +90,7 @@ import { autoStickers, packDefaults, repackGrnStickers, stickersNote, trimGrnSti
 import {
   assertRollsUnused,
   dropLooseGrnLots,
+  rollsForPrint,
   saveRollDetails,
   rollNote,
   rollsFromStickers,
@@ -3623,6 +3624,8 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
           poLine: {
             select: { id: true, discount: true, gstRate: true, hsnCode: true, description: true },
           },
+          // Its rolls (10 Dec 2026), printed under the line with their shade lots.
+          rolls: { orderBy: { sortOrder: 'asc' }, select: { rollNo: true, qty: true, designNo: true, shadeLot: true, note: true } },
         },
       },
     },
@@ -3668,6 +3671,9 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
     return {
       ...l,
       packs: packsOf(l.id),
+      // The material lot, and the rolls in it with their shade-lot totals.
+      lot: l.batchNumber,
+      ...rollsForPrint(l.rolls),
       discountPct,
       gstPct,
       gross: round2(gross),

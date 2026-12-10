@@ -6,7 +6,7 @@
  *
  *   DATABASE_URL="postgresql://postgres:demo@localhost:5433/lderp_register?schema=ld_erp" \
  *   E2E_EMAIL=... E2E_PASSWORD=... E2E_API=http://localhost:5108/api \
- *   npx tsx ../../tools/check-purchase-rolls.ts [--only=key,save,sum,edit,split,old,untracked,delete,stickers,correct,restick,details,scan]
+ *   npx tsx ../../tools/check-purchase-rolls.ts [--only=key,save,sum,edit,split,old,untracked,delete,stickers,correct,restick,details,scan,print]
  */
 import { prisma } from '../packages/database/src/index'
 import * as lotNumber from '../apps/api/src/lib/lotNumber'
@@ -451,6 +451,20 @@ async function scanSection() {
   }
 }
 
+async function printSection() {
+  const { g, poId } = await threeRollReceipt()
+  if (!okay(g)) return check('print: the receipt saves', false, g.body)
+  const [line] = await linesOf(g.body.data.id)
+  const pr = await call('GET', `/purchase/grn/${g.body.data.id}/print`)
+  const pl = pr.body?.data?.grn?.lines?.[0]
+  check('the GRN print has the receipt lot', !!pr.body?.data?.grn?.lotNo && pr.body.data.grn.lotNo === (await prisma.gRN.findUnique({ where: { id: g.body.data.id } }))?.lotNo, pr.body?.data?.grn?.lotNo)
+  check('…each line its material lot', pl?.lot === line.batchNumber, pl?.lot)
+  check('…and its three rolls with their shade lots', same((pl?.rolls ?? []).map((r: any) => [r.rollNo, r.shadeLot]), [[1, '4471'], [2, '4471'], [3, '4472']]), pl?.rolls)
+  const hist = await call('GET', `/purchase/orders/${poId}/history`)
+  const hl = hist.body?.data?.receipts?.[0]?.lines?.[0]
+  check('Goods receipt history lists the rolls under the delivery line', (hl?.rolls ?? []).length === 3 && hl.rolls[1].shadeLot === '4471' && hl.rolls[0].designNo === 'D-12', hl?.rolls)
+}
+
 async function deleteSection() {
   const { g } = await threeRollReceipt()
   if (!okay(g)) return check('delete: the receipt saves', false, g.body)
@@ -475,7 +489,7 @@ async function main() {
   const sections: Array<[string, () => Promise<void>]> = [
     ['key', keySection], ['save', saveSection], ['sum', sumSection], ['edit', editSection],
     ['split', splitSection], ['old', oldSection], ['untracked', untrackedSection], ['delete', deleteSection],
-    ['stickers', stickersSection], ['correct', correctSection], ['restick', restickSection], ['details', detailsSection], ['scan', scanSection],
+    ['stickers', stickersSection], ['correct', correctSection], ['restick', restickSection], ['details', detailsSection], ['scan', scanSection], ['print', printSection],
   ]
   for (const [name, fn] of sections) {
     if (!runs(name)) continue

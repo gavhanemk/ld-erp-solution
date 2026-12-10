@@ -10,7 +10,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { qcSummaryOf } from './grnQc.service'
-import { rollChangesInWords } from './purchaseRolls.service'
+import { rollChangesInWords, rollsForPrint } from './purchaseRolls.service'
 
 type Db = Prisma.TransactionClient | PrismaClient
 const round3 = (n: number) => Math.round(n * 1000) / 1000
@@ -106,6 +106,8 @@ export async function purchaseOrderHistory(db: Db, poId: string) {
           warehouse: { select: { name: true } },
           item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
           billLines: { select: { bill: { select: { id: true, billNumber: true, status: true } } } },
+          // Its rolls (10 Dec 2026): number, size, design, shade lot.
+          rolls: { orderBy: { sortOrder: 'asc' }, select: { rollNo: true, qty: true, designNo: true, shadeLot: true, note: true } },
         },
       },
     },
@@ -179,6 +181,7 @@ export async function purchaseOrderHistory(db: Db, poId: string) {
         rejected: Number(l.rejectedQty),
         intoStock: Number(l.acceptedQty),
         extraReason: l.overReceiptReason ?? null,
+        ...rollsForPrint(l.rolls),
       })),
     }
   })
