@@ -6969,6 +6969,73 @@ router.get('/payments/:id', requirePermission(MODULE, 'view'), async (req, res) 
 })
 
 /**
+ * The payment voucher of a saved payment, to view and print from Payments made
+ * (owner, 10 Dec 2026) — the payload SupplierPaymentDocument was drawn for: the
+ * letterhead and template, the payment with the supplier's address, the bill,
+ * and what was owed on it just before this payment (the bill's settleable
+ * amount less the payments recorded before this one).
+ */
+router.get('/payments/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
+  const payment = await prisma.supplierPayment.findUnique({
+    where: { id: req.params.id },
+    include: {
+      supplier: {
+        select: { name: true, code: true, address: true, city: true, state: true, pincode: true, gstin: true, phone: true },
+      },
+      warehouse: { select: { name: true } },
+      bankAccount: { select: { accountName: true, bankName: true, accountNumber: true } },
+      reversedBy: { select: { name: true } },
+      createdBy: { select: { name: true } },
+      invoice: {
+        select: {
+          id: true,
+          billNumber: true,
+          supplierInvoiceNo: true,
+          supplierInvoiceDate: true,
+          billDate: true,
+          totalAmount: true,
+          tdsAmount: true,
+          noteAdjustment: true,
+        },
+      },
+    },
+  })
+  if (!payment) throw new AppError('Payment not found', 404, 'NOT_FOUND')
+
+  let invoice = null
+  if (payment.invoice) {
+    const earlier = await prisma.supplierPayment.aggregate({
+      where: {
+        invoiceId: payment.invoice.id,
+        status: 'POSTED',
+        id: { not: payment.id },
+        createdAt: { lt: payment.createdAt },
+      },
+      _sum: { amount: true, tdsAmount: true },
+    })
+    const settleable =
+      Number(payment.invoice.totalAmount) - Number(payment.invoice.tdsAmount) - Number(payment.invoice.noteAdjustment)
+    const { noteAdjustment: _n, id: _id, ...facts } = payment.invoice
+    invoice = {
+      ...facts,
+      balanceBefore: round2(
+        Math.max(0, settleable - Number(earlier._sum.amount ?? 0) - Number(earlier._sum.tdsAmount ?? 0))
+      ),
+    }
+  }
+
+  const header = await getPrintHeader('SPAY')
+  res.json({
+    success: true,
+    data: {
+      ...header,
+      amountInWords: amountInWords(Number(payment.amount)),
+      payment: { ...payment, invoice },
+    },
+  })
+})
+
+/**
  * Records one payment against a bill, inside the caller's transaction. Shared
  * by the payment screen and the cash expense, which pays as it books.
  */

@@ -95,6 +95,19 @@ if (r1.status === 201) {
   check('BP9', 'each payment is in its own bill\'s history', hA.body.data.some((p) => p.id === pA.id && p.invoice?.billNumber === A.billNumber) && hB.body.data.some((p) => p.id === pB.id && p.invoice?.billNumber === B.billNumber))
 } else check('BP9', 'each payment is in its own bill\'s history', false, 'BP1 made no payments')
 
+// ── BP14: a saved payment's voucher, to view and print from Payments made ──
+if (r1.status === 201) {
+  const [pA] = r1.body.data
+  const v = await call('GET', `/purchase/payments/${pA.id}/print`)
+  const d = v.body?.data
+  check('BP14', 'voucher of a saved payment: 200 with the letterhead and template', v.status === 200 && !!d?.company?.name && !!d?.template, err(v))
+  check('BP14', '…its number, amount, mode and reference', d?.payment?.paymentNumber === pA.paymentNumber && near(d?.payment?.amount, 1) && d?.payment?.mode === 'NEFT' && d?.payment?.referenceNo === `ZZTEST-BULK-${stamp}`, JSON.stringify(d?.payment ?? {}).slice(0, 300))
+  check('BP14', '…the supplier with address fields, the bill and what was owed before it', !!d?.payment?.supplier?.name && 'address' in (d?.payment?.supplier ?? {}) && d?.payment?.invoice?.billNumber === A.billNumber && near(d?.payment?.invoice?.balanceBefore, A.balanceAmount), JSON.stringify(d?.payment?.invoice ?? {}))
+  check('BP14', '…the amount in words', /one/i.test(d?.amountInWords ?? ''), d?.amountInWords)
+  const none = await call('GET', '/purchase/payments/no-such-payment/print')
+  check('BP14', 'voucher of a payment that does not exist: 404', none.status === 404, err(none))
+}
+
 // ── BP13: the payment proof, sent once, copied by the server onto the run's other payments ──
 if (r1.status === 201) {
   const [pA, pB] = r1.body.data
