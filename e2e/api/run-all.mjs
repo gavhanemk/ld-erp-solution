@@ -15,6 +15,7 @@ const SUITES = [
   ['cgrn-import-test.mjs', 'Customer GRN sheet import'],
   ['itc04-test.mjs', 'ITC-04 reports'],
   ['sales-test.mjs', 'Sales, quotation to cash'],
+  ['bulk-payment-test.mjs', 'Supplier payments, several bills at once'],
 ]
 
 required('E2E_EMAIL', 'the sign-in for the tests')
