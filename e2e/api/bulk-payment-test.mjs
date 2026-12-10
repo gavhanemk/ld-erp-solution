@@ -95,6 +95,35 @@ if (r1.status === 201) {
   check('BP9', 'each payment is in its own bill\'s history', hA.body.data.some((p) => p.id === pA.id && p.invoice?.billNumber === A.billNumber) && hB.body.data.some((p) => p.id === pB.id && p.invoice?.billNumber === B.billNumber))
 } else check('BP9', 'each payment is in its own bill\'s history', false, 'BP1 made no payments')
 
+// ── BP11: someone pays bill X on its own while a batch holding X is still saving ──
+// Whichever goes second must see the first: X can never be paid twice over.
+const more = await q(`
+  SELECT id, "billNumber", "balanceAmount" FROM purchase_invoices
+  WHERE "supplierId" = $1 AND status IN ('UNPAID','PARTIAL') AND "balanceAmount" >= 3 AND id <> ALL($2)
+  ORDER BY "billDate" DESC, "billNumber" DESC LIMIT 15`, [supplier, [A.id, B.id, C.id]])
+if (more.length >= 15) {
+  const [Xb, ...rest] = more
+  const batch = call('POST', '/purchase/payments/bulk', neft([{ billId: Xb.id, amount: Number(Xb.balanceAmount) }, ...rest.map((b) => ({ billId: b.id, amount: 1 }))]))
+  await new Promise((r) => setTimeout(r, 120))
+  const single = call('POST', '/purchase/payments', { billId: Xb.id, amount: Number(Xb.balanceAmount), mode: 'NEFT', bankAccountId: bank, referenceNo: `ZZTEST-SINGLE-${stamp}` })
+  const [rb, rs] = await Promise.all([batch, single])
+  keep(rb)
+  if (rs.status === 201) made.push(rs.body.data.id)
+  const xPaid = (await q(`SELECT coalesce(sum(amount),0) s FROM supplier_payments WHERE "invoiceId" = $1 AND status = 'POSTED' AND "referenceNo" LIKE $2`, [Xb.id, `ZZTEST-%-${stamp}`]))[0].s
+  check('BP11', 'paid alone during a batch: never paid twice over', Number(xPaid) <= Number(Xb.balanceAmount) + 0.005, `batch ${rb.status}, single ${rs.status} ${rs.body?.code ?? ''}, paid ₹${xPaid} of ₹${Xb.balanceAmount}`)
+  check('BP11', '…one of the two went through', rb.status === 201 || rs.status === 201, `batch ${err(rb)} · single ${err(rs)}`)
+} else skipped('BP11', 'paid alone during a batch', 'fewer than 18 unpaid bills of one supplier in the demo')
+
+// ── BP12: a big batch — every unpaid bill of the supplier (up to 100), ₹1 each ──
+const big = await q(`SELECT id FROM purchase_invoices WHERE "supplierId" = $1 AND status IN ('UNPAID','PARTIAL') AND "balanceAmount" >= 1 ORDER BY "billNumber" LIMIT 100`, [supplier])
+const t0 = Date.now()
+const rBig = await call('POST', '/purchase/payments/bulk', neft(big.map((b) => ({ billId: b.id, amount: 1 }))))
+const secs = (Date.now() - t0) / 1000
+keep(rBig)
+console.log(`      ${big.length} bills in one go took ${secs.toFixed(1)} s`)
+check('BP12', `${big.length} bills in one go: saved`, rBig.status === 201 && rBig.body.data.length === big.length, err(rBig))
+check('BP12', '…in under 15 seconds on the local copy', secs < 15, `${secs.toFixed(1)} s`)
+
 // ── Cleanup: reverse what this run made; BP10 the bills are back where they started ──
 for (const id of made) {
   const r = await call('POST', `/purchase/payments/${id}/reverse`, { reason: 'ZZTEST bulk payment check' })

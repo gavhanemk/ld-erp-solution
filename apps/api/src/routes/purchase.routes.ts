@@ -6851,10 +6851,11 @@ async function syncBillFromPayments(tx: Prisma.TransactionClient, billId: string
           ? 'PARTIAL'
           : 'UNPAID'
 
+  // No `include`: every caller only needs the figures written, and re-reading
+  // the whole bill per payment made a Book Payment batch of many bills slow.
   return tx.purchaseInvoice.update({
     where: { id: billId },
     data: { paidAmount, balanceAmount, status },
-    include: billInclude,
   })
 }
 
@@ -6976,6 +6977,10 @@ async function recordPayment(
   data: z.infer<typeof createPaymentSchema>,
   userId: string
 ) {
+  // Held before anything is read: a second payment of the same bill — a Pay
+  // while a Book Payment batch holding it is still saving — waits here and
+  // then sees the first, instead of both passing the "what is owed" check.
+  await lockRow(tx, 'purchaseBill', data.billId)
   const bill = await tx.purchaseInvoice.findUnique({
     where: { id: data.billId },
     select: {
@@ -7165,6 +7170,11 @@ router.post('/payments/bulk', requirePermission(MODULE, 'create'), async (req: A
 
   const payments = await prisma.$transaction(
     async (tx) => {
+      // Every bill held up front, always in the same order, so two batches
+      // sharing bills queue instead of locking each other out.
+      for (const id of [...new Set(bills.map((b) => b.billId))].sort()) {
+        await lockRow(tx, 'purchaseBill', id)
+      }
       const owners = await tx.purchaseInvoice.findMany({
         where: { id: { in: bills.map((b) => b.billId) } },
         select: { supplierId: true },

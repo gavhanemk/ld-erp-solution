@@ -164,8 +164,17 @@ await pick('Payment Mode', 'Cash')
 check('Cash: Paid Through no longer required (as the Pay form)', (await label('Paid Through').innerText()).trim() === 'Paid Through', await label('Paid Through').innerText())
 await pick('Payment Mode', 'NEFT')
 
-await previewBtn.click(); await page.waitForTimeout(300)
+// Messages must land in view, not only exist: a short laptop screen, the body scrolled to the bottom first.
+await page.setViewportSize({ width: 1366, height: 560 })
+const body = form.locator('div.overflow-y-auto').first()
+const toBottom = () => body.evaluate((el) => { el.scrollTop = el.scrollHeight })
+const inView = (loc) => loc.evaluate((el) => { const r = el.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight }).catch(() => false)
+await pick('Supplier Name', SUP.name) // the bills table makes the form long enough to scroll
+await toBottom()
+await previewBtn.click(); await page.waitForTimeout(700)
 check('Preview with nothing ticked: says so, no window', (await form.getByText('Tick at least one bill').first().isVisible()) && !(await confirmWin.isVisible().catch(() => false)))
+check('…and the message is scrolled into view', await inView(form.locator('#book-pay-problems')))
+await page.setViewportSize({ width: 1640, height: 950 })
 await pick('Supplier Name', SUP.name)
 await rowOf(B1.billNumber).locator('input[type="checkbox"]').click()
 await rowOf(B2.billNumber).locator('input[type="checkbox"]').click()
@@ -203,9 +212,20 @@ check('Ctrl+S opens the same window', await confirmWin.isVisible())
 
 // The server refusing: the window shuts, the form keeps everything and says why.
 await page.route(/\/api\/purchase\/payments\/bulk$/, (r) => r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ success: false, code: 'OVERPAYMENT', message: `That is more than is owed — only ₹0.50 is left on ${B1.billNumber}.` }) }))
+await page.setViewportSize({ width: 1366, height: 560 })
+await toBottom()
 await confirmWin.getByRole('button', { name: 'Confirm' }).click(); await page.waitForTimeout(800)
 check('server refuses: window shut, message on the form', !(await confirmWin.isVisible().catch(() => false)) && (await form.getByText(`only ₹0.50 is left on ${B1.billNumber}`).isVisible()))
+check('…and scrolled into view', await inView(form.locator('#book-pay-error')))
+await page.setViewportSize({ width: 1640, height: 950 })
 check('…ticks and amounts kept', /2 ticked/.test(await counts()) && (await payNow(B1.billNumber).inputValue()) === '1')
+await page.unroute(/\/api\/purchase\/payments\/bulk$/)
+
+// The connection dropping: the form cannot know whether it saved, so it says to check.
+await page.route(/\/api\/purchase\/payments\/bulk$/, (r) => r.abort())
+await previewBtn.click(); await page.waitForTimeout(500)
+await confirmWin.getByRole('button', { name: 'Confirm' }).click(); await page.waitForTimeout(800)
+check('connection lost: says to check Payment History, not "nothing was recorded"', (await form.getByText(/check Payment History before trying again/).isVisible()) && !(await form.getByText(/Nothing was recorded/).isVisible().catch(() => false)))
 await page.unroute(/\/api\/purchase\/payments\/bulk$/)
 
 // The real save, on the demo: ₹1 on each, then reversed.

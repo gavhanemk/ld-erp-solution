@@ -111,6 +111,20 @@ export function BookPaymentDialog({
   const [tried, setTried] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [sending, setSending] = useState(false)
+  /** A message to bring into view once it is on the page (the box may not exist yet when asked). */
+  const [jump, setJump] = useState<{ id: string; n: number } | null>(null)
+  useEffect(() => {
+    if (!jump) return
+    // After the frame, and after the confirm window hands focus back to the box it came from
+    // (which would scroll that box into view instead): the message takes the focus itself.
+    const t = window.setTimeout(() => {
+      const el = document.getElementById(jump.id)
+      el?.focus({ preventScroll: true })
+      el?.scrollIntoView({ block: 'start' })
+    }, 60)
+    return () => window.clearTimeout(t)
+  }, [jump])
+  const jumpTo = (id: string) => setJump((j) => ({ id, n: (j?.n ?? 0) + 1 }))
 
   const isCheque = IS_CHEQUE.has(mode)
   const isCash = mode === 'CASH'
@@ -268,7 +282,7 @@ export function BookPaymentDialog({
   const preview = () => {
     setTried(true)
     if (problems.length) {
-      document.getElementById('book-pay-problems')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      jumpTo('book-pay-problems')
       return
     }
     setError(null)
@@ -293,8 +307,15 @@ export function BookPaymentDialog({
       onSaved(res.message ?? `${tickedBills.length} payments recorded.`)
     } catch (err) {
       setConfirming(false)
-      setError(err instanceof ApiError ? err.message : 'The payments could not be saved. Nothing was recorded.')
-      document.getElementById('book-pay-title')?.scrollIntoView({ block: 'nearest' })
+      // A refusal (4xx) or our timeout (nothing saved) can be shown as said. Anything else —
+      // the connection dropping, the server failing — may have come after the save.
+      const known = err instanceof ApiError && (err.status < 500 || err.code === 'TIMEOUT')
+      setError(
+        known
+          ? (err as ApiError).message
+          : 'Could not be sure the payments were saved — check Payment History before trying again.'
+      )
+      jumpTo('book-pay-error')
     } finally {
       setSending(false)
     }
@@ -355,14 +376,14 @@ export function BookPaymentDialog({
 
         <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
           {error && (
-            <div id="book-pay-error" className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
+            <div id="book-pay-error" tabIndex={-1} role="alert" className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3 outline-none">
               <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
               <p className="text-sm text-red-400">{error}</p>
             </div>
           )}
           {/* What stops the payment, kept up to date once Preview was pressed — never a silently dead button. */}
           {shownProblems.length > 0 && (
-            <div id="book-pay-problems" className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
+            <div id="book-pay-problems" tabIndex={-1} role="alert" className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3 outline-none">
               <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
               <ul className="space-y-0.5 text-sm text-red-400">
                 {shownProblems.map((p) => (
