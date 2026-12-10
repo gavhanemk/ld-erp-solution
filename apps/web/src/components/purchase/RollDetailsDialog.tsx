@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { CheckCircle2, Layers } from 'lucide-react'
 import { api, apiErrorMessage } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
-import { PackageRows, shadeLotSummary, type SizeRow } from '@/components/packages/PackageRows'
+import { PackageRows, type SizeRow } from '@/components/packages/PackageRows'
 
 interface RollsOfReceipt {
   grnNumber: string
@@ -14,16 +14,15 @@ interface RollsOfReceipt {
     item: { code: string; name: string; uom: string }
     store: string
     lot: string | null
-    rolls: Array<{ id: string; rollNo: number; rollKey: string; qty: number; designNo: string | null; shadeLot: string | null; note: string | null }>
+    rolls: Array<{ id: string; rollNo: number; rollKey: string; qty: number; note: string | null }>
   }>
 }
 
 type Row = SizeRow & { id: string }
 
 /**
- * Roll details (owner, 10 Dec 2026): a receipt's rolls, lot by lot, with
- * their design no., the supplier's shade lot and a note — filled in or
- * changed at any time, after QC and after issue, as the fabric is opened and
+ * Roll details (owner, 10 Dec 2026): a receipt's rolls, lot by lot, each with
+ * its Lot No and a note — the note filled in or changed at any time, after QC and after issue, as the fabric is opened and
  * measured. Quantities are not changed here: that is a correction of the
  * receipt. Each change is recorded, and the rolls' stickers take it as their
  * note.
@@ -46,7 +45,7 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
           Object.fromEntries(
             res.data.lines.map((l) => [
               l.lineId,
-              l.rolls.map((r) => ({ id: r.id, rollNo: r.rollNo, qty: String(r.qty), designNo: r.designNo ?? '', shadeLot: r.shadeLot ?? '', note: r.note ?? '' })),
+              l.rolls.map((r) => ({ id: r.id, rollNo: r.rollNo, rollKey: r.rollKey, qty: String(r.qty), note: r.note ?? '' })),
             ]),
           ),
         )
@@ -67,7 +66,7 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
       const res = await api.patch<{ message: string }>(`/purchase/grn/${grnId}/rolls`, {
         rolls: Object.values(rows)
           .flat()
-          .map((r) => ({ id: r.id, designNo: r.designNo?.trim() || null, shadeLot: r.shadeLot?.trim() || null, note: r.note.trim() || null })),
+          .map((r) => ({ id: r.id, note: r.note.trim() || null })),
       })
       setMessage(res.message)
       onSaved?.(res.message)
@@ -82,7 +81,7 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
     <FormFrame
       icon={Layers}
       title="Roll details"
-      subtitle={data ? `${data.grnNumber} · design no., shade lot and note of each roll — change them at any time` : 'Loading…'}
+      subtitle={data ? `${data.grnNumber} · each roll's Lot No and note — change the note at any time` : 'Loading…'}
       onClose={onClose}
       width="max-w-5xl"
       primaryInHeader={false}
@@ -115,7 +114,6 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
         <div className="space-y-5">
           {data.lines.map((l, i) => {
             const list = rows[l.lineId] ?? []
-            const shades = shadeLotSummary(list)
             return (
               <section key={l.lineId} className="space-y-2" aria-label={`Rolls of ${l.item.name}`}>
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
@@ -136,7 +134,6 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
                   rollColumns
                   fixed
                 />
-                {shades && <p className="text-muted-foreground text-xs">{shades}</p>}
               </section>
             )
           })}

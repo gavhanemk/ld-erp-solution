@@ -6,16 +6,14 @@ import { StepInput } from '@/components/ui/StepInput'
 
 /**
  * One package as typed: its size, and a note when one is worth keeping. On a
- * purchase receipt it is a roll (10 Dec 2026): its number once saved, design
- * no. and the supplier's shade lot; `locked` says why a roll already used
- * can no longer change size.
+ * purchase receipt it is a roll (10 Dec 2026): its number and Lot No (its key)
+ * once saved; `locked` says why a roll already used can no longer change size.
  */
 export interface SizeRow {
   qty: string
   note: string
   rollNo?: number | null
-  designNo?: string
-  shadeLot?: string
+  rollKey?: string
   locked?: string | null
 }
 
@@ -27,30 +25,10 @@ export const sizesOf = (rows: SizeRow[]) => rows.map((r) => Number(r.qty)).filte
 /** The notes, lined up with `sizesOf`. */
 export const notesOf = (rows: SizeRow[]) => rows.filter((r) => Number(r.qty) > 0).map((r) => r.note.trim())
 
-/**
- * Which rolls share a shade lot — they are cut together, the others apart:
- * "Shade lots: 4471 × 2 rolls · 4472 × 1 roll". Null when none is given.
- */
-export function shadeLotSummary(rows: SizeRow[]): string | null {
-  const counts = new Map<string, number>()
-  let without = 0
-  for (const r of rows) {
-    if (!(Number(r.qty) > 0)) continue
-    const lot = (r.shadeLot ?? '').trim()
-    if (lot) counts.set(lot, (counts.get(lot) ?? 0) + 1)
-    else without++
-  }
-  if (!counts.size) return null
-  const rolls = (n: number) => `${n} ${n === 1 ? 'roll' : 'rolls'}`
-  const parts = [...counts].map(([lot, n]) => `${lot} × ${rolls(n)}`)
-  if (without) parts.push(`no shade lot × ${rolls(without)}`)
-  return `Shade lots: ${parts.join(' · ')}`
-}
-
 /** A roll's number as the grid shows it: 01, 02… */
 export const rollLabel = (n: number | null | undefined) => (n ? String(n).padStart(2, '0') : 'new')
 
-type Col = 'size' | 'design' | 'shade' | 'note'
+type Col = 'size' | 'note'
 
 /**
  * The size of each package, one box each, never a comma list: what every
@@ -58,8 +36,8 @@ type Col = 'size' | 'design' | 'shade' | 'note'
  * the same box on the next row and adds a row at the end, so a packing list
  * is typed down the way it is read. A long list scrolls inside its own box.
  *
- * `rollColumns` (a purchase receipt's rolls) adds the roll's number, design
- * no. and shade lot.
+ * `rollColumns` (a purchase receipt's rolls) adds the roll's number and its
+ * Lot No.
  */
 export function PackageRows({
   rows,
@@ -82,7 +60,7 @@ export function PackageRows({
   max?: number
   /** The heading over the notes: "Roll no. / note". */
   noteLabel?: string
-  /** Each row is a roll: Roll · Qty · Design no. · Shade lot · Note. */
+  /** Each row is a roll: Roll · Lot No · Qty · Note. */
   rollColumns?: boolean
   /**
    * The rows are saved rolls whose details only change (Roll details): no
@@ -127,15 +105,14 @@ export function PackageRows({
   return (
     <div className="space-y-2">
       <div ref={list} className="border-border max-h-[22rem] overflow-auto rounded-xl border">
-        <table className={`data-table w-full ${rollColumns ? 'min-w-[44rem]' : ''}`}>
+        <table className={`data-table w-full ${rollColumns ? 'min-w-[40rem]' : ''}`}>
           <thead className="sticky top-0 z-10">
             <tr className="bg-secondary">
               <th style={{ width: rollColumns ? 64 : 44 }}>{rollColumns ? 'Roll' : '#'}</th>
+              {rollColumns && <th style={{ width: 250 }}>Lot No</th>}
               <th style={{ width: withNotes ? (rollColumns ? 130 : 160) : undefined, textAlign: 'right' }}>
                 {rollColumns ? `Qty (${unit})` : `Size (${unit})`}
               </th>
-              {rollColumns && <th style={{ width: 130 }}>Design no.</th>}
-              {rollColumns && <th style={{ width: 130 }}>Shade lot</th>}
               {withNotes && <th>{noteLabel}</th>}
               <th style={{ width: 44 }} />
             </tr>
@@ -147,6 +124,11 @@ export function PackageRows({
                   {rollColumns ? rollLabel(r.rollNo) : i + 1}
                   {r.locked && <span className="warn-text block text-[10px] leading-tight">{r.locked}</span>}
                 </td>
+                {rollColumns && (
+                  <td className="truncate font-mono text-xs" title={r.rollKey || undefined}>
+                    {r.rollKey || <span className="text-muted-foreground font-sans italic">given on save</span>}
+                  </td>
+                )}
                 <td>
                   <StepInput
                     id={`${idPrefix}-size-${i}`}
@@ -161,12 +143,6 @@ export function PackageRows({
                     aria-label={rollColumns ? `Qty of roll ${no(r, i)}` : `Size of package ${i + 1}`}
                   />
                 </td>
-                {rollColumns && (
-                  <td>{text('design', i, r.designNo ?? '', (v) => ({ designNo: v }), `Design no. of roll ${no(r, i)}`, 'e.g. D-12', 60)}</td>
-                )}
-                {rollColumns && (
-                  <td>{text('shade', i, r.shadeLot ?? '', (v) => ({ shadeLot: v }), `Shade lot of roll ${no(r, i)}`, 'e.g. 4471', 60)}</td>
-                )}
                 {withNotes && (
                   <td>{text('note', i, r.note, (v) => ({ note: v }), `Note on ${what} ${no(r, i)}`, 'e.g. short width, torn bag', 120)}</td>
                 )}

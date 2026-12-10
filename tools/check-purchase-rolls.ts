@@ -150,9 +150,9 @@ async function keySection() {
 }
 
 const THREE: RollIn[] = [
-  { qty: 100, designNo: 'D-12', shadeLot: '4471' },
-  { qty: 100, shadeLot: '4471' },
-  { qty: 100, shadeLot: '4472', note: 'torn edge' },
+  { qty: 100, note: 'first in' },
+  { qty: 100 },
+  { qty: 100, note: 'torn edge' },
 ]
 
 /** One receipt of 300 mtr in three rolls; used by save and edit. */
@@ -174,9 +174,19 @@ async function saveSection() {
   check('the rolls are numbered 1, 2, 3', same(rollNos(line), [1, 2, 3]), rollNos(line))
   const key = (lotNumber as any).rollKeyOf as (lot: string, n: number) => string
   check('each roll\'s key is its lot with its number', line.rolls.every((r) => r.rollKey === key(line.batchNumber!, r.rollNo)), line.rolls.map((r) => r.rollKey))
-  check('the rolls keep design, shade lot and note', line.rolls[0].designNo === 'D-12' && line.rolls[1].shadeLot === '4471' && line.rolls[2].note === 'torn edge', line.rolls)
+  check('the rolls keep their notes', line.rolls[0].note === 'first in' && line.rolls[1].note === null && line.rolls[2].note === 'torn edge', line.rolls.map((r) => r.note))
   check('the line\'s package sizes follow the rolls', same(line.packQtys.map(Number), [100, 100, 100]), line.packQtys)
-  check('the line\'s package notes are the rolls\' details in words', same(line.packNotes, ['Design D-12 · Shade 4471', 'Shade 4471', 'Shade 4472 · torn edge']), line.packNotes)
+  check('the line\'s package notes are the rolls\' notes', same(line.packNotes, ['first in', '', 'torn edge']), line.packNotes)
+
+  // Design no. and shade lot are no longer used (owner, 10 Dec 2026): sent by an old screen, they are not kept.
+  const o = await makeOrder(1000)
+  const old = await receive(o.poId, o.poLineId, [{ qty: 200, rolls: [{ qty: 100, designNo: 'D-12', shadeLot: '4471', note: 'n1' }, { qty: 100, shadeLot: '4472' }] }])
+  check('a receipt sent with a design no. and shade lot still saves', okay(old), old.body)
+  if (okay(old)) {
+    const [ol] = await linesOf(old.body.data.id)
+    check('…without keeping the design no. or shade lot', ol.rolls.every((r) => r.designNo === null && r.shadeLot === null), ol.rolls.map((r) => [r.designNo, r.shadeLot]))
+    check('…and its package notes are the notes alone', same(ol.packNotes, ['n1', '']), ol.packNotes)
+  }
 }
 
 async function sumSection() {
@@ -273,7 +283,7 @@ async function stickersSection() {
   check('three rolls make three stickers', packs.length === 3, packs.length)
   check('each sticker is its roll, in roll order', same(packs.map((p) => p.grnRollId), line.rolls.map((r) => r.id)), packs.map((p) => p.grnRollId))
   check("each sticker holds its roll’s quantity", packs.every((p, i) => Number(p.initialQty) === Number(line.rolls[i]?.qty)), packs.map((p) => p.initialQty))
-  check("each sticker’s note is its roll’s details", same(packs.map((p) => p.notes), ['Design D-12 · Shade 4471', 'Shade 4471', 'Shade 4472 · torn edge']), packs.map((p) => p.notes))
+  check("each sticker’s note is its roll’s note", same(packs.map((p) => p.notes ?? ''), ['first in', '', 'torn edge']), packs.map((p) => p.notes))
   check('none is marked printed', packs.every((p) => p.printCount === 0), packs.map((p) => p.printCount))
   const ready = await call('GET', `/packages/ready?sourceType=GRN&sourceId=${g.body.data.id}`)
   check('all three wait in Ready to print', ready.body?.data?.count === 3, ready.body?.data?.count)
@@ -296,7 +306,7 @@ async function stickersSection() {
 
   // Ordered in boxes of 20, received as 2 boxes in two rolls of one box each.
   const b = await makeOrder(5, { packOf: 20 })
-  const boxed = await receive(b.poId, b.poLineId, [{ qty: 2, rolls: [{ qty: 1, shadeLot: 'B1' }, { qty: 1, shadeLot: 'B2' }] }])
+  const boxed = await receive(b.poId, b.poLineId, [{ qty: 2, rolls: [{ qty: 1, note: 'B1' }, { qty: 1, note: 'B2' }] }])
   check('rolls on a line ordered in boxes save', okay(boxed), boxed.body)
   if (okay(boxed)) {
     const [bl] = await linesOf(boxed.body.data.id)
@@ -317,7 +327,7 @@ async function correctSection() {
   check('correct: each roll starts with its sticker', before.every(Boolean), before)
 
   // Roll 2 resized: only its sticker is made again.
-  const c1 = await correct(id, poLineId, [{ qty: 350, rolls: [{ rollNo: 1, qty: 100 }, { rollNo: 2, qty: 150, shadeLot: '4471' }, { rollNo: 3, qty: 100 }] }])
+  const c1 = await correct(id, poLineId, [{ qty: 350, rolls: [{ rollNo: 1, qty: 100 }, { rollNo: 2, qty: 150 }, { rollNo: 3, qty: 100 }] }])
   check('a correction resizing roll 2 saves', okay(c1), c1.body)
   ;[line] = await linesOf(id)
   const after = await Promise.all(line.rolls.map((r) => codeOf(r.id)))
@@ -328,7 +338,7 @@ async function correctSection() {
   check('…and its old one is withdrawn', (await prisma.stockPackage.findFirst({ where: { code: before[1]! } }))?.status === 'VOID')
 
   // A roll added: one new sticker for it.
-  const c2 = await correct(id, poLineId, [{ qty: 450, rolls: [{ rollNo: 1, qty: 100 }, { rollNo: 2, qty: 150 }, { rollNo: 3, qty: 100 }, { qty: 100, shadeLot: '4473' }] }])
+  const c2 = await correct(id, poLineId, [{ qty: 450, rolls: [{ rollNo: 1, qty: 100 }, { rollNo: 2, qty: 150 }, { rollNo: 3, qty: 100 }, { qty: 100, note: 'added' }] }])
   check('a correction adding a roll saves', okay(c2), c2.body)
   ;[line] = await linesOf(id)
   const added = line.rolls.find((r) => r.rollNo === 4)
@@ -389,18 +399,19 @@ async function detailsSection() {
   const fix = await correct(id, poLineId, [{ qty: 300, rolls: [{ rollNo: 1, qty: 100 }, { rollNo: 2, qty: 100 }, { rollNo: 3, qty: 100 }] }])
   check('after QC a correction is still refused', fix.status === 409, fix.status)
   const save = await call('PATCH', `/purchase/grn/${id}/rolls`, { rolls: [{ id: line.rolls[1].id, designNo: 'D-14', shadeLot: '4475', note: 'checked at cutting' }] })
-  check('after QC roll 2\u2019s details save', okay(save), save.body)
+  check('after QC roll 2\u2019s note saves', okay(save), save.body)
   ;[line] = await linesOf(id)
-  check('roll 2 has its new design and shade lot', line.rolls[1].designNo === 'D-14' && line.rolls[1].shadeLot === '4475' && line.rolls[1].note === 'checked at cutting', line.rolls[1])
-  check('the others are unchanged', line.rolls[0].shadeLot === '4471' && line.rolls[2].shadeLot === '4472')
+  check('roll 2 has its new note', line.rolls[1].note === 'checked at cutting', line.rolls[1].note)
+  check('…and no design no. or shade lot (no longer used)', line.rolls[1].designNo === null && line.rolls[1].shadeLot === null, [line.rolls[1].designNo, line.rolls[1].shadeLot])
+  check('the others are unchanged', line.rolls[0].note === 'first in' && line.rolls[2].note === 'torn edge', line.rolls.map((r) => r.note))
   const pk = await prisma.stockPackage.findFirst({ where: { grnRollId: line.rolls[1].id, status: { not: 'VOID' } } })
-  check('roll 2\u2019s sticker carries the new details', pk?.notes === 'Design D-14 · Shade 4475 · checked at cutting', pk?.notes)
+  check('roll 2\u2019s sticker carries the new note', pk?.notes === 'checked at cutting', pk?.notes)
   const audit = await prisma.auditLog.findFirst({ where: { entityType: 'GRNRoll', entityId: id }, orderBy: { createdAt: 'desc' } })
   check('the change is in the audit log', !!audit && audit.action === 'UPDATE', audit)
 
   const hist = await call('GET', `/purchase/orders/${poId}/history`)
   const act = (hist.body?.data?.activity ?? []).find((a: any) => a.what === 'Roll details changed')
-  check('Goods receipt history shows "Roll details changed"', !!act && /Roll 2: .*shade 4471 → 4475/.test(act.details ?? ''), act ?? hist.body?.data?.activity?.slice(0, 3))
+  check('Goods receipt history shows "Roll details changed"', !!act && /^Roll 2: note — → checked at cutting$/.test(act.details ?? ''), act ?? hist.body?.data?.activity?.slice(0, 3))
 
   const scan = await call('GET', `/packages/scan/${pk?.code}`)
   check('the sticker\u2019s details name its roll', scan.body?.data?.roll?.rollNo === 2 && scan.body?.data?.roll?.grnId === id && scan.body?.data?.roll?.of === 3, scan.body?.data?.roll)
@@ -408,11 +419,11 @@ async function detailsSection() {
   // Another receipt's roll, and a cancelled receipt.
   const other = await threeRollReceipt()
   const [otherLine] = await linesOf(other.g.body.data.id)
-  const wrong = await call('PATCH', `/purchase/grn/${id}/rolls`, { rolls: [{ id: otherLine.rolls[0].id, shadeLot: 'X' }] })
+  const wrong = await call('PATCH', `/purchase/grn/${id}/rolls`, { rolls: [{ id: otherLine.rolls[0].id, note: 'X' }] })
   check('a roll of another receipt is refused', wrong.status === 400 && wrong.body?.code === 'ROLL_NOT_ON_RECEIPT', wrong.body)
   const cancel = await call('PATCH', `/purchase/grn/${other.g.body.data.id}/cancel`, { reason: 'ZZTEST wrong receipt' })
   check('a receipt can be cancelled', okay(cancel), cancel.body)
-  const late = await call('PATCH', `/purchase/grn/${other.g.body.data.id}/rolls`, { rolls: [{ id: otherLine.rolls[0].id, shadeLot: 'X' }] })
+  const late = await call('PATCH', `/purchase/grn/${other.g.body.data.id}/rolls`, { rolls: [{ id: otherLine.rolls[0].id, note: 'X' }] })
   check('a cancelled receipt\u2019s rolls are refused', late.status === 409 && late.body?.code === 'GRN_CANCELLED', late.body)
 }
 
@@ -455,14 +466,20 @@ async function printSection() {
   const { g, poId } = await threeRollReceipt()
   if (!okay(g)) return check('print: the receipt saves', false, g.body)
   const [line] = await linesOf(g.body.data.id)
+  // A roll saved before 10 Dec with a design no. and shade lot: they stay in the database, unshown.
+  await prisma.gRNRoll.update({ where: { id: line.rolls[0].id }, data: { designNo: 'D-12', shadeLot: '4471' } })
   const pr = await call('GET', `/purchase/grn/${g.body.data.id}/print`)
   const pl = pr.body?.data?.grn?.lines?.[0]
   check('the GRN print has the receipt lot', !!pr.body?.data?.grn?.lotNo && pr.body.data.grn.lotNo === (await prisma.gRN.findUnique({ where: { id: g.body.data.id } }))?.lotNo, pr.body?.data?.grn?.lotNo)
   check('…each line its material lot', pl?.lot === line.batchNumber, pl?.lot)
-  check('…and its three rolls with their shade lots', same((pl?.rolls ?? []).map((r: any) => [r.rollNo, r.shadeLot]), [[1, '4471'], [2, '4471'], [3, '4472']]), pl?.rolls)
+  const keys = line.rolls.map((r) => [r.rollNo, r.rollKey, 100, r.note])
+  check('…and its three rolls, each with its Lot No and note', same((pl?.rolls ?? []).map((r: any) => [r.rollNo, r.rollKey, r.qty, r.note]), keys), pl?.rolls)
+  const unshown = (x: unknown) => !/D-12|4471|shadeLot|designNo|shades/.test(JSON.stringify(x ?? null))
+  check('…and no design no., shade lot or shade totals', unshown({ rolls: pl?.rolls, shades: pl?.shades }), { rolls: pl?.rolls, shades: pl?.shades })
   const hist = await call('GET', `/purchase/orders/${poId}/history`)
   const hl = hist.body?.data?.receipts?.[0]?.lines?.[0]
-  check('Goods receipt history lists the rolls under the delivery line', (hl?.rolls ?? []).length === 3 && hl.rolls[1].shadeLot === '4471' && hl.rolls[0].designNo === 'D-12', hl?.rolls)
+  check('Goods receipt history lists the rolls with their Lot No', same((hl?.rolls ?? []).map((r: any) => [r.rollNo, r.rollKey, r.qty, r.note]), keys), hl?.rolls)
+  check('…and no design no., shade lot or shade totals', unshown({ rolls: hl?.rolls, shades: hl?.shades }), { rolls: hl?.rolls, shades: hl?.shades })
 }
 
 async function traceSection() {
@@ -481,13 +498,15 @@ async function traceSection() {
   const lotHits = (byLot.body?.data ?? []).filter((h: any) => h.kind === 'PACKAGE')
   check('searching the lot lists its three rolls', lotHits.length === 3, lotHits.map((h: any) => h.title))
 
-  await call('PATCH', `/purchase/grn/${g.body.data.id}/rolls`, { rolls: [{ id: r2.id, shadeLot: '4479' }] })
+  await prisma.gRNRoll.update({ where: { id: r2.id }, data: { designNo: 'D-12', shadeLot: '4471' } })
+  await call('PATCH', `/purchase/grn/${g.body.data.id}/rolls`, { rolls: [{ id: r2.id, note: 'kept for cutting' }] })
   const tr = await call('GET', `/trace/package/${pk?.id}`)
   const steps = (tr.body?.data?.steps ?? []) as Array<{ title: string; detail?: string }>
   check('its timeline starts with the receipt', /^Received on GRN-/.test(steps[0]?.title ?? '') && /Roll 2 of 3/.test(steps[0]?.detail ?? ''), steps[0])
   check('…then its sticker being made', steps.some((s) => s.title === 'Sticker made'), steps.map((s) => s.title))
-  check('…and the roll details being changed', steps.some((s) => s.title === 'Roll details changed' && /4471 → 4479/.test(s.detail ?? '')), steps.map((s) => [s.title, s.detail]))
-  check('the trace names the roll', tr.body?.data?.roll?.rollNo === 2 && tr.body?.data?.roll?.shadeLot === '4479', tr.body?.data?.roll)
+  check('…and the roll details being changed', steps.some((s) => s.title === 'Roll details changed' && /note — → kept for cutting/.test(s.detail ?? '')), steps.map((s) => [s.title, s.detail]))
+  check('the trace names the roll', tr.body?.data?.roll?.rollNo === 2 && tr.body?.data?.roll?.note === 'kept for cutting', tr.body?.data?.roll)
+  check('…with no design no. or shade lot, even one saved before', !/D-12|4471|Design|Shade|shadeLot|designNo/.test(JSON.stringify([tr.body?.data?.roll, steps])), [tr.body?.data?.roll, steps[0]])
 }
 
 /** Queries the test API has run so far (it logs each one): to see what a request costs. */
@@ -508,22 +527,22 @@ async function scaleSection() {
   if (!QUERY_LOG) return console.log('NOTE  QUERY_LOG not set: the scale checks need the test API\u2019s log')
   const small = await makeOrder(1000)
   const big = await makeOrder(1000)
-  const rollsOf = (n: number) => Array.from({ length: n }, (_, i) => ({ qty: 10, shadeLot: i % 2 ? '4471' : '4472' }))
+  const rollsOf = (n: number) => Array.from({ length: n }, (_, i) => ({ qty: 10, note: i % 2 ? 'odd' : 'even' }))
   const gs = await receive(small.poId, small.poLineId, [{ qty: 30, rolls: rollsOf(3) }])
   const gb = await receive(big.poId, big.poLineId, [{ qty: 600, rolls: rollsOf(60) }])
   check('a receipt of 60 rolls saves', okay(gb), gb.body)
   if (!okay(gs) || !okay(gb)) return
-  const sameRolls = (n: number) => Array.from({ length: n }, (_, i) => ({ rollNo: i + 1, qty: 10, shadeLot: i % 2 ? '4471' : '4472' }))
+  const sameRolls = (n: number) => Array.from({ length: n }, (_, i) => ({ rollNo: i + 1, qty: 10, note: i % 2 ? 'odd' : 'even' }))
   const cs = await costOf(() => correct(gs.body.data.id, small.poLineId, [{ qty: 30, rolls: sameRolls(3) }], { vehicleNo: 'MH01ZZ0001' }))
   const cb = await costOf(() => correct(gb.body.data.id, big.poLineId, [{ qty: 600, rolls: sameRolls(60) }], { vehicleNo: 'MH01ZZ0001' }))
   check('correcting the vehicle no. of 60 rolls costs about the same queries as of 3', cb - cs < 15, { three: cs, sixty: cb })
   const [ls] = await linesOf(gs.body.data.id)
   const [lb] = await linesOf(gb.body.data.id)
-  const ds = await costOf(() => call('PATCH', `/purchase/grn/${gs.body.data.id}/rolls`, { rolls: ls.rolls.map((r) => ({ id: r.id, shadeLot: 'S9' })) }))
-  const db = await costOf(() => call('PATCH', `/purchase/grn/${gb.body.data.id}/rolls`, { rolls: lb.rolls.map((r) => ({ id: r.id, shadeLot: 'S9' })) }))
-  check('saving the shade lot of 60 rolls costs about the same queries as of 3', db - ds < 15, { three: ds, sixty: db })
+  const ds = await costOf(() => call('PATCH', `/purchase/grn/${gs.body.data.id}/rolls`, { rolls: ls.rolls.map((r) => ({ id: r.id, note: 'S9' })) }))
+  const db = await costOf(() => call('PATCH', `/purchase/grn/${gb.body.data.id}/rolls`, { rolls: lb.rolls.map((r) => ({ id: r.id, note: 'S9' })) }))
+  check('saving the note of 60 rolls costs about the same queries as of 3', db - ds < 15, { three: ds, sixty: db })
   const [lb2] = await linesOf(gb.body.data.id)
-  check('…and all 60 are saved', lb2.rolls.every((r) => r.shadeLot === 'S9'))
+  check('…and all 60 are saved', lb2.rolls.every((r) => r.note === 'S9'))
 }
 
 async function reviewSection() {
@@ -536,14 +555,14 @@ async function reviewSection() {
   const [la, lb] = po.body.data.lines as Array<{ id: string; itemId: string }>
   const two = await call('POST', '/purchase/grn', {
     poId: po.body.data.id, challanNo: `ZZ-${stamp}`, challanDate: today,
-    lines: [la, lb].map((l) => ({ poLineId: l.id, warehouseId: ctx.storeId, receivedQty: 200, packType: 'ROLL', rolls: [{ qty: 100, shadeLot: 'A1' }, { qty: 100, shadeLot: 'A2' }] })),
+    lines: [la, lb].map((l) => ({ poLineId: l.id, warehouseId: ctx.storeId, receivedQty: 200, packType: 'ROLL', rolls: [{ qty: 100, note: 'A1' }, { qty: 100, note: 'A2' }] })),
   })
   check('a receipt of two tracked items saves', okay(two), two.body)
   if (okay(two)) {
     const lines = await linesOf(two.body.data.id)
     const fa = lines.find((l) => l.itemId === la.itemId)!
     const fb = lines.find((l) => l.itemId === lb.itemId)!
-    await call('PATCH', `/purchase/grn/${two.body.data.id}/rolls`, { rolls: [{ id: fa.rolls[1].id, shadeLot: 'A9' }] })
+    await call('PATCH', `/purchase/grn/${two.body.data.id}/rolls`, { rolls: [{ id: fa.rolls[1].id, note: 'A9' }] })
     const pb = await prisma.stockPackage.findFirst({ where: { grnRollId: fb.rolls[1].id, status: 'IN_STOCK' } })
     const tb = await call('GET', `/trace/package/${pb?.id}`)
     check('a change to the first item\u2019s roll 2 is not on the second item\u2019s roll 2', !(tb.body?.data?.steps ?? []).some((s: any) => s.title === 'Roll details changed'), (tb.body?.data?.steps ?? []).map((s: any) => s.title))
@@ -593,7 +612,7 @@ async function reviewSection() {
     const [line] = await linesOf(g.body.data.id)
     await prisma.gRNRoll.deleteMany({ where: { lineId: line.id } })
     await prisma.gRNLine.update({ where: { id: line.id }, data: { lotId: null } })
-    const c = await correct(g.body.data.id, poLineId, [{ qty: 300, rolls: [{ qty: 100, designNo: 'D-12', shadeLot: '4471', note: 'checked' }, THREE[1], THREE[2]] }])
+    const c = await correct(g.body.data.id, poLineId, [{ qty: 300, rolls: [{ qty: 100, note: 'checked' }, THREE[1], THREE[2]] }])
     check('an older receipt with one note changed saves', okay(c), c.body)
     const [after] = await linesOf(g.body.data.id)
     const live = await stickersOf(after.id)

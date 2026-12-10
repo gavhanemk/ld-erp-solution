@@ -16,8 +16,12 @@ import { AppError } from '../middleware/errorHandler'
 
 type Db = Prisma.TransactionClient
 
-/** One roll as a receipt sends it: its number when it already has one. */
-export type RollInput = { rollNo?: number | null; qty: number; designNo?: string | null; shadeLot?: string | null; note?: string | null }
+/**
+ * One roll as a receipt sends it: its number when it already has one. A roll
+ * carries a note only: its design no. and shade lot are no longer used (owner,
+ * 10 Dec 2026); their columns stay in grn_rolls, unwritten and unshown.
+ */
+export type RollInput = { rollNo?: number | null; qty: number; note?: string | null }
 
 /** A receipt line's rolls. `rolls: null` leaves the line's rolls as they are; `[]` means it has none. */
 export type LineRolls = { lineId: string; itemId: string; lotNumber: string | null; accepted: number; rolls: RollInput[] | null }
@@ -25,10 +29,9 @@ export type LineRolls = { lineId: string; itemId: string; lotNumber: string | nu
 const round3 = (n: number) => Math.round(n * 1000) / 1000
 const clean = (v: string | null | undefined) => v?.trim() || null
 
-/** A roll's details in words, for its sticker and the line's package note: "Design D-12 · Shade 4471 · torn edge". */
-export function rollNote(r: { designNo?: string | null; shadeLot?: string | null; note?: string | null }): string | null {
-  const parts = [clean(r.designNo) && `Design ${clean(r.designNo)}`, clean(r.shadeLot) && `Shade ${clean(r.shadeLot)}`, clean(r.note)].filter(Boolean)
-  return parts.length ? parts.join(' · ') : null
+/** A roll's note, for its sticker and the line's package note: "torn edge". */
+export function rollNote(r: { note?: string | null }): string | null {
+  return clean(r.note)
 }
 
 /**
@@ -93,8 +96,6 @@ export async function saveGrnRolls(
           rollNo,
           rollKey: rollKeyOf(lotNumber, rollNo),
           qty: round3(r.qty),
-          designNo: clean(r.designNo),
-          shadeLot: clean(r.shadeLot),
           note: clean(r.note),
           sortOrder: i,
         }
@@ -104,9 +105,9 @@ export async function saveGrnRolls(
         }
         const was = byNo.get(sent)!
         const sized = Math.abs(Number(was.qty) - data.qty) > 0.0005
-        const detailed = was.designNo !== data.designNo || was.shadeLot !== data.shadeLot || was.note !== data.note
+        const detailed = was.note !== data.note
         if (sized) resized.push(was.id)
-        if (detailed) detailsChanged.push({ id: was.id, designNo: data.designNo, shadeLot: data.shadeLot, note: data.note })
+        if (detailed) detailsChanged.push({ id: was.id, note: data.note })
         if (sized || detailed || was.lineId !== data.lineId || was.sortOrder !== data.sortOrder || was.rollKey !== data.rollKey) changed.push({ id: was.id, ...data })
       }
     }
@@ -297,11 +298,10 @@ export async function replaceRollsAfterRestick(tx: Db, grnLineId: string, newPac
   await tx.lot.update({ where: { id: lot.id }, data: { nextRollNo: next, rollCount } })
 }
 
-type Details = { designNo: string | null; shadeLot: string | null; note: string | null }
+type Details = { note: string | null }
 
 /**
- * Roll details (owner, 10 Dec 2026): a receipt's rolls' design no., shade lot
- * and note, changed at any time — after QC, after issue — without touching a
+ * Roll details (owner, 10 Dec 2026): a receipt's rolls' notes, changed at any time — after QC, after issue — without touching a
  * quantity, stock, a bill or the QC. Each changed roll's live stickers take its
  * new details as their note. Refused on a cancelled receipt, and for a roll of
  * another receipt.
@@ -309,14 +309,14 @@ type Details = { designNo: string | null; shadeLot: string | null; note: string 
 export async function saveRollDetails(
   tx: Db,
   grnId: string,
-  rolls: Array<{ id: string; designNo?: string | null; shadeLot?: string | null; note?: string | null }>,
+  rolls: Array<{ id: string; note?: string | null }>,
 ): Promise<{ grnNumber: string; changed: Array<{ id: string; rollNo: number; rollKey: string; before: Details; after: Details }> }> {
   const grn = await tx.gRN.findUnique({ where: { id: grnId }, select: { id: true, grnNumber: true, status: true } })
   if (!grn) throw new AppError('That goods receipt does not exist', 404, 'NOT_FOUND')
   if (grn.status === 'CANCELLED') throw new AppError(`${grn.grnNumber} is cancelled: its rolls are no longer in stock.`, 409, 'GRN_CANCELLED')
   const saved = await tx.gRNRoll.findMany({
     where: { id: { in: rolls.map((r) => r.id) } },
-    select: { id: true, rollNo: true, rollKey: true, designNo: true, shadeLot: true, note: true, line: { select: { grnId: true } } },
+    select: { id: true, rollNo: true, rollKey: true, note: true, line: { select: { grnId: true } } },
   })
   if (saved.length !== new Set(rolls.map((r) => r.id)).size || saved.some((r) => r.line.grnId !== grnId)) {
     throw new AppError('One of those rolls is not on this receipt. Reopen it and try again.', 400, 'ROLL_NOT_ON_RECEIPT')
@@ -324,13 +324,9 @@ export async function saveRollDetails(
   const changed: Array<{ id: string; rollNo: number; rollKey: string; before: Details; after: Details }> = []
   for (const r of rolls) {
     const was = saved.find((x) => x.id === r.id)!
-    const before: Details = { designNo: was.designNo, shadeLot: was.shadeLot, note: was.note }
-    const after: Details = {
-      designNo: r.designNo === undefined ? was.designNo : clean(r.designNo),
-      shadeLot: r.shadeLot === undefined ? was.shadeLot : clean(r.shadeLot),
-      note: r.note === undefined ? was.note : clean(r.note),
-    }
-    if (before.designNo === after.designNo && before.shadeLot === after.shadeLot && before.note === after.note) continue
+    const before: Details = { note: was.note }
+    const after: Details = { note: r.note === undefined ? was.note : clean(r.note) }
+    if (before.note === after.note) continue
     changed.push({ id: r.id, rollNo: was.rollNo, rollKey: was.rollKey, before, after })
   }
   // In two statements however many rolls changed (a far database: see saveGrnRolls).
@@ -340,66 +336,48 @@ export async function saveRollDetails(
   return { grnNumber: grn.grnNumber, changed }
 }
 
-/** "Roll 2: shade 4471 → 4475; design — → D-14", for the history. */
-export function rollChangesInWords(changes: Array<{ rollNo: number; before: Details; after: Details }>): string {
-  const word: Record<keyof Details, string> = { designNo: 'design', shadeLot: 'shade', note: 'note' }
+/**
+ * "Roll 2: note — → checked at cutting", for the history. Only the note is
+ * told: a change saved before 10 Dec to a design no. or shade lot alone is
+ * left out, and a log with nothing left to tell gives "".
+ */
+export function rollChangesInWords(changes: Array<{ rollNo: number; before: Partial<Details>; after: Partial<Details> }>): string {
   return changes
-    .map((c) => {
-      const parts = (Object.keys(word) as Array<keyof Details>)
-        .filter((k) => (c.before[k] ?? null) !== (c.after[k] ?? null))
-        .map((k) => `${word[k]} ${c.before[k] || '—'} → ${c.after[k] || '—'}`)
-      return `Roll ${c.rollNo}: ${parts.join(', ')}`
-    })
+    .filter((c) => (c.before.note ?? null) !== (c.after.note ?? null))
+    .map((c) => `Roll ${c.rollNo}: note ${c.before.note || '—'} → ${c.after.note || '—'}`)
     .join('; ')
 }
 
-/**
- * A line's rolls by shade lot, for the GRN print and the receipt history:
- * "Shade 4471: 2 rolls, 200 mtr". Rolls without a shade lot come last, together.
- */
-export function shadeLotTotals(rolls: Array<{ qty: number; shadeLot: string | null }>): Array<{ shadeLot: string | null; rolls: number; qty: number }> {
-  const by = new Map<string | null, { shadeLot: string | null; rolls: number; qty: number }>()
-  for (const r of rolls) {
-    const key = r.shadeLot?.trim() || null
-    const t = by.get(key) ?? { shadeLot: key, rolls: 0, qty: 0 }
-    t.rolls++
-    t.qty = round3(t.qty + Number(r.qty))
-    by.set(key, t)
-  }
-  return [...by.values()].sort((a, b) => (a.shadeLot === null ? 1 : b.shadeLot === null ? -1 : 0))
+/** A line's rolls as the print and the history show them: number, Lot No (its key), size, note. */
+export function rollsForPrint(rolls: Array<{ rollNo: number; rollKey: string; qty: Prisma.Decimal | number; note: string | null }>) {
+  return { rolls: rolls.map((r) => ({ rollNo: r.rollNo, rollKey: r.rollKey, qty: Number(r.qty), note: r.note })) }
 }
 
-/** A line's rolls as the print and the history show them, with their shade-lot totals. */
-export function rollsForPrint(rolls: Array<{ rollNo: number; qty: Prisma.Decimal | number; designNo: string | null; shadeLot: string | null; note: string | null }>) {
-  const list = rolls.map((r) => ({ rollNo: r.rollNo, qty: Number(r.qty), designNo: r.designNo, shadeLot: r.shadeLot, note: r.note }))
-  return { rolls: list, shades: list.some((r) => r.shadeLot) ? shadeLotTotals(list) : [] }
-}
-
-type RollRow = { id: string; lineId: string; rollNo: number; rollKey: string; qty: number; designNo: string | null; shadeLot: string | null; note: string | null; sortOrder: number }
-export type RollDetailsRow = { id: string; designNo: string | null; shadeLot: string | null; note: string | null }
+type RollRow = { id: string; lineId: string; rollNo: number; rollKey: string; qty: number; note: string | null; sortOrder: number }
+export type RollDetailsRow = { id: string; note: string | null }
 
 /** Rolls rewritten in one statement. */
 async function writeRolls(tx: Db, rows: RollRow[]): Promise<void> {
   if (!rows.length) return
   const values = Prisma.join(
-    rows.map((r) => Prisma.sql`(${r.id}, ${r.lineId}, ${r.rollNo}::int, ${r.rollKey}, ${r.qty}::numeric, ${r.designNo}::text, ${r.shadeLot}::text, ${r.note}::text, ${r.sortOrder}::int)`),
+    rows.map((r) => Prisma.sql`(${r.id}, ${r.lineId}, ${r.rollNo}::int, ${r.rollKey}, ${r.qty}::numeric, ${r.note}::text, ${r.sortOrder}::int)`),
   )
   await tx.$executeRaw`
     UPDATE ld_erp.grn_rolls AS g
        SET "lineId" = v.line_id, "rollNo" = v.roll_no, "rollKey" = v.roll_key, qty = v.qty,
-           "designNo" = v.design_no, "shadeLot" = v.shade_lot, note = v.note, "sortOrder" = v.sort_order, "updatedAt" = now()
-      FROM (VALUES ${values}) AS v(id, line_id, roll_no, roll_key, qty, design_no, shade_lot, note, sort_order)
+           note = v.note, "sortOrder" = v.sort_order, "updatedAt" = now()
+      FROM (VALUES ${values}) AS v(id, line_id, roll_no, roll_key, qty, note, sort_order)
      WHERE g.id = v.id`
 }
 
-/** Rolls' design no., shade lot and note rewritten in one statement. */
+/** Rolls' notes rewritten in one statement. */
 async function writeRollDetails(tx: Db, rows: RollDetailsRow[]): Promise<void> {
   if (!rows.length) return
-  const values = Prisma.join(rows.map((r) => Prisma.sql`(${r.id}, ${r.designNo}::text, ${r.shadeLot}::text, ${r.note}::text)`))
+  const values = Prisma.join(rows.map((r) => Prisma.sql`(${r.id}, ${r.note}::text)`))
   await tx.$executeRaw`
     UPDATE ld_erp.grn_rolls AS g
-       SET "designNo" = v.design_no, "shadeLot" = v.shade_lot, note = v.note, "updatedAt" = now()
-      FROM (VALUES ${values}) AS v(id, design_no, shade_lot, note)
+       SET note = v.note, "updatedAt" = now()
+      FROM (VALUES ${values}) AS v(id, note)
      WHERE g.id = v.id`
 }
 

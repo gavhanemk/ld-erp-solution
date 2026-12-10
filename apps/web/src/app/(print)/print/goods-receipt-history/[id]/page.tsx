@@ -51,7 +51,7 @@ interface Payload {
       intoStock: number
       extraReason: string | null
       /** Its rolls (10 Dec 2026). */
-      rolls?: Array<{ rollNo: number; qty: number; designNo: string | null; shadeLot: string | null; note: string | null }>
+      rolls?: Array<{ rollNo: number; rollKey: string; qty: number; note: string | null }>
     }>
   }>
   activity: Array<{ at: string; what: string; document: string; by: Who | null; details: string | null }>
@@ -241,11 +241,9 @@ export default function GoodsReceiptHistoryPrint() {
               head={[
                 ['GRN No', 'left'],
                 ['Item', 'left'],
-                ['Lot No', 'left'],
                 ['Roll', 'left'],
+                ['Lot No', 'left'],
                 ['Qty', 'right'],
-                ['Design no.', 'left'],
-                ['Shade lot', 'left'],
                 ['Note', 'left'],
               ]}
               rows={data.receipts.flatMap((r) =>
@@ -253,11 +251,9 @@ export default function GoodsReceiptHistoryPrint() {
                   (l.rolls ?? []).map((ro) => [
                     r.grnNumber,
                     l.item.name,
-                    l.lot ?? '',
                     String(ro.rollNo).padStart(2, '0'),
+                    ro.rollKey,
                     `${qty(ro.qty)} ${l.item.uom}`,
-                    ro.designNo ?? '',
-                    ro.shadeLot ?? '',
                     ro.note ?? '',
                   ]),
                 ),

@@ -27,8 +27,6 @@ export interface PackageStory {
     inLot: number | null
     rollKey: string
     lot: string | null
-    designNo: string | null
-    shadeLot: string | null
     note: string | null
     grnId: string
   } | null
@@ -79,9 +77,10 @@ export function PackageTrace({ p }: { p: PackageStory; open: (t: Target) => void
         </p>
         <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-4">
           <Fact label="Lot">{pk.lotNo ? <span className="font-mono">{pk.lotNo}</span> : '—'}</Fact>
-          <Fact label="Roll key">{p.roll ? <span className="font-mono">{p.roll.rollKey}</span> : '—'}</Fact>
-          <Fact label="Shade lot">{p.roll?.shadeLot ? <b>{p.roll.shadeLot}</b> : '—'}</Fact>
-          <Fact label="Design no.">{p.roll?.designNo || '—'}</Fact>
+          <Fact label="Lot No">{p.roll ? <span className="font-mono">{p.roll.rollKey}</span> : '—'}</Fact>
+          <Fact label="Roll">
+            {p.roll ? (p.roll.of ? `${p.roll.rollNo} of ${p.roll.of}` : p.roll.inLot ? `${p.roll.rollNo} · ${p.roll.inLot} in lot` : p.roll.rollNo) : '—'}
+          </Fact>
         </div>
         {p.roll?.note && <p className="text-muted-foreground mt-2 text-sm">Note: {p.roll.note}</p>}
       </div>

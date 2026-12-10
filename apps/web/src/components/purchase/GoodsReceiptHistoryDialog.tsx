@@ -57,15 +57,10 @@ interface HistoryReceipt {
     intoStock: number
     /** Why this line brought more than the order needed, when said. */
     extraReason: string | null
-    /** Its rolls (10 Dec 2026), and their totals by the supplier's shade lot. */
-    rolls?: Array<{ rollNo: number; qty: number; designNo: string | null; shadeLot: string | null; note: string | null }>
-    shades?: Array<{ shadeLot: string | null; rolls: number; qty: number }>
+    /** Its rolls (10 Dec 2026), each with its Lot No. */
+    rolls?: Array<{ rollNo: number; rollKey: string; qty: number; note: string | null }>
   }>
 }
-
-/** "Shade 4471: 2 rolls, 200 mtr" — which rolls can be cut together. */
-const shadeText = (s: { shadeLot: string | null; rolls: number; qty: number }, unit: string) =>
-  `${s.shadeLot ? `Shade ${s.shadeLot}` : 'No shade lot'}: ${s.rolls} ${s.rolls === 1 ? 'roll' : 'rolls'}, ${Number(s.qty.toFixed(3)).toLocaleString('en-IN')} ${unit}`
 
 interface ActivityRow {
   at: string
@@ -399,11 +394,6 @@ export function GoodsReceiptHistoryDialog({
                               {l.item.shade ? ` · ${l.item.shade}` : ''}
                             </span>
                             {l.extraReason && <span className="warn-text mt-0.5 block text-[11px]">Extra: {l.extraReason}</span>}
-                            {l.shades?.map((sh) => (
-                              <span key={sh.shadeLot ?? '-'} className="text-muted-foreground mt-0.5 block text-[11px]">
-                                {shadeText(sh, l.item.uom)}
-                              </span>
-                            ))}
                           </td>
                           <td className="whitespace-nowrap font-mono text-[11px]">{l.lot || <span className="text-muted-foreground">—</span>}</td>
                           <td className="whitespace-nowrap">{l.store ?? '—'}</td>
@@ -417,7 +407,7 @@ export function GoodsReceiptHistoryDialog({
                   </tbody>
                 </Table>
               )}
-              {/* Each delivery line's rolls (10 Dec 2026): number in its lot, size, design, shade lot. */}
+              {/* Each delivery line's rolls (10 Dec 2026): number in its lot, Lot No, size, note. */}
               {data.receipts.some((r) => r.lines.some((l) => l.rolls?.length)) && (
                 <div className="mt-4 space-y-3" role="region" aria-label="Rolls received">
                   <h4 className="text-foreground text-sm font-semibold">Rolls received</h4>
@@ -440,9 +430,8 @@ export function GoodsReceiptHistoryDialog({
                             <thead>
                               <tr>
                                 <th className="w-14">Roll</th>
+                                <th>Lot No</th>
                                 <th className="text-right">Qty</th>
-                                <th>Design no.</th>
-                                <th>Shade lot</th>
                                 <th>Note</th>
                               </tr>
                             </thead>
@@ -450,17 +439,15 @@ export function GoodsReceiptHistoryDialog({
                               {l.rolls!.map((ro) => (
                                 <tr key={ro.rollNo}>
                                   <td className="font-mono tabular-nums">{String(ro.rollNo).padStart(2, '0')}</td>
+                                  <td className="whitespace-nowrap font-mono text-[11px]">{ro.rollKey}</td>
                                   <td className="text-right tabular-nums">
                                     {qty(ro.qty)} {l.item.uom}
                                   </td>
-                                  <td>{ro.designNo || <span className="text-muted-foreground">—</span>}</td>
-                                  <td className="font-semibold">{ro.shadeLot || <span className="text-muted-foreground font-normal">—</span>}</td>
                                   <td className="text-muted-foreground">{ro.note || '—'}</td>
                                 </tr>
                               ))}
                             </tbody>
                           </Table>
-                          {l.shades?.length ? <p className="text-muted-foreground mt-1 text-xs">{l.shades.map((sh) => shadeText(sh, l.item.uom)).join(' · ')}</p> : null}
                         </div>
                       )),
                   )}

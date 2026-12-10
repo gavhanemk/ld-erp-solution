@@ -215,8 +215,6 @@ export async function packageTrace(id: string) {
         select: {
           rollNo: true,
           rollKey: true,
-          designNo: true,
-          shadeLot: true,
           note: true,
           id: true,
           line: { select: { grnId: true, lot: { select: { lotNumber: true, rollCount: true, nextRollNo: true } } } },
@@ -236,8 +234,6 @@ export async function packageTrace(id: string) {
         inLot: place?.inLot ?? null,
         rollKey: pkg.grnRoll.rollKey,
         lot: pkg.grnRoll.line.lot?.lotNumber ?? pkg.lotNo,
-        designNo: pkg.grnRoll.designNo,
-        shadeLot: pkg.grnRoll.shadeLot,
         note: pkg.grnRoll.note,
         grnId: pkg.grnRoll.line.grnId,
       }
@@ -261,8 +257,6 @@ export async function packageTrace(id: string) {
         line.grn.po ? `PO ${line.grn.po.poNumber}` : null,
         pkg.lotNo ? `Lot ${pkg.lotNo}` : null,
         roll ? rollWords({ no: roll.rollNo, of: roll.of, inLot: roll.inLot }) : null,
-        roll?.designNo ? `Design ${roll.designNo}` : null,
-        roll?.shadeLot ? `Shade ${roll.shadeLot}` : null,
       ]
         .filter(Boolean)
         .join(' · '),
@@ -305,18 +299,21 @@ export async function packageTrace(id: string) {
       select: { before: true, after: true, createdAt: true, user: { select: { name: true } } },
       orderBy: { createdAt: 'asc' },
     })
-    type Snap = { rolls?: Array<{ id?: string; rollNo: number; designNo: string | null; shadeLot: string | null; note: string | null }> }
+    type Snap = { rolls?: Array<{ id?: string; rollNo: number; note?: string | null }> }
     // This roll by its id: another item on the same receipt has a roll of the same number.
     const mine = (r: { id?: string; rollNo: number }) => (r.id ? r.id === roll.id : r.rollNo === roll.rollNo)
     for (const log of logs) {
       const now = ((log.after as Snap | null)?.rolls ?? []).find(mine)
       if (!now) continue
-      const was = ((log.before as Snap | null)?.rolls ?? []).find(mine) ?? { designNo: null, shadeLot: null, note: null }
+      const was = ((log.before as Snap | null)?.rolls ?? []).find(mine) ?? { note: null }
+      const words = rollChangesInWords([{ rollNo: roll.rollNo, before: was, after: now }])
+      // A change before 10 Dec to a design no. or shade lot alone: those are no longer shown.
+      if (!words) continue
       steps.push({
         at: log.createdAt,
         phase: 'purchase',
         title: 'Roll details changed',
-        detail: rollChangesInWords([{ rollNo: roll.rollNo, before: was, after: now }]),
+        detail: words,
         by: log.user?.name ?? null,
       })
     }

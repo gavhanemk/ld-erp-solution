@@ -107,7 +107,7 @@ export async function purchaseOrderHistory(db: Db, poId: string) {
           item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
           billLines: { select: { bill: { select: { id: true, billNumber: true, status: true } } } },
           // Its rolls (10 Dec 2026): number, size, design, shade lot.
-          rolls: { orderBy: { sortOrder: 'asc' }, select: { rollNo: true, qty: true, designNo: true, shadeLot: true, note: true } },
+          rolls: { orderBy: { sortOrder: 'asc' }, select: { rollNo: true, rollKey: true, qty: true, note: true } },
         },
       },
     },
@@ -321,18 +321,21 @@ async function activityOf(
   }
   for (const log of logs.filter((l) => l.entityType === 'GRNRoll')) {
     const r = grnById.get(log.entityId)
-    type Snap = { rolls?: Array<{ id?: string; rollNo: number; designNo: string | null; shadeLot: string | null; note: string | null }> }
+    type Snap = { rolls?: Array<{ id?: string; rollNo: number; note?: string | null }> }
     const was = (log.before as Snap | null)?.rolls ?? []
     const now = (log.after as Snap | null)?.rolls ?? []
     // Paired by the roll's id (two items' roll 2 on one receipt are different rolls).
     const pair = (a: { id?: string; rollNo: number }) => was.find((b) => (a.id ? b.id === a.id : b.rollNo === a.rollNo))
+    const words = rollChangesInWords(now.map((a) => ({ rollNo: a.rollNo, before: pair(a) ?? { note: null }, after: a })))
+    // A change before 10 Dec to a design no. or shade lot alone: those are no longer shown.
+    if (!words) continue
     add({
       document: r?.grnNumber ?? 'GRN',
       by: whoOf(log.user),
       ip: log.ipAddress ?? null,
       at: log.createdAt,
       what: 'Roll details changed',
-      details: rollChangesInWords(now.map((a) => ({ rollNo: a.rollNo, before: pair(a) ?? { designNo: null, shadeLot: null, note: null }, after: a }))) || null,
+      details: words,
     })
   }
   for (const r of receipts) {

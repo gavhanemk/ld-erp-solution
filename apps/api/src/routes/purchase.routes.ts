@@ -3626,8 +3626,8 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
           poLine: {
             select: { id: true, discount: true, gstRate: true, hsnCode: true, description: true },
           },
-          // Its rolls (10 Dec 2026), printed under the line with their shade lots.
-          rolls: { orderBy: { sortOrder: 'asc' }, select: { rollNo: true, qty: true, designNo: true, shadeLot: true, note: true } },
+          // Its rolls (10 Dec 2026), printed under the line, each with its Lot No.
+          rolls: { orderBy: { sortOrder: 'asc' }, select: { rollNo: true, rollKey: true, qty: true, note: true } },
         },
       },
     },
@@ -3673,7 +3673,7 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
     return {
       ...l,
       packs: packsOf(l.id),
-      // The material lot, and the rolls in it with their shade-lot totals.
+      // The material lot, and the rolls in it.
       lot: l.batchNumber,
       ...rollsForPrint(l.rolls),
       discountPct,
@@ -3760,7 +3760,7 @@ router.get('/grn/:id/rolls', requirePermission(MODULE, 'view'), async (req, res)
           batchNumber: true,
           item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
           warehouse: { select: { name: true } },
-          rolls: { orderBy: { sortOrder: 'asc' }, select: { id: true, rollNo: true, rollKey: true, qty: true, designNo: true, shadeLot: true, note: true } },
+          rolls: { orderBy: { sortOrder: 'asc' }, select: { id: true, rollNo: true, rollKey: true, qty: true, note: true } },
         },
       },
     },
@@ -3851,7 +3851,7 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
             overReceiptReason: true,
             // Its rolls with their numbers (10 Dec 2026), so a correction keeps them.
             rolls: {
-              select: { id: true, rollNo: true, rollKey: true, qty: true, designNo: true, shadeLot: true, note: true },
+              select: { id: true, rollNo: true, rollKey: true, qty: true, note: true },
               orderBy: { sortOrder: 'asc' },
             },
           },

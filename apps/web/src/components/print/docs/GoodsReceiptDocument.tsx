@@ -91,20 +91,14 @@ export interface GoodsReceiptLine {
   packs: { count: number; packType: string; packUnit?: string | null; sizes: number[] } | null
   /** Its material lot (P015-G042-L001-01-26-27). */
   lot?: string | null
-  /** Its rolls (10 Dec 2026), and their totals by the supplier's shade lot. */
-  rolls?: Array<{ rollNo: number; qty: number; designNo: string | null; shadeLot: string | null; note: string | null }>
-  shades?: Array<{ shadeLot: string | null; rolls: number; qty: number }>
+  /** Its rolls (10 Dec 2026), each with its Lot No. */
+  rolls?: Array<{ rollNo: number; rollKey: string; qty: number; note: string | null }>
 }
-
-/** "Shade 4471: 2 rolls, 200 mtr" — which rolls can be cut together. */
-const shadeText = (s: { shadeLot: string | null; rolls: number; qty: number }, unit: string) =>
-  `${s.shadeLot ? `Shade ${s.shadeLot}` : 'No shade lot'}: ${s.rolls} ${s.rolls === 1 ? 'roll' : 'rolls'}, ${qty(s.qty)} ${unit}`
 
 const ROLL_COLUMNS: DocColumn[] = [
   { key: 'roll', head: 'Roll', weight: 6, align: 'center' },
+  { key: 'lotNo', head: 'Lot No', weight: 26 },
   { key: 'qty', head: 'Qty', weight: 10, align: 'right' },
-  { key: 'design', head: 'Design No', weight: 14 },
-  { key: 'shade', head: 'Shade lot', weight: 14 },
   { key: 'note', head: 'Note', weight: 40 },
 ]
 
@@ -252,10 +246,6 @@ export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
                 Lot <span style={CODE}>{line.lot}</span>
               </SubLine>
             )}
-            {/* Which of its rolls share a shade lot (the roll list is below the lines). */}
-            {line.shades?.map((sh) => (
-              <SubLine key={sh.shadeLot ?? '-'}>{shadeText(sh, line.item.uom?.symbol ?? '')}</SubLine>
-            ))}
             {/* How many rolls (or bales, boxes) it came in, and each one's size. */}
             {line.packs && (
               <SubLine>
@@ -386,20 +376,16 @@ export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
                     key: `${line.id}-${r.rollNo}`,
                     cells: {
                       roll: <span style={NUM}>{String(r.rollNo).padStart(2, '0')}</span>,
+                      lotNo: <span style={CODE}>{r.rollKey}</span>,
                       qty: (
                         <span style={NUM}>
                           {qty(r.qty)} {line.item.uom?.symbol ?? ''}
                         </span>
                       ),
-                      design: r.designNo ?? <Dash />,
-                      shade: r.shadeLot ? <strong>{r.shadeLot}</strong> : <Dash />,
                       note: r.note ?? '',
                     },
                   }))}
                 />
-                {line.shades?.length ? (
-                  <div style={{ fontSize: '8.5px', marginTop: '2px' }}>{line.shades.map((sh) => shadeText(sh, line.item.uom?.symbol ?? '')).join(' · ')}</div>
-                ) : null}
               </div>
             ) : null,
           )}

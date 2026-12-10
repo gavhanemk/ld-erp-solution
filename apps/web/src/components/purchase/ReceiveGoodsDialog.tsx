@@ -174,8 +174,8 @@ interface Alloc {
   packUnit?: string
   /**
    * Its packages as the rows of the Lot Configuration (10 Dec 2026, like Job
-   * Work In): each roll's size, design no., shade lot and note, and once saved
-   * its number and key. As many as "Packed as" says.
+   * Work In): each roll's size and note, and once saved its number and key
+   * (its Lot No). As many as "Packed as" says.
    */
   rows?: LotRoll[]
   /** A row's size was typed by hand: the rows stop following what was received. */
@@ -270,40 +270,19 @@ function rollKeyOf(materialLot: string, n: number): string {
 
 /**
  * A packing list pasted in: one size a line, or rows copied from a sheet with
- * tabs between size, design no., shade lot and note.
+ * a tab between size and note.
  */
-function parsePackingList(text: string): Array<{ qty: number; designNo: string; shadeLot: string; note: string }> {
-  if (!text.includes('\t')) return parseSizes(text).map((qty) => ({ qty, designNo: '', shadeLot: '', note: '' }))
+function parsePackingList(text: string): Array<{ qty: number; note: string }> {
+  if (!text.includes('\t')) return parseSizes(text).map((qty) => ({ qty, note: '' }))
   return text
     .split(/\r?\n/)
     .map((line) => line.split('\t').map((c) => c.trim()))
-    .map(([size, designNo = '', shadeLot = '', note = '']) => ({ qty: round3(num((size ?? '').replace(/,/g, ''))), designNo, shadeLot, note }))
+    .map(([size, note = '']) => ({ qty: round3(num((size ?? '').replace(/,/g, ''))), note }))
     .filter((r) => r.qty > 0)
 }
 
-/** The Lot Configuration's own columns on a purchase receipt. */
-const ROLL_COLUMNS = [
-  { field: 'designNo' as const, label: 'Design no.', placeholder: 'e.g. D-12', maxLength: 60 },
-  { field: 'shadeLot' as const, label: 'Shade lot', placeholder: 'e.g. 4471', maxLength: 60 },
-  { field: 'note' as const, label: 'Note', placeholder: 'e.g. short width', maxLength: 120 },
-]
-
-/** Which rolls share a shade lot: "Shade lots: 4471 × 2 rolls · 4472 × 1 roll". */
-function shadeSummary(rows: LotRoll[]): string | null {
-  const counts = new Map<string, number>()
-  let without = 0
-  for (const r of rows) {
-    if (!(num(r.meters) > 0)) continue
-    const lot = (r.shadeLot ?? '').trim()
-    if (lot) counts.set(lot, (counts.get(lot) ?? 0) + 1)
-    else without++
-  }
-  if (!counts.size) return null
-  const rolls = (n: number) => `${n} ${n === 1 ? 'roll' : 'rolls'}`
-  const parts = [...counts].map(([lot, n]) => `${lot} × ${rolls(n)}`)
-  if (without) parts.push(`no shade lot × ${rolls(without)}`)
-  return `Shade lots: ${parts.join(' · ')}`
-}
+/** The Lot Configuration's own column on a purchase receipt: a note (owner, 10 Dec 2026: no design no. or shade lot). */
+const ROLL_COLUMNS = [{ field: 'note' as const, label: 'Note', placeholder: 'e.g. short width', maxLength: 120 }]
 
 /**
  * "Packed as" on a receipt row: how many bundles, rolls or boxes it came in.
@@ -498,7 +477,7 @@ interface EditingGrn {
     packNotes?: string[]
     overReceiptReason?: string | null
     /** Its rolls with their numbers (10 Dec 2026); `locked` when one has been used. */
-    rolls?: Array<{ rollNo: number; rollKey?: string | null; designNo: string | null; shadeLot: string | null; note: string | null; locked: string | null }>
+    rolls?: Array<{ rollNo: number; rollKey?: string | null; note: string | null; locked: string | null }>
   }>
   po: {
     id: string
@@ -1544,8 +1523,6 @@ export function ReceiveGoodsDialog({
             ...emptyRoll(String(q)),
             rollNo: rolls[i]?.rollNo ?? null,
             rollKey: rolls[i]?.rollKey ?? '',
-            designNo: rolls[i]?.designNo ?? '',
-            shadeLot: rolls[i]?.shadeLot ?? '',
             note: (rolls.length ? rolls[i]?.note : l.packNotes?.[i]) ?? '',
             locked: rolls[i]?.locked ?? null,
           }))
@@ -2052,8 +2029,6 @@ export function ReceiveGoodsDialog({
         const rolls = lotRows.map((r) => ({
           ...(r.rollNo ? { rollNo: r.rollNo } : {}),
           qty: round3(num(r.meters)),
-          designNo: r.designNo.trim() || null,
-          shadeLot: r.shadeLot?.trim() || null,
           note: r.note?.trim() || null,
         }))
         const packType = alloc.packType || line.pack?.packType || 'BUNDLE'
@@ -2933,7 +2908,7 @@ export function ReceiveGoodsDialog({
               </div>
 
               {/* Lot Configuration (10 Dec 2026, like Job Work In): each line's lot,
-                and a row a roll with its size, design, shade lot and key. */}
+                and a row a box or roll: Box · Lot No · Qty · Note. */}
               {lotCards.length > 0 && (
                 <div role="region" aria-label="Lot Configuration" className="space-y-3">
                   <div className="border-border flex flex-wrap items-center justify-between gap-2 border-t pt-3">
@@ -2975,6 +2950,7 @@ export function ReceiveGoodsDialog({
                         }}
                         columns={ROLL_COLUMNS}
                         keyOf={c.keyOf}
+                        keyLabel="Lot No"
                         firstNo={c.firstNo}
                         emptyText="Stickers by the item's own rule; numbered when saved."
                         toolbar={
@@ -2996,7 +2972,7 @@ export function ReceiveGoodsDialog({
                         <div className="space-y-1.5">
                           <textarea
                             className="form-input min-h-[5rem] w-full text-sm"
-                            placeholder={'One size a line, or rows copied from a sheet:\nsize · design no. · shade lot · note'}
+                            placeholder={'One size a line, or rows copied from a sheet:\nsize · note'}
                             value={pasted}
                             onChange={(e) => setPasted(e.target.value)}
                             aria-label={`Packing list for line ${c.no}`}
@@ -3010,8 +2986,6 @@ export function ReceiveGoodsDialog({
                               const rows = list.map((x, i) => ({
                                 ...(c.rows[i] ?? emptyRoll()),
                                 meters: String(x.qty),
-                                designNo: x.designNo || c.rows[i]?.designNo || '',
-                                shadeLot: x.shadeLot || c.rows[i]?.shadeLot || '',
                                 note: x.note || c.rows[i]?.note || '',
                               }))
                               setAlloc(c.lineId, c.alloc.key, { packs: String(rows.length), rows, handTyped: true })
@@ -3023,7 +2997,6 @@ export function ReceiveGoodsDialog({
                           </button>
                         </div>
                       )}
-                      {shadeSummary(c.rows) && <p className="text-muted-foreground text-xs">{shadeSummary(c.rows)}</p>}
                     </div>
                   ))}
                 </div>

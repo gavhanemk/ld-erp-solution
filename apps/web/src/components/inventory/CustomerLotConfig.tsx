@@ -37,8 +37,7 @@ export interface LotRoll {
   barcode: string
   designNo: string
   lotNo: string
-  /** A purchase roll's supplier shade lot and note (Receive goods, 10 Dec 2026). */
-  shadeLot?: string
+  /** A purchase roll's note (Receive goods, 10 Dec 2026). */
   note?: string
   /** Why a purchase roll already used in the store can no longer change size. */
   locked?: string | null
@@ -175,6 +174,7 @@ export function LotLineCard({
   onChange,
   columns,
   keyOf,
+  keyLabel,
   firstNo = 1,
   toolbar,
   emptyText,
@@ -196,10 +196,15 @@ export function LotLineCard({
    * Receive goods only (10 Dec 2026); Job Work In passes none of these and
    * looks as it always has.
    */
-  /** Text columns between Qty and Key: a purchase roll's design no., shade lot, note. */
-  columns?: Array<{ field: 'designNo' | 'shadeLot' | 'note'; label: string; placeholder?: string; maxLength: number }>
+  /** Text columns after Qty: a purchase roll's note. */
+  columns?: Array<{ field: 'note'; label: string; placeholder?: string; maxLength: number }>
   /** The key a row will be given, shown before saving; "given on save" without it. */
   keyOf?: (k: number) => string | null
+  /**
+   * The key's heading, set right after the mark instead of last: "Lot No",
+   * so a box reads Box · Lot No · Qty · Note (owner, 10 Dec 2026).
+   */
+  keyLabel?: string
   /** The first row's number: an item received into two stores numbers on across both. */
   firstNo?: number
   /** Beside "Split received evenly": Receive goods' "Paste a packing list". */
@@ -224,7 +229,7 @@ export function LotLineCard({
   const per = columns?.length ? Math.max(n, 1) : BLOCK
   const blocks: number[][] = []
   for (let i = 0; i < n; i += per) blocks.push(Array.from({ length: Math.min(per, n - i) }, (_, j) => i + j))
-  const setField = (k: number, field: 'designNo' | 'shadeLot' | 'note', value: string) =>
+  const setField = (k: number, field: 'note', value: string) =>
     onChange({ rolls: lot.rolls.map((r, i) => (i === k ? { ...r, [field]: value } : r)) })
 
   const setQty = (k: number, meters: string) => onChange({ rolls: lot.rolls.map((r, i) => (i === k ? { ...r, meters } : r)) })
@@ -303,36 +308,48 @@ export function LotLineCard({
             {blocks.map((block) => (
               <table
                 key={block[0]}
-                className={`border-border w-full table-fixed overflow-hidden rounded-lg border text-[13px] ${columns?.length ? 'min-w-[52rem]' : ''}`}
+                className={`border-border w-full table-fixed overflow-hidden rounded-lg border text-[13px] ${columns?.length ? 'min-w-[40rem]' : ''}`}
               >
                 <colgroup>
                   <col style={{ width: columns?.length ? 88 : 64 }} />
+                  {keyLabel && <col style={{ width: 250 }} />}
                   <col style={columns?.length ? { width: 120 } : undefined} />
-                  {columns?.map((c) => <col key={c.field} style={c.field === 'note' ? undefined : { width: 130 }} />)}
-                  <col style={{ width: columns?.length ? 230 : '42%' }} />
+                  {columns?.map((c) => <col key={c.field} />)}
+                  {!keyLabel && <col style={{ width: columns?.length ? 230 : '42%' }} />}
                 </colgroup>
                 <thead className="bg-secondary/70 border-border border-b">
                   <tr className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">
                     <th className="px-3 py-2 text-left">{Cap}</th>
+                    {keyLabel && <th className="px-3 py-2 text-left">{keyLabel}</th>}
                     <th className="px-3 py-2 text-right">Qty ({unit || '—'})</th>
                     {columns?.map((c) => (
                       <th key={c.field} className="px-3 py-2 text-left">
                         {c.label}
                       </th>
                     ))}
-                    <th className="px-3 py-2 text-left">Key</th>
+                    {!keyLabel && <th className="px-3 py-2 text-left">Key</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-border/60 divide-y">
                   {block.map((k) => {
                     const r = lot.rolls[k]
                     const shownKey = r.rollKey || keyOf?.(k) || ''
+                    const keyCell = (
+                      <td className="truncate px-3 py-1.5" title={shownKey || undefined}>
+                        {shownKey ? (
+                          <span className={`font-mono text-xs ${r.rollKey ? 'text-foreground' : 'text-muted-foreground'}`}>{shownKey}</span>
+                        ) : (
+                          <span className="text-muted-foreground text-xs italic">given on save</span>
+                        )}
+                      </td>
+                    )
                     return (
                       <tr key={r.key}>
                         <td className="text-muted-foreground px-3 py-1.5 font-mono text-xs tabular-nums">
                           {mark}-{String(firstNo + k).padStart(2, '0')}
                           {r.locked && <span className="warn-text block font-sans text-[10px] leading-tight">{r.locked}</span>}
                         </td>
+                        {keyLabel && keyCell}
                         <td className="px-2 py-1">
                           <StepInput
                             decimals={places > 0}
@@ -360,13 +377,7 @@ export function LotLineCard({
                             />
                           </td>
                         ))}
-                        <td className="truncate px-3 py-1.5" title={shownKey || undefined}>
-                          {shownKey ? (
-                            <span className={`font-mono text-xs ${r.rollKey ? 'text-foreground' : 'text-muted-foreground'}`}>{shownKey}</span>
-                          ) : (
-                            <span className="text-muted-foreground text-xs italic">given on save</span>
-                          )}
-                        </td>
+                        {!keyLabel && keyCell}
                       </tr>
                     )
                   })}

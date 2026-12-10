@@ -276,7 +276,7 @@ async function whatCameIn(data: InwardQuery): Promise<Came[]> {
         // Its rolls, and whether each already has a sticker (10 Dec 2026).
         rolls: {
           orderBy: { sortOrder: 'asc' },
-          select: { id: true, qty: true, designNo: true, shadeLot: true, note: true, _count: { select: { packages: { where: { status: { not: 'VOID' } } } } } },
+          select: { id: true, qty: true, note: true, _count: { select: { packages: { where: { status: { not: 'VOID' } } } } } },
         },
       },
       orderBy: { id: 'asc' },
