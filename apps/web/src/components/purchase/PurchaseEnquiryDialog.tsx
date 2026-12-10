@@ -115,6 +115,33 @@ interface Item extends ShadeFields {
   /** On a variant its parent; on a parent how many colour / size variants it has. */
   parentItemId?: string | null
   _count?: { variants?: number } | null
+  /** The rate typed on it in the Items master, per its own unit. */
+  standardRate?: string | number | null
+}
+
+/**
+ * The rate on the item in the Items master, in the unit a line is asked in
+ * (owner, 10 Dec 2026, as on the order form): a box of 20 is 20 × the piece
+ * rate. Empty when the master has none.
+ */
+const masterRateOf = (item: Pick<Item, 'standardRate' | 'buyUnits'> | undefined, uomId?: string | null): string => {
+  const rate = Number(item?.standardRate ?? 0)
+  if (!item || !(rate > 0)) return ''
+  const pack = uomId ? item.buyUnits?.find((u) => u.uom.id === uomId) : undefined
+  return String(Math.round(rate * (pack ? Number(pack.factor) : 1) * 100) / 100)
+}
+
+/** The pack an item is usually bought in, or null for its own unit. */
+const defaultPackOf = (item: Pick<Item, 'buyUnits'> | undefined) => item?.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null
+
+/**
+ * A rate box nobody has typed in: empty, or still holding its item's master
+ * rate in the line's unit. Only such a box follows the item or the unit; a
+ * rate typed by hand is never overwritten.
+ */
+const rateUntouched = (line: { expectedRate: string; itemId: string; uomId: string | null } | undefined, items: Item[]) => {
+  const typed = String(line?.expectedRate ?? '').trim()
+  return typed === '' || (line != null && typed === masterRateOf(items.find((i) => i.id === line.itemId), line.uomId))
 }
 
 /** A picker's sub-line — the code, or the name — with the item's design and colour after it, so both can be searched. */
@@ -362,7 +389,12 @@ export function PurchaseEnquiryDialog({
           <select
             className="form-input h-6 w-full px-1 py-0 text-[10px]"
             value={l.uomId ?? ''}
-            onChange={(e) => setLine(l.key, { uomId: e.target.value || null })}
+            onChange={(e) => {
+              const uomId = e.target.value || null
+              // A rate still the item master's follows the unit; one typed by hand stays.
+              const follow = rateUntouched(l, items) && l.expectedRate.trim() !== ''
+              setLine(l.key, { uomId, ...(follow ? { expectedRate: masterRateOf(item, uomId) } : {}) })
+            }}
             aria-label={`${rowLabel(i)} unit`}
           >
             <option value="">{l.uom}</option>
@@ -553,7 +585,16 @@ export function PurchaseEnquiryDialog({
       if (!itemId) {
         // A heading row cleared: its lines go with it.
         if (row?.parentItemId) dropGroup(row.parentItemId)
-        setLine(key, { itemId: '', codeText: '', uom: '', uomId: null, parentItemId: undefined, picked: undefined })
+        setLine(key, {
+          itemId: '',
+          codeText: '',
+          uom: '',
+          uomId: null,
+          parentItemId: undefined,
+          picked: undefined,
+          // The item's master rate goes with it; a rate typed by hand stays.
+          ...(row && rateUntouched(row, items) ? { expectedRate: '' } : {}),
+        })
         return
       }
       // An item made in colours and sizes: the row becomes its heading, with its colours and
@@ -570,8 +611,9 @@ export function PurchaseEnquiryDialog({
           itemId: '',
           parentItemId: itemId,
           picked: {},
-          // "Same rate for all colours" starts on (the owner, 8 Dec 2026).
+          // "Same rate for all colours" starts on (the owner, 8 Dec 2026), at the item master's rate (10 Dec 2026).
           sameRate: true,
+          sameRateValue: masterRateOf(parent, defaultPackOf(parent)),
           codeText: parent.code,
           uom: '',
           uomId: null,
@@ -593,9 +635,13 @@ export function PurchaseEnquiryDialog({
         codeText: item?.code ?? '',
         uom: item?.uom?.symbol ?? '',
         // Asked in the pack it is usually bought in; its own unit when it has none.
-        uomId: item?.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null,
+        uomId: defaultPackOf(item),
         categoryId: cat?.parentId ?? cat?.id ?? '',
         subcategoryId: cat?.parentId ? cat.id : '',
+        // The expected rate starts at the item master's (owner, 10 Dec 2026): a box
+        // still empty, or still the previous item's master rate, takes it; one
+        // typed by hand stays. It is the mill's own figure, and stays editable.
+        ...(rateUntouched(row, items) ? { expectedRate: masterRateOf(item, defaultPackOf(item)) } : {}),
       })
     },
     // loadGroup and dropGroup only call the API and state setters.
@@ -618,15 +664,19 @@ export function PurchaseEnquiryDialog({
     }
   }
 
-  /** A line on one variant, filled as picking that variant by hand fills a row; at the line's rate when "Same rate" is on. */
-  const variantLine = (item: Item, parentId: string, rate = ''): Line => {
+  /**
+   * A line on one variant, filled as picking that variant by hand fills a row:
+   * at the line's rate when "Same rate" is on, else at the variant's own
+   * master rate (10 Dec 2026).
+   */
+  const variantLine = (item: Item, parentId: string, rate: string | null = null): Line => {
     const cat = categories.find((c) => c.id === item.category?.id)
     return {
       ...blank(),
       itemId: item.id,
       codeText: item.code,
       groupOf: parentId,
-      expectedRate: rate,
+      expectedRate: rate ?? masterRateOf(item, defaultPackOf(item)),
       uom: item.uom?.symbol ?? '',
       uomId: item.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null,
       categoryId: cat?.parentId ?? cat?.id ?? '',
@@ -744,7 +794,7 @@ export function PurchaseEnquiryDialog({
       .map((c) => info!.variants.find((v) => v.isActive && params.every((p) => v.values[p.id]?.id === c[p.id])))
       .filter((v): v is GroupInfo['variants'][number] => Boolean(v))
       .map((v) => v.id)
-    const rate = head?.sameRate ? (head.sameRateValue ?? '') : ''
+    const rate = head?.sameRate ? (head.sameRateValue ?? '') : null
     setLines((prev) => {
       const wanted = new Set(want)
       // Unticked: off the enquiry. A ticked variant already on its own row joins the line.
@@ -1250,6 +1300,8 @@ export function PurchaseEnquiryDialog({
               ...categories.filter((c) => c.parentId === want).map((c) => c.id),
             ])
             if (!item?.category || !ids.has(item.category.id)) {
+              // The item's master rate goes with it; a rate typed by hand stays.
+              if (rateUntouched(l, items)) next.expectedRate = ''
               next.itemId = ''
               next.codeText = ''
               next.uom = ''
@@ -1301,7 +1353,11 @@ export function PurchaseEnquiryDialog({
               }
             })(),
             uom: p.row.item.uom?.symbol ?? '',
-            expectedRate: '',
+            // At the item master's rate, in the pack it is asked in (10 Dec 2026).
+            expectedRate: (() => {
+              const it = items.find((x) => x.id === p.row.item.id)
+              return masterRateOf(it, defaultPackOf(it))
+            })(),
             description: '',
             mrLineId: p.row.mrLineId,
             mrNumber: p.row.mrNumber,
