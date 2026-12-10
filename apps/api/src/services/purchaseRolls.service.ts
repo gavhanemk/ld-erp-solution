@@ -1,6 +1,7 @@
 import { prisma, type Prisma } from '@ld-erp/database'
 import { rollKeyOf } from '../lib/lotNumber'
 import { logger } from '../utils/logger'
+import { AppError } from '../middleware/errorHandler'
 
 /**
  * Purchase rolls (owner, 10 Dec 2026; docs/superpowers/specs/2026-12-10-purchase-rolls-design.md).
@@ -43,6 +44,8 @@ export async function saveGrnRolls(
   grn: { id: string },
   lines: LineRolls[],
   userId: string | null,
+  /** Called with the rolls about to be taken off, while their stickers still point at them. */
+  opts: { beforeRemove?: (rollIds: string[]) => Promise<void> } = {},
 ): Promise<{ added: string[]; removed: string[]; resized: string[] }> {
   const added: string[] = []
   const removed: string[] = []
@@ -99,6 +102,7 @@ export async function saveGrnRolls(
 
     const gone = existing.filter((r) => !used.has(r.rollNo))
     if (gone.length) {
+      await opts.beforeRemove?.(gone.map((r) => r.id))
       await tx.gRNRoll.deleteMany({ where: { id: { in: gone.map((r) => r.id) } } })
       removed.push(...gone.map((r) => r.id))
     }
@@ -164,4 +168,120 @@ export async function rollsFromStickers(grnId: string, userId: string | null): P
     logger.warn(`Rolls were not made from the stickers of GRN ${grnId}: ${err instanceof Error ? err.message : String(err)}`)
     return 0
   }
+}
+
+/**
+ * Rolls that have been used in the store, each with why: a sticker issued
+ * from, split, merged or moved to another store. Such a roll can no longer
+ * change size or be taken off a receipt (owner, 10 Dec 2026); its design,
+ * shade lot and note still can, in Roll details.
+ */
+export async function usedRolls(tx: Db, rollIds: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  if (!rollIds.length) return out
+  const rolls = await tx.gRNRoll.findMany({
+    where: { id: { in: rollIds } },
+    select: {
+      id: true,
+      line: { select: { warehouseId: true } },
+      packages: {
+        where: { status: { not: 'VOID' } },
+        select: { status: true, qty: true, initialQty: true, warehouseId: true, warehouse: { select: { name: true } }, _count: { select: { children: true } } },
+      },
+    },
+  })
+  for (const r of rolls) {
+    for (const p of r.packages) {
+      const why =
+        p.status === 'SPLIT' || p._count.children > 0
+          ? 'split'
+          : p.status === 'MERGED'
+            ? 'merged'
+            : p.status !== 'IN_STOCK' || Math.abs(Number(p.qty) - Number(p.initialQty)) > 0.0005
+              ? 'issued from'
+              : p.warehouseId !== r.line.warehouseId
+                ? `moved to ${p.warehouse.name}`
+                : null
+      if (why) {
+        out.set(r.id, why)
+        break
+      }
+    }
+  }
+  return out
+}
+
+/** Refuses a correction that would resize or take off a roll already used in the store. */
+export async function assertRollsUnused(tx: Db, rollIds: string[]): Promise<void> {
+  const used = await usedRolls(tx, rollIds)
+  if (!used.size) return
+  const [id, why] = [...used][0]
+  const roll = await tx.gRNRoll.findUnique({ where: { id }, select: { rollNo: true } })
+  throw new AppError(
+    `Roll ${roll?.rollNo ?? ''} has been ${why}, so its size can't change and it can't be removed. Change its design, shade lot or note in Roll details.`,
+    400,
+    'ROLL_USED',
+  )
+}
+
+/**
+ * Takes the stickers off rolls changed on a correction (a new size, or taken
+ * off), so each gets a new one or none. Only stickers still whole on the rack:
+ * a used roll is refused before this (assertRollsUnused).
+ */
+export async function withdrawRollStickers(tx: Db, grn: { id: string; grnNumber: string }, rollIds: string[], userId: string | null): Promise<number> {
+  if (!rollIds.length) return 0
+  const list = await tx.stockPackage.findMany({
+    where: { grnRollId: { in: rollIds }, status: 'IN_STOCK' },
+    select: { id: true, qty: true, warehouseId: true },
+  })
+  for (const p of list) {
+    await tx.stockPackage.update({ where: { id: p.id }, data: { status: 'VOID', qty: 0 } })
+    await tx.stockPackageMove.create({
+      data: {
+        packageId: p.id,
+        type: 'VOIDED',
+        qty: -Number(p.qty),
+        balanceAfter: 0,
+        warehouseId: p.warehouseId,
+        referenceType: 'GRN',
+        referenceId: grn.id,
+        referenceNumber: grn.grnNumber,
+        notes: `${grn.grnNumber} corrected: roll changed, sticker made again`,
+        createdById: userId,
+      },
+    })
+  }
+  return list.length
+}
+
+/**
+ * "Change stickers" on every sticker of a receipt line with rolls: the old
+ * rolls go (their numbers are not given again) and each new sticker is a new
+ * roll, numbered next in the lot. Its details can be filled in Roll details.
+ */
+export async function replaceRollsAfterRestick(tx: Db, grnLineId: string, newPackageIds: string[]): Promise<void> {
+  const line = await tx.gRNLine.findUnique({ where: { id: grnLineId }, select: { id: true, lotId: true } })
+  if (!line?.lotId) return
+  const old = await tx.gRNRoll.findMany({
+    where: { lineId: line.id },
+    select: { id: true, packages: { where: { status: { not: 'VOID' } }, select: { id: true } } },
+  })
+  // The old rolls whose stickers have all come off.
+  const gone = old.filter((r) => r.packages.length === 0)
+  if (gone.length) await tx.gRNRoll.deleteMany({ where: { id: { in: gone.map((r) => r.id) } } })
+  const lot = await tx.lot.findUniqueOrThrow({ where: { id: line.lotId } })
+  const packs = await tx.stockPackage.findMany({ where: { id: { in: newPackageIds } }, select: { id: true, initialQty: true }, orderBy: { code: 'asc' } })
+  let next = lot.nextRollNo
+  const kept = await tx.gRNRoll.count({ where: { lineId: line.id } })
+  for (const [i, pk] of packs.entries()) {
+    const rollNo = next++
+    const roll = await tx.gRNRoll.create({
+      data: { lineId: line.id, rollNo, rollKey: rollKeyOf(lot.lotNumber, rollNo), qty: round3(Number(pk.initialQty)), sortOrder: kept + i },
+      select: { id: true },
+    })
+    await tx.stockPackage.update({ where: { id: pk.id }, data: { grnRollId: roll.id } })
+  }
+  const rollCount = await tx.gRNRoll.count({ where: { line: { lotId: lot.id } } })
+  await tx.lot.update({ where: { id: lot.id }, data: { nextRollNo: next, rollCount } })
 }

@@ -86,7 +86,17 @@ import {
 } from '../schemas/bill.schemas'
 import { createPaymentSchema } from '../schemas/payment.schemas'
 import { autoStickers, packDefaults, repackGrnStickers, stickersNote, trimGrnStickers, withdrawStickers } from '../services/stickers.service'
-import { dropLooseGrnLots, rollNote, rollsFromStickers, saveGrnRolls, type LineRolls, type RollInput } from '../services/purchaseRolls.service'
+import {
+  assertRollsUnused,
+  dropLooseGrnLots,
+  rollNote,
+  rollsFromStickers,
+  saveGrnRolls,
+  usedRolls,
+  withdrawRollStickers,
+  type LineRolls,
+  type RollInput,
+} from '../services/purchaseRolls.service'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits, packLines, packQtyOf, stockRateOf, toStock } from '../services/unitQuantity.service'
 import { assertNoVariantParents } from '../lib/variants'
 import { EXPENSE_BILL, GOODS_BILL } from '../lib/billKind'
@@ -3776,6 +3786,7 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
       },
     })
     if (!grn) throw new AppError('That goods receipt does not exist', 404, 'NOT_FOUND')
+    const lockedRolls = await usedRolls(prisma as unknown as Prisma.TransactionClient, grn.lines.flatMap((l) => l.rolls.map((r) => r.id)))
 
     const po = await prisma.purchaseOrder.findUnique({
       where: { id: grn.poId },
@@ -3796,8 +3807,8 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
       success: true,
       data: {
         ...grn,
-        // A roll already used is shown locked in the grid (filled from step 3b).
-        lines: grn.lines.map((l) => ({ ...l, rolls: l.rolls.map((r) => ({ ...r, locked: null as string | null })) })),
+        // A roll already used in the store is shown locked in the grid, with why.
+        lines: grn.lines.map((l) => ({ ...l, rolls: l.rolls.map((r) => ({ ...r, locked: lockedRolls.get(r.id) ?? null })) })),
         po: po && (await withPackDefaults(po)),
         otherReceived: Object.fromEntries(receivedElsewhere),
       },
@@ -4325,6 +4336,10 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 
     // Lines packed differently now: their stickers are made again below.
     const repacked: string[] = []
+    // A line with rolls is corrected roll by roll below (services/purchaseRolls), not here.
+    const withRolls = new Set(
+      (await tx.gRNRoll.groupBy({ by: ['lineId'], where: { lineId: { in: before.lines.map((l) => l.id) } } })).map((r) => r.lineId)
+    )
     for (const { prepared: p, old } of pairs) {
       if (!old) continue
       const share = shareOf(p.poLine.id, p.warehouseId)
@@ -4349,7 +4364,9 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
         },
       })
       const oldPacks = old.packQtys.map((q) => round3(Number(q))).join(',')
-      if (p.packQtys.length && (oldPacks !== p.packQtys.join(',') || old.packType !== p.packType)) repacked.push(old.id)
+      if (withRolls.has(old.id)) {
+        // Roll by roll, after the rolls are saved.
+      } else if (p.packQtys.length && (oldPacks !== p.packQtys.join(',') || old.packType !== p.packType)) repacked.push(old.id)
       // Only a package's note changed, its sizes the same: its sticker record
       // takes the new note, in the same order, and no sticker is made again.
       else if (p.packQtys.length && (old.packNotes ?? []).join('\u0001') !== p.packNotes.join('\u0001')) {
@@ -4425,7 +4442,24 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 
     // Lot records and rolls (services/purchaseRolls). An old line whose packages
     // are as they were keeps none; a line taken off takes its lot with it.
-    await saveGrnRolls(tx, before, await rollsOfLines(tx, before.id, pairs.map(({ prepared: p, old }) => ({ p, old }))), req.user?.id ?? null)
+    /*
+     * Roll by roll (owner, 10 Dec 2026): a roll resized or taken off loses its
+     * sticker and the resized or new ones get stickers below; the rest keep
+     * theirs. A roll already used in the store is refused.
+     */
+    const userId = req.user?.id ?? null
+    const rollChange = await saveGrnRolls(tx, before, await rollsOfLines(tx, before.id, pairs.map(({ prepared: p, old }) => ({ p, old }))), userId, {
+      beforeRemove: async (ids) => {
+        await assertRollsUnused(tx, ids)
+        await withdrawRollStickers(tx, before, ids, userId)
+      },
+    })
+    await assertRollsUnused(tx, rollChange.resized)
+    await withdrawRollStickers(tx, before, rollChange.resized, userId)
+    // Each roll's sticker carries its details as now saved.
+    for (const r of await tx.gRNRoll.findMany({ where: { line: { grnId: before.id } }, select: { id: true, designNo: true, shadeLot: true, note: true } })) {
+      await tx.stockPackage.updateMany({ where: { grnRollId: r.id, status: { not: 'VOID' } }, data: { notes: rollNote(r) } })
+    }
     await dropLooseGrnLots(tx, goneLots)
 
     for (const p of prepared) {

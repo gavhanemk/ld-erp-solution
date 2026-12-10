@@ -6,7 +6,7 @@
  *
  *   DATABASE_URL="postgresql://postgres:demo@localhost:5433/lderp_register?schema=ld_erp" \
  *   E2E_EMAIL=... E2E_PASSWORD=... E2E_API=http://localhost:5108/api \
- *   npx tsx ../../tools/check-purchase-rolls.ts [--only=key,save,sum,edit,split,old,untracked,delete,stickers]
+ *   npx tsx ../../tools/check-purchase-rolls.ts [--only=key,save,sum,edit,split,old,untracked,delete,stickers,correct,restick]
  */
 import { prisma } from '../packages/database/src/index'
 import * as lotNumber from '../apps/api/src/lib/lotNumber'
@@ -307,6 +307,74 @@ async function stickersSection() {
   }
 }
 
+async function correctSection() {
+  const { g, poLineId } = await threeRollReceipt()
+  if (!okay(g)) return check('correct: the receipt saves', false, g.body)
+  const id = g.body.data.id
+  let [line] = await linesOf(id)
+  const codeOf = async (rollId: string) => (await prisma.stockPackage.findFirst({ where: { grnRollId: rollId, status: { not: 'VOID' } } }))?.code ?? null
+  const before = await Promise.all(line.rolls.map((r) => codeOf(r.id)))
+  check('correct: each roll starts with its sticker', before.every(Boolean), before)
+
+  // Roll 2 resized: only its sticker is made again.
+  const c1 = await correct(id, poLineId, [{ qty: 350, rolls: [{ rollNo: 1, qty: 100 }, { rollNo: 2, qty: 150, shadeLot: '4471' }, { rollNo: 3, qty: 100 }] }])
+  check('a correction resizing roll 2 saves', okay(c1), c1.body)
+  ;[line] = await linesOf(id)
+  const after = await Promise.all(line.rolls.map((r) => codeOf(r.id)))
+  check('rolls 1 and 3 keep their stickers', after[0] === before[0] && after[2] === before[2], [before, after])
+  check('roll 2 gets a new sticker', !!after[1] && after[1] !== before[1], [before[1], after[1]])
+  const r2 = await prisma.stockPackage.findFirst({ where: { grnRollId: line.rolls[1].id, status: { not: 'VOID' } } })
+  check('…of 150', Number(r2?.initialQty) === 150, r2?.initialQty)
+  check('…and its old one is withdrawn', (await prisma.stockPackage.findFirst({ where: { code: before[1]! } }))?.status === 'VOID')
+
+  // A roll added: one new sticker for it.
+  const c2 = await correct(id, poLineId, [{ qty: 450, rolls: [{ rollNo: 1, qty: 100 }, { rollNo: 2, qty: 150 }, { rollNo: 3, qty: 100 }, { qty: 100, shadeLot: '4473' }] }])
+  check('a correction adding a roll saves', okay(c2), c2.body)
+  ;[line] = await linesOf(id)
+  const added = line.rolls.find((r) => r.rollNo === 4)
+  check('the added roll is 4 and has its own sticker', !!added && !!(await codeOf(added.id)), rollNos(line))
+  check('the other three keep theirs', (await codeOf(line.rolls[0].id)) === before[0] && (await codeOf(line.rolls[2].id)) === before[2])
+
+  // Roll 3 removed: its sticker comes off.
+  const c3 = await correct(id, poLineId, [{ qty: 350, rolls: [{ rollNo: 1, qty: 100 }, { rollNo: 2, qty: 150 }, { rollNo: 4, qty: 100 }] }])
+  check('a correction removing roll 3 saves', okay(c3), c3.body)
+  check('roll 3’s sticker is withdrawn', (await prisma.stockPackage.findFirst({ where: { code: before[2]! } }))?.status === 'VOID')
+  ;[line] = await linesOf(id)
+  check('rolls 1, 2, 4 remain', same(rollNos(line), [1, 2, 4]), rollNos(line))
+  const live = await stickersOf(line.id)
+  check('one live sticker a roll', live.length === 3 && same(live.map((p) => p.grnRollId).sort(), line.rolls.map((r) => r.id).sort()), live.map((p) => p.grnRollId))
+
+  // Roll 1 split in the store: it can no longer change size or go.
+  const r1 = await prisma.stockPackage.findFirst({ where: { grnRollId: line.rolls[0].id, status: 'IN_STOCK' } })
+  const split = await call('POST', `/packages/${r1?.id}/split`, { qtys: [40, 60] })
+  check('roll 1’s sticker can be split in the store', okay(split), split.body)
+  const c4 = await correct(id, poLineId, [{ qty: 360, rolls: [{ rollNo: 1, qty: 110 }, { rollNo: 2, qty: 150 }, { rollNo: 4, qty: 100 }] }])
+  check('resizing a split roll is refused', c4.status === 400 && c4.body?.code === 'ROLL_USED', c4.body)
+  check('…saying which roll and why', /Roll 1 has been split/.test(c4.body?.message ?? ''), c4.body?.message)
+  const c5 = await correct(id, poLineId, [{ qty: 250, rolls: [{ rollNo: 2, qty: 150 }, { rollNo: 4, qty: 100 }] }])
+  check('removing a split roll is refused', c5.status === 400 && c5.body?.code === 'ROLL_USED', c5.body)
+  ;[line] = await linesOf(id)
+  check('…and nothing changed', same(rollNos(line), [1, 2, 4]) && Number(line.receivedQty) === 350, [rollNos(line), line.receivedQty])
+  const view = await call('GET', `/purchase/grn/${id}?view=editing`)
+  const locked = (view.body?.data?.lines?.[0]?.rolls ?? []).map((r: any) => r.locked)
+  check('the correction view shows roll 1 locked as split, the others free', same(locked, ['split', null, null]), locked)
+}
+
+async function restickSection() {
+  const { g } = await threeRollReceipt()
+  if (!okay(g)) return check('restick: the receipt saves', false, g.body)
+  let [line] = await linesOf(g.body.data.id)
+  const ids = (await stickersOf(line.id)).map((p) => p.id)
+  const r = await call('POST', '/packages/restick', { ids, qtys: [150, 150], packType: 'ROLL' })
+  check('"Change stickers" on all three rolls into 2 of 150 works', okay(r), r.body)
+  ;[line] = await linesOf(g.body.data.id)
+  check('rolls 1–3 are gone, 4 and 5 are new', same(rollNos(line), [4, 5]), rollNos(line))
+  check('the lot’s next roll is 6, with 2 rolls', line.lot?.nextRollNo === 6 && line.lot?.rollCount === 2, line.lot)
+  check('the line now came packed as 150, 150', same(line.packQtys.map(Number), [150, 150]), line.packQtys)
+  const live = await stickersOf(line.id)
+  check('each new sticker is its new roll', live.length === 2 && same(live.map((p) => p.grnRollId), line.rolls.map((x) => x.id)), live.map((p) => p.grnRollId))
+}
+
 async function deleteSection() {
   const { g } = await threeRollReceipt()
   if (!okay(g)) return check('delete: the receipt saves', false, g.body)
@@ -331,7 +399,7 @@ async function main() {
   const sections: Array<[string, () => Promise<void>]> = [
     ['key', keySection], ['save', saveSection], ['sum', sumSection], ['edit', editSection],
     ['split', splitSection], ['old', oldSection], ['untracked', untrackedSection], ['delete', deleteSection],
-    ['stickers', stickersSection],
+    ['stickers', stickersSection], ['correct', correctSection], ['restick', restickSection],
   ]
   for (const [name, fn] of sections) {
     if (!runs(name)) continue

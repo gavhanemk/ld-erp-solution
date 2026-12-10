@@ -4,7 +4,7 @@ import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE } from '../lib/fabric'
 import { logger } from '../utils/logger'
 import { lockedBalanceOf } from './stock.service'
-import { rollNote } from './purchaseRolls.service'
+import { replaceRollsAfterRestick, rollNote } from './purchaseRolls.service'
 import {
   createPackages,
   packageRule,
@@ -446,8 +446,12 @@ export async function planStickers(data: InwardQuery) {
     const max = round3(Math.min(c.qty - done, pos.loose))
     if (max <= 0.0005) continue
     // "5 bundles of 100" typed on the receipt: a sticker a bundle, as long as
-    // none has one yet and they add up to what is to be stickered.
-    const packs = c.packQtys?.length && done <= 0.0005 && Math.abs(round3(c.packQtys.reduce((x, q) => x + q, 0)) - max) <= 0.0005 ? c.packQtys : null
+    // none has one yet and they add up to what is to be stickered. A line's
+    // rolls list only the rolls still without one, so those go on regardless.
+    const packs =
+      c.packQtys?.length && (done <= 0.0005 || c.rollIdsEach?.length) && Math.abs(round3(c.packQtys.reduce((x, q) => x + q, 0)) - max) <= 0.0005
+        ? c.packQtys
+        : null
     targets.push({
       key: c.grnLineId ?? [c.itemId, c.warehouseId, c.ownership, c.ownerCustomerId ?? '', c.lotNo ?? '', c.grade ?? 'A', c.brandId ?? ''].join('|'),
       grade: c.grade ?? 'A',
@@ -833,6 +837,8 @@ export async function restickStickers(
     const others = await tx.stockPackage.count({ where: { grnLineId: first.grnLineId, status: { not: 'VOID' }, id: { notIn: created.map((c) => c.id) } } })
     if (line && !others && Math.abs(Number(line.acceptedQty) - sum) <= 0.0005) {
       await tx.gRNLine.update({ where: { id: first.grnLineId }, data: { packQtys: wanted, packType: packType ?? first.packType, packUnit, packNotes: notes?.some((n) => n.trim()) ? wanted.map((_, n) => notes[n]?.trim() ?? '') : [] } })
+      // Its rolls are the new stickers now, numbered next in the lot (10 Dec 2026).
+      await replaceRollsAfterRestick(tx, first.grnLineId, created.map((c) => c.id))
       // And the item keeps it, where it has no qty per sticker yet.
       await learnPackSize(tx, first.itemId, wanted, packType ?? first.packType, packUnit)
     }
