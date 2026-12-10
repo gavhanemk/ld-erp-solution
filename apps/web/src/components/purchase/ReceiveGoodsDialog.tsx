@@ -40,6 +40,7 @@ import {
 } from '@/components/print/docs/GoodsReceiptDocument'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { uomFormFields } from '@/components/masters/uomFormFields'
+import { warehouseFormFields } from '@/components/masters/warehouseFormFields'
 import { addPackUnit, packTypeOfUnit, usePackUnits, type PackUnit } from '@/components/packages/packUnits'
 import {
   Section,
@@ -147,6 +148,8 @@ interface OrderLine {
 
 interface OrderDetail extends OrderOption {
   lines: OrderLine[]
+  /** Who in the mill asked for the goods, typed on the order; fills this receipt's "Ordered by". */
+  orderedBy?: string | null
 }
 
 /**
@@ -660,6 +663,7 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
   addAlloc,
   removeAlloc,
   lotPreview,
+  onNewStore,
 }: {
   line: OrderLine
   allocs: Alloc[]
@@ -669,6 +673,8 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
   removeAlloc: (lineId: string, key: string) => void
   /** The lot each new row will be given (by row key), shown before saving. */
   lotPreview?: Record<string, string>
+  /** "Add new location" in a row's Location list; absent without Masters → create. */
+  onNewStore?: (lineId: string, key: string, typed: string) => void
 }) {
   const ordered = num(line.qty)
   const already = num(line.receivedQty)
@@ -789,7 +795,9 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
                 value={alloc.warehouseId}
                 onChange={(e) => setAlloc(line.id, alloc.key, { warehouseId: e.target.value })}
                 disabled={done}
-                aria-label={`Store for ${line.item.name}${first ? '' : `, row ${i + 1}`}`}
+                aria-label={`Location for ${line.item.name}${first ? '' : `, row ${i + 1}`}`}
+                onCreate={onNewStore ? (typed) => onNewStore(line.id, alloc.key, typed) : undefined}
+                createNoun="location"
               >
                 <option value="">Choose…</option>
                 {storeOptions}
@@ -805,8 +813,8 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
                     className="border-border text-muted-foreground hover:text-foreground hover:bg-secondary inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                     onClick={() => addAlloc(line.id)}
                     disabled={done}
-                    title={`Send some of ${line.item.name} to another store (Alt+A)`}
-                    aria-label={`Add another store for ${line.item.name}`}
+                    title={`Send some of ${line.item.name} to another location (Alt+A)`}
+                    aria-label={`Add another location for ${line.item.name}`}
                     aria-keyshortcuts="Alt+A"
                     data-grid-add="row"
                   >
@@ -817,8 +825,8 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
                     type="button"
                     className="border-border text-muted-foreground inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors hover:text-red-400"
                     onClick={() => removeAlloc(line.id, alloc.key)}
-                    title="Remove this store (Alt+Delete)"
-                    aria-label={`Remove store row ${i + 1} for ${line.item.name}`}
+                    title="Remove this location (Alt+Delete)"
+                    aria-label={`Remove location row ${i + 1} for ${line.item.name}`}
                     aria-keyshortcuts="Alt+Delete"
                     data-grid-remove
                   >
@@ -852,6 +860,7 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
   addAlloc,
   removeAlloc,
   lotPreview,
+  onNewStore,
 }: {
   line: OrderLine
   allocs: Alloc[]
@@ -861,6 +870,8 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
   removeAlloc: (lineId: string, key: string) => void
   /** The lot each new row will be given (by row key), shown before saving. */
   lotPreview?: Record<string, string>
+  /** "Add new location" in a row's Location list; absent without Masters → create. */
+  onNewStore?: (lineId: string, key: string, typed: string) => void
 }) {
   const ordered = num(line.qty)
   const already = num(line.receivedQty)
@@ -948,15 +959,15 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
         return (
           <div key={alloc.key} className="border-border/70 mt-2 space-y-2 rounded-md border p-2">
             <div className="flex items-center justify-between">
-              <span className={fieldLabel}>{allocs.length > 1 ? `Store ${i + 1}` : 'Store'}</span>
+              <span className={fieldLabel}>{allocs.length > 1 ? `Location ${i + 1}` : 'Location'}</span>
               {first ? (
                 <button
                   type="button"
                   className="border-border text-muted-foreground hover:text-foreground hover:bg-secondary inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                   onClick={() => addAlloc(line.id)}
                   disabled={done}
-                  title={`Send some of ${line.item.name} to another store`}
-                  aria-label={`Add another store for ${line.item.name}`}
+                  title={`Send some of ${line.item.name} to another location`}
+                  aria-label={`Add another location for ${line.item.name}`}
                 >
                   <Plus size={13} />
                 </button>
@@ -965,13 +976,28 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
                   type="button"
                   className="border-border text-muted-foreground inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors hover:text-red-400"
                   onClick={() => removeAlloc(line.id, alloc.key)}
-                  title="Remove this store"
-                  aria-label={`Remove store row ${i + 1} for ${line.item.name}`}
+                  title="Remove this location"
+                  aria-label={`Remove location row ${i + 1} for ${line.item.name}`}
                 >
                   <Minus size={13} />
                 </button>
               )}
             </div>
+
+            {/* Where this share goes — the table's Location column; the card
+              had no picker of its own, so a phone could only book the default. */}
+            <SmartSelect
+              className="form-input h-9 w-full"
+              value={alloc.warehouseId}
+              onChange={(e) => setAlloc(line.id, alloc.key, { warehouseId: e.target.value })}
+              disabled={done}
+              aria-label={`Location for ${line.item.name}${first ? '' : `, row ${i + 1}`}`}
+              onCreate={onNewStore ? (typed) => onNewStore(line.id, alloc.key, typed) : undefined}
+              createNoun="location"
+            >
+              <option value="">Choose…</option>
+              {storeOptions}
+            </SmartSelect>
 
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
@@ -1120,6 +1146,14 @@ export function ReceiveGoodsDialog({
   const qtyRules = useQtyRules()
   const [warehouses, setWarehouses] = useState<Store[]>([])
   /*
+   * Locations added from this form (10 Dec 2026), saved in Masters →
+   * Warehouses. Kept apart from `warehouses` on purpose: the order loads
+   * again whenever that list changes, which would wipe every quantity typed.
+   */
+  const [addedStores, setAddedStores] = useState<Store[]>([])
+  /** The "Add new location" window: the name typed, and the row (or the shipping box) that asked. */
+  const [newStore, setNewStore] = useState<{ name: string; for: { lineId: string; key: string } | 'shipping' } | null>(null)
+  /*
    * Stores switched off in Masters. Never offered for new goods — they are
    * kept only so a receipt being corrected can still name the store it
    * already put its goods in, rather than coming up blank.
@@ -1139,6 +1173,8 @@ export function ReceiveGoodsDialog({
   const [grnTime, setGrnTime] = useState('')
   const [notes, setNotes] = useState('')
   const [delivery, setDelivery] = useState<Delivery>(BLANK_DELIVERY)
+  // The "Ordered by" the order last filled in, so picking another order replaces it.
+  const filledOrderedBy = useRef('')
   /** Somebody typed the Packages box, so it no longer follows the rows. */
   const [packagesTyped, setPackagesTyped] = useState(false)
 
@@ -1250,7 +1286,11 @@ export function ReceiveGoodsDialog({
     () => retiredStores.filter((w) => usedStoreIds.split(',').includes(w.id)),
     [retiredStores, usedStoreIds]
   )
-  const allStores = useMemo(() => [...warehouses, ...keptRetired], [warehouses, keptRetired])
+  const stores = useMemo(
+    () => [...warehouses, ...addedStores.filter((a) => !warehouses.some((w) => w.id === a.id))],
+    [warehouses, addedStores]
+  )
+  const allStores = useMemo(() => [...stores, ...keptRetired], [stores, keptRetired])
   const storeOptions = useMemo(() => {
     const optionsOf = (list: Store[]) =>
       list.map((w) => (
@@ -1371,6 +1411,13 @@ export function ReceiveGoodsDialog({
 
         const detail = res.data
         setOrder(detail)
+
+        // "Ordered by" comes from the order (10 Dec 2026): into an empty box,
+        // or one still holding the last order's, never over a name typed here.
+        const asked = detail.orderedBy?.trim() ?? ''
+        const previous = filledOrderedBy.current
+        setDelivery((d) => (d.orderedBy.trim() === '' || d.orderedBy === previous ? { ...d, orderedBy: asked } : d))
+        filledOrderedBy.current = asked
 
         // Where the supplier was told to deliver is the sensible default —
         // and "Store" when the order names no store (Location "Head office").
@@ -1649,6 +1696,13 @@ export function ReceiveGoodsDialog({
     []
   )
 
+  /** "Add new location" from a row's Location list: the Warehouses form over this one. */
+  const askNewStore = useCallback(
+    (lineId: string, key: string, typed: string) => setNewStore({ name: typed, for: { lineId, key } }),
+    []
+  )
+  const onNewStore = can('masters', 'create') ? askNewStore : undefined
+
   /*
    * "All of it came": one press puts each line's still-due quantity in its
    * first store, instead of retyping figures the challan already matches.
@@ -1784,12 +1838,12 @@ export function ReceiveGoodsDialog({
       // A sample's line with an empty list has nowhere it could go yet —
       // telling the store keeper to pick a store would send them hunting
       // through a dropdown with nothing in it.
-      if (storeless.line.sampleMaterialId && !warehouses.some(isSampleStore)) {
+      if (storeless.line.sampleMaterialId && !stores.some(isSampleStore)) {
         return setError(
           `${nameInWords(storeless.line.item)} is bought for a sample and can only go into a sample store, and none is set up. Mark one as a sample store under Masters → Warehouses, then receive it.`
         )
       }
-      return setError('Every row needs a store to go into.')
+      return setError('Every row needs a location to go into.')
     }
 
     /*
@@ -1850,7 +1904,7 @@ export function ReceiveGoodsDialog({
     )
     if (doubled) {
       return setError(
-        `${nameInWords(doubled.line.item)} is going into the same store on two rows. Put the whole quantity on one row, or pick another store.`
+        `${nameInWords(doubled.line.item)} is going into the same location on two rows. Put the whole quantity on one row, or pick another location.`
       )
     }
 
@@ -2408,7 +2462,7 @@ export function ReceiveGoodsDialog({
                   )}
                 </label>
                 <label className="block">
-                  <span className="form-label">Purchase order</span>
+                  <span className="form-label">PO No</span>
                   {/* Fixed when the form was opened against an order — Receive
                     on that order's row has already answered this, and a list of
                     every other order is only a chance to receive against the
@@ -2440,7 +2494,7 @@ export function ReceiveGoodsDialog({
                   )}
                 </label>
                 <label className="block">
-                  <span className="form-label">Supplier</span>
+                  <span className="form-label">Supplier Name</span>
                   <input
                     className="form-input text-muted-foreground h-9"
                     value={order?.supplier?.name ?? ''}
@@ -2518,15 +2572,17 @@ export function ReceiveGoodsDialog({
                     </Readout>
                   ))}
 
-                {warehouses.length + keptRetired.length > 1 ? (
+                {stores.length + keptRetired.length > 1 ? (
                   <IconField label="Shipping Address" icon={Truck}>
                     <SmartSelect
                       className="form-input pl-9"
                       value={shippingWarehouseId}
                       onChange={(e) => setShippingWarehouseId(e.target.value)}
-                      aria-label="Which of the mill's stores this delivery arrived at"
+                      aria-label="Which of the mill's locations this delivery arrived at"
+                      onCreate={onNewStore ? (typed) => setNewStore({ name: typed, for: 'shipping' }) : undefined}
+                      createNoun="location"
                     >
-                      {[...warehouses, ...keptRetired].map((w) => (
+                      {allStores.map((w) => (
                         <option key={w.id} value={w.id}>
                           {w.name}
                           {w.address ? ` — ${w.address}` : ''}
@@ -2536,8 +2592,8 @@ export function ReceiveGoodsDialog({
                   </IconField>
                 ) : (
                   <Readout label="Shipping Address" icon={Truck}>
-                    {warehouses[0]
-                      ? `${warehouses[0].name}${warehouses[0].address ? ` — ${warehouses[0].address}` : ''}`
+                    {stores[0]
+                      ? `${stores[0].name}${stores[0].address ? ` — ${stores[0].address}` : ''}`
                       : '—'}
                   </Readout>
                 )}
@@ -2746,9 +2802,9 @@ export function ReceiveGoodsDialog({
                       <th className="text-right">Received qty</th>
                       <th>Lot no</th>
                       <th title="How many bundles, rolls or boxes it came in: a sticker for each">Packed as</th>
-                      <th>Store</th>
+                      <th>Location</th>
                       <th>
-                        <span className="sr-only">Split across stores</span>
+                        <span className="sr-only">Split across locations</span>
                       </th>
                     </tr>
                   </thead>
@@ -2763,6 +2819,7 @@ export function ReceiveGoodsDialog({
                         addAlloc={addAlloc}
                         removeAlloc={removeAlloc}
                         lotPreview={lotPreview}
+                        onNewStore={onNewStore}
                       />
                     ))}
                   </tbody>
@@ -2784,6 +2841,7 @@ export function ReceiveGoodsDialog({
                     addAlloc={addAlloc}
                     removeAlloc={removeAlloc}
                     lotPreview={lotPreview}
+                    onNewStore={onNewStore}
                   />
                 ))}
               </div>
@@ -2985,6 +3043,31 @@ export function ReceiveGoodsDialog({
   return (
     <>
       {form}
+      {/* A location not in the list (10 Dec 2026): the Warehouses form over this
+        receipt. Saved, it is in Masters → Warehouses, joins every Location list
+        here and is picked where it was asked for — nothing typed is lost. */}
+      <MasterFormDialog<Store>
+        open={newStore !== null}
+        onClose={() => setNewStore(null)}
+        onSaved={() => {}}
+        onCreated={(row) => {
+          const asked = newStore?.for
+          // One saved switched off is in the master, but not somewhere goods can arrive.
+          if (row.isActive === false) return
+          setAddedStores((prev) => [...prev.filter((w) => w.id !== row.id), row])
+          if (asked === 'shipping') setShippingWarehouseId(row.id)
+          else if (asked) {
+            // Into the row only when it is the right kind: a sample's goods go only to a sample store.
+            const sample = Boolean(order?.lines.find((l) => l.id === asked.lineId)?.sampleMaterialId)
+            if (isSampleStore(row) === sample) setAlloc(asked.lineId, asked.key, { warehouseId: row.id })
+          }
+        }}
+        resource="warehouses"
+        fields={warehouseFormFields}
+        initialValues={newStore?.name ? { name: newStore.name } : undefined}
+        title="Location (warehouse / store)"
+        stacked
+      />
       {/* The note as it will print, over the form; Confirm & Save runs `save` once. */}
       <PreviewConfirmDialog
         preview={preview}

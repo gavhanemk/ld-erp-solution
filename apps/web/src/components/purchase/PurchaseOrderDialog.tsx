@@ -285,6 +285,8 @@ export interface PurchaseOrder {
   reference: string | null
   /** Who at the supplier it is for; printed as "Kind Attention". */
   kindAttention?: string | null
+  /** Who in the mill asked for the goods; fills the receipt's "Ordered by". */
+  orderedBy?: string | null
   /** What this order was billed to, as it read the day it was raised. */
   supplierAddress?: string | null
   remark: string | null
@@ -762,6 +764,7 @@ export function PurchaseOrderDialog({
   const [nextPoNumber, setNextPoNumber] = useState('')
   const [reference, setReference] = useState('')
   const [kindAttention, setKindAttention] = useState('')
+  const [orderedBy, setOrderedBy] = useState('')
   // The contact person last filled in, so choosing another supplier replaces
   // it — but never what somebody typed.
   const filledAttention = useRef('')
@@ -985,6 +988,7 @@ export function PurchaseOrderDialog({
     const sampleRefText = sampleSource ? sampleReference(sampleSource.needs) : ''
     setReference(record?.reference ?? sampleRefText)
     setKindAttention(record?.kindAttention ?? '')
+    setOrderedBy(record?.orderedBy ?? '')
     filledAttention.current = ''
     setBrandId(record?.brandId ?? '')
     setIndentRows([])
@@ -3798,6 +3802,7 @@ export function PurchaseOrderDialog({
     supplierAddressId: supplierAddressId || null,
     reference: reference.trim() || null,
     kindAttention: kindAttention.trim() || null,
+    orderedBy: orderedBy.trim() || null,
     remark: remark.trim() || null,
     // Only an order-level order has one. Sending whatever is in the box on an
     // item-level order would take the discount twice.
@@ -4705,6 +4710,28 @@ export function PurchaseOrderDialog({
                       placeholder="Internal note, not printed on the order"
                       value={remark}
                       onChange={(e) => setRemark(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="form-label" htmlFor="po-ordered-by">
+                    Ordered by
+                  </label>
+                  {/* Who in the mill asked for the goods (10 Dec 2026). It fills
+                    the goods receipt's own "Ordered by" when the goods arrive. */}
+                  <div className="relative">
+                    <User
+                      size={14}
+                      className="text-muted-foreground pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2"
+                    />
+                    <input
+                      id="po-ordered-by"
+                      className="form-input pl-9"
+                      placeholder="Who asked for these goods"
+                      maxLength={80}
+                      value={orderedBy}
+                      onChange={(e) => setOrderedBy(e.target.value)}
                     />
                   </div>
                 </div>
