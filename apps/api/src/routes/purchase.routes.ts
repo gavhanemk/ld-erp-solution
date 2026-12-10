@@ -10,6 +10,7 @@ import { prisma } from '@ld-erp/database'
 import { fitsPlaces, placesMessage, priceDocument, qtyPlaces, type ChargeGstMode, type GstSplit, type TaxByRate } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
 import { billedByPoLine, receivedByPoLine, syncOrderFromReceipts } from '../services/purchaseOrderSync.service'
+import { purchaseOrderHistory } from '../services/purchaseHistory.service'
 import {
   cancelOwnShortageNote,
   closeLinesBilledInFull,
@@ -1197,6 +1198,17 @@ async function withPackDefaults<T extends { lines: Array<{ itemId: string }> }>(
   const packs = await packDefaults(po.lines.map((l) => l.itemId))
   return { ...po, lines: po.lines.map((l) => ({ ...l, pack: packs.get(l.itemId) ?? null })) }
 }
+
+/**
+ * Goods receipt history for one order: its lines, receipts with lots, stores,
+ * QC and bills, and who did what and when (owner, 9 Dec 2026). With `print`,
+ * the letterhead too, for the printed sheet.
+ */
+router.get('/orders/:id/history', requirePermission(MODULE, 'view'), async (req, res) => {
+  const history = await purchaseOrderHistory(prisma, req.params.id)
+  const header = req.query.print ? await getPrintHeader('GRN') : undefined
+  res.json({ success: true, data: header ? { ...history, header } : history })
+})
 
 /** Everything the printed sheet needs, in one call. */
 router.get('/orders/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
@@ -3220,6 +3232,8 @@ interface GrnLineInput {
   packUnit?: string | null
   packQtys?: number[]
   packNotes?: string[]
+  /** Why this line brought more than the order still needed (optional). */
+  overReason?: string | null
 }
 
 /**
@@ -3314,6 +3328,7 @@ function prepareGrnLines(
       packUnit: packQtys.length && line.packType ? line.packUnit?.trim() || null : null,
       packQtys,
       packNotes: notes.some(Boolean) ? notes : [],
+      overReason: line.overReason?.trim() || null,
       orderedQty: ordered,
       received,
       rejected,
@@ -3882,6 +3897,7 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
             packUnit: p.packUnit,
             packQtys: p.packQtys,
             packNotes: p.packNotes,
+            overReceiptReason: p.overReason,
             uomId: p.uomId,
             uomFactor: p.uomFactor,
             unitRate: p.unitRate,
@@ -4248,6 +4264,7 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
           packUnit: p.packUnit,
           packQtys: p.packQtys,
           packNotes: p.packNotes,
+          overReceiptReason: p.overReason,
           uomId: p.uomId,
           uomFactor: p.uomFactor,
           unitRate: p.unitRate,
@@ -4319,6 +4336,7 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
               packUnit: p.packUnit,
               packQtys: p.packQtys,
               packNotes: p.packNotes,
+              overReceiptReason: p.overReason,
               uomId: p.uomId,
               uomFactor: p.uomFactor,
               unitRate: p.unitRate,

@@ -3275,6 +3275,9 @@ model GRNLine {
   /// A note on each of those packages, in the same order, "" for none:
   /// "short width", "torn bag". Kept on each package's sticker record.
   packNotes    String[]           @default([])
+  /// Why this line brought more than its order still needed, when the store
+  /// says (optional; owner, 9 Dec 2026). Each over line has its own.
+  overReceiptReason String?
 
   billLines PurchaseInvoiceLine[]
   noteLines PurchaseNoteLine[]

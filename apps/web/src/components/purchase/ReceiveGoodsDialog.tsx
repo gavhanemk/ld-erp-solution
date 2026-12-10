@@ -481,6 +481,7 @@ interface EditingGrn {
     packUnit?: string | null
     packQtys?: Array<string | number>
     packNotes?: string[]
+    overReceiptReason?: string | null
   }>
   po: {
     id: string
@@ -1191,6 +1192,8 @@ export function ReceiveGoodsDialog({
    * one worth keeping.
    */
   const [overReceiptReason, setOverReceiptReason] = useState('')
+  /** Why each over line brought more than it needed, by order line (optional; 9 Dec 2026). */
+  const [overReasons, setOverReasons] = useState<Record<string, string>>({})
 
   /**
    * "Close the rest": lines whose balance after this receipt is not coming,
@@ -1347,6 +1350,7 @@ export function ReceiveGoodsDialog({
     // A fresh order starts with a blank note — carrying one over from
     // whatever order was open before would attach it to the wrong receipt.
     setOverReceiptReason('')
+    setOverReasons({})
     setCloseRest(new Set())
     setCloseRestReason('')
 
@@ -1521,6 +1525,11 @@ export function ReceiveGoodsDialog({
         // Saving the correction writes the note back, so a receipt already
         // explained keeps its explanation rather than losing it to a blank.
         setOverReceiptReason(g.overReceiptReason ?? '')
+        setOverReasons(
+          Object.fromEntries(
+            g.lines.filter((l) => l.poLineId && l.overReceiptReason).map((l) => [l.poLineId as string, l.overReceiptReason as string])
+          )
+        )
         setGrnDate(toDateInput(g.grnDate))
         setGrnTime(toTimeInput(g.grnDate))
         setPackagesTyped(g.packageCount != null)
@@ -1916,6 +1925,8 @@ export function ReceiveGoodsDialog({
           warehouseId: alloc.warehouseId,
           // In the order's pack, or loose in pieces; the server turns it into pieces.
           receivedQty: num(alloc.received),
+          // Its own reason for the extra, on every row of an over line.
+          ...(overLineIds.has(line.id) && overReasons[line.id]?.trim() ? { overReason: overReasons[line.id].trim() } : {}),
           ...(line.uomId ? { inStockUnit: !!alloc.loose } : {}),
           // No lot sent: the server numbers each lot itself (lib/lotNumber).
           ...(packQtys.length
@@ -2275,11 +2286,15 @@ export function ReceiveGoodsDialog({
    * whether to offer the note box, so a delivery that ran over has somewhere
    * to say why while an ordinary one stays out of the way.
    */
-  const booksOverOrder = (order?.lines ?? []).some((line) => {
-    const pending = num(line.qty) - num(line.receivedQty)
+  const overLines = (order?.lines ?? []).flatMap((line) => {
+    const pending = Math.max(0, num(line.qty) - num(line.receivedQty))
     const taking = (entries[line.id] ?? []).reduce((sum, a) => sum + stockOf(line, a), 0)
-    return taking > pending
+    return taking > pending + 0.0005
+      ? [{ line, due: Number(pending.toFixed(3)), taking: Number(taking.toFixed(3)), extra: Number((taking - pending).toFixed(3)) }]
+      : []
   })
+  const booksOverOrder = overLines.length > 0
+  const overLineIds = new Set(overLines.map((o) => o.line.id))
 
   const form = createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
@@ -2773,21 +2788,60 @@ export function ReceiveGoodsDialog({
                 ))}
               </div>
 
-              {/* Why more than ordered, right under the lines it is about. */}
+              {/* More than the order needs, line by line: what is extra, and why —
+                each line its own reason, all optional (owner, 9 Dec 2026). */}
               {booksOverOrder && (
-                <label className="block sm:max-w-[50%]">
-                  <span className="form-label">
-                    Why more than ordered{' '}
-                    <span className="text-muted-foreground font-normal">(optional)</span>
-                  </span>
-                  <input
-                    id="grn-over-reason"
-                    className="form-input h-9"
-                    value={overReceiptReason}
-                    onChange={(e) => setOverReceiptReason(e.target.value)}
-                    placeholder="e.g. supplier combined this with next month's delivery"
-                  />
-                </label>
+                <section aria-label="More than ordered arrived" className="border-border rounded-lg border">
+                  <div className="border-border border-b px-3 py-2">
+                    <h4 className="text-foreground text-sm font-semibold">More than ordered arrived</h4>
+                    <p className="text-muted-foreground mt-0.5 text-xs">
+                      These lines brought more than the order needs. You can write why for each (optional).
+                    </p>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[34rem] text-sm">
+                      <thead>
+                        <tr className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wider">
+                          <th className="px-3 py-1.5 text-left">Item</th>
+                          <th className="px-3 py-1.5 text-right">Still due</th>
+                          <th className="px-3 py-1.5 text-right">Receiving</th>
+                          <th className="px-3 py-1.5 text-right">Extra</th>
+                          <th className="w-[40%] px-3 py-1.5 text-left">Reason (optional)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {overLines.map(({ line, due, taking, extra }) => {
+                          const unit = line.item.uom?.symbol ?? ''
+                          return (
+                            <tr key={line.id} className="border-border border-t">
+                              <td className="min-w-0 break-words px-3 py-2">
+                                <span className="text-foreground">{line.item.name}</span>
+                                {itemShade(line.item) && (
+                                  <span className="text-muted-foreground block text-[11px]">{itemShade(line.item)}</span>
+                                )}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{due} {unit}</td>
+                              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{taking} {unit}</td>
+                              <td className="warn-text whitespace-nowrap px-3 py-2 text-right font-medium tabular-nums">{extra} {unit}</td>
+                              <td className="px-3 py-1.5">
+                                <input
+                                  className="form-input h-9 w-full"
+                                  aria-label={`Reason for the extra on ${line.item.name}`}
+                                  value={overReasons[line.id] ?? ''}
+                                  onChange={(e) => {
+                                    const value = e.target.value
+                                    setOverReasons((prev) => ({ ...prev, [line.id]: value }))
+                                  }}
+                                  placeholder="e.g. supplier sent the full roll"
+                                />
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
               )}
 
               {/* A short delivery, said once and plainly: which lines, how much is
