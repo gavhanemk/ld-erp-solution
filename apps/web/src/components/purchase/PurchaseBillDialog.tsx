@@ -1146,7 +1146,7 @@ export function PurchaseBillDialog({
   /*
    * The payment due date: the date on the supplier's bill plus the terms
    * (45 days unless changed). Only ever from their bill date — never from
-   * "ERP entry date", which is our date, not theirs. With no bill date there is no
+   * the day the bill is entered (billDate), which is our date, not theirs. With no bill date there is no
    * due date to work out, and the box is left for the clerk.
    *
    * Worked out when the bill date or the terms change, not on every render, so
@@ -2580,10 +2580,10 @@ export function PurchaseBillDialog({
                       only a filter: it is the bill's own supplier, the same
                       field as the one in Bill Details below, and answering it
                       here is answering it there. */}
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
                       <label className="block">
                         <span className="form-label">
-                          Supplier<span className="ml-0.5 text-red-400">*</span>
+                          Supplier Name<span className="ml-0.5 text-red-400">*</span>
                         </span>
                         <SmartSelect
                           className="form-input h-8 text-xs"
@@ -2600,7 +2600,7 @@ export function PurchaseBillDialog({
                         </SmartSelect>
                       </label>
                       <label className="block">
-                        <span className="form-label">PO no.</span>
+                        <span className="form-label">PO No</span>
                         <SmartSelect
                           className="form-input h-8 text-xs"
                           value={filterPo}
@@ -2615,24 +2615,27 @@ export function PurchaseBillDialog({
                           ))}
                         </SmartSelect>
                       </label>
+                      {/* Receipt no. beside PO No, the challan box gone (owner, 10 Dec 2026): the
+                        receipt list shows each delivery's challan number anyway. */}
                       <label className="block">
-                        <span className="form-label">Challan no. (theirs)</span>
+                        <span className="form-label">Receipt no. (ours)</span>
                         <SmartSelect
                           className="form-input h-8 text-xs"
-                          value={filterChallan}
-                          onChange={(e) => chooseChallan(e.target.value)}
+                          value={filterGrn}
+                          onChange={(e) => chooseGrn(e.target.value)}
                           disabled={pulling}
                         >
-                          <option value="">All challans</option>
-                          {challanChoices.map((c) => (
-                            <option key={c} value={c}>
-                              {c}
+                          <option value="">All receipts</option>
+                          {grnChoices.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {g.grnNumber}
+                              {g.challanNo ? ` · ${g.challanNo}` : ''}
                             </option>
                           ))}
                         </SmartSelect>
                       </label>
                       <label className="block">
-                        <span className="form-label">Supplier bill no.</span>
+                        <span className="form-label">Supplier Bill No</span>
                         <SmartSelect
                           className="form-input h-8 text-xs"
                           value={filterBill}
@@ -2650,23 +2653,6 @@ export function PurchaseBillDialog({
                           {billChoices.map((b) => (
                             <option key={b} value={b}>
                               {b}
-                            </option>
-                          ))}
-                        </SmartSelect>
-                      </label>
-                      <label className="block">
-                        <span className="form-label">Receipt no. (ours)</span>
-                        <SmartSelect
-                          className="form-input h-8 text-xs"
-                          value={filterGrn}
-                          onChange={(e) => chooseGrn(e.target.value)}
-                          disabled={pulling}
-                        >
-                          <option value="">All receipts</option>
-                          {grnChoices.map((g) => (
-                            <option key={g.id} value={g.id}>
-                              {g.grnNumber}
-                              {g.challanNo ? ` · ${g.challanNo}` : ''}
                             </option>
                           ))}
                         </SmartSelect>
@@ -2718,7 +2704,7 @@ export function PurchaseBillDialog({
                               <tr className="bg-secondary">
                                 {[
                                   ['', 'w-8', 'left'],
-                                  ['PO no.', 'w-24', 'left'],
+                                  ['PO No', 'w-24', 'left'],
                                   ['Challan', 'w-28', 'left'],
                                   ['Receipt', 'w-24', 'left'],
                                   ['Supplier bill', 'w-28', 'left'],
@@ -2865,8 +2851,8 @@ export function PurchaseBillDialog({
                           billedReceipts.length > 0 && (
                             <>
                               <Info size={11} className="shrink-0 opacity-70" />
-                              Quantities and rates came from the gate — change them only where their
-                              invoice differs.
+                              Quantities come from the receipt and are locked; change a rate only where
+                              their invoice differs.
                             </>
                           )
                         )}
@@ -2905,12 +2891,12 @@ export function PurchaseBillDialog({
                   // Six on an expense bill, whose form is held narrower: eight
                   // left the date boxes too tight for their own calendar icon.
                   // Location and reverse charge then share the second row.
-                  expenseMode ? 'xl:grid-cols-6' : 'xl:grid-cols-8'
+                  expenseMode ? 'xl:grid-cols-6' : 'xl:grid-cols-7'
                 }`}
               >
                 <div className="col-span-full md:col-span-2">
                   <label className="form-label" htmlFor="bill-supplier">
-                    Supplier<span className="ml-0.5 text-red-400">*</span>
+                    Supplier Name<span className="ml-0.5 text-red-400">*</span>
                   </label>
                   <SmartSelect
                     id="bill-supplier"
@@ -2956,8 +2942,7 @@ export function PurchaseBillDialog({
                 columns wide on a big screen: bill numbers like
                 "BPF/INV/2210" were cut off once the Terms box joined the row. */}
                   <label className="form-label" htmlFor="bill-supplier-no">
-                    Bill no.<span className="ml-0.5 text-red-400">*</span>{' '}
-                    <span className="text-muted-foreground">(theirs)</span>
+                    Supplier Bill No<span className="ml-0.5 text-red-400">*</span>
                   </label>
                   <SuggestInput
                     id="bill-supplier-no"
@@ -2995,23 +2980,9 @@ export function PurchaseBillDialog({
                   )}
                 </div>
 
-                {/* Our date: the day the bill is entered in the ERP, today
-                  unless changed. Was "Booked on", which people mixed up with
-                  the supplier's own bill date beside it. */}
-                <div>
-                  <label className="form-label" htmlFor="bill-date">
-                    ERP entry date
-                  </label>
-                  <input
-                    id="bill-date"
-                    type="date"
-                    className="form-input"
-                    title="The day this bill is entered in the ERP — not the date on the supplier's bill"
-                    value={billDate}
-                    onChange={(e) => setBillDate(e.target.value)}
-                  />
-                </div>
-
+                {/* No "ERP entry date" box (owner, 10 Dec 2026): the day the bill is
+                  entered is taken by itself — today for a new bill, the day it
+                  was first booked for one being corrected (billDate). */}
                 {/* The payment terms, in days from their bill date — 45 to
                   start with. Changing it moves the due date beside it. */}
                 <div>
@@ -3029,7 +3000,7 @@ export function PurchaseBillDialog({
 
                 <div>
                   <label className="form-label" htmlFor="bill-due">
-                    Payment due
+                    Due date
                   </label>
                   <input
                     id="bill-due"
@@ -3349,6 +3320,16 @@ export function PurchaseBillDialog({
                            Not 0.001, which moved it by a thousandth of a piece; and not 1,
                            which would refuse 1500.5 metres of fabric outright. It steps
                            by one while still accepting a decimal that is typed. */}
+                            {line.grnLineId ? (
+                              // Locked (owner, 10 Dec 2026): billed as it arrived on the receipt.
+                              <input
+                                disabled
+                                className="form-input bg-secondary/60 text-muted-foreground h-8 cursor-not-allowed text-right tabular-nums"
+                                value={String(line.qty)}
+                                aria-label={`Line ${i + 1} quantity`}
+                                title="From the receipt — the quantity cannot be changed here"
+                              />
+                            ) : (
                             <StepInput
                               decimals
                               className="form-input h-8 text-right"
@@ -3357,6 +3338,7 @@ export function PurchaseBillDialog({
                               aria-label={`Line ${i + 1} quantity`}
                               aria-invalid={!!lineQtyProblem(line)}
                             />
+                            )}
                             {unitPicker(line, i)}
                             <QtyProblem className="text-right" text={lineQtyProblem(line)} />
                           </td>
@@ -3525,6 +3507,16 @@ export function PurchaseBillDialog({
                       <div className="mt-2 grid grid-cols-2 gap-2">
                         <div className="space-y-1">
                           <label className={fieldLabel}>Qty</label>
+                          {line.grnLineId ? (
+                            // Locked (owner, 10 Dec 2026): billed as it arrived on the receipt.
+                            <input
+                              disabled
+                              className="form-input bg-secondary/60 text-muted-foreground h-9 w-full cursor-not-allowed text-right tabular-nums"
+                              value={String(line.qty)}
+                              aria-label={`Line ${i + 1} quantity`}
+                              title="From the receipt — the quantity cannot be changed here"
+                            />
+                          ) : (
                           <StepInput
                             decimals
                             className="form-input h-9 w-full text-right"
@@ -3533,6 +3525,7 @@ export function PurchaseBillDialog({
                             aria-label={`Line ${i + 1} quantity`}
                             aria-invalid={!!lineQtyProblem(line)}
                           />
+                          )}
                           {unitPicker(line, i)}
                           <QtyProblem className="text-right" text={lineQtyProblem(line)} />
                         </div>
