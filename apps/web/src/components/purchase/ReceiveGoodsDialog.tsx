@@ -2908,7 +2908,8 @@ export function ReceiveGoodsDialog({
               </div>
 
               {/* Lot Configuration (10 Dec 2026, like Job Work In): each line's lot,
-                and a row a box or roll: Box · Lot No · Unique Key · Qty · Note. */}
+                and a row a box or roll: Box · Lot No · Qty · Note; its Unique Key
+                on hovering the box (owner, 10 Dec 2026). */}
               {lotCards.length > 0 && (
                 <div role="region" aria-label="Lot Configuration" className="space-y-3">
                   <div className="border-border flex flex-wrap items-center justify-between gap-2 border-t pt-3">
@@ -2951,7 +2952,7 @@ export function ReceiveGoodsDialog({
                         columns={ROLL_COLUMNS}
                         keyOf={c.keyOf}
                         lotLabel="Lot No"
-                        keyLabel="Unique Key"
+                        hideKey
                         firstNo={c.firstNo}
                         emptyText="Stickers by the item's own rule; numbered when saved."
                         toolbar={

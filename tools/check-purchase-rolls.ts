@@ -238,6 +238,13 @@ async function splitSection() {
   check('the same rolls sent back save', okay(c), c.body)
   const after = await linesOf(g.body.data.id)
   check('their numbers do not change', same(rollNos(after.find((l) => l.warehouseId === ctx.storeId)!), [1, 2, 3]) && same(rollNos(after.find((l) => l.warehouseId === ctx.otherStoreId)!), [4, 5]))
+
+  // The first store's line written again (the database may then hand it back last): a correction still opens in the saved order.
+  await prisma.gRNLine.update({ where: { id: a.id }, data: { lotId: null } })
+  await prisma.gRNLine.update({ where: { id: a.id }, data: { lotId: a.lotId } })
+  const view = await call('GET', `/purchase/grn/${g.body.data.id}?view=editing`)
+  const order = ((view.body?.data?.lines ?? []) as Array<{ id: string }>).map((l) => l.id)
+  check('a correction opens with the lines in the order they were received', same(order, [a.id, b.id]), { order, saved: [a.id, b.id] })
 }
 
 async function oldSection() {

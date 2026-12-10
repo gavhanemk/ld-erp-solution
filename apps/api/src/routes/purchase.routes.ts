@@ -3609,6 +3609,8 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
         },
       },
       lines: {
+        // In the order they were received, like the correction form.
+        orderBy: { id: 'asc' },
         include: {
           item: {
             select: {
@@ -3836,6 +3838,8 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
       where: { id: req.params.id },
       include: {
         lines: {
+          // In the order they were received: unordered, a line written again can come back last (10 Dec 2026).
+          orderBy: { id: 'asc' },
           select: {
             id: true,
             poLineId: true,

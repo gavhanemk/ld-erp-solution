@@ -176,6 +176,7 @@ export function LotLineCard({
   keyOf,
   keyLabel,
   lotLabel,
+  hideKey = false,
   firstNo = 1,
   toolbar,
   emptyText,
@@ -209,6 +210,11 @@ export function LotLineCard({
   keyLabel?: string
   /** The heading of a column giving the line's lot on every row: "Lot No". */
   lotLabel?: string
+  /**
+   * No key column: each row's key is on its mark, on hovering it (owner, 10 Dec
+   * 2026: Box · Lot No · Qty · Note). The key is still the sticker's and the scan's.
+   */
+  hideKey?: boolean
   /** The first row's number: an item received into two stores numbers on across both. */
   firstNo?: number
   /** Beside "Split received evenly": Receive goods' "Paste a packing list". */
@@ -231,6 +237,7 @@ export function LotLineCard({
   // Blocks of up to ten rows side by side, read down the first before the next;
   // one table when the rows carry more columns than fit side by side.
   const per = columns?.length ? Math.max(n, 1) : BLOCK
+  const keyShown = !hideKey
   const blocks: number[][] = []
   for (let i = 0; i < n; i += per) blocks.push(Array.from({ length: Math.min(per, n - i) }, (_, j) => i + j))
   const setField = (k: number, field: 'note', value: string) =>
@@ -312,28 +319,28 @@ export function LotLineCard({
             {blocks.map((block) => (
               <table
                 key={block[0]}
-                className={`border-border w-full table-fixed overflow-hidden rounded-lg border text-[13px] ${columns?.length ? (lotLabel ? 'min-w-[56rem]' : 'min-w-[40rem]') : ''}`}
+                className={`border-border w-full table-fixed overflow-hidden rounded-lg border text-[13px] ${columns?.length ? (lotLabel && keyShown ? 'min-w-[56rem]' : 'min-w-[40rem]') : ''}`}
               >
                 <colgroup>
                   <col style={{ width: columns?.length ? 88 : 64 }} />
                   {lotLabel && <col style={{ width: 230 }} />}
-                  {keyLabel && <col style={{ width: 250 }} />}
+                  {keyShown && keyLabel && <col style={{ width: 250 }} />}
                   <col style={columns?.length ? { width: 120 } : undefined} />
                   {columns?.map((c) => <col key={c.field} />)}
-                  {!keyLabel && <col style={{ width: columns?.length ? 230 : '42%' }} />}
+                  {keyShown && !keyLabel && <col style={{ width: columns?.length ? 230 : '42%' }} />}
                 </colgroup>
                 <thead className="bg-secondary/70 border-border border-b">
                   <tr className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">
                     <th className="px-3 py-2 text-left">{Cap}</th>
                     {lotLabel && <th className="px-3 py-2 text-left">{lotLabel}</th>}
-                    {keyLabel && <th className="px-3 py-2 text-left">{keyLabel}</th>}
+                    {keyShown && keyLabel && <th className="px-3 py-2 text-left">{keyLabel}</th>}
                     <th className="px-3 py-2 text-right">Qty ({unit || '—'})</th>
                     {columns?.map((c) => (
                       <th key={c.field} className="px-3 py-2 text-left">
                         {c.label}
                       </th>
                     ))}
-                    {!keyLabel && <th className="px-3 py-2 text-left">Key</th>}
+                    {keyShown && !keyLabel && <th className="px-3 py-2 text-left">Key</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-border/60 divide-y">
@@ -351,7 +358,10 @@ export function LotLineCard({
                     )
                     return (
                       <tr key={r.key}>
-                        <td className="text-muted-foreground px-3 py-1.5 font-mono text-xs tabular-nums">
+                        <td
+                          className="text-muted-foreground px-3 py-1.5 font-mono text-xs tabular-nums"
+                          title={hideKey ? `Unique key ${shownKey || 'given on save'}` : undefined}
+                        >
                           {mark}-{String(firstNo + k).padStart(2, '0')}
                           {r.locked && <span className="warn-text block font-sans text-[10px] leading-tight">{r.locked}</span>}
                         </td>
@@ -360,7 +370,7 @@ export function LotLineCard({
                             {lot.lotNumber || <span className="font-sans italic">given on save</span>}
                           </td>
                         )}
-                        {keyLabel && keyCell}
+                        {keyShown && keyLabel && keyCell}
                         <td className="px-2 py-1">
                           <StepInput
                             decimals={places > 0}
@@ -388,7 +398,7 @@ export function LotLineCard({
                             />
                           </td>
                         ))}
-                        {!keyLabel && keyCell}
+                        {keyShown && !keyLabel && keyCell}
                       </tr>
                     )
                   })}
