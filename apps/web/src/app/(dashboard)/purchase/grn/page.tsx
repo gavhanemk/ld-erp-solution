@@ -1358,9 +1358,12 @@ export default function GoodsReceiptPage() {
           <span className="text-muted-foreground">—</span>
         )
       case 'status':
-        // On one line: two badges stacked made every row twice as tall.
+        // The QC badge under the receipt's own (owner, 10 Dec 2026): side by side
+        // they made the pinned Status column twice as wide, taking room from
+        // every other column. The rows are two lines tall already (Billing's
+        // bill number), so stacking costs no height.
         return (
-          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+          <span className="inline-flex flex-col items-start gap-1 whitespace-nowrap">
             <span className={`${s.cls} whitespace-nowrap`}>{s.label}</span>
             <QcBadge grn={grn} onCheck={setQcGrnId} />
           </span>
