@@ -7404,6 +7404,91 @@ router.post(
   }
 )
 
+/**
+ * Book Payment's proof (owner, 10 Dec 2026): one bank advice for a run that
+ * paid several bills. The file goes up once, onto the run's first payment, and
+ * this copies every file of that payment onto the others — a copy each, as a
+ * supplier's PI is carried onto its order, so removing it from one payment
+ * never pulls it from another. After the payments, never inside their save: a
+ * storage hiccup must not undo money already recorded, so whatever did not
+ * copy is named in the reply for the form to say.
+ */
+router.post(
+  '/payments/:id/attachments/copy',
+  requirePermission(MODULE, 'create'),
+  async (req: AuthRequest, res) => {
+    const { paymentIds } = z
+      .object({ paymentIds: z.array(z.string().min(1)).min(1).max(100) })
+      .parse(req.body)
+
+    const source = await prisma.supplierPayment.findUnique({
+      where: { id: req.params.id },
+      select: {
+        id: true,
+        supplierId: true,
+        attachments: { orderBy: { createdAt: 'asc' }, take: MAX_FILES_PER_DOCUMENT },
+      },
+    })
+    if (!source) throw new AppError('Payment not found', 404, 'NOT_FOUND')
+    const ids = [...new Set(paymentIds)]
+    if (ids.includes(source.id)) {
+      throw new AppError('A payment already has its own files', 400, 'SAME_PAYMENT')
+    }
+    const targets = await prisma.supplierPayment.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, paymentNumber: true, supplierId: true, _count: { select: { attachments: true } } },
+    })
+    if (targets.length !== ids.length) throw new AppError('Payment not found', 404, 'NOT_FOUND')
+    if (targets.some((t) => t.supplierId !== source.supplierId)) {
+      throw new AppError('Those payments are to another supplier', 400, 'MIXED_SUPPLIERS')
+    }
+
+    let copied = 0
+    const fileFailures: Array<{ payment: string; name: string; why: string }> = []
+    for (const t of targets) {
+      let room = MAX_FILES_PER_DOCUMENT - t._count.attachments
+      for (const f of source.attachments) {
+        if (room <= 0) {
+          fileFailures.push({ payment: t.paymentNumber, name: f.fileName, why: `already has ${MAX_FILES_PER_DOCUMENT} files` })
+          continue
+        }
+        try {
+          const path = storagePathFor('supplier-payments', t.id, f.fileName)
+          await copyObject(f.storagePath, path)
+          const attachment = await prisma.supplierPaymentAttachment.create({
+            data: {
+              paymentId: t.id,
+              fileName: f.fileName,
+              storagePath: path,
+              mimeType: f.mimeType,
+              sizeBytes: f.sizeBytes,
+              uploadedById: req.user!.id,
+            },
+            include: attachmentInclude,
+          })
+          await writeAuditLog(req, {
+            module: MODULE,
+            action: 'CREATE',
+            entityType: 'SupplierPaymentAttachment',
+            entityId: attachment.id,
+            after: attachment,
+          })
+          copied++
+          room--
+        } catch (err) {
+          fileFailures.push({
+            payment: t.paymentNumber,
+            name: f.fileName,
+            why: err instanceof Error ? err.message : 'no reason given',
+          })
+        }
+      }
+    }
+
+    res.json({ success: true, data: { copied }, fileFailures })
+  }
+)
+
 /** A link that works for a few minutes. The bucket itself stays private. */
 router.get('/payment-attachments/:id/link', requirePermission(MODULE, 'view'), async (req, res) => {
   const file = await prisma.supplierPaymentAttachment.findUnique({ where: { id: req.params.id } })

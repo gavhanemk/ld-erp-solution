@@ -85,8 +85,25 @@ export interface SupplierPaymentPayload extends PrintHeader {
       /** What was outstanding on the bill just before this payment. */
       balanceBefore: string | number
     } | null
+    /**
+     * Book Payment (10 Dec 2026): several bills paid in one run, one row each.
+     * Set instead of `invoice`; `amount` is then the run's total. Each bill
+     * still gets its own payment and number when saved.
+     */
+    bills?: Array<VoucherBill>
     createdBy: { name: string } | null
   }
+}
+
+/** One bill of a Book Payment run, with what this run pays on it. */
+export interface VoucherBill {
+  billNumber: string
+  supplierInvoiceNo: string | null
+  supplierInvoiceDate?: string | null
+  billDate: string | null
+  totalAmount: string | number | null
+  balanceBefore: string | number
+  amount: string | number
 }
 
 /* Shares sized for a bill number with their invoice under it, a date, and
@@ -118,8 +135,33 @@ export function SupplierPaymentDocument({ data }: { data: SupplierPaymentPayload
   /** Cash and the deduction together are what comes off the bill. */
   const settles = amount + tds
   const billTds = Number(bill?.tdsAmount ?? 0)
+  const many = p.bills ?? []
 
-  const rows: DocRow[] = bill
+  const rows: DocRow[] = many.length
+    ? many.map((b, i) => ({
+        key: `bill-${i}`,
+        cells: {
+          sn: <span style={NUM}>{i + 1}</span>,
+          bill: (
+            <>
+              <div style={{ fontWeight: 700 }}>{b.billNumber}</div>
+              {b.supplierInvoiceNo && (
+                <SubLine>
+                  Your invoice {b.supplierInvoiceNo}
+                  {b.supplierInvoiceDate ? ` of ${shortDate(b.supplierInvoiceDate)}` : ''}
+                </SubLine>
+              )}
+            </>
+          ),
+          date: <span style={NUM}>{shortDate(b.billDate) ?? <Dash />}</span>,
+          total: b.totalAmount == null ? <Dash /> : money(b.totalAmount),
+          before: money(b.balanceBefore),
+          paid: <strong>{money(b.amount)}</strong>,
+          tds: <Dash />,
+          after: money(Math.max(0, Number(b.balanceBefore) - Number(b.amount))),
+        },
+      }))
+    : bill
     ? [
         {
           key: 'bill',
@@ -165,10 +207,12 @@ export function SupplierPaymentDocument({ data }: { data: SupplierPaymentPayload
 
   // Read down as a calculation: what comes off the bill, less what is
   // withheld for the government, is what the supplier is paid.
-  const totals: TotalLine[] = [
-    { label: bill ? `Settled on ${bill.billNumber}` : 'On account', value: money(settles) },
-    ...(tds > 0 ? [{ label: 'Less TDS withheld', value: money(tds) }] : []),
-  ]
+  const totals: TotalLine[] = many.length
+    ? [{ label: `Settled on ${many.length} ${many.length === 1 ? 'bill' : 'bills'}`, value: money(settles) }]
+    : [
+        { label: bill ? `Settled on ${bill.billNumber}` : 'On account', value: money(settles) },
+        ...(tds > 0 ? [{ label: 'Less TDS withheld', value: money(tds) }] : []),
+      ]
 
   const paidThrough = p.bankAccount
     ? `${p.bankAccount.accountName} — ${p.bankAccount.bankName} ···${p.bankAccount.accountNumber.slice(-4)}`
@@ -223,6 +267,11 @@ export function SupplierPaymentDocument({ data }: { data: SupplierPaymentPayload
         left={
           <>
             <Note title="Narration">{p.notes || <Dash />}</Note>
+            {many.length > 1 && (
+              <div style={{ fontSize: '9.5px', lineHeight: 1.5 }}>
+                One payment per bill: each of the {many.length} bills above gets its own voucher number when saved.
+              </div>
+            )}
             {/* A supplier paid less than the bill comes off has to be able to
                 see why from the voucher itself. */}
             {tds > 0 && (

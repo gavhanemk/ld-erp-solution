@@ -95,6 +95,26 @@ if (r1.status === 201) {
   check('BP9', 'each payment is in its own bill\'s history', hA.body.data.some((p) => p.id === pA.id && p.invoice?.billNumber === A.billNumber) && hB.body.data.some((p) => p.id === pB.id && p.invoice?.billNumber === B.billNumber))
 } else check('BP9', 'each payment is in its own bill\'s history', false, 'BP1 made no payments')
 
+// ── BP13: the payment proof, sent once, copied by the server onto the run's other payments ──
+if (r1.status === 201) {
+  const [pA, pB] = r1.body.data
+  const filesOf = async (id) => q(`SELECT id FROM supplier_payment_attachments WHERE "paymentId" = $1`, [id])
+  const c0 = await call('POST', `/purchase/payments/${pA.id}/attachments/copy`, { paymentIds: [pB.id] })
+  check('BP13', 'copy with no files on the payment: nothing to do', c0.status === 200 && c0.body?.data?.copied === 0 && (c0.body?.fileFailures ?? []).length === 0, err(c0))
+  const self = await call('POST', `/purchase/payments/${pA.id}/attachments/copy`, { paymentIds: [pA.id] })
+  check('BP13', 'copy onto itself: refused', self.status === 400, err(self))
+  const nobody = await call('POST', `/purchase/payments/${pA.id}/attachments/copy`, { paymentIds: ['no-such-payment'] })
+  check('BP13', 'copy onto a payment that does not exist: refused', nobody.status === 404, err(nobody))
+  // A file row on pA without storage behind it (the demo has none): the copy must fail softly, naming it.
+  const admin = (await q(`SELECT id FROM users WHERE lower(email) = lower($1)`, [process.env.E2E_EMAIL]))[0].id
+  const fake = (await q(`INSERT INTO supplier_payment_attachments (id, "paymentId", "fileName", "storagePath", "mimeType", "sizeBytes", "uploadedById")
+    VALUES ($1, $2, 'zztest-advice.pdf', $3, 'application/pdf', 10, $4) RETURNING id`, [`zztest-${stamp}`, pA.id, `supplier-payments/${pA.id}/zztest-${stamp}.pdf`, admin]))[0].id
+  const c1 = await call('POST', `/purchase/payments/${pA.id}/attachments/copy`, { paymentIds: [pB.id] })
+  check('BP13', 'storage refusing the copy: answered, the file named as not copied', c1.status === 200 && (c1.body?.fileFailures ?? []).some((x) => x.name === 'zztest-advice.pdf'), err(c1) + JSON.stringify(c1.body?.fileFailures ?? ''))
+  check('BP13', '…and no file row left on the other payment', (await filesOf(pB.id)).length === 0)
+  await q(`DELETE FROM supplier_payment_attachments WHERE id = $1`, [fake])
+}
+
 // ── BP11: someone pays bill X on its own while a batch holding X is still saving ──
 // Whichever goes second must see the first: X can never be paid twice over.
 const more = await q(`

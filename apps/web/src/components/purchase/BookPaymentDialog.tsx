@@ -2,8 +2,19 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertCircle, Eye, IndianRupee, Landmark, Loader2, ReceiptText, X } from 'lucide-react'
-import { api, ApiError, masterResource } from '@/lib/api'
+import { AlertCircle, Eye, IndianRupee, Landmark, Loader2, Paperclip, ReceiptText, X } from 'lucide-react'
+import { amountInWords } from '@ld-erp/shared'
+import { api, ApiError, currentUser, masterResource } from '@/lib/api'
+import {
+  PREVIEW_NUMBER,
+  PreviewConfirmDialog,
+  usePreviewConfirm,
+  type PrintHeader,
+} from '@/components/print/preview'
+import {
+  SupplierPaymentDocument,
+  type SupplierPaymentPayload,
+} from '@/components/print/docs/SupplierPaymentDocument'
 import { useEscape } from '@/lib/useEscape'
 import { formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
@@ -68,6 +79,9 @@ export function ordersOf(b: PayableRow): Ref[] {
 
 const near = (a: number, b: number) => Math.abs(a - b) < 0.005
 
+/** The same ceiling the API puts on any one document's files. */
+const MAX_FILES = 5
+
 /** A date as the yyyy-mm-dd a date box holds, in local (India) time. */
 const dayOf = (iso: string) => {
   const d = new Date(iso)
@@ -109,8 +123,13 @@ export function BookPaymentDialog({
   const [accounts, setAccounts] = useState<PaymentBankAccount[]>([])
   /** Preview was pressed: from then on what is missing is shown, kept up to date. */
   const [tried, setTried] = useState(false)
-  const [confirming, setConfirming] = useState(false)
-  const [sending, setSending] = useState(false)
+  /** Preview, then Confirm & Save — the window every purchase form uses. */
+  const preview = usePreviewConfirm()
+  const sending = preview.busy
+  /** The payment proof: sent once the payments exist, onto each of them. */
+  const [files, setFiles] = useState<File[]>([])
+  /** The supplier's address and GSTIN, for the voucher in the preview. */
+  const [supplierFacts, setSupplierFacts] = useState<SupplierPaymentPayload['payment']['supplier'] | null>(null)
   /** A message to bring into view once it is on the page (the box may not exist yet when asked). */
   const [jump, setJump] = useState<{ id: string; n: number } | null>(null)
   useEffect(() => {
@@ -141,6 +160,20 @@ export function BookPaymentDialog({
       if (a.status === 'fulfilled') setAccounts(a.value.data)
     })()
   }, [])
+
+  // For the voucher only: if it fails, the preview prints the name without the address.
+  useEffect(() => {
+    setSupplierFacts(null)
+    if (!supplierId) return
+    let live = true
+    api
+      .get<{ data: SupplierPaymentPayload['payment']['supplier'] }>(`/masters/suppliers/${supplierId}`)
+      .then((res) => live && setSupplierFacts(res.data))
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [supplierId])
 
   useEffect(() => {
     let live = true
@@ -278,22 +311,85 @@ export function BookPaymentDialog({
   }, [tickedBills, ticked, paymentDate, mode, referenceNo, chequeNo, chequeDate, bankAccountId])
   const shownProblems = tried ? problems : []
 
-  /** Preview & Confirm Payment: says what is missing, or opens the confirm window. */
-  const preview = () => {
+  /** Preview & Confirm Payment: says what is missing, or shows the voucher (the PO / GRN / Book Bill preview). */
+  const review = () => {
     setTried(true)
     if (problems.length) {
       jumpTo('book-pay-problems')
       return
     }
     setError(null)
-    setConfirming(true)
+    preview.open()
   }
 
-  /** Confirm: every ticked bill paid, together — or none, with the server's reason. */
+  /** The proof, held until the payments exist: a file needs something to hang off (as on the Pay form). */
+  const chooseFiles = (list: FileList | null) => {
+    if (!list?.length) return
+    const room = MAX_FILES - files.length
+    const chosen = Array.from(list).slice(0, Math.max(0, room))
+    if (chosen.length < list.length) setError(`Only ${MAX_FILES} files can go with one payment.`)
+    setFiles((prev) => [...prev, ...chosen])
+  }
+
+  /** One file onto one payment: a link to send it to, the file, then the record (as the Pay form). */
+  const uploadOne = async (file: File, paymentId: string) => {
+    const signed = await api.post<{ data: { uploadUrl: string; storagePath: string } }>(
+      `/purchase/payments/${paymentId}/attachments/upload-url`,
+      { fileName: file.name, sizeBytes: file.size }
+    )
+    const put = await fetch(signed.data.uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      body: file,
+    })
+    if (!put.ok) throw new Error('could not be sent')
+    await api.post(`/purchase/payments/${paymentId}/attachments`, {
+      fileName: file.name,
+      storagePath: signed.data.storagePath,
+    })
+  }
+
+  /**
+   * The proof goes up once, onto the first bill's payment, and the server copies
+   * it onto the run's other payments — every bill's payment carries it. The
+   * payments are already recorded: a file that will not go is said, not hidden.
+   */
+  const attachFiles = async (paymentIds: string[]): Promise<string> => {
+    if (!files.length || !paymentIds.length) return ''
+    const [first, ...rest] = paymentIds
+    const failed: string[] = []
+    let why = ''
+    for (const file of files) {
+      try {
+        await uploadOne(file, first)
+      } catch (err) {
+        failed.push(file.name)
+        why ||= err instanceof ApiError ? err.message : ''
+      }
+    }
+    if (rest.length && failed.length < files.length) {
+      try {
+        const copy = await api.post<{ fileFailures?: Array<{ name: string }> }>(
+          `/purchase/payments/${first}/attachments/copy`,
+          { paymentIds: rest }
+        )
+        for (const f of copy.fileFailures ?? []) if (!failed.includes(f.name)) failed.push(f.name)
+      } catch {
+        for (const f of files) if (!failed.includes(f.name)) failed.push(f.name)
+      }
+    }
+    if (failed.length) {
+      return ` ${failed.length === 1 ? 'This file' : 'These files'} did not attach: ${failed.join(', ')}${
+        why ? ` (${why})` : ''
+      } — add ${failed.length === 1 ? 'it' : 'them'} from Payment History.`
+    }
+    return ` ${files.length === 1 ? 'The file is' : 'The files are'} saved with each payment.`
+  }
+
+  /** Confirm & Save: every ticked bill paid, together — or none, with the server's reason. */
   const save = async () => {
-    setSending(true)
     try {
-      const res = await api.post<{ message?: string }>('/purchase/payments/bulk', {
+      const res = await api.post<{ message?: string; data: Array<{ id: string }> }>('/purchase/payments/bulk', {
         warehouseId: warehouseId || null,
         bankAccountId: bankAccountId || null,
         paymentDate,
@@ -304,9 +400,9 @@ export function BookPaymentDialog({
         notes: notes.trim() || null,
         bills: tickedBills.map((b) => ({ billId: b.id, amount: Number(ticked.get(b.id)) })),
       })
-      onSaved(res.message ?? `${tickedBills.length} payments recorded.`)
+      const fileNote = await attachFiles((res.data ?? []).map((p) => p.id))
+      onSaved(`${res.message ?? `${tickedBills.length} payments recorded.`}${fileNote}`)
     } catch (err) {
-      setConfirming(false)
       // A refusal (4xx) or our timeout (nothing saved) can be shown as said. Anything else —
       // the connection dropping, the server failing — may have come after the save.
       const known = err instanceof ApiError && (err.status < 500 || err.code === 'TIMEOUT')
@@ -316,13 +412,49 @@ export function BookPaymentDialog({
           : 'Could not be sure the payments were saved — check Payment History before trying again.'
       )
       jumpTo('book-pay-error')
-    } finally {
-      setSending(false)
     }
   }
 
-  const modeLabel = PAYMENT_MODES.find((m) => m.value === mode)?.label ?? mode
-  const account = accounts.find((a) => a.id === bankAccountId)
+  /**
+   * The voucher as it will print — the same sheet the Pay form previews, one
+   * row per bill. The numbers are the series' to give when Confirm & Save
+   * records the payments, one per bill.
+   */
+  const buildPreview = (header: PrintHeader): SupplierPaymentPayload => {
+    const account = accounts.find((a) => a.id === bankAccountId) ?? null
+    const place = warehouses.find((w) => w.id === warehouseId) ?? null
+    const me = currentUser() as { name?: string } | null
+    return {
+      ...header,
+      amountInWords: amountInWords(Math.round(total * 100) / 100),
+      payment: {
+        paymentNumber: PREVIEW_NUMBER,
+        paymentDate,
+        amount: Math.round(total * 100) / 100,
+        tdsAmount: 0,
+        mode,
+        referenceNo: referenceNo.trim() || null,
+        chequeNo: isCheque ? chequeNo.trim() : null,
+        chequeDate: isCheque ? chequeDate : null,
+        notes: notes.trim() || null,
+        supplier: supplierFacts ?? { name: supplier?.name ?? '', code: supplier?.code ?? null },
+        warehouse: place ? { name: place.name } : null,
+        bankAccount: account
+          ? { accountName: account.accountName, bankName: account.bankName, accountNumber: account.accountNumber }
+          : null,
+        invoice: null,
+        bills: tickedBills.map((b) => ({
+          billNumber: b.billNumber,
+          supplierInvoiceNo: b.supplierInvoiceNo ?? null,
+          billDate: b.billDate,
+          totalAmount: b.totalAmount,
+          balanceBefore: b.balanceAmount,
+          amount: Number(ticked.get(b.id)),
+        })),
+        createdBy: me?.name ? { name: me.name } : null,
+      },
+    }
+  }
 
   const afterText = (b: PayableRow) => {
     const typed = ticked.get(b.id)
@@ -356,18 +488,7 @@ export function BookPaymentDialog({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {/* Desktop only; on a phone the footer has it. Ctrl+S presses it. */}
-            <button
-              type="button"
-              className="btn-primary hidden md:inline-flex"
-              onClick={preview}
-              disabled={sending}
-              data-hotkey="save"
-              aria-keyshortcuts="Control+S Meta+S"
-            >
-              <Eye size={15} />
-              Preview & Confirm Payment
-            </button>
+            {/* Preview & Confirm Payment is at the bottom, beside the total (owner, 10 Dec 2026). */}
             <button type="button" onClick={onClose} className="btn-ghost p-1.5" aria-label="Close">
               <X size={18} />
             </button>
@@ -743,146 +864,99 @@ export function BookPaymentDialog({
                 </label>
                 <input id="book-pay-notes" className="form-input" value={notes} onChange={(e) => setNotes(e.target.value)} />
               </div>
+              {/* Payment proof, optional (owner, 10 Dec 2026): sent only after Confirm & Save, onto every bill's payment. */}
+              <div className="sm:col-span-2 lg:col-span-4">
+                <span className="form-label">Attachment</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="btn-secondary cursor-pointer text-xs">
+                    <Paperclip size={14} />
+                    Attach
+                    <input
+                      id="book-pay-files"
+                      type="file"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        chooseFiles(e.target.files)
+                        e.target.value = ''
+                      }}
+                    />
+                  </label>
+                  {files.length === 0 && (
+                    <span className="text-muted-foreground text-xs">
+                      Payment proof — the bank advice, cheque copy or UTR screenshot. Optional, up to {MAX_FILES}.
+                    </span>
+                  )}
+                  {files.map((f, i) => (
+                    <span
+                      key={`${f.name}-${i}`}
+                      className="border-border bg-secondary/50 flex items-center gap-1 rounded-md border px-2 py-1 text-xs"
+                    >
+                      {f.name}
+                      <button
+                        type="button"
+                        aria-label={`Remove ${f.name}`}
+                        className="text-muted-foreground hover:text-foreground"
+                        onClick={() => setFiles((prev) => prev.filter((_, n) => n !== i))}
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                {files.length > 0 && (
+                  <span className="form-help">Saved with each bill&apos;s payment once you confirm.</span>
+                )}
+              </div>
             </div>
           </Section>
         </div>
 
-        {/* The total, always in view; on a phone the button too. */}
+        {/* The total and the buttons, always in view at the bottom (owner, 10 Dec 2026). Ctrl+S presses Preview. */}
         <div className="border-border bg-secondary/40 flex shrink-0 flex-wrap items-center justify-between gap-3 border-t px-5 py-3">
-          <span className="text-muted-foreground text-sm">Total payment</span>
-          <div className="flex items-center gap-3">
+          <div className="flex items-baseline gap-3">
+            <span className="text-muted-foreground text-sm">Total payment</span>
             <span className="text-foreground text-lg font-semibold tabular-nums">
               {tickedBills.length} {tickedBills.length === 1 ? 'bill' : 'bills'} · ₹{money(total)}
             </span>
-            <button type="button" className="btn-primary md:hidden" onClick={preview} disabled={sending} data-hotkey="save">
-              <Eye size={15} />
-              Preview & Confirm
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" className="btn-secondary" onClick={onClose} disabled={sending}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={review}
+              disabled={sending}
+              data-hotkey="save"
+              aria-keyshortcuts="Control+S Meta+S"
+            >
+              {sending ? <Loader2 size={15} className="animate-spin" /> : <Eye size={15} />}
+              Preview & Confirm Payment
             </button>
           </div>
         </div>
       </div>
 
-      {confirming && (
-        <ConfirmPaymentWindow
-          supplierName={supplier?.name ?? ''}
-          bills={tickedBills.map((b) => ({ bill: b, paying: Number(ticked.get(b.id)) }))}
-          total={total}
-          details={[
-            ['Paid On', formatDate(paymentDate)],
-            ['Payment Mode', modeLabel],
-            ['Paid Through', isCash && !account ? 'Cash in hand' : account ? accountLabel(account) : '—'],
-            ...(isCheque ? ([['Cheque', `${chequeNo} · ${formatDate(chequeDate)}`]] as Array<[string, string]>) : []),
-            ...(referenceNo.trim() ? ([['Reference', referenceNo.trim()]] as Array<[string, string]>) : []),
-            ['Location', warehouses.find((w) => w.id === warehouseId)?.name ?? 'Head office'],
-            ...(notes.trim() ? ([['Notes', notes.trim()]] as Array<[string, string]>) : []),
-          ]}
-          sending={sending}
-          onBack={() => setConfirming(false)}
-          onConfirm={() => void save()}
-        />
-      )}
+      {/* The same preview as PO, GRN and Book Bill: the voucher as it will print, over the form, which stays
+        as typed behind it. Back to Edit returns to every field; Confirm & Save runs the save above once. */}
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Supplier Payment"
+        docType="SPAY"
+        actionNote={
+          <>
+            Saves one payment per bill — {tickedBills.length} {tickedBills.length === 1 ? 'payment' : 'payments'}, numbered
+            when you save.
+            {files.length > 0 && <> Attached to each: {files.map((f) => f.name).join(', ')}.</>}
+          </>
+        }
+        onConfirm={() => save()}
+      >
+        {(header) => <SupplierPaymentDocument data={buildPreview(header)} />}
+      </PreviewConfirmDialog>
     </div>,
     document.body
-  )
-}
-
-/**
- * The last look before saving: each bill, what it is paid and what it is
- * left owing, the payment details and the total. Back keeps everything;
- * Confirm saves all of them together.
- */
-function ConfirmPaymentWindow({
-  supplierName,
-  bills,
-  total,
-  details,
-  sending,
-  onBack,
-  onConfirm,
-}: {
-  supplierName: string
-  bills: Array<{ bill: PayableRow; paying: number }>
-  total: number
-  details: Array<[string, string]>
-  sending: boolean
-  onBack: () => void
-  onConfirm: () => void
-}) {
-  useEscape(() => !sending && onBack())
-  return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-3">
-      <div
-        className="glass-card flex max-h-full w-full max-w-3xl flex-col overflow-hidden"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="confirm-pay-title"
-      >
-        <div className="border-border border-b px-5 py-3.5">
-          <h3 id="confirm-pay-title" className="text-foreground text-lg font-semibold">
-            Confirm Payment
-          </h3>
-          <p className="text-muted-foreground text-[13px]">
-            {supplierName} · one payment per bill, saved together
-          </p>
-        </div>
-        <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
-          <div className="border-border overflow-x-auto rounded-lg border">
-            <table className="w-full min-w-[560px] border-collapse text-xs">
-              <thead>
-                <tr className="bg-secondary">
-                  {['Bill No', 'Supplier Bill No', 'Outstanding', 'Paying', 'Balance after', ''].map((h, i) => (
-                    <th
-                      key={`${h}-${i}`}
-                      className={`border-border text-muted-foreground border-b px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider ${
-                        i >= 2 && i <= 4 ? 'text-right' : 'text-left'
-                      }`}
-                    >
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {bills.map(({ bill, paying }) => {
-                  const left = Number(bill.balanceAmount) - paying
-                  return (
-                    <tr key={bill.id} className="border-border/50 border-b last:border-0">
-                      <td className="text-foreground px-2 py-1.5 font-mono">{bill.billNumber}</td>
-                      <td className="px-2 py-1.5 font-mono">{bill.supplierInvoiceNo || '—'}</td>
-                      <td className="text-muted-foreground px-2 py-1.5 text-right tabular-nums">₹{money(bill.balanceAmount)}</td>
-                      <td className="text-foreground px-2 py-1.5 text-right font-medium tabular-nums">₹{money(paying)}</td>
-                      <td className="px-2 py-1.5 text-right tabular-nums">₹{money(Math.max(0, left))}</td>
-                      <td className="whitespace-nowrap px-2 py-1.5">{near(left, 0) ? 'Fully paid' : 'Partly paid'}</td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-          <dl className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
-            {details.map(([k, v]) => (
-              <div key={k} className="flex gap-2">
-                <dt className="text-muted-foreground w-28 shrink-0">{k}</dt>
-                <dd className="text-foreground min-w-0 break-words">{v}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-        <div className="border-border flex flex-wrap items-center justify-between gap-3 border-t px-5 py-3">
-          <span className="text-foreground text-lg font-semibold tabular-nums">
-            {bills.length} {bills.length === 1 ? 'bill' : 'bills'} · ₹{money(total)}
-          </span>
-          <div className="flex items-center gap-2">
-            <button type="button" className="btn-secondary" onClick={onBack} disabled={sending}>
-              Back
-            </button>
-            <button type="button" className="btn-primary" onClick={onConfirm} disabled={sending} data-hotkey="save">
-              {sending ? <Loader2 size={15} className="animate-spin" /> : <IndianRupee size={15} />}
-              Confirm
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
   )
 }
