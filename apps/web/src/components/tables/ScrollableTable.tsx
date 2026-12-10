@@ -1,4 +1,6 @@
-import type { ReactNode } from 'react'
+'use client'
+
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 /**
  * A table that scrolls sideways instead of losing its columns.
@@ -13,13 +15,50 @@ import type { ReactNode } from 'react'
  * only has something to scroll if the table is left free to be as wide as
  * its columns actually need. `min-w-full` on the table itself still lets it
  * fill a container wider than that.
+ *
+ * `fitScreen` (10 Dec 2026, the owner, Goods Receipt): the box is made no
+ * taller than the screen leaves under its top edge, keeping that many pixels
+ * free below it for what follows (the page numbers). A table box is otherwise
+ * as tall as the whole screen (globals.css) but starts part-way down the page,
+ * so its sideways bar sat under the fold until the page was scrolled. Fitted,
+ * the bar is in view from the start. Measured again when the window or the
+ * page above it changes size. Leave it out and nothing changes.
  */
 export function ScrollableTable({
   children,
   className,
+  fitScreen,
 }: {
   children: ReactNode
   className?: string
+  fitScreen?: number
 }) {
-  return <div className={`overflow-x-auto ${className ?? ''}`}>{children}</div>
+  const box = useRef<HTMLDivElement>(null)
+  const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined)
+
+  useEffect(() => {
+    if (fitScreen === undefined) return
+    const el = box.current
+    if (!el) return
+    const fit = () => {
+      // Where its top sits with the page scrolled to the start.
+      const top = el.getBoundingClientRect().top + window.scrollY
+      const next = Math.max(320, Math.floor(window.innerHeight - top - fitScreen))
+      setMaxHeight((prev) => (prev === next ? prev : next))
+    }
+    fit()
+    window.addEventListener('resize', fit)
+    const watch = new ResizeObserver(fit)
+    watch.observe(document.body)
+    return () => {
+      window.removeEventListener('resize', fit)
+      watch.disconnect()
+    }
+  }, [fitScreen])
+
+  return (
+    <div ref={box} className={`overflow-x-auto ${className ?? ''}`} style={maxHeight ? { maxHeight } : undefined}>
+      {children}
+    </div>
+  )
 }
