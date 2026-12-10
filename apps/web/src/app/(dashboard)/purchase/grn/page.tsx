@@ -125,6 +125,11 @@ interface Receipt {
     result: 'PASS' | 'CONDITIONAL_PASS' | 'FAIL'
     inspectionDate: string
     rejectedQty: number
+    /** Of the rejected: taken into use after all, sent back, still held (10 Dec 2026). */
+    usedQty?: number
+    returnedQty?: number
+    heldQty?: number
+    lines?: Array<{ grnLineId: string; rejectedQty: number; usedQty: number; returnedQty: number; heldQty: number }>
   } | null
 }
 
@@ -2492,6 +2497,8 @@ export default function GoodsReceiptPage() {
                           const s = stage(grn.status)
                           const expanded = open === grn.id
                           const t = receiptTotals(grn)
+                          /** A check rejected something on it: "What arrived" shows what became of it. */
+                          const qcRejects = (grn.qc?.rejectedQty ?? 0) > 0
 
                           return (
                             <Fragment key={grn.id}>
@@ -2602,7 +2609,19 @@ export default function GoodsReceiptPage() {
                                               <th>Unit</th>
                                               <th className="text-right">Ordered</th>
                                               <th className="text-right">Received</th>
-                                              <th className="text-right">Rejected</th>
+                                              {/* Rejected at the gate, against rejected on the
+                                              check afterwards and what became of those since
+                                              (owner, 10 Dec 2026) — only on a receipt a check
+                                              rejected something on. */}
+                                              <th className="text-right">{qcRejects ? 'Rejected at gate' : 'Rejected'}</th>
+                                              {qcRejects && (
+                                                <>
+                                                  <th className="text-right">QC rejected</th>
+                                                  <th className="text-right">Used</th>
+                                                  <th className="text-right">Returned</th>
+                                                  <th className="text-right">Still held</th>
+                                                </>
+                                              )}
                                               <th className="text-right">Into stock</th>
                                               <th className="text-right">Rate</th>
                                               <th className="text-right">Amount</th>
@@ -2649,6 +2668,20 @@ export default function GoodsReceiptPage() {
                                                       none
                                                     )}
                                                   </td>
+                                                  {qcRejects &&
+                                                    (() => {
+                                                      const q = grn.qc?.lines?.find((x) => x.grnLineId === l.id)
+                                                      const fig = (v: number | undefined, cls = '') =>
+                                                        v && v > 0 ? <span className={cls}>{qty(v)}</span> : none
+                                                      return (
+                                                        <>
+                                                          <td className="text-right tabular-nums">{fig(q?.rejectedQty, 'text-red-500')}</td>
+                                                          <td className="text-right tabular-nums">{fig(q?.usedQty)}</td>
+                                                          <td className="text-right tabular-nums">{fig(q?.returnedQty)}</td>
+                                                          <td className="text-right tabular-nums">{fig(q?.heldQty, 'font-medium text-amber-600')}</td>
+                                                        </>
+                                                      )
+                                                    })()}
                                                   <td className="text-foreground text-right font-medium tabular-nums">
                                                     {qty(l.acceptedQty)}
                                                   </td>
@@ -2859,13 +2892,44 @@ function QcBadge({ grn, onCheck }: { grn: Receipt; onCheck: (grnId: string) => v
       </button>
     )
   }
+  /*
+   * Where the rejects are now, not only what the check said on the day (owner,
+   * 10 Dec 2026): "QC part rejected" while rejected goods are still held; once
+   * none is, what became of them. The numbers are on hover.
+   */
   const r = QC_RESULT[qc.result]
+  const used = qc.usedQty ?? 0
+  const returned = qc.returnedQty ?? 0
+  const held = qc.heldQty ?? qc.rejectedQty
+  let label = r?.label ?? 'QC done'
+  let cls = r?.cls ?? 'badge-neutral'
+  if (qc.rejectedQty > 0 && held <= 0) {
+    if (used > 0 && returned <= 0) {
+      // Not "passed": the check rejected them and a person used them anyway (owner, 10 Dec 2026).
+      label = 'QC rejects used'
+      cls = 'badge-neutral'
+    } else if (returned > 0 && used <= 0) {
+      label = 'QC rejects returned'
+      cls = 'badge-neutral'
+    } else {
+      label = 'QC rejects used & returned'
+      cls = 'badge-neutral'
+    }
+  }
+  const title =
+    qc.rejectedQty > 0
+      ? [
+          `${qty(qc.rejectedQty)} rejected on QC`,
+          used > 0 ? `${qty(used)} used after all` : '',
+          returned > 0 ? `${qty(returned)} returned to the supplier` : '',
+          held > 0 ? `${qty(held)} still held` : 'none still held',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : 'Everything passed QC'
   return (
-    <span
-      className={`${r?.cls ?? 'badge-neutral'} whitespace-nowrap`}
-      title={qc.rejectedQty > 0 ? `${qc.rejectedQty} rejected on QC` : 'Everything passed QC'}
-    >
-      {r?.label ?? 'QC done'}
+    <span className={`${cls} whitespace-nowrap`} title={title}>
+      {label}
     </span>
   )
 }

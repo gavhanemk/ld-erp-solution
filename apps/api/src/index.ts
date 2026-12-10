@@ -23,6 +23,7 @@ import quotationRoutes from './routes/quotation.routes'
 import creditNoteRoutes from './routes/creditNote.routes'
 import salesDashboardRoutes from './routes/salesDashboard.routes'
 import purchaseRoutes from './routes/purchase.routes'
+import supplierVehicleRoutes from './routes/supplierVehicles.routes'
 import purchaseNoteRoutes from './routes/purchase-notes.routes'
 import purchaseEnquiryRoutes from './routes/purchase-enquiries.routes'
 import purchaseReturnRoutes from './routes/purchase-returns.routes'
@@ -318,6 +319,7 @@ app.use('/api/purchase/returns', authMiddleware, purchaseReturnRoutes)
 app.use('/api/purchase/qc', authMiddleware, grnQcRoutes)
 app.use('/api/purchase/orders-dashboard', authMiddleware, purchaseDashboardRoutes)
 app.use('/api/purchase/tds', authMiddleware, purchaseTdsRoutes)
+app.use('/api/purchase/supplier-vehicles', authMiddleware, supplierVehicleRoutes)
 app.use('/api/purchase', authMiddleware, purchaseRoutes)
 app.use('/api/reports', authMiddleware, reportsRoutes)
 // Statements for a customer or a job worker, ahead of the inventory router.

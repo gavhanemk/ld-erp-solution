@@ -1,6 +1,7 @@
 'use client'
 
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import {
@@ -226,6 +227,11 @@ interface SidebarProps {
  * label with its spaces and punctuation knocked out is — "HR & Payroll"
  * becomes "hr-payroll".
  */
+/** Where the floating menu sits: just past the 68px collapsed bar. */
+const FLYOUT_LEFT = 72
+/** How long it waits after the pointer leaves, so it can be crossed to the panel (ms). */
+const FLYOUT_GRACE = 180
+
 const slug = (label: string) =>
   label
     .toLowerCase()
@@ -325,8 +331,122 @@ export function Sidebar({ collapsed, onCollapse, mobileOpen, onMobileClose }: Si
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname, items])
 
+  /*
+   * Collapsed to icons (owner, 10 Dec 2026): pointing at a menu's icon opens
+   * its screens in a panel floating beside the bar — every heading and entry
+   * the open menu has, in the same colours — so nothing is out of reach while
+   * the bar is narrow. A one-screen item shows its name the same way.
+   *
+   * It stays open while the pointer goes from the icon across to the panel (a
+   * short grace, `FLYOUT_GRACE`, covers the gap) and shuts once the pointer
+   * has left both, a link is followed, Escape is pressed, the menu scrolls
+   * under it, or a tap lands anywhere else. Focus or a tap on the icon opens it
+   * too, for the keyboard and a touch screen. Drawn into the page body: the
+   * bar's own scrolling list would otherwise clip it.
+   */
+  const [flyout, setFlyout] = useState<{ label: string; top: number } | null>(null)
+  const flyoutTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const flyoutPanel = useRef<HTMLDivElement | null>(null)
+  const asideRef = useRef<HTMLElement | null>(null)
+  const holdFlyout = () => {
+    if (flyoutTimer.current) clearTimeout(flyoutTimer.current)
+    flyoutTimer.current = null
+  }
+  const openFlyout = (label: string, from: HTMLElement) => {
+    if (!collapsed) return
+    holdFlyout()
+    setFlyout({ label, top: from.getBoundingClientRect().top })
+  }
+  const closeFlyoutSoon = () => {
+    holdFlyout()
+    flyoutTimer.current = setTimeout(() => setFlyout(null), FLYOUT_GRACE)
+  }
+  /** What an icon does when the bar is collapsed: open its panel on hover, focus and tap. */
+  const flyoutTrigger = (label: string) =>
+    collapsed
+      ? {
+          onMouseEnter: (e: React.MouseEvent<HTMLElement>) => openFlyout(label, e.currentTarget),
+          onMouseLeave: closeFlyoutSoon,
+          onFocus: (e: React.FocusEvent<HTMLElement>) => openFlyout(label, e.currentTarget),
+        }
+      : {}
+  // Shut when the bar opens out or the page changes; no timer outlives the bar.
+  useEffect(() => {
+    if (!collapsed) setFlyout(null)
+  }, [collapsed])
+  useEffect(() => setFlyout(null), [pathname])
+  useEffect(() => () => holdFlyout(), [])
+  // Kept on the screen: a menu low on the bar opens upward as far as it needs.
+  useLayoutEffect(() => {
+    const el = flyoutPanel.current
+    if (!flyout || !el) return
+    const top = Math.max(8, Math.min(flyout.top, window.innerHeight - el.offsetHeight - 8))
+    if (top !== flyout.top) setFlyout({ ...flyout, top })
+  }, [flyout])
+  // Escape, or a tap anywhere but the bar and the panel, shuts it.
+  useEffect(() => {
+    if (!flyout) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFlyout(null)
+    }
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node
+      if (flyoutPanel.current?.contains(t) || asideRef.current?.contains(t)) return
+      setFlyout(null)
+    }
+    window.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', onDown)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', onDown)
+    }
+  }, [flyout])
+  const flyItem = collapsed && flyout ? items.find((i) => i.label === flyout.label) : undefined
+
+  /** A menu's entries — headings, screens not built yet, links — as the open menu draws them, and the floating one. */
+  const childLinks = (children: NavChild[], onPick?: () => void) =>
+    children.map((child) => (
+      <Fragment key={child.href}>
+        {child.heading && (
+          <p className="px-2 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            {child.heading}
+          </p>
+        )}
+        {child.planned ? (
+          <div
+            key={child.href}
+            title="Not built yet"
+            aria-disabled="true"
+            className="flex items-center gap-2 px-2 py-2 rounded-lg text-xs font-medium text-slate-600 cursor-default select-none"
+          >
+            <ChevronRightIcon size={12} className="shrink-0 opacity-40" />
+            <span className="flex-1">{child.label}</span>
+            <span className="text-[9px] uppercase tracking-wider text-slate-600 border border-slate-700 rounded px-1 py-px">
+              soon
+            </span>
+          </div>
+        ) : (
+          <Link
+            key={child.href}
+            href={child.href}
+            onClick={onPick}
+            className={cn(
+              'flex items-center gap-2 px-2 py-2 rounded-lg text-xs font-medium transition-colors',
+              isChildActive(child)
+                ? 'text-teal-400 bg-teal-500/10'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+            )}
+          >
+            <ChevronRightIcon size={12} className="shrink-0" />
+            {child.label}
+          </Link>
+        )}
+      </Fragment>
+    ))
+
   return (
     <aside
+      ref={asideRef}
       className={cn(
         'h-screen flex flex-col fixed left-0 top-0 z-40 transition-all duration-300',
         'border-r border-[hsl(var(--sidebar-border))]',
@@ -371,7 +491,7 @@ export function Sidebar({ collapsed, onCollapse, mobileOpen, onMobileClose }: Si
       </div>
 
       {/* Nav */}
-      <nav className="sidebar-scroll flex-1 overflow-y-auto py-3 pl-2 pr-0.5">
+      <nav className="sidebar-scroll flex-1 overflow-y-auto py-3 pl-2 pr-0.5" onScroll={() => flyout && setFlyout(null)}>
         <div className="space-y-0.5">
           {items.map((item) => {
             const Icon = item.icon
@@ -387,11 +507,14 @@ export function Sidebar({ collapsed, onCollapse, mobileOpen, onMobileClose }: Si
                     the chevron was the only indication and it is drawn, not
                     announced — a screen reader could not tell an open Purchase
                     menu from a closed one, and nor could anything else driving
-                    the page. Collapsed to icons the button does not expand
-                    anything, so it claims nothing. */}
+                    the page. Collapsed to icons it opens the floating panel
+                    instead (flyout, above), and says so. */}
                   <button
-                    onClick={() => !collapsed && toggleMenu(item.label)}
-                    aria-expanded={collapsed ? undefined : isOpen}
+                    onClick={(e) => (collapsed ? openFlyout(item.label, e.currentTarget) : toggleMenu(item.label))}
+                    {...flyoutTrigger(item.label)}
+                    aria-label={collapsed ? item.label : undefined}
+                    aria-haspopup={collapsed ? 'menu' : undefined}
+                    aria-expanded={collapsed ? flyout?.label === item.label : isOpen}
                     aria-controls={collapsed ? undefined : `nav-group-${slug(item.label)}`}
                     className={cn(
                       'nav-item group w-full',
@@ -421,43 +544,7 @@ export function Sidebar({ collapsed, onCollapse, mobileOpen, onMobileClose }: Si
                       id={`nav-group-${slug(item.label)}`}
                       className="ml-4 mt-0.5 pl-4 border-l border-border/50 space-y-0.5 animate-fade-in"
                     >
-                      {item.children.map((child) => (
-                        <Fragment key={child.href}>
-                          {child.heading && (
-                            <p className="px-2 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                              {child.heading}
-                            </p>
-                          )}
-                          {child.planned ? (
-                            <div
-                              key={child.href}
-                              title="Not built yet"
-                              aria-disabled="true"
-                              className="flex items-center gap-2 px-2 py-2 rounded-lg text-xs font-medium text-slate-600 cursor-default select-none"
-                            >
-                              <ChevronRightIcon size={12} className="shrink-0 opacity-40" />
-                              <span className="flex-1">{child.label}</span>
-                              <span className="text-[9px] uppercase tracking-wider text-slate-600 border border-slate-700 rounded px-1 py-px">
-                                soon
-                              </span>
-                            </div>
-                          ) : (
-                            <Link
-                              key={child.href}
-                              href={child.href}
-                              className={cn(
-                                'flex items-center gap-2 px-2 py-2 rounded-lg text-xs font-medium transition-colors',
-                                isChildActive(child)
-                                  ? 'text-teal-400 bg-teal-500/10'
-                                  : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
-                              )}
-                            >
-                              <ChevronRightIcon size={12} className="shrink-0" />
-                              {child.label}
-                            </Link>
-                          )}
-                        </Fragment>
-                      ))}
+                      {childLinks(item.children)}
                     </div>
                   )}
                 </div>
@@ -471,6 +558,7 @@ export function Sidebar({ collapsed, onCollapse, mobileOpen, onMobileClose }: Si
                   title="Not built yet"
                   aria-disabled="true"
                   className="nav-item text-slate-600 cursor-default select-none"
+                  {...flyoutTrigger(item.label)}
                 >
                   <Icon size={18} className="shrink-0 opacity-40" />
                   {!collapsed && (
@@ -490,6 +578,8 @@ export function Sidebar({ collapsed, onCollapse, mobileOpen, onMobileClose }: Si
                 key={item.label}
                 href={item.href!}
                 className={cn('nav-item group', isActive(item.href!) && 'active')}
+                aria-label={collapsed ? item.label : undefined}
+                {...flyoutTrigger(item.label)}
               >
                 <Icon
                   size={18}
@@ -575,6 +665,46 @@ export function Sidebar({ collapsed, onCollapse, mobileOpen, onMobileClose }: Si
           {!collapsed && <span className="text-xs">Collapse</span>}
         </button>
       </div>
+
+      {flyItem &&
+        flyout &&
+        createPortal(
+          <div
+            ref={flyoutPanel}
+            role="menu"
+            aria-label={flyItem.label}
+            onMouseEnter={holdFlyout}
+            onMouseLeave={closeFlyoutSoon}
+            className="sidebar-scroll fixed z-50 w-60 overflow-y-auto rounded-xl border border-[hsl(var(--sidebar-border))] p-2 shadow-2xl animate-fade-in"
+            style={{ left: FLYOUT_LEFT, top: flyout.top, maxHeight: 'calc(100vh - 16px)', background: 'hsl(var(--sidebar-bg))' }}
+          >
+            {flyItem.children ? (
+              <>
+                <p className={cn('px-2 pb-1 pt-1 text-xs font-semibold', isGroupActive(flyItem) ? 'text-teal-400' : 'text-white')}>
+                  {flyItem.label}
+                </p>
+                {childLinks(flyItem.children, () => setFlyout(null))}
+              </>
+            ) : flyItem.planned ? (
+              <div className="flex items-center gap-2 px-2 py-1.5 text-xs font-semibold text-slate-500">
+                <span className="flex-1">{flyItem.label}</span>
+                <span className="text-[9px] uppercase tracking-wider border border-slate-700 rounded px-1 py-px">soon</span>
+              </div>
+            ) : (
+              <Link
+                href={flyItem.href!}
+                onClick={() => setFlyout(null)}
+                className={cn(
+                  'flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors',
+                  isActive(flyItem.href!) ? 'text-teal-400' : 'text-white hover:bg-white/5'
+                )}
+              >
+                {flyItem.label}
+              </Link>
+            )}
+          </div>,
+          document.body
+        )}
     </aside>
   )
 }
