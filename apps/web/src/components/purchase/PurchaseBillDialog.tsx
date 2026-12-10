@@ -775,11 +775,8 @@ export function PurchaseBillDialog({
     if (!grns.length) return
 
     autoPulled.current = key
-    // One after another rather than all at once: each receipt has to be
-    // checked against the bill the one before it built.
-    void (async () => {
-      for (const id of initialGrnIds) await pullFromGrn(id)
-    })()
+    // Read together, then checked and added in order in one pass (pullReceipts).
+    void pullReceipts(initialGrnIds)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, record, initialGrnIds, grns])
 
@@ -1525,22 +1522,24 @@ export function PurchaseBillDialog({
   const receiptsOpen = anyReceiptFilter || showAllReceipts || billedReceipts.length > 0
 
   /**
-   * Gathers several receipts one after the other, never at once.
-   *
-   * `pullFromGrn` reads and rewrites the same `linesRef`, so two of them in
-   * flight together would each build their new line list from the same stale
-   * one and the second would overwrite the first. The loop is the point.
+   * Gathers several receipts in one call to pullReceipts — read together,
+   * added in one pass. Those already on the bill are skipped, read from the
+   * ref rather than this render's `billedSet`, so none is asked for twice.
    */
   const pullMany = async (rows: GrnOption[]) => {
-    for (const g of rows) {
-      // Read fresh each turn, from the ref rather than the render's own
-      // `billedSet` — the receipt pulled a moment ago is on the bill but not
-      // yet in this render, and asking for it twice is refused as a
-      // duplicate with a message the clerk did nothing to deserve.
-      const on = new Set(linesRef.current.map((l) => l.grnNumber).filter(Boolean))
-      if (on.has(g.grnNumber)) continue
-      await pullFromGrn(g.id)
-    }
+    const on = new Set(linesRef.current.map((l) => l.grnNumber).filter(Boolean))
+    await pullReceipts(rows.filter((g) => !on.has(g.grnNumber)).map((g) => g.id))
+  }
+
+  /** Takes several deliveries off the bill in one update. */
+  const dropMany = (grnNumbers: string[]) => {
+    const gone = new Set(grnNumbers)
+    setLines((prev) => {
+      const kept = prev.filter((l) => !l.grnNumber || !gone.has(l.grnNumber))
+      const next = kept.length ? kept : [emptyLine()]
+      linesRef.current = next
+      return next
+    })
   }
 
   /*
@@ -1586,7 +1585,7 @@ export function PurchaseBillDialog({
   const selectAll = () => {
     if (pulling || visibleReceipts.length === 0) return
     if (allVisibleOn) {
-      for (const g of visibleReceipts) dropReceipt(g.grnNumber)
+      dropMany(visibleReceipts.map((g) => g.grnNumber))
       return
     }
     const owners = new Set(visibleReceipts.map((g) => g.po?.supplier?.id).filter(Boolean))
@@ -1883,80 +1882,149 @@ export function PurchaseBillDialog({
    * bill is somebody's demand for money and it comes from one of them. And a
    * receipt already on this bill, which would double the quantity.
    */
-  const pullFromGrn = async (grnId: string) => {
-    if (!grnId) return
+  const pullFromGrn = (grnId: string) => pullReceipts([grnId])
+
+  /*
+   * Several receipts in one go (Select all, owner 10 Dec 2026). They used to
+   * be read one after another, each waiting for the last and redrawing the
+   * whole bill — 22 deliveries took the best part of a minute. Now every
+   * receipt is asked for at once, then all of them are checked and added in
+   * one pass, in the order given, against one running copy of the lines — so
+   * a receipt is still never added twice, nor one from another supplier.
+   */
+  const pullReceipts = async (grnIds: string[]) => {
+    const ids = grnIds.filter(Boolean)
+    if (!ids.length) return
     setPulling(true)
     setError(null)
+    const problems: string[] = []
     try {
-      const res = await api.get<{
-        success: boolean
-        data: {
-          grn: { grnNumber: string }
-          po: { id: string; poNumber: string; supplier: { id: string } }
-          lines: Array<{
-            grnLineId: string
-            item: { id: string; name: string }
-            receivedQty: number
-            acceptedQty: number
-            rejectedQty: number
-            rejectedNotedQty: number
-            billedQty: number
-            pendingQty: number
-            orderedRate: number
-            gstRate: number
-            pack: BillPack | null
-          }>
+      const results = await Promise.all(
+        ids.map((id) =>
+          api
+            .get<{
+              success: boolean
+              data: {
+                grn: { grnNumber: string }
+                po: { id: string; poNumber: string; supplier: { id: string } }
+                lines: Array<{
+                  grnLineId: string
+                  item: { id: string; name: string }
+                  receivedQty: number
+                  acceptedQty: number
+                  rejectedQty: number
+                  rejectedNotedQty: number
+                  billedQty: number
+                  pendingQty: number
+                  orderedRate: number
+                  gstRate: number
+                  pack: BillPack | null
+                }>
+              }
+            }>(`/purchase/bills/match/${id}`)
+            .then((res) => res.data)
+            .catch((err) => {
+              problems.push(err instanceof ApiError ? err.message : 'Could not read that goods receipt.')
+              return null
+            })
+        )
+      )
+
+      const lineSoFar = linesRef.current
+      let supplierSoFar = supplierIdRef.current
+      const pulledAll: BillLine[] = []
+      const orders: string[] = []
+
+      for (const d of results) {
+        if (!d) continue
+        const open = d.lines.filter((l) => l.pendingQty > 0)
+
+        if (!open.length) {
+          problems.push(
+            `Everything on ${d.grn.grnNumber} has already been billed. Pick another receipt, or add the lines by hand.`
+          )
+          continue
         }
-      }>(`/purchase/bills/match/${grnId}`)
 
-      const d = res.data
-      const open = d.lines.filter((l) => l.pendingQty > 0)
+        const existing = [...lineSoFar, ...pulledAll].filter((l) => l.grnLineId)
 
-      if (!open.length) {
-        setError(
-          `Everything on ${d.grn.grnNumber} has already been billed. Pick another receipt, or add the lines by hand.`
+        if (existing.length && supplierSoFar && supplierSoFar !== d.po.supplier.id) {
+          problems.push(
+            `${d.grn.grnNumber} is from a different supplier. One bill is one supplier's demand for money — start a separate bill for it.`
+          )
+          continue
+        }
+
+        const already = new Set(existing.map((l) => l.grnLineId))
+        const fresh = open.filter((l) => !already.has(l.grnLineId))
+
+        if (!fresh.length) {
+          problems.push(`${d.grn.grnNumber} is already on this bill.`)
+          continue
+        }
+
+        supplierSoFar = d.po.supplier.id
+        poNumbers.current.set(d.po.id, d.po.poNumber)
+        orders.push(d.po.id)
+        pulledAll.push(...pulledLinesOf(d, fresh))
+      }
+
+      if (pulledAll.length) {
+        supplierIdRef.current = supplierSoFar
+        setSupplierId(supplierSoFar)
+
+        /*
+         * The order link only survives while the bill is about one order.
+         *
+         * Once receipts from two orders are on it the header cannot honestly
+         * name one, and naming the first would make the bill look like it
+         * settles an order it only half touches. The lines still carry their
+         * receipt, and the receipt still carries its order, so nothing is lost
+         * — it is only the shortcut at the top that goes.
+         */
+        setPoId((prev) =>
+          orders.reduce((p, id) => (!p || p === id ? id : ''), prev as string)
         )
-        return
+
+        /*
+         * Blank rows typed before the first pull are dropped, and only then.
+         * A new bill opens with one empty line and keeping it would leave a row
+         * with no item on a bill somebody is about to save.
+         */
+        setLines((prev) => {
+          const keep = prev.filter((l) => l.grnLineId || l.itemId)
+          const next = [...keep, ...pulledAll]
+          linesRef.current = next
+          return next
+        })
       }
+      if (problems.length) setError(problems.join(' '))
+    } finally {
+      setPulling(false)
+    }
+  }
 
-      const existing = linesRef.current.filter((l) => l.grnLineId)
-
-      if (existing.length && supplierIdRef.current && supplierIdRef.current !== d.po.supplier.id) {
-        setError(
-          `${d.grn.grnNumber} is from a different supplier. One bill is one supplier's demand for money — start a separate bill for it.`
-        )
-        return
-      }
-
-      const already = new Set(existing.map((l) => l.grnLineId))
-      const fresh = open.filter((l) => !already.has(l.grnLineId))
-
-      if (!fresh.length) {
-        setError(`${d.grn.grnNumber} is already on this bill.`)
-        return
-      }
-
-      supplierIdRef.current = d.po.supplier.id
-      setSupplierId(d.po.supplier.id)
-
-      /*
-       * The order link only survives while the bill is about one order.
-       *
-       * Once receipts from two orders are on it the header cannot honestly
-       * name one, and naming the first would make the bill look like it
-       * settles an order it only half touches. The lines still carry their
-       * receipt, and the receipt still carries its order, so nothing is lost
-       * — it is only the shortcut at the top that goes.
-       */
-      poNumbers.current.set(d.po.id, d.po.poNumber)
-      setPoId((prev) => (!prev || prev === d.po.id ? d.po.id : ''))
-
-      const pulled = fresh.map((l) => {
-        // Received in boxes of 20: billed in boxes when what is left divides
-        // (40 pcs: 2 boxes at ₹99), else in pieces at the piece rate (₹4.95).
-        const f = l.pack?.factor ?? 1
-        const whole = !!l.pack && Math.abs(l.pendingQty / f - Math.round(l.pendingQty / f)) < 1e-9
-        return {
+  /** A receipt's unbilled lines as bill lines. */
+  const pulledLinesOf = (
+    d: { grn: { grnNumber: string } },
+    fresh: Array<{
+      grnLineId: string
+      item: { id: string; name: string }
+      acceptedQty: number
+      rejectedQty: number
+      rejectedNotedQty: number
+      pendingQty: number
+      orderedRate: number
+      gstRate: number
+      pack: BillPack | null
+    }>
+  ): BillLine[] =>
+    fresh.map((l) => {
+      // Received in boxes of 20: billed in boxes when what is left divides
+      // (40 pcs: 2 boxes at ₹99), else in pieces at the piece rate (₹4.95).
+      const f = l.pack?.factor ?? 1
+      const whole = !!l.pack && Math.abs(l.pendingQty / f - Math.round(l.pendingQty / f)) < 1e-9
+      return {
         itemId: l.item.id,
         grnLineId: l.grnLineId,
         description: '',
@@ -1975,25 +2043,7 @@ export function PurchaseBillDialog({
         orderedRate: l.orderedRate,
         grnNumber: d.grn.grnNumber,
       }
-      })
-
-      /*
-       * Blank rows typed before the first pull are dropped, and only then.
-       * A new bill opens with one empty line and keeping it would leave a row
-       * with no item on a bill somebody is about to save.
-       */
-      setLines((prev) => {
-        const keep = prev.filter((l) => l.grnLineId || l.itemId)
-        const next = [...keep, ...pulled]
-        linesRef.current = next
-        return next
-      })
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not read that goods receipt.')
-    } finally {
-      setPulling(false)
-    }
-  }
+    })
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
