@@ -1303,8 +1303,9 @@ function CustomerMaterialScreen() {
 
       {view === 'receipts' && (
         <>
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <KpiTile
+              compact
               icon={FileText}
               tone={TONE.teal}
               label="Receipts"
@@ -1313,8 +1314,9 @@ function CustomerMaterialScreen() {
               onClick={clearAll}
               title="Clear every filter"
             />
-            <KpiTile icon={Boxes} tone={TONE.blue} label="Items received" value={String(figures.items)} sub="in the receipts below" />
+            <KpiTile compact icon={Boxes} tone={TONE.blue} label="Items received" value={String(figures.items)} sub="in the receipts below" />
             <KpiTile
+              compact
               icon={AlertTriangle}
               tone={TONE.amber}
               label="Not as per challan"
@@ -1325,6 +1327,7 @@ function CustomerMaterialScreen() {
               active={isSet('arrival', ['short', 'excess'])}
             />
             <KpiTile
+              compact
               icon={Ban}
               tone={TONE.rose}
               label="Cancelled"
@@ -1337,7 +1340,7 @@ function CustomerMaterialScreen() {
 
           {/* Receipts not in stock yet: QC's to check, an approver's to approve, a draft its writer's to finish. */}
           {(figures.forQc > 0 || figures.forApproval > 0 || figures.drafts > 0) && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-foreground">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-sm text-foreground">
               <Hourglass size={15} className="shrink-0 text-amber-600" />
               {figures.forQc > 0 && (
                 <button type="button" className="font-medium hover:underline" onClick={() => toggleTo('status', ['qc'])}>
@@ -1442,9 +1445,9 @@ function CustomerMaterialScreen() {
                             </td>
                             <td className="whitespace-nowrap text-xs">{r.warehouseName}</td>
                             <td className="whitespace-nowrap font-mono text-[11px]">{r.receiptLotNo ?? <span className="text-muted-foreground">—</span>}</td>
-                            <td className="min-w-[200px]">
+                            <td className="min-w-[180px]">
                               <button type="button" className="block w-full text-left hover:text-teal-400" onClick={toggle} title={lines.map((l) => named(l)).join('\n')}>
-                                <div className="max-w-[280px] truncate text-sm font-medium">{lines.map((l) => named(l)).join(', ')}</div>
+                                <div className="max-w-[220px] truncate text-sm font-medium">{lines.map((l) => named(l)).join(', ')}</div>
                                 <div className="text-[11px] text-muted-foreground">
                                   {lines.length} {lines.length === 1 ? 'item' : 'items'}
                                   {lines.length < r.lineCount && ` of ${r.lineCount}`}
@@ -1606,8 +1609,9 @@ function CustomerMaterialScreen() {
 
       {view === 'returns' && (
         <>
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <KpiTile
+              compact
               icon={Undo2}
               tone={TONE.teal}
               label="Returns"
@@ -1616,8 +1620,9 @@ function CustomerMaterialScreen() {
               onClick={clearAll}
               title="Clear every filter"
             />
-            <KpiTile icon={Boxes} tone={TONE.blue} label="Items returned" value={String(liveReturns.length)} sub="one row each below" />
+            <KpiTile compact icon={Boxes} tone={TONE.blue} label="Items returned" value={String(liveReturns.length)} sub="one row each below" />
             <KpiTile
+              compact
               icon={PackageCheck}
               tone={TONE.sky}
               label="Still with us"
@@ -1625,6 +1630,7 @@ function CustomerMaterialScreen() {
               sub="item and store together · see the dashboard"
             />
             <KpiTile
+              compact
               icon={Ban}
               tone={TONE.rose}
               label="Cancelled"
