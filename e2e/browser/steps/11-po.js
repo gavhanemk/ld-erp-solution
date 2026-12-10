@@ -31,10 +31,11 @@ for (const o of c.pos) {
   const po = h.dlg()
   for (let i = 0; i < o.lines.length; i++) {
     const rate = po.locator(`[aria-label="Row ${i + 1} rate"]:visible`)
-    if (!(await rate.inputValue())) await h.type(rate, String(o.lines[i][2]))
+    // The rate box starts at the item master's rate (10 Dec 2026): the walk's own rate goes over it.
+    if ((await rate.inputValue()) !== String(o.lines[i][2])) { await rate.fill(''); await h.type(rate, String(o.lines[i][2])) }
   }
   await h.beat(2500)
-  const number = await po.getByLabel('Purchase order*').inputValue()
+  const number = await po.getByLabel('PO No*').inputValue()
   await po.getByRole('button', { name: 'Confirm order', exact: true }).first().click()
   await h.waitClosed()
   S.pos.push(number)
