@@ -100,7 +100,8 @@ async function main() {
   const mainStore = stores.find((w) => w.name.toLowerCase().replace(/[^a-z0-9]/g, '') === 'store')?.name
   const fgStore = stores.find((w) => /finish/i.test(w.name))?.name ?? mainStore
   const style = await prisma.style.findFirstOrThrow({ where: { code: 'ZZTEST-SH-01' }, select: { id: true, colors: true, sizeGroupId: true } })
-  const made = await prisma.item.findFirstOrThrow({ where: { styleId: style.id, type: 'FINISHED_GOOD' }, select: { color: true } })
+  // A colour of the style already made (the style's own item, which has none, is passed over).
+  const made = await prisma.item.findFirstOrThrow({ where: { styleId: style.id, type: 'FINISHED_GOOD', color: { not: null } }, select: { color: true } })
   const size = await prisma.size.findFirstOrThrow({ where: { sizeGroupId: style.sizeGroupId! }, orderBy: { sequence: 'asc' }, select: { code: true } })
   // New items take their HSN code from their category: the two used here have one from the HSN list.
   const garmentHsn = (await prisma.hsnCode.findFirst({ where: { isActive: true, code: { startsWith: '62' } }, select: { code: true } }))?.code ?? '5208'
@@ -110,6 +111,9 @@ async function main() {
   // Two colours of this run's own, with no item yet.
   const [newColour, kindColour] = [`Y${stamp}`, `X${stamp}`]
   await prisma.style.update({ where: { id: style.id }, data: { colors: [...style.colors, newColour, kindColour] } })
+  // A style's colours are the Colour master's, and a garment's new colour is a variant in one (9 Dec 2026).
+  const colourParam = await prisma.parameter.findFirstOrThrow({ where: { code: 'COLOUR' }, select: { id: true } })
+  for (const c of [newColour, kindColour]) await prisma.parameterValue.create({ data: { parameterId: colourParam.id, name: c, code: c } })
 
   // 3. The 19 columns: only date, description and quantity filled; items made on import.
   const poplin = `ZZTEST Poplin ${stamp}`
@@ -137,7 +141,8 @@ async function main() {
   check('row 7: a main category is refused, asking for its subcategory', /main category/.test(problemsOf(checked, 7)), problemsOf(checked, 7))
   check('row 8: a garment in sizes still needs its size', /comes in sizes: give the Size/.test(problemsOf(checked, 8)), problemsOf(checked, 8))
   const r9 = rowOf(checked, 9)
-  check('row 9: a style’s new colour is made as a finished item', problemsOf(checked, 9) === '' && Boolean(r9?.newItem) && r9?.newItem?.name.endsWith(newColour) === true, r9)
+  // Made as a variant of the style's one item (9 Dec 2026): named for the style, its colour beside it.
+  check('row 9: a style’s new colour is made as a finished item', problemsOf(checked, 9) === '' && Boolean(r9?.newItem) && r9?.newItem?.name.includes(newColour) === true, r9)
   check(`row 9: no location is the finished goods store (${fgStore})`, r9?.location === fgStore, r9?.location)
   check('row 10: the example typed over in part is refused', /still has the example row's cells/.test(problemsOf(checked, 10)), problemsOf(checked, 10))
   const toMake = (checked.body?.data?.summary?.itemsToMake ?? []) as Array<{ name: string }>
@@ -160,8 +165,16 @@ async function main() {
   const good = await call('POST', '/inventory/opening-stock/import', { ...goodSheet, confirm: true, requestKey: `zz-optional-${stamp}`, resolve })
   check('import: brought in', good.status === 201, good.body)
   const itemsMade = (good.body?.data?.itemsMade ?? []) as Array<{ code: string; name: string }>
-  check('import: two items made, with the ERP’s own codes', itemsMade.length === 2 && itemsMade.every((i) => /^[A-Z]{3}-\d{3}$/.test(i.code)), itemsMade)
-  check('import: the message names the new items', /2 new items made/.test(good.body?.message ?? ''), good.body?.message)
+  // The fabric, and the garment's new colour as a variant of the style's item (9 Dec 2026) —
+  // with that item too the first time a style made one item per colour gets one.
+  const madeApart = itemsMade.filter((i) => !i.code.includes('/'))
+  const asVariant = itemsMade.filter((i) => i.code.includes('/'))
+  check(
+    'import: the fabric and the garment’s colour made, with the ERP’s own codes',
+    madeApart.every((i) => /^[A-Z]{3}-\d{3}$/.test(i.code)) && madeApart.length >= 1 && madeApart.length <= 2 && asVariant.length === 1 && /^[A-Z]{3}-\d{3}\/.+$/.test(asVariant[0].code),
+    itemsMade,
+  )
+  check('import: the message names the new items', new RegExp(`${itemsMade.length} new items made`).test(good.body?.message ?? ''), good.body?.message)
   const newPoplin = await prisma.item.findFirst({ where: { name: poplin }, select: { id: true, code: true, categoryId: true, description: true, color: true, type: true, hsnCode: true, taxRate: { select: { rate: true } } } })
   check('the new item: its category’s HSN code, and the GST that code carries', newPoplin?.hsnCode === '5208' && Number(newPoplin?.taxRate?.rate) === 5, newPoplin && { hsn: newPoplin.hsnCode, gst: newPoplin.taxRate?.rate })
   check('the new item: under Fabric, a raw material, its fabric and colour kept', newPoplin?.categoryId === fabric.id && newPoplin?.type === 'RAW_MATERIAL' && newPoplin?.description === 'Cotton Poplin' && newPoplin?.color === 'White', newPoplin)

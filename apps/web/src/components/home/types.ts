@@ -4,6 +4,12 @@
  */
 
 type Change = number | null
+/** What moved in the period, and in the period before. */
+interface Flow {
+  value: number
+  previous: number
+  change: Change
+}
 
 export interface StageCount {
   status: string
@@ -42,6 +48,10 @@ export interface TrendPoint {
   key: string
   label: string
   booked?: number
+  /** Pieces booked, dispatched (9 Dec 2026): orders in and out. */
+  bookedPcs?: number
+  dispatched?: number
+  dispatchedPcs?: number
   ordered?: number
   received?: number
   stockIn?: number
@@ -63,7 +73,9 @@ export interface HomeData {
     late: number
     dueWeek: number
     drafts: number
-    booked: { value: number; orders: number; change: Change }
+    booked: { value: number; orders: number; pieces: number; previous: number; change: Change }
+    /** Challans dispatched in the period, at the order rate before GST. */
+    dispatched: { value: number; pieces: number; previous: number; change: Change }
     status: StageCount[]
     customers: Partner[]
   } | null
@@ -75,7 +87,7 @@ export interface HomeData {
     drafts: number
     unbilled: number
     unbilledValue: number
-    ordered: { value: number; orders: number; change: Change }
+    ordered: { value: number; orders: number; previous: number; change: Change }
     received: number
     status: StageCount[]
     suppliers: Partner[]
@@ -84,6 +96,8 @@ export interface HomeData {
     stockValue: number
     items: number
     byType: Array<{ type: string; label: string; value: number; items: number }>
+    /** Not stock: kept in the asset register, out of the stock value (9 Dec 2026). */
+    fixedAssets: { value: number; items: number }
     toReorder: number
     comingUp: number
     /** With a fabric's design no. and colour (optional), so same-name items read apart. */
@@ -101,15 +115,15 @@ export interface HomeData {
     stages: Array<{ status: string; label: string; count: number; planned: number }>
     activeOrders: number
     lateOrders: number
-    made: { pieces: number; change: Change }
+    made: { pieces: number; previous: number; change: Change }
   } | null
   money: {
     receivable: Ageing
     payable: Ageing
-    invoiced: { value: number; change: Change }
-    billed: { value: number; change: Change }
-    collected: { value: number; change: Change }
-    paid: { value: number; change: Change }
+    invoiced: Flow
+    billed: Flow
+    collected: Flow
+    paid: Flow
   } | null
   trend: TrendPoint[]
   checks: Check[]

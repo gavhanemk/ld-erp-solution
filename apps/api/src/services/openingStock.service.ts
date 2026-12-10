@@ -12,7 +12,7 @@ import { highestCodeNumber, itemPrefix, withGeneratedCode } from '../lib/masterC
 import { findHsn, loadHsnIndex } from '../lib/hsn'
 import { trackedRoutings } from './styleTrack.service'
 import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory, itemShadeText } from '../lib/fabric'
-import { parametersOfCategory } from '../lib/variants'
+import { makeVariantsIn, parametersOfCategory, styleColourParameters, type ParameterWithValues } from '../lib/variants'
 import { otherUnitsOf, stockRateOf, toStock, type OtherUnit } from './unitQuantity.service'
 
 /*
@@ -554,6 +554,11 @@ interface NewItem {
   /** A fabric's design number, exactly as the sheet gives it; null for anything else. */
   designNo: string | null
   description: string | null
+  /**
+   * A finished garment's new colour (9 Dec 2026): a variant of the style's one
+   * item — the item in the system (parentId), or the one made first (parent).
+   */
+  variant?: { parentId: string | null; parent: Omit<NewItem, 'variant'> | null; parameterId: string; valueId: string }
 }
 const NEW = 'new:'
 
@@ -1071,8 +1076,10 @@ export async function planImport(
   const madeNew = new Map<string, { item: MasterItem; spec: NewItem; row: number; said: NonNullable<OsRowPlan['newItem']> }>()
   /** The new item as the rest of the check sees an item: its category, unit and style. */
   const keep = (spec: NewItem, cat: Category, unit: Unit, style: (typeof m.styles)[number] | null, row: number, copiedFrom: string | null, tax: string) => {
+    // A garment's new colour (a variant of the style's item, which carries its name) reads with its colour.
+    const label = spec.variant ? `${spec.name} — ${spec.color}` : spec.name
     const item = {
-      id: `${NEW}${spec.key}`, code: spec.name, name: spec.name, type: spec.type, color: spec.color, designNo: spec.designNo, styleId: spec.styleId, decimalPlaces: null,
+      id: `${NEW}${spec.key}`, code: label, name: label, type: spec.type, color: spec.color, designNo: spec.designNo, styleId: spec.styleId, decimalPlaces: null,
       categoryId: spec.categoryId, packType: null, packQty: null,
       category: { name: cat.name, itemGroup: cat.itemGroup, isActive: true, parent: cat.parent },
       uom: { name: unit.name, symbol: unit.symbol, decimalPlaces: unit.decimalPlaces },
@@ -1080,8 +1087,8 @@ export async function planImport(
     } as unknown as MasterItem
     const said = {
       key: spec.key,
-      // A new fabric named with its design and colour, so two of one name read apart on the review.
-      name: shaded(spec),
+      // A new fabric named with its design and colour, so two of one name read apart on the review; a garment's colour likewise.
+      name: spec.variant ? label : shaded(spec),
       category: [cat.parent?.name, cat.name].filter(Boolean).join(' › '),
       unit: unit.symbol,
       type: cat.group ? ITEM_GROUP_LABEL[cat.group] : '',
@@ -1104,11 +1111,32 @@ export async function planImport(
       .slice(0, 5)
       .map((i) => ({ id: i.id, code: i.code, name: shaded(i) }))
 
-  /** A finished garment not made yet in this colour: made like the style's other colours. */
+  // A style's colours, as the parameter its item's variants go by (lib/variants), asked once a style.
+  const styleParamCache = new Map<string, Promise<ParameterWithValues[]>>()
+  const paramsOfStyle = (styleId: string) => {
+    let p = styleParamCache.get(styleId)
+    if (!p) styleParamCache.set(styleId, (p = styleColourParameters(prisma, styleId)))
+    return p
+  }
+
+  /**
+   * A finished garment not made yet in this colour: a variant of the style's
+   * one item (9 Dec 2026, the owner: a finished good is the style, its colours
+   * its variants) — the item there already, or one made first for a style with none.
+   */
   const newGarment = async (style: (typeof m.styles)[number], colourText: string, raw: Raw, row: number, problems: string[]) => {
     const colour = style.colors.find((c) => squash(c) === squash(colourText))
     if (!colour) {
       problems.push(`${style.code} does not come in ${colourText}. Its colours: ${style.colors.join(', ') || 'none yet'} (Masters → Styles).`)
+      return null
+    }
+    // The style's one item (no colour of its own). A style whose garments were made one item
+    // per colour before colours were variants gets one made, as New Item does beside those old items.
+    const styleItem = m.items.find((i) => i.styleId === style.id && !i.parentItemId && !i.color) ?? null
+    const colourParam = (await paramsOfStyle(style.id)).find((p) => p.code === 'COLOUR')
+    const value = colourParam?.values.find((v) => squash(v.name) === squash(colour))
+    if (!colourParam || !value) {
+      problems.push(`${colour} is not in Masters → Parameters → Colour: put ${style.code}'s colours right first (Masters → Styles).`)
       return null
     }
     const key = `style:${style.id}|${squash(colour)}`
@@ -1136,12 +1164,24 @@ export async function planImport(
       problems.push(`${style.code}'s finished items are filed under a category or unit that is switched off: put that right in Items & Products first.`)
       return null
     }
-    const name = `${style.name} — ${colour}`
+    // The style's item's name (its variants carry it), else the style's own for the item made first.
+    const name = styleItem?.name ?? style.name
     const tax = taxOf(key, raw, { hsnCode: t.template.hsnCode, from: t.hsnFrom }, problems)
     if (!tax) return null
+    const base = {
+      name, type: 'FINISHED_GOOD' as const, categoryId: styleItem?.categoryId ?? cat.id, uomId: unit.id,
+      hsnCode: tax.hsnCode, taxRateId: tax.taxRateId, standardRate: t.template.standardRate, styleId: style.id, designNo: null, description: null,
+    }
     const spec: NewItem = {
-      key, name, type: 'FINISHED_GOOD', categoryId: cat.id, uomId: unit.id,
-      hsnCode: tax.hsnCode, taxRateId: tax.taxRateId, standardRate: t.template.standardRate, styleId: style.id, color: colour, designNo: null, description: null,
+      key,
+      ...base,
+      color: colour,
+      variant: {
+        parentId: styleItem?.id ?? null,
+        parent: styleItem ? null : { key: `style:${style.id}`, ...base, color: null },
+        parameterId: colourParam.id,
+        valueId: value.id,
+      },
     }
     return keep(spec, cat, unit, style, row, t.copiedFrom, tax.said)
   }
@@ -1998,9 +2038,7 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
       const itemsMade: Array<{ code: string; name: string }> = []
       const madeId = new Map<string, string>()
       const nextNo = new Map<string, number>()
-      for (const r of rows) {
-        const spec = r.ready!.newItem
-        if (!spec || madeId.has(spec.key)) continue
+      const createWithCode = async (spec: Omit<NewItem, 'variant'>) => {
         const prefix = await itemPrefix(spec.categoryId)
         if (!nextNo.has(prefix)) {
           const taken = await tx.item.findMany({ where: { code: { startsWith: `${prefix}-` } }, select: { code: true } })
@@ -2015,6 +2053,23 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
         })
         madeId.set(spec.key, item.id)
         itemsMade.push({ code: item.code, name: item.name })
+        return item
+      }
+      for (const r of rows) {
+        const spec = r.ready!.newItem
+        if (!spec || madeId.has(spec.key)) continue
+        const { variant, ...plain } = spec
+        if (!variant) {
+          await createWithCode(plain)
+          continue
+        }
+        // A garment's new colour (9 Dec 2026): a variant of the style's one item, made under it as New Item makes it.
+        const parentId = variant.parentId ?? (variant.parent ? (madeId.get(variant.parent.key) ?? (await createWithCode(variant.parent)).id) : null)
+        if (!parentId) throw new AppError(`${spec.name}: the style's item to put ${spec.color} under was not found.`, 409, 'NO_STYLE_ITEM')
+        const out = await makeVariantsIn(tx, parentId, { [variant.parameterId]: [variant.valueId] })
+        const v = out.made[0] ?? out.already[0]
+        madeId.set(spec.key, v.id)
+        itemsMade.push({ code: v.code, name: `${spec.name} — ${spec.color}` })
       }
       for (const r of rows) {
         const d = r.ready!

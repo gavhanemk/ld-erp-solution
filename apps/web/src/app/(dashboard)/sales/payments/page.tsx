@@ -154,11 +154,16 @@ export default function PaymentsReceivedPage() {
     const params = new URLSearchParams(window.location.search)
     const receive = params.get('receive')
     const q = params.get('q')
-    if (params.get('tab') === 'receipts' || q) setTab('receipts')
+    // A dashboard bar: the receipts of its days (?from=&to=).
+    const from = params.get('from')
+    const to = params.get('to')
+    if (params.get('tab') === 'receipts' || q || from || to) setTab('receipts')
     if (q) {
       setSearch(q)
       setDebounced(q)
     }
+    if (from) setFromDate(from)
+    if (to) setToDate(to)
     if (receive && (can('sales', 'create') || can('accounts', 'create'))) {
       setForm({ open: true, customerId: receive, invoiceId: params.get('invoice'), apply: null })
     }

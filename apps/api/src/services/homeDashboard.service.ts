@@ -154,7 +154,8 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
   const prevFrom = istStart(prevFromDay)
   const todayStart = istStart(today)
   const weekEnd = addDays(today, 6)
-  const bucket: Bucket = days <= 31 ? 'day' : days <= 120 ? 'week' : 'month'
+  // A week a bar for a month or a quarter, a day for a week, a month for a year (9 Dec 2026).
+  const bucket: Bucket = days <= 7 ? 'day' : days <= 120 ? 'week' : 'month'
 
   const inPeriod = (d: Date) => d >= from
   const inPrev = (d: Date) => d >= prevFrom && d < from
@@ -186,7 +187,7 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
   /* ═════════════════════════════ SALES ═════════════════════════════ */
   const salesP = access.sales
     ? (async () => {
-        const [orders, byStatus] = await Promise.all([
+        const [orders, byStatus, challans] = await Promise.all([
           prisma.salesOrder.findMany({
             where: { OR: [{ orderDate: { gte: prevFrom } }, { status: { in: [...SO_OPEN] } }] },
             select: {
@@ -195,9 +196,18 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
               status: true,
               taxableAmount: true,
               customer: { select: { id: true, name: true } },
+              lines: { select: { totalQty: true } },
             },
           }),
           prisma.salesOrder.groupBy({ by: ['status'], _count: { _all: true }, _sum: { taxableAmount: true } }),
+          // What went out (9 Dec 2026): challans dispatched or delivered, by when they went.
+          prisma.deliveryChallan.findMany({
+            where: {
+              status: { in: ['DISPATCHED', 'DELIVERED'] },
+              OR: [{ dispatchedAt: { gte: prevFrom } }, { dispatchedAt: null, dcDate: { gte: prevFrom } }],
+            },
+            select: { dcDate: true, dispatchedAt: true, lines: { select: { qty: true, soLine: { select: { unitPrice: true, discount: true } } } } },
+          }),
         ])
         const value = (o: (typeof orders)[number]) => Number(o.taxableAmount)
         const open = orders.filter((o) => (SO_OPEN as readonly string[]).includes(o.status))
@@ -208,8 +218,31 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
         const now = booked.filter((o) => inPeriod(o.orderDate))
         const before = booked.filter((o) => inPrev(o.orderDate))
 
+        const pieces = (o: (typeof orders)[number]) => o.lines.reduce((t, l) => t + Number(l.totalQty), 0)
         series('booked')
-        for (const o of now) add('booked', o.orderDate, value(o))
+        series('bookedPcs')
+        for (const o of now) {
+          add('booked', o.orderDate, value(o))
+          add('bookedPcs', o.orderDate, pieces(o))
+        }
+
+        // Dispatched: each challan line at its order line's rate after discount, before GST, as an order is valued.
+        series('dispatched')
+        series('dispatchedPcs')
+        let outValue = 0
+        let outPieces = 0
+        let outBefore = 0
+        for (const c of challans) {
+          const at = c.dispatchedAt ?? c.dcDate
+          const v = c.lines.reduce((t, l) => t + Number(l.qty) * Number(l.soLine?.unitPrice ?? 0) * (1 - Number(l.soLine?.discount ?? 0) / 100), 0)
+          const pcs = c.lines.reduce((t, l) => t + Number(l.qty), 0)
+          if (inPeriod(at)) {
+            outValue += v
+            outPieces += pcs
+            add('dispatched', at, v)
+            add('dispatchedPcs', at, pcs)
+          } else if (inPrev(at)) outBefore += v
+        }
 
         const customers = new Map<string, { id: string; name: string; value: number; orders: number }>()
         for (const o of now) {
@@ -240,8 +273,11 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
           booked: {
             value: r2(now.reduce((t, o) => t + value(o), 0)),
             orders: now.length,
+            pieces: now.reduce((t, o) => t + pieces(o), 0),
+            previous: r2(before.reduce((t, o) => t + value(o), 0)),
             change: change(now.reduce((t, o) => t + value(o), 0), before.reduce((t, o) => t + value(o), 0)),
           },
+          dispatched: { value: r2(outValue), pieces: outPieces, previous: r2(outBefore), change: change(outValue, outBefore) },
           status: SO_STAGES.map(([status, label]) => ({
             status,
             label,
@@ -406,6 +442,7 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
           ordered: {
             value: sum(now, (r) => r.ordered),
             orders: now.length,
+            previous: sum(before, (r) => r.ordered),
             change: change(sum(now, (r) => r.ordered), sum(before, (r) => r.ordered)),
           },
           received: r2(receivedNow),
@@ -438,7 +475,8 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
               COALESCE(SUM(s."outQty" * COALESCE(s."unitRate", 0)), 0)::float8 AS "outValue",
               COUNT(*)::int AS moves
             FROM ld_erp.stock_ledger s
-            WHERE s."transactionDate" >= ${prevFrom} AND s.ownership = 'OWNED'
+            JOIN ld_erp.items i ON i.id = s."itemId"
+            WHERE s."transactionDate" >= ${prevFrom} AND s.ownership = 'OWNED' AND i.type::text <> 'FIXED_ASSET'
             GROUP BY 1, 2`,
           prisma.materialRequisition.count({ where: { status: 'PENDING', closedAt: null } }),
           prisma.materialRequisition.count({ where: { status: 'APPROVED', closedAt: null, issuedAt: null } }),
@@ -455,10 +493,14 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
           select: { id: true, type: true },
         })
         const typeOf = new Map(types.map((t) => [t.id, t.type as string]))
+        // Fixed assets are not stock (9 Dec 2026, as the books keep them out of closing stock):
+        // they are counted apart, never in the stock value.
+        const assets = owned.filter((r) => typeOf.get(r.itemId) === 'FIXED_ASSET')
+        const stock = owned.filter((r) => typeOf.get(r.itemId) !== 'FIXED_ASSET')
         // A garment still on a process's floor is semi-finished, whatever it will become.
         const floors = new Set((await prisma.warehouse.findMany({ where: { departmentId: { not: null } }, select: { id: true } })).map((w) => w.id))
         const byType = new Map<string, { type: string; label: string; value: number; items: Set<string> }>()
-        for (const r of owned) {
+        for (const r of stock) {
           const own = typeOf.get(r.itemId) ?? 'RAW_MATERIAL'
           const t = own === 'FINISHED_GOOD' && floors.has(r.warehouseId) ? 'SEMI_FINISHED' : own
           const g = byType.get(t) ?? { type: t, label: ITEM_TYPES[t] ?? t, value: 0, items: new Set<string>() }
@@ -539,10 +581,11 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
           },
         )
 
-        const stockValue = owned.reduce((t, r) => t + r.value, 0)
+        const stockValue = stock.reduce((t, r) => t + r.value, 0)
         return {
           stockValue: r2(stockValue),
-          items: new Set(owned.map((r) => r.itemId)).size,
+          items: new Set(stock.map((r) => r.itemId)).size,
+          fixedAssets: { value: r2(assets.reduce((t, r) => t + r.value, 0)), items: new Set(assets.map((r) => r.itemId)).size },
           byType: [...byType.values()]
             .map((g) => ({ type: g.type, label: g.label, value: r2(g.value), items: g.items.size }))
             .sort((a, b) => b.value - a.value),
@@ -663,7 +706,7 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
             .filter((g) => !['DRAFT', 'COMPLETED', 'CLOSED'].includes(g.status))
             .reduce((n, g) => n + g._count._all, 0),
           lateOrders: lateMOs,
-          made: { pieces: madeNow, change: change(madeNow, madeBefore) },
+          made: { pieces: madeNow, previous: madeBefore, change: change(madeNow, madeBefore) },
         }
       })()
     : null
@@ -735,7 +778,7 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
               add(name, d, v)
             } else if (inPrev(d)) before += v
           }
-          return { value: r2(now), change: change(now, before) }
+          return { value: r2(now), previous: r2(before), change: change(now, before) }
         }
 
         const receivable = ageing(owedToUs)

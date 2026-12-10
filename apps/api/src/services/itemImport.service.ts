@@ -8,7 +8,7 @@ import { addDropdowns, addHowToSheet, addTemplateSheet, readSheetRows, type Shee
 import { createItemSchema } from '../schemas/master.schemas'
 import { itemPrefix } from '../lib/masterCode'
 import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory, ITEM_SHADE, itemShadeText } from '../lib/fabric'
-import { makeVariants, openDocumentsOn, parametersOfCategory, variantKeyOf, type ParameterWithValues } from '../lib/variants'
+import { makeVariants, openDocumentsOn, parametersOfCategory, styleColourParameters, variantKeyOf, type ParameterWithValues } from '../lib/variants'
 import { withHsnRates } from '../lib/hsn'
 import { balanceOf, lockedBalanceOf, recordMovement } from './stock.service'
 
@@ -52,7 +52,8 @@ const COLUMNS = [
   { key: 'type', head: 'Item Type *', width: 16, list: 'types' },
   { key: 'category', head: 'Category *', width: 22, list: 'categories' },
   { key: 'subCategory', head: 'Sub Category', width: 22, list: 'subCategories', note: 'Needed when the category has sub-categories.' },
-  { key: 'department', head: 'Department *', width: 18, list: 'departments', note: "Empty takes the sub-category's department." },
+  // Optional, as on the item form (9 Dec 2026); a sheet headed "Department" (before) is still read.
+  { key: 'department', head: 'Process', aka: ['Department'], width: 18, list: 'departments', note: 'Optional. The process that uses the item. Empty leaves it without one.' },
   { key: 'unit', head: 'Unit *', width: 12, list: 'units' },
   { key: 'hsn', head: 'HSN Code', width: 12 },
   { key: 'standardRate', head: 'Standard Rate', width: 14 },
@@ -70,6 +71,8 @@ const COLUMNS = [
   { key: 'color', head: 'Colour', width: 16, note: 'A category set to come in colours (Masters → Item Categories): one of its colours from the Parameter Master, by name or code (Black or BK); each colour is a variant of one item. Otherwise, fabric and thread only: the colour of this item. Empty for anything else.' },
   // Added on 1 Dec 2026, with colour and size variants (lib/variants).
   { key: 'size', head: 'Size', width: 10, note: 'Only for a category set to come in sizes: one of its sizes from the Parameter Master, by name or code (24L). Each colour and size is a variant of one item.' },
+  // Added on 9 Dec 2026: finished goods, one item per style with its colours as variants (as New Item makes them).
+  { key: 'style', head: 'Style', width: 16, list: 'styles', note: "Finished goods only: the style, as in Masters → Styles. With Colour (one of the style's colours), each colour is a variant of the style's one item." },
 ] as const
 
 type Key = (typeof COLUMNS)[number]['key']
@@ -120,7 +123,7 @@ const low = (s: string | undefined | null) => (s ?? '').trim().toLowerCase()
 
 /** The masters a sheet is matched against, loaded once. */
 async function loadMasters() {
-  const [categories, departments, units, stores, items, values] = await Promise.all([
+  const [categories, departments, units, stores, items, values, styles] = await Promise.all([
     prisma.itemCategory.findMany({
       where: { isActive: true },
       select: { id: true, name: true, parentId: true, departmentId: true, itemGroup: true },
@@ -161,8 +164,10 @@ async function loadMasters() {
       where: { parameter: { code: { in: ['COLOUR', 'SIZE'] } } },
       select: { name: true, code: true, parameter: { select: { code: true } } },
     }),
+    // Finished goods (9 Dec 2026): the style a row names, and the colours it comes in.
+    prisma.style.findMany({ where: { isActive: true }, select: { id: true, code: true, name: true, colors: true } }),
   ])
-  return { categories, departments, units, stores, items, values }
+  return { categories, departments, units, stores, items, values, styles }
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -201,10 +206,11 @@ export async function buildTemplate(withItems: boolean): Promise<Buffer> {
         standardRate: it.standardRate != null && Number(it.standardRate) > 0 ? Number(it.standardRate) : '',
         packType: it.packType ? PACK_LABEL[it.packType] : '',
         packQty: it.packQty != null && Number(it.packQty) > 0 ? Number(it.packQty) : '',
-        // A finished good's colour is its style's, already in its name.
+        // A finished good: its style and colour (9 Dec 2026); never a design no. or size.
         designNo: it.styleId ? '' : (it.designNo ?? ''),
-        color: it.styleId ? '' : (it.color ?? ''),
+        color: it.color ?? '',
         size: it.styleId ? '' : (it.size ?? ''),
+        style: it.styleId ? (m.styles.find((st) => st.id === it.styleId)?.code ?? '') : '',
       })
     }
   }
@@ -225,21 +231,22 @@ export async function buildTemplate(withItems: boolean): Promise<Buffer> {
       units: m.units.map((u) => u.name).sort(),
       stores: m.stores.map((s) => s.name).sort(),
       packTypes: PACK_LABELS,
+      styles: m.styles.map((st) => st.code).sort(),
     },
     MAX_ROWS,
   )
 
   addHowToSheet(wb, [
-    'One row per item. Required: Item Name, Item Type, Category, Unit, Department; Sub Category when the category has sub-categories.',
-    'Pick Type, Category, Sub Category, Department, Unit and Store from the dropdowns, so they match what is in the system.',
-    "Department can be left empty: the item then takes its sub-category's department.",
+    'One row per item. Required: Item Name, Item Type, Category, Unit; Sub Category when the category has sub-categories.',
+    'Pick Type, Category, Sub Category, Process, Unit and Store from the dropdowns, so they match what is in the system.',
+    'Process is optional: left empty, the item has no process (as on the New Item form).',
     'A new item gets its code when it is saved. Put a code in Item Code only to point at an item already in the system.',
     'An item already in the system (same code; or same name, Design No., Colour and Size) is not changed. Only its stock is added, and its Sticker Package and Qty per Sticker when the row fills them in.',
     'Colours and sizes: where a category is set to come in them (Masters → Item Categories), give each row one colour and one size from the Parameter Master, by name or code (Black or BK, 24L). Rows with the same Item Name (and Design No.) become one item with a variant for each colour and size: three rows Black 18L, Navy 18L and Navy 24L make one item and three variants.',
     'Stock of an item that comes in colours and sizes goes on the row of each colour and size. A row with no colour or size for it is the item itself, which holds no stock.',
     'Fabric or thread in a category with no colours set up: one row, and one item, for each design and colour, with its Design No. and Colour exactly as they are known (thread: its Colour only). Size only where the category comes in sizes. Leave them empty for anything else.',
     'Several items with one name (Cotton Twill in 1164 Navy and in 1165 Black): fill Design No., Colour and Size, or the Item Code, to say which one a row is for.',
-    'Finished goods are not added here: each is a style in a colour, and this sheet has no Style column. Add them in Masters → Items, or with their stock in Inventory → Opening Stock.',
+    "Finished goods (Item Type Finished Good, Category Finished Goods and its Sub Category): give the Style and one of its colours on each row, Size empty. Rows of one style make the style's one item with each colour a variant, as New Item does; a style that already has its item gets the new colours added to it. Stock goes on each colour's row.",
     'Sticker Package and Qty per Sticker say how an item comes packed: a packet of 50 buttons is Packet and 50. When it comes in, it then gets one sticker a packet.',
     'Stock on hand today: fill Store, Stock Qty and Stock Rate. Empty Stock Rate takes the Standard Rate. Leave all three empty for no stock.',
     'The same item in two stores: two rows with the same name, Design No., Colour and Size, one per store.',
@@ -279,7 +286,7 @@ const EXPORT_COLUMNS: SheetColumn[] = [
   { key: 'reorderLevel', head: 'Reorder Level', width: 14 },
   { key: 'minStock', head: 'Minimum Stock', width: 14 },
   { key: 'maxStock', head: 'Maximum Stock', width: 14 },
-  { key: 'department', head: 'Department', width: 18 },
+  { key: 'department', head: 'Process', width: 18 },
   { key: 'active', head: 'Active', width: 8 },
 ]
 
@@ -484,6 +491,17 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
   const byCode = new Map(m.items.map((i) => [low(i.code), i]))
   const byId = new Map(m.items.map((i) => [i.id, i]))
   const catById = new Map(m.categories.map((c) => [c.id, c]))
+  // Finished goods (9 Dec 2026): a style by its code, else its name.
+  const styleByKey = new Map<string, (typeof m.styles)[number]>()
+  for (const st of m.styles) styleByKey.set(low(st.name), st)
+  for (const st of m.styles) styleByKey.set(low(st.code), st)
+  // A style's colours, as the parameter its item's variants go by (lib/variants), asked once a style.
+  const styleParamCache = new Map<string, Promise<ParameterWithValues[]>>()
+  const paramsOfStyle = (styleId: string) => {
+    let p = styleParamCache.get(styleId)
+    if (!p) styleParamCache.set(styleId, (p = styleColourParameters(prisma, styleId)))
+    return p
+  }
   // An item is its name together with its design no., colour and size:
   // several fabric items share a name (lib/fabric), and so do a parent's
   // variants (lib/variants). A finished good's colour is its style's, so it
@@ -663,6 +681,33 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
     return p
   }
 
+  /**
+   * The style's one finished item (9 Dec 2026): set up by a row above, or in
+   * the system with its colours as variants. None when the style has no item
+   * yet, or only items made one per colour before colours were variants.
+   */
+  const fgParentFor = async (style: (typeof m.styles)[number]): Promise<ParentOf | null> => {
+    const known = parents.get(`style:${style.id}`)
+    if (known) return known
+    const it = m.items.find((i) => i.styleId === style.id && !i.parentItemId && i._count.variants > 0)
+    if (!it) return null
+    const params = await paramsOfStyle(style.id)
+    const p: ParentOf = {
+      key: `id:${it.id}`,
+      id: it.id,
+      code: it.code,
+      name: it.name,
+      categoryName: style.code,
+      params,
+      used: params.filter((x) => x.code === 'COLOUR').map(({ id, code, name }) => ({ id, code, name })),
+      places: qtyPlaces(it),
+      standardRate: it.standardRate != null ? Number(it.standardRate) : undefined,
+    }
+    if (!it.isActive) p.refused = `${it.code} is switched off. Switch it on in Masters → Items to add its colours.`
+    parents.set(`style:${style.id}`, p)
+    return p
+  }
+
   // The first row naming an item defines it; later rows naming the same item
   // (name, design no., colour and size) only add stock in another store.
   const seen = new Map<string, Resolved>()
@@ -763,6 +808,26 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
     if (raw.code && !existing) problems.push(`No item with code ${raw.code} in the system. Leave Item Code empty for a new item.`)
     // A colour or size of a parent, already in the system or set up by a row above.
     let under: ParentOf | null = null
+    // A finished good (9 Dec 2026): the style named, and the row's colour a variant of its one item —
+    // the item in the system, one a row above sets up, or (fgNew) one this row sets up.
+    const style = raw.style ? styleByKey.get(low(raw.style)) : undefined
+    if (raw.style && !style) problems.push(`No style "${raw.style}" in Masters → Styles.`)
+    let fgNew: (typeof m.styles)[number] | undefined
+    if (style && !existing) {
+      plan.styleId = style.id
+      if (size) problems.push("Size is not given for a finished good: its sizes are counted size by size on orders, not as items. Clear the Size.")
+      if (!color) problems.push(`Give the Colour: one of ${style.code}'s colours (${style.colors.join(', ') || 'none yet'}).`)
+      else {
+        under = await fgParentFor(style)
+        if (!under) {
+          // A colour made one item per colour before colours were variants keeps its own item;
+          // another colour makes the style's one item, as New Item does beside those old items.
+          const old = m.items.find((i) => i.styleId === style.id && !i.parentItemId && low(i.color) === low(colorName ?? color))
+          if (old) existing = old
+          else fgNew = style
+        }
+      }
+    }
     // A parent's own code with a colour or size: that colour or size of it.
     if (existing && (color || size) && !existing.parentItemId && !existing.styleId && !existing.color && !existing.size) {
       const p = await parentFor(itemKeyOf(existing), existing)
@@ -773,7 +838,7 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
     }
     let first: Resolved | undefined
     let unsure = false
-    if (!existing && !under && name) {
+    if (!existing && !under && name && !style) {
       // As typed, and with a colour or size typed as its code read as its name.
       const keys = [...new Set([keyOf(name, designNo, color, size), res.itemKey])]
       existing = keys.map((k) => byKey.get(k)).find(Boolean)
@@ -800,7 +865,7 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
         }
       }
     }
-    if (!name && !existing && !under) problems.push('Item Name is empty.')
+    if (!name && !existing && !under && !fgNew && !style) problems.push('Item Name is empty.')
 
     // Under a parent: the colour and size as its values, and the variant they
     // make — already in the system, on a row above, or new.
@@ -876,12 +941,19 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
         places = under.places
         standard = res.variant?.own?.standardRate ?? under.standardRate
       }
-    } else if (name && !unsure) {
+    } else if ((fgNew || (name && !style)) && !unsure) {
       // A new item: every field that has to match a master is looked up.
       plan.item = 'new'
-      const type = TYPES[low(raw.type)] ?? (Object.values(TYPES).includes((raw.type ?? '').toUpperCase()) ? (raw.type ?? '').toUpperCase() : undefined)
-      if (!raw.type) problems.push('Item Type is empty.')
+      // A finished good's item is named after its style when the row gives no name.
+      const itemName = fgNew ? name || fgNew.name : name
+      plan.name = itemName
+      const type =
+        TYPES[low(raw.type)] ??
+        (Object.values(TYPES).includes((raw.type ?? '').toUpperCase()) ? (raw.type ?? '').toUpperCase() : undefined) ??
+        (fgNew && !raw.type ? 'FINISHED_GOOD' : undefined)
+      if (!raw.type && !fgNew) problems.push('Item Type is empty.')
       else if (!type) problems.push(`Item Type "${raw.type}" is not one of: ${TYPE_LABELS.join(', ')}.`)
+      else if (fgNew && type !== 'FINISHED_GOOD') problems.push('A row with a Style is a finished good: set Item Type to Finished Good, or clear the Style.')
 
       const main = mains.get(low(raw.category))
       let categoryId: string | undefined
@@ -902,13 +974,9 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
         }
       }
 
-      // Empty takes the category's own department, as the item form does.
-      const fromCategory = categoryId
-        ? m.departments.find((x) => x.id === m.categories.find((c) => c.id === categoryId)?.departmentId)
-        : undefined
-      const d = raw.department ? dept.get(low(raw.department)) : fromCategory
-      if (!raw.department && !d) problems.push('Department is empty, and the category has none to take.')
-      else if (!d) problems.push(`No department "${raw.department}".`)
+      // Process (9 Dec 2026, the owner): optional, as on the item form; empty leaves the item without one.
+      const d = raw.department ? dept.get(low(raw.department)) : undefined
+      if (raw.department && !d) problems.push(`No process "${raw.department}" in Routing Masters.`)
 
       const u = unit.get(low(raw.unit))
       if (!raw.unit) problems.push('Unit is empty.')
@@ -924,15 +992,13 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
       const notFinished = type !== 'FINISHED_GOOD'
       const fabric = notFinished && isFabricCategory(cat)
       const thread = notFinished && !fabric && isThreadCategory(cat)
-      // A finished good is a style in a colour, and the sheet has no Style column.
-      if (type === 'FINISHED_GOOD') {
-        problems.push(
-          "A finished good can't be added from this sheet: each one is a style in a colour, and the sheet has no Style column. Add it in Masters → Items, or with its stock in Inventory → Opening Stock.",
-        )
+      // A finished good is its style, its colours its variants (9 Dec 2026): the Style column says which.
+      if (type === 'FINISHED_GOOD' && !fgNew) {
+        problems.push('A finished good needs its Style: fill the Style column with the style, and Colour with one of its colours.')
       }
       // A category set to come in colours or sizes (lib/variants): a row giving
       // one is a variant, and the item it names their parent.
-      const params = filed && notFinished ? await paramsOf(filed.id) : []
+      const params = fgNew ? await paramsOfStyle(fgNew.id) : filed && notFinished ? await paramsOf(filed.id) : []
       const asVariant = byParams(params, color, size)
       if (filed && designNo && !fabric) {
         problems.push('Design No. is for fabric. File the item under a Fabric category, or clear the Design No.')
@@ -944,7 +1010,7 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
       }
       if (filed && notFinished && size && !asVariant) problems.push(keptWithoutSizes(filed.name))
       const valueProblems = problems.length
-      const picks = filed && asVariant ? pickValues(params, filed.name, color, size, problems) : null
+      const picks = filed && asVariant ? pickValues(params, fgNew ? fgNew.code : filed.name, color, size, problems) : null
       // Only a colour and size all found make a variant.
       const values = picks && problems.length === valueProblems ? picks : null
 
@@ -959,14 +1025,16 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
       }
 
       let makeParent: (Record<string, unknown> & { categoryId: string }) | undefined
-      if (type && notFinished && categoryId && d && u && !Object.values(numbers).some(Number.isNaN)) {
+      if (type && (notFinished || fgNew) && categoryId && (d || !raw.department) && u && !Object.values(numbers).some(Number.isNaN)) {
         // A parent holds no stock, so its stock levels are its variants' own.
         const kept = asVariant ? { standardRate: numbers.standardRate } : numbers
         const candidate = {
-          name,
+          name: itemName,
           type,
           categoryId,
-          departmentId: d.id,
+          // A finished good's one item is its style's; its colours are its variants.
+          ...(fgNew ? { styleId: fgNew.id } : {}),
+          departmentId: d?.id ?? null,
           uomId: u.id,
           hsnCode: raw.hsn ? raw.hsn.replace(/\s+/g, '') : undefined,
           description: raw.description || undefined,
@@ -984,12 +1052,13 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
 
       if (filed && values?.length) {
         // The first row of a new parent: the parent is set up from it, and
-        // this row is its first variant. Later rows naming it go under it.
-        const pk = keyOf(name, designNo, null, null)
+        // this row is its first variant. Later rows naming it go under it —
+        // a finished good's by its style (9 Dec 2026).
+        const pk = fgNew ? `style:${fgNew.id}` : keyOf(name, designNo, null, null)
         const parent: ParentOf = {
           key: pk,
-          name,
-          categoryName: filed.name,
+          name: itemName,
+          categoryName: fgNew ? fgNew.code : filed.name,
           params,
           used: null,
           places: qtyPlaces({ uom: u ?? null }),
@@ -1010,7 +1079,7 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
           itemKey: pk,
         }
         seen.set(pk, stub)
-        seenByName.set(low(name), [...(seenByName.get(low(name)) ?? []), stub])
+        seenByName.set(low(itemName), [...(seenByName.get(low(itemName)) ?? []), stub])
       } else if (!asVariant) {
         places = u ? qtyPlaces({ uom: u }) : undefined
         standard = res.create?.standardRate as number | undefined
