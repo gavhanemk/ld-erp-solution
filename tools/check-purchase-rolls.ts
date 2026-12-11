@@ -64,8 +64,24 @@ async function setup() {
     },
     select: { id: true, name: true },
   })
-  const untrackedItem = untracked.find((i) => i.name.startsWith('ZZTEST')) ?? untracked[0]
-  if (!untrackedItem) throw new Error('The test copy needs an item whose category does not track packages.')
+  let untrackedItem: { id: string; name: string } | undefined = untracked.find((i) => i.name.startsWith('ZZTEST'))
+  if (!untrackedItem) {
+    // None of its own left (the test data is cleaned up after each run): make one, never borrow a real item.
+    // A sub-category off "Track by package" on its whole chain: raw materials first, else finished goods.
+    const cats = await prisma.itemCategory.findMany({
+      where: { isActive: true, trackPackages: false, parentId: { not: null }, itemGroup: { in: ['RAW_MATERIALS', 'FINISHED_GOODS'] }, parent: { trackPackages: false } },
+      select: { id: true, itemGroup: true },
+    })
+    const cat = cats.find((c) => c.itemGroup === 'RAW_MATERIALS') ?? cats[0]
+    const pcs = units.find((u) => u.symbol === 'pcs')
+    if (!cat || !pcs) throw new Error('The test copy needs a category that does not track packages.')
+    // Straight into the test copy (main() refuses any other): a finished good would otherwise need a
+    // style, which this check does not care about. Named ZZTEST, so the run's clean-up takes it away.
+    untrackedItem = await prisma.item.create({
+      data: { code: `ZZT-UNTR-${stamp}`, name: `ZZTEST Untracked ${stamp}`, type: cat.itemGroup === 'FINISHED_GOODS' ? 'FINISHED_GOOD' : 'RAW_MATERIAL', categoryId: cat.id, uomId: pcs.id },
+      select: { id: true, name: true },
+    })
+  }
   const stores = (await call('GET', '/masters/warehouses?limit=100')).body.data as Array<{ id: string; name: string; isActive?: boolean; purpose?: string | null; departmentId?: string | null; kind?: string | null }>
   const store = stores.find((w) => w.name === 'Store')!
   const other = stores.find((w) => w.id !== store.id && w.isActive !== false && w.purpose !== 'SAMPLING' && !w.departmentId && (w.kind ?? 'GENERAL') === 'GENERAL')
