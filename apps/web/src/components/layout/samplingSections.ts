@@ -60,6 +60,10 @@ export const SAMPLING_SECTIONS: SamplingSection[] = [
 /** The tab shown only to those who see what samples cost (sampling approve, or accounts view). */
 export const COST_SHEETS_HREF = '/sampling/costs'
 
+/** Every sampling tab a person may be offered elsewhere (Ctrl+K): none while Sampling is switched off. */
+export const samplingScreens = (enabled: boolean, seesCosts: boolean) =>
+  enabled ? SAMPLING_SECTIONS.flatMap((s) => s.tabs.filter((t) => t.href !== COST_SHEETS_HREF || seesCosts)) : []
+
 /** The section a page belongs to, if any. */
 export const samplingSectionOf = (pathname: string) =>
   SAMPLING_SECTIONS.find((s) => s.tabs.some((t) => onPage(pathname, t.href)))

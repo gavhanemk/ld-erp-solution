@@ -189,7 +189,8 @@ export const sampleInclude = {
  */
 export async function sampleIdOf(tx: Tx, ref: string): Promise<string> {
   const row = await tx.sampleRequest.findFirst({
-    where: { OR: [{ id: ref }, { number: ref }] },
+    // A number opens however it is typed: smp-2627-0001 is SMP-2627-0001.
+    where: { OR: [{ id: ref }, { number: { equals: ref, mode: 'insensitive' } }] },
     select: { id: true },
   })
   if (!row) throw new AppError('Sample request not found', 404, 'NOT_FOUND')

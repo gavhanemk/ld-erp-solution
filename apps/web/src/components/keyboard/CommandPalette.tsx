@@ -8,7 +8,7 @@ import { keyLabel, topDialog, useDialogFocus } from '@/lib/keys'
 import { useEscape } from '@/lib/useEscape'
 import { navItems } from '@/components/layout/Sidebar'
 import { INVENTORY_SECTIONS } from '@/components/layout/inventorySections'
-import { SAMPLING_SECTIONS } from '@/components/layout/samplingSections'
+import { samplingScreens } from '@/components/layout/samplingSections'
 import { press, queueAfterMove } from './KeyboardLayer'
 
 /*
@@ -42,7 +42,7 @@ interface Hit {
 function moduleOf(href: string): string | null {
   if (href.startsWith('/masters/routings')) return 'production'
   const top = href.split('/')[1]
-  return ['sales', 'purchase', 'inventory', 'production', 'masters', 'accounts', 'hr'].includes(top) ? top : null
+  return ['sales', 'purchase', 'inventory', 'production', 'masters', 'accounts', 'hr', 'sampling'].includes(top) ? top : null
 }
 
 /** Short names people type for documents. */
@@ -127,9 +127,11 @@ function screens(): Array<{ label: string; href: string }> {
     }
   }
   for (const s of INVENTORY_SECTIONS) for (const t of s.tabs) out.push({ label: `Inventory › ${t.label}`, href: t.href })
-  // Every tab of the sampling sections built so far, by its own name.
-  for (const s of SAMPLING_SECTIONS)
-    if (!s.planned) for (const t of s.tabs) out.push({ label: `Sampling › ${t.label}`, href: t.href })
+  // Every sampling tab, by its own name: none while Sampling is switched off,
+  // and Cost Sheets only for those who see what samples cost (as its tab bar).
+  const samplingOn = process.env.NEXT_PUBLIC_SAMPLING_ENABLED === 'true'
+  for (const t of samplingScreens(samplingOn, can('sampling', 'approve') || can('accounts', 'view')))
+    out.push({ label: `Sampling › ${t.label}`, href: t.href })
   for (const s of SETTINGS) out.push({ label: `Settings › ${s.label}`, href: s.href })
   return out.filter((s) => {
     const m = moduleOf(s.href)

@@ -5,17 +5,11 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
 import { navItems } from './Sidebar'
+import { wordsOf } from './trailWords'
 
 type Crumb = { label: string; href?: string }
 
 const under = (pathname: string, href: string) => pathname === href || pathname.startsWith(href + '/')
-
-/** "opening-stock" → "Opening stock"; an id → "Details". */
-function wordsOf(segment: string): string {
-  if (/^[a-z0-9]{20,}$/i.test(segment) || /^\d+$/.test(segment)) return 'Details'
-  const s = decodeURIComponent(segment).replace(/[-_]+/g, ' ')
-  return s.charAt(0).toUpperCase() + s.slice(1)
-}
 
 /**
  * Where a page sits, from the sidebar's own menu, so it never goes out of

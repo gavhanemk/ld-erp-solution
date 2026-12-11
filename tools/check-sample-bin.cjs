@@ -82,6 +82,12 @@ async function main() {
   check('a request never released can be deleted: nothing greys Delete on its row', () => {
     assert.equal(fresh.deleteBlock, null)
   })
+  // Its page address takes the number however it is typed: smp-2627-0001 opens SMP-2627-0001.
+  const typedSmall = await call('GET', `/sampling/${a.number.toLowerCase()}`)
+  check('a request opens by its number in small letters too', () => {
+    assert.equal(typedSmall.status, 200, JSON.stringify(typedSmall.body))
+    assert.equal(typedSmall.body.data.id, a.id)
+  })
   const refused = await call('DELETE', `/sampling/${a.id}`, null, NO_APPROVE)
   check('deleting needs the sampling approve right, as cancelling does', () => {
     assert.equal(refused.status, 403)

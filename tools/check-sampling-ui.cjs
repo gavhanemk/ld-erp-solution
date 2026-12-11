@@ -2557,6 +2557,23 @@ check('sampling hrefs are unique and under /sampling/', () => {
   assert.ok(all.every((h) => h.startsWith('/sampling/')))
   assert.equal(sections.samplingSectionOf('/samplingx'), undefined)
 })
+check('Ctrl+K offers sampling screens only with Sampling on, and Cost Sheets only to those who see costs', () => {
+  assert.deepEqual(sections.samplingScreens(false, true), [])
+  const hrefs = (list) => list.map((t) => t.href)
+  assert.ok(!hrefs(sections.samplingScreens(true, false)).includes(sections.COST_SHEETS_HREF))
+  assert.ok(hrefs(sections.samplingScreens(true, false)).includes('/sampling/requests'))
+  assert.ok(hrefs(sections.samplingScreens(true, true)).includes(sections.COST_SHEETS_HREF))
+})
+// The page trail names the last step of an address in words, but keeps a document number as written.
+const { wordsOf } = require('../apps/web/src/components/layout/trailWords.ts')
+check('the page trail keeps a sample number as written', () => {
+  assert.equal(wordsOf('SMP-2627-0001'), 'SMP-2627-0001')
+  assert.equal(wordsOf('PO-2627-0012'), 'PO-2627-0012')
+  assert.equal(wordsOf('opening-stock'), 'Opening stock')
+  assert.equal(wordsOf('in-progress'), 'In progress')
+  assert.equal(wordsOf('cmxiju73e000613uc7kymdfix'), 'Details')
+  assert.equal(wordsOf('42'), 'Details')
+})
 check('a sample has its own address, step and round optional', () => {
   assert.equal(flow.sampleHref('SMP-2627-0001'), '/sampling/requests/SMP-2627-0001')
   assert.equal(flow.sampleHref('SMP-2627-0001', { step: 'Buyer review' }), '/sampling/requests/SMP-2627-0001?step=Buyer+review')
