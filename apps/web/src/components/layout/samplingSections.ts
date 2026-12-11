@@ -38,7 +38,6 @@ export const SAMPLING_SECTIONS: SamplingSection[] = [
   },
   {
     label: 'Making & QC',
-    planned: true,
     tabs: [
       { label: 'On the Floor', href: '/sampling/floor' },
       { label: 'Job Work Challans', href: '/sampling/job-work' },

@@ -2652,4 +2652,44 @@ check('leftovers are closed out once the request is settled, the page and the li
   assert.equal(flow.closeOutBlocker(req({})) !== '', true)
   assert.equal(flow.closeOutBlocker(req({ cancelledAt: '2026-12-01' })), '')
 })
+// Phase 3 (Making & QC tabs), 11 Dec 2026: where a round stands on the floor, one rule for page and lists.
+check('a round on the floor says its step, what it waits for, and who holds its pieces', () => {
+  const { floorStanding } = require('../packages/shared/src/sampleMaking.ts')
+  const stage = (id, sequence, name, over = {}) => ({
+    id, sequence, name, execution: 'IN_HOUSE', departmentId: null, wholeStep: true, doneQty: null, rejectedQty: null, completedAt: null, ...over,
+  })
+  const base = {
+    specification: { colours: [{ colour: 'White', sizes: [{ sizeId: 'm', qty: 2 }] }] },
+    stages: [stage('s1', 1, 'Cutting'), stage('s2', 2, 'Embroidery', { execution: 'OUTSOURCED' })],
+    works: [],
+    transfers: [],
+    jobWorks: [],
+    materials: [{ plannedQty: '5', issuedQty: '0', returnedQty: '0', waivedAt: null }],
+  }
+  const waiting = floorStanding(base)
+  assert.deepEqual(
+    [waiting.steps, waiting.done, waiting.current, waiting.started, waiting.complete, waiting.waitingForMaterial, waiting.pieces],
+    [2, 0, 'Cutting', false, false, true, 2]
+  )
+  // Issued in full (or waived): ready to start, no longer waiting.
+  assert.equal(floorStanding({ ...base, materials: [{ plannedQty: '5', issuedQty: '5', returnedQty: '0', waivedAt: null }] }).waitingForMaterial, false)
+  assert.equal(floorStanding({ ...base, materials: [{ plannedQty: '5', issuedQty: '0', returnedQty: '0', waivedAt: '2026-12-01' }] }).waitingForMaterial, false)
+  // Cut, and with the embroiderer.
+  const out = floorStanding({
+    ...base,
+    stages: [stage('s1', 1, 'Cutting', { doneQty: 2, rejectedQty: 0, completedAt: '2026-12-01' }), base.stages[1]],
+    jobWorks: [
+      { id: 'j1', stageId: 's2', cells: [{ colour: 'White', sizeId: 'm', qty: 2 }], cancelledAt: null, returns: [], vendor: { name: 'Example Embroidery' } },
+      { id: 'j0', stageId: 's2', cells: [{ colour: 'White', sizeId: 'm', qty: 2 }], cancelledAt: '2026-12-01', returns: [], vendor: { name: 'Cancelled Unit' } },
+    ],
+  })
+  assert.deepEqual([out.done, out.current, out.started, out.complete], [1, 'Embroidery', true, false])
+  assert.deepEqual(out.units, ['Example Embroidery'])
+  // Every step done: making is complete, nothing current.
+  const done = floorStanding({
+    ...base,
+    stages: base.stages.map((s) => ({ ...s, doneQty: 2, rejectedQty: 0, completedAt: '2026-12-01' })),
+  })
+  assert.deepEqual([done.done, done.current, done.complete, done.waitingForMaterial], [2, null, true, false])
+})
 console.log(`${passed} Sampling UI workflow checks passed.`)

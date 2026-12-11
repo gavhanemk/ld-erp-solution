@@ -40,6 +40,8 @@ export function SamplingList<T>(props: {
   empty: string
   /** What a row is, for the count under the table: ["line", "lines"]. */
   noun: [string, string]
+  /** Beside Open: a print of the row's own paper, say. */
+  extra?: (row: T) => React.ReactNode
 }) {
   return (
     <Suspense fallback={null}>
@@ -59,6 +61,7 @@ function List<T>({
   searchHint,
   empty,
   noun,
+  extra,
 }: Parameters<typeof SamplingList<T>>[0]) {
   const router = useRouter()
   const pathname = usePathname()
@@ -169,7 +172,7 @@ function List<T>({
                     {c.label}
                   </th>
                 ))}
-                <th className="border-border bg-secondary sticky right-0 z-10 border-l" style={{ width: 84 }}>
+                <th className="border-border bg-secondary sticky right-0 z-10 border-l" style={{ width: extra ? 160 : 84 }}>
                   <span className="sr-only">Open</span>
                 </th>
               </tr>
@@ -183,14 +186,17 @@ function List<T>({
                     </td>
                   ))}
                   <td className="border-border bg-card sticky right-0 z-10 whitespace-nowrap border-l text-right">
-                    <Link
-                      className="btn-secondary h-8 px-3 text-xs"
-                      data-row-open
-                      href={openHref(row)}
-                      onClick={rememberReturn}
-                    >
-                      Open
-                    </Link>
+                    <div className="flex items-center justify-end gap-1.5">
+                      {extra?.(row)}
+                      <Link
+                        className="btn-secondary h-8 px-3 text-xs"
+                        data-row-open
+                        href={openHref(row)}
+                        onClick={rememberReturn}
+                      >
+                        Open
+                      </Link>
+                    </div>
                   </td>
                 </tr>
               ))}

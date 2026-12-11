@@ -1,9 +1,31 @@
 import type { Prisma } from '@prisma/client'
-import { closeOutSettled, type SampleNeed } from '@ld-erp/shared'
+import {
+  closeOutSettled,
+  floorStanding,
+  jobOutstanding,
+  type FloorStanding,
+  type SampleNeed,
+  type SampleSpecification,
+} from '@ld-erp/shared'
 import { requestPools } from './samplePool.service'
 import { sampleNeeds } from './sampleSourcing.service'
 
 type Tx = Prisma.TransactionClient
+
+/** A request found by its number, title, buyer's style, buyer or our style code. */
+function requestSearch(q: string): Prisma.SampleRequestWhereInput {
+  if (!q) return {}
+  const like = { contains: q, mode: 'insensitive' as const }
+  return {
+    OR: [
+      { number: like },
+      { title: like },
+      { buyerStyleRef: like },
+      { customer: { name: like } },
+      { style: { code: like } },
+    ],
+  }
+}
 
 /**
  * The lists behind Sampling's Materials tabs (11 Dec 2026): one list across
@@ -48,24 +70,12 @@ export interface SampleHolding {
  * waits to be closed out. Cancelled requests stay here: their leftovers do.
  */
 export async function sampleHoldings(tx: Tx, f: { q?: string; leftovers?: boolean } = {}): Promise<SampleHolding[]> {
-  const q = f.q?.trim() ?? ''
-  const like = { contains: q, mode: 'insensitive' as const }
   const requests = await tx.sampleRequest.findMany({
     where: {
       deletedAt: null,
       // Only a released round can have bought or issued anything.
       rounds: { some: { releasedAt: { not: null } } },
-      ...(q
-        ? {
-            OR: [
-              { number: like },
-              { title: like },
-              { buyerStyleRef: like },
-              { customer: { name: like } },
-              { style: { code: like } },
-            ],
-          }
-        : {}),
+      ...requestSearch(f.q?.trim() ?? ''),
     },
     select: {
       id: true,
@@ -114,4 +124,183 @@ export async function sampleHoldings(tx: Tx, f: { q?: string; leftovers?: boolea
       }
     })
     .filter((h) => !f.leftovers || h.settled)
+}
+
+/** A round on the floor: its request, and where it stands (floorStanding, as the sample page reads it). */
+export interface FloorRow {
+  requestId: string
+  number: string
+  title: string
+  buyer: string | null
+  requiredAt: Date | null
+  revision: number
+  state: string
+  standing: FloorStanding
+}
+
+/**
+ * On the Floor: the latest round of every open request that is released and
+ * not through QC yet (being made, or failed QC). With `qc`, QC Due: those
+ * whose making is complete, and failed rounds to inspect again.
+ */
+export async function floorRounds(tx: Tx, f: { q?: string; qc?: boolean } = {}): Promise<FloorRow[]> {
+  const requests = await tx.sampleRequest.findMany({
+    where: {
+      deletedAt: null,
+      cancelledAt: null,
+      // The request carries its latest round's state (sampling.service event()).
+      state: { in: ['RELEASED', 'QC_FAILED'] },
+      ...requestSearch(f.q?.trim() ?? ''),
+    },
+    select: {
+      id: true,
+      number: true,
+      title: true,
+      requiredAt: true,
+      customer: { select: { name: true } },
+      rounds: {
+        orderBy: { revision: 'desc' },
+        take: 1,
+        select: {
+          revision: true,
+          state: true,
+          specification: true,
+          stages: {
+            orderBy: { sequence: 'asc' },
+            select: {
+              id: true,
+              sequence: true,
+              name: true,
+              execution: true,
+              departmentId: true,
+              wholeStep: true,
+              doneQty: true,
+              rejectedQty: true,
+              completedAt: true,
+            },
+          },
+          works: { select: { id: true, stageId: true, cells: true, undoneAt: true } },
+          transfers: {
+            select: { id: true, fromStageId: true, toStageId: true, cells: true, receivedCells: true, undoneAt: true },
+          },
+          jobWorks: {
+            select: {
+              id: true,
+              stageId: true,
+              cells: true,
+              cancelledAt: true,
+              vendor: { select: { name: true } },
+              returns: { select: { id: true, cells: true, undoneAt: true } },
+            },
+          },
+          materials: { select: { plannedQty: true, issuedQty: true, returnedQty: true, waivedAt: true } },
+        },
+      },
+    },
+    orderBy: { number: 'asc' },
+  })
+  return requests
+    .filter((r) => r.rounds[0])
+    .map((r): FloorRow => {
+      const round = r.rounds[0]
+      return {
+        requestId: r.id,
+        number: r.number,
+        title: r.title,
+        buyer: r.customer?.name ?? null,
+        requiredAt: r.requiredAt,
+        revision: round.revision,
+        state: round.state,
+        standing: floorStanding({
+          ...round,
+          specification: round.specification as unknown as Pick<SampleSpecification, 'colours'>,
+        }),
+      }
+    })
+    .filter((r) => !f.qc || r.state === 'QC_FAILED' || (r.state === 'RELEASED' && r.standing.complete))
+}
+
+/** One sample job-work challan (the JW series), with what is still out on it. */
+export interface JobWorkRow {
+  id: string
+  number: string
+  sentOn: Date
+  expectedBack: Date | null
+  unit: string
+  stage: string
+  requestId: string
+  requestNumber: string
+  title: string
+  buyer: string | null
+  revision: number
+  requestCancelled: boolean
+  sent: number
+  back: number
+  out: number
+  /** Cancelled; open while pieces are still out; closed once all are back. */
+  status: 'OPEN' | 'CLOSED' | 'CANCELLED'
+}
+
+/**
+ * Job Work Challans: every sample challan to an outside unit, newest first,
+ * found by its own number or its request's. Cancelled requests' challans stay:
+ * they are records.
+ */
+export async function jobWorkList(tx: Tx, q = ''): Promise<JobWorkRow[]> {
+  const term = q.trim()
+  const jobs = await tx.sampleJobWork.findMany({
+    where: {
+      round: { request: { deletedAt: null } },
+      ...(term
+        ? {
+            OR: [
+              { number: { contains: term, mode: 'insensitive' as const } },
+              { vendor: { name: { contains: term, mode: 'insensitive' as const } } },
+              { round: { request: requestSearch(term) } },
+            ],
+          }
+        : {}),
+    },
+    select: {
+      id: true,
+      number: true,
+      sentOn: true,
+      expectedBack: true,
+      cancelledAt: true,
+      cells: true,
+      vendor: { select: { name: true } },
+      stage: { select: { name: true } },
+      returns: { select: { id: true, cells: true, undoneAt: true } },
+      round: {
+        select: {
+          revision: true,
+          request: { select: { id: true, number: true, title: true, cancelledAt: true, customer: { select: { name: true } } } },
+        },
+      },
+    },
+    orderBy: [{ sentOn: 'desc' }, { number: 'desc' }],
+  })
+  return jobs.map((j): JobWorkRow => {
+    const cells = jobOutstanding(j)
+    const sum = (k: 'sent' | 'back' | 'out') => cells.reduce((t, c) => t + c[k], 0)
+    const out = sum('out')
+    return {
+      id: j.id,
+      number: j.number,
+      sentOn: j.sentOn,
+      expectedBack: j.expectedBack,
+      unit: j.vendor.name,
+      stage: j.stage.name,
+      requestId: j.round.request.id,
+      requestNumber: j.round.request.number,
+      title: j.round.request.title,
+      buyer: j.round.request.customer?.name ?? null,
+      revision: j.round.revision,
+      requestCancelled: !!j.round.request.cancelledAt,
+      sent: sum('sent'),
+      back: sum('back'),
+      out,
+      status: j.cancelledAt ? 'CANCELLED' : out > 0 ? 'OPEN' : 'CLOSED',
+    }
+  })
 }

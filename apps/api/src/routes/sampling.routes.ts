@@ -40,7 +40,7 @@ import {
   type SampleAfterCommit,
 } from '../services/sampling.service'
 import { costSheetOf } from '../services/sampleCost.service'
-import { materialNeeds, sampleHoldings } from '../services/sampleLists.service'
+import { floorRounds, jobWorkList, materialNeeds, sampleHoldings } from '../services/sampleLists.service'
 import {
   DELETE_ONLY_DRAFTS,
   binSample,
@@ -696,6 +696,15 @@ const listQuery = z.object({ q: z.string().trim().max(100).default('') })
 router.get('/material-needs', async (req, res) => {
   const { q } = listQuery.parse(req.query)
   res.json({ success: true, data: await prisma.$transaction((tx) => materialNeeds(tx, q), T) })
+})
+// The Making & QC tabs: On the Floor (QC Due with ?qc=true) and Job Work Challans.
+router.get('/floor', async (req, res) => {
+  const { q, qc } = listQuery.extend({ qc: z.enum(['true', 'false']).optional() }).parse(req.query)
+  res.json({ success: true, data: await prisma.$transaction((tx) => floorRounds(tx, { q, qc: qc === 'true' }), T) })
+})
+router.get('/job-work', async (req, res) => {
+  const { q } = listQuery.parse(req.query)
+  res.json({ success: true, data: await prisma.$transaction((tx) => jobWorkList(tx, q), T) })
 })
 router.get('/holdings', async (req, res) => {
   const { q, leftovers } = listQuery.extend({ leftovers: z.enum(['true', 'false']).optional() }).parse(req.query)

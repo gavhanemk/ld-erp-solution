@@ -10,6 +10,7 @@ import {
   type SampleDecisionResult,
   type SampleDispatchMode,
   closeOutSettled,
+  isMaterialShort,
   colourOutcomes,
   coloursToCarry,
   colourKey,
@@ -207,13 +208,9 @@ export const materialHeld = (m: SampleMaterial) =>
  * issued, or given back to the store since. The server holds the first step
  * back on exactly these (STEP_WORK, JOB_SEND).
  */
-const shortLines = (round: Pick<SampleRound, 'materials'>) =>
-  round.materials.filter(
-    (m) =>
-      // A waived line is not needed (WAIVE_MATERIAL).
-      !m.waivedAt &&
-      (+m.issuedQty < +m.plannedQty || round3(+m.issuedQty - +m.returnedQty) < +m.plannedQty)
-  )
+// One rule with the server and the On the Floor list (isMaterialShort, @ld-erp/shared);
+// a waived line is not needed (WAIVE_MATERIAL).
+const shortLines = (round: Pick<SampleRound, 'materials'>) => round.materials.filter(isMaterialShort)
 /** Why the round cannot be made yet: '' once it can. Only the first step waits on material. */
 export function makingBlocker(round: Pick<SampleRound, 'state' | 'stages' | 'materials'>) {
   if (round.state === 'DRAFT') return 'Release the specification before making starts.'
