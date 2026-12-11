@@ -41,6 +41,7 @@ import { ExpenseHeadDialog } from '@/components/purchase/ExpenseHeadDialog'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { SuggestInput } from '@/components/ui/SuggestInput'
 import { StepInput } from '@/components/ui/StepInput'
+import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
 import { ExpenseTdsPanel, type TdsChoice } from '@/components/purchase/ExpenseTdsPanel'
 import { type HsnOption } from '@/components/purchase/TaxBreakdown'
@@ -300,6 +301,8 @@ interface Option extends Partial<ChargeMasterConfig>, ShadeFields {
   isMsme?: boolean
   /** The terms agreed with this supplier — what the due date is counted in. */
   creditDays?: number | null
+  /** The supplier's Payment Terms in Supplier Master ("30 days from bill") — what the bill starts on. */
+  paymentTerms?: string | null
   /** An item's category, nested as the master sends it — what marks an expense head. */
   category?: { id: string; name: string; parentId: string | null } | null
   /** A supplier's PAN — without one, the no-PAN TDS rate applies. */
@@ -433,11 +436,18 @@ const inr = (v: number) =>
   v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 /**
- * The payment terms a bill starts on: 45 days from the date on the supplier's
- * bill. The mill's own rule, for every supplier — the Terms box beside the
- * due date changes it for one bill.
+ * The days in a supplier's Payment Terms, for the due date (owner, 11 Dec
+ * 2026 — no fixed 45 any more; the terms come from Supplier Master). A number
+ * followed by "day(s)", or a term that is only a number: "30 days from bill"
+ * and "30" read 30, "50% advance, balance 30 days" reads 30 (never the 50),
+ * and "Advance" has no days — '' — so the due date is left for the clerk.
  */
-const DEFAULT_TERM_DAYS = 45
+export function daysInTerms(term: string): string {
+  const t = term.trim()
+  if (/^\d{1,3}$/.test(t)) return String(Number(t))
+  const m = /(\d{1,3})\s*-?\s*days?\b/i.exec(t)
+  return m ? String(Number(m[1])) : ''
+}
 
 /**
  * Today on this computer's calendar, as `yyyy-mm-dd`. Not `toISOString`,
@@ -557,7 +567,15 @@ export function PurchaseBillDialog({
   const [billDate, setBillDate] = useState(() => todayLocal())
   const [dueDate, setDueDate] = useState('')
   /** Payment terms in days, counted from the date on the supplier's bill. */
-  const [termDays, setTermDays] = useState(String(DEFAULT_TERM_DAYS))
+  /** The gap, in days, from their bill date to the due date — from the terms, or a due date typed by hand. */
+  const [termDays, setTermDays] = useState('')
+  /** The Payment Terms shown on the bill: the supplier's, from Supplier Master. */
+  const [paymentTerm, setPaymentTerm] = useState('')
+  /** The supplier whose terms were last put on this bill — so they are put on once, not on every render. */
+  const termsFor = useRef<string | null>(null)
+  /** "+ Add new terms": what was typed, while the small window is open. */
+  const [addingTerms, setAddingTerms] = useState<string | null>(null)
+  const [savingTerms, setSavingTerms] = useState(false)
   const [discountAmount, setDiscountAmount] = useState('')
   const [isReverseCharge, setIsReverseCharge] = useState(false)
   /*
@@ -671,8 +689,12 @@ export function PurchaseBillDialog({
         record?.supplierInvoiceDate?.slice(0, 10) ?? '',
         record?.dueDate?.slice(0, 10) ?? ''
       )
-      setTermDays(String(saved !== null && saved >= 0 ? saved : DEFAULT_TERM_DAYS))
+      setTermDays(saved !== null && saved >= 0 ? String(saved) : '')
     }
+    // A saved bill keeps its own due date: its supplier's terms are shown, not put on it again.
+    setPaymentTerm('')
+    termsFor.current = record?.supplierId ?? null
+    setAddingTerms(null)
     setDiscountAmount(num(record?.discountAmount) > 0 ? String(record?.discountAmount) : '')
     setIsReverseCharge(record?.isReverseCharge ?? false)
     setTdsSection(record?.tdsSection ?? '')
@@ -1138,10 +1160,11 @@ export function PurchaseBillDialog({
     : suppliers
 
   /*
-   * The payment due date: the date on the supplier's bill plus the terms
-   * (45 days unless changed). Only ever from their bill date — never from
-   * the day the bill is entered (billDate), which is our date, not theirs. With no bill date there is no
-   * due date to work out, and the box is left for the clerk.
+   * The payment due date: the date on the supplier's bill plus the days in
+   * their Payment Terms (from Supplier Master; no fixed 45 since 11 Dec 2026).
+   * Only ever from their bill date — never from the day the bill is entered
+   * (billDate), which is our date, not theirs. With no bill date, or terms
+   * without days ("Advance"), the box is left for the clerk.
    *
    * Worked out when the bill date or the terms change, not on every render, so
    * a saved bill reopens on the due date it was saved with.
@@ -1149,23 +1172,70 @@ export function PurchaseBillDialog({
   const dueFor = (invoiceDate: string, days: string) =>
     invoiceDate && days.trim() !== '' ? addDays(invoiceDate, num(days)) : ''
 
-  /** Their bill date changed: the due date follows it, at the same terms. */
+  /** Their bill date changed: the due date follows it, at the same gap — or stays as typed when there is none. */
   const changeInvoiceDate = (date: string) => {
     setSupplierInvoiceDate(date)
-    setDueDate(dueFor(date, termDays))
+    if (termDays.trim() !== '') setDueDate(dueFor(date, termDays))
   }
 
-  /** The terms changed: the due date moves with them. */
-  const changeTermDays = (days: string) => {
+  /** The Payment Terms changed: the due date follows their days, or is cleared for the clerk when they have none. */
+  const changeTerm = (term: string) => {
+    setPaymentTerm(term)
+    const days = daysInTerms(term)
     setTermDays(days)
     if (supplierInvoiceDate) setDueDate(dueFor(supplierInvoiceDate, days))
   }
 
   /*
-   * A due date typed by hand — an extension agreed on the phone, say. The
-   * terms box follows it (19 Dec on a 4 Nov bill reads 45 days), so a later
-   * change to the bill date keeps the same agreed gap rather than dropping
-   * back to 45.
+   * The supplier's Payment Terms, put on the bill when the supplier is set —
+   * by its box, a ticked delivery, an order or a job-work receipt alike. Once
+   * per supplier: a saved bill opening keeps its own due date (only the terms
+   * are shown), and a supplier set again does not undo a due date typed since.
+   */
+  useEffect(() => {
+    if (!open) return
+    const s = suppliers.find((x) => x.id === supplierId)
+    if (!supplierId || !s) {
+      setPaymentTerm('')
+      if (!supplierId) termsFor.current = null
+      return
+    }
+    const term = s.paymentTerms?.trim() ?? ''
+    if (termsFor.current === supplierId) {
+      setPaymentTerm(term)
+      return
+    }
+    termsFor.current = supplierId
+    changeTerm(term)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, supplierId, suppliers])
+
+  /** "+ Add new terms": saved as the supplier's Payment Terms in Supplier Master, then put on this bill. */
+  const saveTerms = async (term: string) => {
+    if (!supplierId) return
+    setSavingTerms(true)
+    try {
+      const res = await api.patch<{ data: { paymentTerms: string } }>(
+        `/purchase/bills/supplier-terms/${supplierId}`,
+        { paymentTerms: term }
+      )
+      const saved = res.data.paymentTerms
+      setSuppliers((prev) => prev.map((x) => (x.id === supplierId ? { ...x, paymentTerms: saved } : x)))
+      changeTerm(saved)
+      setAddingTerms(null)
+    } catch (err) {
+      setAddingTerms(null)
+      setError(err instanceof ApiError ? err.message : 'Could not save the payment terms.')
+    } finally {
+      setSavingTerms(false)
+    }
+  }
+
+  /*
+   * A due date typed by hand — an extension agreed on the phone, say. The gap
+   * follows it (19 Dec on a 4 Nov bill is 45 days), so a later change to the
+   * bill date keeps the same agreed gap. The Payment Terms shown stay the
+   * supplier's.
    */
   const changeDueDate = (date: string) => {
     setDueDate(date)
@@ -2481,6 +2551,31 @@ export function PurchaseBillDialog({
           />
         )}
 
+        {/* "+ Add new terms" (owner, 11 Dec 2026): over the bill, which stays open behind it. */}
+        {addingTerms !== null && (
+          <ReasonDialog
+            title="Add Payment Terms"
+            description={
+              <>
+                Saved as <span className="text-foreground font-medium">{supplier?.name ?? 'this supplier'}</span>
+                &apos;s Payment Terms in Supplier Master and used on this bill.
+                {supplier?.paymentTerms?.trim() ? (
+                  <span className="mt-1 block">
+                    Replaces “{supplier.paymentTerms.trim()}”.
+                  </span>
+                ) : null}
+              </>
+            }
+            confirmLabel="Save terms"
+            placeholder="e.g. 30 days from bill"
+            minLength={1}
+            initialReason={addingTerms}
+            busy={savingTerms}
+            onConfirm={(term) => void saveTerms(term)}
+            onCancel={() => setAddingTerms(null)}
+          />
+        )}
+
         {/* The bill as it will print, before anything is saved. An expense
             bill and a cash expense print on the purchase bill's own sheet. */}
         <PreviewConfirmDialog
@@ -3070,19 +3165,29 @@ export function PurchaseBillDialog({
                 {/* No "ERP entry date" box (owner, 10 Dec 2026): the day the bill is
                   entered is taken by itself — today for a new bill, the day it
                   was first booked for one being corrected (billDate). */}
-                {/* The payment terms, in days from their bill date — 45 to
-                  start with. Changing it moves the due date beside it. */}
+                {/* Payment Terms (owner, 11 Dec 2026): the supplier's own, from Supplier Master —
+                  one term per supplier — and "+ Add new terms" saves a new one back there
+                  without leaving the bill. Their days set the due date beside it. */}
                 <div>
                   <label className="form-label" htmlFor="bill-terms">
-                    Terms (days)
+                    Payment Terms
                   </label>
-                  <StepInput
+                  <SmartSelect
                     id="bill-terms"
-                    className="form-input text-right"
-                    placeholder={String(DEFAULT_TERM_DAYS)}
-                    value={termDays}
-                    onValueChange={changeTermDays}
-                  />
+                    className="form-input"
+                    value={paymentTerm}
+                    onChange={(e) => changeTerm(e.target.value)}
+                    onCreate={supplierId ? (typed) => setAddingTerms(typed) : undefined}
+                    createNoun="payment terms"
+                    disabled={!supplierId}
+                  >
+                    <option value="">
+                      {!supplierId ? 'Pick the supplier first' : supplier?.paymentTerms?.trim() ? 'None' : 'No terms saved'}
+                    </option>
+                    {supplier?.paymentTerms?.trim() && (
+                      <option value={supplier.paymentTerms.trim()}>{supplier.paymentTerms.trim()}</option>
+                    )}
+                  </SmartSelect>
                 </div>
 
                 <div>
