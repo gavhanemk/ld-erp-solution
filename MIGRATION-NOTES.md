@@ -7,6 +7,32 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 11 Dec 2026 — Sticker tracking, Phase 1: trace links
+
+**Migration:** `20261211120000_sticker_trace_links`
+**Branch:** `feat/sticker-tracking-phase-1` (design: `docs/16-sticker-tracking.md`)
+**What it changes** (additive: a new enum, a new table and an empty column; no
+existing row is changed):
+- New enum `TraceKind` and table `trace_links`: one row per parent → child in a
+  sticker's chain (document → package, package → package, lay → bundle,
+  bundle → garment, garment/carton → challan). Written by the code from now on.
+- `company.stickerLinkAddress` (nullable): where new QR links point. Empty =
+  QR codes carry the bare code, as before.
+
+**What you have to do:** after `migrate deploy`, fill the table once from what
+is on file. Dry run first; it prints the counts and writes nothing:
+
+```bash
+cd apps/api
+npx tsx ../../tools/backfill-trace-links.ts            # counts only
+npx tsx ../../tools/backfill-trace-links.ts --apply    # writes; safe to run again
+npx tsx ../../tools/check-sticker-tracking.ts          # read-only check
+```
+
+On a copy of live (11 Dec 12:57 IST) it writes 532 links: 393 GRN, 139 CGRN.
+
+---
+
 ## 5 Dec 2026 — Job Work In: Packed as, Transport master, lots and roll keys
 
 **Migrations:** `20261205100000_customer_grn_line_pack_unit`,

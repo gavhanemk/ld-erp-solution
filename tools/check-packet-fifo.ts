@@ -246,6 +246,11 @@ async function main() {
     }
     if (made.itemId) {
       const transfers = await prisma.stockTransferLine.findMany({ where: { itemId: made.itemId }, select: { transferId: true } })
+      // The trace links its stickers made (docs/16): where they came from and where they went.
+      const codes = (await prisma.stockPackage.findMany({ where: { itemId: made.itemId }, select: { code: true } })).map((p) => p.code)
+      if (codes.length) {
+        await prisma.traceLink.deleteMany({ where: { OR: [{ parentKind: 'PACKAGE', parentCode: { in: codes } }, { childKind: 'PACKAGE', childCode: { in: codes } }] } })
+      }
       await prisma.stockPackage.deleteMany({ where: { itemId: made.itemId, parentId: { not: null } } })
       await prisma.stockPackage.deleteMany({ where: { itemId: made.itemId } })
       await prisma.stockLedger.deleteMany({ where: { itemId: made.itemId } })

@@ -165,7 +165,7 @@ async function packageHits(q: string): Promise<Hit[]> {
 const rollWords = (r: { no: number; of: number | null; inLot: number | null }) =>
   r.of ? `Roll ${r.no} of ${r.of}` : r.inLot ? `Roll ${r.no} · ${r.inLot} in lot` : `Roll ${r.no}`
 
-const PACKAGE_STATUS: Record<string, string> = { IN_STOCK: 'In store', EMPTY: 'Used up', SPLIT: 'Cut into pieces', VOID: 'Sticker withdrawn', MERGED: 'Put into another package' }
+export const PACKAGE_STATUS: Record<string, string> = { IN_STOCK: 'In store', EMPTY: 'Used up', SPLIT: 'Cut into pieces', VOID: 'Sticker withdrawn', MERGED: 'Put into another package' }
 
 /** Each kind of package move, as a step of its story. */
 const PACKAGE_MOVE: Record<string, { phase: Phase; title: string; minor?: boolean }> = {
