@@ -1,0 +1,202 @@
+import { Router } from 'express'
+import type { JobWorkOrderStatus, Prisma } from '@prisma/client'
+import { z } from 'zod'
+import { prisma } from '@ld-erp/database'
+import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { AppError } from '../middleware/errorHandler'
+import { writeAuditLog } from '../lib/audit'
+import { createOnce, requestIdOf } from '../lib/onceFor'
+import {
+  amendJobWorkOrderSchema,
+  amendOrder,
+  cancelJobWorkOrderSchema,
+  cancelOrder,
+  createJobWorkOrderSchema,
+  createOrder,
+  editDraft,
+  editJobWorkOrderSchema,
+  loadOrder,
+  orderInclude,
+  rateFor,
+  releaseOrder,
+  shapeOrder,
+  STATUS_WORDS,
+} from '../services/jobWork/order.service'
+
+/**
+ * Job work orders made from a store (docs/15): /api/inventory/job-work/orders.
+ * Mounted ahead of the inventory router, so "orders" is never read as a
+ * challan's id. Rates go only to those who may see purchase money.
+ */
+const router = Router()
+const MODULE = 'inventory'
+const seesMoney = (req: AuthRequest) => userCan(req.user, 'purchase', 'view')
+const run = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) => prisma.$transaction(fn, { timeout: 60_000, maxWait: 20_000 })
+
+const STATUSES: JobWorkOrderStatus[] = ['DRAFT', 'RELEASED', 'IN_PROGRESS', 'COMPLETED', 'SHORT_CLOSED', 'CLOSED', 'CANCELLED', 'OPEN']
+
+/** GET / — the orders, newest first. ?source=STORE (default) | FLOOR | ALL; status, jobWorkerId, operationId, q. */
+router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
+  const page = Math.max(1, Number(req.query.page) || 1)
+  const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 25))
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
+  const and: Prisma.JobWorkOrderWhereInput[] = []
+  const source = text(req.query.source) ?? 'STORE'
+  if (source !== 'ALL') {
+    if (source !== 'STORE' && source !== 'FLOOR') throw new AppError(`Unknown source '${source}'`, 400, 'BAD_SOURCE')
+    and.push({ source })
+  }
+  const status = text(req.query.status)
+  if (status) {
+    if (!STATUSES.includes(status as JobWorkOrderStatus)) throw new AppError(`Unknown status '${status}'`, 400, 'BAD_STATUS')
+    and.push({ status: status as JobWorkOrderStatus })
+  }
+  const jobWorkerId = text(req.query.jobWorkerId)
+  if (jobWorkerId) and.push({ vendorId: jobWorkerId })
+  const operationId = text(req.query.operationId)
+  if (operationId) and.push({ operationId })
+  const q = text(req.query.q)
+  if (q) {
+    and.push({
+      OR: [
+        { orderNumber: { contains: q, mode: 'insensitive' } },
+        { vendor: { name: { contains: q, mode: 'insensitive' } } },
+        { operation: { name: { contains: q, mode: 'insensitive' } } },
+        { mo: { moNumber: { contains: q, mode: 'insensitive' } } },
+        { so: { soNumber: { contains: q, mode: 'insensitive' } } },
+        { lines: { some: { inputItem: { name: { contains: q, mode: 'insensitive' } } } } },
+      ],
+    })
+  }
+  const where: Prisma.JobWorkOrderWhereInput = and.length ? { AND: and } : {}
+  const [rows, total] = await Promise.all([
+    prisma.jobWorkOrder.findMany({ where, include: orderInclude, orderBy: { createdAt: 'desc' }, skip: (page - 1) * limit, take: limit }),
+    prisma.jobWorkOrder.count({ where }),
+  ])
+  const money = seesMoney(req as AuthRequest)
+  res.json({
+    success: true,
+    data: rows.map((o) => shapeOrder(o, money)),
+    pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+  })
+})
+
+/**
+ * GET /rate-preview — what a new order would start with, for the form as the
+ * job worker, process, MO and items are picked: rate and where it comes from,
+ * loss norm, inspection, mode and due back.
+ */
+router.get('/rate-preview', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const q = z
+    .object({
+      jobWorkerId: z.string().min(1, 'Pick the job worker'),
+      operationId: z.string().min(1, 'Pick the process'),
+      moId: z.string().optional(),
+      itemIds: z.string().optional(),
+      on: z.coerce.date().optional(),
+    })
+    .parse(req.query)
+  const on = q.on ?? new Date()
+  const styleIds = q.moId ? [...new Set((await prisma.mOLine.findMany({ where: { moId: q.moId }, select: { styleId: true } })).map((l) => l.styleId))] : []
+  const { process, resolved, lossNormPct } = await run((tx) =>
+    rateFor(tx, {
+      jobWorkerId: q.jobWorkerId,
+      operationId: q.operationId,
+      styleId: styleIds.length === 1 ? styleIds[0] : null,
+      itemIds: (q.itemIds ?? '').split(',').filter(Boolean),
+      on,
+    }),
+  )
+  const money = seesMoney(req)
+  res.json({
+    success: true,
+    data: {
+      rate: money ? resolved.rate : null,
+      basis: resolved.basis,
+      rateSource: money ? resolved.source : null,
+      needsRate: resolved.rate == null,
+      level: resolved.level,
+      lossNormPct: Number(lossNormPct),
+      inspectionRequired: process.inspectionRequired,
+      mode: process.jobWorkMode,
+      dueBack: resolved.turnaroundDays != null ? new Date(on.getTime() + resolved.turnaroundDays * 86_400_000) : null,
+    },
+  })
+})
+
+/** GET /:id — one order with its lines. */
+router.get('/:id', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const o = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, include: orderInclude })
+  if (!o) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
+  res.json({ success: true, data: shapeOrder(o, seesMoney(req)) })
+})
+
+/** POST / — Save draft, or Save and release ({ release: true }). A double click saves it once. */
+router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = createJobWorkOrderSchema.parse(req.body)
+  const userId = req.user!.id
+  const { doc, repeat } = await createOnce({
+    requestId: requestIdOf(req.body),
+    kind: 'JOB_WORK_ORDER',
+    userId,
+    make: (tx) => createOrder(tx, data, userId),
+    load: (orderId) => loadOrder(prisma, orderId),
+    timeout: 60_000,
+    maxWait: 20_000,
+  })
+  if (!repeat) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'JobWorkOrder', entityId: doc.id, after: doc })
+  const order = shapeOrder(doc, seesMoney(req))
+  res.status(repeat ? 200 : 201).json({
+    success: true,
+    message:
+      `${doc.orderNumber} ${doc.status === 'RELEASED' ? 'saved and released: goods can go out on it' : 'saved as a draft. Release it when the goods can go out'}.` +
+      (order.needsRate ? ' No rate was found, so it is flagged: set the rate before billing.' : '') +
+      (repeat ? ' (That was the same request again: nothing more was saved.)' : ''),
+    data: order,
+    repeat,
+  })
+})
+
+/** PATCH /:id — a draft changed. */
+router.patch('/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = editJobWorkOrderSchema.parse(req.body)
+  const before = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, include: orderInclude })
+  if (!before) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
+  const after = await run((tx) => editDraft(tx, req.params.id, data))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkOrder', entityId: after.id, before, after })
+  res.json({ success: true, message: `${after.orderNumber} saved.`, data: shapeOrder(after, seesMoney(req)) })
+})
+
+/** POST /:id/release */
+router.post('/:id/release', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const after = await run((tx) => releaseOrder(tx, req.params.id, req.user!.id))
+  await writeAuditLog(req, { module: MODULE, action: 'APPROVE', entityType: 'JobWorkOrder', entityId: after.id, after: { status: after.status, releasedAt: after.releasedAt } })
+  const order = shapeOrder(after, seesMoney(req))
+  res.json({
+    success: true,
+    message: `${after.orderNumber} released: goods can go out on it.${order.needsRate ? ' It still has no rate: set one before billing.' : ''}`,
+    data: order,
+  })
+})
+
+/** POST /:id/amend — quantities, due date, rate (with approval). */
+router.post('/:id/amend', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = amendJobWorkOrderSchema.parse(req.body)
+  const before = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, include: orderInclude })
+  if (!before) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
+  const me = await prisma.user.findUniqueOrThrow({ where: { id: req.user!.id }, select: { id: true, name: true } })
+  const after = await run((tx) => amendOrder(tx, req.params.id, data, { ...me, mayApproveRates: userCan(req.user, 'purchase', 'approve') }))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkOrder', entityId: after.id, before, after })
+  res.json({ success: true, message: `${after.orderNumber} amended.`, data: shapeOrder(after, seesMoney(req)) })
+})
+
+/** POST /:id/cancel — with a reason. */
+router.post('/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const { reason } = cancelJobWorkOrderSchema.parse(req.body ?? {})
+  const before = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, select: { status: true } })
+  const after = await run((tx) => cancelOrder(tx, req.params.id, reason, req.user!.id))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkOrder', entityId: after.id, before: { status: before?.status }, after: { status: after.status, cancelReason: reason } })
+  res.json({ success: true, message: `${after.orderNumber} cancelled (it was ${before ? STATUS_WORDS[before.status] : 'open'}).`, data: shapeOrder(after, seesMoney(req)) })
+})
+
+export default router
