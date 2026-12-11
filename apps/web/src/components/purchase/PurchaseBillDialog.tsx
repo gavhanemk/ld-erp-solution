@@ -715,6 +715,7 @@ export function PurchaseBillDialog({
     setFilterBill('')
     setFilterGrn('')
     setShowAllReceipts(false)
+    autoBillNo.current = null
     setLines(
       record?.lines?.length
         ? record.lines.map((l) => ({
@@ -1566,6 +1567,8 @@ export function PurchaseBillDialog({
    * over anything typed, and not when they carry two different numbers:
    * which one is right is the clerk's call, and both are offered.
    */
+  /** The supplier bill number (and date) the form filled in by itself — null once the clerk's own. */
+  const autoBillNo = useRef<{ no: string; date: string } | null>(null)
   const onBillNos = [
     ...new Set(
       receiptChoices
@@ -1575,9 +1578,38 @@ export function PurchaseBillDialog({
     ),
   ]
   const onBillNosKey = onBillNos.join('|')
+  /*
+   * And taken back when its deliveries come off the bill (owner, 11 Dec 2026):
+   * a number the form filled in clears once none of the ticked deliveries
+   * carries it any more — becoming the one left, when one is — with the date
+   * it brought, unless that date was changed since. A number the clerk typed
+   * or picked is theirs: never filled over, never cleared.
+   */
   useEffect(() => {
-    if (onBillNos.length !== 1 || supplierInvoiceNo.trim()) return
-    typeBillNo(onBillNos[0])
+    const auto = autoBillNo.current
+    const typed = supplierInvoiceNo.trim()
+    if (typed && (!auto || typed !== auto.no)) {
+      autoBillNo.current = null
+      return
+    }
+    if (auto && onBillNos.includes(auto.no)) return
+    let dateNow = supplierInvoiceDate
+    if (auto) {
+      setSupplierInvoiceNo('')
+      if (auto.date && supplierInvoiceDate === auto.date) {
+        changeInvoiceDate('')
+        dateNow = ''
+      }
+      autoBillNo.current = null
+    }
+    if (onBillNos.length === 1) {
+      const no = onBillNos[0]
+      const date = dateForBillNo(no)
+      const bringsDate = Boolean(date) && !dateNow
+      setSupplierInvoiceNo(no)
+      if (bringsDate) changeInvoiceDate(date)
+      autoBillNo.current = { no, date: bringsDate ? date : '' }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onBillNosKey])
 
