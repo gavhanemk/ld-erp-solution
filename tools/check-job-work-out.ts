@@ -10,17 +10,24 @@
  * A challan's value is approved by someone other than its sender, so a second
  * person signs in: ZZTEST JW Approver, made on the demo database the first time.
  *
- * Phase 1, first commit:
+ * A store clerk who may edit inventory but not approve signs in too: ZZTEST JW
+ * Clerk, on the ZZTEST Store Keeper role, made the first time.
+ *
+ * Phase 1:
  *   D9  — approving a challan re-dates our fresh goods to the day they leave, but
  *         goods sent on from another unit keep their first challan's GST dates.
  *   D10 — cancelling the receipt that closed a challan by hand (or an earlier one)
  *         opens the challan again properly: no longer marked closed.
+ *   Cancelling any receipt on a challan closed by hand takes the approve right
+ *   (the reason goes in the audit log); on an open challan, the edit right does.
  */
 import { prisma } from '../packages/database/src/index'
 
 const API = (process.env.E2E_API || 'http://localhost:5114/api').replace(/\/+$/, '')
 const APPROVER_EMAIL = 'zztest.jw.approver@ldcottonmills.com'
 const APPROVER_PASSWORD = 'ZzTest@2026Jw'
+const CLERK_EMAIL = 'zztest.jw.clerk@ldcottonmills.com'
+const CLERK_PASSWORD = 'ZzTest@2026Jw'
 
 let pass = 0, fail = 0
 const check = (name: string, ok: boolean, extra?: unknown) => {
@@ -68,20 +75,26 @@ async function main() {
   if (!senderToken) throw new Error('login failed')
   const call = caller(senderToken)
 
-  // ── The approver: a second Super Admin, so "never the sender" is satisfied ──
-  let approverToken = await login(APPROVER_EMAIL, APPROVER_PASSWORD)
-  if (!approverToken) {
-    const role = await prisma.role.findFirst({ where: { name: 'Super Admin' } })
-    if (!role) throw new Error('No Super Admin role on the demo database')
-    const existing = await prisma.user.findFirst({ where: { email: APPROVER_EMAIL } })
-    const made = existing
-      ? await call('POST', `/settings/users/${existing.id}/reset-password`, { password: APPROVER_PASSWORD })
-      : await call('POST', '/settings/users', { name: 'ZZTEST JW Approver', email: APPROVER_EMAIL, password: APPROVER_PASSWORD, roleId: role.id })
-    if (!okay(made)) throw new Error(`Could not set up the approver: ${made.status} ${made.body?.message}`)
-    approverToken = await login(APPROVER_EMAIL, APPROVER_PASSWORD)
+  // ── Two more people, made on the demo the first time ──
+  // The approver: a second Super Admin, so "never the sender" is satisfied.
+  // The clerk: may edit inventory, may not approve it.
+  const person = async (email: string, pw: string, name: string, roleName: string) => {
+    let token = await login(email, pw)
+    if (!token) {
+      const role = await prisma.role.findFirst({ where: { name: roleName } })
+      if (!role) throw new Error(`No ${roleName} role on the demo database`)
+      const existing = await prisma.user.findFirst({ where: { email } })
+      const made = existing
+        ? await call('POST', `/settings/users/${existing.id}/reset-password`, { password: pw })
+        : await call('POST', '/settings/users', { name, email, password: pw, roleId: role.id })
+      if (!okay(made)) throw new Error(`Could not set up ${name}: ${made.status} ${made.body?.message}`)
+      token = await login(email, pw)
+    }
+    if (!token) throw new Error(`${name} could not sign in`)
+    return caller(token)
   }
-  if (!approverToken) throw new Error('approver login failed')
-  const approverCall = caller(approverToken)
+  const approverCall = await person(APPROVER_EMAIL, APPROVER_PASSWORD, 'ZZTEST JW Approver', 'Super Admin')
+  const clerkCall = await person(CLERK_EMAIL, CLERK_PASSWORD, 'ZZTEST JW Clerk', 'ZZTEST Store Keeper')
 
   // ── Material: ZZTEST fabric of ours, good, in a plain store, with a rate ──
   const [fabric] = await prisma.$queryRaw<{ itemId: string; warehouseId: string; qty: number; rate: number }[]>`
@@ -175,10 +188,19 @@ async function main() {
   if (!okay(c4)) return
   const c4Id: string = c4.body.data.id
   const c4Line = await lineOf(c4Id)
+  const latestReceipt = async () => (await prisma.jobWorkReturn.findFirstOrThrow({ where: { challanId: c4Id, cancelledAt: null }, orderBy: { createdAt: 'desc' } })).id
+
+  // On an open challan, a clerk who may edit (not approve) cancels a receipt: allowed, as before.
+  const r0 = await receive(c4Id, c4Line.id, 4)
+  check('4 come back', r0.status === 201 && (await challanOf(c4Id)).status === 'PARTLY_BACK', [r0.status, r0.body?.message])
+  if (!okay(r0)) return
+  const clerkUndo = await clerkCall('PATCH', `/inventory/job-work/returns/${await latestReceipt()}/cancel`, { reason: 'ZZTEST wrong count' })
+  check('on an open challan, a clerk who may only edit can cancel a receipt', okay(clerkUndo) && (await challanOf(c4Id)).status === 'SENT', [clerkUndo.status, clerkUndo.body?.message])
+
   const r1 = await receive(c4Id, c4Line.id, 4)
-  check('4 come back', r1.status === 201 && (await challanOf(c4Id)).status === 'PARTLY_BACK', [r1.status, r1.body?.message])
+  check('4 come back again', r1.status === 201 && (await challanOf(c4Id)).status === 'PARTLY_BACK', [r1.status, r1.body?.message])
   if (!okay(r1)) return
-  const r1Id = (await prisma.jobWorkReturn.findFirstOrThrow({ where: { challanId: c4Id, cancelledAt: null }, orderBy: { createdAt: 'desc' } })).id
+  const r1Id = await latestReceipt()
 
   const closeByHand = async () => {
     const r = await call('POST', `/inventory/job-work/${c4Id}/close`, { reason: 'ZZTEST unit will not return the rest' })
@@ -190,9 +212,35 @@ async function main() {
   check('closed by hand, the rest is written off on a receipt of its own', okay(first.r) && !!first.written && closed1.status === 'CLOSED' && closed1.closedAt != null, [first.r.status, first.r.body?.message])
   if (!first.written) return
 
-  const undo = await call('PATCH', `/inventory/job-work/returns/${first.written.id}/cancel`, { reason: 'ZZTEST closed by mistake' })
+  // Closed by hand: the clerk may not open it again, by either receipt.
+  const refusedLast = await clerkCall('PATCH', `/inventory/job-work/returns/${first.written.id}/cancel`, { reason: 'ZZTEST trying to reopen' })
+  const refusedEarlier = await clerkCall('PATCH', `/inventory/job-work/returns/${r1Id}/cancel`, { reason: 'ZZTEST trying to reopen' })
+  const stillClosed = await challanOf(c4Id)
+  const stillLive = await prisma.jobWorkReturn.count({ where: { id: { in: [first.written.id, r1Id] }, cancelledAt: null } })
+  check(
+    'closed by hand: a clerk who may only edit cannot cancel the close-by-hand receipt',
+    refusedLast.status === 403 && refusedLast.body?.code === 'CLOSED_BY_HAND',
+    [refusedLast.status, refusedLast.body?.code, refusedLast.body?.message],
+  )
+  check(
+    '…nor an earlier receipt on it',
+    refusedEarlier.status === 403 && refusedEarlier.body?.code === 'CLOSED_BY_HAND',
+    [refusedEarlier.status, refusedEarlier.body?.code],
+  )
+  check(
+    '…and the refusal names the challan and when it was closed by hand',
+    (refusedLast.body?.message ?? '').includes(c4.body.data.challanNumber) && /closed by hand on \d{2} \w{3} \d{4}/.test(refusedLast.body?.message ?? ''),
+    refusedLast.body?.message,
+  )
+  check('…so the challan is still closed and both receipts stand', stillClosed.status === 'CLOSED' && stillClosed.closedAt != null && stillLive === 2, { status: stillClosed.status, stillLive })
+
+  // Someone who may approve can (the sender here is a Super Admin).
+  const reason = `ZZTEST closed by mistake ${Date.now().toString().slice(-5)}`
+  const undo = await call('PATCH', `/inventory/job-work/returns/${first.written.id}/cancel`, { reason })
   const open1 = await challanOf(c4Id)
-  check('the close-by-hand receipt can be cancelled', okay(undo), [undo.status, undo.body?.message])
+  check('someone who may approve can cancel the close-by-hand receipt', okay(undo), [undo.status, undo.body?.message])
+  const audit = await prisma.auditLog.findFirst({ where: { entityType: 'JobWorkChallan', entityId: c4Id }, orderBy: { createdAt: 'desc' } })
+  check('the reason is in the audit log, on the challan it opened again', (audit?.after as any)?.reason === reason, audit?.after)
   check('D10: the challan is open again, with 6 back at Unit A', open1.status === 'PARTLY_BACK', open1.status)
   check('D10: and no longer marked closed by hand', open1.closedAt == null && open1.closedById == null && open1.closeReason == null, { closedAt: open1.closedAt, closeReason: open1.closeReason })
   check('D10: the message says the close is undone', /no longer closed by hand/.test(undo.body?.message ?? ''), undo.body?.message)

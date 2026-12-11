@@ -6791,6 +6791,11 @@ router.get('/requisitions/:id/floor-returns', requirePermission(MODULE, 'view'),
  * out again, and what it settled is back at the job worker, still to come.
  * Refused once what came in has been used, or once the job worker has been
  * charged for damage on it — the debit note goes first.
+ *
+ * On a challan a manager closed by hand, any receipt cancelled (the one that
+ * wrote the rest off, or an earlier one) opens it again: that undoes the
+ * manager's close, so it takes the same right that closed it. Ordinary cancels
+ * on an open challan stay with whoever may edit.
  */
 router.patch('/job-work/returns/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const { reason } = cancelJobWorkChallanSchema.parse(req.body ?? {})
@@ -6801,12 +6806,24 @@ router.patch('/job-work/returns/:id/cancel', requirePermission(MODULE, 'edit'), 
         where: { id: req.params.id },
         include: {
           lines: true,
-          challan: { select: { id: true, challanNumber: true, closedAt: true, jobWorker: { select: { name: true } } } },
+          challan: {
+            select: { id: true, challanNumber: true, closedAt: true, closedBy: { select: { name: true } }, jobWorker: { select: { name: true } } },
+          },
           debitNotes: { where: { status: { notIn: ['CANCELLED', 'REJECTED'] } }, select: { noteNumber: true } },
         },
       })
       if (!before) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
       if (before.cancelledAt) throw new AppError(`${before.returnNumber} is already cancelled.`, 400, 'ALREADY_CANCELLED')
+      const closedByHand = before.challan.closedAt
+      if (closedByHand && !userCan(req.user, MODULE, 'approve')) {
+        const day = closedByHand.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })
+        throw new AppError(
+          `${before.challan.challanNumber} was closed by hand on ${day}${before.challan.closedBy ? ` by ${before.challan.closedBy.name}` : ''}. ` +
+            `Cancelling ${before.returnNumber} would open it again, so it needs someone who may approve job work, as closing it did.`,
+          403,
+          'CLOSED_BY_HAND',
+        )
+      }
       if (before.debitNotes.length) {
         throw new AppError(
           `${before.debitNotes.map((d) => d.noteNumber).join(', ')} charges ${before.challan.jobWorker.name} for damage on ${before.returnNumber}. Cancel the debit note first.`,
@@ -6892,8 +6909,8 @@ router.patch('/job-work/returns/:id/cancel', requirePermission(MODULE, 'edit'), 
       action: 'UPDATE',
       entityType: 'JobWorkChallan',
       entityId: result.before.challan.id,
-      before: { closedAt: result.before.challan.closedAt },
-      after: { closedAt: null, reopenedBy: result.before.returnNumber },
+      before: { closedAt: result.before.challan.closedAt, closedBy: result.before.challan.closedBy?.name ?? null },
+      after: { closedAt: null, reopenedBy: result.before.returnNumber, reason },
     })
   }
   res.json({

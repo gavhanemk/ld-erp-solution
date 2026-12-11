@@ -804,6 +804,16 @@ These are used until someone answers. Each answer is recorded here when it comes
    - Free stock at job workers (D12) goes in Phase 2.
    - Double-save protection on Receive back (D11) goes in Phase 3.
 
+Added after the first commit (11 Dec 2026):
+
+10. **Repair `tools/check-job-work.mjs`.** Fix its setup only: the customer's receipt gets a Lot Configuration, and the store it sends from has stock. The #111 rule is not relaxed. Both check tools are listed in the definition of done (§11).
+11. **Cancelling a receipt on a challan closed by hand.**
+    - Cancelling any receipt on it (the close-by-hand receipt itself, or an earlier one) needs `inventory:approve` and a reason.
+    - Ordinary receipt cancels on open challans stay at `inventory:edit`.
+    - The refusal names the challan and when it was closed by hand.
+    - The reason goes in the audit log.
+    - Checks cover both the refused and the allowed case.
+
 ---
 
 ## 9. Questions for you before the phases that need them
@@ -869,7 +879,7 @@ Every phase is done only when all of these hold. The spec's §17 list still appl
 | Tool | What it checks | How to run it (from `apps/api`, with a demo-only API running) |
 |---|---|---|
 | `tools/check-job-work.mjs` | Customer material in (Lot Configuration, QC, approval), held apart from our stock and out of its value; a requisition for it through the customer's job-work MO; our fabric out to a job worker and back, partly and fully, with the refusals. 30 checks. | `E2E_API=http://localhost:5114/api node ../../tools/check-job-work.mjs --write-test-data` |
-| `tools/check-job-work-out.ts` | Job Work Out as it is built, phase by phase. Refuses any database but `lderp_demo`. Phase 1 so far: D9 and D10. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=http://localhost:5114/api npx tsx ../../tools/check-job-work-out.ts` |
+| `tools/check-job-work-out.ts` | Job Work Out as it is built, phase by phase. Refuses any database but `lderp_demo`. Phase 1 so far: D9, D10, and who may cancel a receipt on a challan closed by hand (approve right; edit on an open challan). 30 checks. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=http://localhost:5114/api npx tsx ../../tools/check-job-work-out.ts` |
 | `tools/check-production-floor.ts` | The production floor end to end, including outside stages on job work orders. Rolled back, so nothing is kept. | `DATABASE_URL=<demo> npx tsx ../../tools/check-production-floor.ts` |
 
 **And:**
