@@ -10,15 +10,18 @@ import { uomFormFields } from '@/components/masters/uomFormFields'
 import { Section } from '@/components/purchase/Section'
 import type { NewItem } from '@/components/purchase/NewItemDialog'
 import { SmartSelect } from '@/components/ui/SmartSelect'
+import { StepInput } from '@/components/ui/StepInput'
 
 /**
  * Adding or editing an expense head — Electricity, Rent, Repairs.
  *
  * An expense head is stored as an item filed under the "Expenses" category,
  * because that is what a bill line points at. But it is not stock: it has no
- * item type worth choosing, no standard rate and no reorder level, and the
- * full item form asking for all of that made a two-second job look like
- * adding fabric to the master. So this asks only for what a head needs, and
+ * item type worth choosing and no reorder level, and the full item form asking
+ * for all of that made a two-second job look like adding fabric to the master.
+ * So this asks only for what a head needs — with an optional usual rate, which
+ * a service purchase order's row starts at, as a goods order's row starts at
+ * the item's rate (owner, 11 Dec 2026) — and
  * the same form is used to add one (from a bill or from Masters) and to edit
  * one, so the two never drift apart.
  *
@@ -53,6 +56,8 @@ export interface ExpenseHead {
   tdsSection?: { id: string; section: string; label: string } | null
   /** The department that usually bears it: its bill lines' cost centre. */
   departmentId?: string | null
+  /** What it usually costs a unit — the item's standard rate. Optional. */
+  standardRate?: string | number | null
 }
 
 /** A TDS section as the pickers list it. */
@@ -131,6 +136,9 @@ export function ExpenseHeadDialog({
     head?.uom && !isPlainUnit(head.uom.symbol) ? head.uom.id : ''
   )
   const [sacCode, setSacCode] = useState(head?.hsnCode ?? '')
+  const [usualRate, setUsualRate] = useState(
+    head?.standardRate != null && Number(head.standardRate) > 0 ? String(Number(head.standardRate)) : ''
+  )
   const [description, setDescription] = useState(head?.description ?? '')
   const [tdsSectionId, setTdsSectionId] = useState(head?.tdsSectionId ?? '')
   const [tdsSections, setTdsSections] = useState<TdsOption[]>([])
@@ -194,6 +202,7 @@ export function ExpenseHeadDialog({
         await api.patch(`/masters/items/${head.id}`, {
           ...fields,
           hsnCode: sacCode.trim() || null,
+          standardRate: Number(usualRate) > 0 ? Number(usualRate) : null,
           description: description.trim() || null,
           isActive,
         })
@@ -204,6 +213,7 @@ export function ExpenseHeadDialog({
           // Used up, never part of a garment — the closest of the item types.
           type: 'CONSUMABLE',
           ...(sacCode.trim() ? { hsnCode: sacCode.trim() } : {}),
+          ...(Number(usualRate) > 0 ? { standardRate: Number(usualRate) } : {}),
           ...(description.trim() ? { description: description.trim() } : {}),
         })
         onCreated?.(res.data, created)
@@ -224,6 +234,7 @@ export function ExpenseHeadDialog({
     uomId,
     fallbackUnit,
     sacCode,
+    usualRate,
     description,
     tdsSectionId,
     departmentId,
@@ -277,9 +288,10 @@ export function ExpenseHeadDialog({
             </div>
           )}
 
-          {/* Two rows:
-                Name ............. | Group | Unit
-                SAC / HSN | Note ........................ */}
+          {/* Three rows:
+                Name ............. | Group      | Unit
+                SAC / HSN | Usual rate | TDS section | Department
+                Note ................. */}
           <Section icon={Receipt} title="Expense head">
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="sm:col-span-2">
@@ -366,6 +378,20 @@ export function ExpenseHeadDialog({
                 <p className="form-help">Optional. From the bill, if printed.</p>
               </div>
               <div>
+                <label className="form-label" htmlFor="eh-rate">
+                  Usual rate (₹)
+                </label>
+                <StepInput
+                  id="eh-rate"
+                  decimals
+                  value={usualRate}
+                  onValueChange={setUsualRate}
+                  placeholder="0.00"
+                  className="form-input text-right"
+                />
+                <p className="form-help">Optional. A service order&rsquo;s row starts at it.</p>
+              </div>
+              <div>
                 <label className="form-label" htmlFor="eh-tds">
                   Usual TDS section
                 </label>
@@ -398,7 +424,7 @@ export function ExpenseHeadDialog({
                 </SmartSelect>
                 <p className="form-help">Its cost centre on bills: Factory power → Production.</p>
               </div>
-              <div>
+              <div className="sm:col-span-2">
                 <label className="form-label" htmlFor="eh-desc">
                   Note
                 </label>

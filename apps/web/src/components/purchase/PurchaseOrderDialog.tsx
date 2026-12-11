@@ -1548,6 +1548,8 @@ export function PurchaseOrderDialog({
     for (const c of categories) if (c.parentId && heads.has(c.parentId)) heads.add(c.id)
     return heads
   }, [categories])
+  /** An expense head's code is a SAC code, an item's an HSN code (owner, 11 Dec 2026). */
+  const codeWordOf = (it?: Option | null) => (expenseCategoryIds.has(it?.categoryId ?? '') ? 'SAC' : 'HSN')
   const offersExpenses = serviceMode || lines.some((l) => expenseCategoryIds.has(l.categoryId ?? ''))
   const topCategories = useMemo(
     () => categories.filter((c) => !c.parentId && (offersExpenses || !expenseCategoryIds.has(c.id))),
@@ -2608,7 +2610,7 @@ export function PurchaseOrderDialog({
       <div className="flex h-8 items-center gap-2 text-xs">
         <span className="border-primary/30 bg-primary/10 text-foreground rounded border px-2 py-0.5 font-semibold">{words || it?.name}</span>
         <span className="text-muted-foreground font-mono text-[10px]">{it?.code}</span>
-        {it?.hsnCode && <span className="text-muted-foreground font-mono text-[10px]">HSN {it.hsnCode}</span>}
+        {it?.hsnCode && <span className="text-muted-foreground font-mono text-[10px]">{codeWordOf(it)} {it.hsnCode}</span>}
       </div>
     )
   }
@@ -3013,17 +3015,30 @@ export function PurchaseOrderDialog({
    * Under a tax box: the item brought no GST with it — it has no HSN code, or
    * its code is not in Masters → HSN / SAC Codes — so the box is the buyer's
    * to fill. Without this an empty box reads as "Exempt" and the order goes
-   * out at 0% with nobody having decided it.
+   * out at 0% with nobody having decided it. An expense head — a service
+   * order's row — says it in service words: its SAC code, set in Masters →
+   * Expense Heads (owner, 11 Dec 2026).
    */
   const noGstHint = (l: PoLine, className = '') => {
     const it = itemById.get(l.itemId)
     if (!it || it.taxRate || taxMode === 'NONE') return null
+    const head = expenseCategoryIds.has(it.categoryId ?? '')
     return (
       <p
         className={`warn-text mt-0.5 text-[10px] leading-tight ${className}`}
-        title="Set the item's HSN code in Masters → Items (and the code's GST in Masters → HSN / SAC Codes), or type the GST here."
+        title={
+          head
+            ? "Set the expense head's SAC code in Masters → Expense Heads (and the code's GST in Masters → HSN / SAC Codes), or type the GST here."
+            : "Set the item's HSN code in Masters → Items (and the code's GST in Masters → HSN / SAC Codes), or type the GST here."
+        }
       >
-        {it.hsnCode ? `HSN ${it.hsnCode} has no GST in the HSN list` : 'No HSN code on this item'}
+        {head
+          ? it.hsnCode
+            ? `SAC ${it.hsnCode} has no GST in the SAC list`
+            : 'No SAC code on this expense head'
+          : it.hsnCode
+            ? `HSN ${it.hsnCode} has no GST in the HSN list`
+            : 'No HSN code on this item'}
       </p>
     )
   }
@@ -3256,7 +3271,7 @@ export function PurchaseOrderDialog({
           {pickers(line, i, cell)}
           {(item?.hsnCode || line.mrNumber || line.sampleRef) && (
             <p className="mt-1 flex flex-wrap items-center gap-x-2 font-mono text-[10px] leading-tight">
-              {item?.hsnCode && <span className="text-muted-foreground">HSN {item.hsnCode}</span>}
+              {item?.hsnCode && <span className="text-muted-foreground">{codeWordOf(item)} {item.hsnCode}</span>}
               {line.mrNumber && (
                 <span className="text-primary" title={`Raised against ${line.mrNumber}`}>
                   {line.mrNumber}
@@ -4720,7 +4735,8 @@ export function PurchaseOrderDialog({
                     Ordered by
                   </label>
                   {/* Who in the mill asked for the goods (10 Dec 2026). It fills
-                    the goods receipt's own "Ordered by" when the goods arrive. */}
+                    the goods receipt's own "Ordered by" when the goods arrive.
+                    On a service order, who asked for the work (11 Dec 2026). */}
                   <div className="relative">
                     <User
                       size={14}
@@ -4729,7 +4745,7 @@ export function PurchaseOrderDialog({
                     <input
                       id="po-ordered-by"
                       className="form-input pl-9"
-                      placeholder="Who asked for these goods"
+                      placeholder={serviceMode ? 'Who asked for this work' : 'Who asked for these goods'}
                       maxLength={80}
                       value={orderedBy}
                       onChange={(e) => setOrderedBy(e.target.value)}
@@ -5067,7 +5083,7 @@ export function PurchaseOrderDialog({
                         {(item?.hsnCode || line.mrNumber || line.sampleRef) && (
                           <p className="flex flex-wrap items-center gap-x-2 font-mono text-[10px] leading-tight">
                             {item?.hsnCode && (
-                              <span className="text-muted-foreground">HSN {item.hsnCode}</span>
+                              <span className="text-muted-foreground">{codeWordOf(item)} {item.hsnCode}</span>
                             )}
                             {line.mrNumber && (
                               <span

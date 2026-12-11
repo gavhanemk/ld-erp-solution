@@ -45,6 +45,20 @@ const columns: Column<ExpenseHead>[] = [
     className: 'font-mono text-xs text-muted-foreground',
   },
   {
+    // What a service purchase order's row starts at (owner, 11 Dec 2026).
+    key: 'standardRate',
+    header: 'Usual rate',
+    align: 'right',
+    sortable: true,
+    className: 'whitespace-nowrap tabular-nums',
+    render: (h) =>
+      Number(h.standardRate) > 0 ? (
+        `₹${Number(h.standardRate).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      ) : (
+        <span className="text-muted-foreground">—</span>
+      ),
+  },
+  {
     key: 'tdsSection',
     header: 'TDS',
     render: (h) =>
