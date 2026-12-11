@@ -801,6 +801,9 @@ export function MasterFormDialog<T extends { id: string }>({
 
       if (raw === '' || raw === undefined || raw === null) {
         if (f.required && payload[key] === undefined) payload[key] = raw
+        // An emptied list is sent as an empty one: left out, taking the last
+        // entry out of a process's inspection checks would keep them all.
+        else if (f.type === 'tags' && payload[key] === undefined) payload[key] = []
         else if (f.nullWhenEmpty && payload[key] === undefined) payload[key] = null
         continue
       }
@@ -839,8 +842,13 @@ export function MasterFormDialog<T extends { id: string }>({
     e.stopPropagation()
     if (inFlight.current) return
 
+    // Only a box on show: a store's job worker is asked for when it is a job work store, not otherwise.
     const unfilled = fields.filter(
-      (f) => !f.generated && insists(f) && (values[f.name] === '' || values[f.name] == null),
+      (f) =>
+        !f.generated &&
+        (!f.showIf || f.showIf(values, remoteRows)) &&
+        insists(f) &&
+        (values[f.name] === '' || values[f.name] == null),
     )
     if (unfilled.length) {
       setFieldErrors(

@@ -177,10 +177,10 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
   const ids = String(req.query.ids ?? '').split(',').filter(Boolean).slice(0, 300)
   if (!ids.length) throw new AppError('Choose the cartons to print', 400, 'NO_IDS')
   const [company, rows] = await Promise.all([
-    prisma.company.findFirst({ select: { name: true, logoUrl: true } }),
+    prisma.company.findFirst({ select: { name: true, logoUrl: true, stickerLinkAddress: true } }),
     prisma.fgCarton.findMany({ where: { id: { in: ids }, status: 'PACKED' }, include: cartonInclude, orderBy: { code: 'asc' } }),
   ])
-  res.json({ success: true, data: { company: company?.name ?? '', logo: company?.logoUrl ?? null, cartons: rows.map(shape) } })
+  res.json({ success: true, data: { company: company?.name ?? '', logo: company?.logoUrl ?? null, linkAddress: company?.stickerLinkAddress ?? null, cartons: rows.map(shape) } })
 })
 
 router.post('/printed', requirePermission(MODULE, 'view'), async (req, res) => {

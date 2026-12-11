@@ -2,6 +2,32 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Camera, CameraOff, ScanLine } from 'lucide-react'
+import { codeFromScan } from '@/lib/stickerLink'
+
+/*
+ * Scanner mode (Barcode plan gap 1, docs/16 Phase 1): a switch kept in this
+ * browser for a device with a built-in or Bluetooth scanner. Such a scanner
+ * is a keyboard. On a touch screen the box would otherwise not keep the cursor
+ * (it would open the on-screen keyboard over the screen), so the scan would
+ * type nowhere. With the switch on, the box keeps the cursor without the
+ * on-screen keyboard (inputMode "none"), and a burst of keys ending in Enter is
+ * caught even when the cursor has wandered off the box.
+ */
+const SCANNER_MODE_KEY = 'scanner-mode'
+/** A scanner types a whole code in a few milliseconds a key; a person does not. */
+const BURST_KEY_GAP_MS = 60
+const BURST_MIN_LENGTH = 3
+
+function readScannerMode(): boolean {
+  try {
+    return localStorage.getItem(SCANNER_MODE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** The scan box that hears a burst when the cursor is elsewhere: the one opened last. */
+let listening: symbol | null = null
 
 /**
  * Where a code comes in: a handheld scanner, the phone's camera, or a person
@@ -47,16 +73,66 @@ export function Scanner({
   const [typed, setTyped] = useState('')
   const [camera, setCamera] = useState(false)
   const [camError, setCamError] = useState<string | null>(null)
+  const [scannerMode, setScannerMode] = useState(false)
   const videoRef = useRef<HTMLVideoElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  // What reaches the screen is a code: a sticker's link is read back to the code it carries.
+  const send = (text: string) => onCode(codeFromScan(text))
+  const sendRef = useRef(send)
+  sendRef.current = send
+  const busyRef = useRef(busy)
+  busyRef.current = busy
+
+  useEffect(() => setScannerMode(readScannerMode()), [])
+  const switchScannerMode = (on: boolean) => {
+    setScannerMode(on)
+    try {
+      localStorage.setItem(SCANNER_MODE_KEY, on ? '1' : '0')
+    } catch {
+      // A browser that keeps nothing: the switch lasts for this visit.
+    }
+    if (on) inputRef.current?.focus()
+  }
 
   // A scanner gun at a desk types into the box, so it keeps the cursor. On a
   // phone the cursor would open the keyboard over the screen; the camera is
-  // what is used there.
+  // what is used there — unless this device has a scanner (scanner mode).
   useEffect(() => {
     const touch = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
-    if (autoFocus && !busy && !touch) inputRef.current?.focus()
-  }, [autoFocus, busy, focusKey])
+    if (autoFocus && !busy && (!touch || scannerMode)) inputRef.current?.focus()
+  }, [autoFocus, busy, focusKey, scannerMode])
+
+  // Scanner mode: a burst of keys ending in Enter, typed while the cursor is off the box, is a scan.
+  useEffect(() => {
+    if (!scannerMode) return
+    const me = Symbol('scanner')
+    listening = me
+    let buffer = ''
+    let last = 0
+    const onKey = (e: KeyboardEvent) => {
+      if (listening !== me) return
+      const t = e.target as HTMLElement | null
+      if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return
+      const now = performance.now()
+      if (now - last > BURST_KEY_GAP_MS) buffer = ''
+      last = now
+      if (e.key === 'Enter') {
+        if (buffer.length >= BURST_MIN_LENGTH && !busyRef.current) {
+          e.preventDefault()
+          sendRef.current(buffer)
+          inputRef.current?.focus()
+        }
+        buffer = ''
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        buffer += e.key
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      if (listening === me) listening = null
+    }
+  }, [scannerMode])
 
   useEffect(() => {
     if (!camera) return
@@ -83,7 +159,7 @@ export function Scanner({
           navigator.vibrate?.(80)
           stop?.()
           setCamera(false)
-          onCode(result.getText())
+          sendRef.current(result.getText())
         },
       )
       stop = () => controls.stop()
@@ -112,7 +188,7 @@ export function Scanner({
       setTyped('')
       onType?.('')
     }
-    onCode(code)
+    send(code)
   }
 
   return (
@@ -137,6 +213,7 @@ export function Scanner({
               }
             }}
             disabled={busy}
+            inputMode={scannerMode ? 'none' : undefined}
             autoComplete="off"
             autoCapitalize="characters"
             spellCheck={false}
@@ -163,6 +240,12 @@ export function Scanner({
         </button>
         {suggestions}
       </div>
+      <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+        <input type="checkbox" className="h-4 w-4 accent-teal-500" checked={scannerMode} onChange={(e) => switchScannerMode(e.target.checked)} />
+        <span>
+          This device has a scanner <span className="hidden sm:inline">(built in or Bluetooth): the box keeps the cursor and the on-screen keyboard stays shut</span>
+        </span>
+      </label>
       {camError && <p className="text-sm text-red-400">{camError}</p>}
       {camera && (
         <div className="relative mx-auto aspect-square w-full max-w-sm overflow-hidden rounded-xl bg-black">

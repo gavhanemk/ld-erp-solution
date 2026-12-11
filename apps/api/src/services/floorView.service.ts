@@ -131,8 +131,9 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         },
       },
     }),
+    // The floor's own: Job Work Out's orders for this MO are not stages of it.
     db.jobWorkOrder.findMany({
-      where: { moId: mo.id },
+      where: { moId: mo.id, source: 'FLOOR' },
       orderBy: { createdAt: 'asc' },
       select: {
         id: true,
@@ -296,7 +297,7 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
       expectedBy: j.expectedBy,
       notes: j.notes,
       createdAt: j.createdAt,
-      step: { id: j.stepId, name: j.step.name },
+      step: { id: j.stepId, name: j.step?.name ?? '' },
       vendor: j.vendor,
       sent: sum(['DISPATCH'], 'WIP', 1, true),
       sentForRework: sum(['DISPATCH'], 'REWORK', 1, true),

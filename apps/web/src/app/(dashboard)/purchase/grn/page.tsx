@@ -1919,7 +1919,7 @@ export default function GoodsReceiptPage() {
                     screen under it, so its sideways bar is in view from the
                     start. */}
                   <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={EASY_SIDEWAYS_BAR}>
-                    <table className="data-table table-compact min-w-full">
+                    <table className="data-table table-compact pin-end min-w-full">
                       <thead>
                         <tr className="bg-secondary">
                           <th style={{ width: 30 }} />
@@ -2473,7 +2473,7 @@ export default function GoodsReceiptPage() {
                   {/* A size container, so "What arrived" can be exactly as
                     wide as the list on screen (100cqw). */}
                   <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={`[container-type:inline-size] ${EASY_SIDEWAYS_BAR}`}>
-                    <table className="data-table min-w-full">
+                    <table className="data-table pin-end min-w-full">
                       <thead>
                         <tr className="bg-secondary" ref={receiptHeadRow}>
                           <th style={{ width: 30 }} />

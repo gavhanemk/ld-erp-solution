@@ -21,6 +21,7 @@ const TABLES = {
   purchaseBill: 'purchase_invoices',
   jobWorkReturn: 'job_work_returns',
   floorReturn: 'floor_returns',
+  jobWorkOrder: 'job_work_orders',
 } as const
 
 /**

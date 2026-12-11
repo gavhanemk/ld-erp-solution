@@ -181,9 +181,9 @@ export function ChaseList({ now, tab }: { now: PurchaseDashboard['now']; tab: Ch
     const empty: Record<ChaseTab, string> = {
       overdue:
         now.kpis.noDate > 0
-          ? `Nothing is past its wanted-by date. ${plural(now.kpis.noDate, 'open order has', 'open orders have')} no date, though, and can never show here.`
+          ? `Nothing is past its wanted-by date. ${plural(now.kpis.noDate, 'open PO has', 'open POs have')} no date, though, and can never show here.`
           : 'Nothing is past its wanted-by date.',
-      dueSoon: 'No open order is due in the next two weeks.',
+      dueSoon: 'No open PO is due in the next two weeks.',
       drafts: 'Every order raised has been sent to its supplier.',
       unbilled: 'Every delivery that has come in has its supplier’s bill booked.',
     }

@@ -1144,7 +1144,7 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
   }
 
   const picker = req.query.view === 'picker'
-  const [rows, total] = await Promise.all([
+  const [rows, total, live, cancelled] = await Promise.all([
     prisma.purchaseOrder.findMany({
       where,
       include: picker ? poPickerInclude : poInclude,
@@ -1153,6 +1153,13 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       take: limit,
     }),
     prisma.purchaseOrder.count({ where }),
+    /*
+     * The totals line under the list (owner, 11 Dec 2026, the ledger grid):
+     * every order the search and filters match, not only the page shown, a
+     * cancelled order left out of the value. The picker draws no list.
+     */
+    picker ? null : prisma.purchaseOrder.aggregate({ where: { AND: [where, { status: { not: 'CANCELLED' } }] }, _sum: { totalAmount: true } }),
+    picker ? 0 : prisma.purchaseOrder.count({ where: { AND: [where, { status: 'CANCELLED' }] } }),
   ])
 
   /*
@@ -1186,6 +1193,7 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
     success: true,
     data,
     pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 },
+    ...(live ? { summary: { orders: total, cancelled, amount: Number(live._sum.totalAmount ?? 0) } } : {}),
   })
 })
 

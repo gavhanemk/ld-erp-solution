@@ -2,12 +2,16 @@
 
 import { useEffect } from 'react'
 
-/** How fast cut-off text slides, in pixels a second; a very long list goes faster, done in LONGEST. */
-const SPEED = 70
-const LONGEST = 15000
+/**
+ * How fast cut-off text slides, in pixels a second: a steady reading pace,
+ * the same however long the text (owner, 11 Dec 2026: "moving too fast,
+ * users are not even able to read"). A list of fifty items takes as long as
+ * it takes; the row opened shows them one to a line.
+ */
+const SPEED = 40
 /** A pause before it starts, and at the end before it goes back. */
-const START_PAUSE = 350
-const END_PAUSE = 1200
+const START_PAUSE = 700
+const END_PAUSE = 1800
 
 /**
  * The element the pointer is over whose text is cut off with "…" — one line,
@@ -55,7 +59,7 @@ export function HoverSlideLayer() {
       if (title !== null) el.removeAttribute('title')
       el.style.textOverflow = 'clip'
       const distance = el.scrollWidth - el.clientWidth
-      const travel = Math.min((distance / SPEED) * 1000, LONGEST)
+      const travel = (distance / SPEED) * 1000
       const cycle = START_PAUSE + travel + END_PAUSE
       const began = performance.now()
       const step = (now: number) => {

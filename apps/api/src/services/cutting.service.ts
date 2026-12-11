@@ -7,6 +7,7 @@ import { ownShare } from './brandStock.service'
 import { lockMo, postEvent, reverseEvent } from './wip.service'
 import { nextChallanNo } from './challanNo'
 import { syncProgress } from './floor.service'
+import { reverseLinks, writeLinks } from './sticker/traceLinks.service'
 
 /**
  * Cutting, recorded against a manufacturing order — the cutting document.
@@ -96,6 +97,8 @@ export async function cuttingPrep(db: Db, moId: string) {
       heldAt: true,
       totalPlannedQty: true,
       totalCutQty: true,
+      isJobWork: true,
+      customerId: true,
       so: { select: { id: true, soNumber: true, isJobWork: true, customerId: true, customer: { select: { name: true } } } },
       lines: {
         select: {
@@ -284,6 +287,8 @@ export async function cuttingPrep(db: Db, moId: string) {
       totalPlannedQty: mo.totalPlannedQty,
       totalCutQty: mo.totalCutQty,
       so: mo.so,
+      isJobWork: mo.isJobWork,
+      customerId: mo.customerId,
       routed: mo.steps.length > 0,
       cuttingStep,
       nextBundleNo: (lastBundle._max.bundleNo ?? 0) + 1,
@@ -667,11 +672,12 @@ export async function createCutting(
       'MIXED_OWNERS',
     )
   }
-  // A customer's fabric is cut only on that customer's job-work order: what
-  // is made from it must stay theirs.
-  if (fabric.theirs && (!mo.so?.isJobWork || mo.so.customerId !== fabric.ownerCustomerId)) {
+  // A customer's fabric is cut only on that customer's job-work order — from
+  // its sales order or a direct job-work MO — so what is made from it stays theirs.
+  const jobWorkFor = mo.isJobWork ? (mo.so?.customerId ?? mo.customerId) : null
+  if (fabric.theirs && jobWorkFor !== fabric.ownerCustomerId) {
     throw new AppError(
-      `${fabricWords(fabric)} issued to ${mo.moNumber} is a customer's fabric, but ${mo.so ? `${mo.so.soNumber} is not their job-work order` : 'the order is not a job-work order of theirs'}. Return it to the store; it cannot be cut here.`,
+      `${fabricWords(fabric)} issued to ${mo.moNumber} is a customer's fabric, but ${mo.so ? `${mo.so.soNumber} is not their job-work order` : `${mo.moNumber} is not a job-work order of theirs`}. Return it to the store; it cannot be cut here.`,
       409,
       'WRONG_OWNER',
     )
@@ -787,7 +793,12 @@ export async function createCutting(
         return { code: `${mo.moNumber}-B${String(no).padStart(3, '0')}`, bundleNo: no, moId, moLineId: line!.id, cuttingOrderId: created.id, sizeId: b.sizeId, qty: b.qty }
       }),
     })
-    const bundles = await tx.productionBundle.findMany({ where: { cuttingOrderId: created.id }, select: { id: true, qty: true } })
+    const bundles = await tx.productionBundle.findMany({ where: { cuttingOrderId: created.id }, select: { id: true, code: true, qty: true } })
+    // Each bundle was made on this lay (docs/16 §2.2): the first link of a bundle's story.
+    await writeLinks(
+      tx,
+      bundles.map((b) => ({ parentKind: 'LAY' as const, parentCode: created.cutOrderNumber, childKind: 'BUNDLE' as const, childCode: b.code, qty: b.qty, uom: 'pcs', eventType: 'BUNDLE', eventId: b.id })),
+    )
     await postEvent(tx, {
       moId,
       type: 'CUT',
@@ -881,6 +892,9 @@ export async function cancelCutting(tx: Db, id: string, reason: string, userId: 
     })
   }
   await tx.manufacturingOrder.update({ where: { id: before.moId }, data: { totalCutQty: { decrement: before.actualPieces } } })
+  // Its bundles hold nothing now: their links to the lay are kept, marked undone (R41).
+  const bundleIds = (await tx.productionBundle.findMany({ where: { cuttingOrderId: id }, select: { id: true } })).map((b) => b.id)
+  await reverseLinks(tx, 'BUNDLE', bundleIds)
   const after = await tx.cuttingOrder.update({
     where: { id },
     data: { status: 'CANCELLED', notes: [before.notes, `Cancelled: ${reason}`].filter(Boolean).join(' · ') },

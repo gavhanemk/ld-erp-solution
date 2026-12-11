@@ -5,7 +5,9 @@ export class AppError extends Error {
   constructor(
     public message: string,
     public statusCode: number = 500,
-    public code?: string
+    public code?: string,
+    /** What the screen needs to offer a way out, e.g. which line to end and when. Sent as `data`. */
+    public data?: unknown
   ) {
     super(message)
     this.name = 'AppError'
@@ -44,6 +46,7 @@ export const errorHandler = (
       success: false,
       message: err.message,
       code: err.code,
+      ...(err.data !== undefined ? { data: err.data } : {}),
     })
   }
 

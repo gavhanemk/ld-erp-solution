@@ -3,6 +3,7 @@ import type { Panel, ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
 import { dateRangeFilters, istDayEnd, istDayStart, periodLabel, round2, shadeColumns, shadeOf } from './shared'
 import { daysBetween, pctOf, rupees } from './inventory-shared'
+import { hasMoAndStep, stepIdsOf } from '../../services/jobWork/floorOrders'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -182,7 +183,10 @@ export const jobWorkPending: ReportDefinition = {
     })
 
     // ── Production's outside stages, read as Production Floor's By stage tab reads them ──
-    const orders = await tx.jobWorkOrder.findMany({
+    // Store job work is listed from its challans above. These rows are the MO
+    // stages at outside units: an order with no MO step has none and is skipped.
+    const orders = (
+      await tx.jobWorkOrder.findMany({
       where: params.jobWorkerId ? { vendorId: params.jobWorkerId } : {},
       select: {
         stepId: true,
@@ -193,7 +197,9 @@ export const jobWorkPending: ReportDefinition = {
         mo: {
           select: {
             moNumber: true,
-            so: { select: { isJobWork: true, customer: { select: { name: true } } } },
+            isJobWork: true,
+            customer: { select: { name: true } },
+            so: { select: { customer: { select: { name: true } } } },
             lines: { select: { style: { select: { code: true, name: true } } } },
           },
         },
@@ -203,11 +209,12 @@ export const jobWorkPending: ReportDefinition = {
           select: { type: true, eventDate: true, entries: { select: { bucket: true, qty: true, vendorId: true } } },
         },
       },
-    })
+      })
+    ).filter(hasMoAndStep)
     const heldAt = orders.length
       ? await tx.wipEntry.groupBy({
           by: ['stepId', 'vendorId'],
-          where: { stepId: { in: orders.map((o) => o.stepId) }, vendorId: { in: orders.map((o) => o.vendorId) } },
+          where: { stepId: { in: stepIdsOf(orders) }, vendorId: { in: orders.map((o) => o.vendorId) } },
           _sum: { qty: true },
         })
       : []
@@ -234,7 +241,7 @@ export const jobWorkPending: ReportDefinition = {
           challanDate: first.dispatchDate,
           jobWorker: o.vendor.name,
           process: o.step.name,
-          owner: o.mo.so?.isJobWork ? o.mo.so.customer.name : 'Ours',
+          owner: o.mo.isJobWork ? (o.mo.so?.customer.name ?? o.mo.customer?.name ?? 'Customer') : 'Ours',
           itemCode: styles.map((s) => s.code).join(', '),
           item: `${styles.map((s) => s.name).join(', ') || 'Pieces'} — ${o.mo.moNumber}`,
           // Garment pieces: the colour is the style's own.

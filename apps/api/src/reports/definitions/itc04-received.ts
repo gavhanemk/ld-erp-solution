@@ -2,6 +2,7 @@ import type { ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
 import { itemLabel } from './shared'
 import { party, periodFilter, periodOf, uqcOf } from './itc04-shared'
+import { hasMoAndStep } from '../../services/jobWork/floorOrders'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -122,13 +123,15 @@ export const itc04Received: ReportDefinition = {
       select: { jobWorkOrderId: true },
       distinct: ['jobWorkOrderId'],
     })
-    const orders = touched.length
+    // The orders whose pieces came back on the floor. Store job work is read from
+    // its challans above; an order with no MO step has no floor returns to read.
+    const orders = (touched.length
       ? await tx.jobWorkOrder.findMany({
           where: { id: { in: touched.map((t) => t.jobWorkOrderId!) } },
           select: {
             step: { select: { name: true } },
             vendor: { select: { name: true, gstin: true, state: true, stateCode: true } },
-            mo: { select: { moNumber: true, so: { select: { isJobWork: true } }, lines: { select: { style: { select: { name: true } } } } } },
+            mo: { select: { moNumber: true, isJobWork: true, lines: { select: { style: { select: { name: true } } } } } },
             transfers: {
               where: { cancelledAt: null },
               orderBy: { dispatchDate: 'asc' },
@@ -142,9 +145,10 @@ export const itc04Received: ReportDefinition = {
           },
         })
       : []
-    const theirOrders = orders.filter((o) => o.mo.so?.isJobWork).length
+    ).filter(hasMoAndStep)
+    const theirOrders = orders.filter((o) => o.mo.isJobWork).length
     const fromFloor = orders
-      .filter((o) => !o.mo.so?.isJobWork)
+      .filter((o) => !o.mo.isJobWork)
       .flatMap((o) => {
         const p = party(o.vendor)
         const styles = [...new Set(o.mo.lines.map((l) => l.style.name))].join(', ')

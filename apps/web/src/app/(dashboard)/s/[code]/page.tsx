@@ -1,0 +1,173 @@
+'use client'
+
+import { useCallback, useEffect, useState } from 'react'
+import Link from 'next/link'
+import { useParams } from 'next/navigation'
+import { AlertTriangle, ExternalLink, Loader2, Lock, MapPin, Printer, RefreshCw, Route, ScanLine } from 'lucide-react'
+import { api, ApiError } from '@/lib/api'
+import { Lineage } from '@/components/sticker/Lineage'
+import { StickerHistory } from '@/components/sticker/StickerHistory'
+import { KIND_WORD, PRINT_PAGE, TONE_BADGE, type Sticker } from '@/components/sticker/stickerTypes'
+
+const when = (d: string | null) =>
+  d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : null
+const amount = (n: number) => Number(n.toFixed(3)).toLocaleString('en-IN')
+
+/**
+ * The sticker page (R29, docs/16 Phase 1): what one scan opens, phone first.
+ * What it is, how much is left, who has it and since when, the order it is
+ * for, where it came from, where it went, and its history. Opened from a
+ * sticker's QR (<address>/s/<code>), from the scan screen, or from a link.
+ */
+export default function StickerPage() {
+  const params = useParams<{ code: string }>()
+  const code = decodeURIComponent(params.code ?? '')
+  const [s, setS] = useState<Sticker | null>(null)
+  const [state, setState] = useState<'loading' | 'ready' | 'missing' | 'forbidden' | 'error'>('loading')
+  const [message, setMessage] = useState('')
+
+  const load = useCallback(async () => {
+    setState('loading')
+    try {
+      const r = await api.get<{ data: Sticker }>(`/scan/${encodeURIComponent(code)}`)
+      setS(r.data)
+      setState('ready')
+    } catch (err) {
+      const e = err instanceof ApiError ? err : null
+      setMessage(e?.message ?? 'Could not look that up. Is the API running?')
+      setState(e?.status === 404 ? 'missing' : e?.status === 403 ? 'forbidden' : 'error')
+    }
+  }, [code])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const scanAnother = (
+    <Link href="/inventory/scan" className="btn-ghost min-h-[44px]">
+      <ScanLine size={15} /> Scan another
+    </Link>
+  )
+
+  if (state === 'loading') {
+    return (
+      <div className="mx-auto max-w-3xl">
+        <div className="glass-card flex items-center gap-2 p-6 text-sm text-muted-foreground">
+          <Loader2 size={16} className="animate-spin" /> Looking up <span className="font-mono">{code}</span>…
+        </div>
+      </div>
+    )
+  }
+
+  if (state !== 'ready' || !s) {
+    return (
+      <div className="mx-auto max-w-3xl space-y-4">
+        <div className="page-header">
+          <div className="min-w-0">
+            <h1 className="page-title break-words font-mono">{code}</h1>
+            <p className="page-subtitle">{state === 'missing' ? 'Not on file' : state === 'forbidden' ? 'Not open to your role' : 'Could not be opened'}</p>
+          </div>
+          {scanAnother}
+        </div>
+        <div className="flex items-start gap-3 rounded-xl border border-red-500/40 bg-red-500/5 p-4 text-red-400" role="alert">
+          {state === 'forbidden' ? <Lock size={20} className="mt-0.5 shrink-0" /> : <AlertTriangle size={20} className="mt-0.5 shrink-0" />}
+          <div className="space-y-2">
+            <p className="text-sm">{message}</p>
+            {state === 'error' && (
+              <button type="button" className="btn-secondary min-h-[44px]" onClick={() => void load()}>
+                <RefreshCw size={15} /> Try again
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const print = s.printable ? PRINT_PAGE[s.kind] : undefined
+  return (
+    <div className="mx-auto max-w-3xl space-y-4">
+      <div className="page-header">
+        <div className="min-w-0">
+          <h1 className="page-title break-words font-mono">{s.code}</h1>
+          <p className="page-subtitle">
+            {KIND_WORD[s.kind]} · {s.title}
+          </p>
+        </div>
+        {scanAnother}
+      </div>
+
+      <section className="glass-card space-y-4 p-4" aria-label="What it is now">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="badge-info">{KIND_WORD[s.kind]}</span>
+          <span className={TONE_BADGE[s.tone]}>{s.status}</span>
+          {s.details.map((d) => (
+            <span key={d} className="badge-neutral">
+              {d}
+            </span>
+          ))}
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-3">
+          {s.left && (
+            <div>
+              <p className="text-xs text-muted-foreground">Left</p>
+              <p className="text-2xl font-bold text-foreground">
+                {amount(s.left.qty)} <span className="text-sm font-normal text-muted-foreground">{s.left.unit}</span>
+              </p>
+            </div>
+          )}
+          <div className="min-w-0">
+            <p className="text-xs text-muted-foreground">Where it is</p>
+            {s.holder ? (
+              <p className="flex items-start gap-1.5 text-sm">
+                <MapPin size={14} className="mt-0.5 shrink-0 text-primary" />
+                <span>
+                  {s.holder.name}
+                  {s.holder.since && <span className="text-muted-foreground"> · since {when(s.holder.since)}</span>}
+                </span>
+              </p>
+            ) : (
+              <p className="text-sm text-muted-foreground">Not held anywhere now</p>
+            )}
+          </div>
+          {s.order && (
+            <div>
+              <p className="text-xs text-muted-foreground">For order</p>
+              <Link href={`/inventory/trace?${s.order.kind}=${s.order.id}`} className="teal-ink font-mono text-sm">
+                {s.order.number}
+              </Link>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {s.trace && (
+            <Link href={`/inventory/trace?${s.trace}`} className="btn-secondary min-h-[44px]">
+              <Route size={15} /> Track &amp; trace
+            </Link>
+          )}
+          {s.screen && (
+            <Link href={s.screen} className="btn-secondary min-h-[44px]">
+              <ExternalLink size={15} /> Open the {s.title.toLowerCase()} screen
+            </Link>
+          )}
+          {print && (
+            <a href={print(s.id)} target="_blank" rel="noreferrer" className="btn-ghost min-h-[44px]">
+              <Printer size={15} /> Print its sticker again
+            </a>
+          )}
+        </div>
+      </section>
+
+      {s.traceKind && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Lineage key={`up-${s.code}`} code={s.code} dir="up" first={s.cameFrom} />
+          <Lineage key={`down-${s.code}`} code={s.code} dir="down" first={s.wentTo} />
+        </div>
+      )}
+
+      <StickerHistory s={s} />
+    </div>
+  )
+}

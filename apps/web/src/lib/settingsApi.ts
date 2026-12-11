@@ -7,6 +7,10 @@ export interface Company {
   gs1Prefix?: string | null
   countryOfOrigin?: string | null
   customerCare?: string | null
+  /** Where new QR codes point: <address>/s/<code>. Empty: they carry the bare code. */
+  stickerLinkAddress?: string | null
+  /** Sent with a changed sticker link address once the warning has been read. Not stored. */
+  confirmStickerLinkChange?: boolean
   id: string
   name: string
   legalName: string | null

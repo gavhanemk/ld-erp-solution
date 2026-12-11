@@ -136,13 +136,13 @@ export const itc04Sent: ReportDefinition = {
         dispatchDate: true,
         vendor: { select: { name: true, gstin: true, state: true, stateCode: true } },
         toStep: { select: { name: true } },
-        mo: { select: { moNumber: true, so: { select: { isJobWork: true } }, lines: { select: { style: { select: { name: true } } } } } },
+        mo: { select: { moNumber: true, isJobWork: true, lines: { select: { style: { select: { name: true } } } } } },
         lines: { select: { dispatchedQty: true } },
       },
     })
-    const theirPieces = transfers.filter((t) => t.mo.so?.isJobWork).length
+    const theirPieces = transfers.filter((t) => t.mo.isJobWork).length
     const fromFloor = transfers
-      .filter((t) => !t.mo.so?.isJobWork && t.vendor)
+      .filter((t) => !t.mo.isJobWork && t.vendor)
       .map((t) => {
         const p = party(t.vendor!)
         const styles = [...new Set(t.mo.lines.map((l) => l.style.name))].join(', ')

@@ -70,6 +70,8 @@ const SERIES_TABLES: Record<string, Array<[delegate: string, field: string, wher
   // One run shared by the store's challans, the floor's to a vendor and sampling's.
   JW: [['jobWorkChallan', 'challanNumber'], ['processTransfer', 'transferNumber'], ['sampleJobWork', 'number']],
   JWR: [['jobWorkReturn', 'returnNumber']],
+  // Store-made job work orders; the floor's MO-…-JW1 numbers never take this prefix.
+  JWO: [['jobWorkOrder', 'orderNumber']],
   MO: [['manufacturingOrder', 'moNumber']],
   FGR: [['finishedGoodsReceipt', 'fgrNumber']],
   // Sample requests, binned ones included: a request in the recycle bin keeps its number.

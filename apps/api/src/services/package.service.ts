@@ -2,6 +2,7 @@ import { Prisma, type PackType, type PackageMoveType, type StockOwnership } from
 import { AppError } from '../middleware/errorHandler'
 import { userCan, type AuthRequest } from '../middleware/auth'
 import { balanceOf, lockedBalanceOf } from './stock.service'
+import { DOCUMENT_SOURCE_EVENT, writeLinks, type LinkInput } from './sticker/traceLinks.service'
 
 /*
  * Labelled packages of stock: rolls, boxes, cartons with a QR sticker each.
@@ -25,15 +26,36 @@ export async function nextPackageCode(tx: Prisma.TransactionClient): Promise<str
 }
 
 /**
+ * The code at the end of a link a phone's camera hands over — a sticker link
+ * (`…/s/<code>`, decoded) or any other web address (its last part). Text
+ * that is not a link comes back as it was, slashes and all.
+ */
+export function linkTail(raw: string): string {
+  let s = raw.trim()
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s) && !s.startsWith('/s/')) return s
+  s = s.split(/[?#]/)[0]
+  const at = s.lastIndexOf('/s/')
+  const tail = at >= 0 ? s.slice(at + 3) : (s.split('/').filter(Boolean).pop() ?? s)
+  try {
+    return decodeURIComponent(tail).trim()
+  } catch {
+    return tail.trim()
+  }
+}
+
+/**
  * What a scanner or a person typed, as a package code.
  *
  * A handheld scanner types exactly what the sticker holds; a phone's own
  * camera app may hand over a link. Both are taken, and so is "pk 123" typed by
  * hand at the desk.
+ *
+ * Only a link is cut down to its last part (11 Dec 2026): a floor challan's
+ * number has slashes of its own (CUT/2627-0001/01), and cut down it read as
+ * "01", which is PK-0001.
  */
 export function normaliseCode(raw: string): string {
-  let s = raw.trim()
-  if (s.includes('/')) s = s.split('/').filter(Boolean).pop() ?? s
+  let s = linkTail(raw)
   s = s.toUpperCase().replace(/\s+/g, '')
   // "PK-0057", "pk57", or the bare number under the QR: "57".
   const digits = s.match(/^(?:PK-?)?(\d{1,9})$/)
@@ -488,7 +510,7 @@ export async function recordPackageMove(
     fifoReason?: string | null
   },
 ) {
-  return tx.stockPackageMove.create({
+  const move = await tx.stockPackageMove.create({
     data: {
       packageId: m.packageId,
       type: m.type,
@@ -506,6 +528,17 @@ export async function recordPackageMove(
       createdById: m.userId ?? null,
     },
   })
+  // Where it went (docs/16 §3.3): stock taken out of a sticker on a document
+  // is that document's, so the sticker's story carries on past the issue.
+  if (m.type === 'ISSUED' && m.referenceNumber) {
+    const pkg = await tx.stockPackage.findUnique({ where: { id: m.packageId }, select: { code: true, item: { select: { uom: { select: { symbol: true } } } } } })
+    if (pkg) {
+      await writeLinks(tx, [
+        { parentKind: 'PACKAGE', parentCode: pkg.code, childKind: 'DOCUMENT', childCode: m.referenceNumber, qty: Math.abs(round3(m.qty)), uom: pkg.item.uom.symbol, eventType: 'ISSUE', eventId: move.id },
+      ])
+    }
+  }
+  return move
 }
 
 /**
@@ -584,6 +617,11 @@ export async function createPackages(
   }
 
   const created = []
+  const links: LinkInput[] = []
+  // Where each new sticker came from (docs/16 §2.2): the package it was cut
+  // from, or the inward document it was labelled on.
+  const parentCode = input.parentId ? ((await tx.stockPackage.findUnique({ where: { id: input.parentId }, select: { code: true } }))?.code ?? null) : null
+  const documentEvent = !input.parentId && input.sourceRef ? (DOCUMENT_SOURCE_EVENT[input.sourceType] ?? null) : null
   // Pieces of a purchase roll's sticker stay that roll (10 Dec 2026).
   const inheritedRoll =
     input.parentId && !input.rollIdsEach ? ((await tx.stockPackage.findUnique({ where: { id: input.parentId }, select: { grnRollId: true } }))?.grnRollId ?? null) : null
@@ -632,7 +670,10 @@ export async function createPackages(
       userId: input.userId,
     })
     created.push(pkg)
+    if (parentCode) links.push({ parentKind: 'PACKAGE', parentCode, childKind: 'PACKAGE', childCode: code, qty: q, uom: input.unit, eventType: 'SPLIT', eventId: pkg.id })
+    else if (documentEvent) links.push({ parentKind: 'DOCUMENT', parentCode: input.sourceRef!, childKind: 'PACKAGE', childCode: code, qty: q, uom: input.unit, eventType: documentEvent, eventId: pkg.id })
   }
+  await writeLinks(tx, links)
   return created
 }
 
@@ -1018,6 +1059,11 @@ export async function mergePackages(
     notes: `From ${codes.map((c, i) => `${c} (${round3(Number(pkgs[i].qty))} ${unit})`).join(', ')}`,
     userId: input.userId,
   })
+  // Where the new sticker came from: each package put into it, with what it held (docs/16 §2.2).
+  await writeLinks(
+    tx,
+    pkgs.map((p): LinkInput => ({ parentKind: 'PACKAGE', parentCode: p.code, childKind: 'PACKAGE', childCode: code, qty: round3(Number(p.qty)), uom: unit, eventType: 'MERGE', eventId: p.id })),
+  )
   return { merged, codes, unit }
 }
 

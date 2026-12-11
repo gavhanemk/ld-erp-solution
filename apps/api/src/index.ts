@@ -32,6 +32,7 @@ import purchaseDashboardRoutes from './routes/purchase-dashboard.routes'
 import purchaseTdsRoutes from './routes/purchase-tds.routes'
 import reportsRoutes from './routes/reports.routes'
 import inventoryRoutes from './routes/inventory.routes'
+import jobWorkOrderRoutes from './routes/jobWorkOrders.routes'
 import brandStockRoutes from './routes/brandStock.routes'
 import statementRoutes from './routes/statements.routes'
 import packageRoutes from './routes/packages.routes'
@@ -39,6 +40,7 @@ import retailRoutes from './routes/retail.routes'
 import garmentRoutes from './routes/garments.routes'
 import fgCartonRoutes from './routes/fgCartons.routes'
 import traceRoutes from './routes/trace.routes'
+import scanRoutes from './routes/scan.routes'
 import searchRoutes from './routes/search.routes'
 import stockCountRoutes from './routes/stockCount.routes'
 import finishedGoodsRoutes from './routes/finishedGoods.routes'
@@ -325,6 +327,8 @@ app.use('/api/reports', authMiddleware, reportsRoutes)
 // Statements for a customer or a job worker, ahead of the inventory router.
 app.use('/api/inventory/statements', authMiddleware, statementRoutes)
 app.use('/api/inventory/reallocations', authMiddleware, brandStockRoutes)
+// Job work orders (docs/15), ahead of the inventory router so "orders" is never read as a challan id.
+app.use('/api/inventory/job-work/orders', authMiddleware, jobWorkOrderRoutes)
 app.use('/api/inventory', authMiddleware, inventoryRoutes)
 // Labelled packages of stock with QR stickers: scan, issue, move, split.
 app.use('/api/packages', authMiddleware, packageRoutes)
@@ -333,6 +337,8 @@ app.use('/api/retail', authMiddleware, retailRoutes)
 app.use('/api/garments', authMiddleware, garmentRoutes)
 app.use('/api/fg-cartons', authMiddleware, fgCartonRoutes)
 app.use('/api/trace', authMiddleware, traceRoutes)
+// Any sticker or document number, one scan (docs/16, Phase 1). Each answer checks the module of what it found.
+app.use('/api/scan', authMiddleware, scanRoutes)
 // The Ctrl+K palette's record search, across every module the user may see.
 app.use('/api/search', authMiddleware, searchRoutes)
 // Stock counts by scanning stickers: Inventory → Stock → Stock Count.

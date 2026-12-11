@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { PrintToolbar } from '@/components/print/PrintSheet'
 import { QrCode } from '@/components/packages/QrCode'
+import { stickerLink } from '@/lib/stickerLink'
 import { Code128 } from '@/components/packages/Code128'
 import type { Carton } from '@/components/inventory/cartons/cartonTypes'
 
@@ -17,6 +18,8 @@ import type { Carton } from '@/components/inventory/cartons/cartonTypes'
 interface Payload {
   company: string
   logo: string | null
+  /** Where the QR points: <address>/s/<code>. Empty: the bare code. */
+  linkAddress?: string | null
   cartons: Carton[]
 }
 type Layout = 'label' | 'sheet'
@@ -141,14 +144,14 @@ function CartonStickers() {
       {layout === 'label' ? (
         <div className="label">
           {data.cartons.map((c) => (
-            <CartonSticker key={c.id} c={c} company={data.company} logo={data.logo} />
+            <CartonSticker key={c.id} c={c} company={data.company} logo={data.logo} linkAddress={data.linkAddress ?? null} />
           ))}
         </div>
       ) : (
         Array.from({ length: Math.ceil(data.cartons.length / 2) }, (_, i) => (
           <div key={i} className="sheet">
             {data.cartons.slice(i * 2, i * 2 + 2).map((c) => (
-              <CartonSticker key={c.id} c={c} company={data.company} logo={data.logo} />
+              <CartonSticker key={c.id} c={c} company={data.company} logo={data.logo} linkAddress={data.linkAddress ?? null} />
             ))}
           </div>
         ))
@@ -157,7 +160,7 @@ function CartonStickers() {
   )
 }
 
-function CartonSticker({ c, company, logo }: { c: Carton; company: string; logo: string | null }) {
+function CartonSticker({ c, company, logo, linkAddress }: { c: Carton; company: string; logo: string | null; linkAddress: string | null }) {
   return (
     <div className="ct" data-carton={c.code}>
       <div className="ct-head">
@@ -172,7 +175,7 @@ function CartonSticker({ c, company, logo }: { c: Carton; company: string; logo:
       </div>
       <div className="ct-codes">
         <div className="ct-qr">
-          <QrCode text={c.code} />
+          <QrCode text={stickerLink(linkAddress, c.code)} />
         </div>
         <div className="ct-bar">
           <Code128 text={c.code} />

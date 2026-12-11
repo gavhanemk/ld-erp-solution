@@ -2031,6 +2031,17 @@ export async function createRequisition(
       'NEEDS_MO',
     )
   }
+  // Material goes to an MO the floor has: released, with or without a sales order.
+  if (data.moId) {
+    const mo = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: data.moId }, select: { moNumber: true, status: true } })
+    if (!LIVE_MO.includes(mo.status)) {
+      throw new AppError(
+        mo.status === 'DRAFT' ? `${mo.moNumber} is not released yet. Release it first.` : `${mo.moNumber} is finished, so no more material goes to it.`,
+        400,
+        'MO_NOT_LIVE',
+      )
+    }
+  }
   await assertNotCancelling(tx, data.soId ?? (await soOfMo(tx, data.moId)), 'no requisition is raised for it')
 
   // A style number that is exactly a style's code is linked to it; anything else is kept as typed.
@@ -6780,6 +6791,11 @@ router.get('/requisitions/:id/floor-returns', requirePermission(MODULE, 'view'),
  * out again, and what it settled is back at the job worker, still to come.
  * Refused once what came in has been used, or once the job worker has been
  * charged for damage on it — the debit note goes first.
+ *
+ * On a challan a manager closed by hand, any receipt cancelled (the one that
+ * wrote the rest off, or an earlier one) opens it again: that undoes the
+ * manager's close, so it takes the same right that closed it. Ordinary cancels
+ * on an open challan stay with whoever may edit.
  */
 router.patch('/job-work/returns/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const { reason } = cancelJobWorkChallanSchema.parse(req.body ?? {})
@@ -6790,12 +6806,24 @@ router.patch('/job-work/returns/:id/cancel', requirePermission(MODULE, 'edit'), 
         where: { id: req.params.id },
         include: {
           lines: true,
-          challan: { select: { id: true, challanNumber: true, jobWorker: { select: { name: true } } } },
+          challan: {
+            select: { id: true, challanNumber: true, closedAt: true, closedBy: { select: { name: true } }, jobWorker: { select: { name: true } } },
+          },
           debitNotes: { where: { status: { notIn: ['CANCELLED', 'REJECTED'] } }, select: { noteNumber: true } },
         },
       })
       if (!before) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
       if (before.cancelledAt) throw new AppError(`${before.returnNumber} is already cancelled.`, 400, 'ALREADY_CANCELLED')
+      const closedByHand = before.challan.closedAt
+      if (closedByHand && !userCan(req.user, MODULE, 'approve')) {
+        const day = closedByHand.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })
+        throw new AppError(
+          `${before.challan.challanNumber} was closed by hand on ${day}${before.challan.closedBy ? ` by ${before.challan.closedBy.name}` : ''}. ` +
+            `Cancelling ${before.returnNumber} would open it again, so it needs someone who may approve job work, as closing it did.`,
+          403,
+          'CLOSED_BY_HAND',
+        )
+      }
       if (before.debitNotes.length) {
         throw new AppError(
           `${before.debitNotes.map((d) => d.noteNumber).join(', ')} charges ${before.challan.jobWorker.name} for damage on ${before.returnNumber}. Cancel the debit note first.`,
@@ -6860,15 +6888,34 @@ router.patch('/job-work/returns/:id/cancel', requirePermission(MODULE, 'edit'), 
       const after = await stillOut(tx, before.challanId)
       const anyOut = after.some((o) => o.outstanding > 0)
       const anyBack = after.some((o) => o.consumed > 0)
-      await tx.jobWorkChallan.update({ where: { id: before.challanId }, data: { status: anyOut ? (anyBack ? 'PARTLY_BACK' : 'SENT') : 'CLOSED' } })
-      return { before, cancelled }
+      // Open again means no longer closed by hand: a challan that still says who closed
+      // it and why would print as written off while it waits for goods.
+      const reopened = anyOut && before.challan.closedAt != null
+      await tx.jobWorkChallan.update({
+        where: { id: before.challanId },
+        data: {
+          status: anyOut ? (anyBack ? 'PARTLY_BACK' : 'SENT') : 'CLOSED',
+          ...(reopened ? { closedAt: null, closedById: null, closeReason: null } : {}),
+        },
+      })
+      return { before, cancelled, reopened }
     },
     { timeout: 60_000 },
   )
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkReturn', entityId: result.cancelled.id, before: result.before, after: result.cancelled })
+  if (result.reopened) {
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'UPDATE',
+      entityType: 'JobWorkChallan',
+      entityId: result.before.challan.id,
+      before: { closedAt: result.before.challan.closedAt, closedBy: result.before.challan.closedBy?.name ?? null },
+      after: { closedAt: null, reopenedBy: result.before.returnNumber, reason },
+    })
+  }
   res.json({
     success: true,
-    message: `${result.before.returnNumber} cancelled. What it brought in is out of the store again, and ${result.before.challan.challanNumber} shows it as still at ${result.before.challan.jobWorker.name}.`,
+    message: `${result.before.returnNumber} cancelled. What it brought in is out of the store again, and ${result.before.challan.challanNumber} shows it as still at ${result.before.challan.jobWorker.name}.${result.reopened ? ` ${result.before.challan.challanNumber} is no longer closed by hand.` : ''}`,
     data: result.cancelled,
   })
 })
@@ -7129,7 +7176,13 @@ router.post('/job-work/:id/approve', requirePermission(MODULE, 'approve'), async
       await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challans WHERE id = ${req.params.id} FOR UPDATE`
       const c = await tx.jobWorkChallan.findUnique({
         where: { id: req.params.id },
-        select: { id: true, challanNumber: true, status: true, sentById: true, lines: { select: { id: true, ownership: true, item: { select: { type: true } } } } },
+        select: {
+          id: true,
+          challanNumber: true,
+          status: true,
+          sentById: true,
+          lines: { select: { id: true, ownership: true, item: { select: { type: true } }, _count: { select: { sources: true } } } },
+        },
       })
       if (!c) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
       if (c.status !== 'PENDING_APPROVAL') throw new AppError(`${c.challanNumber} is not waiting for approval.`, 400, 'NOT_PENDING')
@@ -7142,7 +7195,9 @@ router.post('/job-work/:id/approve', requirePermission(MODULE, 'approve'), async
         data: { status: 'SENT', challanDate: now, valueApprovedById: req.user?.id ?? null, valueApprovedAt: now },
       })
       // Our own goods count from the day they actually leave; a customer's keep their own day.
-      for (const l of c.lines.filter((x) => x.ownership === 'OWNED')) {
+      // Goods sent on from another unit left us long ago: they keep the day their first
+      // challan gave them (section 143), set when this challan was made.
+      for (const l of c.lines.filter((x) => x.ownership === 'OWNED' && x._count.sources === 0)) {
         await tx.jobWorkChallanLine.update({
           where: { id: l.id },
           data: { gstBaseDate: now, gstReturnBy: yearsAfter(now, l.item.type === 'FIXED_ASSET' ? 3 : 1) },

@@ -1,33 +1,52 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
 import {
-  AlertCircle, AlertTriangle, CalendarClock, CheckCircle2, ClipboardList, IndianRupee, Layers,
-  LayoutGrid, LineChart, ListChecks, ListOrdered, Package, PackageOpen, PieChart as PieIcon,
-  Radar as RadarIcon, Receipt, RefreshCw, Ruler, Table2, Tags, Timer, TrendingUp, Truck, Users,
+  AlertCircle, AlertTriangle, BarChart3, CalendarClock, CheckCircle2, IndianRupee, Layers, ListChecks,
+  ListOrdered, Package, PackageCheck, PackageOpen, Receipt, RefreshCw, Ruler, Table2, Tags, Timer, Truck,
+  Users, Wallet,
 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
-import { DashCard, Highlights, KpiTile, PALETTE, SplitBar, TONE, inr, qtyFmt, qtyLine } from '@/components/dashboard/DashKit'
-import {
-  BreakdownTable, BuyingChart, CategoryTreemap, LeadTimeBars, PipelineSteps, ScheduleBars, Sparkline,
-  StageRadar, SupplierBars, SupplierDonut, TONE_OF, UnitTiles,
-} from '@/components/purchase/PurchaseDashboardCharts'
+import { DashCard, TONE, inr, qtyFmt } from '@/components/dashboard/DashKit'
+import { ActionTag, ChangeTag, Figure, MiniTable } from '@/components/dashboard/DashFigures'
+import { Takeaway } from '@/components/home/HomeBars'
+import { BreakdownTable, ScheduleBars } from '@/components/purchase/PurchaseDashboardCharts'
+import { BuyingBars, SupplierRanking } from '@/components/purchase/PurchaseDashboardBars'
 import {
   ChaseList, ChaseTabs, PriceWatchList, SupplierScorecard, TopItemsTable,
   type ChaseTab, type PurchaseDashboard,
 } from '@/components/purchase/PurchaseDashboardTables'
 import { SmartSelect } from '@/components/ui/SmartSelect'
-import { itemShade } from '@/lib/items'
 
 /**
- * Purchase at a glance.
+ * Purchase at a glance, numbers first (owner, 11 Dec 2026, under the home
+ * dashboard's rules of 9 Dec): what needs doing now, eight key figures, the
+ * road from indent to payment and the categories as tables, quantity unit by
+ * unit, three charts that each say their point in a sentence, then the lists
+ * to act on.
  *
  * What is open, late, unsent or unbilled is as of now, whatever the period —
  * an order raised in March that is still late is the one to see. What was
- * ordered, from whom and of what is for the chosen period. Value and quantity
- * side by side, quantity always unit by unit, since metres and pieces do not
- * add up. A supplier or category picked anywhere narrows the whole page.
+ * ordered, from whom and of what is for the chosen period. Metres and pieces
+ * never add up: quantity is always unit by unit. A supplier or category
+ * picked anywhere narrows the whole page.
  */
+
+const rupees = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const pctOf = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0)
+/** A share as a bar and a figure, for a table's last column. */
+const ShareBar = ({ pct }: { pct: number | null }) =>
+  pct == null ? (
+    <span className="text-muted-foreground">—</span>
+  ) : (
+    <span className="inline-flex items-center justify-end gap-2">
+      <span className="bg-secondary hidden h-1.5 w-20 overflow-hidden rounded-full sm:block" aria-hidden>
+        <span className="bg-primary block h-full rounded-full" style={{ width: `${Math.max(0, Math.min(100, pct))}%` }} />
+      </span>
+      <span className="w-10 text-right">{pct}%</span>
+    </span>
+  )
 
 const PERIODS = [
   { days: 7, label: '7D' },
@@ -124,75 +143,15 @@ export default function PurchaseDashboardPage() {
   const scope = [supplierName, categoryName].filter(Boolean).join(' · ')
   const periodWords = days === 365 ? 'the last year' : `the last ${days} days`
 
-  // A few plain sentences about the figures.
-  const highlights: Array<{ icon: React.ElementType; text: React.ReactNode; tone?: string }> = []
-  if (data && n && a && k) {
-    if (n.overdueOrders)
-      highlights.push({
-        icon: AlertTriangle,
-        tone: TONE.rose,
-        text: (
-          <span>
-            <b className="font-semibold">{n.overdueOrders}</b> {n.overdueOrders === 1 ? 'order is' : 'orders are'} late · {inr(n.overdueValue)} of goods
-          </span>
-        ),
-      })
-    else highlights.push({ icon: CheckCircle2, tone: TONE.emerald, text: 'Nothing is past its wanted-by date' })
-    const top = a.suppliers[0]
-    if (top && k.value && a.suppliers.length > 1)
-      highlights.push({
-        icon: Users,
-        text: (
-          <span>
-            <b className="font-semibold">{top.name}</b> takes {Math.round((top.value / k.value) * 100)}% of the ordering
-          </span>
-        ),
-      })
-    if (n.unbilledOrders)
-      highlights.push({
-        icon: Receipt,
-        tone: TONE.amber,
-        text: (
-          <span>
-            <b className="font-semibold">{inr(n.unbilledValue)}</b> received with no bill yet
-          </span>
-        ),
-      })
-    const rise = a.priceWatch.find((p) => (p.change ?? 0) >= 0.05)
-    if (rise)
-      highlights.push({
-        icon: TrendingUp,
-        tone: TONE.rose,
-        text: (
-          <span>
-            <b className="font-semibold">{rise.name}</b>
-            {itemShade(rise) ? ` (${itemShade(rise)})` : ''} last bought {Math.round((rise.change ?? 0) * 100)}% above its usual rate
-          </span>
-        ),
-      })
-    if (n.noDate)
-      highlights.push({
-        icon: CalendarClock,
-        tone: TONE.amber,
-        text: (
-          <span>
-            <b className="font-semibold">{n.noDate}</b> open {n.noDate === 1 ? 'order has' : 'orders have'} no wanted-by date
-          </span>
-        ),
-      })
-    if (n.indentLines)
-      highlights.push({
-        icon: ClipboardList,
-        tone: TONE.violet,
-        text: (
-          <span>
-            <b className="font-semibold">{n.indentLines}</b> indent {n.indentLines === 1 ? 'line is' : 'lines are'} waiting to be ordered
-          </span>
-        ),
-      })
+  const todo: Array<{ text: string; tone: 'rose' | 'amber'; href?: string; onClick?: () => void }> = []
+  if (n) {
+    if (n.overdueOrders) todo.push({ text: `${n.overdueOrders} ${n.overdueOrders === 1 ? 'order' : 'orders'} late · ${inr(n.overdueValue)}`, tone: 'rose', onClick: () => chase('overdue') })
+    if (n.unbilledOrders) todo.push({ text: `${n.unbilledOrders} ${n.unbilledOrders === 1 ? 'delivery' : 'deliveries'} to bill · ${inr(n.unbilledValue)}`, tone: 'amber', onClick: () => chase('unbilled') })
+    if (n.indentLines) todo.push({ text: `${n.indentLines} indent ${n.indentLines === 1 ? 'line' : 'lines'} to order`, tone: 'amber', href: '/reports/indent-against-po' })
+    if (n.drafts) todo.push({ text: `${n.drafts} ${n.drafts === 1 ? 'order' : 'orders'} not sent`, tone: 'amber', onClick: () => chase('drafts') })
+    if (n.dueThisWeek) todo.push({ text: `${n.dueThisWeek} due this week · ${inr(n.dueThisWeekValue)}`, tone: 'amber', onClick: () => chase('dueSoon') })
+    if (n.noDate) todo.push({ text: `${n.noDate} open ${n.noDate === 1 ? 'PO has' : 'POs have'} no wanted-by date`, tone: 'amber', href: '/purchase/orders' })
   }
-
-  const allQty = (a?.units ?? []).map((u) => ({ uom: u.uom, qty: u.orderedQty }))
 
   return (
     <div className="space-y-5">
@@ -201,7 +160,7 @@ export default function PurchaseDashboardPage() {
         <div>
           <h1 className="page-title">Purchase Dashboard</h1>
           <p className="mt-0.5 text-sm text-muted-foreground">
-            Open orders as of now · buying over {periodWords}
+            Open POs as of now · buying over {periodWords}
             {scope ? ` · ${scope}` : ''}
           </p>
         </div>
@@ -275,144 +234,156 @@ export default function PurchaseDashboardPage() {
         </div>
       ) : (
         <div className={`space-y-5 transition-opacity ${loading ? 'opacity-60' : ''}`}>
-          <Highlights items={highlights.slice(0, 5)} />
+          {/* ── What needs doing now ── */}
+          <section aria-label="To do now" className="glass-card flex flex-wrap items-center gap-2 rounded-xl px-4 py-3">
+            <span className="text-foreground mr-1 text-sm font-semibold">To do now</span>
+            {todo.length ? (
+              todo.map((t) =>
+                t.href ? (
+                  <Link key={t.text} href={t.href} className="hover:opacity-80">
+                    <ActionTag text={t.text} tone={t.tone} />
+                  </Link>
+                ) : (
+                  <button key={t.text} type="button" onClick={t.onClick} className="hover:opacity-80">
+                    <ActionTag text={t.text} tone={t.tone} />
+                  </button>
+                ),
+              )
+            ) : (
+              <span className="flex items-center gap-1.5 text-sm text-emerald-500">
+                <CheckCircle2 size={15} /> Nothing needs doing right now
+              </span>
+            )}
+          </section>
 
-          {/* ── The figures that matter most ── */}
-          <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
-            <KpiTile
+          {/* ── Eight key figures ── */}
+          <section aria-label="Key figures" className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            <Figure
               icon={IndianRupee}
               tone={TONE.teal}
               label="Value ordered"
               value={inr(k.value)}
-              sub={
+              sub={`${k.orders} ${k.orders === 1 ? 'order' : 'orders'} · ${k.suppliers} ${k.suppliers === 1 ? 'supplier' : 'suppliers'} · before GST`}
+              foot={
                 <>
-                  {k.orders} {k.orders === 1 ? 'order' : 'orders'} · {k.suppliers} {k.suppliers === 1 ? 'supplier' : 'suppliers'}
-                  {k.valueChange != null && ` · ${k.valueChange >= 0 ? '▲' : '▼'} ${Math.abs(Math.round(k.valueChange * 100))}%`}
+                  <ChangeTag change={k.valueChange} good="none" /> on the {days === 365 ? 'year' : `${days} days`} before
                 </>
               }
               href="/purchase/orders"
-              title="Before GST"
-            >
-              <Sparkline data={a.trend.map((t) => t.ordered)} />
-            </KpiTile>
-            <KpiTile
-              icon={Ruler}
-              tone={TONE.blue}
-              label="Quantity ordered"
-              value={allQty[0] ? qtyFmt(allQty[0].qty) : '—'}
-              sub={allQty[0] ? `${allQty[0].uom}${allQty.length > 1 ? ` · plus ${qtyLine(allQty.slice(1), 2)}` : ''}` : 'nothing ordered'}
-            >
-              <SplitBar parts={a.units.map((u, i) => ({ value: u.value, colour: PALETTE[i % PALETTE.length], label: `${u.uom}: ${inr(u.value)}` }))} />
-            </KpiTile>
-            <KpiTile
-              icon={PackageOpen}
+            />
+            <Figure
+              icon={PackageCheck}
               tone={TONE.sky}
-              label="Open orders"
+              label="Goods received"
+              value={inr(k.received)}
+              sub={`${pctOf(k.received, k.value)}% of what was ordered`}
+              foot="Into the store in the period"
+              href="/purchase/grn"
+            />
+            <Figure
+              icon={Receipt}
+              tone={TONE.blue}
+              label="Billed"
+              value={inr(k.billed)}
+              sub={`${pctOf(k.billed, k.value)}% of what was ordered`}
+              foot="Supplier bills booked"
+              href="/purchase/bills"
+            />
+            <Figure
+              icon={Wallet}
+              tone={TONE.emerald}
+              label="Paid"
+              value={inr(k.paid)}
+              sub={`${pctOf(k.paid, k.value)}% of what was ordered`}
+              foot="Paid to suppliers"
+              href="/purchase/payments"
+            />
+            <Figure
+              icon={PackageOpen}
+              tone={TONE.violet}
+              label="Open PO"
               value={String(n.openOrders)}
               sub={`${inr(n.openValue)} still to arrive`}
+              foot={n.dueThisWeek ? `${n.dueThisWeek} due this week · ${inr(n.dueThisWeekValue)}` : 'Nothing due this week'}
               onClick={() => chase('dueSoon')}
-              active={tab === 'dueSoon'}
-              title="See what is due next"
-            >
-              <SplitBar
-                parts={data.now.pipeline.map((p, i) => ({
-                  value: p.orders,
-                  colour: [TONE_OF.slate, TONE.blue, TONE.amber][i],
-                  label: `${p.label}: ${p.orders}`,
-                }))}
-              />
-            </KpiTile>
-            <KpiTile
+            />
+            <Figure
               icon={AlertTriangle}
               tone={TONE.rose}
               label="Late"
               value={String(n.overdueOrders)}
-              valueClass={n.overdueOrders ? 'text-rose-500' : 'text-foreground'}
-              sub={n.overdueOrders ? `${inr(n.overdueValue)} of goods` : 'nothing past its date'}
+              alert={n.overdueOrders > 0}
+              sub={n.overdueOrders ? `${inr(n.overdueValue)} of goods past their date` : 'Nothing past its date'}
+              foot="Open the late orders"
               onClick={() => chase('overdue')}
-              active={tab === 'overdue'}
-              title="See the late orders"
             />
-            <KpiTile
+            <Figure
               icon={Receipt}
               tone={TONE.amber}
               label="Received, not billed"
               value={inr(n.unbilledValue)}
-              valueClass={n.unbilledOrders ? 'text-amber-500' : 'text-foreground'}
-              sub={n.unbilledOrders ? `${n.unbilledOrders} ${n.unbilledOrders === 1 ? 'order' : 'orders'} · chase the bills` : 'every delivery is billed'}
+              sub={n.unbilledOrders ? `${n.unbilledOrders} ${n.unbilledOrders === 1 ? 'order' : 'orders'} · chase the bills` : 'Every delivery is billed'}
+              foot="Open the deliveries waiting for a bill"
               onClick={() => chase('unbilled')}
-              active={tab === 'unbilled'}
-              title="See the deliveries waiting for a bill"
             />
-            <KpiTile
+            <Figure
               icon={Timer}
               tone={TONE.emerald}
               label="Delivered on time"
               value={k.onTimeRate == null ? '—' : `${Math.round(k.onTimeRate * 100)}%`}
-              sub={k.onTime + k.late ? `${k.onTime} of ${k.onTime + k.late} deliveries` : 'no dated deliveries yet'}
-            >
-              <SplitBar
-                parts={[
-                  { value: k.onTime, colour: TONE.emerald, label: 'on time' },
-                  { value: k.late, colour: TONE.rose, label: 'late' },
+              sub={k.onTime + k.late ? `${k.onTime} of ${k.onTime + k.late} deliveries` : 'No dated deliveries yet'}
+              foot={k.avgLead != null ? `${Math.round(k.avgLead)} days on average from order to goods` : 'Days to come: not enough deliveries yet'}
+            />
+          </section>
+
+          {/* ── The road from indent to payment, and quantity unit by unit ── */}
+          <div className="grid gap-5 xl:grid-cols-2">
+            <DashCard icon={ListOrdered} title="From indent to payment" hint="Where the period's buying has got to" href="/reports/indent-against-po" hrefLabel="Indents">
+              <MiniTable
+                heads={[{ label: 'Stage' }, { label: 'Value (₹)', right: true }, { label: 'Count', right: true }, { label: '% of ordered', right: true }]}
+                rows={[
+                  [<Link key="i" href="/reports/indent-against-po" className="hover:text-primary hover:underline">Indent lines waiting</Link>, '—', `${n.indentLines} ${n.indentLines === 1 ? 'line' : 'lines'}`, <ShareBar key="p" pct={null} />],
+                  [<Link key="o" href="/purchase/orders" className="hover:text-primary hover:underline">Ordered</Link>, rupees(k.value), `${k.orders} ${k.orders === 1 ? 'order' : 'orders'}`, <ShareBar key="p" pct={k.value ? 100 : 0} />],
+                  [<Link key="r" href="/purchase/grn" className="hover:text-primary hover:underline">Goods received</Link>, rupees(k.received), '—', <ShareBar key="p" pct={pctOf(k.received, k.value)} />],
+                  [<Link key="b" href="/purchase/bills" className="hover:text-primary hover:underline">Billed</Link>, rupees(k.billed), '—', <ShareBar key="p" pct={pctOf(k.billed, k.value)} />],
+                  [<Link key="y" href="/purchase/payments" className="hover:text-primary hover:underline">Paid</Link>, rupees(k.paid), '—', <ShareBar key="p" pct={pctOf(k.paid, k.value)} />],
                 ]}
+                empty="Nothing to show for this period."
               />
-            </KpiTile>
+            </DashCard>
+            <DashCard icon={Ruler} title="Quantity by unit" hint="Metres with metres, pieces with pieces — ordered in the period, and how much has come">
+              <MiniTable
+                heads={[{ label: 'Unit' }, { label: 'Ordered', right: true }, { label: 'Received', right: true }, { label: 'Still to come', right: true }, { label: 'Value (₹)', right: true }]}
+                rows={a.units.map((u) => [
+                  u.uom || '—',
+                  qtyFmt(u.orderedQty),
+                  qtyFmt(u.receivedQty),
+                  u.orderedQty - u.receivedQty > 0 ? qtyFmt(+(u.orderedQty - u.receivedQty).toFixed(3)) : '—',
+                  rupees(u.value),
+                ])}
+                empty="Nothing was ordered in this period."
+              />
+            </DashCard>
           </div>
 
-          {/* ── Category, sub-category and department, straight after the figures (the owner, 30 Nov 2026) ── */}
-          <DashCard icon={Table2} title="Category, sub-category and department" hint="Items, quantity and value ordered — open a row to see what is inside it">
+          {/* ── Category, sub-category and department (the owner, 30 Nov 2026) ── */}
+          <DashCard icon={Table2} title="Category, sub-category and department" hint="Items, lines and value ordered — open a row to see what is inside it">
             <BreakdownTable categories={a.breakdown.categories} departments={a.breakdown.departments} />
           </DashCard>
 
-          {/* ── Buying over time, and who it went to ── */}
+          {/* ── Three charts, each with its point in a sentence ── */}
           <div className="grid gap-5 xl:grid-cols-3">
-            <DashCard
-              className="xl:col-span-2"
-              icon={LineChart}
-              title="Buying over time"
-              hint={`Value ordered and received each ${data.period.bucket}, with the number of orders behind`}
-              href="/purchase/orders"
-              hrefLabel="Orders"
-            >
-              <BuyingChart data={a.trend} />
+            <DashCard className="xl:col-span-2" icon={BarChart3} title="Buying over time" hint={`Value ordered and received each ${data.period.bucket}`} href="/purchase/orders" hrefLabel="Orders">
+              <BuyingBars data={a.trend} bucket={data.period.bucket} />
             </DashCard>
-            <DashCard icon={PieIcon} title="Value by supplier" hint="Pick a supplier to see the dashboard for it alone">
-              <SupplierDonut data={a.suppliers} active={supplier} onPick={pickSupplier} />
-            </DashCard>
-          </div>
-
-          {/* ── Quantity, unit by unit, and the road from indent to payment ── */}
-          <div className="grid gap-5 xl:grid-cols-3">
-            <DashCard className="xl:col-span-2" icon={Ruler} title="Quantity ordered by unit" hint="Metres with metres, pieces with pieces — how much has come in, and the value behind each">
-              <UnitTiles data={a.units} />
-            </DashCard>
-            <DashCard icon={ListOrdered} title="From indent to payment" hint="Where the period's buying has got to" href="/reports/indent-against-po" hrefLabel="Indents">
-              <PipelineSteps
-                steps={[
-                  {
-                    label: 'Indent lines waiting to be ordered',
-                    value: String(n.indentLines),
-                    sub: n.indentLines ? `${n.indentItems} ${n.indentItems === 1 ? 'item' : 'items'} asked for, not yet on an order` : 'every indent is on an order',
-                    share: n.indentLines ? 100 : 0,
-                    colour: TONE.violet,
-                  },
-                  { label: 'Ordered', value: inr(k.value), sub: `${k.orders} ${k.orders === 1 ? 'order' : 'orders'}`, share: k.value ? 100 : 0, colour: TONE.blue },
-                  { label: 'Goods received', value: inr(k.received), sub: `${k.value ? Math.round((k.received / k.value) * 100) : 0}% of ordered`, share: k.value ? (k.received / k.value) * 100 : 0, colour: TONE.sky },
-                  { label: 'Billed', value: inr(k.billed), sub: `${k.value ? Math.round((k.billed / k.value) * 100) : 0}% of ordered`, share: k.value ? (k.billed / k.value) * 100 : 0, colour: TONE.teal },
-                  { label: 'Paid', value: inr(k.paid), sub: `${k.value ? Math.round((k.paid / k.value) * 100) : 0}% of ordered`, share: k.value ? (k.paid / k.value) * 100 : 0, colour: TONE.emerald },
-                ]}
-              />
-            </DashCard>
-          </div>
-
-          {/* ── What the money went on, and when the goods are due ── */}
-          <div className="grid gap-5 xl:grid-cols-3">
-            <DashCard className="xl:col-span-2" icon={LayoutGrid} title="Value by sub-category" hint="Each box sized by its value, coloured by its category — pick one to see only that category">
-              <CategoryTreemap data={a.breakdown.categories} onPick={pickCategory} />
-            </DashCard>
-            <DashCard icon={CalendarClock} title="When the goods are due" hint="Value still to arrive on open orders, by wanted-by date — pick a bar for its orders">
+            <DashCard icon={CalendarClock} title="When the goods are due" hint="Value still to arrive on open POs — pick a bar for its orders">
+              <Takeaway tone={n.overdueOrders ? 'text-rose-500' : 'text-foreground'}>
+                {n.openOrders
+                  ? `${inr(n.openValue)} still to arrive on ${n.openOrders} open ${n.openOrders === 1 ? 'PO' : 'POs'}${n.overdueOrders ? ` — ${inr(n.overdueValue)} of it is late.` : ', none of it late.'}`
+                  : 'No open PO is waiting on goods.'}
+              </Takeaway>
               <ScheduleBars
+                what={{ one: 'open PO', many: 'open POs' }}
                 data={data.now.schedule}
                 onPick={(key) => {
                   if (key === 'overdue') chase('overdue')
@@ -422,16 +393,21 @@ export default function PurchaseDashboardPage() {
             </DashCard>
           </div>
 
-          {/* ── Suppliers, stages and speed ── */}
-          <div className="grid gap-5 lg:grid-cols-3">
-            <DashCard icon={Users} title="Biggest suppliers" hint="Value ordered in the period — pick one to see only them">
-              <SupplierBars data={a.suppliers} active={supplier} onPick={pickSupplier} />
+          <div className="grid gap-5 xl:grid-cols-3">
+            <DashCard className="xl:col-span-2" icon={Users} title="Biggest suppliers" hint="Value ordered in the period — pick one to see only them">
+              <Takeaway>
+                {a.suppliers[0] && k.value
+                  ? `${a.suppliers[0].name} takes ${pctOf(a.suppliers[0].value, k.value)}% of the period's ordering (${inr(a.suppliers[0].value)}).`
+                  : 'No supplier has an order in this period.'}
+              </Takeaway>
+              <SupplierRanking data={a.suppliers} total={k.value} active={supplier} onPick={pickSupplier} />
             </DashCard>
-            <DashCard icon={RadarIcon} title="Orders by stage" hint="Every order raised in the period, cancelled ones included">
-              <StageRadar data={a.statusMix.map((s) => ({ label: s.label, orders: s.orders }))} />
-            </DashCard>
-            <DashCard icon={Timer} title="How long goods take to come" hint="Orders by days from the order to its first delivery">
-              <LeadTimeBars data={a.leadTime} />
+            <DashCard icon={Timer} title="How long goods take" hint="Orders by days from the order to its first delivery">
+              <MiniTable
+                heads={[{ label: 'Days to first delivery' }, { label: 'Orders', right: true }, { label: '% of orders', right: true }]}
+                rows={a.leadTime.map((l) => [l.label, String(l.orders), <ShareBar key="p" pct={pctOf(l.orders, a.leadTime.reduce((t, x) => t + x.orders, 0))} />])}
+                empty="No delivery yet to measure."
+              />
               {k.avgLead != null && (
                 <p className="mt-2 text-xs text-muted-foreground">
                   Average <span className="font-semibold text-foreground">{Math.round(k.avgLead)} days</span> from order to first delivery
@@ -440,7 +416,16 @@ export default function PurchaseDashboardPage() {
             </DashCard>
           </div>
 
-          {/* ── What needs doing ── */}
+          {/* ── Suppliers and items first (owner, 11 Dec 2026), then the lists to act on ── */}
+          <DashCard icon={Users} title="Supplier scorecard" hint="What was ordered in the period, how they delivered, and what is outstanding with each today — sort by any column" href="/masters/suppliers" hrefLabel="Suppliers">
+            <SupplierScorecard rows={a.scorecard} active={supplier} onPick={pickSupplier} />
+          </DashCard>
+
+          <DashCard icon={Package} title="Most-ordered items" hint="Quantity in its own unit, and the value behind it">
+            <TopItemsTable rows={a.topItems} total={k.value} />
+          </DashCard>
+
+          {/* ── The lists to act on ── */}
           <div className="grid gap-5 xl:grid-cols-3">
             <div id="orders-to-chase" className="scroll-mt-4 xl:col-span-2">
               <DashCard
@@ -457,14 +442,6 @@ export default function PurchaseDashboardPage() {
               <PriceWatchList rows={a.priceWatch} />
             </DashCard>
           </div>
-
-          <DashCard icon={Users} title="Supplier scorecard" hint="What was ordered in the period, how they delivered, and what is outstanding with each today — sort by any column" href="/masters/suppliers" hrefLabel="Suppliers">
-            <SupplierScorecard rows={a.scorecard} active={supplier} onPick={pickSupplier} />
-          </DashCard>
-
-          <DashCard icon={Package} title="Most-ordered items" hint="Quantity in its own unit, and the value behind it">
-            <TopItemsTable rows={a.topItems} total={k.value} />
-          </DashCard>
         </div>
       )}
     </div>

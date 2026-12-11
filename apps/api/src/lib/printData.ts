@@ -142,6 +142,9 @@ const DEFAULT_TITLES: Record<string, string> = {
   // Rule 55's name for it; "Job Work — Material Sent for Processing" prints under
   // it, which keeps it apart from the sales challan (the user, 29 Nov 2026).
   JW: 'DELIVERY CHALLAN',
+  // What the job worker is asked to do, at what rate, by when (docs/15). Not a
+  // challan: nothing moves on it, so it never travels with the goods.
+  JWO: 'JOB WORK ORDER',
   // Samples going to the buyer: not stock and not a sale, so not the sales challan.
   SDC: 'SAMPLE DELIVERY CHALLAN',
   // What a sample cost: the buyer's statement, and our own sheet line by line.

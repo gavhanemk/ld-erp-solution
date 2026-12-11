@@ -681,7 +681,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
   const ids = String(req.query.ids ?? '').split(',').filter(Boolean).slice(0, 500)
   if (!ids.length) throw new AppError('Choose the packages to print', 400, 'NO_IDS')
   const [company, rows, templates] = await Promise.all([
-    prisma.company.findFirst({ select: { name: true, logoUrl: true } }),
+    prisma.company.findFirst({ select: { name: true, logoUrl: true, stickerLinkAddress: true } }),
     // Only stickers still on stock: a used-up, split or withdrawn code is
     // never printed again, so it can never end up on another roll.
     prisma.stockPackage.findMany({
@@ -733,6 +733,8 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
       company: company?.name ?? '',
       // The company logo, for the kinds of sticker set to carry it.
       logo: company?.logoUrl ?? null,
+      // Where the QR points (docs/16 §9): <address>/s/<code>; empty, the bare code.
+      linkAddress: company?.stickerLinkAddress ?? null,
       templates,
       packages: rows.map((r) => {
         const g = fromGrn(r) ? grnOf.get(r.sourceId as string) : undefined

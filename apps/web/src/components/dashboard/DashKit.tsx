@@ -72,7 +72,7 @@ export function DashCard({
   children: React.ReactNode
 }) {
   return (
-    <section className={`glass-card flex min-w-0 flex-col rounded-xl p-5 ${className}`}>
+    <section aria-label={title} className={`glass-card flex min-w-0 flex-col rounded-xl p-5 ${className}`}>
       <header className="mb-4 flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
           {Icon && (

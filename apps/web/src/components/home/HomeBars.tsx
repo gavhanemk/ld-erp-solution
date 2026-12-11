@@ -53,7 +53,11 @@ const bucketWord = (b: HomeData['period']['bucket']) => (b === 'day' ? 'day' : b
 
 /** A chart's one plain sentence, and the chart under it. */
 export function Takeaway({ children, tone = 'text-foreground', flush = false }: { children: React.ReactNode; tone?: string; flush?: boolean }) {
-  return <p className={`${flush ? '' : 'mb-3'} text-sm font-medium leading-snug ${tone}`}>{children}</p>
+  return (
+    <p data-takeaway className={`${flush ? '' : 'mb-3'} text-sm font-medium leading-snug ${tone}`}>
+      {children}
+    </p>
+  )
 }
 
 /** No data: said plainly, with where to put it right. */

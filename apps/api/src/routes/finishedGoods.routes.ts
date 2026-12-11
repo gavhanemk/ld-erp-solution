@@ -265,10 +265,12 @@ export async function createFgReceipt(tx: Prisma.TransactionClient, data: z.infe
 
   // Packed for a manufacturing order: it has to be released and not
   // finished, and its sales order is the one these are for.
+  // A direct job-work MO (no sales order) says itself whose the garments are.
+  let directJobWorkFor: string | null = null
   if (data.moId) {
     const mo = await tx.manufacturingOrder.findUnique({
       where: { id: data.moId },
-      select: { moNumber: true, status: true, soId: true, lines: { select: { styleId: true, color: true } } },
+      select: { moNumber: true, status: true, soId: true, isJobWork: true, customerId: true, lines: { select: { styleId: true, color: true } } },
     })
     if (!mo) throw new AppError('That manufacturing order does not exist', 400, 'BAD_MO')
     // A direct order (stock or samples) has no sales order to check against:
@@ -288,6 +290,7 @@ export async function createFgReceipt(tx: Prisma.TransactionClient, data: z.infe
     if (data.soId && mo.soId && data.soId !== mo.soId) {
       throw new AppError(`${mo.moNumber} is for another sales order`, 400, 'WRONG_ORDER')
     }
+    if (!mo.soId && mo.isJobWork) directJobWorkFor = mo.customerId
     data.soId = data.soId ?? mo.soId
   } else if (data.soId) {
     // An order made step by step packs only what its last step has passed, so
@@ -307,7 +310,7 @@ export async function createFgReceipt(tx: Prisma.TransactionClient, data: z.infe
   // customer's stock at no value of ours — counted, tagged as theirs.
   // Its order's cancellation is waiting: nothing more is packed for it.
   await assertNotCancelling(tx, data.soId, 'nothing more is packed for it')
-  let jobWorkFor: string | null = null
+  let jobWorkFor: string | null = directJobWorkFor
   if (data.soId) {
     const so = await tx.salesOrder.findUnique({
       where: { id: data.soId },
