@@ -45,7 +45,7 @@ const day = (d: Date) => d.toLocaleDateString('en-IN', { day: 'numeric', month: 
 // ── Search ──────────────────────────────────────────────────────────────────
 
 export interface Hit {
-  kind: 'GARMENT' | 'SO' | 'MO' | 'CUSTOMER' | 'STYLE' | 'PACKAGE'
+  kind: 'GARMENT' | 'SO' | 'MO' | 'CUSTOMER' | 'STYLE' | 'PACKAGE' | 'BUNDLE' | 'LAY'
   id: string
   title: string
   sub: string
@@ -62,7 +62,7 @@ export async function search(raw: string): Promise<Hit[]> {
   const code = /^\d{1,8}$/.test(q) ? `G-${q.padStart(8, '0')}` : normaliseGarmentCode(q)
   const digits = q.replace(/^g-?/i, '').replace(/^0+/, '')
 
-  const [garments, sos, mos, challans, receipts, customers, styles, packages] = await Promise.all([
+  const [garments, sos, mos, challans, receipts, customers, styles, packages, bundles, lays] = await Promise.all([
     /^G-\d{8}$/.test(code) || /^\d{3,}$/.test(digits)
       ? prisma.garment.findMany({
           where: /^G-\d{8}$/.test(code) ? { OR: [{ code }, ...(digits.length >= 3 ? [{ code: { contains: digits } }] : [])] } : { code: { contains: digits } },
@@ -105,6 +105,23 @@ export async function search(raw: string): Promise<Hit[]> {
     }),
     // A sticker or roll (10 Dec 2026): by its PK code, a roll's key, or every one of a lot.
     packageHits(q),
+    // A bundle or a lay by its code (docs/16 Phase 1): opens its floor story.
+    q.length >= 3
+      ? prisma.productionBundle.findMany({
+          where: { code: { contains: q, mode: 'insensitive' } },
+          select: { code: true, qty: true, size: { select: { code: true } }, moLine: { select: { color: true, style: { select: { code: true } } } } },
+          orderBy: { code: 'asc' },
+          take: 5,
+        })
+      : [],
+    q.length >= 3
+      ? prisma.cuttingOrder.findMany({
+          where: { cutOrderNumber: { contains: q, mode: 'insensitive' } },
+          select: { cutOrderNumber: true, cutterName: true, mo: { select: { moNumber: true } } },
+          orderBy: { cutOrderNumber: 'asc' },
+          take: 5,
+        })
+      : [],
   ])
 
   return [
@@ -126,6 +143,8 @@ export async function search(raw: string): Promise<Hit[]> {
     ...customers.map((c) => ({ kind: 'CUSTOMER' as const, id: c.id, title: c.name, sub: [c.code, c.billingCity].filter(Boolean).join(' · ') })),
     ...styles.map((s) => ({ kind: 'STYLE' as const, id: s.id, title: s.code, sub: s.name })),
     ...packages,
+    ...bundles.map((b) => ({ kind: 'BUNDLE' as const, id: b.code, title: b.code, sub: [b.moLine.style.code, b.moLine.color, b.size ? `size ${b.size.code}` : null, pcsOf(b.qty)].filter(Boolean).join(' · ') })),
+    ...lays.map((c) => ({ kind: 'LAY' as const, id: c.cutOrderNumber, title: c.cutOrderNumber, sub: [`Lay on ${c.mo.moNumber}`, c.cutterName].filter(Boolean).join(' · ') })),
   ]
 }
 

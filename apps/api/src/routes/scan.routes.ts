@@ -75,8 +75,8 @@ router.get('/:code/lineage', async (req: AuthRequest, res) => {
  */
 router.get('/:code/story', async (req: AuthRequest, res) => {
   const s = await stickerFor(req, req.params.code)
-  if (s.kind === 'BUNDLE') return void res.json({ success: true, data: { kind: s.kind, code: s.code, steps: await bundleStory(prisma, s.id), bundles: [] } })
-  if (s.kind === 'LAY') return void res.json({ success: true, data: { kind: s.kind, code: s.code, ...(await layStory(prisma, s.id)) } })
+  if (s.kind === 'BUNDLE') return void res.json({ success: true, data: { sticker: s, steps: await bundleStory(prisma, s.id), bundles: [] } })
+  if (s.kind === 'LAY') return void res.json({ success: true, data: { sticker: s, ...(await layStory(prisma, s.id)) } })
   throw new AppError(`${s.code}'s history is in Track & trace.`, 400, 'NO_STORY_HERE')
 })
 

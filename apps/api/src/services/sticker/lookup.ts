@@ -32,7 +32,7 @@ export interface Sticker {
   order: { kind: 'mo' | 'so'; id: string; number: string } | null
   /** The module a person needs to open it (R27; docs/16 §8). */
   module: 'inventory' | 'production' | 'purchase' | 'sales'
-  /** Track & trace for it: `p=<id>`, `g=<code>`, `mo=<id>`, `so=<id>`. */
+  /** Track & trace for it: `p=<id>`, `g=<code>`, `b=<code>`, `l=<code>`, `mo=<id>`, `so=<id>`. */
   trace: string | null
   /** The screen it is kept on, for a document. */
   screen: string | null
@@ -244,7 +244,7 @@ async function bundleOf(db: Db, code: string): Promise<Sticker | null> {
     holder: where.length ? { name: where.join('; '), since: null } : null,
     order: { kind: 'mo', id: b.mo.id, number: b.mo.moNumber },
     module: 'production',
-    trace: `mo=${b.mo.id}`,
+    trace: `b=${encodeURIComponent(b.code)}`,
     screen: null,
   }
 }
@@ -286,7 +286,7 @@ async function layOf(db: Db, code: string): Promise<Sticker | null> {
     holder: c.cutterName ? { name: c.cutterName, since: c.cutDate } : null,
     order: { kind: 'mo', id: c.mo.id, number: c.mo.moNumber },
     module: 'production',
-    trace: `mo=${c.mo.id}`,
+    trace: `l=${encodeURIComponent(c.cutOrderNumber)}`,
     screen: null,
   }
 }

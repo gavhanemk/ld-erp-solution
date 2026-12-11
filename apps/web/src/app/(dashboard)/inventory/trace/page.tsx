@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { AlertCircle, ArrowLeft, ClipboardList, Factory, History, Loader2, Package, Palette, ScanLine, Shirt, User } from 'lucide-react'
+import { AlertCircle, ArrowLeft, ClipboardList, Factory, History, Loader2, Package, Palette, ScanLine, Shirt, User, Layers, Scissors } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { Scanner } from '@/components/packages/Scanner'
 import { looksLikeGarment } from '@/components/packages/GarmentCard'
@@ -10,10 +10,11 @@ import { GarmentTrace, type GarmentStory } from '@/components/trace/GarmentTrace
 import { OrderTrace, type OrderStory } from '@/components/trace/OrderTrace'
 import { CustomerTrace, StyleTrace, type CustomerStory, type StyleStory } from '@/components/trace/PartyTrace'
 import { PackageTrace, type PackageStory } from '@/components/trace/PackageTrace'
+import { FloorTrace, type FloorStory } from '@/components/trace/FloorTrace'
 import { hitTarget, useAfterPrint, type Hit, type Target } from '@/components/trace/traceTypes'
 import { FILTER_KEYS, FilterBar, PieceResults, type FilterOptions, type Filters } from '@/components/trace/TraceFilters'
 
-const KINDS = ['g', 'so', 'mo', 'c', 's', 'p'] as const
+const KINDS = ['g', 'so', 'mo', 'c', 's', 'p', 'b', 'l'] as const
 
 const HIT: Record<Hit['kind'], { label: string; icon: React.ElementType }> = {
   GARMENT: { label: 'Garment', icon: Shirt },
@@ -22,6 +23,8 @@ const HIT: Record<Hit['kind'], { label: string; icon: React.ElementType }> = {
   MO: { label: 'Manufacturing order', icon: Factory },
   CUSTOMER: { label: 'Customer', icon: User },
   STYLE: { label: 'Style', icon: Palette },
+  BUNDLE: { label: 'Bundle', icon: Layers },
+  LAY: { label: 'Cutting lay', icon: Scissors },
 }
 
 type Loaded =
@@ -30,6 +33,7 @@ type Loaded =
   | { kind: 'c'; body: CustomerStory }
   | { kind: 's'; body: StyleStory }
   | { kind: 'p'; body: PackageStory }
+  | { kind: 'b' | 'l'; body: FloorStory }
 
 interface Recent {
   target: Target
@@ -48,7 +52,9 @@ const urlOf = (t: Target) =>
           ? `/trace/customer/${t.id}`
           : t.kind === 'p'
             ? `/trace/package/${t.id}`
-            : `/trace/style/${t.id}`
+            : t.kind === 'b' || t.kind === 'l'
+              ? `/scan/${encodeURIComponent(t.id)}/story`
+              : `/trace/style/${t.id}`
 
 /** What a lookup is called in the recent list. */
 function summary(l: Loaded): { title: string; sub: string } {
@@ -65,6 +71,9 @@ function summary(l: Loaded): { title: string; sub: string } {
       return { title: l.body.customer.name, sub: `${l.body.figures.orders} orders` }
     case 's':
       return { title: l.body.style.code, sub: l.body.style.name }
+    case 'b':
+    case 'l':
+      return { title: l.body.sticker.code, sub: l.body.sticker.title }
     case 'p':
       return { title: l.body.package.code, sub: [l.body.package.item.name, l.body.roll ? `Roll ${l.body.roll.rollNo}` : null].filter(Boolean).join(' · ') }
   }
@@ -359,6 +368,7 @@ function TraceScreen() {
           {loaded.kind === 'c' && <CustomerTrace c={loaded.body} open={open} />}
           {loaded.kind === 's' && <StyleTrace s={loaded.body} open={open} />}
           {loaded.kind === 'p' && <PackageTrace p={loaded.body} open={open} />}
+          {(loaded.kind === 'b' || loaded.kind === 'l') && <FloorTrace f={loaded.body} open={open} />}
         </>
       )}
 
