@@ -76,6 +76,7 @@ import {
   cancelGrnSchema,
   createGrnSchema,
   deleteGrnSchema,
+  rollDetailsSchema,
   updateGrnSchema,
 } from '../schemas/grn.schemas'
 import {
@@ -87,6 +88,21 @@ import {
 } from '../schemas/bill.schemas'
 import { bulkPaymentSchema, createPaymentSchema } from '../schemas/payment.schemas'
 import { autoStickers, packDefaults, repackGrnStickers, stickersNote, trimGrnStickers, withdrawStickers } from '../services/stickers.service'
+import {
+  assertRollsUnused,
+  dropLooseGrnLots,
+  linkStickersToRolls,
+  refreshRollNotes,
+  rollsForPrint,
+  saveRollDetails,
+  rollNote,
+  rollsFromStickers,
+  saveGrnRolls,
+  usedRolls,
+  withdrawRollStickers,
+  type LineRolls,
+  type RollInput,
+} from '../services/purchaseRolls.service'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits, packLines, packQtyOf, stockRateOf, toStock } from '../services/unitQuantity.service'
 import { assertNoVariantParents } from '../lib/variants'
 import { EXPENSE_BILL, GOODS_BILL } from '../lib/billKind'
@@ -245,6 +261,8 @@ const createSchema = z.object({
   // Who at the supplier the order is for, printed as "Kind Attention". Left
   // out, a new order takes the supplier's contact person.
   kindAttention: z.string().trim().max(100).optional().nullable(),
+  // Who in the mill asked for the goods; fills the receipt's "Ordered by" (80, as there).
+  orderedBy: z.string().trim().max(80, 'Ordered by can be up to 80 characters').optional().nullable(),
   // Internal. `notes` is printed on the supplier's copy; this is not.
   remark: z.string().max(1000).optional().nullable(),
   discountAmount: z.number().min(0).optional(),
@@ -1584,6 +1602,7 @@ router.post('/orders', requirePermission(MODULE, 'create'), async (req: AuthRequ
             ? data.kindAttention || null
             : ((await tx.supplier.findUnique({ where: { id: data.supplierId }, select: { contactPerson: true } }))
                 ?.contactPerson ?? null),
+        orderedBy: data.orderedBy || null,
         remark: data.remark ?? null,
         placeOfSupplyCode: tax.placeOfSupply,
         subtotal: priced.subtotal,
@@ -1757,6 +1776,7 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
     ...(data.enquiryDate !== undefined ? { enquiryDate: data.enquiryDate ?? null } : {}),
     ...(data.reference !== undefined ? { reference: data.reference ?? null } : {}),
     ...(data.kindAttention !== undefined ? { kindAttention: data.kindAttention || null } : {}),
+    ...(data.orderedBy !== undefined ? { orderedBy: data.orderedBy || null } : {}),
     ...(data.remark !== undefined ? { remark: data.remark ?? null } : {}),
     ...(data.notes !== undefined ? { notes: data.notes ?? null } : {}),
     ...(data.terms !== undefined ? { terms: data.terms ?? null } : {}),
@@ -3233,8 +3253,40 @@ interface GrnLineInput {
   packUnit?: string | null
   packQtys?: number[]
   packNotes?: string[]
+  /** Each package as a roll (10 Dec 2026); when sent, it decides packQtys / packNotes. */
+  rolls?: RollInput[]
   /** Why this line brought more than the order still needed (optional). */
   overReason?: string | null
+}
+
+/**
+ * The rolls to write for a receipt's lines (10 Dec 2026), each matched to its
+ * saved line. A line kept from before that has no rolls and whose packages
+ * are as they were gets `null`: an older receipt corrected for its paperwork
+ * is not given rolls.
+ */
+async function rollsOfLines(
+  tx: Prisma.TransactionClient,
+  grnId: string,
+  rows: Array<{
+    p: { poLine: { id: string; itemId: string }; warehouseId: string; batchNumber: string | null; accepted: number; packQtys: number[]; packNotes: string[]; rolls: RollInput[] }
+    old: { id: string; packQtys: Array<Prisma.Decimal | number>; packNotes: string[] } | null
+  }>
+): Promise<LineRolls[]> {
+  const lines = await tx.gRNLine.findMany({
+    where: { grnId },
+    select: { id: true, poLineId: true, warehouseId: true, _count: { select: { rolls: true } } },
+  })
+  return rows.flatMap(({ p, old }) => {
+    const line = lines.find((l) => l.id === old?.id) ?? lines.find((l) => l.poLineId === p.poLine.id && l.warehouseId === p.warehouseId)
+    if (!line) return []
+    const asBefore =
+      !!old &&
+      line._count.rolls === 0 &&
+      old.packQtys.map((q) => round3(Number(q))).join(',') === p.packQtys.join(',') &&
+      (old.packNotes ?? []).join('') === p.packNotes.join('')
+    return [{ lineId: line.id, itemId: p.poLine.itemId, lotNumber: p.batchNumber, accepted: p.accepted, rolls: asBefore ? null : p.rolls }]
+  })
 }
 
 /**
@@ -3259,7 +3311,9 @@ function prepareGrnLines(
   poLines: Map<string, BookablePoLine>,
   lines: GrnLineInput[],
   /** Set when correcting a receipt: its id and what it received on each order line before. */
-  own?: { grnId: string; received: Map<string, number> }
+  own?: { grnId: string; received: Map<string, number> },
+  /** Whether an item is kept in packages ("Track by package"); only those keep rolls and package sizes. */
+  tracked: (itemId: string) => boolean = () => true
 ) {
   const receivedHere = new Map<string, number>()
   for (const line of lines) {
@@ -3316,9 +3370,20 @@ function prepareGrnLines(
     const accepted = received
     const ordered = Number(poLine.qty)
 
-    const packQtys = (line.packQtys ?? []).map(round3)
+    /*
+     * Each package is a roll (10 Dec 2026): the rolls sent, or for an older
+     * client the sizes and notes it sent. The line's package sizes and notes
+     * are written from them, so stickers, the print and the history read the
+     * receipt as before. An item not kept in packages keeps neither.
+     */
+    const rolls: RollInput[] = !tracked(poLine.itemId)
+      ? []
+      : line.rolls?.length
+        ? line.rolls
+        : (line.packQtys ?? []).map((qty, i) => ({ qty, note: line.packNotes?.[i] ?? null }))
+    const packQtys = rolls.map((r) => round3(r.qty))
     // A note for each package, lined up with its size; none without sizes.
-    const notes = packQtys.map((_, i) => (line.packNotes?.[i] ?? '').trim())
+    const notes = rolls.map((r) => rollNote(r) ?? '')
     return {
       poLine,
       warehouseId: line.warehouseId,
@@ -3329,6 +3394,7 @@ function prepareGrnLines(
       packUnit: packQtys.length && line.packType ? line.packUnit?.trim() || null : null,
       packQtys,
       packNotes: notes.some(Boolean) ? notes : [],
+      rolls,
       overReason: line.overReason?.trim() || null,
       orderedQty: ordered,
       received,
@@ -3355,7 +3421,7 @@ function prepareGrnLines(
  * the unit they were typed in, then multiplied out: received, rejected and
  * each package's size.
  */
-async function grnLinesToStock<L extends { poLineId: string; receivedQty: number; rejectedQty?: number; packQtys?: number[]; inStockUnit?: boolean }>(
+async function grnLinesToStock<L extends { poLineId: string; receivedQty: number; rejectedQty?: number; packQtys?: number[]; rolls?: RollInput[]; inStockUnit?: boolean }>(
   db: typeof prisma,
   lines: L[],
 ): Promise<L[]> {
@@ -3371,12 +3437,13 @@ async function grnLinesToStock<L extends { poLineId: string; receivedQty: number
     const factor = loose ? 1 : Number(po.uomFactor) || 1
     const places = loose ? qtyPlaces(po.item) : qtyPlaces({ uom: po.uom })
     const unit = loose ? po.item.uom.symbol : po.uom!.symbol
-    for (const [what, v] of [['received', l.receivedQty], ['rejected', l.rejectedQty], ...(l.packQtys ?? []).map((q) => ['one package', q] as const)] as const) {
+    for (const [what, v] of [['received', l.receivedQty], ['rejected', l.rejectedQty], ...(l.packQtys ?? []).map((q) => ['one package', q] as const), ...(l.rolls ?? []).map((r) => ['one roll', r.qty] as const)] as const) {
       if (v == null || !(Number(v) > 0)) continue
       if (!fitsPlaces(Number(v), places)) throw new AppError(`${itemInWords(po.item)} (${what}): ${Number(v)} ${unit}. ${placesMessage(places)}`, 400, 'QTY_NOT_IN_UNIT')
     }
     const x = (q: number | undefined) => (q == null ? q : Math.round(Number(q) * factor * 1000) / 1000)
-    return { ...l, receivedQty: x(l.receivedQty)!, rejectedQty: x(l.rejectedQty), packQtys: l.packQtys?.map((q) => x(q)!) }
+    // Rolls too (10 Dec 2026): 2 rolls of 1 box each are 20 pieces each, as their packages are.
+    return { ...l, receivedQty: x(l.receivedQty)!, rejectedQty: x(l.rejectedQty), packQtys: l.packQtys?.map((q) => x(q)!), rolls: l.rolls?.map((r) => ({ ...r, qty: x(r.qty)! })) }
   })
 }
 
@@ -3580,6 +3647,8 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
         },
       },
       lines: {
+        // In the order they were received, like the correction form.
+        orderBy: { id: 'asc' },
         include: {
           item: {
             select: {
@@ -3597,6 +3666,8 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
           poLine: {
             select: { id: true, discount: true, gstRate: true, hsnCode: true, description: true },
           },
+          // Its rolls (10 Dec 2026), printed under the line, each with its Lot No.
+          rolls: { orderBy: { sortOrder: 'asc' }, select: { rollNo: true, rollKey: true, qty: true, note: true } },
         },
       },
     },
@@ -3642,6 +3713,9 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
     return {
       ...l,
       packs: packsOf(l.id),
+      // The material lot, and the rolls in it.
+      lot: l.batchNumber,
+      ...rollsForPrint(l.rolls),
       discountPct,
       gstPct,
       gross: round2(gross),
@@ -3707,6 +3781,69 @@ router.get('/grn/next-numbers', requirePermission(MODULE, 'view'), async (req, r
   res.json({ success: true, data })
 })
 
+/**
+ * Roll details (owner, 10 Dec 2026): a receipt's rolls, lot by lot, with their
+ * design no., shade lot and note — readable and changeable at any time, after
+ * QC and after issue. Quantities are not changed here.
+ */
+router.get('/grn/:id/rolls', requirePermission(MODULE, 'view'), async (req, res) => {
+  const grn = await prisma.gRN.findUnique({
+    where: { id: req.params.id },
+    select: {
+      grnNumber: true,
+      status: true,
+      lines: {
+        where: { rolls: { some: {} } },
+        orderBy: { id: 'asc' },
+        select: {
+          id: true,
+          batchNumber: true,
+          item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
+          warehouse: { select: { name: true } },
+          rolls: { orderBy: { sortOrder: 'asc' }, select: { id: true, rollNo: true, rollKey: true, qty: true, note: true } },
+        },
+      },
+    },
+  })
+  if (!grn) throw new AppError('That goods receipt does not exist', 404, 'NOT_FOUND')
+  res.json({
+    success: true,
+    data: {
+      grnNumber: grn.grnNumber,
+      status: grn.status,
+      lines: grn.lines.map((l) => ({
+        lineId: l.id,
+        item: { code: l.item.code, name: l.item.name, uom: l.item.uom?.symbol ?? '' },
+        store: l.warehouse.name,
+        lot: l.batchNumber,
+        rolls: l.rolls.map((r) => ({ ...r, qty: Number(r.qty) })),
+      })),
+    },
+  })
+})
+
+router.patch('/grn/:id/rolls', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = rollDetailsSchema.parse(req.body)
+  const result = await prisma.$transaction((tx) => saveRollDetails(tx, req.params.id, data.rolls))
+  if (result.changed.length) {
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'UPDATE',
+      entityType: 'GRNRoll',
+      entityId: req.params.id,
+      // Each roll by its id and key too: two items on one receipt both have a roll 2.
+      before: { grnNumber: result.grnNumber, rolls: result.changed.map((c) => ({ id: c.id, rollKey: c.rollKey, rollNo: c.rollNo, ...c.before })) },
+      after: { grnNumber: result.grnNumber, rolls: result.changed.map((c) => ({ id: c.id, rollKey: c.rollKey, rollNo: c.rollNo, ...c.after })) },
+    })
+  }
+  const n = result.changed.length
+  res.json({
+    success: true,
+    message: n ? `${result.grnNumber}: ${n === 1 ? '1 roll' : `${n} rolls`} saved.` : 'Nothing changed.',
+    data: { changed: n },
+  })
+})
+
 router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
   /*
    * The edit screen needs more than the receipt itself: the order's own
@@ -3739,6 +3876,8 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
       where: { id: req.params.id },
       include: {
         lines: {
+          // In the order they were received: unordered, a line written again can come back last (10 Dec 2026).
+          orderBy: { id: 'asc' },
           select: {
             id: true,
             poLineId: true,
@@ -3749,11 +3888,20 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
             packType: true,
             packUnit: true,
             packQtys: true,
+            // Each package's note and the line's reason for any extra, so a correction keeps them.
+            packNotes: true,
+            overReceiptReason: true,
+            // Its rolls with their numbers (10 Dec 2026), so a correction keeps them.
+            rolls: {
+              select: { id: true, rollNo: true, rollKey: true, qty: true, note: true },
+              orderBy: { sortOrder: 'asc' },
+            },
           },
         },
       },
     })
     if (!grn) throw new AppError('That goods receipt does not exist', 404, 'NOT_FOUND')
+    const lockedRolls = await usedRolls(prisma as unknown as Prisma.TransactionClient, grn.lines.flatMap((l) => l.rolls.map((r) => r.id)))
 
     const po = await prisma.purchaseOrder.findUnique({
       where: { id: grn.poId },
@@ -3772,7 +3920,13 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
     }
     res.json({
       success: true,
-      data: { ...grn, po: po && (await withPackDefaults(po)), otherReceived: Object.fromEntries(receivedElsewhere) },
+      data: {
+        ...grn,
+        // A roll already used in the store is shown locked in the grid, with why.
+        lines: grn.lines.map((l) => ({ ...l, rolls: l.rolls.map((r) => ({ ...r, locked: lockedRolls.get(r.id) ?? null })) })),
+        po: po && (await withPackDefaults(po)),
+        otherReceived: Object.fromEntries(receivedElsewhere),
+      },
     })
     return
   }
@@ -3842,8 +3996,9 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
     }
 
     const poLines = new Map(po.lines.map((l) => [l.id, l]))
+    const packRule = await packDefaults(po.lines.map((l) => l.itemId))
 
-    const { prepared } = prepareGrnLines(poLines, data.lines)
+    const { prepared } = prepareGrnLines(poLines, data.lines, undefined, (id) => packRule.get(id)?.tracked !== false)
 
     await assertWarehousesUsable(tx, [...new Set(prepared.map((p) => p.warehouseId))])
     await assertGrnSampleStores(tx, prepared)
@@ -3948,6 +4103,9 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
       },
     })
 
+    // Each material's lot record and its numbered rolls (services/purchaseRolls).
+    await saveGrnRolls(tx, created, await rollsOfLines(tx, created.id, prepared.map((p) => ({ p, old: null }))), req.user?.id ?? null)
+
     // Only what was accepted becomes stock. Rejected goods never reach the
     // ledger — they are standing at the gate waiting to go back, and booking
     // them in would put stock on the books that nobody can find.
@@ -4010,6 +4168,8 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
   const rejected = grn.lines.reduce((sum, l) => sum + Number(l.rejectedQty), 0)
   // Its stickers, made now by the item rules, ready to print.
   const made = await autoStickers({ sourceType: 'GRN', sourceId: grn.id }, req.user?.id ?? null)
+  // A line left to the item's rule ("1 sticker for all"): its stickers are its rolls.
+  await rollsFromStickers(grn.id, req.user?.id ?? null)
 
   res.status(201).json({
     success: true,
@@ -4109,10 +4269,13 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       ownReceived.set(line.poLineId, round3((ownReceived.get(line.poLineId) ?? 0) + Number(line.receivedQty)))
     }
 
-    const { prepared } = prepareGrnLines(poLines, data.lines, {
-      grnId: before.id,
-      received: ownReceived,
-    })
+    const packRule = await packDefaults(po.lines.map((l) => l.itemId))
+    const { prepared } = prepareGrnLines(
+      poLines,
+      data.lines,
+      { grnId: before.id, received: ownReceived },
+      (id) => packRule.get(id)?.tracked !== false
+    )
 
     // Cutting a line down takes stock back out: only what of it has not
     // already been issued or sent on can come back.
@@ -4285,10 +4448,16 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
     }
 
     const goneIds = before.lines.filter((l) => !matchedOldIds.has(l.id)).map((l) => l.id)
+    // Their lot records go too, once no line is in them.
+    const goneLots = before.lines.filter((l) => !matchedOldIds.has(l.id)).map((l) => l.lotId as string)
     if (goneIds.length) await tx.gRNLine.deleteMany({ where: { id: { in: goneIds } } })
 
     // Lines packed differently now: their stickers are made again below.
     const repacked: string[] = []
+    // A line with rolls is corrected roll by roll below (services/purchaseRolls), not here.
+    const withRolls = new Set(
+      (await tx.gRNRoll.groupBy({ by: ['lineId'], where: { lineId: { in: before.lines.map((l) => l.id) } } })).map((r) => r.lineId)
+    )
     for (const { prepared: p, old } of pairs) {
       if (!old) continue
       const share = shareOf(p.poLine.id, p.warehouseId)
@@ -4313,7 +4482,9 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
         },
       })
       const oldPacks = old.packQtys.map((q) => round3(Number(q))).join(',')
-      if (p.packQtys.length && (oldPacks !== p.packQtys.join(',') || old.packType !== p.packType)) repacked.push(old.id)
+      if (withRolls.has(old.id)) {
+        // Roll by roll, after the rolls are saved.
+      } else if (p.packQtys.length && (oldPacks !== p.packQtys.join(',') || old.packType !== p.packType)) repacked.push(old.id)
       // Only a package's note changed, its sizes the same: its sticker record
       // takes the new note, in the same order, and no sticker is made again.
       else if (p.packQtys.length && (old.packNotes ?? []).join('\u0001') !== p.packNotes.join('\u0001')) {
@@ -4392,6 +4563,31 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       },
     })
 
+    // Lot records and rolls (services/purchaseRolls). An old line whose packages
+    // are as they were keeps none; a line taken off takes its lot with it.
+    /*
+     * Roll by roll (owner, 10 Dec 2026): a roll resized or taken off loses its
+     * sticker and the resized or new ones get stickers below; the rest keep
+     * theirs. A roll already used in the store is refused.
+     */
+    const userId = req.user?.id ?? null
+    const rollChange = await saveGrnRolls(tx, before, await rollsOfLines(tx, before.id, pairs.map(({ prepared: p, old }) => ({ p, old }))), userId, {
+      beforeRemove: async (ids) => {
+        await assertRollsUnused(tx, ids)
+        await withdrawRollStickers(tx, before, ids, userId)
+      },
+    })
+    await assertRollsUnused(tx, rollChange.resized)
+    await withdrawRollStickers(tx, before, rollChange.resized, userId)
+    // Only the rolls whose details changed: a note typed on a sticker stays.
+    await refreshRollNotes(tx, rollChange.detailsChanged)
+    // An older line given rolls with its packages as they were: its stickers are its rolls.
+    await linkStickersToRolls(
+      tx,
+      pairs.filter(({ old }) => old && !withRolls.has(old.id) && !repacked.includes(old.id)).map(({ old }) => old!.id)
+    )
+    await dropLooseGrnLots(tx, goneLots)
+
     for (const p of prepared) {
       if (p.accepted <= 0) continue
       await recordMovement(tx, {
@@ -4443,6 +4639,8 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 
   // And any it is now short of, made the usual way.
   const made = await autoStickers({ sourceType: 'GRN', sourceId: grn.id }, req.user?.id ?? null)
+  // A line left to the item's rule on this correction: its stickers are its rolls.
+  await rollsFromStickers(grn.id, req.user?.id ?? null)
   res.json({ success: true, message: `${grn.grnNumber} corrected.${claimNote}${stickersNote(made.count)}`, data: grn, made })
 })
 
@@ -4513,6 +4711,8 @@ router.delete('/grn/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
 
     try {
       await tx.gRN.delete({ where: { id: grn.id } })
+      // Its rolls went with its lines; its lot records go too.
+      await dropLooseGrnLots(tx, grn.lines.map((l) => l.lotId as string))
       // The newest receipt gives its number back (27 Nov 2026; lib/numberSeries).
       await releaseDocumentNumber(tx, 'GRN', grn.grnNumber)
     } catch (err) {

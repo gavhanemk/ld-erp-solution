@@ -1,12 +1,13 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Link from 'next/link'
-import { AlertCircle, CheckCircle2, Loader2, PackageX, Search, Truck, Undo2, X } from 'lucide-react'
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, FileText, History, Loader2, PackageX, Search, Truck, Undo2, X } from 'lucide-react'
 import { api, ApiError, can, currentUser } from '@/lib/api'
 import { useEscape } from '@/lib/useEscape'
 import { StepInput } from '@/components/ui/StepInput'
+import { RowPanel } from '@/components/tables/RowPanel'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
 import { QualityCheckDocument, type QualityCheckPayload } from '@/components/print/docs/QualityCheckDocument'
@@ -46,17 +47,81 @@ interface RejectedRow {
 const qty = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 const day = (d: string) => new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: '2-digit' })
 
-/** What happened to a line's rejected goods, in one line. */
-const story = (r: RejectedRow) =>
-  r.events
-    .map((e) =>
-      e.kind === 'USED'
-        ? `${qty(e.qty)} used after all ${day(e.at)}${e.by ? ` by ${e.by}` : ''}${e.note ? ` — ${e.note}` : ''}`
-        : e.kind === 'RETURNED'
-          ? `${qty(e.qty)} sent back on ${e.refNumber ?? 'a return'} ${day(e.at)}`
-          : `${e.refNumber ?? 'A return'} cancelled ${day(e.at)}: ${qty(e.qty)} held again`,
-    )
-    .join(' · ')
+const rowKey = (r: RejectedRow) => `${r.qcId}-${r.grnLineId}`
+/** Where the rejected goods are: the reject godown they were moved to, or their own store. */
+const locationOf = (r: RejectedRow) => (r.heldIn === 'GODOWN' && r.godown ? r.godown : r.store.name)
+const EVENT_WORDS: Record<QcEvent['kind'], string> = {
+  USED: 'Used after all',
+  RETURNED: 'Sent back',
+  RETURN_CANCELLED: 'Return cancelled: held again',
+}
+const dash = <span className="text-muted-foreground">—</span>
+
+/**
+ * A row opened (owner, 11 Dec 2026, like the other lists' sub rows): the
+ * receipt's details, and what happened to the goods since the check, one
+ * step a row — rejected, used after all, sent back, a return cancelled.
+ */
+function RejectDetails({ r }: { r: RejectedRow }) {
+  const facts: Array<[string, React.ReactNode]> = [
+    ['GRN No', <span key="g" className="font-mono">{r.grn.grnNumber}</span>],
+    ['GRN date', day(r.grn.grnDate)],
+    ['Challan No', r.grn.challanNo ?? dash],
+    ['PO No', <span key="p" className="font-mono">{r.grn.poNumber}</span>],
+    ['Supplier', r.supplier.name],
+    ['Bill', r.bill ? `${r.bill.billNumber}${r.bill.supplierInvoiceNo ? ` · invoice ${r.bill.supplierInvoiceNo}` : ''}` : 'Not booked yet'],
+    ['Item code', <span key="i" className="font-mono">{r.item.code}</span>],
+    ['Location', `${locationOf(r)}${r.heldIn === 'SAME_STORE' ? ' · held apart' : ''}`],
+  ]
+  const steps: Array<{ key: string; at: string; what: string; qty: number; doc: string | null; by: string | null; note: string | null }> = [
+    { key: 'qc', at: r.checkedOn, what: 'Rejected at quality check', qty: r.rejected, doc: r.grn.grnNumber, by: r.checkedBy, note: r.note ?? r.reason },
+    ...r.events.map((e, i) => ({ key: `e${i}`, at: e.at, what: EVENT_WORDS[e.kind], qty: e.qty, doc: e.refNumber ?? null, by: e.by || null, note: e.note ?? null })),
+  ]
+  return (
+    <div role="region" aria-label={`Details of ${r.item.name}`} className="grid gap-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <RowPanel icon={FileText} title="Receipt details" note={r.grn.grnNumber}>
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 px-3 py-2 text-xs">
+          {facts.map(([label, value]) => (
+            <Fragment key={label}>
+              <dt className="text-muted-foreground whitespace-nowrap">{label}</dt>
+              <dd className="text-foreground min-w-0 break-words">{value}</dd>
+            </Fragment>
+          ))}
+        </dl>
+      </RowPanel>
+      <RowPanel icon={History} title="What happened" note={`${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`}>
+        <div className="overflow-x-auto">
+          <table className="subtable w-full min-w-[34rem]">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>What</th>
+                <th className="text-right">Qty</th>
+                <th>Document</th>
+                <th>By</th>
+                <th>Note</th>
+              </tr>
+            </thead>
+            <tbody>
+              {steps.map((s) => (
+                <tr key={s.key} className="border-border/40 border-b last:border-0">
+                  <td className="whitespace-nowrap px-3 py-1.5 text-xs">{day(s.at)}</td>
+                  <td className="text-foreground whitespace-nowrap px-3 py-1.5 text-xs font-medium">{s.what}</td>
+                  <td className="whitespace-nowrap px-3 py-1.5 text-right text-xs tabular-nums">
+                    {qty(s.qty)} <span className="text-muted-foreground">{r.item.unit}</span>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-1.5 font-mono text-xs">{s.doc ?? dash}</td>
+                  <td className="whitespace-nowrap px-3 py-1.5 text-xs">{s.by ?? dash}</td>
+                  <td className="text-muted-foreground px-3 py-1.5 text-xs">{s.note ?? dash}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </RowPanel>
+    </div>
+  )
+}
 
 /**
  * Purchase → Rejected Goods: everything a quality check rejected, held in its
@@ -73,6 +138,8 @@ export function RejectedGoods() {
   const [message, setMessage] = useState<string | null>(null)
   const [using, setUsing] = useState<RejectedRow | null>(null)
   const [returning, setReturning] = useState<RejectedRow | null>(null)
+  // The row opened to its details.
+  const [open, setOpen] = useState<string | null>(null)
   const mayUse = can('purchase', 'edit')
   const mayReturn = can('purchase', 'create')
 
@@ -127,7 +194,7 @@ export function RejectedGoods() {
         <div>
           <h1 className="page-title text-xl sm:text-2xl">Rejected Goods</h1>
           <p className="page-subtitle">
-            What a quality check rejected. It stays in its store, held apart so it cannot be issued, until it goes back to the supplier or is used after all.
+            What a quality check rejected. It stays in its location, held apart so it cannot be issued, until it goes back to the supplier or is used after all.
           </p>
         </div>
       </div>
@@ -201,82 +268,117 @@ export function RejectedGoods() {
           </div>
         ) : (
           <>
-            <div className="hidden overflow-x-auto md:block">
-              <table className="data-table table-compact w-full">
-                <thead>
-                  <tr className="bg-secondary">
-                    <th>Checked</th>
-                    <th>Receipt</th>
-                    <th>Item</th>
-                    <th>Store</th>
-                    <th style={{ textAlign: 'right' }}>Rejected</th>
-                    <th style={{ textAlign: 'right' }}>Used</th>
-                    <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Sent back</th>
-                    <th style={{ textAlign: 'right' }}>Held</th>
-                    <th>Why</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((r, i) => (
-                    <tr key={`${r.qcId}-${r.grnLineId}`} data-row tabIndex={i === 0 ? 0 : -1}>
-                      <td className="whitespace-nowrap text-xs">
-                        {day(r.checkedOn)}
-                        {r.checkedBy && <span className="text-muted-foreground block">{r.checkedBy}</span>}
-                      </td>
-                      <td className="text-xs">
-                        <span className="text-foreground font-mono font-semibold">{r.grn.grnNumber}</span>
-                        <span className="text-muted-foreground block">
-                          {[r.grn.challanNo ? `challan ${r.grn.challanNo}` : null, r.grn.poNumber, r.supplier.name].filter(Boolean).join(' · ')}
-                        </span>
-                        {r.bill && <span className="text-muted-foreground block">bill {r.bill.billNumber}</span>}
-                      </td>
-                      <td>
-                        <span className="text-foreground text-sm">{r.item.name}</span>
-                        {itemShade(r.item) && <span className="text-muted-foreground block text-[11px]">{itemShade(r.item)}</span>}
-                        <span className="text-muted-foreground block font-mono text-[11px]">{r.item.code}</span>
-                        {r.events.length > 0 && (
-                          <span className="text-muted-foreground line-clamp-2 block max-w-xs text-[11px]" title={story(r)}>
-                            {story(r)}
-                          </span>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap text-sm">
-                        {r.heldIn === 'GODOWN' && r.godown ? r.godown : r.store.name}
-                        {r.heldIn === 'SAME_STORE' && <span className="text-muted-foreground block text-[11px]">held apart</span>}
-                      </td>
-                      <td className="whitespace-nowrap text-right tabular-nums">
-                        {qty(r.rejected)} <span className="text-muted-foreground text-xs">{r.item.unit}</span>
-                      </td>
-                      <td className="text-right tabular-nums">{r.used ? qty(r.used) : <span className="text-muted-foreground">—</span>}</td>
-                      <td className="text-right tabular-nums">{r.returned ? qty(r.returned) : <span className="text-muted-foreground">—</span>}</td>
-                      <td className="whitespace-nowrap text-right font-semibold tabular-nums">
-                        {r.held == null ? <span className="text-muted-foreground font-normal">—</span> : r.held > 0 ? <span className="warn-text">{qty(r.held)}</span> : '0'}
-                      </td>
-                      <td className="max-w-[200px] text-xs">{r.reason ?? <span className="text-muted-foreground">—</span>}</td>
-                      <td>{actions(r)}</td>
+            {/* Main row: the basics; opened, the receipt's details and what happened (owner, 11 Dec 2026). */}
+            <div className="list-scope hidden md:block">
+              <div className="overflow-x-auto">
+                <table className="data-table table-compact w-full">
+                  <thead>
+                    <tr className="bg-secondary">
+                      <th style={{ width: 44 }} />
+                      <th style={{ whiteSpace: 'nowrap' }}>Checked On</th>
+                      <th style={{ whiteSpace: 'nowrap' }}>Checked By</th>
+                      <th style={{ whiteSpace: 'nowrap' }}>GRN No</th>
+                      <th>Supplier</th>
+                      <th>Item</th>
+                      <th>Location</th>
+                      <th style={{ textAlign: 'right' }}>Rejected</th>
+                      <th style={{ textAlign: 'right' }}>Used</th>
+                      <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Sent Back</th>
+                      <th style={{ textAlign: 'right' }}>Held</th>
+                      <th>Why</th>
+                      <th />
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {rows.map((r, i) => {
+                      const expanded = open === rowKey(r)
+                      return (
+                        <Fragment key={rowKey(r)}>
+                          <tr data-row tabIndex={i === 0 ? 0 : -1}>
+                            <td>
+                              <button
+                                type="button"
+                                className="bg-primary/10 text-primary hover:bg-primary/20 flex h-7 w-7 items-center justify-center rounded-lg transition-colors"
+                                onClick={() => setOpen(expanded ? null : rowKey(r))}
+                                title={expanded ? 'Hide details' : 'Show details'}
+                                aria-label={`${expanded ? 'Hide' : 'Show'} details of ${r.item.name}`}
+                                aria-expanded={expanded}
+                                data-row-open
+                              >
+                                {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                              </button>
+                            </td>
+                            <td className="whitespace-nowrap text-xs">{day(r.checkedOn)}</td>
+                            <td className="whitespace-nowrap text-xs">{r.checkedBy ?? dash}</td>
+                            <td className="text-foreground whitespace-nowrap font-mono text-xs font-semibold">{r.grn.grnNumber}</td>
+                            <td className="min-w-[8rem] text-xs">{r.supplier.name}</td>
+                            <td className="min-w-[10rem]">
+                              <span className="text-foreground block text-sm">{r.item.name}</span>
+                              {itemShade(r.item) && <span className="text-muted-foreground block text-[11px]">{itemShade(r.item)}</span>}
+                            </td>
+                            <td className="whitespace-nowrap text-sm">
+                              {locationOf(r)}
+                              {r.heldIn === 'SAME_STORE' && <span className="text-muted-foreground block text-[11px]">held apart</span>}
+                            </td>
+                            <td className="whitespace-nowrap text-right tabular-nums">
+                              {qty(r.rejected)} <span className="text-muted-foreground text-xs">{r.item.unit}</span>
+                            </td>
+                            <td className="text-right tabular-nums">{r.used ? qty(r.used) : dash}</td>
+                            <td className="text-right tabular-nums">{r.returned ? qty(r.returned) : dash}</td>
+                            <td className="whitespace-nowrap text-right font-semibold tabular-nums">
+                              {r.held == null ? <span className="text-muted-foreground font-normal">—</span> : r.held > 0 ? <span className="warn-text">{qty(r.held)}</span> : '0'}
+                            </td>
+                            <td className="max-w-[200px] text-xs">{r.reason ?? dash}</td>
+                            <td>{actions(r)}</td>
+                          </tr>
+                          {expanded && (
+                            <tr>
+                              <td colSpan={13} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                                {/* The row's own on-screen width, however far the table scrolls (see the PO list). */}
+                                <div className="w-[100cqw] max-w-full pt-2">
+                                  <RejectDetails r={r} />
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
             <div className="divide-border/60 divide-y md:hidden">
-              {rows.map((r) => (
-                <div key={`${r.qcId}-${r.grnLineId}`} className="space-y-1.5 px-4 py-3">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-foreground text-sm font-medium">{r.item.name}</span>
-                    <span className="whitespace-nowrap text-sm font-semibold tabular-nums">
-                      {r.held != null && r.held > 0 ? <span className="warn-text">{qty(r.held)} held</span> : `${qty(r.rejected)} rejected`} {r.item.unit}
-                    </span>
+              {rows.map((r) => {
+                const expanded = open === rowKey(r)
+                return (
+                  <div key={rowKey(r)} className="space-y-1.5 px-4 py-3">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-foreground text-sm font-medium">{r.item.name}</span>
+                      <span className="whitespace-nowrap text-sm font-semibold tabular-nums">
+                        {r.held != null && r.held > 0 ? <span className="warn-text">{qty(r.held)} held</span> : `${qty(r.rejected)} rejected`} {r.item.unit}
+                      </span>
+                    </div>
+                    {itemShade(r.item) && <p className="text-muted-foreground text-[11px]">{itemShade(r.item)}</p>}
+                    <p className="text-muted-foreground text-xs">
+                      {[r.grn.grnNumber, r.supplier.name, locationOf(r), r.reason].filter(Boolean).join(' · ')}
+                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        className="text-primary flex items-center gap-1 text-xs font-medium"
+                        onClick={() => setOpen(expanded ? null : rowKey(r))}
+                        aria-label={`${expanded ? 'Hide' : 'Show'} details of ${r.item.name}`}
+                        aria-expanded={expanded}
+                      >
+                        {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />} {expanded ? 'Hide details' : 'Details'}
+                      </button>
+                      {actions(r)}
+                    </div>
+                    {expanded && <RejectDetails r={r} />}
                   </div>
-                  {itemShade(r.item) && <p className="text-muted-foreground text-[11px]">{itemShade(r.item)}</p>}
-                  <p className="text-muted-foreground text-xs">
-                    {[r.grn.grnNumber, r.grn.challanNo ? `challan ${r.grn.challanNo}` : null, r.supplier.name, r.store.name, r.reason].filter(Boolean).join(' · ')}
-                  </p>
-                  {r.events.length > 0 && <p className="text-muted-foreground text-[11px]">{story(r)}</p>}
-                  <div className="flex justify-end">{actions(r)}</div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           </>
         )}

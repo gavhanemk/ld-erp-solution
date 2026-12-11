@@ -39,6 +39,8 @@ interface Label extends ShadeFields {
   styleNo?: string | null
   /** Bundle 2 of 5, when a receipt line came in more than one. */
   seq?: { n: number; of: number } | null
+  /** A purchase roll's number in its lot (10 Dec 2026): printed "Lot … · Roll 2 of 3". */
+  roll?: { no: number; of: number | null; inLot: number | null; lot: string } | null
   rack?: string | null
   /** Its item's own number of copies, when not its kind's usual. */
   copies?: number | null
@@ -275,7 +277,7 @@ function Sticker({
   // again lower down. Our own stock has no band.
   const bandLot = p.owner && p.lotNo && shows(t, 'lot') ? p.lotNo : null
   const lotLine = [
-    shows(t, 'lot') && !bandLot ? (p.lotNo ? `Lot ${p.lotNo}` : roll ? 'No lot' : null) : null,
+    shows(t, 'lot') && !bandLot ? (p.roll ? `Lot ${p.roll.lot}` : p.lotNo ? `Lot ${p.lotNo}` : roll ? 'No lot' : null) : null,
     shows(t, 'challan') && p.challanNo ? `Ch ${p.challanNo}` : null,
     shows(t, 'rack') && p.rack ? `Rack ${p.rack}` : null,
   ]
@@ -287,6 +289,13 @@ function Sticker({
   // rather than cut off with "…" (5 Dec 2026).
   const numbers = { fontSize: `calc(${d.line} * 0.94)`, letterSpacing: '-0.01em' }
   const note = shows(t, 'notes') ? p.note : null
+  /*
+   * A purchase roll (10 Dec 2026): "Roll 2 of 3" on a line of its own under the
+   * lot, with its design and shade lot. The lot number fills the lot line on a
+   * 75 × 50 sticker, so the roll there would be cut off.
+   */
+  const rollLine =
+    p.roll && shows(t, 'lot') ? (p.roll.of ? `Roll ${p.roll.no} of ${p.roll.of}` : `Roll ${p.roll.no}${p.roll.inLot ? ` · ${p.roll.inLot} in lot` : ''}`) : null
   // A customer's material says so across the top, so it is never taken for ours.
   const where = shows(t, 'store') ? p.store : ''
   const qtyBox = (
@@ -346,7 +355,7 @@ function Sticker({
         )}
         <span className="pk-tag" style={{ fontSize: d.tag }}>
           {(p.packType === 'OTHER' && p.packUnit ? p.packUnit : packLabel(p.packType)).toUpperCase()}
-          {p.seq && shows(t, 'packNo') ? ` ${p.seq.n}/${p.seq.of}` : ''}
+          {p.roll && shows(t, 'packNo') ? (p.roll.of ? ` ${p.roll.no}/${p.roll.of}` : ` R${p.roll.no}`) : p.seq && shows(t, 'packNo') ? ` ${p.seq.n}/${p.seq.of}` : ''}
         </span>
       </div>
       <div ref={bodyRef} className="pk-body" style={{ gap: d.gap }}>
@@ -376,17 +385,23 @@ function Sticker({
             // Room for one line: the lot first, as it is what a roll is picked by,
             // then its design and colour; the document gives way first.
             <div style={{ fontSize: d.line, ...clip }}>
-              {p.lotNo && shows(t, 'lot') && !bandLot ? <b>Lot {p.lotNo} · </b> : null}
+              {p.lotNo && shows(t, 'lot') && !bandLot ? <b>Lot {p.roll ? `${p.roll.lot} · R${p.roll.no}${p.roll.of ? `/${p.roll.of}` : ''}` : p.lotNo} · </b> : null}
               {shade ? `${shade}${shows(t, 'document') ? ' · ' : ''}` : null}
               {shows(t, 'document') ? (p.grnNumber ?? day(p.date)) : null}
             </div>
           ) : (
             <>
               {/* The receipt's note on this package rides on the lot line, so no other line is pushed off. */}
-              {(lotLine || note) && (
+              {(lotLine || (note && !rollLine)) && (
                 <div style={{ ...numbers, fontWeight: 700, lineHeight: lh, ...clip }}>
                   {lotLine}
-                  {note && <i>{lotLine ? ' · ' : ''}{note}</i>}
+                  {note && !rollLine && <i>{lotLine ? ' · ' : ''}{note}</i>}
+                </div>
+              )}
+              {rollLine && (
+                <div data-roll-line style={{ ...numbers, fontWeight: 700, lineHeight: lh, ...clip }}>
+                  {rollLine}
+                  {note && <i> · {note}</i>}
                 </div>
               )}
               {docLine && <div style={{ ...numbers, fontWeight: 500, lineHeight: lh, ...clip }}>{docLine}</div>}

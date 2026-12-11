@@ -10,6 +10,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { qcSummaryOf } from './grnQc.service'
+import { rollChangesInWords, rollsForPrint } from './purchaseRolls.service'
 
 type Db = Prisma.TransactionClient | PrismaClient
 const round3 = (n: number) => Math.round(n * 1000) / 1000
@@ -105,6 +106,8 @@ export async function purchaseOrderHistory(db: Db, poId: string) {
           warehouse: { select: { name: true } },
           item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
           billLines: { select: { bill: { select: { id: true, billNumber: true, status: true } } } },
+          // Its rolls (10 Dec 2026): number, size, design, shade lot.
+          rolls: { orderBy: { sortOrder: 'asc' }, select: { rollNo: true, rollKey: true, qty: true, note: true } },
         },
       },
     },
@@ -178,6 +181,7 @@ export async function purchaseOrderHistory(db: Db, poId: string) {
         rejected: Number(l.rejectedQty),
         intoStock: Number(l.acceptedQty),
         extraReason: l.overReceiptReason ?? null,
+        ...rollsForPrint(l.rolls),
       })),
     }
   })
@@ -235,6 +239,8 @@ async function activityOf(
       OR: [
         { entityType: 'PurchaseOrder', entityId: po.id },
         { entityType: 'GRN', entityId: { in: receipts.map((r) => r.id) } },
+        // Roll details changed on its receipts (10 Dec 2026).
+        { entityType: 'GRNRoll', entityId: { in: receipts.map((r) => r.id) } },
         { entityType: 'GRN', action: 'DELETE', before: { path: ['poId'], equals: po.id } },
         { entityType: 'PurchaseInvoice', entityId: { in: billIds } },
       ],
@@ -312,6 +318,25 @@ async function activityOf(
     } else if (log.action === 'DELETE') {
       add({ ...base, what: 'Receipt deleted', details: null })
     }
+  }
+  for (const log of logs.filter((l) => l.entityType === 'GRNRoll')) {
+    const r = grnById.get(log.entityId)
+    type Snap = { rolls?: Array<{ id?: string; rollNo: number; note?: string | null }> }
+    const was = (log.before as Snap | null)?.rolls ?? []
+    const now = (log.after as Snap | null)?.rolls ?? []
+    // Paired by the roll's id (two items' roll 2 on one receipt are different rolls).
+    const pair = (a: { id?: string; rollNo: number }) => was.find((b) => (a.id ? b.id === a.id : b.rollNo === a.rollNo))
+    const words = rollChangesInWords(now.map((a) => ({ rollNo: a.rollNo, before: pair(a) ?? { note: null }, after: a })))
+    // A change before 10 Dec to a design no. or shade lot alone: those are no longer shown.
+    if (!words) continue
+    add({
+      document: r?.grnNumber ?? 'GRN',
+      by: whoOf(log.user),
+      ip: log.ipAddress ?? null,
+      at: log.createdAt,
+      what: 'Roll details changed',
+      details: words,
+    })
   }
   for (const r of receipts) {
     if (!grnCreated.has(r.id)) add({ at: r.createdAt, what: receivedWords(r), document: r.grnNumber, by: whoOf(r.createdBy), ip: null, details: r.challanNo ? `Challan ${r.challanNo}` : null })

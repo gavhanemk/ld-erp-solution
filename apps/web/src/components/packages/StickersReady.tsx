@@ -1,10 +1,9 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { Printer, Tags, X } from 'lucide-react'
+import { Printer, Tags } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
-import { useEscape } from '@/lib/useEscape'
+import { FormFrame } from '@/components/ui/FormFrame'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { openPrintTab, printLabels, qtyText } from './packageTypes'
 import type { InwardRef } from './InwardStickers'
@@ -20,7 +19,9 @@ interface Ready {
 /**
  * The window in the middle of the screen after stock comes in: its stickers
  * were made by themselves, here they are to print. Nothing to fill in —
- * "Later" leaves them on Stickers → Ready to print.
+ * "Later" leaves them on Stickers → Ready to print. The ERP's own window
+ * (FormFrame), with the stickers in a table, like every other (owner, 11 Dec
+ * 2026).
  */
 export function StickersReady({ source, onClose, onDone }: { source: InwardRef; onClose: () => void; onDone?: (message: string) => void }) {
   const [ready, setReady] = useState<Ready | null>(null)
@@ -79,51 +80,25 @@ function ReadyWindow({
   // One item's stickers being changed: how many, and how much on each.
   const [changing, setChanging] = useState<Ready['groups'][number] | null>(null)
 
-  // Escape closes this window only — not the ones behind it.
-  useEscape(() => {
-    if (!changing) onClose()
-  })
-
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm sm:left-[var(--sidebar-current-width)]">
-      <div className="glass-card w-full max-w-md overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="stickers-ready-title">
-        <div className="flex items-start gap-3 p-5">
-          <span className="bg-primary/10 text-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-lg">
-            <Tags size={20} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <h2 id="stickers-ready-title" className="text-foreground text-lg font-semibold">
-              {ready.count} {ready.count === 1 ? 'sticker' : 'stickers'} ready{ref ? ` for ${ref}` : ''}
-            </h2>
-            <p className="text-muted-foreground mt-0.5 text-sm">Made automatically from what came in. Print them and stick them on.</p>
-          </div>
-          <button type="button" className="text-muted-foreground hover:text-foreground" onClick={onClose} aria-label="Close">
-            <X size={18} />
-          </button>
-        </div>
-        <ul className="border-border mx-5 divide-y divide-border rounded-lg border">
-          {ready.groups.slice(0, 5).map((g) => (
-            <li key={g.key} className="flex items-center gap-2 px-3 py-2.5">
-              <div className="min-w-0 flex-1">
-                <p className="text-foreground truncate text-sm font-medium">{g.item}</p>
-                {itemShade(g) && <p className="text-muted-foreground truncate text-xs">{itemShade(g)}</p>}
-                <p className="text-muted-foreground text-xs">
-                  {stickerLine(g)} · {g.store}
-                  {g.lots?.length ? ` · Lot ${g.lots.join(', ')}` : ''}
-                </p>
-              </div>
-              <button type="button" className="btn-secondary h-8 shrink-0 px-2.5 text-xs" onClick={() => setChanging(g)}>
-                Change
-              </button>
-            </li>
-          ))}
-          {ready.groups.length > 5 && <li className="text-muted-foreground px-3 py-2 text-xs">and {ready.groups.length - 5} more items</li>}
-        </ul>
-        <p className="text-muted-foreground px-5 pt-3 text-xs">Later: they wait in Inventory → Stickers → Ready to print.</p>
-        <div className="flex justify-end gap-2 p-5">
+  return (
+    <>
+      <FormFrame
+        icon={Tags}
+        title={`${ready.count} ${ready.count === 1 ? 'sticker' : 'stickers'} ready`}
+        subtitle={`${ref ? `${ref} · ` : ''}Made automatically from what came in. Print them and stick them on.`}
+        // Escape closes this window only — not while the Change window is open over it.
+        onClose={() => {
+          if (!changing) onClose()
+        }}
+        width="max-w-4xl"
+        primaryInHeader={false}
+        footerNote="Later: they wait in Inventory → Stickers → Ready to print."
+        footer={
           <button type="button" className="btn-secondary" onClick={onClose}>
             Later
           </button>
+        }
+        primary={
           <button
             type="button"
             className="btn-primary"
@@ -136,8 +111,40 @@ function ReadyWindow({
           >
             <Printer size={15} /> Print now
           </button>
+        }
+      >
+        <div className="border-border overflow-x-auto rounded-xl border">
+          <table className="data-table w-full min-w-[36rem]">
+            <thead>
+              <tr>
+                <th>Item</th>
+                <th>Stickers</th>
+                <th>Location</th>
+                <th>Lot No</th>
+                <th className="w-px" />
+              </tr>
+            </thead>
+            <tbody>
+              {ready.groups.map((g) => (
+                <tr key={g.key}>
+                  <td className="min-w-[10rem]">
+                    <span className="text-foreground block text-sm font-medium">{g.item}</span>
+                    {itemShade(g) && <span className="text-muted-foreground block text-xs">{itemShade(g)}</span>}
+                  </td>
+                  <td className="text-sm">{stickerLine(g)}</td>
+                  <td className="whitespace-nowrap text-sm">{g.store}</td>
+                  <td className="whitespace-nowrap font-mono text-xs">{g.lots?.length ? g.lots.join(', ') : <span className="text-muted-foreground">—</span>}</td>
+                  <td className="w-px whitespace-nowrap pr-3 text-right">
+                    <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => setChanging(g)} aria-label={`Change the stickers of ${g.item}`}>
+                      Change
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-      </div>
+      </FormFrame>
       {changing && (
         <ChangeStickers
           line={changing}
@@ -149,8 +156,7 @@ function ReadyWindow({
           }}
         />
       )}
-    </div>,
-    document.body,
+    </>
   )
 }
 

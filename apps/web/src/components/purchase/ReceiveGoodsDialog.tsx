@@ -17,6 +17,7 @@ import {
   Paperclip,
   Pencil,
   CheckCheck,
+  Layers,
 } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import {
@@ -40,6 +41,7 @@ import {
 } from '@/components/print/docs/GoodsReceiptDocument'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { uomFormFields } from '@/components/masters/uomFormFields'
+import { warehouseFormFields } from '@/components/masters/warehouseFormFields'
 import { addPackUnit, packTypeOfUnit, usePackUnits, type PackUnit } from '@/components/packages/packUnits'
 import {
   Section,
@@ -53,8 +55,8 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
 import { StepInput } from '@/components/ui/StepInput'
-import { parseSizes, splitEvenly } from '@/components/packages/packageTypes'
-import { PackageSizesDialog } from '@/components/purchase/PackageSizesDialog'
+import { parseSizes } from '@/components/packages/packageTypes'
+import { LotLineCard, MAX_PACKS, emptyRoll, type LotRoll } from '@/components/inventory/CustomerLotConfig'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import {
   defaultStoreFor,
@@ -148,6 +150,8 @@ interface OrderLine {
 
 interface OrderDetail extends OrderOption {
   lines: OrderLine[]
+  /** Who in the mill asked for the goods, typed on the order; fills this receipt's "Ordered by". */
+  orderedBy?: string | null
 }
 
 /**
@@ -169,10 +173,12 @@ interface Alloc {
   packType?: string
   /** The unit picked from Units of Measure: "Lump". Its rules are packType's. */
   packUnit?: string
-  exact?: boolean
-  sizes?: string
-  /** A note on each of those packages, in the same order: "short width". */
-  notes?: string[]
+  /**
+   * Its packages as the rows of the Lot Configuration (10 Dec 2026, like Job
+   * Work In): each roll's size and note, and once saved its number and key
+   * (its Unique Key). As many as "Packed as" says.
+   */
+  rows?: LotRoll[]
   /** Typed in the item's own unit (a loose delivery), not the pack it was ordered in. */
   loose?: boolean
 }
@@ -225,11 +231,44 @@ const typedIn = (line: OrderLine, a: Alloc) =>
 const inPacks = (line: OrderLine, pcs: number) =>
   line.uomId && factorOf(line) !== 1 ? `= ${Number((pcs / factorOf(line)).toFixed(3)).toLocaleString('en-IN')} ${line.uom?.symbol ?? ''}` : null
 
-function packQtysOf(a: Alloc, places = 3): number[] {
-  if (a.exact) return parseSizes(a.sizes ?? '')
-  // Pieces and cartons split whole: 10 in 3 packages is 3, 3 and 4.
-  return splitEvenly(num(a.received), Math.floor(num(a.packs)), places)
+/**
+ * A row's packages as the Lot Configuration shows them: as many as "Packed
+ * as". A new row starts empty; nothing is shared out by itself (owner, 11 Dec
+ * 2026): the store keeper types each quantity, or presses "Split received
+ * evenly", and the rows must add up to what arrived before it saves.
+ */
+function rowsOf(a: Alloc): LotRoll[] {
+  const n = Math.min(Math.max(0, Math.floor(num(a.packs))), MAX_PACKS)
+  if (!n) return []
+  const kept = a.rows ?? []
+  return kept.length >= n ? kept.slice(0, n) : [...kept, ...Array.from({ length: n - kept.length }, () => emptyRoll())]
 }
+
+function packQtysOf(a: Alloc): number[] {
+  return rowsOf(a).map((r) => round3(num(r.meters)))
+}
+
+/** A roll's key as the server will give it: the material lot with the roll's number before the year (lib/lotNumber). */
+function rollKeyOf(materialLot: string, n: number): string {
+  const m = materialLot.match(/^(.*)(-\d{2}-\d{2})$/)
+  return m ? `${m[1]}-${String(n).padStart(2, '0')}${m[2]}` : `${materialLot}-${String(n).padStart(2, '0')}`
+}
+
+/**
+ * A packing list pasted in: one size a line, or rows copied from a sheet with
+ * a tab between size and note.
+ */
+function parsePackingList(text: string): Array<{ qty: number; note: string }> {
+  if (!text.includes('\t')) return parseSizes(text).map((qty) => ({ qty, note: '' }))
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.split('\t').map((c) => c.trim()))
+    .map(([size, note = '']) => ({ qty: round3(num((size ?? '').replace(/,/g, ''))), note }))
+    .filter((r) => r.qty > 0)
+}
+
+/** The Lot Configuration's own column on a purchase receipt: a note (owner, 10 Dec 2026: no design no. or shade lot). */
+const ROLL_COLUMNS = [{ field: 'note' as const, label: 'Note', placeholder: 'e.g. short width', maxLength: 120 }]
 
 /**
  * "Packed as" on a receipt row: how many bundles, rolls or boxes it came in.
@@ -239,28 +278,26 @@ function packQtysOf(a: Alloc, places = 3): number[] {
 function PackedAs({
   line,
   alloc,
+  row = 1,
   disabled,
   onChange,
 }: {
   line: OrderLine
   alloc: Alloc
+  /** Its place among the line's location rows: the second one's boxes say so. */
+  row?: number
   disabled: boolean
   onChange: (patch: Partial<Alloc>) => void
 }) {
-  // The Package sizes window, open over the receipt.
-  const [sizing, setSizing] = useState(false)
   // "Add new unit" typed here: the Unit of Measure form, open over the receipt.
   const [newUnit, setNewUnit] = useState<string | null>(null)
   const units = usePackUnits()
-  const places = useQtyRules().places(typedIn(line, alloc))
   const pack = line.pack
   if (pack && !pack.tracked) {
     return <span className="text-muted-foreground text-xs">No stickers</span>
   }
-  const unit = line.item.uom?.symbol ?? ''
   const received = num(alloc.received)
-  const qtys = packQtysOf(alloc, places)
-  const total = round3(qtys.reduce((sum, q) => sum + q, 0))
+  const n = Math.max(0, Math.floor(num(alloc.packs)))
   const type = alloc.packType || pack?.packType || 'BUNDLE'
   // The unit shown: the one picked, else the item's usual one, else the master's unit for the type, else the type's own name.
   const packUnit =
@@ -270,116 +307,58 @@ function PackedAs({
     typeName(type)
   const unitChoices = units.some((u) => u.name === packUnit) ? units.map((u) => u.name) : [packUnit, ...units.map((u) => u.name)]
   const pickUnit = (name: string) => onChange({ packUnit: name, packType: packTypeOfUnit(name) })
-  const mismatch = alloc.exact && qtys.length > 0 && Math.abs(total - received) > 0.0005
-  const count = <b className="text-foreground font-semibold">{packWord(type, qtys.length)}</b>
-  const noted = alloc.exact ? (alloc.notes ?? []).filter((n) => n.trim()).length : 0
-
-  let hint: React.ReactNode = null
-  if (alloc.exact) {
-    hint = qtys.length ? (
-      <>
-        {count}, {qtyFmt(total)} of {qtyFmt(received)} {unit}
-        {noted ? ` · ${noted} with a note` : ''}
-      </>
-    ) : (
-      'Enter the size of each package'
-    )
-  } else if (qtys.length) {
-    const last = qtys[qtys.length - 1]
-    hint = (
-      <>
-        {count} · {qtyFmt(qtys[0])} {unit} each{last !== qtys[0] ? `, last ${qtyFmt(last)}` : ''}
-      </>
-    )
-  } else if (received > 0) {
-    hint = pack?.perPack ? `Empty: ${Math.ceil(stockOf(line, alloc) / pack.perPack)} stickers` : 'Empty: 1 sticker for all'
+  /*
+   * The count sets how many of the Lot Configuration's rows show; the rows
+   * themselves are only ever added to, so retyping the count (3, backspace,
+   * 3) loses nothing — not a typed size, nor a correction's roll numbers.
+   * At most MAX_PACKS, as on Job Work In.
+   */
+  const setCount = (v: string) => {
+    const n = Math.min(Math.max(0, Math.floor(num(v))), MAX_PACKS)
+    const stored = alloc.rows ?? []
+    onChange({
+      packs: num(v) > MAX_PACKS ? String(MAX_PACKS) : v,
+      rows: n > stored.length ? [...stored, ...Array.from({ length: n - stored.length }, () => emptyRoll())] : stored,
+    })
   }
 
   return (
     <div>
-      {/* Sizes typed one by one get the whole width, the kind of package under them. */}
-      <div className={alloc.exact ? 'flex flex-col gap-1' : 'flex gap-1'}>
-        {alloc.exact ? (
-          // The sizes, as entered in the Package sizes window: click to change them.
-          <button
-            type="button"
-            className="form-input h-9 w-full min-w-0 truncate text-left text-sm"
-            onClick={() => setSizing(true)}
-            disabled={disabled}
-            title="Change the size of each package"
-            aria-label={`Size of each package of ${line.item.name}`}
-          >
-            {qtys.length ? `${qtys.slice(0, 4).map(qtyFmt).join(', ')}${qtys.length > 4 ? ` +${qtys.length - 4} more` : ''}` : 'Enter sizes…'}
-          </button>
-        ) : (
-          <StepInput
-            className="form-input h-9 w-14 shrink-0 text-right"
-            value={alloc.packs ?? ''}
-            onValueChange={(v) => onChange({ packs: v })}
-            disabled={disabled}
-            placeholder="—"
-            aria-label={`How many packages of ${line.item.name}`}
-          />
-        )}
+      <div className="flex gap-1">
+        <StepInput
+          className="form-input h-9 w-14 shrink-0 text-right"
+          value={alloc.packs ?? ''}
+          onValueChange={setCount}
+          max={MAX_PACKS}
+          disabled={disabled}
+          placeholder="—"
+          aria-label={`How many packages of ${line.item.name}${row > 1 ? `, row ${row}` : ''}`}
+        />
         <SmartSelect
-          className={alloc.exact ? 'form-input h-9 w-full' : 'form-input h-9 min-w-0 flex-1'}
+          className="form-input h-9 min-w-0 flex-1"
           value={packUnit}
           onChange={(e) => pickUnit(e.target.value)}
           disabled={disabled}
-          aria-label={`What one package of ${line.item.name} is`}
+          aria-label={`What one package of ${line.item.name} is${row > 1 ? `, row ${row}` : ''}`}
           onCreate={can('masters', 'create') ? (typed) => setNewUnit(typed) : undefined}
           createNoun="unit"
         >
-          {unitChoices.map((n) => (
-            <option key={n} value={n}>
-              {n}
+          {unitChoices.map((u) => (
+            <option key={u} value={u}>
+              {u}
             </option>
           ))}
         </SmartSelect>
       </div>
-      <div className={`mt-1 text-[11px] ${mismatch ? 'text-red-400' : 'text-muted-foreground'}`}>
-        {hint}
-        {!disabled && (received > 0 || alloc.exact) && (
+      <div className="text-muted-foreground mt-1 text-[11px]">
+        {n > 0 ? (
           <>
-            <button type="button" className="text-primary ml-1.5 hover:underline" onClick={() => setSizing(true)}>
-              {alloc.exact ? 'Edit sizes' : 'Enter sizes'}
-            </button>
-            {alloc.exact && (
-              <button
-                type="button"
-                className="text-primary ml-1.5 hover:underline"
-                onClick={() => onChange({ exact: false, packs: qtys.length ? String(qtys.length) : '', notes: [] })}
-              >
-                All the same
-              </button>
-            )}
+            <b className="text-foreground font-semibold">{packWord(type, n)}</b> · sizes in Lot Configuration
           </>
-        )}
+        ) : received > 0 ? (
+          pack?.perPack ? `Empty: ${Math.ceil(stockOf(line, alloc) / pack.perPack)} stickers` : 'Empty: 1 sticker for all'
+        ) : null}
       </div>
-      {sizing && (
-        <PackageSizesDialog
-          item={nameWithShade(line.item)}
-          unit={unit}
-          received={received}
-          packType={packUnit}
-          packNouns={unitChoices.map((n) => ({ value: n, label: n }))}
-          perPack={pack?.perPack ?? null}
-          places={places}
-          initial={qtys.map((q, i) => ({ qty: String(q), note: alloc.exact ? (alloc.notes?.[i] ?? '') : '' }))}
-          onClose={() => setSizing(false)}
-          onSave={(r) => {
-            onChange({
-              exact: true,
-              sizes: r.rows.map((x) => x.qty).join(', '),
-              notes: r.rows.map((x) => x.note),
-              packUnit: r.packType,
-              packType: packTypeOfUnit(r.packType),
-              ...(r.received != null ? { received: String(r.received) } : {}),
-            })
-            setSizing(false)
-          }}
-        />
-      )}
       {/* A unit not in the list, added to Masters → Units of Measure and picked here. */}
       <MasterFormDialog<PackUnit>
         open={newUnit !== null}
@@ -483,6 +462,8 @@ interface EditingGrn {
     packQtys?: Array<string | number>
     packNotes?: string[]
     overReceiptReason?: string | null
+    /** Its rolls with their numbers (10 Dec 2026); `locked` when one has been used. */
+    rolls?: Array<{ rollNo: number; rollKey?: string | null; note: string | null; locked: string | null }>
   }>
   po: {
     id: string
@@ -661,6 +642,7 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
   addAlloc,
   removeAlloc,
   lotPreview,
+  onNewStore,
 }: {
   line: OrderLine
   allocs: Alloc[]
@@ -670,6 +652,8 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
   removeAlloc: (lineId: string, key: string) => void
   /** The lot each new row will be given (by row key), shown before saving. */
   lotPreview?: Record<string, string>
+  /** "Add new location" in a row's Location list; absent without Masters → create. */
+  onNewStore?: (lineId: string, key: string, typed: string) => void
 }) {
   const ordered = num(line.qty)
   const already = num(line.receivedQty)
@@ -782,7 +766,7 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
               <LotNo lot={alloc.lot ?? lotPreview?.[alloc.key]} label={`Lot number of ${line.item.name}${first ? '' : `, row ${i + 1}`}`} />
             </td>
             <td>
-              <PackedAs line={line} alloc={alloc} disabled={done} onChange={(patch) => setAlloc(line.id, alloc.key, patch)} />
+              <PackedAs line={line} alloc={alloc} row={i + 1} disabled={done} onChange={(patch) => setAlloc(line.id, alloc.key, patch)} />
             </td>
             <td>
               <SmartSelect
@@ -790,7 +774,9 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
                 value={alloc.warehouseId}
                 onChange={(e) => setAlloc(line.id, alloc.key, { warehouseId: e.target.value })}
                 disabled={done}
-                aria-label={`Store for ${line.item.name}${first ? '' : `, row ${i + 1}`}`}
+                aria-label={`Location for ${line.item.name}${first ? '' : `, row ${i + 1}`}`}
+                onCreate={onNewStore ? (typed) => onNewStore(line.id, alloc.key, typed) : undefined}
+                createNoun="location"
               >
                 <option value="">Choose…</option>
                 {storeOptions}
@@ -806,8 +792,8 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
                     className="border-border text-muted-foreground hover:text-foreground hover:bg-secondary inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                     onClick={() => addAlloc(line.id)}
                     disabled={done}
-                    title={`Send some of ${line.item.name} to another store (Alt+A)`}
-                    aria-label={`Add another store for ${line.item.name}`}
+                    title={`Send some of ${line.item.name} to another location (Alt+A)`}
+                    aria-label={`Add another location for ${line.item.name}`}
                     aria-keyshortcuts="Alt+A"
                     data-grid-add="row"
                   >
@@ -818,8 +804,8 @@ const ReceiptLineRows = memo(function ReceiptLineRows({
                     type="button"
                     className="border-border text-muted-foreground inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors hover:text-red-400"
                     onClick={() => removeAlloc(line.id, alloc.key)}
-                    title="Remove this store (Alt+Delete)"
-                    aria-label={`Remove store row ${i + 1} for ${line.item.name}`}
+                    title="Remove this location (Alt+Delete)"
+                    aria-label={`Remove location row ${i + 1} for ${line.item.name}`}
                     aria-keyshortcuts="Alt+Delete"
                     data-grid-remove
                   >
@@ -853,6 +839,7 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
   addAlloc,
   removeAlloc,
   lotPreview,
+  onNewStore,
 }: {
   line: OrderLine
   allocs: Alloc[]
@@ -862,6 +849,8 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
   removeAlloc: (lineId: string, key: string) => void
   /** The lot each new row will be given (by row key), shown before saving. */
   lotPreview?: Record<string, string>
+  /** "Add new location" in a row's Location list; absent without Masters → create. */
+  onNewStore?: (lineId: string, key: string, typed: string) => void
 }) {
   const ordered = num(line.qty)
   const already = num(line.receivedQty)
@@ -949,15 +938,15 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
         return (
           <div key={alloc.key} className="border-border/70 mt-2 space-y-2 rounded-md border p-2">
             <div className="flex items-center justify-between">
-              <span className={fieldLabel}>{allocs.length > 1 ? `Store ${i + 1}` : 'Store'}</span>
+              <span className={fieldLabel}>{allocs.length > 1 ? `Location ${i + 1}` : 'Location'}</span>
               {first ? (
                 <button
                   type="button"
                   className="border-border text-muted-foreground hover:text-foreground hover:bg-secondary inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                   onClick={() => addAlloc(line.id)}
                   disabled={done}
-                  title={`Send some of ${line.item.name} to another store`}
-                  aria-label={`Add another store for ${line.item.name}`}
+                  title={`Send some of ${line.item.name} to another location`}
+                  aria-label={`Add another location for ${line.item.name}`}
                 >
                   <Plus size={13} />
                 </button>
@@ -966,13 +955,28 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
                   type="button"
                   className="border-border text-muted-foreground inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors hover:text-red-400"
                   onClick={() => removeAlloc(line.id, alloc.key)}
-                  title="Remove this store"
-                  aria-label={`Remove store row ${i + 1} for ${line.item.name}`}
+                  title="Remove this location"
+                  aria-label={`Remove location row ${i + 1} for ${line.item.name}`}
                 >
                   <Minus size={13} />
                 </button>
               )}
             </div>
+
+            {/* Where this share goes — the table's Location column; the card
+              had no picker of its own, so a phone could only book the default. */}
+            <SmartSelect
+              className="form-input h-9 w-full"
+              value={alloc.warehouseId}
+              onChange={(e) => setAlloc(line.id, alloc.key, { warehouseId: e.target.value })}
+              disabled={done}
+              aria-label={`Location for ${line.item.name}${first ? '' : `, row ${i + 1}`}`}
+              onCreate={onNewStore ? (typed) => onNewStore(line.id, alloc.key, typed) : undefined}
+              createNoun="location"
+            >
+              <option value="">Choose…</option>
+              {storeOptions}
+            </SmartSelect>
 
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
@@ -999,7 +1003,7 @@ const ReceiptLineCard = memo(function ReceiptLineCard({
             </div>
             <div className="space-y-1">
               <label className={fieldLabel}>Packed as</label>
-              <PackedAs line={line} alloc={alloc} disabled={done} onChange={(patch) => setAlloc(line.id, alloc.key, patch)} />
+              <PackedAs line={line} alloc={alloc} row={i + 1} disabled={done} onChange={(patch) => setAlloc(line.id, alloc.key, patch)} />
             </div>
           </div>
         )
@@ -1121,6 +1125,14 @@ export function ReceiveGoodsDialog({
   const qtyRules = useQtyRules()
   const [warehouses, setWarehouses] = useState<Store[]>([])
   /*
+   * Locations added from this form (10 Dec 2026), saved in Masters →
+   * Warehouses. Kept apart from `warehouses` on purpose: the order loads
+   * again whenever that list changes, which would wipe every quantity typed.
+   */
+  const [addedStores, setAddedStores] = useState<Store[]>([])
+  /** The "Add new location" window: the name typed, and the row (or the shipping box) that asked. */
+  const [newStore, setNewStore] = useState<{ name: string; for: { lineId: string; key: string } | 'shipping' } | null>(null)
+  /*
    * Stores switched off in Masters. Never offered for new goods — they are
    * kept only so a receipt being corrected can still name the store it
    * already put its goods in, rather than coming up blank.
@@ -1140,6 +1152,8 @@ export function ReceiveGoodsDialog({
   const [grnTime, setGrnTime] = useState('')
   const [notes, setNotes] = useState('')
   const [delivery, setDelivery] = useState<Delivery>(BLANK_DELIVERY)
+  // The "Ordered by" the order last filled in, so picking another order replaces it.
+  const filledOrderedBy = useRef('')
   /** Somebody typed the Packages box, so it no longer follows the rows. */
   const [packagesTyped, setPackagesTyped] = useState(false)
 
@@ -1251,7 +1265,11 @@ export function ReceiveGoodsDialog({
     () => retiredStores.filter((w) => usedStoreIds.split(',').includes(w.id)),
     [retiredStores, usedStoreIds]
   )
-  const allStores = useMemo(() => [...warehouses, ...keptRetired], [warehouses, keptRetired])
+  const stores = useMemo(
+    () => [...warehouses, ...addedStores.filter((a) => !warehouses.some((w) => w.id === a.id))],
+    [warehouses, addedStores]
+  )
+  const allStores = useMemo(() => [...stores, ...keptRetired], [stores, keptRetired])
   const storeOptions = useMemo(() => {
     const optionsOf = (list: Store[]) =>
       list.map((w) => (
@@ -1373,6 +1391,13 @@ export function ReceiveGoodsDialog({
         const detail = res.data
         setOrder(detail)
 
+        // "Ordered by" comes from the order (10 Dec 2026): into an empty box,
+        // or one still holding the last order's, never over a name typed here.
+        const asked = detail.orderedBy?.trim() ?? ''
+        const previous = filledOrderedBy.current
+        setDelivery((d) => (d.orderedBy.trim() === '' || d.orderedBy === previous ? { ...d, orderedBy: asked } : d))
+        filledOrderedBy.current = asked
+
         // Where the supplier was told to deliver is the sensible default —
         // and "Store" when the order names no store (Location "Head office").
         // The store keeper can move any line somewhere else.
@@ -1477,14 +1502,16 @@ export function ReceiveGoodsDialog({
           const per = loose ? 1 : f
           const received = String(round3(Number(l.receivedQty) / per))
           const packQtys = savedPcs.map((q) => round3(q / per))
-          // Split evenly, it reads back as a count; otherwise as the sizes typed.
-          const even = packQtysOf(
-            { key: '', warehouseId: '', received, packs: String(packQtys.length) },
-            qtyRules.places(orderLine ? typedIn(orderLine, { key: '', warehouseId: '', received, loose }) : undefined),
-          )
-          const packNotes = (l.packNotes ?? []).slice(0, packQtys.length)
-          // Notes on the packages keep it as sizes, so they are seen and kept.
-          const exact = packQtys.length > 0 && (even.join(',') !== packQtys.join(',') || packNotes.some((n) => n.trim()))
+          // Its rows as saved: each roll's size, details, number and key (a line
+          // from before rolls reads its notes off the line instead).
+          const rolls = l.rolls?.length === packQtys.length ? l.rolls : []
+          const rows: LotRoll[] = packQtys.map((q, i) => ({
+            ...emptyRoll(String(q)),
+            rollNo: rolls[i]?.rollNo ?? null,
+            rollKey: rolls[i]?.rollKey ?? '',
+            note: (rolls.length ? rolls[i]?.note : l.packNotes?.[i]) ?? '',
+            locked: rolls[i]?.locked ?? null,
+          }))
           arr.push({
             key: makeKey(),
             warehouseId: l.warehouseId,
@@ -1493,10 +1520,8 @@ export function ReceiveGoodsDialog({
             lot: l.batchNumber ?? '',
             packType: l.packType ?? '',
             packUnit: l.packUnit ?? '',
-            packs: packQtys.length && !exact ? String(packQtys.length) : '',
-            exact,
-            sizes: exact ? packQtys.join(', ') : '',
-            notes: exact ? packNotes : [],
+            packs: packQtys.length ? String(packQtys.length) : '',
+            rows,
           })
         }
         // A line this receipt never touched still gets a row — empty, same
@@ -1650,6 +1675,13 @@ export function ReceiveGoodsDialog({
     []
   )
 
+  /** "Add new location" from a row's Location list: the Warehouses form over this one. */
+  const askNewStore = useCallback(
+    (lineId: string, key: string, typed: string) => setNewStore({ name: typed, for: { lineId, key } }),
+    []
+  )
+  const onNewStore = can('masters', 'create') ? askNewStore : undefined
+
   /*
    * "All of it came": one press puts each line's still-due quantity in its
    * first store, instead of retyping figures the challan already matches.
@@ -1736,6 +1768,62 @@ export function ReceiveGoodsDialog({
    * as" — a sticker each. The Packages box follows it until somebody types a
    * number of their own; clearing the box hands it back.
    */
+  // "Paste a packing list" open under one card, and what was pasted.
+  const [pasteFor, setPasteFor] = useState<string | null>(null)
+  const [pasted, setPasted] = useState('')
+
+  /*
+   * The Lot Configuration's cards (10 Dec 2026): one per receipt row that
+   * brings in an item kept in packages, in the order the lines are saved — so
+   * one item in two stores numbers on across both, as the server numbers it.
+   */
+  const lotCards = useMemo(() => {
+    const out: Array<{
+      lineId: string
+      alloc: Alloc
+      no: string
+      title: string
+      unit: string
+      places: number
+      packName: string
+      lot: string | null
+      rows: LotRoll[]
+      firstNo: number
+      keyOf?: (k: number) => string | null
+    }> = []
+    const before = new Map<string, number>()
+    ;(order?.lines ?? []).forEach((line, li) => {
+      if (line.pack?.tracked === false) return
+      ;(entries[line.id] ?? []).forEach((alloc, ai) => {
+        if (!(num(alloc.received) > 0)) return
+        const typed = typedIn(line, alloc)
+        const places = qtyRules.places(typed)
+        const rows = rowsOf(alloc)
+        const firstNo = 1 + (before.get(line.item.id) ?? 0)
+        before.set(line.item.id, firstNo - 1 + rows.length)
+        const lot = alloc.lot || lotPreview[alloc.key] || null
+        const type = alloc.packType || line.pack?.packType || 'BUNDLE'
+        out.push({
+          lineId: line.id,
+          alloc,
+          no: ai === 0 ? String(li + 1) : `${li + 1}.${ai + 1}`,
+          title: `${line.item.code} · ${nameWithShade(line.item)}`,
+          unit: ('uom' in typed && typed.uom?.symbol) || line.item.uom?.symbol || '',
+          places,
+          packName: alloc.packUnit || (type === line.pack?.packType ? line.pack?.packUnit : undefined) || typeName(type),
+          lot,
+          rows,
+          firstNo,
+          // A new receipt shows each key before saving; a correction's new rows get theirs on saving.
+          keyOf: !editing && lot ? (k: number) => rollKeyOf(lot, firstNo + k) : undefined,
+        })
+      })
+    })
+    return out
+  }, [order, entries, lotPreview, editing, qtyRules])
+  const receiptLotShown =
+    nextNumbers?.receiptLot && !editing ? nextNumbers.receiptLot : (lotCards.find((c) => c.lot)?.lot?.replace(/-\d{2}(-\d{2}-\d{2})$/, '$1') ?? null)
+
   const packSummary = useMemo(() => {
     const byType = new Map<string, number>()
     for (const line of order?.lines ?? []) {
@@ -1785,12 +1873,12 @@ export function ReceiveGoodsDialog({
       // A sample's line with an empty list has nowhere it could go yet —
       // telling the store keeper to pick a store would send them hunting
       // through a dropdown with nothing in it.
-      if (storeless.line.sampleMaterialId && !warehouses.some(isSampleStore)) {
+      if (storeless.line.sampleMaterialId && !stores.some(isSampleStore)) {
         return setError(
           `${nameInWords(storeless.line.item)} is bought for a sample and can only go into a sample store, and none is set up. Mark one as a sample store under Masters → Warehouses, then receive it.`
         )
       }
-      return setError('Every row needs a store to go into.')
+      return setError('Every row needs a location to go into.')
     }
 
     /*
@@ -1851,25 +1939,38 @@ export function ReceiveGoodsDialog({
     )
     if (doubled) {
       return setError(
-        `${nameInWords(doubled.line.item)} is going into the same store on two rows. Put the whole quantity on one row, or pick another store.`
+        `${nameInWords(doubled.line.item)} is going into the same location on two rows. Put the whole quantity on one row, or pick another location.`
       )
     }
 
     // 2.5 cartons received: said under its box, and again here.
     const halfReceived = rows.find(({ line, alloc }) => qtyRules.placesProblem(alloc.received, typedIn(line, alloc)))
     if (halfReceived) return setError(`${nameInWords(halfReceived.line.item)}: ${qtyRules.placesProblem(halfReceived.alloc.received, typedIn(halfReceived.line, halfReceived.alloc))}`)
+    // The Lot Configuration's rows have to be filled and add up to what arrived.
     const offPacks = rows.find(({ line, alloc }) => {
-      if (!alloc.exact || line.pack?.tracked === false) return false
+      if (line.pack?.tracked === false) return false
       const qtys = packQtysOf(alloc)
-      return !qtys.length || Math.abs(round3(qtys.reduce((sum, q) => sum + q, 0)) - num(alloc.received)) > 0.0005
+      return qtys.length > 0 && (qtys.some((q) => !(q > 0)) || Math.abs(round3(qtys.reduce((sum, q) => sum + q, 0)) - num(alloc.received)) > 0.0005)
     })
     if (offPacks) {
       const qtys = packQtysOf(offPacks.alloc)
+      const empty = qtys.findIndex((q) => !(q > 0))
+      document.querySelector(`[data-lotcard="${offPacks.alloc.key}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
       return setError(
-        qtys.length
-          ? `${nameInWords(offPacks.line.item)}: the packages add up to ${qtyFmt(qtys.reduce((sum, q) => sum + q, 0))}, but ${qtyFmt(num(offPacks.alloc.received))} arrived. Make them match.`
-          : `${nameInWords(offPacks.line.item)}: enter the size of each package (Enter sizes), or choose "All the same".`
+        empty >= 0
+          ? `${nameInWords(offPacks.line.item)}: package ${empty + 1} has no quantity. Fill it in Lot Configuration.`
+          : `${nameInWords(offPacks.line.item)}: the packages add up to ${qtyFmt(qtys.reduce((sum, q) => sum + q, 0))}, but ${qtyFmt(num(offPacks.alloc.received))} arrived. Make them match in Lot Configuration.`
       )
+    }
+
+    /*
+     * A new receipt keeps its paperwork (owner, 11 Dec 2026): at least one file,
+     * the challan or delivery paperwork. Said and scrolled to, never a Save that
+     * does nothing. A correction does not ask again.
+     */
+    if (!editing && !((attachmentsRef.current?.fileCount ?? attachmentCount) > 0)) {
+      document.querySelector('[data-attachments]')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      return setError('Attach the challan or delivery paperwork: at least one file is needed to save a receipt.')
     }
 
     if (editing && !editReason.trim()) {
@@ -1915,9 +2016,15 @@ export function ReceiveGoodsDialog({
 
       lines: rows.map(({ line, alloc }) => {
         // How it came packed: a sticker for each package, made on saving.
-        const packQtys = line.pack?.tracked === false ? [] : packQtysOf(alloc, qtyRules.places(typedIn(line, alloc)))
-        // A note on each package, lined up with its size.
-        const packNotes = alloc.exact ? packQtys.map((_, i) => (alloc.notes?.[i] ?? '').trim()) : []
+        // Its packages: the Lot Configuration's rows, each a roll whose number a correction keeps (services/purchaseRolls).
+        const lotRows = line.pack?.tracked === false ? [] : rowsOf(alloc)
+        const packQtys = lotRows.map((r) => round3(num(r.meters)))
+        const packNotes = lotRows.map((r) => (r.note ?? '').trim())
+        const rolls = lotRows.map((r) => ({
+          ...(r.rollNo ? { rollNo: r.rollNo } : {}),
+          qty: round3(num(r.meters)),
+          note: r.note?.trim() || null,
+        }))
         const packType = alloc.packType || line.pack?.packType || 'BUNDLE'
         // The unit picked, else the item's usual one when it came packed that way.
         const packUnit = alloc.packUnit || (packType === line.pack?.packType ? line.pack?.packUnit : null)
@@ -1936,6 +2043,7 @@ export function ReceiveGoodsDialog({
                 ...(packUnit ? { packUnit } : {}),
                 packQtys,
                 ...(packNotes.some(Boolean) ? { packNotes } : {}),
+                rolls,
               }
             : {}),
         }
@@ -2409,7 +2517,7 @@ export function ReceiveGoodsDialog({
                   )}
                 </label>
                 <label className="block">
-                  <span className="form-label">Purchase order</span>
+                  <span className="form-label">PO No</span>
                   {/* Fixed when the form was opened against an order — Receive
                     on that order's row has already answered this, and a list of
                     every other order is only a chance to receive against the
@@ -2441,7 +2549,7 @@ export function ReceiveGoodsDialog({
                   )}
                 </label>
                 <label className="block">
-                  <span className="form-label">Supplier</span>
+                  <span className="form-label">Supplier Name</span>
                   <input
                     className="form-input text-muted-foreground h-9"
                     value={order?.supplier?.name ?? ''}
@@ -2522,15 +2630,17 @@ export function ReceiveGoodsDialog({
                     </Readout>
                   ))}
 
-                {warehouses.length + keptRetired.length > 1 ? (
+                {stores.length + keptRetired.length > 1 ? (
                   <IconField label="Shipping Address" icon={Truck}>
                     <SmartSelect
                       className="form-input pl-9"
                       value={shippingWarehouseId}
                       onChange={(e) => setShippingWarehouseId(e.target.value)}
-                      aria-label="Which of the mill's stores this delivery arrived at"
+                      aria-label="Which of the mill's locations this delivery arrived at"
+                      onCreate={onNewStore ? (typed) => setNewStore({ name: typed, for: 'shipping' }) : undefined}
+                      createNoun="location"
                     >
-                      {[...warehouses, ...keptRetired].map((w) => (
+                      {allStores.map((w) => (
                         <option key={w.id} value={w.id}>
                           {w.name}
                           {w.address ? ` — ${w.address}` : ''}
@@ -2540,8 +2650,8 @@ export function ReceiveGoodsDialog({
                   </IconField>
                 ) : (
                   <Readout label="Shipping Address" icon={Truck}>
-                    {warehouses[0]
-                      ? `${warehouses[0].name}${warehouses[0].address ? ` — ${warehouses[0].address}` : ''}`
+                    {stores[0]
+                      ? `${stores[0].name}${stores[0].address ? ` — ${stores[0].address}` : ''}`
                       : '—'}
                   </Readout>
                 )}
@@ -2750,9 +2860,9 @@ export function ReceiveGoodsDialog({
                       <th className="text-right">Received qty</th>
                       <th>Lot no</th>
                       <th title="How many bundles, rolls or boxes it came in: a sticker for each">Packed as</th>
-                      <th>Store</th>
+                      <th>Location</th>
                       <th>
-                        <span className="sr-only">Split across stores</span>
+                        <span className="sr-only">Split across locations</span>
                       </th>
                     </tr>
                   </thead>
@@ -2767,6 +2877,7 @@ export function ReceiveGoodsDialog({
                         addAlloc={addAlloc}
                         removeAlloc={removeAlloc}
                         lotPreview={lotPreview}
+                        onNewStore={onNewStore}
                       />
                     ))}
                   </tbody>
@@ -2788,9 +2899,100 @@ export function ReceiveGoodsDialog({
                     addAlloc={addAlloc}
                     removeAlloc={removeAlloc}
                     lotPreview={lotPreview}
+                    onNewStore={onNewStore}
                   />
                 ))}
               </div>
+
+              {/* Lot Configuration (10 Dec 2026, like Job Work In): each line's lot,
+                and a row a box or roll: Box · Lot No · Qty · Note; its Unique Key
+                on hovering the box (owner, 10 Dec 2026). */}
+              {lotCards.length > 0 && (
+                <div role="region" aria-label="Lot Configuration" className="space-y-3">
+                  <div className="border-border flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+                    <h4 className="text-foreground flex items-center gap-2 text-sm font-semibold">
+                      <Layers size={15} className="text-primary" /> Lot Configuration
+                    </h4>
+                    <span className="text-muted-foreground text-xs">
+                      {receiptLotShown ? (
+                        <>
+                          Receipt lot <span className="text-foreground font-mono">{receiptLotShown}</span>
+                          {editing ? '' : ' · confirmed when you save'}
+                        </>
+                      ) : (
+                        'Lots are given when you save'
+                      )}
+                    </span>
+                  </div>
+                  {lotCards.map((c) => (
+                    <div key={c.alloc.key} data-lotcard={c.alloc.key} className="space-y-1.5">
+                      <LotLineCard
+                        no={c.no}
+                        title={c.title}
+                        unit={c.unit}
+                        places={c.places}
+                        received={num(c.alloc.received)}
+                        packName={c.packName}
+                        lot={{ packUomId: '', lotNumber: c.lot ?? '', rolls: c.rows }}
+                        onChange={(patch) => {
+                          const next = patch.rolls ?? c.rows
+                          // Rows past the count are kept, so a count raised again finds them.
+                          setAlloc(c.lineId, c.alloc.key, { rows: [...next, ...(c.alloc.rows ?? []).slice(next.length)] })
+                        }}
+                        columns={ROLL_COLUMNS}
+                        keyOf={c.keyOf}
+                        lotLabel="Lot No"
+                        hideKey
+                        firstNo={c.firstNo}
+                        emptyText="Stickers by the item's own rule; numbered when saved."
+                        toolbar={
+                          c.rows.length > 0 && (
+                            <button
+                              type="button"
+                              className="text-primary text-xs font-medium hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline"
+                              onClick={() => setPasteFor(pasteFor === c.alloc.key ? null : c.alloc.key)}
+                              // A list pasted over a used roll would change its size, which is refused on saving.
+                              disabled={c.rows.some((r) => r.locked)}
+                              title={c.rows.some((r) => r.locked) ? 'A used roll is on this line: change the other rows one by one.' : undefined}
+                            >
+                              {pasteFor === c.alloc.key ? 'Close' : 'Paste a packing list'}
+                            </button>
+                          )
+                        }
+                      />
+                      {pasteFor === c.alloc.key && (
+                        <div className="space-y-1.5">
+                          <textarea
+                            className="form-input min-h-[5rem] w-full text-sm"
+                            placeholder={'One size a line, or rows copied from a sheet:\nsize · note'}
+                            value={pasted}
+                            onChange={(e) => setPasted(e.target.value)}
+                            aria-label={`Packing list for line ${c.no}`}
+                          />
+                          <button
+                            type="button"
+                            className="btn-secondary h-8 text-xs"
+                            disabled={!parsePackingList(pasted).length}
+                            onClick={() => {
+                              const list = parsePackingList(pasted)
+                              const rows = list.map((x, i) => ({
+                                ...(c.rows[i] ?? emptyRoll()),
+                                meters: String(x.qty),
+                                note: x.note || c.rows[i]?.note || '',
+                              }))
+                              setAlloc(c.lineId, c.alloc.key, { packs: String(rows.length), rows })
+                              setPasteFor(null)
+                              setPasted('')
+                            }}
+                          >
+                            Use {parsePackingList(pasted).length || ''} sizes
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {/* More than the order needs, line by line: what is extra, and why —
                 each line its own reason, all optional (owner, 9 Dec 2026). */}
@@ -2916,9 +3118,9 @@ export function ReceiveGoodsDialog({
               {/* Note and attachments, side by side — neither is more than a
                 few lines tall on its own, and stacking them just to stack them
                 was the extra scroll this row removes. The challan, the
-                supplier's invoice, a photo of a damaged carton: never
-                required, and kept with the items they belong to rather than
-                off with the paperwork boxes above. */}
+                supplier's invoice, a photo of a damaged carton: kept with the
+                items they belong to rather than off with the paperwork boxes
+                above. A new receipt needs at least one (owner, 11 Dec 2026). */}
               <div className="border-border mt-2 grid gap-3 border-t pt-2 sm:grid-cols-2">
                 <label className="block">
                   <span className="form-label">Note (optional)</span>
@@ -2930,16 +3132,18 @@ export function ReceiveGoodsDialog({
                   />
                 </label>
 
-                <div>
+                <div data-attachments>
                   <div className="mb-1.5 flex items-center gap-2">
                     <Paperclip size={14} className="text-muted-foreground" />
                     <span className="form-label mb-0">
-                      Attachments{' '}
+                      Attachments{editing ? '' : '*'}{' '}
                       <span className="text-muted-foreground font-normal normal-case">
                         —{' '}
                         {attachmentCount
                           ? `${attachmentCount} file${attachmentCount === 1 ? '' : 's'}`
-                          : 'optional'}
+                          : editing
+                            ? 'optional'
+                            : 'required: the challan or delivery paperwork'}
                       </span>
                     </span>
                   </div>
@@ -2989,6 +3193,31 @@ export function ReceiveGoodsDialog({
   return (
     <>
       {form}
+      {/* A location not in the list (10 Dec 2026): the Warehouses form over this
+        receipt. Saved, it is in Masters → Warehouses, joins every Location list
+        here and is picked where it was asked for — nothing typed is lost. */}
+      <MasterFormDialog<Store>
+        open={newStore !== null}
+        onClose={() => setNewStore(null)}
+        onSaved={() => {}}
+        onCreated={(row) => {
+          const asked = newStore?.for
+          // One saved switched off is in the master, but not somewhere goods can arrive.
+          if (row.isActive === false) return
+          setAddedStores((prev) => [...prev.filter((w) => w.id !== row.id), row])
+          if (asked === 'shipping') setShippingWarehouseId(row.id)
+          else if (asked) {
+            // Into the row only when it is the right kind: a sample's goods go only to a sample store.
+            const sample = Boolean(order?.lines.find((l) => l.id === asked.lineId)?.sampleMaterialId)
+            if (isSampleStore(row) === sample) setAlloc(asked.lineId, asked.key, { warehouseId: row.id })
+          }
+        }}
+        resource="warehouses"
+        fields={warehouseFormFields}
+        initialValues={newStore?.name ? { name: newStore.name } : undefined}
+        title="Location (warehouse / store)"
+        stacked
+      />
       {/* The note as it will print, over the form; Confirm & Save runs `save` once. */}
       <PreviewConfirmDialog
         preview={preview}

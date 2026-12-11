@@ -47,6 +47,21 @@ const lineSchema = z.object({
     .optional(),
   // A note on each of those packages, in the same order: "short width".
   packNotes: z.array(z.string().trim().max(120, 'A package note is 120 characters at most')).max(1000).optional(),
+  /*
+   * Each package as a roll (10 Dec 2026): its number when it already has one,
+   * its size, and what the store keeper noted. Sent, it decides the line's
+   * packQtys / packNotes; the server numbers the rolls (services/purchaseRolls).
+   */
+  rolls: z
+    .array(
+      z.object({
+        rollNo: z.number().int().positive().max(99999).optional().nullable(),
+        qty: z.number().positive('A roll cannot be empty').max(9_999_999),
+        note: z.string().trim().max(120, 'A roll note is 120 characters at most').optional().nullable(),
+      }),
+    )
+    .max(1000, 'That is more than 1,000 packages on one line')
+    .optional(),
   /** Why this line brought more than the order still needed (optional; one per line, 9 Dec 2026). */
   overReason: z.string().trim().max(500).optional().nullable(),
 })
@@ -191,13 +206,15 @@ function refineGrnFields(data: { lines: z.infer<typeof lineSchema>[] }, ctx: z.R
   })
 
   // The packages are what arrived, split up: they have to add up to it.
+  // Rolls, when sent, are the packages.
   data.lines.forEach((line, i) => {
-    if (!line.packQtys?.length) return
-    const total = Math.round(line.packQtys.reduce((s, q) => s + q, 0) * 1000) / 1000
+    const sizes = line.rolls?.length ? line.rolls.map((r) => r.qty) : line.packQtys
+    if (!sizes?.length) return
+    const total = Math.round(sizes.reduce((s, q) => s + q, 0) * 1000) / 1000
     if (Math.abs(total - line.receivedQty) > 0.0005) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['lines', i, 'packQtys'],
+        path: ['lines', i, line.rolls?.length ? 'rolls' : 'packQtys'],
         message: `The packages add up to ${total}, but ${line.receivedQty} arrived. Make them match.`,
       })
     }
@@ -282,4 +299,17 @@ export const cancelGrnSchema = z.object({
  */
 export const deleteGrnSchema = z.object({
   reason: z.string().max(500).optional(),
+})
+
+/** Roll details (10 Dec 2026): a receipt's rolls' notes, changed any time. */
+export const rollDetailsSchema = z.object({
+  rolls: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        note: z.string().trim().max(120, 'A roll note is 120 characters at most').optional().nullable(),
+      }),
+    )
+    .min(1, 'Nothing to save')
+    .max(1000),
 })

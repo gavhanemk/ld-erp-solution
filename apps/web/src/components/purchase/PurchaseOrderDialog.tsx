@@ -285,6 +285,8 @@ export interface PurchaseOrder {
   reference: string | null
   /** Who at the supplier it is for; printed as "Kind Attention". */
   kindAttention?: string | null
+  /** Who in the mill asked for the goods; fills the receipt's "Ordered by". */
+  orderedBy?: string | null
   /** What this order was billed to, as it read the day it was raised. */
   supplierAddress?: string | null
   remark: string | null
@@ -386,6 +388,19 @@ interface RateHistoryRow {
 const rateFor = (h: RateHistoryRow, lineFactor: number) =>
   Math.round((h.ratePerPiece ?? num(h.unitRate)) * lineFactor * 100) / 100
 
+/**
+ * The rate typed on the item in the Items master, in the unit a line is in —
+ * ₹5 a piece is ₹100 for a line in boxes of 20 — or '' when the master has
+ * none. A row starts on it (the owner, 10 Dec 2026); the buyer types over it
+ * with what the supplier quoted.
+ */
+const masterRateOf = (item: Option | undefined, uomId?: string | null): string => {
+  const rate = num(item?.standardRate)
+  if (!item || rate <= 0) return ''
+  const pack = uomId ? item.buyUnits?.find((u) => u.uom.id === uomId) : undefined
+  return String(Math.round(rate * (pack ? Number(pack.factor) : 1) * 100) / 100)
+}
+
 interface ChargeTypeOption extends ChargeMasterConfig {
   id: string
   name: string
@@ -414,6 +429,7 @@ interface Option {
   stateCode?: string | null
   hsnCode?: string | null
   standardRate?: string | number | null
+  /** On an item: the GST its HSN code carries in Masters → HSN / SAC Codes, else the item's own (lib/hsn on the server). */
   taxRate?: { rate: string | number } | null
   uom?: { symbol: string } | null
   /** The packs an item is bought in (a box of 20 pcs), the usual one first. */
@@ -609,7 +625,7 @@ const PO_STATUS: Record<string, { label: string; cls: string }> = {
 const isOtherChargesType = (t: { name: string }) =>
   t.name.replace(/\s+/g, '').toLowerCase() === 'othercharges'
 
-/** The last rate an item was bought at, under its rate box; one press to take it while the box is empty. */
+/** The last rate an item was bought at, under its rate box; one press to take it while nothing has been typed there. */
 function LastRate({ rate, use }: { rate: number; use?: () => void }) {
   return use ? (
     <p className="whitespace-nowrap text-[10px]">
@@ -748,6 +764,7 @@ export function PurchaseOrderDialog({
   const [nextPoNumber, setNextPoNumber] = useState('')
   const [reference, setReference] = useState('')
   const [kindAttention, setKindAttention] = useState('')
+  const [orderedBy, setOrderedBy] = useState('')
   // The contact person last filled in, so choosing another supplier replaces
   // it — but never what somebody typed.
   const filledAttention = useRef('')
@@ -971,6 +988,7 @@ export function PurchaseOrderDialog({
     const sampleRefText = sampleSource ? sampleReference(sampleSource.needs) : ''
     setReference(record?.reference ?? sampleRefText)
     setKindAttention(record?.kindAttention ?? '')
+    setOrderedBy(record?.orderedBy ?? '')
     filledAttention.current = ''
     setBrandId(record?.brandId ?? '')
     setIndentRows([])
@@ -1454,6 +1472,11 @@ export function PurchaseOrderDialog({
     const p = line.uomId ? itemById.get(line.itemId)?.buyUnits?.find((u) => u.uom.id === line.uomId) : undefined
     return p ? { uomId: p.uom.id, symbol: p.uom.symbol, factor: Number(p.factor), places: { uom: { symbol: p.uom.symbol, decimalPlaces: p.uom.decimalPlaces } } } : null
   }
+  /** A rate box nobody has typed in: empty, or still holding its item's master rate in the line's unit. */
+  const rateIsUntouched = (line: PoLine | undefined) => {
+    const typed = String(line?.unitRate ?? '').trim()
+    return typed === '' || (line != null && typed === masterRateOf(itemById.get(line.itemId), line.uomId))
+  }
   /** 2.5 boxes: checked against the pack it is typed in, else the item's own unit. */
   const lineQtyProblem = (line: PoLine) => qtyRules.placesProblem(line.qty, packOf(line)?.places ?? itemById.get(line.itemId))
   /**
@@ -1471,7 +1494,12 @@ export function PurchaseOrderDialog({
           <select
             className="form-input h-6 w-full px-1 py-0 text-[10px]"
             value={line.uomId ?? ''}
-            onChange={(e) => setLine(i, { uomId: e.target.value || null })}
+            onChange={(e) => {
+              const uomId = e.target.value || null
+              // A rate still the item master's follows the unit: ₹5 a piece is ₹100 a box of 20.
+              const follow = rateIsUntouched(line) && String(line.unitRate).trim() !== ''
+              setLine(i, { uomId, ...(follow ? { unitRate: masterRateOf(item, uomId) } : {}) })
+            }}
             aria-label={`${rowLabel(i)} unit`}
             title="The unit this line is ordered in; the rate is per it"
           >
@@ -1594,9 +1622,9 @@ export function PurchaseOrderDialog({
    * the GST the item carries, the style the sample is of, and the link back
    * to the sample with what it still needed at the moment it was picked.
    *
-   * The rate is left blank, as it is for an indent's line: what the supplier
-   * quotes is the only rate an order carries, and the sample's estimate is the
-   * merchandiser's guess, not his price.
+   * The rate starts at the item master's, as every row does (the owner,
+   * 10 Dec 2026) — not the sample's estimate, which is the merchandiser's
+   * guess rather than a price.
    *
    * Declared up here, before the form's early return, because the reset
    * effect builds the rows of an order raised from Sampling with it — and
@@ -1614,6 +1642,7 @@ export function PurchaseOrderDialog({
           : { categoryId: cat.id, subcategoryId: '' }
         : {}),
       qty: qty > 0 ? String(qty) : '',
+      unitRate: masterRateOf(itemById.get(need.item.id)),
       gstRate: need.item.taxRate ? String(Number(need.item.taxRate.rate)) : '',
       // The garment the sample is of. Linked straight off the sample, not
       // matched by its code, so it reconciles against the right style.
@@ -2128,7 +2157,8 @@ export function PurchaseOrderDialog({
    * it — its code, its GST rate and a style it filled in. Left in place it
    * read "Buttons & Fasteners" beside Cotton Oxford: a row contradicting
    * itself, and an order that would go out with the wrong thing on it. What
-   * was typed by hand (quantity, rate, description) stays.
+   * was typed by hand (quantity, rate, description) stays; a rate the item
+   * master filled in goes with its item.
    */
   const chooseCategory = (index: number, categoryId: string, subcategoryId = '') => {
     const line = lines[index]
@@ -2143,6 +2173,7 @@ export function PurchaseOrderDialog({
       itemId: '',
       codeText: '',
       gstRate: '',
+      ...(rateIsUntouched(line) ? { unitRate: '' } : {}),
       ...(itemStyle && line.styleNo === itemStyle ? { styleNo: '', styleId: '' } : {}),
       // The item it bought for the sample has gone, so the link goes with it.
       ...(line.sampleMaterialId ? SAMPLE_UNLINKED : {}),
@@ -2171,7 +2202,13 @@ export function PurchaseOrderDialog({
     }
 
     if (!itemId) {
-      setLine(index, { itemId: '', codeText: '', ...(lines[index]?.sampleMaterialId ? SAMPLE_UNLINKED : {}) })
+      setLine(index, {
+        itemId: '',
+        codeText: '',
+        // The item's master rate goes with it; a rate typed by hand stays.
+        ...(rateIsUntouched(lines[index]) ? { unitRate: '' } : {}),
+        ...(lines[index]?.sampleMaterialId ? SAMPLE_UNLINKED : {}),
+      })
       return
     }
 
@@ -2192,8 +2229,9 @@ export function PurchaseOrderDialog({
         itemId: '',
         parentItemId: itemId,
         picked: {},
-        // "Same rate for all colours" starts on (the owner, 8 Dec 2026).
+        // "Same rate for all colours" starts on (the owner, 8 Dec 2026), at the item master's rate (10 Dec 2026).
         sameRate: true,
+        sameRateValue: masterRateOf(parent, parent.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null),
         codeText: parent.code ?? '',
         ...(pcat ? (pcat.parentId ? { categoryId: pcat.parentId, subcategoryId: pcat.id } : { categoryId: pcat.id, subcategoryId: '' }) : {}),
       })
@@ -2238,11 +2276,22 @@ export function PurchaseOrderDialog({
           ? { styleNo: '', styleId: '' }
           : {}
 
+    // Starts in the pack it is usually bought in (a box of 20); its own unit when it has none.
+    const uomId = item?.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null
+    /*
+     * The rate starts at the one on the item in the Items master (the owner,
+     * 10 Dec 2026), in the pack the row starts in. Only into an empty box or
+     * one still holding the previous item's master rate, so a rate typed by
+     * hand is never overwritten. The last rate paid stays under the box to
+     * check it against.
+     */
+    const rateFill = rateIsUntouched(line) ? { unitRate: masterRateOf(item, uomId) } : {}
+
     setLine(index, {
       itemId,
       codeText: item?.code ?? '',
-      // Starts in the pack it is usually bought in (a box of 20); its own unit when it has none.
-      uomId: item?.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null,
+      uomId,
+      ...rateFill,
       ...styleFill,
       ...(cat
         ? cat.parentId
@@ -2250,20 +2299,9 @@ export function PurchaseOrderDialog({
           : { categoryId: cat.id, subcategoryId: '' }
         : {}),
       /*
-       * The rate is left empty on purpose, and is not taken from the item
-       * master.
-       *
-       * It used to be filled in from the master's standard rate when the cell
-       * was blank, on the reasoning that the rate on file is usually right. It
-       * is the wrong risk to take: a rate nobody looked at is a rate nobody
-       * checked, and an order can go to a supplier at last year's price
-       * without anybody noticing it was never typed. What the supplier quoted
-       * is the only rate a purchase order should carry, so it is typed every
-       * time. An order cannot be saved with the cell empty.
-       *
-       * The GST rate is still filled in, and that is not the same thing: the
-       * tax on an item is a fact about the item and its HSN code, not
-       * something negotiated with this supplier on this order.
+       * The GST comes from the item's HSN code — the rate Masters → HSN / SAC
+       * Codes gives it, sent in `taxRate` by the item list (lib/hsn on the
+       * server) — or the item's own rate where its code is not listed.
        *
        * A different item brings its own rate. Filling only an empty box left
        * the last item's rate behind when the row was changed — fabric at 5%
@@ -2301,16 +2339,17 @@ export function PurchaseOrderDialog({
     }
   }
 
-  /** A line on one variant, filled as picking that variant by hand fills a row; at the line's rate when "Same rate" is on. */
+  /** A line on one variant, filled as picking that variant by hand fills a row; at the line's rate when "Same rate" is on, else the variant's master rate. */
   const variantLine = (item: Option, parentId: string, rate = ''): PoLine => {
     const cat = categories.find((c) => c.id === item.categoryId)
+    const uomId = item.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null
     return {
       ...blankLine(),
       itemId: item.id,
       codeText: item.code ?? '',
       groupOf: parentId,
-      unitRate: rate,
-      uomId: item.buyUnits?.find((u) => u.isDefault)?.uom.id ?? null,
+      unitRate: rate.trim() !== '' ? rate : masterRateOf(item, uomId),
+      uomId,
       ...(item.style ? { styleNo: item.style.code, styleId: item.style.id } : {}),
       ...(cat ? (cat.parentId ? { categoryId: cat.parentId, subcategoryId: cat.id } : { categoryId: cat.id, subcategoryId: '' }) : {}),
       gstRate: item.taxRate ? String(Number(item.taxRate.rate)) : '',
@@ -2651,7 +2690,7 @@ export function PurchaseOrderDialog({
         <div className="mt-0.5 flex items-center justify-end gap-1 whitespace-nowrap text-[11px]">
           {last ? (
             <>
-              <LastRate rate={rateFor(last, packOf(l)?.factor ?? 1)} use={String(l.unitRate).trim() === '' ? () => setLine(j, { unitRate: String(rateFor(last, packOf(l)?.factor ?? 1)) }) : undefined} />
+              <LastRate rate={rateFor(last, packOf(l)?.factor ?? 1)} use={rateIsUntouched(l) ? () => setLine(j, { unitRate: String(rateFor(last, packOf(l)?.factor ?? 1)) }) : undefined} />
               <span className="text-muted-foreground">·</span>
               <button type="button" onClick={() => setHistoryFor(l.itemId)} className="text-primary whitespace-nowrap hover:underline" aria-label="View history">
                 History
@@ -2811,6 +2850,7 @@ export function PurchaseOrderDialog({
           />
           Exempt
         </label>
+        {noGstHint(rows[0], 'text-right')}
       </div>
     )
   }
@@ -2968,6 +3008,25 @@ export function PurchaseOrderDialog({
     )
   }
 
+  /**
+   * Under a tax box: the item brought no GST with it — it has no HSN code, or
+   * its code is not in Masters → HSN / SAC Codes — so the box is the buyer's
+   * to fill. Without this an empty box reads as "Exempt" and the order goes
+   * out at 0% with nobody having decided it.
+   */
+  const noGstHint = (l: PoLine, className = '') => {
+    const it = itemById.get(l.itemId)
+    if (!it || it.taxRate || taxMode === 'NONE') return null
+    return (
+      <p
+        className={`warn-text mt-0.5 text-[10px] leading-tight ${className}`}
+        title="Set the item's HSN code in Masters → Items (and the code's GST in Masters → HSN / SAC Codes), or type the GST here."
+      >
+        {it.hsnCode ? `HSN ${it.hsnCode} has no GST in the HSN list` : 'No HSN code on this item'}
+      </p>
+    )
+  }
+
   /** A plain row's tax box and its "Exempt" (a rate of nothing). */
   const taxBox = (l: PoLine, j: number, cell: string) => {
     const it = itemById.get(l.itemId)
@@ -2995,6 +3054,7 @@ export function PurchaseOrderDialog({
             Exempt
           </label>
         )}
+        {noGstHint(l, 'text-right')}
       </>
     )
   }
@@ -3398,9 +3458,8 @@ export function PurchaseOrderDialog({
    * from one of them — which is the whole reason for taking the line off an
    * indent rather than typing it.
    *
-   * The rate is left blank, as it is for a typed line. What the supplier
-   * quoted is the only rate a purchase order should carry, and production
-   * asking for something says nothing about its price.
+   * The rate starts at the item master's, in the pack the row is in, as it
+   * does for a typed line (the owner, 10 Dec 2026).
    *
    * Blank rows already on the form are cleared out first: a new order opens
    * with one empty row, and keeping it would leave a row with no item on an
@@ -3425,6 +3484,7 @@ export function PurchaseOrderDialog({
             : {}),
           qty: String(pack ? packsFor(qty, Number(pack.factor), pack.uom.decimalPlaces ?? 0) : qty),
           uomId: pack?.uom.id ?? null,
+          unitRate: masterRateOf(itemById.get(row.item.id), pack?.uom.id ?? null),
           gstRate: row.item.taxRate ? String(Number(row.item.taxRate.rate)) : '',
           // The garment the material is for, as the requisition gave it.
           ...(row.styleNo
@@ -3458,7 +3518,7 @@ export function PurchaseOrderDialog({
    *
    * The same as the indent's: blank rows go, one row per sample line — two
    * samples needing the same rib are two rows, each counting for its own
-   * sample — and the rate is left for the supplier's quote.
+   * sample — and the rate starts at the item master's.
    *
    * The goods can only be received into a sample store, so unless the order
    * is already going to one it is pointed at the first. Delivered straight to
@@ -3533,11 +3593,13 @@ export function PurchaseOrderDialog({
       if (!src) return prev
       // Everything but the item: the form refuses the same item on two rows,
       // and a copy must not slip past that. Category, quantity, rate, discount
-      // and tax come across; the item is picked again.
+      // and tax come across; the item is picked again. A rate the item master
+      // filled in is that item's, so the next item brings its own instead.
       const copy: PoLine = {
         ...src,
         itemId: '',
         codeText: '',
+        ...(rateIsUntouched(src) ? { unitRate: '' } : {}),
         item: undefined,
         id: undefined,
         amount: undefined,
@@ -3740,6 +3802,7 @@ export function PurchaseOrderDialog({
     supplierAddressId: supplierAddressId || null,
     reference: reference.trim() || null,
     kindAttention: kindAttention.trim() || null,
+    orderedBy: orderedBy.trim() || null,
     remark: remark.trim() || null,
     // Only an order-level order has one. Sending whatever is in the box on an
     // item-level order would take the discount twice.
@@ -4390,7 +4453,7 @@ export function PurchaseOrderDialog({
               <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="sm:col-span-2">
                   <label className="form-label" htmlFor="po-supplier">
-                    Supplier<span className="ml-0.5 text-red-500">*</span>
+                    Supplier Name<span className="ml-0.5 text-red-500">*</span>
                   </label>
                   <div className="relative">
                     <User
@@ -4546,7 +4609,7 @@ export function PurchaseOrderDialog({
 
                 <div>
                   <label className="form-label" htmlFor="po-number">
-                    Purchase order<span className="ml-0.5 text-red-500">*</span>
+                    PO No<span className="ml-0.5 text-red-500">*</span>
                   </label>
                   {/* Read-only on purpose. The number comes from the counter in
                     Settings → Company when the order is written, so that two
@@ -4647,6 +4710,28 @@ export function PurchaseOrderDialog({
                       placeholder="Internal note, not printed on the order"
                       value={remark}
                       onChange={(e) => setRemark(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="form-label" htmlFor="po-ordered-by">
+                    Ordered by
+                  </label>
+                  {/* Who in the mill asked for the goods (10 Dec 2026). It fills
+                    the goods receipt's own "Ordered by" when the goods arrive. */}
+                  <div className="relative">
+                    <User
+                      size={14}
+                      className="text-muted-foreground pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2"
+                    />
+                    <input
+                      id="po-ordered-by"
+                      className="form-input pl-9"
+                      placeholder="Who asked for these goods"
+                      maxLength={80}
+                      value={orderedBy}
+                      onChange={(e) => setOrderedBy(e.target.value)}
                     />
                   </div>
                 </div>
@@ -5060,7 +5145,7 @@ export function PurchaseOrderDialog({
                           />
                           {lastRate && (
                             <div>
-                              <LastRate rate={rateFor(lastRate, packOf(line)?.factor ?? 1)} use={String(line.unitRate).trim() === '' ? () => setLine(i, { unitRate: String(rateFor(lastRate, packOf(line)?.factor ?? 1)) }) : undefined} />
+                              <LastRate rate={rateFor(lastRate, packOf(line)?.factor ?? 1)} use={rateIsUntouched(line) ? () => setLine(i, { unitRate: String(rateFor(lastRate, packOf(line)?.factor ?? 1)) }) : undefined} />
                               <button
                                 type="button"
                                 onClick={() => setHistoryFor(line.itemId)}
@@ -5141,6 +5226,7 @@ export function PurchaseOrderDialog({
                               Exempt
                             </label>
                           )}
+                          {noGstHint(line)}
                         </div>
                       </div>
 
@@ -6265,6 +6351,7 @@ export function PurchaseOrderDialog({
               designNo: shade.designNo ?? null,
               color: shade.color ?? null,
               styleId: shade.styleId ?? null,
+              standardRate: created.standardRate ?? null,
             }
             setItems((prev) => [...prev, option])
 
@@ -6273,16 +6360,18 @@ export function PurchaseOrderDialog({
              * reads the item out of `itemById` — a map built from `items` by
              * the render that has not happened yet.
              *
-             * The rate is left empty, as it is for every other item on this
-             * form: what the supplier quoted is the only rate a purchase order
-             * carries, and a figure typed into the master an instant ago is
-             * not that. The enquiry form does offer it, and that is not the
-             * same thing — an expected rate is the mill's own guess.
+             * The rate starts at the one just typed into the item, as it does
+             * for every item on this form (the owner, 10 Dec 2026).
              */
             const cat = categories.find((c) => c.id === option.categoryId)
+            const before = lines[index]
             setLine(index, {
               itemId: option.id,
               codeText: option.code ?? '',
+              uomId: null,
+              ...(rateIsUntouched(before) ? { unitRate: masterRateOf(option) } : {}),
+              // Its GST is read back below; the last item's is not this one's.
+              ...(before?.itemId ? { gstRate: '' } : {}),
               // A new item is not the sample's material: the row stops buying for it.
               ...(lines[index]?.sampleMaterialId ? SAMPLE_UNLINKED : {}),
               ...(cat
@@ -6291,6 +6380,28 @@ export function PurchaseOrderDialog({
                   : { categoryId: cat.id, subcategoryId: '' }
                 : {}),
             })
+
+            /*
+             * Read back as the item list sends it: saving an item answers with
+             * the item alone, while the list adds the GST its HSN code carries
+             * (lib/hsn on the server). The row's tax is filled from that, as
+             * for any listed item, unless somebody typed one in the meantime.
+             */
+            void api
+              .get<{ data: Option }>(`/masters/items/${option.id}`)
+              .then(({ data: full }) => {
+                setItems((prev) => prev.map((it) => (it.id === full.id ? { ...it, ...full, categoryId: option.categoryId } : it)))
+                if (!full.taxRate) return
+                setLines((prev) =>
+                  prev.map((l) =>
+                    l.itemId === full.id && String(l.gstRate ?? '').trim() === ''
+                      ? { ...l, gstRate: String(Number(full.taxRate!.rate)) }
+                      : l
+                  )
+                )
+              })
+              // Not read: the tax box is left for the buyer, and says why.
+              .catch(() => {})
           }}
         />
       )}

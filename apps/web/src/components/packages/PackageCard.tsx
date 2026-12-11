@@ -23,6 +23,7 @@ import { itemShade } from '@/lib/items'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { QrCode } from './QrCode'
+import { RollDetailsDialog } from '@/components/purchase/RollDetailsDialog'
 import { RackInput } from './RackInput'
 import { FifoOverride, isFifoStop } from './FifoOverride'
 import { PACK_TYPES, STATUS, openPrintTab, packLabel, printLabels, printOutward, qtyText, type OutwardRef, type PackageDetail } from './packageTypes'
@@ -74,6 +75,8 @@ export function PackageCard({
   const live = pkg.status === 'IN_STOCK'
   const held = Boolean(pkg.held)
   const [action, setAction] = useState<Action | null>(live && !held ? 'issue' : 'history')
+  // Roll details (10 Dec 2026), over the sticker's details.
+  const [rollsOpen, setRollsOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // The rack box, open while the rack is being changed.
@@ -173,6 +176,18 @@ export function PackageCard({
             </Fact>
             {pkg.barcode && <Fact label="Its own barcode">{pkg.barcode}</Fact>}
             {pkg.notes && pkg.sourceType === 'GRN' && <Fact label="Note on receipt">{pkg.notes}</Fact>}
+            {pkg.roll && (
+              <Fact label="Roll">
+                <span className="font-semibold">
+                  Roll {pkg.roll.rollNo}
+                  {pkg.roll.of ? ` of ${pkg.roll.of}` : pkg.roll.inLot ? ` · ${pkg.roll.inLot} in lot` : ''}
+                </span>
+                <button type="button" className="text-primary ml-2 text-xs font-semibold hover:underline" onClick={() => setRollsOpen(true)}>
+                  Roll details
+                </button>
+                {rollsOpen && <RollDetailsDialog grnId={pkg.roll.grnId} onClose={() => setRollsOpen(false)} />}
+              </Fact>
+            )}
             {pkg.grn && (
               <Fact label="Received on">
                 {pkg.grn.grnNumber} · {day(pkg.grn.grnDate)}
@@ -641,7 +656,7 @@ function MorePanel({
               maxLength={60}
               onChange={(e) => setLot(e.target.value)}
               readOnly={pkg.lotLocked}
-              title={pkg.lotLocked ? 'Given when it was received on Job Work In. It does not change.' : undefined}
+              title={pkg.lotLocked ? 'Given when it was received. It does not change.' : undefined}
               aria-label="Lot"
             />
           </label>

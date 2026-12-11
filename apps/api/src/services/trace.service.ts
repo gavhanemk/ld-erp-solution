@@ -5,6 +5,8 @@ import { stepFigures, type FigureStep } from './floor.service'
 import { netSizeChanges, sizeChangeHistory } from './sizeChanges.service'
 import type { garmentDetail } from '../routes/garments.routes'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
+import { scanWhere } from './package.service'
+import { rollChangesInWords, rollPlace } from './purchaseRolls.service'
 
 /*
  * Track & trace: one place to look anything up — a garment by its tag, an
@@ -43,7 +45,7 @@ const day = (d: Date) => d.toLocaleDateString('en-IN', { day: 'numeric', month: 
 // ── Search ──────────────────────────────────────────────────────────────────
 
 export interface Hit {
-  kind: 'GARMENT' | 'SO' | 'MO' | 'CUSTOMER' | 'STYLE'
+  kind: 'GARMENT' | 'SO' | 'MO' | 'CUSTOMER' | 'STYLE' | 'PACKAGE'
   id: string
   title: string
   sub: string
@@ -60,7 +62,7 @@ export async function search(raw: string): Promise<Hit[]> {
   const code = /^\d{1,8}$/.test(q) ? `G-${q.padStart(8, '0')}` : normaliseGarmentCode(q)
   const digits = q.replace(/^g-?/i, '').replace(/^0+/, '')
 
-  const [garments, sos, mos, challans, receipts, customers, styles] = await Promise.all([
+  const [garments, sos, mos, challans, receipts, customers, styles, packages] = await Promise.all([
     /^G-\d{8}$/.test(code) || /^\d{3,}$/.test(digits)
       ? prisma.garment.findMany({
           where: /^G-\d{8}$/.test(code) ? { OR: [{ code }, ...(digits.length >= 3 ? [{ code: { contains: digits } }] : [])] } : { code: { contains: digits } },
@@ -101,6 +103,8 @@ export async function search(raw: string): Promise<Hit[]> {
       select: { id: true, code: true, name: true },
       take: 5,
     }),
+    // A sticker or roll (10 Dec 2026): by its PK code, a roll's key, or every one of a lot.
+    packageHits(q),
   ])
 
   return [
@@ -121,7 +125,217 @@ export async function search(raw: string): Promise<Hit[]> {
     ...receipts.map((r) => ({ kind: 'MO' as const, id: r.moId!, title: r.fgrNumber, sub: `Finished goods in for ${r.mo?.moNumber ?? 'an order'}` })),
     ...customers.map((c) => ({ kind: 'CUSTOMER' as const, id: c.id, title: c.name, sub: [c.code, c.billingCity].filter(Boolean).join(' · ') })),
     ...styles.map((s) => ({ kind: 'STYLE' as const, id: s.id, title: s.code, sub: s.name })),
+    ...packages,
   ]
+}
+
+/** Stickers a search names: its PK code or a roll's key (as scanning reads them), or every sticker of a lot. */
+async function packageHits(q: string): Promise<Hit[]> {
+  const select = {
+    id: true,
+    code: true,
+    status: true,
+    lotNo: true,
+    item: { select: { name: true } },
+    grnRoll: { select: { rollNo: true, line: { select: { lot: { select: { rollCount: true, nextRollNo: true } } } } } },
+  } as const
+  const [scanned, ofLot] = await Promise.all([
+    prisma.stockPackage.findMany({ where: await scanWhere(prisma, q), select, take: 5 }),
+    q.length >= 6 ? prisma.stockPackage.findMany({ where: { lotNo: { equals: q, mode: 'insensitive' }, status: { not: 'VOID' } }, select, orderBy: { code: 'asc' }, take: 60 }) : [],
+  ])
+  const seen = new Set<string>()
+  return [...scanned, ...ofLot]
+    .filter((p) => !seen.has(p.id) && seen.add(p.id))
+    .map((p) => ({
+      kind: 'PACKAGE' as const,
+      id: p.id,
+      title: p.code,
+      sub: [
+        p.item.name,
+        p.grnRoll ? rollWords(rollPlace(p.grnRoll.rollNo, p.grnRoll.line.lot)) : null,
+        p.lotNo ? `Lot ${p.lotNo}` : null,
+        p.status !== 'IN_STOCK' ? (PACKAGE_STATUS[p.status] ?? p.status) : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    }))
+}
+
+/** "Roll 2 of 3", or "Roll 6 · 5 in lot" once a number has been retired. */
+const rollWords = (r: { no: number; of: number | null; inLot: number | null }) =>
+  r.of ? `Roll ${r.no} of ${r.of}` : r.inLot ? `Roll ${r.no} · ${r.inLot} in lot` : `Roll ${r.no}`
+
+const PACKAGE_STATUS: Record<string, string> = { IN_STOCK: 'In store', EMPTY: 'Used up', SPLIT: 'Cut into pieces', VOID: 'Sticker withdrawn', MERGED: 'Put into another package' }
+
+/** Each kind of package move, as a step of its story. */
+const PACKAGE_MOVE: Record<string, { phase: Phase; title: string; minor?: boolean }> = {
+  CREATED: { phase: 'tag', title: 'Sticker made' },
+  ISSUED: { phase: 'material', title: 'Issued' },
+  TRANSFERRED: { phase: 'store', title: 'Moved to another store' },
+  SPLIT: { phase: 'store', title: 'Cut into pieces' },
+  SPLIT_FROM: { phase: 'store', title: 'Cut from another sticker' },
+  CORRECTED: { phase: 'store', title: 'Quantity corrected' },
+  VOIDED: { phase: 'tag', title: 'Sticker withdrawn' },
+  RACKED: { phase: 'store', title: 'Put on a rack', minor: true },
+  PRINTED: { phase: 'tag', title: 'Printed again', minor: true },
+  RELEASED: { phase: 'qc', title: 'Released from hold' },
+  MERGED_INTO: { phase: 'store', title: 'Put into another package' },
+  MERGED_FROM: { phase: 'store', title: 'Made from other packages' },
+  EARMARKED: { phase: 'store', title: 'Brand share changed', minor: true },
+  EDITED: { phase: 'tag', title: 'Details corrected', minor: true },
+}
+
+/**
+ * One sticker's whole story (10 Dec 2026): where it came in — a purchase
+ * receipt with its lot, roll and shade lot, or wherever else — then every move
+ * of the package, its printing, and changes to its roll's details.
+ */
+export async function packageTrace(id: string) {
+  const pkg = await prisma.stockPackage.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      code: true,
+      status: true,
+      qty: true,
+      initialQty: true,
+      lotNo: true,
+      rack: true,
+      packType: true,
+      printCount: true,
+      lastPrintedAt: true,
+      sourceType: true,
+      sourceRef: true,
+      grnLineId: true,
+      createdAt: true,
+      item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
+      warehouse: { select: { name: true } },
+      parent: { select: { id: true, code: true } },
+      grnRoll: {
+        select: {
+          rollNo: true,
+          rollKey: true,
+          note: true,
+          id: true,
+          line: { select: { grnId: true, lot: { select: { lotNumber: true, rollCount: true, nextRollNo: true } } } },
+        },
+      },
+      moves: { orderBy: { createdAt: 'asc' }, include: { createdBy: { select: { name: true } } } },
+    },
+  })
+  if (!pkg) throw new AppError('That sticker does not exist', 404, 'NOT_FOUND')
+  const unit = pkg.item.uom?.symbol ?? ''
+  const place = pkg.grnRoll ? rollPlace(pkg.grnRoll.rollNo, pkg.grnRoll.line.lot) : null
+  const roll = pkg.grnRoll
+    ? {
+        id: pkg.grnRoll.id,
+        rollNo: pkg.grnRoll.rollNo,
+        of: place?.of ?? null,
+        inLot: place?.inLot ?? null,
+        rollKey: pkg.grnRoll.rollKey,
+        lot: pkg.grnRoll.line.lot?.lotNumber ?? pkg.lotNo,
+        note: pkg.grnRoll.note,
+        grnId: pkg.grnRoll.line.grnId,
+      }
+    : null
+  const steps: Step[] = []
+
+  // Where it came in.
+  const line = pkg.grnLineId
+    ? await prisma.gRNLine.findUnique({
+        where: { id: pkg.grnLineId },
+        select: { grn: { select: { id: true, grnNumber: true, createdAt: true, createdBy: { select: { name: true } }, po: { select: { poNumber: true, supplier: { select: { name: true } } } } } } },
+      })
+    : null
+  if (line) {
+    steps.push({
+      at: line.grn.createdAt,
+      phase: 'purchase',
+      title: `Received on ${line.grn.grnNumber}`,
+      detail: [
+        line.grn.po?.supplier?.name,
+        line.grn.po ? `PO ${line.grn.po.poNumber}` : null,
+        pkg.lotNo ? `Lot ${pkg.lotNo}` : null,
+        roll ? rollWords({ no: roll.rollNo, of: roll.of, inLot: roll.inLot }) : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      ref: line.grn.grnNumber,
+      by: line.grn.createdBy?.name ?? null,
+    })
+  } else {
+    steps.push({
+      at: pkg.createdAt,
+      phase: pkg.sourceType === 'CUSTOMER_GRN' ? 'material' : 'store',
+      title: pkg.parent ? `Cut from ${pkg.parent.code}` : `Came in on ${pkg.sourceRef ?? pkg.sourceType.replace(/_/g, ' ').toLowerCase()}`,
+      detail: pkg.lotNo ? `Lot ${pkg.lotNo}` : null,
+      ref: pkg.sourceRef,
+    })
+  }
+
+  // Every move of the package.
+  for (const m of pkg.moves) {
+    const kind = PACKAGE_MOVE[m.type] ?? { phase: 'store' as Phase, title: m.type }
+    const qty = Math.abs(Number(m.qty))
+    steps.push({
+      at: m.createdAt,
+      phase: kind.phase,
+      title: kind.title,
+      detail: [qty ? `${qty.toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${unit}` : null, m.notes].filter(Boolean).join(' · ') || null,
+      ref: m.referenceNumber,
+      by: m.createdBy?.name ?? null,
+      minor: kind.minor,
+    })
+  }
+  // Its first print (later ones are moves of their own).
+  if (pkg.lastPrintedAt && !pkg.moves.some((m) => m.type === 'PRINTED')) {
+    steps.push({ at: pkg.lastPrintedAt, phase: 'tag', title: 'Sticker printed', ref: pkg.code })
+  }
+
+  // Its roll's details, changed in Roll details.
+  if (roll) {
+    const logs = await prisma.auditLog.findMany({
+      where: { entityType: 'GRNRoll', entityId: roll.grnId },
+      select: { before: true, after: true, createdAt: true, user: { select: { name: true } } },
+      orderBy: { createdAt: 'asc' },
+    })
+    type Snap = { rolls?: Array<{ id?: string; rollNo: number; note?: string | null }> }
+    // This roll by its id: another item on the same receipt has a roll of the same number.
+    const mine = (r: { id?: string; rollNo: number }) => (r.id ? r.id === roll.id : r.rollNo === roll.rollNo)
+    for (const log of logs) {
+      const now = ((log.after as Snap | null)?.rolls ?? []).find(mine)
+      if (!now) continue
+      const was = ((log.before as Snap | null)?.rolls ?? []).find(mine) ?? { note: null }
+      const words = rollChangesInWords([{ rollNo: roll.rollNo, before: was, after: now }])
+      // A change before 10 Dec to a design no. or shade lot alone: those are no longer shown.
+      if (!words) continue
+      steps.push({
+        at: log.createdAt,
+        phase: 'purchase',
+        title: 'Roll details changed',
+        detail: words,
+        by: log.user?.name ?? null,
+      })
+    }
+  }
+
+  return {
+    package: {
+      id: pkg.id,
+      code: pkg.code,
+      status: pkg.status,
+      qty: Number(pkg.qty),
+      initialQty: Number(pkg.initialQty),
+      unit,
+      packType: pkg.packType,
+      lotNo: pkg.lotNo,
+      rack: pkg.rack,
+      store: pkg.warehouse.name,
+      item: { code: pkg.item.code, name: pkg.item.name, shade: itemShadeText(pkg.item) },
+    },
+    roll,
+    steps: steps.sort(byTime),
+  }
 }
 
 // ── One garment ─────────────────────────────────────────────────────────────

@@ -34,17 +34,27 @@ export interface Step {
 }
 
 /** What is open on the screen, and the link that opens it again. */
-export type Target = { kind: 'g' | 'so' | 'mo' | 'c' | 's'; id: string }
+export type Target = { kind: 'g' | 'so' | 'mo' | 'c' | 's' | 'p'; id: string }
 
 export interface Hit {
-  kind: 'GARMENT' | 'SO' | 'MO' | 'CUSTOMER' | 'STYLE'
+  kind: 'GARMENT' | 'SO' | 'MO' | 'CUSTOMER' | 'STYLE' | 'PACKAGE'
   id: string
   title: string
   sub: string
 }
 
 export const hitTarget = (h: Hit): Target =>
-  h.kind === 'GARMENT' ? { kind: 'g', id: h.id } : h.kind === 'SO' ? { kind: 'so', id: h.id } : h.kind === 'MO' ? { kind: 'mo', id: h.id } : h.kind === 'CUSTOMER' ? { kind: 'c', id: h.id } : { kind: 's', id: h.id }
+  h.kind === 'GARMENT'
+    ? { kind: 'g', id: h.id }
+    : h.kind === 'SO'
+      ? { kind: 'so', id: h.id }
+      : h.kind === 'MO'
+        ? { kind: 'mo', id: h.id }
+        : h.kind === 'CUSTOMER'
+          ? { kind: 'c', id: h.id }
+          : h.kind === 'PACKAGE'
+            ? { kind: 'p', id: h.id }
+            : { kind: 's', id: h.id }
 
 export const PHASE: Record<Phase, { label: string; icon: LucideIcon; dot: string; chip: string }> = {
   order: { label: 'Order', icon: ClipboardList, dot: 'bg-sky-500', chip: 'text-sky-600 bg-sky-500/10 border-sky-500/30' },

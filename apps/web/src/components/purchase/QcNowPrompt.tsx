@@ -1,8 +1,7 @@
 'use client'
 
-import { createPortal } from 'react-dom'
 import { ClipboardCheck } from 'lucide-react'
-import { useEscape } from '@/lib/useEscape'
+import { FormFrame } from '@/components/ui/FormFrame'
 
 /**
  * Asked straight after a goods receipt is saved: check the goods now?
@@ -14,7 +13,8 @@ import { useEscape } from '@/lib/useEscape'
  * just counted the goods in.
  *
  * "Later" is a real answer: the receipt then shows "QC pending" in the list
- * until somebody checks it.
+ * until somebody checks it. The ERP's own window (FormFrame), like every other
+ * (owner, 11 Dec 2026).
  */
 export function QcNowPrompt({
   grnNumber,
@@ -25,42 +25,31 @@ export function QcNowPrompt({
   onCheck: () => void
   onLater: () => void
 }) {
-  useEscape(onLater)
-
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <div
-        className="glass-card w-full max-w-md p-5"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="qc-now-title"
-        aria-describedby="qc-now-text"
-      >
-        <div className="flex items-start gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-amber-500/30 bg-amber-500/10">
-            <ClipboardCheck size={18} className="text-amber-400" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <h2 id="qc-now-title" className="text-foreground text-base font-semibold">
-              Quality check {grnNumber} now?
-            </h2>
-            <p id="qc-now-text" className="text-muted-foreground mt-1 text-sm">
-              The goods are in stock. Check them now, so anything rejected is held back and
-              cannot be issued to production by mistake.
-            </p>
-          </div>
-        </div>
-        <div className="mt-5 flex flex-wrap justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onLater}>
-            Later
-          </button>
-          <button type="button" className="btn-primary" onClick={onCheck} autoFocus>
-            <ClipboardCheck size={15} />
-            Do quality check now
-          </button>
-        </div>
+  return (
+    <FormFrame
+      icon={ClipboardCheck}
+      title={`Quality check ${grnNumber}`}
+      subtitle="The goods are in stock."
+      onClose={onLater}
+      width="max-w-lg"
+      primaryInHeader={false}
+      footer={
+        <button type="button" className="btn-secondary" onClick={onLater}>
+          Later
+        </button>
+      }
+      primary={
+        <button type="button" className="btn-primary" onClick={onCheck} autoFocus>
+          <ClipboardCheck size={15} /> Do quality check now
+        </button>
+      }
+    >
+      <div className="space-y-2 px-1 py-1">
+        <p className="text-foreground text-sm">
+          Check them now, so anything rejected is held back and cannot be issued to production by mistake.
+        </p>
+        <p className="text-muted-foreground text-xs">Later: the receipt shows “QC pending” in the list until somebody checks it.</p>
       </div>
-    </div>,
-    document.body
+    </FormFrame>
   )
 }

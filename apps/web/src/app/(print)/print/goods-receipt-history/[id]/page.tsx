@@ -41,7 +41,18 @@ interface Payload {
     challanNo: string | null
     createdAt: string
     createdBy: Who | null
-    lines: Array<{ id: string; lineNo: number | null; item: { code: string; name: string; uom: string }; lot: string | null; store: string | null; received: number; intoStock: number; extraReason: string | null }>
+    lines: Array<{
+      id: string
+      lineNo: number | null
+      item: { code: string; name: string; uom: string }
+      lot: string | null
+      store: string | null
+      received: number
+      intoStock: number
+      extraReason: string | null
+      /** Its rolls (10 Dec 2026). */
+      rolls?: Array<{ rollNo: number; rollKey: string; qty: number; note: string | null }>
+    }>
   }>
   activity: Array<{ at: string; what: string; document: string; by: Who | null; details: string | null }>
 }
@@ -224,6 +235,33 @@ export default function GoodsReceiptHistoryPrint() {
               ),
             ])}
           />
+          {data.receipts.some((r) => r.lines.some((l) => l.rolls?.length)) && (
+            <MiniTable
+              title="Rolls received"
+              head={[
+                ['GRN No', 'left'],
+                ['Item', 'left'],
+                ['Roll', 'left'],
+                ['Lot No', 'left'],
+                ['Unique Key', 'left'],
+                ['Qty', 'right'],
+                ['Note', 'left'],
+              ]}
+              rows={data.receipts.flatMap((r) =>
+                r.lines.flatMap((l) =>
+                  (l.rolls ?? []).map((ro) => [
+                    r.grnNumber,
+                    l.item.name,
+                    String(ro.rollNo).padStart(2, '0'),
+                    l.lot ?? '',
+                    ro.rollKey,
+                    `${qty(ro.qty)} ${l.item.uom}`,
+                    ro.note ?? '',
+                  ]),
+                ),
+              )}
+            />
+          )}
           <MiniTable
             title="Activity log"
             head={[

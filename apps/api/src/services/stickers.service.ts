@@ -4,6 +4,7 @@ import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE } from '../lib/fabric'
 import { logger } from '../utils/logger'
 import { lockedBalanceOf } from './stock.service'
+import { replaceRollsAfterRestick, rollNote } from './purchaseRolls.service'
 import {
   createPackages,
   packageRule,
@@ -53,6 +54,8 @@ export interface StickerGroup {
   notesEach?: Array<string | null>
   /** The barcode each package already carries (a customer's roll), in the order of `qtys`. */
   barcodesEach?: Array<string | null>
+  /** The purchase roll each package is, in the order of `qtys` (10 Dec 2026). */
+  rollIdsEach?: Array<string | null>
   lotNo?: string | null
   notes?: string | null
   grnLineId?: string | null
@@ -175,6 +178,7 @@ export async function labelGroup(
     qtys: g.qtys,
     notesEach: g.notesEach,
     barcodesEach: g.barcodesEach,
+    rollIdsEach: g.rollIdsEach,
     lotNo: g.lotNo,
     notes: g.notes,
     sourceType,
@@ -246,6 +250,8 @@ type Came = {
   packNotes?: string[]
   /** The barcode each of those packages already carries (a customer's roll), in the same order. */
   barcodesEach?: Array<string | null>
+  /** The purchase roll each of those packages is (10 Dec 2026), in the same order. */
+  rollIdsEach?: string[]
   /** 'R' for what came in held (rejected at a customer's receipt). */
   grade?: string
   /** The share it came in on: a brand's, or null for central. */
@@ -257,22 +263,42 @@ async function whatCameIn(data: InwardQuery): Promise<Came[]> {
   if (data.sourceType === 'GRN') {
     const lines = await prisma.gRNLine.findMany({
       where: { grnId: data.sourceId, acceptedQty: { gt: 0 } },
-      select: { id: true, itemId: true, warehouseId: true, acceptedQty: true, batchNumber: true, packType: true, packQtys: true, packNotes: true, brandId: true },
+      select: {
+        id: true,
+        itemId: true,
+        warehouseId: true,
+        acceptedQty: true,
+        batchNumber: true,
+        packType: true,
+        packQtys: true,
+        packNotes: true,
+        brandId: true,
+        // Its rolls, and whether each already has a sticker (10 Dec 2026).
+        rolls: {
+          orderBy: { sortOrder: 'asc' },
+          select: { id: true, qty: true, note: true, _count: { select: { packages: { where: { status: { not: 'VOID' } } } } } },
+        },
+      },
       orderBy: { id: 'asc' },
     })
-    return lines.map((l) => ({
-      brandId: l.brandId,
-      itemId: l.itemId,
-      warehouseId: l.warehouseId,
-      ownership: 'OWNED' as const,
-      ownerCustomerId: null,
-      qty: Number(l.acceptedQty),
-      lotNo: l.batchNumber,
-      grnLineId: l.id,
-      packType: l.packType,
-      packQtys: l.packQtys.map(Number),
-      packNotes: l.packNotes,
-    }))
+    return lines.map((l) => {
+      // A line with rolls: a sticker for each roll that has none yet, linked to it.
+      const waiting = l.rolls.filter((r) => r._count.packages === 0)
+      return {
+        brandId: l.brandId,
+        itemId: l.itemId,
+        warehouseId: l.warehouseId,
+        ownership: 'OWNED' as const,
+        ownerCustomerId: null,
+        qty: Number(l.acceptedQty),
+        lotNo: l.batchNumber,
+        grnLineId: l.id,
+        packType: l.packType,
+        ...(l.rolls.length
+          ? { packQtys: waiting.map((r) => Number(r.qty)), packNotes: waiting.map((r) => rollNote(r) ?? ''), rollIdsEach: waiting.map((r) => r.id) }
+          : { packQtys: l.packQtys.map(Number), packNotes: l.packNotes }),
+      }
+    })
   }
   if (data.lines?.length) {
     return data.lines.map((l) => ({ ...l, ownerCustomerId: l.ownerCustomerId ?? null, lotNo: l.lotNo ?? null, grnLineId: null }))
@@ -420,8 +446,12 @@ export async function planStickers(data: InwardQuery) {
     const max = round3(Math.min(c.qty - done, pos.loose))
     if (max <= 0.0005) continue
     // "5 bundles of 100" typed on the receipt: a sticker a bundle, as long as
-    // none has one yet and they add up to what is to be stickered.
-    const packs = c.packQtys?.length && done <= 0.0005 && Math.abs(round3(c.packQtys.reduce((x, q) => x + q, 0)) - max) <= 0.0005 ? c.packQtys : null
+    // none has one yet and they add up to what is to be stickered. A line's
+    // rolls list only the rolls still without one, so those go on regardless.
+    const packs =
+      c.packQtys?.length && (done <= 0.0005 || c.rollIdsEach?.length) && Math.abs(round3(c.packQtys.reduce((x, q) => x + q, 0)) - max) <= 0.0005
+        ? c.packQtys
+        : null
     targets.push({
       key: c.grnLineId ?? [c.itemId, c.warehouseId, c.ownership, c.ownerCustomerId ?? '', c.lotNo ?? '', c.grade ?? 'A', c.brandId ?? ''].join('|'),
       grade: c.grade ?? 'A',
@@ -456,6 +486,8 @@ export async function planStickers(data: InwardQuery) {
       notesEach: packs ? (c.packNotes ?? []) : undefined,
       /** Each package's own barcode, when the receipt listed the customer's rolls. */
       barcodesEach: packs ? c.barcodesEach : undefined,
+      /** Each package's purchase roll, when the receipt listed its rolls. */
+      rollIdsEach: packs ? c.rollIdsEach : undefined,
     })
   }
   return { sourceType: data.sourceType, sourceId: data.sourceId, sourceRef, targets, untracked }
@@ -495,6 +527,7 @@ export async function autoStickers(query: InwardQuery, userId: string | null): P
             // Sizes worked out again no longer line up with the receipt's notes, nor its rolls.
             t.notesEach = undefined
             t.barcodesEach = undefined
+            t.rollIdsEach = undefined
           }
           all.push(
             ...(await labelGroup(
@@ -508,6 +541,7 @@ export async function autoStickers(query: InwardQuery, userId: string | null): P
                 qtys: t.qtys,
                 notesEach: t.notesEach,
                 barcodesEach: t.barcodesEach,
+                rollIdsEach: t.rollIdsEach,
                 lotNo: t.lotNo,
                 grnLineId: t.grnLineId,
                 grade: t.grade,
@@ -704,6 +738,7 @@ export async function restickStickers(
       sourceRef: true,
       grnLineId: true,
       sourceLineId: true,
+      grnRollId: true,
       children: { select: { id: true } },
       item: { select: { name: true, uom: { select: { symbol: true } } } },
     },
@@ -803,8 +838,13 @@ export async function restickStickers(
     const others = await tx.stockPackage.count({ where: { grnLineId: first.grnLineId, status: { not: 'VOID' }, id: { notIn: created.map((c) => c.id) } } })
     if (line && !others && Math.abs(Number(line.acceptedQty) - sum) <= 0.0005) {
       await tx.gRNLine.update({ where: { id: first.grnLineId }, data: { packQtys: wanted, packType: packType ?? first.packType, packUnit, packNotes: notes?.some((n) => n.trim()) ? wanted.map((_, n) => notes[n]?.trim() ?? '') : [] } })
+      // Its rolls are the new stickers now, numbered next in the lot (10 Dec 2026).
+      await replaceRollsAfterRestick(tx, first.grnLineId, created.map((c) => c.id))
       // And the item keeps it, where it has no qty per sticker yet.
       await learnPackSize(tx, first.itemId, wanted, packType ?? first.packType, packUnit)
+    } else if (created.length && first.grnRollId && list.every((p) => p.grnRollId === first.grnRollId)) {
+      // One roll's stickers changed, not the line's: the new ones are still that roll, as a split's pieces are.
+      await tx.stockPackage.updateMany({ where: { id: { in: created.map((c) => c.id) } }, data: { grnRollId: first.grnRollId } })
     }
   }
   return { created, before: list.map((p) => p.code), unit, leftLoose }

@@ -82,6 +82,17 @@ export function materialLot(receiptLot: string, n: number): string {
 }
 
 /**
+ * A roll's key: its material lot with the roll's number put before the year,
+ * P015-G042-L001-01-26-27 roll 3 is P015-G042-L001-01-03-26-27 (10 Dec 2026).
+ * Two digits, three from 100. A lot without the year part takes the number
+ * on the end. Lots themselves are made exactly as before.
+ */
+export function rollKeyOf(materialLot: string, n: number): string {
+  const m = materialLot.match(/^(.*)(-\d{2}-\d{2})$/)
+  return m ? `${m[1]}-${pad(n, 2)}${m[2]}` : `${materialLot}-${pad(n, 2)}`
+}
+
+/**
  * Each row's lot. A row that brings nothing in has none. A material the
  * receipt already has a lot for (`kept`, by item) keeps it; one new to the
  * receipt gets the next number under the receipt's lot. Rows of one material

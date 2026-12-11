@@ -57,6 +57,8 @@ interface HistoryReceipt {
     intoStock: number
     /** Why this line brought more than the order needed, when said. */
     extraReason: string | null
+    /** Its rolls (10 Dec 2026), each with its Unique Key. */
+    rolls?: Array<{ rollNo: number; rollKey: string; qty: number; note: string | null }>
   }>
 }
 
@@ -404,6 +406,52 @@ export function GoodsReceiptHistoryDialog({
                     })}
                   </tbody>
                 </Table>
+              )}
+              {/* Each delivery line's rolls (10 Dec 2026): number in its lot, Unique Key, size, note. */}
+              {data.receipts.some((r) => r.lines.some((l) => l.rolls?.length)) && (
+                <div className="mt-4 space-y-3" role="region" aria-label="Rolls received">
+                  <h4 className="text-foreground text-sm font-semibold">Rolls received</h4>
+                  {data.receipts.flatMap((r) =>
+                    r.lines
+                      .filter((l) => l.rolls?.length)
+                      .map((l) => (
+                        <div key={l.id} className={r.status === 'CANCELLED' ? 'opacity-60' : ''}>
+                          <p className="text-muted-foreground mb-1 text-xs">
+                            <span className="text-foreground font-mono">{r.grnNumber}</span> · {l.item.name}
+                            {l.lot ? (
+                              <>
+                                {' · Lot '}
+                                <span className="text-foreground font-mono">{l.lot}</span>
+                              </>
+                            ) : null}
+                            {` · ${l.rolls!.length} ${l.rolls!.length === 1 ? 'roll' : 'rolls'}`}
+                          </p>
+                          <Table>
+                            <thead>
+                              <tr>
+                                <th className="w-14">Roll</th>
+                                <th>Unique Key</th>
+                                <th className="text-right">Qty</th>
+                                <th>Note</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {l.rolls!.map((ro) => (
+                                <tr key={ro.rollNo}>
+                                  <td className="font-mono tabular-nums">{String(ro.rollNo).padStart(2, '0')}</td>
+                                  <td className="whitespace-nowrap font-mono text-[11px]">{ro.rollKey}</td>
+                                  <td className="text-right tabular-nums">
+                                    {qty(ro.qty)} {l.item.uom}
+                                  </td>
+                                  <td className="text-muted-foreground">{ro.note || '—'}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </Table>
+                        </div>
+                      )),
+                  )}
+                </div>
               )}
             </Section>
           </div>

@@ -85,8 +85,10 @@ let ctx: { supplierId: string; storeId: string; mtr: string; box: string; pcs: s
 async function setup() {
   const units = (await call('GET', '/masters/uoms?limit=100')).body.data as Array<{ id: string; symbol: string }>
   const unit = (s: string) => units.find((x) => x.symbol === s)?.id ?? ''
-  const cats = (await call('GET', '/masters/item-categories?limit=200')).body.data as Array<{ id: string; parentId: string | null; itemGroup?: string; isActive?: boolean }>
-  const leaf = cats.find((c) => c.parentId && c.isActive !== false && (c.itemGroup ?? 'RAW_MATERIALS') === 'RAW_MATERIALS') ?? cats[0]
+  const cats = (await call('GET', '/masters/item-categories?limit=200')).body.data as Array<{ id: string; name: string; parentId: string | null; itemGroup?: string; isActive?: boolean }>
+  // Its items are in metres, so they go under Fabric, never Buttons (owner, 10 Dec 2026).
+  const leaf = cats.find((c) => c.parentId && c.isActive !== false && (c.itemGroup ?? 'RAW_MATERIALS') === 'RAW_MATERIALS' && /fabric/i.test(c.name))
+  if (!leaf) throw new Error('The test copy needs a Fabric category.')
   const store = ((await call('GET', '/masters/warehouses?limit=50')).body.data as Array<{ id: string; name: string }>).find((w) => w.name === 'Store')!
   const supplier = ((await call('GET', '/masters/suppliers?limit=5')).body.data as Array<{ id: string }>)[0]
   ctx = { supplierId: supplier.id, storeId: store.id, mtr: unit('mtr'), box: unit('box'), pcs: unit('pcs'), leafCategoryId: leaf.id }

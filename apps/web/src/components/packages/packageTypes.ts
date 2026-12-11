@@ -141,6 +141,8 @@ export interface PackageDetail {
   held?: boolean
   /** Its lot was given at Job Work In receiving: shown, not edited. */
   lotLocked?: boolean
+  /** The purchase roll it is (10 Dec 2026): "Roll 2 of 3", and its receipt for Roll details. */
+  roll?: { id: string; grnId: string; rollNo: number; rollKey: string; of: number | null; inLot?: number | null } | null
   /** The barcode it already carried when it came in: scanning it finds this package. */
   barcode?: string | null
   /** Printed, then changed: what changed, to print again. */

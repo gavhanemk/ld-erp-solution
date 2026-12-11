@@ -89,7 +89,18 @@ export interface GoodsReceiptLine {
   poLine: { description: string | null; hsnCode: string | null } | null
   /** How it came packed: one sticker per roll, bale or box. */
   packs: { count: number; packType: string; packUnit?: string | null; sizes: number[] } | null
+  /** Its material lot (P015-G042-L001-01-26-27). */
+  lot?: string | null
+  /** Its rolls (10 Dec 2026), each with its Unique Key. */
+  rolls?: Array<{ rollNo: number; rollKey: string; qty: number; note: string | null }>
 }
+
+const ROLL_COLUMNS: DocColumn[] = [
+  { key: 'roll', head: 'Roll', weight: 6, align: 'center' },
+  { key: 'lotNo', head: 'Unique Key', weight: 26 },
+  { key: 'qty', head: 'Qty', weight: 10, align: 'right' },
+  { key: 'note', head: 'Note', weight: 40 },
+]
 
 const PACK_WORD: Record<string, [string, string]> = {
   ROLL: ['roll', 'rolls'],
@@ -125,6 +136,8 @@ export interface GoodsReceiptPayload {
     gateEntryNo: string | null
     gateEntryDate: string | null
     challanNo: string | null
+    /** The receipt's lot (P015-G042-L001-26-27); its materials' lots are on the lines. */
+    lotNo?: string | null
     challanDate: string | null
     supplierBillNo: string | null
     supplierInvoiceNo: string | null
@@ -228,6 +241,11 @@ export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
             <div style={{ fontWeight: 700 }}>{line.item.name}</div>
             {shade && <SubLine>{shade}</SubLine>}
             {line.poLine?.description && <SubLine>{line.poLine.description}</SubLine>}
+            {line.lot && (
+              <SubLine>
+                Lot <span style={CODE}>{line.lot}</span>
+              </SubLine>
+            )}
             {/* How many rolls (or bales, boxes) it came in, and each one's size. */}
             {line.packs && (
               <SubLine>
@@ -316,6 +334,7 @@ export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
           <Fact label="Challan No" value={grn.challanNo} mono />
           <Fact label="Challan date" value={shortDate(grn.challanDate)} mono />
           <Fact label="Packages" value={packages} mono />
+          <Fact label="Receipt lot" value={grn.lotNo ?? null} mono />
           <Fact label="Vehicle No" value={grn.vehicleNo} mono />
           <Fact label="Driver" value={grn.driverName} />
         </Box>
@@ -330,6 +349,48 @@ export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
       </BoxRow>
 
       <DocTable columns={COLUMNS} rows={rows} />
+
+      {/* Each line's rolls (10 Dec 2026): number in its lot, size, design and
+          the supplier's shade lot — what the store keeper checks a roll by. */}
+      {grn.lines.some((l) => l.rolls?.length) && (
+        <div style={{ marginTop: '10px' }}>
+          <Eyebrow>Rolls received</Eyebrow>
+          {grn.lines.map((line, i) =>
+            line.rolls?.length ? (
+              <div key={line.id} style={{ marginTop: '6px', breakInside: 'avoid' }}>
+                <div style={{ fontSize: '9px', fontWeight: 700, marginBottom: '2px' }}>
+                  {i + 1}. {line.item.name}
+                  {line.lot ? (
+                    <>
+                      {' · Lot '}
+                      <span style={CODE}>{line.lot}</span>
+                    </>
+                  ) : null}
+                  {` · ${line.rolls.length} ${line.rolls.length === 1 ? 'roll' : 'rolls'}`}
+                </div>
+                <DocTable
+                  columns={ROLL_COLUMNS}
+                  dense
+                  fontSize={8.5}
+                  rows={line.rolls.map((r) => ({
+                    key: `${line.id}-${r.rollNo}`,
+                    cells: {
+                      roll: <span style={NUM}>{String(r.rollNo).padStart(2, '0')}</span>,
+                      lotNo: <span style={CODE}>{r.rollKey}</span>,
+                      qty: (
+                        <span style={NUM}>
+                          {qty(r.qty)} {line.item.uom?.symbol ?? ''}
+                        </span>
+                      ),
+                      note: r.note ?? '',
+                    },
+                  }))}
+                />
+              </div>
+            ) : null,
+          )}
+        </div>
+      )}
 
       <WordsAndTotals
         left={
