@@ -19,8 +19,12 @@ import { AppError } from '../middleware/errorHandler'
  * is still counted and valued as it always was; this only says what is free.
  */
 
-/** Kinds of store whose stock is counted but never offered. */
-export const NOT_OFFERED_KINDS = ['QC_HOLD', 'REJECTED', 'SCRAP', 'TRANSIT', 'SAMPLE'] as const
+/**
+ * Kinds of store whose stock is counted but never offered. A job worker's store
+ * (JOB_WORK) holds goods out for work there: ours or the customer's, valued and
+ * in the stock reports, but never free to issue, hold or plan (R18, D12).
+ */
+export const NOT_OFFERED_KINDS = ['QC_HOLD', 'REJECTED', 'SCRAP', 'TRANSIT', 'SAMPLE', 'JOB_WORK'] as const
 
 /** The stores whose stock is on offer, as a Prisma filter on a warehouse. */
 export const offeringStore: Prisma.WarehouseWhereInput = {
@@ -52,6 +56,7 @@ export const KIND_WORDS: Record<string, string> = {
   SCRAP: 'a scrap store',
   TRANSIT: 'an in-transit store',
   SAMPLE: 'a sample store',
+  JOB_WORK: "a job worker's store (goods out for job work)",
 }
 
 /** Whether a store offers its stock. */

@@ -436,6 +436,17 @@ export const itemFormFields: FormField[] = [
     showIf: (v) => v.group !== 'FINISHED_GOODS',
     help: 'Leave as its unit unless this one item is counted differently',
   },
+  // Sent to a job worker, a mould, die, screen or frame has no GST return-by date (R11).
+  {
+    name: 'isToolOrDie',
+    label: 'Tool, mould or die',
+    type: 'checkbox',
+    placeholder: 'Printing screen, embroidery frame, mould',
+    section: 'Costing & Stock',
+    showIf: (v) => v.group !== 'FINISHED_GOODS',
+    sendWhenHidden: () => true,
+    help: 'Sent for job work, it has no one-year deadline to come back',
+  },
   { name: 'isActive', label: 'Active', type: 'checkbox', placeholder: 'Available for new documents' },
 ]
 

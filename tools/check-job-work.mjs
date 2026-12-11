@@ -104,14 +104,32 @@ const theirItem = fabrics[0]
 const ourItem = fabrics[1]
 const stores = warehouses.json?.data ?? []
 const store = stores.find((w) => w.name === 'Fabric Warehouse') ?? stores.find((w) => w.kind === 'GENERAL')
-const jobStore = stores.find((w) => w.kind === 'JOB_WORK' && w.id !== store?.id) ?? stores.find((w) => w.kind === 'GENERAL' && w.id !== store?.id)
+// Since Job Work Out Phase 2 (docs/15) goods go only to the job worker's own store,
+// on an order for a process from Masters → Processes. The setup makes sure the
+// check's ZZTEST unit is a job worker with its store, and that its process exists.
+if (worker && !worker.isJobWorker) await call('PATCH', `/masters/suppliers/${worker.id}`, { isJobWorker: true })
+let jobStore = worker && stores.find((w) => w.kind === 'JOB_WORK' && w.jobWorkerId === worker.id)
+if (worker && !jobStore) {
+  const made = await call('POST', `/masters/suppliers/${worker.id}/job-work-store`, { distanceKm: 12 })
+  jobStore = made.json?.data
+}
+const dyeing = await (async () => {
+  const found = (await call('GET', `/masters/operations?limit=5&q=${encodeURIComponent('ZZTEST Dyeing')}`)).json?.data?.find((o) => o.code === 'ZZJWDYE')
+  if (found) return found
+  const dept = (await call('GET', '/masters/departments?limit=1&active=true')).json?.data?.[0]
+  const made = await call('POST', '/masters/operations', {
+    code: 'ZZJWDYE', name: 'ZZTEST Dyeing', departmentId: dept?.id, kind: 'OTHER', defaultExecution: 'OUTSOURCED',
+    jobWorkMode: 'SAME_ITEM', defaultRateBasis: 'PER_METRE', jobWorkRate: 12, inspectionRequired: false, isActive: true,
+  })
+  return made.json?.data
+})()
 // What the customer's fabric came packed in: a roll, else any package unit.
 const units = uoms.json?.data ?? []
 const packUnit = units.find((u) => /^roll/i.test(u.name ?? '')) ?? units.find((u) => /bale|box|packet|bundle/i.test(u.name ?? ''))
 
 check(
   'found a ZZTEST job worker, two ZZTEST fabrics, two stores and a package unit',
-  !!(customer && worker && theirItem && ourItem && store && jobStore && packUnit),
+  !!(customer && worker && theirItem && ourItem && store && jobStore && packUnit && dyeing),
   {
     mo: jobWorkMo?.moNumber,
     customer: customer?.name,
@@ -122,7 +140,7 @@ check(
     packUnit: packUnit?.name,
   }
 )
-if (!(customer && worker && theirItem && ourItem && store && jobStore && packUnit)) process.exit(1)
+if (!(customer && worker && theirItem && ourItem && store && jobStore && packUnit && dyeing)) process.exit(1)
 
 console.log(`\n  customer: ${customer.name} (${jobWorkMo.moNumber})   job worker: ${worker.name}`)
 console.log(`  their material: ${theirItem.name}   our fabric: ${ourItem.name}`)
@@ -241,7 +259,7 @@ if (sendQty <= 0) {
 } else {
   const ch = await call('POST', '/inventory/job-work', {
     jobWorkerId: worker.id,
-    process: 'dyeing — navy',
+    operationId: dyeing.id,
     fromWarehouseId: store.id,
     toWarehouseId: jobStore.id,
     lrNumber: 'LR-99',

@@ -65,6 +65,7 @@ const FOLDED_INTO: Record<string, { id: string; section?: string; params?: Repor
   'job-work-pending': { id: 'job-work-reconciliation', section: 'job-workers' },
   'customer-material-stock': { id: 'job-work-reconciliation', section: 'customer-material' },
   'job-work-orders': { id: 'job-work-reconciliation', section: 'customer-orders' },
+  'job-work-eway-categories': { id: 'job-work-reconciliation', section: 'eway-categories' },
   'stock-count-variance': { id: 'stock-audit', section: 'count' },
   'stock-reconciliation': { id: 'stock-audit', section: 'checks' },
   'itc04-sent': { id: 'itc04', section: 'table-4' },

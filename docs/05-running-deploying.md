@@ -221,13 +221,31 @@ under 200 MB. It does not look for type errors: run
 
 ### Database changes going live
 
-Migrations do **not** run automatically. After merging a schema change:
+**Deploys never run migrations.** Render's build only installs, generates the
+Prisma client and builds the API (`render.yaml`); Vercel only builds the web
+app. A merge puts the new code live within minutes, whatever the database holds.
 
-```bash
-pnpm --filter @ld-erp/database migrate:deploy
-```
+**So a PR that adds a migration is not merged until its migration has run on
+live** (owner, 11 Dec 2026). In this order, at a quiet hour:
 
-Do it at a quiet hour. Take a backup first.
+1. Take a backup (§6).
+2. Check where it points and what is pending:
+   ```bash
+   pnpm --filter @ld-erp/database exec prisma migrate status
+   ```
+   It must name the live database, and list only this PR's migrations as pending.
+3. Run them:
+   ```bash
+   pnpm --filter @ld-erp/database migrate:prod
+   ```
+   (`prisma migrate deploy`.)
+4. Then merge the PR.
+
+Between steps 3 and 4 the old code runs on the new database, so every
+migration has to keep the old code working: new columns nullable or with a
+default, nothing dropped or renamed in the same step.
+
+Never run `migrate dev`, `db push` or `migrate reset` against live.
 
 ---
 

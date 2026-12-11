@@ -25,6 +25,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { prisma } from '../packages/database/src/index'
+import { zztestJobWorker } from './zztest-job-worker'
 import { runWriteTool } from '../apps/api/src/services/ai/writeTools'
 import { actOnSample, createSample } from '../apps/api/src/services/sampling.service'
 
@@ -179,15 +180,18 @@ async function main() {
   check('…and taken on a variant', countVariant.status === 201, countVariant.body?.message)
 
   // ── Job work ──
+  // A challan goes on an order (a Quick order here) to the job worker's own store (Job Work Out Phase 2).
+  const unit = await zztestJobWorker(call)
+  const jwParent = await call('POST', '/inventory/job-work', {
+    jobWorkerId: unit.jobWorkerId,
+    operationId: unit.operationId,
+    fromWarehouseId: store.id,
+    toWarehouseId: unit.storeId,
+    notes: note,
+    lines: [{ itemId: parent.id, qty: 1 }],
+  })
+  check('a job-work challan on the parent is refused', refusedFor(jwParent, v1.code) && jwParent.body?.code === 'PICK_A_VARIANT', [jwParent.status, jwParent.body?.code, jwParent.body?.message])
   if (challan) {
-    const jwParent = await call('POST', '/inventory/job-work', {
-      jobWorkerId: challan.jobWorkerId,
-      process: note,
-      fromWarehouseId: store.id,
-      toWarehouseId: challan.toWarehouseId,
-      lines: [{ itemId: parent.id, qty: 1 }],
-    })
-    check('a job-work challan on the parent is refused', refusedFor(jwParent, v1.code), [jwParent.status, jwParent.body?.message])
     const backParent = await call('POST', `/inventory/job-work/${challan.id}/returns`, {
       notes: note,
       lines: [{ challanLineId: challan.lines[0].id, consumedQty: 1, itemId: parent.id, receivedQty: 1, warehouseId: store.id }],
