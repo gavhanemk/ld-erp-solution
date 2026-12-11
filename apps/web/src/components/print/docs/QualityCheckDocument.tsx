@@ -137,7 +137,7 @@ export function QualityCheckDocument({
     { key: 'code', head: 'Item Code', weight: 11 },
     { key: 'desc', head: 'Description', weight: release ? 22 : 19 },
     ...(hasLot ? [{ key: 'lot', head: 'Lot', weight: 8 } as DocColumn] : []),
-    { key: 'store', head: 'Store', weight: 10 },
+    { key: 'store', head: 'Location', weight: 10 },
     { key: 'uom', head: 'UOM', weight: 4.8, align: 'center' },
   ]
   const columns: DocColumn[] = release
@@ -252,7 +252,7 @@ export function QualityCheckDocument({
       {/* Who the goods came from, with the receipt and the check beside it. */}
       <PartyBlock heading="Received from," name={grn.supplier.name} code={grn.supplier.code} meta={meta}>
         <PartyLine label="Challan No" value={grn.challanNo} mono />
-        <PartyLine label="Store" value={stores || null} />
+        <PartyLine label="Location" value={stores || null} />
       </PartyBlock>
 
       <DocTable columns={columns} rows={rows} />

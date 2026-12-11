@@ -307,7 +307,7 @@ export function GoodsReceiptHistoryDialog({
                       <th className="w-10 text-center">#</th>
                       <th>Item</th>
                       <th>Lot No</th>
-                      <th>Store</th>
+                      <th>Location</th>
                       <th className="text-right">Received</th>
                       <th className="text-right">Rejected</th>
                       <th className="text-right">Into stock</th>
