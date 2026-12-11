@@ -56,6 +56,7 @@ import {
   roundIdFor,
   roundItems,
   sampleFlow,
+  stateBadge,
   stepFacts,
   storeNote,
   withRequestStyle,
@@ -410,7 +411,7 @@ export function SampleWorkspace({
               <h1 className="text-foreground text-xl font-semibold">
                 <span className="font-mono">{request.number}</span> · {request.title}
               </h1>
-              <span className={request.cancelledAt ? 'badge-danger' : stateBadge(round.state)}>
+              <span className={stateBadge(round.state, !!request.cancelledAt)}>
                 {request.cancelledAt ? 'Cancelled' : SAMPLE_STATE_LABEL[round.state]}
               </span>
             </div>
@@ -1566,15 +1567,6 @@ const STEP_LABEL: Record<Exclude<SampleSection, 'History'>, string> = {
   'Buyer review': 'Buyer review',
   Costing: 'Costing',
   Handover: 'Handover',
-}
-
-/** A round's state in the colour the badges mean: green done, amber to act on, red stopped. */
-function stateBadge(state: SampleRound['state']) {
-  if (state === 'APPROVED' || state === 'QC_PASSED') return 'badge-success'
-  if (state === 'REJECTED' || state === 'QC_FAILED' || state === 'CANCELLED') return 'badge-danger'
-  if (state === 'CHANGES_REQUIRED') return 'badge-warning'
-  if (state === 'DRAFT') return 'badge-neutral'
-  return 'badge-info'
 }
 
 /** One line of the Request panel: the name beside its figure, as the order panels have it. */

@@ -137,6 +137,47 @@ export function backTarget(stored: string | null | undefined) {
   if (/^\/sampling\/requests\/[^/?#]+/.test(stored)) return fallback
   return stored
 }
+/** A round's state in the colour the badges mean: green done, amber to act on, red stopped. */
+export function stateBadge(state: string | undefined, cancelled = false) {
+  if (cancelled || state === 'REJECTED' || state === 'QC_FAILED' || state === 'CANCELLED') return 'badge-danger'
+  if (state === 'APPROVED' || state === 'QC_PASSED') return 'badge-success'
+  if (state === 'CHANGES_REQUIRED') return 'badge-warning'
+  if (state === 'DRAFT') return 'badge-neutral'
+  return 'badge-info'
+}
+/** Its required date has passed (by the calendar day), and it is neither handed over nor cancelled. */
+export function isLate(
+  request: { requiredAt: string | null; cancelledAt: string | null; rounds: Array<{ handover?: unknown }> },
+  today = new Date()
+) {
+  if (!request.requiredAt || request.cancelledAt || request.rounds[0]?.handover) return false
+  const due = new Date(request.requiredAt)
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate())
+  return new Date(due.getFullYear(), due.getMonth(), due.getDate()) < start
+}
+/**
+ * The register's columns, one field each, as the purchase lists have them.
+ * Locked ones are always there; the rest come and go from the Columns button.
+ */
+export const REGISTER_COLUMNS: Array<{ key: string; label: string; locked?: boolean }> = [
+  { key: 'number', label: 'Request No', locked: true },
+  { key: 'title', label: 'Title', locked: true },
+  { key: 'buyer', label: 'Buyer', locked: true },
+  { key: 'brand', label: 'Brand' },
+  { key: 'buyerRef', label: 'Buyer Ref' },
+  { key: 'buyerStyleRef', label: 'Buyer Style' },
+  { key: 'style', label: 'Our Style' },
+  { key: 'season', label: 'Season' },
+  { key: 'garment', label: 'Garment' },
+  { key: 'owner', label: 'Owner' },
+  { key: 'createdAt', label: 'Raised On' },
+  { key: 'requiredAt', label: 'Required By' },
+  { key: 'round', label: 'Round' },
+  { key: 'next', label: 'Next Action' },
+  { key: 'status', label: 'Status', locked: true },
+]
+/** Off until turned on: kept on the request, rarely read from the list. */
+export const REGISTER_HIDDEN_BY_DEFAULT = ['season', 'garment', 'createdAt']
 const round3 = (v: number) => Math.round(v * 1000) / 1000
 export const materialHeld = (m: SampleMaterial) =>
   round3(+m.issuedQty - +m.usedQty - +m.wasteQty - +m.returnedQty)

@@ -29,7 +29,17 @@ import { DeleteOrderDialog, type DeleteChoice } from '@/components/purchase/Dele
 import { Field } from './SampleSpecEditor'
 import { FORM_GRID_3 } from './spec/parts'
 import { SampleRequestEditor, TechPackFields } from './SampleRequestEditor'
-import { registerParams, registerSearch, sampleHref } from './samplingFlow'
+import { ColumnsButton } from '@/components/tables/ColumnsButton'
+import { ScrollableTable } from '@/components/tables/ScrollableTable'
+import {
+  isLate,
+  REGISTER_COLUMNS,
+  REGISTER_HIDDEN_BY_DEFAULT,
+  registerParams,
+  registerSearch,
+  sampleHref,
+  stateBadge,
+} from './samplingFlow'
 import type { SampleRequest, Lookups } from './types'
 import { SAMPLE_STATE_LABEL, STYLE_STAGE_LABEL } from '@ld-erp/shared'
 
@@ -61,6 +71,32 @@ const VIEW_TEXT: Record<RegisterView, { title: string; subtitle: string; empty: 
 
 /** Where "Requests" on a sample goes back to: the list it was opened from (backTarget). */
 export const SAMPLE_RETURN_KEY = 'sampling:return'
+
+/** The Columns button offers what can be turned off; the choice is kept in this browser. */
+const REGISTER_TOGGLEABLE = REGISTER_COLUMNS.filter((c) => !c.locked)
+const REGISTER_DEFAULT_COLS = REGISTER_TOGGLEABLE.map((c) => c.key).filter(
+  (k) => !REGISTER_HIDDEN_BY_DEFAULT.includes(k)
+)
+const REGISTER_COLUMNS_STORAGE_KEY = 'sample-register-columns-v1'
+/** Status and the row's actions are pinned at the right edge, as on Purchase Orders. */
+const ACTIONS_WIDTH = 112
+const PINNED = 'border-border sticky z-10 border-l'
+/** How each column's cells sit: dates and figures on one line, numbers to the right. */
+const CELL: Record<string, string> = {
+  number: 'whitespace-nowrap',
+  title: 'w-full max-w-0 min-w-[8rem]',
+  buyer: 'whitespace-nowrap',
+  brand: 'whitespace-nowrap',
+  buyerRef: 'whitespace-nowrap',
+  buyerStyleRef: 'whitespace-nowrap',
+  style: 'whitespace-nowrap',
+  season: 'whitespace-nowrap',
+  garment: 'whitespace-nowrap',
+  owner: 'whitespace-nowrap',
+  createdAt: 'whitespace-nowrap tabular-nums',
+  requiredAt: 'whitespace-nowrap tabular-nums',
+  round: 'whitespace-nowrap text-right tabular-nums',
+}
 
 /**
  * The sample register, one tab of Sample Requests (11 Dec 2026): All, or one
@@ -97,6 +133,39 @@ function Register({ view }: { view: RegisterView }) {
   useEffect(() => {
     if (here !== current) router.replace(here, { scroll: false })
   }, [here, current, router])
+  // Which optional columns are on, as this browser last left them. Read after
+  // the first paint, so the server's render and the browser's agree.
+  const [visibleCols, setVisibleCols] = useState<Set<string>>(new Set(REGISTER_DEFAULT_COLS))
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(REGISTER_COLUMNS_STORAGE_KEY)
+      if (!saved) return
+      const known = new Set(REGISTER_TOGGLEABLE.map((c) => c.key))
+      setVisibleCols(new Set((JSON.parse(saved) as string[]).filter((k) => known.has(k))))
+    } catch {
+      // A corrupt or blocked store keeps the default columns.
+    }
+  }, [])
+  const toggleColumn = (key: string) =>
+    setVisibleCols((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      try {
+        window.localStorage.setItem(REGISTER_COLUMNS_STORAGE_KEY, JSON.stringify([...next]))
+      } catch {
+        // The choice still holds for the rest of this visit.
+      }
+      return next
+    })
+  const resetColumns = () => {
+    setVisibleCols(new Set(REGISTER_DEFAULT_COLS))
+    try {
+      window.localStorage.removeItem(REGISTER_COLUMNS_STORAGE_KEY)
+    } catch {
+      // Same as above.
+    }
+  }
   /** Remembered as the sample is opened, for its "Requests" button to come back to. */
   const rememberReturn = () => {
     try {
@@ -291,6 +360,82 @@ function Register({ view }: { view: RegisterView }) {
   }
   const rows = data?.data ?? []
   const text = VIEW_TEXT[view]
+  const shownCols = REGISTER_COLUMNS.filter((c) => c.locked || visibleCols.has(c.key))
+  /** One field of a row, in its own column. */
+  const cellOf = (key: string, r: SampleRequest, late: boolean): React.ReactNode => {
+    const none = <span className="text-muted-foreground">—</span>
+    switch (key) {
+      case 'number':
+        return (
+          <Link
+            href={sampleHref(r.number)}
+            onClick={rememberReturn}
+            className="teal-ink font-mono text-[12.5px] font-semibold hover:underline"
+          >
+            {r.number}
+          </Link>
+        )
+      case 'title':
+        // Takes the width the others leave, cut to fit (whole on hover), as Items does on Purchase Orders.
+        return (
+          <span className="block truncate" title={r.title}>
+            {r.title}
+          </span>
+        )
+      case 'buyer':
+        return r.customer?.name ?? <span className="text-muted-foreground">Internal development</span>
+      case 'brand':
+        return r.brand.name
+      case 'buyerRef':
+        return r.buyerRef || none
+      case 'buyerStyleRef':
+        return r.buyerStyleRef || none
+      case 'style':
+        return r.style ? (
+          <span className="inline-flex items-center gap-1.5" title={r.style.name}>
+            <span className="font-mono text-[12.5px]">{r.style.code}</span>
+            {r.style.stage === 'DEVELOPMENT' && (
+              <span className="badge-warning">{STYLE_STAGE_LABEL[r.style.stage]}</span>
+            )}
+          </span>
+        ) : (
+          none
+        )
+      case 'season':
+        return r.season || none
+      case 'garment':
+        return r.garmentCategory || none
+      case 'owner':
+        return r.owner
+      case 'createdAt':
+        return formatDate(r.createdAt)
+      case 'requiredAt':
+        return r.requiredAt ? (
+          <span className={late ? 'warn-text font-medium' : undefined} title={late ? 'Past its required date' : undefined}>
+            {formatDate(r.requiredAt)}
+            {late ? ' · Late' : ''}
+          </span>
+        ) : (
+          none
+        )
+      case 'round':
+        return r.rounds[0]?.revision
+      case 'next':
+        return (
+          <span className="text-muted-foreground block max-w-[18rem] truncate text-xs" title={nextAction(r)}>
+            {nextAction(r)}
+          </span>
+        )
+      case 'status':
+        return (
+          <span className={stateBadge(r.rounds[0]?.state, !!r.cancelledAt)}>
+            {r.cancelledAt ? 'Cancelled' : SAMPLE_STATE_LABEL[r.rounds[0]?.state]}
+          </span>
+        )
+      default:
+        return null
+    }
+  }
   const nextAction = (r: SampleRequest) =>
     r.cancelledAt
       ? 'View the cancellation record'
@@ -318,13 +463,19 @@ function Register({ view }: { view: RegisterView }) {
           <h1 className="page-title">{text.title}</h1>
           <p className="page-subtitle">{text.subtitle}</p>
         </div>
-        <div className="flex gap-2">
-          <button className="btn-secondary" onClick={() => void load()} disabled={loading}>
-            <RefreshCw size={15} /> Refresh
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <button className="btn-ghost" onClick={() => void load()} disabled={loading} aria-label="Refresh">
+            <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </button>
+          <ColumnsButton
+            columns={REGISTER_TOGGLEABLE}
+            visible={visibleCols}
+            onToggle={toggleColumn}
+            onReset={resetColumns}
+          />
           {can('sampling', 'export') && (
             <button className="btn-secondary" onClick={() => void exportCsv()}>
-              <Download size={15} /> Export CSV
+              <Download size={15} /> <span className="hidden sm:inline">Export CSV</span>
             </button>
           )}
           {can('sampling', 'create') && (
@@ -397,71 +548,62 @@ function Register({ view }: { view: RegisterView }) {
           </label>
         )}
       </form>
-      <div className="glass-card overflow-auto p-0">
-        <table className="data-table w-full">
-          <thead>
-            <tr>
-              <th>Request / buyer</th>
-              <th>Owner</th>
-              <th>Required</th>
-              <th>Round</th>
-              <th>Status / next action</th>
-              <th>
-                <span className="sr-only">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.id} data-row tabIndex={0}>
-                <td>
-                  <b>{r.number}</b>
-                  <p>{r.title}</p>
-                  <span className="text-muted-foreground text-xs">
-                    {r.customer?.name ?? 'Internal development'} · {r.brand.name}
-                  </span>
-                  {(r.buyerStyleRef || r.style) && (
-                    <span className="text-muted-foreground mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                      {r.buyerStyleRef && <span>Buyer style {r.buyerStyleRef}</span>}
-                      {r.style && (
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="text-foreground font-mono">{r.style.code}</span>
-                          {r.style.stage === 'DEVELOPMENT' && (
-                            <span className="badge-warning">
-                              {STYLE_STAGE_LABEL[r.style.stage]}
-                            </span>
-                          )}
-                        </span>
-                      )}
-                    </span>
-                  )}
-                </td>
-                <td>{r.owner}</td>
-                <td>{r.requiredAt ? formatDate(r.requiredAt) : '—'}</td>
-                <td>{r.rounds[0]?.revision}</td>
-                <td>
-                  <span className="badge-info">
-                    {r.cancelledAt ? 'Cancelled' : SAMPLE_STATE_LABEL[r.rounds[0]?.state]}
-                  </span>
-                  <p className="text-muted-foreground mt-1 max-w-xs text-xs">{nextAction(r)}</p>
-                </td>
-                <td>
-                  <div className="flex items-center justify-end gap-2">
-                    <Link
-                      className="btn-secondary"
-                      data-row-open
-                      href={sampleHref(r.number)}
-                      onClick={rememberReturn}
-                    >
-                      Open sample
-                    </Link>
-                    <ActionMenu label={`Actions for ${r.number}`} items={rowActions(r)} />
-                  </div>
-                </td>
+      <div className="glass-card overflow-hidden p-0">
+        {/* One field a column, as the purchase lists are (11 Dec 2026). Status
+            and the row's actions stay at the right edge however far it scrolls. */}
+        <ScrollableTable>
+          <table className="data-table table-compact min-w-full">
+            <thead>
+              <tr className="bg-secondary">
+                {shownCols.map((c) => (
+                  <th
+                    key={c.key}
+                    className={`whitespace-nowrap ${c.key === 'round' ? 'text-right' : ''} ${
+                      c.key === 'title' ? 'w-full min-w-[8rem]' : ''
+                    } ${c.key === 'status' ? `${PINNED} bg-secondary` : ''}`}
+                    style={c.key === 'status' ? { right: ACTIONS_WIDTH } : undefined}
+                  >
+                    {c.label}
+                  </th>
+                ))}
+                <th className={`${PINNED} bg-secondary right-0`} style={{ width: ACTIONS_WIDTH }}>
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map((r, ri) => {
+                const late = isLate(r)
+                return (
+                  <tr key={r.id} data-row tabIndex={ri === 0 ? 0 : -1}>
+                    {shownCols.map((c) => (
+                      <td
+                        key={c.key}
+                        className={c.key === 'status' ? `${PINNED} bg-card whitespace-nowrap` : CELL[c.key]}
+                        style={c.key === 'status' ? { right: ACTIONS_WIDTH } : undefined}
+                      >
+                        {cellOf(c.key, r, late)}
+                      </td>
+                    ))}
+                    <td className={`${PINNED} bg-card right-0 whitespace-nowrap`}>
+                      <div className="flex items-center justify-end gap-1.5">
+                        <Link
+                          className="btn-secondary h-8 px-3 text-xs"
+                          data-row-open
+                          href={sampleHref(r.number)}
+                          onClick={rememberReturn}
+                        >
+                          Open
+                        </Link>
+                        <ActionMenu label={`Actions for ${r.number}`} items={rowActions(r)} compact />
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </ScrollableTable>
         {!rows.length && (
           <div className="p-10 text-center">
             <FlaskConical size={28} className="text-muted-foreground mx-auto mb-3" />
