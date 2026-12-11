@@ -4,11 +4,18 @@
  *
  *   pnpm dev:api
  *   node tools/check-job-work.mjs --write-test-data
+ *   (E2E_API=http://localhost:5114/api for an API on another port)
  *
  * IT CREATES REAL DOCUMENTS with real numbers off the real series — a customer
  * receipt, a job work challan and a return, some left cancelled. None of it can
  * be deleted afterwards. Run it against a demo database, never one anybody is
- * working in.
+ * working in. It uses ZZTEST customers, items and job workers, never VHAGAR's,
+ * and when the store it sends from is short of our fabric it counts more in
+ * with a stock adjustment, approved.
+ *
+ * The customer's receipt goes the way the screen sends it today: its Lot
+ * Configuration filled in (what it came packed in, and each package), handed
+ * over, then QC'd and approved into stock.
  *
  * What it is really checking is the one rule that matters here: a customer's
  * material is held apart from our own and never reaches the stock value, and our
@@ -22,7 +29,7 @@ if (!process.argv.includes('--write-test-data')) {
   process.exit(1)
 }
 
-const BASE = 'http://localhost:5000/api'
+const BASE = (process.env.E2E_API || 'http://localhost:5000/api').replace(/\/+$/, '')
 let token = ''
 let pass = 0
 let fail = 0
@@ -67,34 +74,72 @@ token = login.json?.data?.accessToken ?? login.json?.accessToken
 check('sign in', !!token, login.json)
 if (!token) process.exit(1)
 
-const [customers, suppliers, items, warehouses] = await Promise.all([
-  call('GET', '/masters/customers?limit=1&active=true'),
-  call('GET', '/masters/suppliers?limit=1&active=true'),
-  call('GET', '/masters/items?limit=3&active=true'),
-  call('GET', '/masters/warehouses?limit=5&active=true'),
+const [orders, suppliers, items, warehouses, uoms] = await Promise.all([
+  call('GET', '/production/orders?limit=200&status=RELEASED'),
+  call('GET', `/masters/suppliers?limit=5&active=true&q=${encodeURIComponent('ZZTEST JW')}`),
+  call('GET', `/masters/items?limit=20&active=true&q=${encodeURIComponent('ZZTEST Pack Fabric')}`),
+  call('GET', '/masters/warehouses?limit=100&active=true'),
+  call('GET', '/masters/uoms?limit=100&active=true'),
 ])
 
-const customer = customers.json?.data?.[0]
-const worker = suppliers.json?.data?.[0]
-const theirItem = items.json?.data?.[0]
-const ourItem = items.json?.data?.[1]
-const store = warehouses.json?.data?.[0]
-const jobStore = warehouses.json?.data?.[1]
+const notVhagar = (x) => !/vhagar/i.test(`${x?.name ?? ''} ${x?.code ?? ''}`)
+// A customer's material is asked for through a job-work order of theirs and its MO:
+// a released job-work MO, a ZZTEST customer's when there is one.
+// The list names the customer only; the order itself says whether it is job work.
+const candidates = (orders.json?.data ?? [])
+  .filter((m) => m.soId && typeof m.customer === 'string' && !/vhagar/i.test(m.customer))
+  .sort((a, b) => Number(/^ZZTEST/i.test(b.customer)) - Number(/^ZZTEST/i.test(a.customer)))
+let jobWorkMo = null
+for (const m of candidates.slice(0, 25)) {
+  const full = (await call('GET', `/production/orders/${m.id}`)).json?.data
+  if (full?.so?.isJobWork && full.so.customer) {
+    jobWorkMo = full
+    break
+  }
+}
+const customer = jobWorkMo?.so?.customer
+const worker = (suppliers.json?.data ?? []).find(notVhagar)
+// Plain items only: a variant parent holds no stock of its own.
+const fabrics = (items.json?.data ?? []).filter((i) => notVhagar(i) && !i._count?.variants)
+const theirItem = fabrics[0]
+const ourItem = fabrics[1]
+const stores = warehouses.json?.data ?? []
+const store = stores.find((w) => w.name === 'Fabric Warehouse') ?? stores.find((w) => w.kind === 'GENERAL')
+const jobStore = stores.find((w) => w.kind === 'JOB_WORK' && w.id !== store?.id) ?? stores.find((w) => w.kind === 'GENERAL' && w.id !== store?.id)
+// What the customer's fabric came packed in: a roll, else any package unit.
+const units = uoms.json?.data ?? []
+const packUnit = units.find((u) => /^roll/i.test(u.name ?? '')) ?? units.find((u) => /bale|box|packet|bundle/i.test(u.name ?? ''))
 
 check(
-  'found a customer, a job worker, items and two stores',
-  !!(customer && worker && theirItem && ourItem && store && jobStore),
+  'found a job-work MO and its customer, a ZZTEST job worker, two ZZTEST fabrics, two stores and a package unit',
+  !!(customer && worker && theirItem && ourItem && store && jobStore && packUnit),
   {
+    mo: jobWorkMo?.moNumber,
     customer: customer?.name,
     worker: worker?.name,
+    fabrics: fabrics.map((f) => f.name).slice(0, 2),
     store: store?.name,
     jobStore: jobStore?.name,
+    packUnit: packUnit?.name,
   }
 )
-if (!(customer && worker && theirItem && ourItem && store && jobStore)) process.exit(1)
+if (!(customer && worker && theirItem && ourItem && store && jobStore && packUnit)) process.exit(1)
 
-console.log(`\n  customer: ${customer.name}   job worker: ${worker.name}`)
-console.log(`  their material: ${theirItem.name}   our fabric: ${ourItem.name}\n`)
+console.log(`\n  customer: ${customer.name} (${jobWorkMo.moNumber})   job worker: ${worker.name}`)
+console.log(`  their material: ${theirItem.name}   our fabric: ${ourItem.name}`)
+console.log(`  sent from: ${store.name}   to: ${jobStore.name}\n`)
+
+// ── the store it sends from has our fabric in it ───────────────────────────
+const onHand = await qtyOf(ourItem.id, store.id)
+if (onHand < 20) {
+  const count = await call('POST', '/inventory/adjustments', {
+    warehouseId: store.id,
+    reason: 'ZZTEST stock for the job work check',
+    lines: [{ itemId: ourItem.id, countedQty: onHand + 50, unitRate: 100 }],
+  })
+  const approved = count.json?.data?.id ? await call('POST', `/inventory/adjustments/${count.json.data.id}/approve`, {}) : count
+  check(`our fabric counted into ${store.name} (${onHand} -> ${onHand + 50})`, approved.status === 200 && (await qtyOf(ourItem.id, store.id)) === onHand + 50, approved.json?.message)
+}
 
 // ── a customer's material comes in ─────────────────────────────────────────
 const ourBefore = await qtyOf(theirItem.id, store.id, 'OWNED')
@@ -106,20 +151,43 @@ const grn = await call('POST', '/inventory/customer-grn', {
   challanNumber: 'THEIR-CH-001',
   vehicleNo: 'MH04AB1234',
   notes: 'End-to-end test of customer material in',
-  lines: [{ itemId: theirItem.id, challanQty: 100, receivedQty: 98, markings: 'Lot 7, navy' }],
+  action: 'SUBMIT',
+  // Its Lot Configuration: two rolls of 49, which is what was received.
+  lines: [
+    {
+      itemId: theirItem.id,
+      challanQty: 100,
+      receivedQty: 98,
+      markings: 'Lot 7, navy',
+      packUomId: packUnit.id,
+      rolls: [{ meters: 49 }, { meters: 49 }],
+    },
+  ],
 })
-check('customer receipt saves', grn.status === 201, grn.json)
+check('customer receipt saves, handed over for QC', grn.status === 201 && grn.json?.data?.status === 'SUBMITTED', grn.json)
 console.log(`        message: ${grn.json?.message}`)
+
+// QC'd with nothing rejected, and approved into stock (an admin may check their own count).
+const qcLines = grn.json?.data?.lines ?? []
+const qc = grn.json?.data?.id
+  ? await call('POST', `/inventory/customer-grn/${grn.json.data.id}/inspect`, {
+      lines: qcLines.map((l) => ({ lineId: l.id, rejectedQty: 0 })),
+      inspectionNotes: 'End-to-end test',
+      approve: true,
+    })
+  : grn
+check('QC checked it and it is approved into stock', qc.status === 200 && qc.json?.data?.status === 'POSTED', [qc.status, qc.json?.message])
 
 const receipt = grn.json?.data
 check(
   `it has a real number (${receipt?.grnNumber})`,
   /^CGRN-\d{4}-\d+$/.test(receipt?.grnNumber ?? '')
 )
+// Said when it is approved into stock, which is when the count is final.
 check(
   'it says the delivery was short of their challan',
-  /do not match their challan|does not match/.test(grn.json?.message ?? ''),
-  grn.json?.message
+  /do not match their challan|does not match/.test(qc.json?.message ?? ''),
+  qc.json?.message
 )
 
 const theirAfter = await qtyOf(theirItem.id, store.id, 'CUSTOMER_OWNED')
@@ -150,6 +218,7 @@ const dept = depts.json?.data?.[0]
 const mr = await call('POST', '/inventory/requisitions', {
   departmentId: dept.id,
   warehouseId: store.id,
+  moId: jobWorkMo.id,
   notes: 'Cutting the customer material',
   lines: [
     {

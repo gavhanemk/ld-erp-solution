@@ -857,3 +857,23 @@ You then test on localhost. I push and give you the compare link when you say so
 | 5 | `feat/jwo-5-floor` | S9 passes and the floor check still passes; the MO cost sheet shows BOM against actual by heading. Data step 1 runs after the deploy. |
 | 6 | `feat/jwo-6-reports` | S2 shows the receipt in 5B; every report reconciles to `figures.ts`. D3 and D13 are fixed (ITC-04 after the CA confirms). |
 | 7 | optional | Table 5C and scrap sale at the unit. |
+
+---
+
+## 11. Definition of done
+
+Every phase is done only when all of these hold. The spec's §17 list still applies on top.
+
+**The check tools pass, on the demo database (`lderp_demo`) only:**
+
+| Tool | What it checks | How to run it (from `apps/api`, with a demo-only API running) |
+|---|---|---|
+| `tools/check-job-work.mjs` | Customer material in (Lot Configuration, QC, approval), held apart from our stock and out of its value; a requisition for it through the customer's job-work MO; our fabric out to a job worker and back, partly and fully, with the refusals. 30 checks. | `E2E_API=http://localhost:5114/api node ../../tools/check-job-work.mjs --write-test-data` |
+| `tools/check-job-work-out.ts` | Job Work Out as it is built, phase by phase. Refuses any database but `lderp_demo`. Phase 1 so far: D9 and D10. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=http://localhost:5114/api npx tsx ../../tools/check-job-work-out.ts` |
+| `tools/check-production-floor.ts` | The production floor end to end, including outside stages on job work orders. Rolled back, so nothing is kept. | `DATABASE_URL=<demo> npx tsx ../../tools/check-production-floor.ts` |
+
+**And:**
+
+- Both apps type-check.
+- Each defect fixed has a check that failed on the code before the fix.
+- `check-job-work.mjs` was repaired on 11 Dec 2026. Only its setup changed: the customer's receipt carries its Lot Configuration and goes through QC and approval, a requisition names the customer's job-work MO, and the store it sends from is counted up when it is short. No rule was relaxed.
