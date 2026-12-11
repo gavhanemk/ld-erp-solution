@@ -51,11 +51,15 @@ export interface RowAction {
 export function ActionMenu({
   label,
   items,
-  compact = false,
+  compact = true,
 }: {
   label: string
   items: RowAction[]
-  /** Just the ⋯, square, for a header with buttons beside it; the word "Actions" otherwise. */
+  /**
+   * Just the ⋯, square: every list's rows (owner, 11 Dec 2026: the ledger
+   * grid, a small ⋯ instead of the big "Actions" box). `false` keeps the
+   * word, where a lone button needs it. The menu itself stays in words.
+   */
   compact?: boolean
 }) {
   const [open, setOpen] = useState(false)

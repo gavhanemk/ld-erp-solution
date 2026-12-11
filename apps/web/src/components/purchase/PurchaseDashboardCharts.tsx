@@ -2,13 +2,12 @@
 
 import { Fragment, useState } from 'react'
 import {
-  Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, LabelList, Legend, Pie, PieChart,
-  PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer, Tooltip,
-  Treemap, XAxis, YAxis,
+  Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, LabelList, Pie, PieChart, ResponsiveContainer,
+  Tooltip, Treemap, XAxis, YAxis,
 } from 'recharts'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import {
-  ChartTip, EmptyChart, IN_COLOUR, PALETTE, TONE, inr, markLabel, qtyFmt,
+  ChartTip, EmptyChart, PALETTE, TONE, inr, markLabel,
 } from '@/components/dashboard/DashKit'
 import { ChartKeys } from '@/components/ui/ChartKeys'
 
@@ -27,66 +26,6 @@ const GRID = { strokeDasharray: '3 3', stroke: 'currentColor', strokeOpacity: 0.
 export const TONE_OF: Record<string, string> = { ...TONE, slate: '#94a3b8' }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-
-/**
- * Value ordered and received as soft areas, and the number of orders as bars
- * behind them. The count sits inside its bar; values are labelled only on
- * the real peaks, so labels never sit on one another.
- */
-export function BuyingChart({
-  data,
-}: {
-  data: Array<{ key: string; label: string; ordered: number; received: number; orders: number }>
-}) {
-  if (!data.some((d) => d.ordered || d.received)) return <EmptyChart h={270} text="Nothing was ordered in this period." />
-  const peak = Math.max(...data.map((d) => Math.max(d.ordered, d.received)), 1)
-  const top = (pick: (d: (typeof data)[number]) => number, n: number) =>
-    new Set(
-      [...data]
-        .sort((a, b) => pick(b) - pick(a))
-        .slice(0, n)
-        .filter((d) => pick(d) >= peak * 0.1)
-        .map((d) => d.key),
-    )
-  const topOrdered = top((d) => d.ordered, 4)
-  const topReceived = top((d) => d.received, 3)
-  const only = (set: Set<string>, colour: string) => (props: any) =>
-    set.has(data[props.index]?.key) ? markLabel(colour, inr)(props) : null
-  const busy = data.filter((d) => d.orders).length
-  return (
-    <div className="text-muted-foreground">
-      <ResponsiveContainer width="100%" height={270}>
-        <ComposedChart data={data} margin={{ top: 24, right: 4, left: 0, bottom: 0 }}>
-          <defs>
-            <linearGradient id="pbOrdered" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={PALETTE[0]} stopOpacity={0.35} />
-              <stop offset="100%" stopColor={PALETTE[0]} stopOpacity={0.02} />
-            </linearGradient>
-            <linearGradient id="pbReceived" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={PALETTE[1]} stopOpacity={0.25} />
-              <stop offset="100%" stopColor={PALETTE[1]} stopOpacity={0.02} />
-            </linearGradient>
-          </defs>
-          <CartesianGrid {...GRID} vertical={false} />
-          <XAxis dataKey="label" tick={axis} tickLine={false} axisLine={false} minTickGap={24} />
-          <YAxis yAxisId="v" tick={axis} tickLine={false} axisLine={false} tickFormatter={inrAxis} width={70} />
-          <YAxis yAxisId="n" orientation="right" tick={axis} tickLine={false} axisLine={false} allowDecimals={false} width={28} />
-          <Tooltip content={<ChartTip />} />
-          <Legend wrapperStyle={{ fontSize: 11, paddingTop: 6 }} iconSize={8} />
-          <Bar yAxisId="n" dataKey="orders" name="Orders count" fill={TONE.violet} fillOpacity={0.22} radius={[4, 4, 0, 0]} maxBarSize={20}>
-            {busy <= 20 && <LabelList dataKey="orders" content={markLabel('#6d28d9', (v) => `${v}`, { inside: true, insideColour: '#5b21b6' })} />}
-          </Bar>
-          <Area yAxisId="v" type="monotone" dataKey="ordered" name="Value ordered" stroke={PALETTE[0]} strokeWidth={2} fill="url(#pbOrdered)">
-            <LabelList dataKey="ordered" content={only(topOrdered, '#0f766e')} />
-          </Area>
-          <Area yAxisId="v" type="monotone" dataKey="received" name="Value received" stroke={PALETTE[1]} strokeWidth={2} fill="url(#pbReceived)">
-            <LabelList dataKey="received" content={only(topReceived, '#1d4ed8')} />
-          </Area>
-        </ComposedChart>
-      </ResponsiveContainer>
-    </div>
-  )
-}
 
 /** Where the money went, supplier by supplier: share on each slice, total in the middle. */
 export function SupplierDonut({
@@ -254,15 +193,18 @@ export function CategoryTreemap({
 export function ScheduleBars({
   data,
   onPick,
+  what = { one: 'open order', many: 'open orders' },
 }: {
   data: Array<{ key: string; label: string; hint?: string; tone: string; orders: number; value: number }>
   onPick: (key: string) => void
+  /** What the orders are called: the Purchase dashboard says "open PO" (owner, 11 Dec 2026); Sales keeps "open order". */
+  what?: { one: string; many: string }
 }) {
-  if (!data.some((d) => d.value)) return <EmptyChart h={260} text="No open order is waiting on goods." />
+  if (!data.some((d) => d.value)) return <EmptyChart h={260} text={`No ${what.one} is waiting on goods.`} />
   return (
     <div className="text-muted-foreground">
       <ChartKeys
-        label="Value on open orders, by when it is due"
+        label={`Value on ${what.many}, by when it is due`}
         items={data
           .filter((d) => d.key)
           .map((d) => ({ name: d.label, value: `${inr(d.value)} · ${d.orders} ${d.orders === 1 ? 'order' : 'orders'}`, pick: () => onPick(d.key) }))}
@@ -273,7 +215,7 @@ export function ScheduleBars({
             <XAxis dataKey="label" tick={axis} tickLine={false} axisLine={false} interval={0} />
             <YAxis tick={axis} tickLine={false} axisLine={false} tickFormatter={inrAxis} width={64} />
             <Tooltip content={<ChartTip labelOf={(p: any) => `${p.hint ?? p.label} · ${p.orders} ${p.orders === 1 ? 'order' : 'orders'}`} />} cursor={{ fill: 'currentColor', fillOpacity: 0.04 }} />
-            <Bar dataKey="value" name="Still to arrive" radius={[6, 6, 0, 0]} maxBarSize={44} cursor="pointer" onClick={(d: any) => d?.key && onPick(d.key)}>
+            <Bar dataKey="value" name="Still to arrive" radius={[6, 6, 0, 0]} maxBarSize={44} cursor="pointer" isAnimationActive={false} onClick={(d: any) => d?.key && onPick(d.key)}>
               {data.map((d) => (
                 <Cell key={d.key} fill={TONE_OF[d.tone] ?? PALETTE[0]} />
               ))}
@@ -316,150 +258,6 @@ export function PipelineSteps({
   )
 }
 
-/**
- * Quantity ordered, one tile per unit — metres with metres, pieces with
- * pieces — with how much of it has come in, and the value behind it.
- */
-export function UnitTiles({
-  data,
-}: {
-  data: Array<{ uom: string; orderedQty: number; receivedQty: number; value: number; items: number; lines: number }>
-}) {
-  if (!data.length) return <EmptyChart h={160} text="Nothing was ordered in this period." />
-  return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-      {data.map((u, n) => {
-        const got = u.orderedQty ? Math.min(100, (u.receivedQty / u.orderedQty) * 100) : 0
-        return (
-          <div key={u.uom} className="rounded-lg border border-border/70 p-3">
-            <div className="flex items-center justify-between">
-              <span className="rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white" style={{ background: PALETTE[n % PALETTE.length] }}>
-                {u.uom}
-              </span>
-              <span className="text-[11px] text-muted-foreground">
-                {u.items} {u.items === 1 ? 'item' : 'items'}
-              </span>
-            </div>
-            <p className="mt-2 text-lg font-semibold tabular-nums text-foreground">{qtyFmt(u.orderedQty)}</p>
-            <p className="text-[11px] text-muted-foreground">
-              ordered · {inr(u.value)}
-            </p>
-            <div className="mt-2 flex items-center gap-2">
-              <div className="h-1 flex-1 rounded-full bg-secondary">
-                <div className="h-1 rounded-full" style={{ width: `${got}%`, background: IN_COLOUR }} />
-              </div>
-              <span className="text-[10px] tabular-nums text-muted-foreground">{Math.round(got)}% in</span>
-            </div>
-            <p className="mt-0.5 text-[10px] text-muted-foreground">{qtyFmt(u.receivedQty)} received</p>
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-
-/** Orders by stage round a radar; the counts are in the names. Bars when there are too few stages for a shape. */
-export function StageRadar({ data }: { data: Array<{ label: string; orders: number }> }) {
-  if (!data.length) return <EmptyChart h={240} text="Nothing was ordered in this period." />
-  if (data.length < 3)
-    return (
-      <div className="text-muted-foreground">
-        <ResponsiveContainer width="100%" height={240}>
-          <BarChart data={data} margin={{ top: 20 }}>
-            <XAxis dataKey="label" tick={axis} tickLine={false} axisLine={false} />
-            <YAxis tick={axis} tickLine={false} axisLine={false} allowDecimals={false} width={28} />
-            <Tooltip content={<ChartTip money={false} />} cursor={{ fill: 'currentColor', fillOpacity: 0.04 }} />
-            <Bar dataKey="orders" name="Orders count" fill={PALETTE[6]} radius={[6, 6, 0, 0]}>
-              <LabelList dataKey="orders" content={markLabel('currentColor', (v) => `${v}`)} />
-            </Bar>
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
-    )
-  return (
-    <div className="text-muted-foreground">
-      <ResponsiveContainer width="100%" height={240}>
-        <RadarChart data={data.map((d) => ({ ...d, name: `${d.label} · ${d.orders}` }))} outerRadius="56%">
-          <PolarGrid stroke="currentColor" strokeOpacity={0.15} />
-          <PolarAngleAxis dataKey="name" tick={{ ...axis, fontSize: 10 }} />
-          <PolarRadiusAxis tick={false} axisLine={false} />
-          <Radar name="Orders count" dataKey="orders" stroke={PALETTE[6]} fill={PALETTE[6]} fillOpacity={0.3} dot={{ r: 3, fill: PALETTE[6] }} />
-          <Tooltip content={<ChartTip money={false} />} />
-        </RadarChart>
-      </ResponsiveContainer>
-    </div>
-  )
-}
-
-/** Days from the order to its first delivery; the count sits inside each bar. */
-export function LeadTimeBars({ data }: { data: Array<{ label: string; orders: number }> }) {
-  if (!data.some((d) => d.orders)) return <EmptyChart h={240} text="No goods have come in on this period's orders yet." />
-  const colours = ['#10b981', '#84cc16', '#f59e0b', '#f97316', '#f43f5e']
-  return (
-    <div className="text-muted-foreground">
-      <ResponsiveContainer width="100%" height={240}>
-        <BarChart data={data} margin={{ top: 20, right: 4, left: 0, bottom: 0 }}>
-          <CartesianGrid {...GRID} vertical={false} />
-          <XAxis dataKey="label" tick={{ ...axis, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} />
-          <YAxis tick={axis} tickLine={false} axisLine={false} allowDecimals={false} width={28} />
-          <Tooltip content={<ChartTip money={false} />} cursor={{ fill: 'currentColor', fillOpacity: 0.04 }} />
-          <Bar dataKey="orders" name="Orders count" radius={[6, 6, 0, 0]} maxBarSize={40}>
-            {data.map((d, n) => (
-              <Cell key={d.label} fill={colours[n]} />
-            ))}
-            <LabelList dataKey="orders" content={markLabel('currentColor', (v) => `${v}`)} />
-          </Bar>
-        </BarChart>
-      </ResponsiveContainer>
-    </div>
-  )
-}
-
-/** The biggest suppliers as a ranking; value and orders at the end of each bar. A bar filters the page. */
-export function SupplierBars({
-  data,
-  active,
-  onPick,
-}: {
-  data: Array<{ id: string; name: string; value: number; orders: number }>
-  active: string
-  onPick: (id: string) => void
-}) {
-  if (!data.length) return <EmptyChart h={240} text="Nothing was ordered in this period." />
-  const rows = data.slice(0, 8).map((d) => ({
-    ...d,
-    short: d.name.length > 16 ? `${d.name.slice(0, 15)}…` : d.name,
-    tag: `${inr(d.value)} · ${d.orders}×`,
-  }))
-  return (
-    <div className="text-muted-foreground">
-      <ChartKeys label="Value ordered by supplier, biggest first" items={rows.filter((d) => d.id).map((d) => ({ name: d.name, value: d.tag, pick: () => onPick(d.id) }))}>
-        <ResponsiveContainer width="100%" height={Math.max(160, rows.length * 34 + 20)}>
-          <BarChart data={rows} layout="vertical" margin={{ top: 0, right: 92, left: 0, bottom: 0 }}>
-            <CartesianGrid {...GRID} horizontal={false} />
-            <XAxis type="number" tick={axis} tickLine={false} axisLine={false} tickFormatter={inrAxis} />
-            <YAxis type="category" dataKey="short" tick={{ ...axis, fontSize: 10 }} tickLine={false} axisLine={false} width={104} />
-            <Tooltip content={<ChartTip labelOf={(p: any) => `${p.name} · ${p.orders} ${p.orders === 1 ? 'order' : 'orders'}`} />} cursor={{ fill: 'currentColor', fillOpacity: 0.04 }} />
-            <Bar dataKey="value" name="Value ordered" radius={[0, 4, 4, 0]} barSize={14} cursor="pointer" onClick={(d: any) => d?.id && onPick(d.id)}>
-              {rows.map((d) => (
-                <Cell key={d.id} fill={PALETTE[0]} fillOpacity={active && active !== d.id ? 0.3 : 1} />
-              ))}
-              <LabelList
-                dataKey="tag"
-                content={(props: any) => (
-                  <text x={Number(props.x) + Number(props.width) + 6} y={Number(props.y) + Number(props.height) / 2} dominantBaseline="central" fontSize={10} fontWeight={600} fill="currentColor">
-                    {props.value}
-                  </text>
-                )}
-              />
-            </Bar>
-          </BarChart>
-        </ResponsiveContainer>
-      </ChartKeys>
-    </div>
-  )
-}
-
 interface BreakRow {
   id?: string
   name: string
@@ -491,26 +289,27 @@ export function BreakdownTable({ categories, departments }: { categories: BreakR
   const parents = rows.filter((r) => (r.children ?? []).length > 0)
   const allOpen = parents.length > 0 && parents.every((r) => open.has(r.name))
   const rupees = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-  // Each unit on its own line: metres with metres, pieces with pieces.
-  const qtyCell = (q: BreakRow['qty']) =>
-    q.length ? (
-      q.map((x) => (
-        <div key={x.uom} className="whitespace-nowrap tabular-nums">
-          {qtyFmt(x.qty)} <span className="text-[11px] text-muted-foreground">{x.uom}</span>
-        </div>
-      ))
-    ) : (
-      <span className="text-muted-foreground">—</span>
-    )
+  /*
+   * Its share of the value, with a bar to read it by. Quantities are not here:
+   * five units stacked in a cell made every row tall and set metres against
+   * pieces; they have a table of their own, unit by unit (owner, 11 Dec 2026).
+   */
+  const shareCell = (share: number, strong = false) => (
+    <div className="flex items-center justify-end gap-2">
+      <span className="bg-secondary hidden h-1.5 w-20 overflow-hidden rounded-full sm:block" aria-hidden>
+        <span className="bg-primary block h-full rounded-full" style={{ width: `${Math.max(0, Math.min(100, share))}%` }} />
+      </span>
+      <span className={`w-10 text-right tabular-nums ${strong ? '' : 'text-muted-foreground'}`}>{share}%</span>
+    </div>
+  )
   const total = rows.reduce(
     (t, r) => {
       t.items += r.items
       t.lines += r.lines
       t.value += r.value
-      for (const q of r.qty) t.qty.set(q.uom, (t.qty.get(q.uom) ?? 0) + q.qty)
       return t
     },
-    { items: 0, lines: 0, value: 0, qty: new Map<string, number>() },
+    { items: 0, lines: 0, value: 0 },
   )
   if (!rows.length) return <EmptyChart h={160} text="Nothing was ordered in this period." />
   const head = by === 'category' ? 'Category / sub-category' : 'Department / category'
@@ -543,16 +342,15 @@ export function BreakdownTable({ categories, departments }: { categories: BreakR
         )}
       </div>
       <div className="overflow-x-auto rounded-lg border border-border">
-        <table className="data-table table-compact table-totals min-w-[760px]">
+        <table className="data-table table-compact table-totals w-full min-w-[640px]">
           <thead className="bg-secondary/70">
             <tr className="divide-x divide-border/70">
               <th className="w-12 text-center">#</th>
               <th>{head}</th>
               <th className="w-20 text-right">Items</th>
               <th className="w-20 text-right">Lines</th>
-              <th className="w-40 text-right">Quantity ordered</th>
               <th className="w-40 text-right">Value (₹)</th>
-              <th className="w-28 text-right">% of value</th>
+              <th className="w-44 text-right">% of value</th>
             </tr>
           </thead>
           <tbody>
@@ -584,9 +382,8 @@ export function BreakdownTable({ categories, departments }: { categories: BreakR
                     </td>
                     <td className="text-right tabular-nums">{r.items}</td>
                     <td className="text-right tabular-nums">{r.lines}</td>
-                    <td className="text-right">{qtyCell(r.qty)}</td>
                     <td className="text-right font-semibold tabular-nums">{rupees(r.value)}</td>
-                    <td className="text-right tabular-nums">{r.share}%</td>
+                    <td className="text-right">{shareCell(r.share, true)}</td>
                   </tr>
                   {isOpen &&
                     kids.map((c, i) => (
@@ -597,9 +394,8 @@ export function BreakdownTable({ categories, departments }: { categories: BreakR
                         <td className="pl-9 text-foreground">{c.name}</td>
                         <td className="text-right tabular-nums">{c.items}</td>
                         <td className="text-right tabular-nums">{c.lines}</td>
-                        <td className="text-right">{qtyCell(c.qty)}</td>
                         <td className="text-right tabular-nums">{rupees(c.value)}</td>
-                        <td className="text-right tabular-nums text-muted-foreground">{c.share}%</td>
+                        <td className="text-right">{shareCell(c.share)}</td>
                       </tr>
                     ))}
                 </Fragment>
@@ -612,7 +408,6 @@ export function BreakdownTable({ categories, departments }: { categories: BreakR
               <td>Total</td>
               <td className="text-right tabular-nums">{total.items}</td>
               <td className="text-right tabular-nums">{total.lines}</td>
-              <td className="text-right">{qtyCell([...total.qty.entries()].sort((x, y) => y[1] - x[1]).map(([uom, qty]) => ({ uom, qty })))}</td>
               <td className="text-right tabular-nums">{rupees(total.value)}</td>
               <td className="text-right tabular-nums">100%</td>
             </tr>
