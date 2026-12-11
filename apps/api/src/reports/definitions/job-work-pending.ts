@@ -3,6 +3,7 @@ import type { Panel, ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
 import { dateRangeFilters, istDayEnd, istDayStart, periodLabel, round2, shadeColumns, shadeOf } from './shared'
 import { daysBetween, pctOf, rupees } from './inventory-shared'
+import { FLOOR_ORDERS, hasMoAndStep, stepIdsOf } from '../../services/jobWork/floorOrders'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -182,8 +183,9 @@ export const jobWorkPending: ReportDefinition = {
     })
 
     // ── Production's outside stages, read as Production Floor's By stage tab reads them ──
-    const orders = await tx.jobWorkOrder.findMany({
-      where: params.jobWorkerId ? { vendorId: params.jobWorkerId } : {},
+    const orders = (
+      await tx.jobWorkOrder.findMany({
+      where: { ...FLOOR_ORDERS, ...(params.jobWorkerId ? { vendorId: params.jobWorkerId } : {}) },
       select: {
         stepId: true,
         vendorId: true,
@@ -205,11 +207,12 @@ export const jobWorkPending: ReportDefinition = {
           select: { type: true, eventDate: true, entries: { select: { bucket: true, qty: true, vendorId: true } } },
         },
       },
-    })
+      })
+    ).filter(hasMoAndStep)
     const heldAt = orders.length
       ? await tx.wipEntry.groupBy({
           by: ['stepId', 'vendorId'],
-          where: { stepId: { in: orders.map((o) => o.stepId) }, vendorId: { in: orders.map((o) => o.vendorId) } },
+          where: { stepId: { in: stepIdsOf(orders) }, vendorId: { in: orders.map((o) => o.vendorId) } },
           _sum: { qty: true },
         })
       : []

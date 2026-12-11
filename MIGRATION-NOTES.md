@@ -25,6 +25,40 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 11 Dec 2026 — Job Work Out, Phase 1: the job work order, its lines, the rate card
+
+**Migrations:** `20261211130000_job_work_enums`, `20261211130100_job_work_orders`
+**Branch:** `feat/jwo-1-masters-order` (design: `docs/15-job-work-out.md`)
+**What they change** (all additive; no existing row is changed):
+- New enums `JobWorkMode`, `RateBasis`, `JobWorkSource`, `MsmeCategory`, and five
+  new `JobWorkOrderStatus` values (`DRAFT`, `RELEASED`, `IN_PROGRESS`, `COMPLETED`,
+  `SHORT_CLOSED`). These are in a migration of their own, so nothing uses a new
+  value in the same transaction.
+- `job_work_orders`: `moId`, `stepId` and `rate` are no longer required (a store
+  order may have no MO, step or rate yet). The floor's code always fills them, and
+  the MO and step links stay ON DELETE RESTRICT. New columns `source` (default
+  FLOOR, which every existing order is), `operationId`, `mode`, `soId`,
+  `rateBasis`, `rateCardId`, `rateSource`, `lossNormPct`, `inspectionRequired`,
+  `isLegacy`, and released / completed / closed-by / cancelled fields.
+- New tables `job_work_order_lines` and `job_work_rates` (the rate card).
+- `operations`: job work defaults (`jobWorkMode`, `defaultRateBasis`,
+  `defaultLossNormPct`, `inspectionRequired`, `inspectionChecks`, `jobWorkSac`,
+  `jobWorkExpenseItemId`).
+- `suppliers`: `isJobWorker`, `msmeCategory`, `msmeWrittenAgreement`.
+- `warehouses`: `jobWorkerId` (the job worker a JOB_WORK store stands for) and
+  `distanceKm`.
+- A `JWO` number series for every company that has none (prefix JWO, padding 4).
+
+Existing floor orders keep status `OPEN`. They move to `IN_PROGRESS` only when
+the floor joins (Phase 5), after that deploy.
+
+### What you have to do
+- `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
+- On live: re-count live job work right before applying (docs/15 §5.1), and apply
+  before the branch is merged.
+
+---
+
 ## 5 Dec 2026 — Job Work In: Packed as, Transport master, lots and roll keys
 
 **Migrations:** `20261205100000_customer_grn_line_pack_unit`,
