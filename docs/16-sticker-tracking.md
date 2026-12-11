@@ -884,11 +884,33 @@ The prompt's Phase 1 acceptance:
 
 ### 13.5 On live, after "APPROVED FOR LIVE"
 
-1. Back up live with `tools/backup-db.ts`.
-2. Run `prisma migrate status`: one migration is pending, `20261211120000_sticker_trace_links`.
-3. Run `prisma migrate deploy`.
-4. Run `tools/backfill-trace-links.ts` as a dry run. Expect about 532 links (393 GRN, 139 CGRN) plus whatever has come in since.
-5. Run it again with `--apply`.
-6. Run `tools/check-sticker-tracking.ts`. On live, its rolled-back chain refuses to run (live is not on this machine); the on-file checks run read-only.
-7. Merge the PR.
-8. An administrator enters `https://cotton.linkdprints.com` under Settings → Company → Sticker links. New stickers printed after that carry the link; the domain must be serving the ERP by then.
+The order for this phase and every later one:
+
+1. **Back up live** with `tools/backup-db.ts`, and confirm the file and its row counts.
+2. **Apply the migration** with `prisma migrate deploy`, after `prisma migrate status` shows what is pending.
+3. **Backfill:** `tools/backfill-trace-links.ts` as a dry run, then again with `--apply`.
+4. **Run the sticker check**, `tools/check-sticker-tracking.ts`. On live only its on-file part runs, read-only; the rolled-back chain refuses off this machine.
+5. **Merge the PR**, and wait for the web (Vercel) and API (Render) deploys.
+6. **Run the backfill again**, which picks up anything made by the old code in between, and the check again.
+7. **The sticker link address** goes into Settings → Company → Sticker links only after `https://cotton.linkdprints.com/s/PK-0001` opens on a phone. (`PK-0001` is not on live: test with any live sticker, PK-0175 for example.)
+
+### 13.6 What happened on 11 Dec 2026
+
+The order above was not followed for Phase 1, and live was without its columns for about 20 minutes.
+
+- **15:15 IST:** Job Work Out's #148 was merged before its migrations. Render deployed its API at 15:18.
+- **15:22 IST:** #149 (this phase) was merged before its migration. Render deployed its API at 15:25.
+- **15:34–15:46 IST:** 34 database errors on live: screens asked for columns that were not there yet. These were `suppliers.msmeCategory`, `operations.jobWorkMode` and `warehouses.jobWorkerId` (Job Work Out), and `company.stickerLinkAddress` (this phase).
+- **15:46 IST:** another session applied every pending migration with `prisma migrate deploy`:
+  - Job Work Out's four, and this phase's `20261211120000_sticker_trace_links`;
+  - Job Work Out's Phase 2 migration, `20261212100000_job_work_challan_orders`, ahead of its merge.
+
+  26 seconds later the same session ran this phase's backfill: 532 links (393 GRN, 139 CGRN). There have been no database errors since.
+- **15:50 IST, with "APPROVED FOR LIVE":**
+  - Backup: `LD ERP Backups/live-before-jwo1-sticker1-2026-12-11.json`, 200 tables, 5,877 rows. It was taken four minutes after the migrations, so it is the first backup after them; the last one before them is `live-before-sample-recycle-bin-2026-12-11.json` (12:57 IST).
+  - `migrate status`: up to date. Live's `_prisma_migrations` has every migration in main's folder, with checksums matching main's files. It also has two not on main yet: the sampling branch's `20261211100000_sample_request_recycle_bin` and Job Work Out's `20261212100000_job_work_challan_orders`.
+  - Read-only reads, as the screens make them: Settings → Company, a supplier, a purchase order, the manufacturing order list, processes and stores, a sticker print, and the scan of PK-0175. All work.
+  - Backfill dry run: 0 to write. With `--apply`: 0 written.
+  - Sticker check, read-only: 13 passed.
+  - The sticker link address was left empty.
+- **The migration name stays** `20261211120000_sticker_trace_links`. It shares a timestamp with `20261211120000_mo_is_job_work`, and both are applied.
