@@ -30,7 +30,6 @@ export const SAMPLING_SECTIONS: SamplingSection[] = [
   },
   {
     label: 'Materials',
-    planned: true,
     tabs: [
       { label: 'Material Needs', href: '/sampling/materials' },
       { label: 'Sample Store', href: '/sampling/sample-store' },

@@ -9,6 +9,7 @@ import {
   SAMPLE_DISPATCH_MODE_LABEL,
   type SampleDecisionResult,
   type SampleDispatchMode,
+  closeOutSettled,
   colourOutcomes,
   coloursToCarry,
   colourKey,
@@ -101,6 +102,26 @@ export function parseStep(raw: string | null | undefined): SampleSection | null 
 /** The round an address names by its revision; the latest when it names none or one not on the request. */
 export function roundIdFor(request: Pick<SampleRequest, 'rounds'>, revision: number | null | undefined) {
   return (request.rounds.find((r) => r.revision === revision) ?? request.rounds[0]).id
+}
+/** The step a sample opens on: the one the address names, else where the round it names stands. */
+export function openingStep(
+  request: SampleRequest,
+  revision: number | null | undefined,
+  step: SampleSection | null | undefined
+): SampleSection {
+  if (step) return step
+  return sampleFlow(request, request.rounds.find((r) => r.revision === revision) ?? request.rounds[0]).section
+}
+/**
+ * What a sample's material line still waits for, from how the request's pool
+ * covers it (samplePool), and the step that deals with it. The first thing to
+ * do comes first: buy, then wait for the order, then issue. Null: nothing left.
+ */
+export function needStatus(cover: SampleLineCover | null | undefined) {
+  if (!cover || cover.remaining <= 0) return null
+  if (cover.toBuy > 0) return { label: 'To buy', step: 'Sourcing' as const, badge: 'badge-danger' }
+  if (cover.awaited > 0) return { label: 'On order', step: 'Sourcing' as const, badge: 'badge-warning' }
+  return { label: 'To issue', step: 'Materials' as const, badge: 'badge-info' }
 }
 /** A register tab's search, page and Show cancelled switch, as its address holds them. */
 export interface RegisterState {
@@ -1152,12 +1173,8 @@ export function leftoverText(request: Pick<SampleRequest, 'pool'>) {
 export function closeOutBlocker(
   request: Pick<SampleRequest, 'cancelledAt' | 'rounds'>
 ) {
-  const latest = request.rounds[0]
-  const settled =
-    !!request.cancelledAt ||
-    ['APPROVED', 'REJECTED'].includes(latest?.state ?? '') ||
-    request.rounds.some((r) => r.handover)
-  return settled
+  // One rule with the Leftovers list (closeOutSettled, @ld-erp/shared).
+  return closeOutSettled(request)
     ? ''
     : 'Leftover material is closed out once the buyer has decided, or the request is cancelled. Until then it is kept for the next round.'
 }

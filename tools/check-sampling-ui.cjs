@@ -2619,4 +2619,37 @@ check('the register always shows the request, its buyer and where it stands', ()
     assert.ok(keys.includes(k), k)
   assert.deepEqual(flow.REGISTER_HIDDEN_BY_DEFAULT, ['season', 'garment', 'createdAt'])
 })
+// Phase 2 (Materials tabs), 11 Dec 2026.
+check('an address naming a round but no step opens where that round stands', () => {
+  // Round 2 is a draft without a style; round 1 was released and is being made.
+  const older = { ...round, id: 'r1', revision: 1 }
+  const twoRounds = { ...request, styleId: null, rounds: [{ ...older, id: 'r2', revision: 2, state: 'DRAFT', stages: [] }, older] }
+  const latest = flow.sampleFlow(twoRounds).section
+  const first = flow.sampleFlow(twoRounds, older).section
+  assert.notEqual(latest, first)
+  assert.equal(flow.openingStep(twoRounds, 1, null), first)
+  assert.equal(flow.openingStep(twoRounds, null, null), latest)
+  assert.equal(flow.openingStep(twoRounds, 9, null), latest)
+  assert.equal(flow.openingStep(twoRounds, 1, 'Costing'), 'Costing')
+})
+check('a material need says what it waits for, and where to open it', () => {
+  assert.deepEqual(flow.needStatus({ remaining: 5, fromPool: 0, awaited: 0, toBuy: 5 }), { label: 'To buy', step: 'Sourcing', badge: 'badge-danger' })
+  assert.deepEqual(flow.needStatus({ remaining: 5, fromPool: 0, awaited: 5, toBuy: 0 }), { label: 'On order', step: 'Sourcing', badge: 'badge-warning' })
+  assert.deepEqual(flow.needStatus({ remaining: 5, fromPool: 5, awaited: 0, toBuy: 0 }), { label: 'To issue', step: 'Materials', badge: 'badge-info' })
+  // Short on several counts: the first thing to do is buy.
+  assert.equal(flow.needStatus({ remaining: 5, fromPool: 2, awaited: 1, toBuy: 2 }).label, 'To buy')
+  assert.equal(flow.needStatus({ remaining: 0, fromPool: 0, awaited: 0, toBuy: 0 }), null)
+  assert.equal(flow.needStatus(undefined), null)
+})
+check('leftovers are closed out once the request is settled, the page and the lists alike', () => {
+  const { closeOutSettled } = require('../packages/shared/src/sampling.ts')
+  const req = (over) => ({ cancelledAt: null, rounds: [{ state: 'SUBMITTED', handover: null }], ...over })
+  assert.equal(closeOutSettled(req({})), false)
+  assert.equal(closeOutSettled(req({ cancelledAt: '2026-12-01' })), true)
+  assert.equal(closeOutSettled(req({ rounds: [{ state: 'APPROVED', handover: null }] })), true)
+  assert.equal(closeOutSettled(req({ rounds: [{ state: 'REJECTED', handover: null }] })), true)
+  assert.equal(closeOutSettled(req({ rounds: [{ state: 'CHANGES_REQUIRED', handover: null }, { state: 'APPROVED', handover: {} }] })), true)
+  assert.equal(flow.closeOutBlocker(req({})) !== '', true)
+  assert.equal(flow.closeOutBlocker(req({ cancelledAt: '2026-12-01' })), '')
+})
 console.log(`${passed} Sampling UI workflow checks passed.`)

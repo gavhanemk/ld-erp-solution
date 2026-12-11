@@ -53,6 +53,7 @@ import {
   materialHeld,
   measureMatrix,
   MATERIAL_KIND_LABEL,
+  openingStep,
   roundIdFor,
   roundItems,
   sampleFlow,
@@ -106,7 +107,7 @@ export function SampleWorkspace({
 }) {
   const [request, setRequest] = useState(initial),
     [selected, setSelected] = useState(() => roundIdFor(initial, initialRound)),
-    [tab, setTab] = useState<SampleSection>(() => initialStep ?? sampleFlow(initial).section)
+    [tab, setTab] = useState<SampleSection>(() => openingStep(initial, initialRound, initialStep))
   const [dirty, setDirty] = useState(false)
   const [editingRequest, setEditingRequest] = useState(false)
   // Files being sent: the rest of the request waits, as it does for a save.

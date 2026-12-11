@@ -40,6 +40,7 @@ import {
   type SampleAfterCommit,
 } from '../services/sampling.service'
 import { costSheetOf } from '../services/sampleCost.service'
+import { materialNeeds, sampleHoldings } from '../services/sampleLists.service'
 import {
   DELETE_ONLY_DRAFTS,
   binSample,
@@ -685,6 +686,23 @@ router.get('/:id/routings/:routingId/steps', async (req, res) => {
   })
   if (!request) throw new AppError('Sample request not found', 404, 'NOT_FOUND')
   res.json({ success: true, data: await routingAsRoute(prisma, req.params.routingId) })
+})
+/**
+ * The Materials tabs (11 Dec 2026), across all samples: Material Needs, and
+ * what each request holds in the sample stores (Sample Store; Leftovers with
+ * ?leftovers=true). Before `/:id`, which would take them.
+ */
+const listQuery = z.object({ q: z.string().trim().max(100).default('') })
+router.get('/material-needs', async (req, res) => {
+  const { q } = listQuery.parse(req.query)
+  res.json({ success: true, data: await prisma.$transaction((tx) => materialNeeds(tx, q), T) })
+})
+router.get('/holdings', async (req, res) => {
+  const { q, leftovers } = listQuery.extend({ leftovers: z.enum(['true', 'false']).optional() }).parse(req.query)
+  res.json({
+    success: true,
+    data: await prisma.$transaction((tx) => sampleHoldings(tx, { q, leftovers: leftovers === 'true' }), T),
+  })
 })
 /** Requests in the recycle bin, for Settings → Recycle bin. Before `/:id`, which would take it. */
 router.get('/recycle-bin', async (_req, res) => {

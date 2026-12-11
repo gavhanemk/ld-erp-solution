@@ -138,6 +138,21 @@ async function main() {
   await act('RELEASE', spec)
   const [fabric, button] = doc.rounds[0].materials
   const needsOf = async () => (await call('GET', `/sampling/needs?requestId=${doc.id}`)).body.data.needs
+  // The Materials tabs (11 Dec 2026): across all samples, read off the same pool.
+  const materialNeed = async (m) =>
+    (await call('GET', `/sampling/material-needs?q=${encodeURIComponent(doc.number)}`)).body.data.find(
+      (n) => n.sampleMaterialId === m.id
+    )
+  const holding = async (itemId, leftovers = false) =>
+    (await call('GET', `/sampling/holdings?q=${encodeURIComponent(doc.number)}${leftovers ? '&leftovers=true' : ''}`)).body.data.find(
+      (h) => h.requestId === doc.id && h.item.id === itemId
+    )
+  const needBefore = await materialNeed(fabric)
+  check('Material Needs lists a released line still to buy, with how it is covered', () => {
+    assert.equal(needBefore.requestNumber, doc.number)
+    assert.equal(needBefore.revision, 1)
+    assert.deepEqual(needBefore.cover, { remaining: 5, fromPool: 0, awaited: 0, toBuy: 5 })
+  })
   /** Orders the given needs (sample line → qty) and receives them in full into the sample store. */
   const buy = async (lines) => {
     const po = await call('POST', '/purchase/orders', {
@@ -165,6 +180,18 @@ async function main() {
   const fabricGrnLine = grn.lines.find((l) => l.itemId === 'sample-fabric')
   const pooled = () =>
     Object.fromEntries(doc.pool.stores.map((s) => [s.itemId, [s.received, s.issued, s.closed, s.available]]))
+  const needReceived = await materialNeed(fabric)
+  const heldFabric = await holding('sample-fabric')
+  const notYetLeftover = await holding('sample-fabric', true)
+  check('received, the line is to issue, and Sample Store shows what the request holds', () => {
+    assert.deepEqual(needReceived.cover, { remaining: 5, fromPool: 5, awaited: 0, toBuy: 0 })
+    assert.equal(heldFabric.number, doc.number)
+    assert.equal(heldFabric.store.id, SAMPLE_STORE)
+    assert.deepEqual([heldFabric.received, heldFabric.issued, heldFabric.closed, heldFabric.available], [5, 0, 0, 5])
+    assert.equal(heldFabric.settled, false)
+    // Kept for the next round until the buyer decides: not a leftover yet.
+    assert.equal(notYetLeftover, undefined)
+  })
   check('what was received for the request is its own, in the sample store', () => {
     assert.deepEqual(pooled(), { 'sample-fabric': [5, 0, 0, 5], 'sample-button': [12, 0, 0, 12] })
     assert.deepEqual(doc.pool.lines[fabric.id], { remaining: 5, fromPool: 5, awaited: 0, toBuy: 0 })
@@ -307,6 +334,11 @@ async function main() {
   // ── Leftovers after the buyer decides ───────────────────────────────────────
   await db.sampleRound.update({ where: { id: roundId }, data: { state: 'APPROVED' } })
   doc = (await call('GET', `/sampling/${doc.id}`)).body.data
+  const leftoverButton = await holding('sample-button', true)
+  check('once the buyer decides, what the request still holds is a leftover to close out', () => {
+    assert.equal(leftoverButton.available, 12)
+    assert.equal(leftoverButton.settled, true)
+  })
   const before = await db.stockLedger.aggregate({
     where: { itemId: 'sample-button', warehouseId: GENERAL_STORE },
     _sum: { inQty: true },
@@ -327,7 +359,9 @@ async function main() {
     where: { itemId: 'sample-button', warehouseId: GENERAL_STORE },
     _sum: { inQty: true },
   })
+  const closedButton = await holding('sample-button', true)
   check('leftovers of an approved round are closed out, and leave the pool', () => {
+    assert.equal(closedButton, undefined)
     assert.deepEqual(pooled()['sample-button'], [12, 0, 12, 0])
     assert.equal(+after._sum.inQty - +before._sum.inQty, 10)
     assert.deepEqual(
