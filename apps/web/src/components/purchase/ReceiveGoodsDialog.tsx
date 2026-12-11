@@ -1962,6 +1962,16 @@ export function ReceiveGoodsDialog({
       )
     }
 
+    /*
+     * A new receipt keeps its paperwork (owner, 11 Dec 2026): at least one file,
+     * the challan or delivery paperwork. Said and scrolled to, never a Save that
+     * does nothing. A correction does not ask again.
+     */
+    if (!editing && !((attachmentsRef.current?.fileCount ?? attachmentCount) > 0)) {
+      document.querySelector('[data-attachments]')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      return setError('Attach the challan or delivery paperwork: at least one file is needed to save a receipt.')
+    }
+
     if (editing && !editReason.trim()) {
       return setError('Say why this receipt is being corrected — one line is enough.')
     }
@@ -3104,9 +3114,9 @@ export function ReceiveGoodsDialog({
               {/* Note and attachments, side by side — neither is more than a
                 few lines tall on its own, and stacking them just to stack them
                 was the extra scroll this row removes. The challan, the
-                supplier's invoice, a photo of a damaged carton: never
-                required, and kept with the items they belong to rather than
-                off with the paperwork boxes above. */}
+                supplier's invoice, a photo of a damaged carton: kept with the
+                items they belong to rather than off with the paperwork boxes
+                above. A new receipt needs at least one (owner, 11 Dec 2026). */}
               <div className="border-border mt-2 grid gap-3 border-t pt-2 sm:grid-cols-2">
                 <label className="block">
                   <span className="form-label">Note (optional)</span>
@@ -3118,16 +3128,18 @@ export function ReceiveGoodsDialog({
                   />
                 </label>
 
-                <div>
+                <div data-attachments>
                   <div className="mb-1.5 flex items-center gap-2">
                     <Paperclip size={14} className="text-muted-foreground" />
                     <span className="form-label mb-0">
-                      Attachments{' '}
+                      Attachments{editing ? '' : '*'}{' '}
                       <span className="text-muted-foreground font-normal normal-case">
                         —{' '}
                         {attachmentCount
                           ? `${attachmentCount} file${attachmentCount === 1 ? '' : 's'}`
-                          : 'optional'}
+                          : editing
+                            ? 'optional'
+                            : 'required: the challan or delivery paperwork'}
                       </span>
                     </span>
                   </div>
