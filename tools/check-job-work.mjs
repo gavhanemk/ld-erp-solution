@@ -22,6 +22,8 @@
  * fabric at a job worker is still ours.
  */
 
+import { makeJobWorkMo } from './zztest-job-work-mo.mjs'
+
 if (!process.argv.includes('--write-test-data')) {
   console.log('\n  This creates documents that cannot be deleted.')
   console.log('  Run it only against a demo database:\n')
@@ -74,8 +76,7 @@ token = login.json?.data?.accessToken ?? login.json?.accessToken
 check('sign in', !!token, login.json)
 if (!token) process.exit(1)
 
-const [orders, suppliers, items, warehouses, uoms] = await Promise.all([
-  call('GET', '/production/orders?limit=200&status=RELEASED'),
+const [suppliers, items, warehouses, uoms] = await Promise.all([
   call('GET', `/masters/suppliers?limit=5&active=true&q=${encodeURIComponent('ZZTEST JW')}`),
   call('GET', `/masters/items?limit=20&active=true&q=${encodeURIComponent('ZZTEST Pack Fabric')}`),
   call('GET', '/masters/warehouses?limit=100&active=true'),
@@ -83,21 +84,19 @@ const [orders, suppliers, items, warehouses, uoms] = await Promise.all([
 ])
 
 const notVhagar = (x) => !/vhagar/i.test(`${x?.name ?? ''} ${x?.code ?? ''}`)
-// A customer's material is asked for through a job-work order of theirs and its MO:
-// a released job-work MO, a ZZTEST customer's when there is one.
-// The list names the customer only; the order itself says whether it is job work.
-const candidates = (orders.json?.data ?? [])
-  .filter((m) => m.soId && typeof m.customer === 'string' && !/vhagar/i.test(m.customer))
-  .sort((a, b) => Number(/^ZZTEST/i.test(b.customer)) - Number(/^ZZTEST/i.test(a.customer)))
-let jobWorkMo = null
-for (const m of candidates.slice(0, 25)) {
-  const full = (await call('GET', `/production/orders/${m.id}`)).json?.data
-  if (full?.so?.isJobWork && full.so.customer) {
-    jobWorkMo = full
-    break
-  }
-}
-const customer = jobWorkMo?.so?.customer
+// A customer's material is asked for through a job-work order of theirs and its
+// MO: the check's own ZZTEST customer, job-work sales order and released MO.
+const own = await makeJobWorkMo(call).catch((e) => {
+  check('the ZZTEST customer, job-work sales order and MO are made', false, e.message)
+  process.exit(1)
+})
+const jobWorkMo = own.mo
+const customer = own.customer
+check(
+  `the ZZTEST customer's job-work MO ${jobWorkMo.moNumber} is ${own.made ? 'made and released' : 'there, released, from an earlier run'}`,
+  jobWorkMo.status === 'RELEASED' && jobWorkMo.so?.isJobWork === true && jobWorkMo.so?.customer?.id === customer.id,
+  { status: jobWorkMo.status, isJobWork: jobWorkMo.so?.isJobWork }
+)
 const worker = (suppliers.json?.data ?? []).find(notVhagar)
 // Plain items only: a variant parent holds no stock of its own.
 const fabrics = (items.json?.data ?? []).filter((i) => notVhagar(i) && !i._count?.variants)
@@ -111,7 +110,7 @@ const units = uoms.json?.data ?? []
 const packUnit = units.find((u) => /^roll/i.test(u.name ?? '')) ?? units.find((u) => /bale|box|packet|bundle/i.test(u.name ?? ''))
 
 check(
-  'found a job-work MO and its customer, a ZZTEST job worker, two ZZTEST fabrics, two stores and a package unit',
+  'found a ZZTEST job worker, two ZZTEST fabrics, two stores and a package unit',
   !!(customer && worker && theirItem && ourItem && store && jobStore && packUnit),
   {
     mo: jobWorkMo?.moNumber,

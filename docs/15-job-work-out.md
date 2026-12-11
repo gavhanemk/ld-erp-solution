@@ -878,8 +878,8 @@ Every phase is done only when all of these hold. The spec's §17 list still appl
 
 | Tool | What it checks | How to run it (from `apps/api`, with a demo-only API running) |
 |---|---|---|
-| `tools/check-job-work.mjs` | Customer material in (Lot Configuration, QC, approval), held apart from our stock and out of its value; a requisition for it through the customer's job-work MO; our fabric out to a job worker and back, partly and fully, with the refusals. 30 checks. | `E2E_API=http://localhost:5114/api node ../../tools/check-job-work.mjs --write-test-data` |
-| `tools/check-job-work-out.ts` | Job Work Out as it is built, phase by phase. Refuses any database but `lderp_demo`. Phase 1 so far: D9, D10, and who may cancel a receipt on a challan closed by hand (approve right; edit on an open challan). 30 checks. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=http://localhost:5114/api npx tsx ../../tools/check-job-work-out.ts` |
+| `tools/check-job-work.mjs` | Customer material in (Lot Configuration, QC, approval), held apart from our stock and out of its value; a requisition for it through the check's own ZZTEST customer's job-work MO (tools/zztest-job-work-mo.mjs); our fabric out to a job worker and back, partly and fully, with the refusals. 31 checks. | `E2E_API=http://localhost:5114/api node ../../tools/check-job-work.mjs --write-test-data` |
+| `tools/check-job-work-out.ts` | Job Work Out as it is built, phase by phase. Refuses any database but `lderp_demo`. Phase 1: D9, D10, who may cancel a receipt on a challan closed by hand, job workers and their stores (D5), process defaults, the rate card, the order from draft to cancelled (R1–R7), floor orders kept apart, and ITC-04 / Job Work Material listing store and floor job work. 86 checks. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=http://localhost:5114/api npx tsx ../../tools/check-job-work-out.ts` |
 | `tools/check-production-floor.ts` | The production floor end to end, including outside stages on job work orders. Rolled back, so nothing is kept. | `DATABASE_URL=<demo> npx tsx ../../tools/check-production-floor.ts` |
 | `tools/check-job-work-rates.ts` | Which rate a new order takes from the rate card (every level, dates, ties, no rate). No database. 27 checks. | `npx tsx ../../tools/check-job-work-rates.ts` |
 
@@ -888,3 +888,57 @@ Every phase is done only when all of these hold. The spec's §17 list still appl
 - Both apps type-check.
 - Each defect fixed has a check that failed on the code before the fix.
 - `check-job-work.mjs` was repaired on 11 Dec 2026. Only its setup changed: the customer's receipt carries its Lot Configuration and goes through QC and approval, a requisition names the customer's job-work MO, and the store it sends from is counted up when it is short. No rule was relaxed.
+- Test material is the checks' own: ZZTEST job workers, stores, processes, rate lines, customer, job-work sales order and MO. Stock they need is counted in with an approved stock adjustment, never written to the ledger directly.
+- The backfill (`tools/job-work-backfill.ts`) is read-only unless `--apply`; it re-counts job work every time it runs.
+
+---
+
+## 12. Phase 1 as built (order service and API)
+
+### 12.1 Endpoints
+
+All under `/api`, guarded, every write in the audit log.
+
+| Method and path | Right | What it does |
+|---|---|---|
+| `GET /inventory/job-work/orders` | inventory:view | Orders, newest first. `?source=STORE` (default) \| `FLOOR` \| `ALL`, `status`, `jobWorkerId`, `operationId`, `q`, `page`, `limit` |
+| `GET /inventory/job-work/orders/rate-preview` | inventory:view | What a new order starts with: rate and its source, loss norm, inspection, mode, due back |
+| `GET /inventory/job-work/orders/:id` | inventory:view | One order with its lines |
+| `POST /inventory/job-work/orders` | inventory:create | Save draft, or Save and release (`release: true`). A repeated `requestId` saves once |
+| `PATCH /inventory/job-work/orders/:id` | inventory:edit | Edit a draft |
+| `POST /inventory/job-work/orders/:id/release` | inventory:edit | Draft → released |
+| `POST /inventory/job-work/orders/:id/amend` | inventory:edit (+ purchase:approve for the rate) | Quantities, due date, rate; loss norm and inspection on a draft only |
+| `POST /inventory/job-work/orders/:id/cancel` | inventory:edit | With a reason; while nothing has gone out |
+| `CRUD /masters/job-work-rates` | masters:* | The rate card |
+| `POST /masters/suppliers/:id/job-work-store` | masters:create | Create store for a job worker |
+| `PATCH /masters/suppliers/:id` | masters:edit | Now also `isJobWorker`, `msmeCategory`, `msmeWrittenAgreement` |
+| `PATCH /masters/operations/:id` | masters:edit | Now also the job work defaults and the optional expense head |
+| `PATCH /masters/warehouses/:id` | masters:edit | Now also `jobWorkerId`, `distanceKm` (D5 rules) |
+
+The rate and the words naming it are `null` for anyone without `purchase:view`.
+
+### 12.2 Status changes
+
+| From → to | What does it | Refused, with its code |
+|---|---|---|
+| new → DRAFT | Save draft | Not a job worker (`NOT_JOB_WORKER`), switched off (`INACTIVE`), MO/SO closed (`MO_NOT_OPEN`, `SO_NOT_OPEN`), MO and SO disagree (`WRONG_ORDER`), a customer's goods for another customer's or a non-job-work order (`WRONG_OWNER`, `NOT_JOB_WORK`, `NEEDS_ORDER`), a variant parent (`PICK_A_VARIANT`), a line twice (`DUPLICATE_LINE`), converting with no yield (`NO_YIELD`) |
+| new → RELEASED | Save and release | As above |
+| DRAFT → RELEASED | Release | Not a draft (`NOT_DRAFT`), no lines (`NO_LINES`), job worker or process no longer usable |
+| DRAFT → CANCELLED | Cancel, with a reason | Already cancelled (`ALREADY_CANCELLED`) |
+| RELEASED → CANCELLED | Cancel, with a reason | Goods out on it (`GOODS_SENT`; live from Phase 2) |
+| RELEASED → IN_PROGRESS | First challan | Phase 2 |
+| → COMPLETED, SHORT_CLOSED, CLOSED | Receipts, inspection, settlement | Phases 3–4 |
+
+A floor order is refused by every action here (`NOT_STORE_ORDER`), and the floor's own actions refuse a store order (`NOT_FLOOR`).
+
+### 12.3 R1–R7
+
+| Rule | Enforced where | Checks (`check-job-work-out.ts`) |
+|---|---|---|
+| R1 order before challan; Quick order | `createOrder` with `release: true` makes and releases in one transaction. The challan side is Phase 2 | Save and release; a double click saves once |
+| R2 rate from the card, frozen | `rateFor` + `resolveRate` at creation; copied with its source words; a draft re-resolves only when the job worker, process or MO changes | Unit A's line; any-worker line; card edited later, order unchanged; no rate → flagged; `check-job-work-rates.ts` (27) |
+| R3 amend | `amendOrder`: quantity not below sent; due date; rate only by purchase:approve, not the maker, with a reason | Up, down, due date; clerk refused; maker refused; no reason refused; approver changes it, words name who and why |
+| R4 loss norm and inspection copied, draft-only | `prepare` copies them; `amendOrder` refuses them after release | From card and process; refused when released; changed on a draft |
+| R5 expected output | `shapeLines`: same item = input; converting = typed yield, else the MO's BOM | 100 for 100; no MO → yield needed; typed 0.625; from the MO's BOM |
+| R6 statuses | `releaseOrder`, `cancelOrder` as in 12.2 | Release; not twice; cancelled not released or amended |
+| R7 cancel while nothing sent | `cancelOrder`, with a reason | Reason needed; released cancelled; draft cancelled; not twice |

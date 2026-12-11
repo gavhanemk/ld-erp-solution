@@ -22,6 +22,8 @@
  *   (the reason goes in the audit log); on an open challan, the edit right does.
  */
 import { prisma } from '../packages/database/src/index'
+// @ts-expect-error a plain .mjs shared with check-job-work.mjs; tsx runs it as is
+import { makeJobWorkMo } from './zztest-job-work-mo.mjs'
 
 const API = (process.env.E2E_API || 'http://localhost:5114/api').replace(/\/+$/, '')
 const APPROVER_EMAIL = 'zztest.jw.approver@ldcottonmills.com'
@@ -97,9 +99,16 @@ async function main() {
   const clerkCall = await person(CLERK_EMAIL, CLERK_PASSWORD, 'ZZTEST JW Clerk', 'ZZTEST Store Keeper')
 
   // ── Material: ZZTEST fabric of ours, good, in a plain store, with a rate ──
-  const [fabric] = await prisma.$queryRaw<{ itemId: string; warehouseId: string; qty: number; rate: number }[]>`
-    select s."itemId", s."warehouseId", sum(s."inQty" - s."outQty")::float qty,
-           (sum((s."inQty" - s."outQty") * coalesce(s."unitRate", 0)) / nullif(sum(s."inQty" - s."outQty"), 0))::float rate
+  const stockOf = async (itemId: string, warehouseId: string) =>
+    (
+      await prisma.$queryRaw<{ qty: number; rate: number | null }[]>`
+        select coalesce(sum("inQty" - "outQty"), 0)::float qty,
+               (sum(("inQty" - "outQty") * coalesce("unitRate", 0)) / nullif(sum("inQty" - "outQty"), 0))::float rate
+        from ld_erp.stock_ledger
+        where "itemId" = ${itemId} and "warehouseId" = ${warehouseId} and ownership = 'OWNED' and grade = 'A' and "sizeId" is null and "brandId" is null`
+    )[0]
+  const [held] = await prisma.$queryRaw<{ itemId: string; warehouseId: string }[]>`
+    select s."itemId", s."warehouseId"
     from ld_erp.stock_ledger s
     join ld_erp.items i on i.id = s."itemId"
     join ld_erp.warehouses w on w.id = s."warehouseId"
@@ -107,11 +116,32 @@ async function main() {
       and w.kind::text in ('GENERAL', 'RAW_MATERIAL') and i.name ilike 'ZZTEST Pack Fabric%' and i."isActive"
       and not exists (select 1 from ld_erp.items v where v."parentItemId" = i.id)
     group by 1, 2
-    having sum(s."inQty" - s."outQty") >= 40
-    order by 3 desc
+    having sum(s."inQty" - s."outQty") > 0
+    order by sum(s."inQty" - s."outQty") desc
     limit 1`
-  check('found ZZTEST fabric with at least 40 in stock and a rate', !!fabric && fabric.rate > 0, fabric)
-  if (!fabric || !(fabric.rate > 0)) return
+  const pick =
+    held ??
+    (await (async () => {
+      const item = await prisma.item.findFirst({ where: { name: { startsWith: 'ZZTEST Pack Fabric' }, isActive: true, variants: { none: {} } }, select: { id: true } })
+      const store = await prisma.warehouse.findFirst({ where: { name: 'Fabric Warehouse', isActive: true }, select: { id: true } })
+      return item && store ? { itemId: item.id, warehouseId: store.id } : null
+    })())
+  if (!pick) throw new Error('No ZZTEST Pack Fabric item, or no Fabric Warehouse, on the demo database')
+  // Short of what the checks send: counted up with a stock adjustment, approved by someone else — never a ledger write.
+  const before = await stockOf(pick.itemId, pick.warehouseId)
+  if (before.qty < 60) {
+    const count = await call('POST', '/inventory/adjustments', {
+      warehouseId: pick.warehouseId,
+      reason: 'ZZTEST stock for the Job Work Out checks',
+      lines: [{ itemId: pick.itemId, countedQty: before.qty + 100, unitRate: 100 }],
+    })
+    const approved = count.body?.data?.id ? await approverCall('POST', `/inventory/adjustments/${count.body.data.id}/approve`, {}) : count
+    check(`ZZTEST fabric counted up by an approved stock adjustment (${before.qty} → ${before.qty + 100})`, okay(approved), [approved.status, approved.body?.message])
+  }
+  const now = await stockOf(pick.itemId, pick.warehouseId)
+  const fabric = { ...pick, qty: now.qty, rate: now.rate ?? 0 }
+  check('ZZTEST fabric with at least 60 in stock and a rate', fabric.qty >= 60 && fabric.rate > 0, fabric)
+  if (!(fabric.qty >= 60 && fabric.rate > 0)) return
   const company = await prisma.company.findFirstOrThrow()
   const A = await unit(company.id, 'A')
   const B = await unit(company.id, 'B')
@@ -260,6 +290,242 @@ async function main() {
     theirChallanNo: `ZZ-${Date.now().toString().slice(-6)}`,
     lines: [{ challanLineId: c2LineAfter.id, consumedQty: 10, itemId: fabric.itemId, receivedQty: 10, wastedQty: 0, damagedQty: 0, rejectedQty: 0, warehouseId: fabric.warehouseId }],
   })
+
+  await phaseOne({ call, approverCall, clerkCall, A, B, fabric, firstChallan: c1.body.data.challanNumber as string })
+}
+
+type Call = ReturnType<typeof caller>
+type Unit = Awaited<ReturnType<typeof unit>>
+
+/** Phase 1: job workers and their stores, the processes, the rate card, and the order from draft to cancelled. */
+async function phaseOne(ctx: { call: Call; approverCall: Call; clerkCall: Call; A: Unit; B: Unit; fabric: { itemId: string; warehouseId: string }; firstChallan: string }) {
+  const { call, approverCall, clerkCall, A, B, fabric } = ctx
+  const stamp = Date.now().toString().slice(-6)
+
+  // ── Masters ───────────────────────────────────────────────────────────────
+  console.log('\nMasters — job workers, their stores (D5), the processes')
+  for (const u of [A, B]) {
+    const r = await call('PATCH', `/masters/suppliers/${u.supplier.id}`, { isJobWorker: true })
+    check(`${u.supplier.name} is switched on as a job worker`, okay(r) && r.body?.data?.isJobWorker === true, [r.status, r.body?.message])
+  }
+  const plain =
+    (await prisma.supplier.findFirst({ where: { name: 'ZZTEST Plain Supplier' } })) ??
+    (await prisma.supplier.create({ data: { code: 'ZZPLAIN', name: 'ZZTEST Plain Supplier', category: 'OTHER', state: 'Maharashtra', stateCode: '27' } }))
+  if (plain.isJobWorker) await call('PATCH', `/masters/suppliers/${plain.id}`, { isJobWorker: false })
+
+  const bindA = await call('PATCH', `/masters/warehouses/${A.store.id}`, { jobWorkerId: A.supplier.id })
+  check("D5: Unit A's floor store is tied to Unit A", okay(bindA) && bindA.body?.data?.jobWorkerId === A.supplier.id && bindA.body?.data?.kind === 'JOB_WORK', [bindA.status, bindA.body?.message])
+  const unbound = await call('POST', '/masters/warehouses', { name: `ZZTEST Unbound ${stamp}`, kind: 'JOB_WORK' })
+  check('D5: a job work store has to name its job worker', unbound.status === 400 && unbound.body?.code === 'JOB_WORKER_REQUIRED', [unbound.status, unbound.body?.code])
+  const generalTied = await call('POST', '/masters/warehouses', { name: `ZZTEST General ${stamp}`, kind: 'GENERAL', jobWorkerId: A.supplier.id })
+  check('D5: only a job work store names a job worker', generalTied.status === 400 && generalTied.body?.code === 'NOT_JOB_WORK_STORE', [generalTied.status, generalTied.body?.code])
+  const plainStore = await call('POST', '/masters/warehouses', { name: `ZZTEST Plain ${stamp}`, kind: 'JOB_WORK', jobWorkerId: plain.id })
+  check('D5: a store cannot stand for a supplier who is not a job worker', plainStore.status === 400 && plainStore.body?.code === 'NOT_JOB_WORKER', [plainStore.status, plainStore.body?.code])
+  const hadStore = await prisma.warehouse.count({ where: { jobWorkerId: B.supplier.id, isActive: true } })
+  const makeB = await call('POST', `/masters/suppliers/${B.supplier.id}/job-work-store`, { distanceKm: 12 })
+  if (!hadStore) {
+    check('Create store for Unit B: a job work store tied to it, with its distance', makeB.status === 201 && makeB.body?.data?.kind === 'JOB_WORK' && makeB.body?.data?.jobWorkerId === B.supplier.id && Number(makeB.body?.data?.distanceKm) === 12, [makeB.status, makeB.body?.message])
+  }
+  const againB = await call('POST', `/masters/suppliers/${B.supplier.id}/job-work-store`, {})
+  check('…and not a second one', againB.status === 409 && againB.body?.code === 'HAS_STORE', [againB.status, againB.body?.code])
+  const plainMake = await call('POST', `/masters/suppliers/${plain.id}/job-work-store`, {})
+  check('…nor one for a supplier who is not a job worker', plainMake.status === 400 && plainMake.body?.code === 'NOT_JOB_WORKER', [plainMake.status, plainMake.body?.code])
+
+  const dept = (await prisma.department.findFirst({ where: { name: { contains: 'Embroider', mode: 'insensitive' } } })) ?? (await prisma.department.findFirstOrThrow())
+  const process = async (code: string, body: Record<string, unknown>) => {
+    const existing = await prisma.operation.findUnique({ where: { code } })
+    const r = existing ? await call('PATCH', `/masters/operations/${existing.id}`, body) : await call('POST', '/masters/operations', { code, departmentId: dept.id, ...body })
+    if (!okay(r)) throw new Error(`Could not set up the process ${code}: ${r.status} ${r.body?.message}`)
+    return r.body.data as { id: string; [k: string]: any }
+  }
+  const emb = await process('ZZJWEMB', {
+    name: 'ZZTEST Embroidery', jobWorkRate: 3, defaultExecution: 'OUTSOURCED', jobWorkMode: 'SAME_ITEM', defaultRateBasis: 'PER_PIECE',
+    defaultLossNormPct: null, inspectionRequired: true, inspectionChecks: ['Position', 'Colour'], jobWorkSac: '998821', isActive: true,
+  })
+  check('a process keeps its job work defaults (basis, inspection and its checks, SAC)', emb.inspectionRequired === true && emb.inspectionChecks?.join() === 'Position,Colour' && emb.jobWorkSac === '998821' && emb.defaultRateBasis === 'PER_PIECE', emb)
+  const wash = await process('ZZJWWSH', { name: 'ZZTEST Washing', jobWorkRate: null, defaultRateBasis: 'PER_KG', defaultLossNormPct: null, inspectionRequired: false, jobWorkMode: 'SAME_ITEM', isActive: true })
+  const cut = await process('ZZJWCUT', { name: 'ZZTEST Cutting Out', jobWorkRate: 2, defaultRateBasis: 'PER_PIECE', jobWorkMode: 'CONVERTS', inspectionRequired: true, isActive: true })
+  const badHead = await call('PATCH', `/masters/operations/${emb.id}`, { jobWorkExpenseItemId: fabric.itemId })
+  check("a process's own expense head must be an expense head", badHead.status === 400 && badHead.body?.code === 'NOT_EXPENSE_HEAD', [badHead.status, badHead.body?.code])
+
+  // ── The rate card ─────────────────────────────────────────────────────────
+  console.log('\nThe rate card')
+  // Earlier runs' lines are switched off (through the API), so this run's are the only ones in force.
+  for (const old of await prisma.jobWorkRate.findMany({ where: { operationId: { in: [emb.id, wash.id, cut.id] }, isActive: true }, select: { id: true } })) {
+    await call('DELETE', `/masters/job-work-rates/${old.id}`)
+  }
+  const from = '2026-04-01'
+  const anyLine = await call('POST', '/masters/job-work-rates', { operationId: emb.id, basis: 'PER_PIECE', rate: 4, effectiveFrom: from })
+  const aLine = await call('POST', '/masters/job-work-rates', { operationId: emb.id, jobWorkerId: A.supplier.id, basis: 'PER_PIECE', rate: 4.5, lossNormPct: 0.5, turnaroundDays: 7, effectiveFrom: from })
+  check('rate card lines made: any job worker ₹4.00, Unit A ₹4.50 (0.5% loss, 7 days)', anyLine.status === 201 && aLine.status === 201, [anyLine.status, anyLine.body?.message, aLine.status, aLine.body?.message])
+  const overlap = await call('POST', '/masters/job-work-rates', { operationId: emb.id, jobWorkerId: A.supplier.id, basis: 'PER_PIECE', rate: 6, effectiveFrom: '2026-06-01' })
+  check('a second Unit A line in force on the same days is refused', overlap.status === 409 && overlap.body?.code === 'RATE_OVERLAP', [overlap.status, overlap.body?.message])
+  const both = await call('POST', '/masters/job-work-rates', { operationId: emb.id, styleId: 'zz-style', itemCategoryId: 'zz-category', basis: 'PER_PIECE', rate: 4, effectiveFrom: from })
+  check('a line is for a style or a category, not both', both.status === 400, [both.status, both.body?.message])
+  const plainRate = await call('POST', '/masters/job-work-rates', { operationId: emb.id, jobWorkerId: plain.id, basis: 'PER_PIECE', rate: 4, effectiveFrom: from })
+  check('a rate for a supplier who is not a job worker is refused', plainRate.status === 400 && plainRate.body?.code === 'NOT_JOB_WORKER', [plainRate.status, plainRate.body?.code])
+
+  // ── The order ─────────────────────────────────────────────────────────────
+  console.log('\nJob work orders — R1 to R7')
+  const ORD = '/inventory/job-work/orders'
+  const line = (over: Record<string, unknown> = {}) => ({ inputItemId: fabric.itemId, plannedQty: 100, ...over })
+
+  const o1 = await call('POST', ORD, { jobWorkerId: A.supplier.id, operationId: emb.id, lines: [line()] })
+  const d1 = o1.body?.data
+  check('Save draft: a draft with its own JWO number', o1.status === 201 && d1?.status === 'DRAFT' && /^JWO-\d{4}-\d{4}$/.test(d1?.orderNumber ?? ''), [o1.status, o1.body?.message])
+  if (!d1) return
+  check("R2: the rate comes from the rate card (Unit A's line), with where it came from", d1.rate === 4.5 && d1.rateBasis === 'PER_PIECE' && d1.rateSource === 'Rate card: ZZTEST Embroidery · ZZTEST JW Unit A · ₹4.50 a piece', [d1.rate, d1.rateSource])
+  check('R4: the loss norm comes from the rate card, inspection from the process', d1.lossNormPct === 0.5 && d1.inspectionRequired === true, [d1.lossNormPct, d1.inspectionRequired])
+  const dueIn = d1.expectedBy ? new Date(d1.expectedBy).getTime() - Date.now() : 0
+  check("due back = today + the rate card's 7 days", Math.abs(dueIn - 7 * 86_400_000) < 3_600_000, d1.expectedBy)
+  check('R5: on the same item, what comes back is what goes out: 100 for 100', d1.mode === 'SAME_ITEM' && d1.lines?.[0]?.outputItem?.id === fabric.itemId && d1.lines?.[0]?.expectedOutputQty === 100, d1.lines?.[0])
+
+  const cardEdit = await call('PATCH', `/masters/job-work-rates/${aLine.body?.data?.id}`, { rate: 5 })
+  const d1Again = (await call('GET', `${ORD}/${d1.id}`)).body?.data
+  check('R2: editing the rate card later never changes an order already made', okay(cardEdit) && d1Again?.rate === 4.5, [cardEdit.status, cardEdit.body?.message, d1Again?.rate])
+  const o2 = await call('POST', ORD, { jobWorkerId: B.supplier.id, operationId: emb.id, lines: [line()] })
+  check('R2: Unit B has no line of its own, so it takes the line for any job worker', o2.status === 201 && o2.body?.data?.rate === 4 && o2.body?.data?.rateSource === 'Rate card: ZZTEST Embroidery · ₹4.00 a piece', [o2.status, o2.body?.data?.rate, o2.body?.data?.rateSource])
+  const notWorker = await call('POST', ORD, { jobWorkerId: plain.id, operationId: emb.id, lines: [line()] })
+  check('an order goes only to a job worker', notWorker.status === 400 && notWorker.body?.code === 'NOT_JOB_WORKER', [notWorker.status, notWorker.body?.code])
+  const o4 = await call('POST', ORD, { jobWorkerId: A.supplier.id, operationId: wash.id, lines: [line()] })
+  check('no rate anywhere: the order is made and flagged "set the rate before billing"', o4.status === 201 && o4.body?.data?.rate === null && o4.body?.data?.needsRate === true && /No rate was found/.test(o4.body?.message ?? ''), [o4.status, o4.body?.message])
+  check("…with the setting's 1% loss norm and no inspection, as its process says", o4.body?.data?.lossNormPct === 1 && o4.body?.data?.inspectionRequired === false, [o4.body?.data?.lossNormPct, o4.body?.data?.inspectionRequired])
+
+  const rel = await call('POST', `${ORD}/${d1.id}/release`, {})
+  check('R6: Release — draft → released', okay(rel) && rel.body?.data?.status === 'RELEASED' && !!rel.body?.data?.releasedAt, [rel.status, rel.body?.message])
+  const relAgain = await call('POST', `${ORD}/${d1.id}/release`, {})
+  check('…not twice', relAgain.status === 409 && relAgain.body?.code === 'NOT_DRAFT', [relAgain.status, relAgain.body?.code])
+  const editReleased = await call('PATCH', `${ORD}/${d1.id}`, { jobWorkerId: A.supplier.id, operationId: emb.id, lines: [line({ plannedQty: 90 })] })
+  check('a released order is amended, not edited as a draft', editReleased.status === 409 && editReleased.body?.code === 'NOT_DRAFT', [editReleased.status, editReleased.body?.code])
+
+  const up = await call('POST', `${ORD}/${d1.id}/amend`, { lines: [{ id: d1.lines[0].id, plannedQty: 120 }], expectedBy: '2027-01-15' })
+  check('R3: amended — the quantity goes up and the due date moves', okay(up) && up.body?.data?.lines?.[0]?.plannedQty === 120 && up.body?.data?.lines?.[0]?.expectedOutputQty === 120 && String(up.body?.data?.expectedBy).startsWith('2027-01-15'), [up.status, up.body?.message])
+  const down = await call('POST', `${ORD}/${d1.id}/amend`, { lines: [{ id: d1.lines[0].id, plannedQty: 80 }] })
+  check('R3: …and down, while nothing has gone out on it', okay(down) && down.body?.data?.lines?.[0]?.plannedQty === 80, [down.status, down.body?.message])
+  const fixedNorm = await call('POST', `${ORD}/${d1.id}/amend`, { lossNormPct: 2 })
+  check('R4: the loss norm is fixed once released', fixedNorm.status === 409 && fixedNorm.body?.code === 'FIXED_ON_RELEASE', [fixedNorm.status, fixedNorm.body?.code])
+  const draftNorm = await call('POST', `${ORD}/${o2.body?.data?.id}/amend`, { lossNormPct: 2, inspectionRequired: false })
+  check('R4: …and can be changed on a draft', okay(draftNorm) && draftNorm.body?.data?.lossNormPct === 2 && draftNorm.body?.data?.inspectionRequired === false, [draftNorm.status, draftNorm.body?.message])
+
+  const clerkRate = await clerkCall('POST', `${ORD}/${d1.id}/amend`, { rate: 5.25, rateReason: 'ZZTEST new agreement' })
+  check('R3: a clerk cannot change the rate', clerkRate.status === 403 && clerkRate.body?.code === 'RATE_NEEDS_APPROVAL', [clerkRate.status, clerkRate.body?.code])
+  const ownRate = await call('POST', `${ORD}/${d1.id}/amend`, { rate: 5.25, rateReason: 'ZZTEST new agreement' })
+  check('R3: nor the person who made the order, even one who may approve', ownRate.status === 403 && ownRate.body?.code === 'SAME_PERSON', [ownRate.status, ownRate.body?.code])
+  const noReason = await approverCall('POST', `${ORD}/${d1.id}/amend`, { rate: 5.25 })
+  check('R3: a rate change needs a reason', noReason.status === 400 && noReason.body?.code === 'REASON_REQUIRED', [noReason.status, noReason.body?.code])
+  const newRate = await approverCall('POST', `${ORD}/${d1.id}/amend`, { rate: 5.25, rateReason: 'ZZTEST new agreement' })
+  check(
+    'R3: someone else who may approve purchases changes it; the order says who, when, from what and why',
+    okay(newRate) && newRate.body?.data?.rate === 5.25 && /^Changed by ZZTEST JW Approver on .+: ₹5\.25 a piece \(was ₹4\.50 a piece\)\. ZZTEST new agreement$/.test(newRate.body?.data?.rateSource ?? ''),
+    [newRate.status, newRate.body?.message, newRate.body?.data?.rateSource],
+  )
+  const clerkSees = await clerkCall('GET', `${ORD}/${d1.id}`)
+  check('money: a clerk with no purchase access gets no rate (null, never zero)', okay(clerkSees) && clerkSees.body?.data?.rate === null && clerkSees.body?.data?.rateSource === null && clerkSees.body?.data?.needsRate === false, clerkSees.body?.data && [clerkSees.body.data.rate, clerkSees.body.data.rateSource])
+
+  const noWhy = await call('POST', `${ORD}/${d1.id}/cancel`, {})
+  check('R7: cancelling needs a reason', noWhy.status === 400, noWhy.status)
+  const cancel1 = await call('POST', `${ORD}/${d1.id}/cancel`, { reason: 'ZZTEST not needed after all' })
+  check('R7: a released order nothing has gone out on is cancelled, with its reason', okay(cancel1) && cancel1.body?.data?.status === 'CANCELLED' && cancel1.body?.data?.cancelReason === 'ZZTEST not needed after all', [cancel1.status, cancel1.body?.message])
+  const cancelTwice = await call('POST', `${ORD}/${d1.id}/cancel`, { reason: 'ZZTEST again' })
+  check('…not twice', cancelTwice.status === 409 && cancelTwice.body?.code === 'ALREADY_CANCELLED', [cancelTwice.status, cancelTwice.body?.code])
+  const amendCancelled = await call('POST', `${ORD}/${d1.id}/amend`, { expectedBy: '2027-02-01' })
+  check('…and a cancelled order is not amended', amendCancelled.status === 409 && amendCancelled.body?.code === 'NOT_AMENDABLE', [amendCancelled.status, amendCancelled.body?.code])
+  const releaseCancelled = await call('POST', `${ORD}/${d1.id}/release`, {})
+  check('…nor released', releaseCancelled.status === 409 && releaseCancelled.body?.code === 'NOT_DRAFT', [releaseCancelled.status, releaseCancelled.body?.code])
+  const cancelDraft = await call('POST', `${ORD}/${o2.body?.data?.id}/cancel`, { reason: 'ZZTEST draft not needed' })
+  check('R7: a draft is cancelled the same way', okay(cancelDraft) && cancelDraft.body?.data?.status === 'CANCELLED', [cancelDraft.status, cancelDraft.body?.message])
+  const audited = await prisma.auditLog.count({ where: { entityType: 'JobWorkOrder', entityId: d1.id } })
+  check('every change to the order is in the audit log (made, released, amended ×3, cancelled)', audited >= 6, audited)
+
+  const requestId = `zz-jwo-${stamp}-${Math.random().toString(36).slice(2, 10)}`
+  const quickBody = { jobWorkerId: A.supplier.id, operationId: emb.id, release: true, requestId, lines: [line({ plannedQty: 40 })] }
+  const quick = await call('POST', ORD, quickBody)
+  check("R1: Save and release makes the order and releases it in one step (Quick order's first half)", quick.status === 201 && quick.body?.data?.status === 'RELEASED' && quick.body?.data?.releasedBy != null, [quick.status, quick.body?.message])
+  const repeat = await call('POST', ORD, quickBody)
+  check('a double click saves it once: the same order back', repeat.status === 200 && repeat.body?.repeat === true && repeat.body?.data?.id === quick.body?.data?.id, [repeat.status, repeat.body?.repeat])
+  await call('POST', `${ORD}/${quick.body?.data?.id}/cancel`, { reason: 'ZZTEST tidy' })
+
+  // ── Converting: fabric in, something else back ──
+  const other = await prisma.item.findFirst({ where: { name: { startsWith: 'ZZTEST Pack Fabric' }, isActive: true, id: { not: fabric.itemId }, variants: { none: {} } }, select: { id: true } })
+  if (!other) throw new Error('A second ZZTEST Pack Fabric item is needed for the converting checks')
+  const noYield = await call('POST', ORD, { jobWorkerId: A.supplier.id, operationId: cut.id, lines: [line({ outputItemId: other.id })] })
+  check('R5: converting with no MO, the yield has to be typed', noYield.status === 400 && noYield.body?.code === 'NO_YIELD', [noYield.status, noYield.body?.code])
+  const typed = await call('POST', ORD, { jobWorkerId: A.supplier.id, operationId: cut.id, lines: [line({ outputItemId: other.id, yieldPerInput: 0.625 })] })
+  check('R5: typed — 100 in at 0.625 is 62.5 expected back', typed.status === 201 && typed.body?.data?.mode === 'CONVERTS' && typed.body?.data?.lines?.[0]?.expectedOutputQty === 62.5 && typed.body?.data?.lines?.[0]?.outputItem?.id === other.id, [typed.status, typed.body?.message])
+  if (typed.body?.data?.id) await call('POST', `${ORD}/${typed.body.data.id}/cancel`, { reason: 'ZZTEST tidy' })
+
+  // For the check's own ZZTEST customer's job-work MO: the yield from its BOM, their fabric only.
+  const own = await makeJobWorkMo(call)
+  // The fabric its BOM uses: the MO line's own BOM, else the style's approved one — as the order reads it.
+  const bomLines = { lines: { where: { componentItem: { type: 'RAW_MATERIAL', uom: { symbol: { in: ['mtr', 'm', 'MTR', 'Mtr'] } } }, effectiveQty: { gt: 0 } }, orderBy: { effectiveQty: 'desc' }, select: { componentItemId: true, effectiveQty: true } } } as const
+  const moLine = await prisma.mOLine.findFirst({ where: { moId: own.mo.id }, select: { styleId: true, color: true, bom: { select: bomLines } } })
+  const bom = moLine?.bom ?? (moLine ? await prisma.bOM.findFirst({ where: { styleId: moLine.styleId, status: 'APPROVED', OR: [{ color: moLine.color }, { colors: { has: moLine.color } }, { color: null }] }, select: bomLines }) : null)
+  const fabCot = bom?.lines?.[0] ? { id: bom.lines[0].componentItemId } : null
+  const perPiece = Number(bom?.lines?.[0]?.effectiveQty ?? 0)
+  if (fabCot && perPiece > 0) {
+    const fromBom = await call('POST', ORD, {
+      jobWorkerId: A.supplier.id,
+      operationId: cut.id,
+      moId: own.mo.id,
+      lines: [{ inputItemId: fabCot.id, ownership: 'CUSTOMER_OWNED', ownerCustomerId: own.customer.id, plannedQty: 32, outputItemId: other.id }],
+    })
+    const yieldWanted = Math.round((1 / perPiece) * 1e6) / 1e6
+    check(
+      `R5: for ${own.mo.moNumber}, the yield comes from its BOM (${perPiece} a piece → ${yieldWanted} pieces a unit)`,
+      fromBom.status === 201 && fromBom.body?.data?.lines?.[0]?.yieldPerInput === yieldWanted && fromBom.body?.data?.lines?.[0]?.expectedOutputQty === Math.round(32 * yieldWanted * 1000) / 1000 && fromBom.body?.data?.so?.soNumber,
+      [fromBom.status, fromBom.body?.message, fromBom.body?.data?.lines?.[0]],
+    )
+    const stranger = await prisma.customer.findFirst({ where: { id: { not: own.customer.id }, name: { startsWith: 'ZZTEST' } }, select: { id: true } })
+    if (stranger) {
+      const wrongOwner = await call('POST', ORD, {
+        jobWorkerId: A.supplier.id,
+        operationId: cut.id,
+        moId: own.mo.id,
+        lines: [{ inputItemId: fabCot.id, ownership: 'CUSTOMER_OWNED', ownerCustomerId: stranger.id, plannedQty: 32, outputItemId: other.id, yieldPerInput: 0.5 }],
+      })
+      check("another customer's material cannot go out for this customer's order", wrongOwner.status === 400 && wrongOwner.body?.code === 'WRONG_OWNER', [wrongOwner.status, wrongOwner.body?.code])
+    }
+    if (fromBom.body?.data?.id) await call('POST', `${ORD}/${fromBom.body.data.id}/cancel`, { reason: 'ZZTEST tidy' })
+  } else {
+    check(`the BOM behind ${own.mo.moNumber} names a fabric, for the BOM yield check`, false, { fabric: !!fabCot, perPiece })
+  }
+
+  // ── The floor's orders stay the floor's ──
+  console.log("\nThe floor's orders and Job Work Out's stay apart")
+  const floor = await prisma.jobWorkOrder.findFirst({ where: { source: 'FLOOR' }, select: { id: true, orderNumber: true } })
+  if (floor) {
+    const floorCancel = await call('POST', `${ORD}/${floor.id}/cancel`, { reason: 'ZZTEST should be refused' })
+    check('a floor order is not changed from Job Work Out', floorCancel.status === 409 && floorCancel.body?.code === 'NOT_STORE_ORDER', [floorCancel.status, floorCancel.body?.code])
+    const listed = await call('GET', `${ORD}?q=${encodeURIComponent(floor.orderNumber)}`)
+    const listedAll = await call('GET', `${ORD}?source=ALL&q=${encodeURIComponent(floor.orderNumber)}`)
+    check("the orders list is Job Work Out's by default; the floor's show with source=ALL", listed.body?.data?.length === 0 && listedAll.body?.data?.length === 1, [listed.body?.data?.length, listedAll.body?.data?.length])
+  }
+  const floorClose = await call('POST', `/production/job-work-orders/${o4.body?.data?.id}/close`, {})
+  check("the floor's own close refuses a Job Work Out order", floorClose.status === 409 && floorClose.body?.code === 'NOT_FLOOR', [floorClose.status, floorClose.body?.code])
+  if (o4.body?.data?.id) await call('POST', `${ORD}/${o4.body.data.id}/cancel`, { reason: 'ZZTEST tidy' })
+
+  // ── Reports list both kinds of job work ──
+  console.log('\nITC-04 and the Job Work Material report list store and floor job work side by side')
+  const floorSent = await prisma.processTransfer.findFirst({ where: { vendorId: { not: null }, cancelledAt: null }, orderBy: { dispatchDate: 'desc' }, select: { dispatchDate: true } })
+  if (!floorSent) {
+    check('the demo database has floor job work to report on', false)
+    return
+  }
+  // The financial year holding the latest floor challan: ITC-04 reads by period.
+  const d = new Date(floorSent.dispatchDate.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }))
+  const period = `${d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1}-FY`
+  const report = async (id: string, query: string, storeWord: string) => {
+    const r = await call('GET', `/reports/${id}/run?${query}`)
+    const rows: Array<{ source?: string; challanNumber?: string }> = r.body?.data?.rows ?? []
+    return { ok: okay(r), store: rows.filter((x) => x.source === storeWord).length, floor: rows.filter((x) => x.source === 'Production').length, rows }
+  }
+  const t4 = await report('itc04-sent', `period=${period}`, 'Store challan')
+  check(`ITC-04 Table 4 (${period}) lists store challans (${t4.store}) and floor job work (${t4.floor})`, t4.ok && t4.store > 0 && t4.floor > 0, { store: t4.store, floor: t4.floor })
+  const t5 = await report('itc04-received', `period=${period}`, 'Store challan')
+  check(`ITC-04 Table 5A (${period}) lists store receipts (${t5.store}) and floor returns (${t5.floor})`, t5.ok && t5.store > 0 && t5.floor > 0, { store: t5.store, floor: t5.floor })
+  const jwm = await report('job-work-pending', 'all=true', 'Store')
+  check(`the Job Work Material report lists store challans (${jwm.store}) and floor job work (${jwm.floor})`, jwm.ok && jwm.store > 0 && jwm.floor > 0, { store: jwm.store, floor: jwm.floor })
+  check(`…including this run's own challan ${ctx.firstChallan}`, jwm.rows.some((x) => x.challanNumber === ctx.firstChallan), ctx.firstChallan)
 }
 
 main()
