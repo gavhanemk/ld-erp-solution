@@ -1,6 +1,6 @@
 # 16 — Sticker tracking: Phase 0 design note
 
-**Status:** Phase 0 **approved on 11 Dec 2026** (#146), with the review's changes made in this revision: loss reasons per floor entry (§2.7, §4.4), custody before contractors are in the master (§5.1), sign-in phones in E.164 (§5.2), and the answers in §11. Phase 1 starts from `main` after this revision is merged. This note changes no schema, migration, seed or app code.
+**Status:** Phase 0 **approved on 11 Dec 2026** (#146), with the review's changes made in this revision: loss reasons per floor entry (§2.7, §4.4), custody before contractors are in the master (§5.1), sign-in phones in E.164 (§5.2), and the answers in §11. Phase 1 is built on `feat/sticker-tracking-phase-1` (§13); it is not on live. This note itself changes no schema, migration, seed or app code.
 **Spec:** [`docs/16a-sticker-tracking-prompt.md`](16a-sticker-tracking-prompt.md), the master build prompt, version 1, written against `3f8e091` and kept beside this note. Where this note departs from it, it says so and why.
 **Checked against:** `main` at `3f8e091` (#145, 11 Dec 2026). Main has not moved since the prompt was written.
 **Data:** a copy of live taken 11 Dec 2026 at 12:57 IST, restored into a local scratch database (§3.1). Nothing was run on live.
@@ -803,3 +803,92 @@ One branch and one PR per phase, `feat/sticker-tracking-phase-1` onwards, each f
 - both apps type-check.
 
 Each phase's migration goes on a fresh copy of live first, then on live with "APPROVED FOR LIVE", before its merge. Then work stops for review before the next phase.
+
+---
+
+## 13. Phase 1 as built (11 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-1`. Not on live: the migration, the backfill and the address setting wait for "APPROVED FOR LIVE" (§13.5).
+
+### 13.1 What is built
+
+- **The chain.** Table `trace_links` (§2.2), written by `services/sticker/traceLinks.service.ts` only. Links are written where children are made:
+
+  | Link | Where it is written | Undone when |
+  |---|---|---|
+  | Inward document → sticker | `createPackages` (GRN, CGRN, stock in, opening, job-work return, floor return) | — (a withdrawn sticker keeps its link and shows as withdrawn) |
+  | Sticker → piece cut from it | `createPackages` with a parent | — |
+  | Sticker → sticker it was merged into | `mergePackages` | — |
+  | Sticker → document it was issued on | `recordPackageMove`, every ISSUED move with a document number | — |
+  | Lay → bundle | `createCutting` | the cutting is cancelled |
+  | Bundle → garment | `generateGarments` | — |
+  | Garment, carton → delivery challan | the challan's dispatch | the challan is cancelled (garments only: cartons stay on it, as before) |
+
+- **One scan.** `services/sticker/resolve.ts` (pure) and `lookup.ts`. Routes under `/api/scan`:
+  - `GET /api/scan/:code`: what the code is, with one step back and one step on.
+  - `GET /api/scan/:code/lineage?dir=up|down`: every step, as deep as the preference "How far back and forward a sticker's history reaches" (default 12).
+  - `GET /api/scan/:code/story`: a bundle's or a lay's history from the floor ledger.
+- **The sticker page** `/s/[code]`: what it is, how much is left, where it is and since when, its order, where it came from and where it went, and its history. A signed-out person goes to sign-in and comes back to the same page.
+- **The scan page** opens any sticker. A store sticker keeps its card with its actions; anything else opens its sticker page.
+- **Track & trace** opens bundles (`?b=`) and lays (`?l=`), and its search finds them.
+- **QR links.** Package, carton and garment tracking stickers carry `<address>/s/<code>` once Settings → Company → Sticker link address is set.
+- **Scanner mode** in `Scanner.tsx` (Barcode plan gap 1), for every scan box.
+
+### 13.2 How each kind is guarded
+
+Every `/api/scan` request is signed in. What the code turns out to be decides the module needed (`view`), as the older scans do:
+
+| Kind | Module |
+|---|---|
+| Store sticker, garment, carton, shop barcode; Job Work In receipt, requisition, floor return, finished goods in, job-work challan or return, stock adjustment, opening stock | Inventory |
+| Bundle, lay, transfer card, manufacturing order | Production |
+| Goods receipt, purchase order | Purchase |
+| Delivery challan, sales order | Sales |
+
+In a history, an end the person may not open shows its kind and code only: no item, supplier, customer or quantity (`services/sticker/view.ts`). No answer carries money. A document's module comes from the link it is on.
+
+### 13.3 Where it departs from this note or the prompt
+
+1. **One migration, not two** (`20261211120000_sticker_trace_links`). Creating a new enum and using it in the same migration is allowed; only adding a value to an existing enum is not.
+2. **The sticker link address is a company column** (`company.stickerLinkAddress`), shown under Settings → Company → Sticker links. Preferences hold only yes/no, choices and numbers.
+   - It must be an https address with nothing after it; it is kept as its origin.
+   - Changing or clearing a saved one asks first (the server refuses with `CONFIRM_STICKER_LINK` until confirmed) and writes its own audit entry, `StickerLinkAddress`.
+   - Empty, QR codes carry the bare code. There is no fallback to `FRONTEND_URL` (R28).
+3. **History routes sit under `/api/scan`**, not `/api/trace/lineage`. The Track & trace routes all need Inventory, and a production user must be able to follow a bundle.
+4. **Retail and detail tags keep their short QR code.** They go to shops and shoppers, and a link would open the ERP's sign-in page; this matches the retail label decision. Bundle stickers get their QR in Phase 3 (§8.8). Outward document labels are unchanged.
+5. **A sticker → document link for every issue on a document** (§3.3, "added"). A sticker's story now carries on past the issue (G7).
+6. **A bug fixed in the older code cleaners.** `normaliseCode`, `normaliseGarmentCode` and `cartonCodeCandidates` cut any text with a slash down to its last part. So a lay number, `CUT/2627-0001/01`, read as `01` and opened PK-0001 in the store scan. Now only a link is cut down (`linkTail`), and carton codes read from a phone link too.
+7. **The roll → lay link** is written by `tools/check-sticker-tracking.ts` in its own rolled-back chain, to prove the walk. Phase 2's lays write it for real.
+8. **Scanner mode's timing** (keys under 60 ms apart, at least 3 characters) is in `Scanner.tsx`. It tells a scanner from a person; it is not a business threshold.
+
+### 13.4 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-sticker-resolve.ts` | 43 passed |
+| `tools/check-sticker-tracking.ts`, demo (chain made and rolled back) | 44 passed, 0 skipped |
+| `tools/check-sticker-tracking.ts`, copy of live | 40 passed, 0 skipped |
+| `e2e/api/sticker-scan-test.mjs`: who opens what, locked history ends, address rules | 36 passed |
+| `e2e/browser/sticker-pages.mjs`: dark and light, 360 px and desktop, the four states, scan box, scanner mode, Track & trace, address field, sign-in back to the sticker | 26 passed |
+| `check-production-floor`, `check-packet-fifo`, `check-fg-cartons`, `check-garment-tag-transfers` | all pass |
+| Both apps type-check | yes |
+
+On the shared demo database, other sessions' APIs run code from before this build. The stickers they make have no links until the backfill runs again: 16 stickers, 17 links on 11 Dec. `check-sticker-tracking` reports those as "not written". That is the check doing its job. Re-running the backfill, which only fills gaps, put them right. On live, every path that makes a sticker is this build's.
+
+The prompt's Phase 1 acceptance:
+
+- **S6:** a garment's history walks up through its bundle and lay to the roll and its receipt, and the roll's walks down to every garment.
+- **S9:** old six-digit codes, bare numbers, typed codes, phone links, supplier barcodes and roll keys all open the same sticker.
+- **Every existing sticker kind opens from one scan box:** store sticker, garment, carton, bundle, lay, shop barcode, document.
+- **The backfill:** no link disagrees with a typed field.
+
+### 13.5 On live, after "APPROVED FOR LIVE"
+
+1. Back up live with `tools/backup-db.ts`.
+2. Run `prisma migrate status`: one migration is pending, `20261211120000_sticker_trace_links`.
+3. Run `prisma migrate deploy`.
+4. Run `tools/backfill-trace-links.ts` as a dry run. Expect about 532 links (393 GRN, 139 CGRN) plus whatever has come in since.
+5. Run it again with `--apply`.
+6. Run `tools/check-sticker-tracking.ts`. On live, its rolled-back chain refuses to run (live is not on this machine); the on-file checks run read-only.
+7. Merge the PR.
+8. An administrator enters `https://cotton.linkdprints.com` under Settings → Company → Sticker links. New stickers printed after that carry the link; the domain must be serving the ERP by then.
