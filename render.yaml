@@ -40,9 +40,19 @@ services:
     # found". prisma and typescript are build tools and belong in
     # devDependencies; they simply have to be present while building. The
     # server itself still starts under production.
+    #
+    # The migration guard (11 Dec 2026), right after the Prisma client is made:
+    # tools/check-migrations-applied.ts reads the live database's
+    # _prisma_migrations and stops the build when a migration in the repository
+    # is not applied. Twice that afternoon a branch was merged before its
+    # migration and the live screens failed on missing columns. A failed build
+    # is never deployed: Render keeps the version that is running. Apply the
+    # migration (with APPROVED FOR LIVE), then redeploy. It only reads, and
+    # prints migration names, never the database address.
     buildCommand: >-
       NODE_ENV=development npx --yes pnpm@9 install --no-frozen-lockfile &&
       npx --yes pnpm@9 --filter @ld-erp/database generate &&
+      npx --yes pnpm@9 --filter api exec tsx ../../tools/check-migrations-applied.ts &&
       npx --yes pnpm@9 --filter api build
     startCommand: node apps/api/dist/apps/api/src/index.js
 
