@@ -6558,9 +6558,10 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
     // value does not move because cloth was cut. Damaged pieces take their
     // share of that value with them — it is what the job worker is charged
     // for — rather than loading it onto the good ones. Process loss within
-    // the norm is absorbed into the good pieces; unworked input went back as
-    // itself above (R25).
-    const carriedValue = round2((consumed - unworked) * out.unitRate)
+    // the norm is absorbed into the good pieces; loss above it (excess loss,
+    // for the job worker's bill) takes its own value out, as damaged pieces do;
+    // unworked input went back as itself above (R25).
+    const carriedValue = round2((consumed - unworked - Number(line.excessLossQty)) * out.unitRate)
     const each = theirs ? 0 : round2(carriedValue / (received + rejected + damaged))
     // What one piece that came back is worth, frozen on the line: the debit note
     // for a damaged one charges this, not the metre rate of the cloth (R25, D1).

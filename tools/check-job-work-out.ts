@@ -982,6 +982,9 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const panel = await itemNamed('ZZTEST Front Panel', rawCat.id, pcs.id)
   const cloth = await itemNamed('ZZTEST Cutting Fabric', fabricCat.id, mtr.id)
   const cutSet = await itemNamed('ZZTEST Cut Set', rawCat.id, pcs.id)
+  // The loss check's own item: a loss puts the value of what was lost on what came back (R25),
+  // which would move the front panel's average rate that S1 sends at.
+  const washPanel = await itemNamed('ZZTEST Wash Panel', rawCat.id, pcs.id)
   const countUp = async (itemId: string, need: number, rate: number) => {
     const have = await bal(itemId, store, 'A')
     if (have >= need) return
@@ -990,6 +993,7 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   }
   await countUp(panel, 700, 38)
   await countUp(cloth, 1100, 180)
+  await countUp(washPanel, 100, 38)
   const emb = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWEMB' } })
   const cut = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWCUT' } })
   const wash = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWWSH' } })
@@ -1054,7 +1058,11 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const ret1 = r1.body.data.receipts[0].id as string
   const line1 = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: ret1 } })
   check('it waits for inspection: 590 in the hold as grade Q, not usable', (await bal(panel, store, 'Q')) - qBefore === 590 && line1.inspectionStatus === 'TO_INSPECT', { q: (await bal(panel, store, 'Q')) - qBefore, status: line1.inspectionStatus })
-  check('R25: its value per piece is frozen at ₹38.00', Number(line1.valuePerUnit) === 38, line1.valuePerUnit)
+  // The rate the 590 left the unit's floor at (the running average there): nothing lost, so each piece carries it.
+  const usedAt = async (returnId: string) =>
+    Number((await prisma.stockLedger.findFirstOrThrow({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: returnId, warehouseId: A.store.id, outQty: { gt: 0 } }, select: { unitRate: true } })).unitRate)
+  const sentAt = round2(await usedAt(ret1))
+  check(`R25: its value per piece is frozen at what was used for it (₹${sentAt})`, sentAt > 0 && Number(line1.valuePerUnit) === sentAt, [line1.valuePerUnit, sentAt])
   check('10 are still out on the order line', (await pendingOf(ol1))?.pending === 10, (await pendingOf(ol1))?.pending)
   check('the message says it waits to be inspected', /inspected/.test(r1.body?.message ?? ''), r1.body?.message)
 
@@ -1141,7 +1149,7 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
     q: qMid - (await bal(panel, store, 'Q')),
   })
   const damagedRow = await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q1.body.data.id, itemId: panel, outQty: { gt: 0 }, transactionType: 'ADJUSTMENT' } })
-  check('the 2 damaged leave stock at their value, ₹38.00 each', damagedRow != null && Number(damagedRow.outQty) === 2 && Number(damagedRow.unitRate) === 38, damagedRow && { qty: damagedRow.outQty, rate: damagedRow.unitRate })
+  check(`the 2 damaged leave stock at their value, ₹${sentAt} each`, damagedRow != null && Number(damagedRow.outQty) === 2 && Number(damagedRow.unitRate) === sentAt, damagedRow && { qty: damagedRow.outQty, rate: damagedRow.unitRate })
   check('the receipt line is inspected', (await prisma.jobWorkReturnLine.findUniqueOrThrow({ where: { id: line1.id } })).inspectionStatus === 'INSPECTED')
   const e23 = await call('PATCH', `${JW}/returns/${ret1}/cancel`, { reason: 'ZZTEST should be refused' })
   check('E23: a receipt that has been inspected cannot be cancelled', e23.status === 409 && e23.body?.code === 'INSPECTED', [e23.status, e23.body?.code])
@@ -1292,15 +1300,20 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
 
   // ── Excess loss: above the order's allowed loss % (the process's own), in what went out ──
   console.log('\nExcess loss: above the allowed process loss, for Phase 4; within it, ITC-04 loss')
-  const o8 = await order({ operationId: wash.id, lossNormPct: 1, lines: [{ inputItemId: panel, plannedQty: 100 }] })
-  await send(o8.id, panel, 100)
+  const o8 = await order({ operationId: wash.id, lossNormPct: 1, lines: [{ inputItemId: washPanel, plannedQty: 100 }] })
+  await send(o8.id, washPanel, 100)
   const r8 = await receive([{ orderLineId: o8.lines[0].id, receivedQty: 95, processLossQty: 5, warehouseId: store }])
   const line8 = okay(r8) ? await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: r8.body.data.receipts[0].id } }) : null
   check(
     '95 back and 5 lost of 100 at 1% allowed: 1 within, 4 marked excess loss, and the receipt says so',
-    line8 != null && Number(line8.wastedQty) === 5 && Number(line8.excessLossQty) === 4 && /Excess loss on ZZTEST Front Panel .*: 4 above the 1% allowed \(1\)/.test(r8.body?.message ?? ''),
+    line8 != null && Number(line8.wastedQty) === 5 && Number(line8.excessLossQty) === 4 && /Excess loss on ZZTEST Wash Panel .*: 4 above the 1% allowed \(1\)/.test(r8.body?.message ?? ''),
     [r8.status, r8.body?.message, line8 && { wasted: line8.wastedQty, excess: line8.excessLossQty }],
   )
+  if (line8) {
+    const rate8 = await usedAt(line8.returnId)
+    const each8 = round2(round2(96 * rate8) / 95)
+    check(`…each of the 95 carries the 1 lost within the allowance, not the 4 excess: 96 × ₹${round2(rate8)} ÷ 95 = ₹${each8}`, Number(line8.valuePerUnit) === each8, [line8.valuePerUnit, each8])
+  }
   const itc = await prisma.$transaction((tx) => itc04Received.run({ prisma, tx, params: {}, rowCap: 1_000_000 }), { timeout: 120_000 })
   const itcRow = (itc.rows as any[]).find((r) => r.ourReceipt === r8.body?.data?.receipts?.[0]?.returnNumber)
   check('ITC-04 Table 5A shows only the 1 within the allowance as loss, and names the 4 excess to check', itcRow?.lossQty === 1 && /Excess loss 4 pcs/.test(itcRow?.check ?? ''), itcRow && { loss: itcRow.lossQty, check: itcRow.check })
