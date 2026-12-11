@@ -167,7 +167,11 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
     if (l.challanLineId && !challanLines.length) throw new AppError(`That challan line is not out on ${ol.order.orderNumber}.`, 400, 'NOT_ON_ORDER')
     read.push({ l, ol, challanLines })
   }
-  // One receipt at a time against a challan (E27): every challan this receipt touches, locked in one order.
+  // One receipt at a time against what is out (E27): every challan line this receipt may settle is
+  // locked in id order, then their challans in id order, so two receipts settling across the same
+  // challans queue rather than deadlock, and each counts what is still out after the other.
+  const lineIds = [...new Set(read.flatMap((r) => r.challanLines.map((c) => c.id)))].sort()
+  if (lineIds.length) await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challan_lines WHERE id = ANY(${lineIds}::text[]) ORDER BY id FOR UPDATE`
   for (const id of [...new Set(read.flatMap((r) => r.challanLines.map((c) => c.challanId)))].sort()) {
     await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challans WHERE id = ${id} FOR UPDATE`
   }
