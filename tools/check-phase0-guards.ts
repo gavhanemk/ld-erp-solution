@@ -18,6 +18,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { prisma } from '../packages/database/src/index'
+import { zztestJobWorker } from './zztest-job-worker'
 
 const API = (process.env.E2E_API || 'http://localhost:5105/api').replace(/\/+$/, '')
 let pass = 0
@@ -152,17 +153,25 @@ async function main() {
     check('count: one document only', sameNumber === 1, sameNumber)
 
     // ── 5. A job-work challan sent twice goes out once ──
-    const worker = await prisma.supplier.findFirst({ where: { isActive: true }, select: { id: true } })
-    if (worker) {
+    // Since Job Work Out Phase 2 a challan goes on an order (a Quick order here, for a
+    // process from the master) to the job worker's own store: ZZTEST JW Unit A's.
+    const unit = await zztestJobWorker(call)
+    {
       const j1 = rid()
-      const jBody = { requestId: j1, jobWorkerId: worker.id, process: 'ZZTEST phase 0 stitching', fromWarehouseId: a, toWarehouseId: b, notes: 'ZZTEST phase 0', lines: [{ itemId, qty: 1, declaredUnitValue: 10 }] }
+      const jBody = { requestId: j1, jobWorkerId: unit.jobWorkerId, operationId: unit.operationId, fromWarehouseId: a, toWarehouseId: unit.storeId, notes: 'ZZTEST phase 0', lines: [{ itemId, qty: 1, declaredUnitValue: 10 }] }
       // Since #92 a challan needs a value; this stock carries none, so one is typed (the challan then waits for a manager).
       const jw1 = await call('POST', '/inventory/job-work', jBody)
       const jw2 = await call('POST', '/inventory/job-work', jBody)
       check('job-work challan: the repeat gets the same challan back', jw1.status === 201 && jw2.status === 200 && jw2.body?.repeat === true && jw2.body?.data?.id === jw1.body?.data?.id, [jw1.status, jw1.body?.message, jw2.status])
-      if (okay(jw1)) cleanups.push(() => call('PATCH', `/inventory/job-work/${jw1.body.data.id}/cancel`, { reason: 'ZZTEST phase 0 clean-up' }))
-    } else {
-      check('job-work challan: a supplier to send to', false, 'no active supplier on the demo database')
+      const quickOrders = okay(jw1) ? await prisma.jobWorkOrder.count({ where: { challans: { some: { id: jw1.body.data.id } } } }) : -1
+      check('job-work challan: and one Quick order made with it', quickOrders === 1, quickOrders)
+      if (okay(jw1)) {
+        // The challan first, then its Quick order, which has nothing out on it once the challan is cancelled.
+        cleanups.push(async () => {
+          await call('PATCH', `/inventory/job-work/${jw1.body.data.id}/cancel`, { reason: 'ZZTEST phase 0 clean-up' })
+          if (jw1.body.data.order?.id) await call('POST', `/inventory/job-work/orders/${jw1.body.data.order.id}/cancel`, { reason: 'ZZTEST phase 0 clean-up' })
+        })
+      }
     }
 
     // ── 6. An FG receipt sent twice comes in once ──

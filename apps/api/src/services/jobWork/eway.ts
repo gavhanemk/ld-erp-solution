@@ -13,6 +13,12 @@ import { isFabricCategory, isThreadCategory } from '../../lib/fabric'
  *     further. Missing within the state is a warning only, unless the setting
  *     says to stop, until the CA confirms the rules.
  *
+ * Which goods count (docs/15 §9, for the CA): an item filed under a category
+ * (or the one above it) named for hank, yarn, thread or fabric, or a finished
+ * garment (a finished good). Cut panels and other semi-finished goods take the
+ * stricter rule — they need an e-way bill above the limit — until the CA says
+ * they count as garments (owner, 11 Dec 2026).
+ *
  * `eWayRule` is the rule alone, with no database, so it can be checked case by
  * case (E16–E18); `eWayFor` gathers what it needs.
  */
@@ -57,7 +63,7 @@ export function eWayRule(i: EWayInput): EWayResult {
     return {
       required: false,
       blocks: false,
-      reason: `Not needed: job work in yarn, fabric or garments within ${i.exemptKm} km (${i.distanceKm} km), value ${rupees(i.value)}`,
+      reason: `Not needed: job work in hank, yarn, fabric or garments within ${i.exemptKm} km (${i.distanceKm} km), value ${rupees(i.value)}`,
     }
   }
   if (unknown) {
@@ -83,14 +89,17 @@ const stateOf = (code: string | null | undefined, gstin: string | null | undefin
   return /^\d{2}/.test(g) ? g.slice(0, 2) : null
 }
 
-/** Hank, yarn, fabric or garments: a finished or semi-finished garment, or filed under fabric, yarn or thread. */
+/** Hank, yarn, fabric or garments: a finished garment, or filed under hank, yarn, thread or fabric. Never cut panels (semi-finished). */
 async function textileItems(tx: Tx, itemIds: string[]) {
   const items = await tx.item.findMany({
     where: { id: { in: itemIds } },
     select: { type: true, category: { select: { name: true, parent: { select: { name: true } } } } },
   })
   const yarn = (c: { name: string; parent?: { name: string } | null } | null) => !!c && /yarn|hank/i.test(`${c.name} ${c.parent?.name ?? ''}`)
-  return items.length > 0 && items.every((it) => it.type === 'FINISHED_GOOD' || it.type === 'SEMI_FINISHED' || isFabricCategory(it.category) || isThreadCategory(it.category) || yarn(it.category))
+  return (
+    items.length > 0 &&
+    items.every((it) => it.type !== 'SEMI_FINISHED' && (it.type === 'FINISHED_GOOD' || isFabricCategory(it.category) || isThreadCategory(it.category) || yarn(it.category)))
+  )
 }
 
 export async function eWayFor(tx: Tx, q: { jobWorkerId: string; toWarehouseId: string | null; value: number; itemIds: string[] }): Promise<EWayResult> {

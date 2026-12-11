@@ -316,7 +316,7 @@ async function main() {
   })
 
   await phaseOne({ call, approverCall, clerkCall, A, B, fabric, firstChallan: c1.body.data.challanNumber as string })
-  await phaseTwo({ call, approverCall, A, B, fabric })
+  await phaseTwo({ call, approverCall, clerkCall, A, B, fabric })
 }
 
 type Call = ReturnType<typeof caller>
@@ -658,8 +658,8 @@ async function phaseOne(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
  * tool or die has no GST deadline (R11); the challan print names its order and
  * the e-way bill line (R49).
  */
-async function phaseTwo(ctx: { call: Call; approverCall: Call; A: Unit; B: Unit; fabric: { itemId: string; warehouseId: string } }) {
-  const { call, approverCall, A, B, fabric } = ctx
+async function phaseTwo(ctx: { call: Call; approverCall: Call; clerkCall: Call; A: Unit; B: Unit; fabric: { itemId: string; warehouseId: string } }) {
+  const { call, approverCall, clerkCall, A, B, fabric } = ctx
   const ORD = '/inventory/job-work/orders'
   const JW = '/inventory/job-work'
   const company = await prisma.company.findFirstOrThrow()
@@ -790,12 +790,38 @@ async function phaseTwo(ctx: { call: Call; approverCall: Call; A: Unit; B: Unit;
   const small = eWayRule({ ...base, value: 62400 })
   check('within the state at ₹62,400 — not needed, and says why', !small.required && small.reason === 'Not needed: within the state, value ₹62,400, not above ₹1,00,000', small.reason)
   check('a unit with no distance counts as beyond 50 km', eWayRule({ ...base, value: 250000 }).required)
-  check('trims (not yarn, fabric or garments) get no exemption', eWayRule({ ...base, value: 250000, distanceKm: 12, allTextile: false }).required)
+  check('trims (not hank, yarn, fabric or garments) get no exemption', eWayRule({ ...base, value: 250000, distanceKm: 12, allTextile: false }).required)
   check("the job worker's state unknown — counted as needed, never exempt", eWayRule({ ...base, theirState: null, value: 1000, distanceKm: 5 }).required)
 
   const preview = (await call('GET', `${JW}/e-way-check?jobWorkerId=${B.supplier.id}&toWarehouseId=${B.store.id}&value=250000&itemIds=${fabric.itemId}`)).body?.data
   const fabricCat = await prisma.item.findUniqueOrThrow({ where: { id: fabric.itemId }, select: { category: { select: { name: true, parent: { select: { name: true } } } } } })
   check(`the Send out box for Unit B (12 km), ₹2,50,000 of ${fabricCat.category?.name ?? 'fabric'}: not needed`, preview && preview.required === false, preview)
+
+  // Which goods the 50 km exemption covers: hank, yarn, thread or fabric by category, and finished garments.
+  // Cut panels (semi-finished) take the stricter rule until the CA says otherwise (docs/15 §9).
+  const boxFor = async (itemId: string) => (await call('GET', `${JW}/e-way-check?jobWorkerId=${B.supplier.id}&toWarehouseId=${B.store.id}&value=250000&itemIds=${itemId}`)).body?.data
+  const notVhagar = { NOT: { name: { contains: 'VHAGAR', mode: 'insensitive' as const } } }
+  // Hank: a ZZTEST item under a category named for it, made once through the API.
+  let hankCat = await prisma.itemCategory.findFirst({ where: { name: 'ZZTEST Hank Yarn' }, select: { id: true } })
+  const rawMain = await prisma.itemCategory.findFirst({ where: { parentId: null, itemGroup: 'RAW_MATERIALS', isActive: true }, select: { id: true } })
+  if (!hankCat && rawMain) hankCat = (await call('POST', '/masters/item-categories', { name: 'ZZTEST Hank Yarn', parentId: rawMain.id })).body?.data ?? null
+  const kg = await prisma.uOM.findFirst({ where: { symbol: { in: ['kg', 'KG', 'Kg'] } }, select: { id: true } })
+  let hank = await prisma.item.findFirst({ where: { name: 'ZZTEST Cotton Hank' }, select: { id: true, name: true } })
+  if (!hank && hankCat && kg) hank = (await call('POST', '/masters/items', { name: 'ZZTEST Cotton Hank', categoryId: hankCat.id, uomId: kg.id })).body?.data ?? null
+  if (hank) {
+    const y = await boxFor(hank.id)
+    check('hank (ZZTEST Cotton Hank, filed under "ZZTEST Hank Yarn"), 12 km, ₹2,50,000: not needed', y?.required === false && /hank, yarn, fabric or garments/.test(y?.reason ?? ''), y)
+  } else check('a ZZTEST hank item to try the exemption on', false, { hankCat, kg })
+  const garment = await prisma.item.findFirst({ where: { type: 'FINISHED_GOOD', isActive: true, ...notVhagar }, select: { id: true, name: true } })
+  if (garment) {
+    const g = await boxFor(garment.id)
+    check(`a finished garment (${garment.name}), 12 km, ₹2,50,000: not needed`, g?.required === false, g)
+  }
+  const panel = await prisma.item.findFirst({ where: { type: 'SEMI_FINISHED', isActive: true, ...notVhagar }, select: { id: true, name: true } })
+  if (panel) {
+    const c = await boxFor(panel.id)
+    check(`cut panels (${panel.name}), 12 km, ₹2,50,000: needed — the stricter rule until the CA says otherwise`, c?.required === true, c)
+  } else console.log('SKIP  no semi-finished item on the demo (not counted)')
 
   const dStore = await prisma.warehouse.findFirstOrThrow({ where: { jobWorkerId: D.id, kind: 'JOB_WORK', isActive: true } })
   const toD = await out({ jobWorkerId: D.id, operationId: emb.id, lines: line(2) })
@@ -845,6 +871,34 @@ async function phaseTwo(ctx: { call: Call; approverCall: Call; A: Unit; B: Unit;
     check(`our own stickered rolls are offered for picking, oldest first (${r.length})`, r.length >= 2 && times.every((t: number, i: number) => i === 0 || times[i - 1] <= t), r.slice(0, 3))
   } else {
     console.log('SKIP  no stickered stock of ours on the demo to list (not counted)')
+  }
+
+  // Our ZZTEST fabric by the roll (§8.1 decision 7): picked oldest first, whole rolls keep their
+  // stickers; a newer roll ahead of older ones needs a reason and the store manager.
+  console.log('\nOur own rolls on a challan, oldest first')
+  const ours = (await call('GET', `${JW}/rolls?warehouseId=${fabric.warehouseId}&itemId=${fabric.itemId}&ownership=OWNED`)).body?.data?.rolls ?? []
+  const oldest = ours[0]
+  const newer = ours.find((r: any) => oldest && r.receipt !== oldest.receipt)
+  if (!oldest || !newer) {
+    console.log('SKIP  the ZZTEST fabric has no stickered rolls of two receipts on the demo (not counted)')
+  } else {
+    const rollOut = await out({ jobWorkerId: A.supplier.id, operationId: emb.id, lines: line(oldest.qty, { rolls: [{ packageId: oldest.id, qty: oldest.qty }] }) })
+    const moved = await prisma.stockPackage.findUnique({ where: { id: oldest.id }, select: { warehouseId: true, status: true } })
+    const onChallan = okay(rollOut) ? await prisma.jobWorkChallanRoll.findFirst({ where: { line: { challanId: rollOut.body.data.id } }, select: { packageId: true } }) : null
+    check(`our oldest roll ${oldest.barcode} goes out whole, its sticker with it to Unit A's store`, okay(rollOut) && moved?.warehouseId === A.store.id && onChallan?.packageId === oldest.id, [rollOut.status, rollOut.body?.message, moved])
+    if (okay(rollOut)) {
+      await cancelChallan(rollOut.body.data.id)
+      const back = await prisma.stockPackage.findUnique({ where: { id: oldest.id }, select: { warehouseId: true } })
+      check('…and cancelled, it comes back to the store as itself', back?.warehouseId === fabric.warehouseId, back)
+    }
+    const skipBody = { jobWorkerId: A.supplier.id, operationId: emb.id, lines: line(newer.qty, { rolls: [{ packageId: newer.id, qty: newer.qty }] }) }
+    const noReason = await out(skipBody)
+    check(`a newer roll (${newer.barcode}) ahead of the older ones is refused, naming the older roll`, noReason.status === 409 && noReason.body?.code === 'FIFO_OLDER' && (noReason.body?.message ?? '').includes('first'), [noReason.status, noReason.body?.code, noReason.body?.message])
+    const clerkSkip = await clerkCall('POST', JW, { fromWarehouseId: fabric.warehouseId, fifoReason: 'ZZTEST matching shade lot for cutting', ...skipBody })
+    check('…a clerk with a reason still cannot: only the store manager may', clerkSkip.status === 403 && clerkSkip.body?.code === 'FIFO_NEEDS_MANAGER', [clerkSkip.status, clerkSkip.body?.code])
+    const managerSkip = await out({ ...skipBody, fifoReason: 'ZZTEST matching shade lot for cutting' })
+    check('…the store manager can, with the reason (a shade lot for cutting)', okay(managerSkip) && managerSkip.body?.data?.status === 'SENT', [managerSkip.status, managerSkip.body?.message])
+    if (okay(managerSkip)) await cancelChallan(managerSkip.body.data.id)
   }
 
   // ── R11: a tool or die has no deadline ──

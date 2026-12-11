@@ -109,8 +109,9 @@ the floor joins (Phase 5), after that deploy.
 
 ### What you have to do
 - `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
-- On live: after Phase 1's migrations, re-count live job work right before applying,
-  and apply before the branch is merged.
+- On live: one window for the direct-MO, Phase 1 and Phase 2 migrations together, in
+  that order, after all three PRs are approved, with a single re-count of live job work
+  right before (owner, 11 Dec 2026).
 - At the deploy: run data step 2 (`tools/job-work-backfill.ts`, read-only first, then
   `--apply --confirm-db=<live db>` with the owner's OK). It gives every open challan
   from before a Legacy order. Free-text processes that match no process in Masters →

@@ -156,6 +156,7 @@ A customer's job-work garment goes in at ₹0. The rate is written on the receip
 - Each phase's migration goes on a fresh copy of live first and then, with your OK, on live **before** its PR is merged, as we do now. Each gets an entry in `MIGRATION-NOTES.md`.
 - **Right before each migration, re-count live job work** (orders, challans, receipts, close-by-hand receipts, unit stores), read-only, and report the counts.
 - **Order on live (owner, 11 Dec 2026):** first `20261211120000_mo_is_job_work` (branch `feat/direct-mo-job-work`, once its PR is approved); then Job Work Out's migrations below, with a re-count of live job work right before them.
+- **One deploy window (owner, 11 Dec 2026, later):** the direct-MO, Phase 1 and Phase 2 migrations go on live together, in that order, in one window after all three PRs are approved, with a single re-count of live job work right before. Data step 2 runs in the same window, after the Phase 2 migration.
 - **The old code must keep working between the migration and the merge.** Every change below passes that test: new columns are nullable or have defaults, and the columns that drop `NOT NULL` are always filled by the old code.
 
 ### 5.2 Migrations by phase
@@ -821,7 +822,7 @@ Added after the first commit (11 Dec 2026):
 
 ## 9. Questions for you before the phases that need them
 
-**All three were answered on 11 Dec 2026; the answers are in §8.1 (decisions 1, 2 and 3).** The questions are kept below as they were asked.
+**A, B and C were answered on 11 Dec 2026; the answers are in §8.1 (decisions 1, 2 and 3). D, for the CA, is open.** The questions are kept below as they were asked.
 
 You asked me to ask rather than guess on money, GST and stock. These three were open.
 
@@ -843,6 +844,23 @@ The brand on each bill line comes from the order's MO or SO through the line's c
 The demo will use ₹1,00,000 and "textile job work within 50 km exempt" for Maharashtra, as the spec says.
 
 - **My default for live:** ₹50,000 with no exemption until your CA confirms the Maharashtra values. That is the stricter choice: it may ask for an e-way bill that wasn't needed, but never lets a challan go without one that was.
+
+**D. For the CA: which goods the 50 km job work exemption covers (added 11 Dec 2026; open).**
+Within Maharashtra, the e-way bill is not needed for job work in hank, yarn, fabric and garments to a unit within 50 km. How the ERP matches an item today (`services/jobWork/eway.ts`):
+
+- **Hank, yarn:** filed under a category, or a category under one, whose name says "hank" or "yarn".
+- **Thread:** filed under a Thread category. Sewing thread is counted as yarn.
+- **Fabric:** filed under a Fabric category.
+- **Garments:** a finished good.
+- **Cut panels and other semi-finished goods: not covered.** They need an e-way bill above ₹1,00,000, the stricter rule, until the CA says they count as garments (owner, 11 Dec 2026).
+- A challan with any other item on it (trims, buttons, labels) gets no exemption.
+
+Questions for the CA:
+1. Do cut panels (and printed or embroidered panels) count as "garments" for this exemption?
+2. Is sewing thread "yarn" here?
+3. Is the ₹1,00,000 limit for intra-state movement within Maharashtra right for job work challans?
+
+Until then, within the state a missing e-way bill is a warning, not a stop (the setting "Stop Send out within the state without an e-way bill" is off).
 
 **Defaults I've taken that you may want to overrule:**
 
@@ -975,11 +993,12 @@ Branch `feat/jwo-2-send-out`, on top of Phase 1. Migration `20261212100000_job_w
 - **On an order:** released or in progress, a store order, the same job worker (`WRONG_JOB_WORKER`) and the same MO or sales order (`WRONG_ORDER`). Each line matches an order line by item, size and owner (`NOT_ON_ORDER`, `LINE_MISMATCH`). A draft is refused (`ORDER_NOT_RELEASED`); a finished or cancelled order too (`ORDER_NOT_OPEN`).
 - **More than planned (R9):** within the allowance (setting, default 0%) it goes; beyond it the challan waits for a manager, its note saying by how much. Sent = every challan line on the order not cancelled, waiting ones included.
 - **Only to the job worker's own store (R8):** a store of kind Job work tied to them. Another unit's store or an ordinary one is refused (`WRONG_UNIT_STORE`, naming theirs); with no store, `NO_UNIT_STORE` says to create it. Left out, theirs is used.
-- **The e-way bill check (R12, D6)** is worked out at save and frozen on the challan (`eWayRequired`, `eWayReason`). To another state: needed at any value, Send out refused without the number (`EWAY_REQUIRED`). Within the state: needed above the limit (₹1,00,000), unless every item is yarn, fabric or garments and the unit is within 50 km; a unit with no distance counts as further; a job worker with no state set counts as needed. Missing within the state is a warning in the save message, unless "Stop Send out within the state" is on. A number is 12 digits (`EWAY_NO_BAD`).
+- **The e-way bill check (R12, D6)** is worked out at save and frozen on the challan (`eWayRequired`, `eWayReason`). To another state: needed at any value, Send out refused without the number (`EWAY_REQUIRED`). Within the state: needed above the limit (₹1,00,000), unless every item is hank, yarn, fabric or garments (cut panels are not, until the CA says so — §9 D) and the unit is within 50 km; a unit with no distance counts as further; a job worker with no state set counts as needed. Missing within the state is a warning in the save message, unless "Stop Send out within the state" is on. A number is 12 digits (`EWAY_NO_BAD`).
 - **The order follows its challans:** released → in progress when the first goods leave; back to released when its only challans out are cancelled. An order cannot be cut below what is on its challans (`BELOW_SENT`), nor cancelled while anything is (`GOODS_SENT`).
 - **A tool, mould or die** (`items.isToolOrDie`, a tick on the item form) has a GST start date and no return-by date; the print says so.
 - **D12:** a job worker's store (kind Job work) is never free stock: not offered to requisitions, holds, issue, the MO material plan or reorder. Still counted and valued.
 - **D7:** the MO comes with the order (or the Quick order's "For"), so a challan can go for a job-work MO as well as a sales order.
+- **One order per challan (R14 asks for more; not built).** A challan carries the lines of one order. Lines from two orders of the same job worker go on two challans, each with its own number; sending a line of another order on it is refused (`NOT_ON_ORDER`). R14's "several orders on one challan, the print grouped by order" needs the order on each line instead of on the challan.
 
 ### 13.2 Endpoints added or changed
 
