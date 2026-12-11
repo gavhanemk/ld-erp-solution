@@ -913,8 +913,11 @@ All under `/api`, guarded, every write in the audit log.
 | `POST /inventory/job-work/orders/:id/release` | inventory:edit | Draft → released |
 | `POST /inventory/job-work/orders/:id/amend` | inventory:edit (+ purchase:approve for the rate) | Quantities, due date, rate; loss norm and inspection on a draft only |
 | `POST /inventory/job-work/orders/:id/cancel` | inventory:edit | With a reason; while nothing has gone out |
+| `GET /inventory/job-work/orders/:id/print` | inventory:view | The printed order: company header, template `JWO` ("JOB WORK ORDER"), the order and the job worker's address |
+| `GET /inventory/job-work/orders/:id/history` | inventory:view | The audit entries in words: saved as a draft, made and released, released, changed (what), cancelled (why) |
 | `CRUD /masters/job-work-rates` | masters:* | The rate card. An active line overlapping another for the same process, job worker, style and category is refused (`RATE_OVERLAP`, with `data.endOn`, the day before it starts); sent again with `endPrevious: true`, the older line ends that day (`CANNOT_END_PREVIOUS` when the older one starts the same day or later) |
 | `POST /masters/suppliers/:id/job-work-store` | masters:create | Create store for a job worker |
+| `GET /masters/suppliers?isJobWorker=true` | masters:view | Job workers only, for the job worker pickers |
 | `PATCH /masters/suppliers/:id` | masters:edit | Now also `isJobWorker`, `msmeCategory`, `msmeWrittenAgreement` |
 | `PATCH /masters/operations/:id` | masters:edit | Now also the job work defaults and the optional expense head |
 | `PATCH /masters/warehouses/:id` | masters:edit | Now also `jobWorkerId`, `distanceKm` (D5 rules) |
@@ -946,3 +949,17 @@ A floor order is refused by every action here (`NOT_STORE_ORDER`), and the floor
 | R5 expected output | `shapeLines`: same item = input; converting = typed yield, else the MO's BOM | 100 for 100; no MO → yield needed; typed 0.625; from the MO's BOM |
 | R6 statuses | `releaseOrder`, `cancelOrder` as in 12.2 | Release; not twice; cancelled not released or amended |
 | R7 cancel while nothing sent | `cancelOrder`, with a reason | Reason needed; released cancelled; draft cancelled; not twice |
+
+### 12.4 Screens
+
+| Where | What is on it |
+|---|---|
+| Inventory → Job Work Out → **Orders** tab (`/inventory/job-work?view=orders`) | Every store order, newest first: number and date, status, job worker, process, MO/SO or Stock, what goes out, planned quantity, rate (only with purchase:view), due back. Search and a status filter. Row menu: Open, Change and Release for a draft, Print order. Header buttons: Send out and **Create order** (Alt+N). Challans stays the tab that opens by default |
+| **Create order** window (FormFrame) | Job worker (job workers only), process, For (Stock / an MO / an SO), due back. The rate is read-only and comes from the card, with its source in words; loss % and inspection start from the card or process and can be changed on a draft. Lines: item, whose (only on a job-work MO or SO), quantity in the item's unit, and for a converting process what comes back, per unit, and expected back. Save draft or Save and release; Save stays enabled and lists what is still needed |
+| The order page (`/inventory/job-work/orders/:id`) | Status badge, "No rate — set it before billing" when there is none. The facts, the lines, and the history. Buttons by status: a draft is changed, released or cancelled; a released order is amended or cancelled; an order at the job worker is amended. Amend changes quantities and due back; the rate only for someone with purchase:approve, with a reason |
+| Print (`/print/job-work-order/:id`) | Black and white, laid out like the store's other papers: "To," the job worker with the order's facts beside them, the work to be done, the lines, the rate, the conditions (template terms, or the order's own: quote the number, loss allowed, inspection, send back by, goods stay their owner's), and signatures. A draft or cancelled order says so across the top |
+| Masters → Routing Masters → **Job work rates** | The rate card: process, job worker or any, style or category or any goods, rate and how it is paid, loss %, turnaround, from and to. Saving a line that overlaps a running one for the same thing is refused with the day to end it on; ticking "End the older line" ends it |
+| Masters → Processes | A **Job work** section: what comes back, how it is paid, loss %, SAC, expense head, inspection and its checks |
+| Masters → Suppliers | **Job Worker** tick, MSME category and written agreement, and **Their Store**: shows the job worker's store or makes it in one step. A purple "Job worker" badge in the list |
+| Masters → Warehouses | A job work store asks for its job worker and the distance from our factory |
+

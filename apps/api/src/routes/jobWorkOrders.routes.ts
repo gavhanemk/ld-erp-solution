@@ -6,6 +6,7 @@ import { requirePermission, userCan, type AuthRequest } from '../middleware/auth
 import { AppError } from '../middleware/errorHandler'
 import { writeAuditLog } from '../lib/audit'
 import { createOnce, requestIdOf } from '../lib/onceFor'
+import { getPrintHeader } from '../lib/printData'
 import {
   amendJobWorkOrderSchema,
   amendOrder,
@@ -122,6 +123,47 @@ router.get('/rate-preview', requirePermission(MODULE, 'view'), async (req: AuthR
       dueBack: resolved.turnaroundDays != null ? new Date(on.getTime() + resolved.turnaroundDays * 86_400_000) : null,
     },
   })
+})
+
+/** GET /:id/print — the order for the job worker, on the letterhead. */
+router.get('/:id/print', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const o = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, include: orderInclude })
+  if (!o) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
+  const jobWorker = await prisma.supplier.findUniqueOrThrow({
+    where: { id: o.vendorId },
+    select: { name: true, code: true, gstin: true, phone: true, address: true, city: true, state: true, stateCode: true, pincode: true },
+  })
+  const header = await getPrintHeader('JWO')
+  res.json({ success: true, data: { ...header, order: shapeOrder(o, seesMoney(req)), jobWorker } })
+})
+
+/**
+ * GET /:id/history — what was done to the order and by whom, newest first,
+ * in words: made, released, amended (what changed), cancelled.
+ */
+router.get('/:id/history', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const logs = await prisma.auditLog.findMany({
+    where: { entityType: 'JobWorkOrder', entityId: req.params.id },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true, action: true, before: true, after: true, createdAt: true, user: { select: { name: true } } },
+  })
+  const money = seesMoney(req)
+  const said = (action: string, before: any, after: any): string => {
+    if (action === 'CREATE') return after?.status === 'RELEASED' ? 'Made and released' : 'Saved as a draft'
+    if (action === 'APPROVE') return 'Released: goods can go out on it'
+    if (after?.status === 'CANCELLED') return `Cancelled: ${after.cancelReason ?? ''}`.trim()
+    const changes: string[] = []
+    if (before && after) {
+      if (String(before.rate ?? '') !== String(after.rate ?? '')) changes.push(money ? `rate ${after.rateSource ?? ''}` : 'rate changed')
+      if (String(before.expectedBy ?? '') !== String(after.expectedBy ?? '')) changes.push('due back moved')
+      const qty = (o: any) => (o?.lines ?? []).map((l: any) => `${l.id}:${Number(l.plannedQty)}`).join('|')
+      if (qty(before) !== qty(after)) changes.push('quantities changed')
+      if (String(before.lossNormPct ?? '') !== String(after.lossNormPct ?? '') || before.inspectionRequired !== after.inspectionRequired) changes.push('loss norm / inspection changed')
+      if (before.vendorId !== after.vendorId || before.operationId !== after.operationId) changes.push('job worker / process changed')
+    }
+    return changes.length ? `Changed: ${changes.join('; ')}` : 'Changed'
+  }
+  res.json({ success: true, data: logs.map((l) => ({ id: l.id, at: l.createdAt, by: l.user?.name ?? null, what: said(l.action, l.before, l.after) })) })
 })
 
 /** GET /:id — one order with its lines. */

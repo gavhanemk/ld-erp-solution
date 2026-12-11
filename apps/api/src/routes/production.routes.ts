@@ -400,7 +400,7 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       where,
       include: {
         brand: { select: { id: true, name: true, type: true } },
-        so: { select: { id: true, soNumber: true, status: true, shortClosedAt: true, deliveryDate: true, customer: { select: { name: true } } } },
+        so: { select: { id: true, soNumber: true, status: true, shortClosedAt: true, deliveryDate: true, customerId: true, customer: { select: { name: true } } } },
         // A direct order made for a customer: who.
         customer: { select: { name: true } },
         lines: { select: { color: true, bomId: true, style: { select: { code: true } } } },
@@ -456,6 +456,9 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       brand: mo.brand,
       soId: mo.so?.id ?? null,
       customer: mo.so?.customer.name ?? mo.customer?.name ?? null,
+      // Whose material it is made from, for pickers that offer the customer's (Job Work Out).
+      customerId: mo.so?.customerId ?? mo.customerId ?? null,
+      isJobWork: mo.isJobWork,
       soNumber: mo.so?.soNumber ?? null,
       purpose: mo.purpose,
       deliveryDate: mo.so?.deliveryDate ?? null,

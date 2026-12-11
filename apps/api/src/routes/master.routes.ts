@@ -686,6 +686,8 @@ router.use(
       },
       isPreferred: flagFilter('isPreferred'),
       isMsme: flagFilter('isMsme'),
+      // The job worker pickers (orders, rate card, job work stores) ask for these only.
+      isJobWorker: flagFilter('isJobWorker'),
     },
     facets: ['category', 'state', 'city', 'creditDays', 'rating', 'gst', 'isPreferred', 'isMsme'],
     customFacets: {
@@ -2131,7 +2133,7 @@ router.use(
       if (!endPrevious) {
         throw new AppError(
           `${operation.name} · ${who} already has a rate from ${day(first.effectiveFrom)}${first.effectiveTo ? ` to ${day(first.effectiveTo)}` : ' with no end date'}. ` +
-            (endable ? `End it on ${day(dayBefore)}, the day before this one starts, and save this one?` : 'Change its dates first, or change it instead.'),
+            (endable ? `End it on ${day(dayBefore)}, the day before this one starts: tick "End the older line" and save again.` : 'Change its dates first, or change it instead.'),
           409,
           'RATE_OVERLAP',
           { clashIds: clashes.map((c) => c.id), endOn: endable ? dayBefore : null },

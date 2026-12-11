@@ -6,9 +6,10 @@ import Link from 'next/link'
 import {
   Printer, Plus, Search, RefreshCw, AlertCircle, Ban, X, Download, Loader2, CalendarDays, List,
   LayoutDashboard, PackageCheck, Truck, AlarmClock, ShieldAlert, Recycle, Timer, Send, Factory, Hourglass,
-  LineChart, Target, Users, PieChart as PieIcon, Layers, ArrowRight, FileMinus, FileText, CheckCircle2 } from 'lucide-react'
+  LineChart, Target, Users, PieChart as PieIcon, Layers, ArrowRight, FileMinus, FileText, CheckCircle2, ClipboardList } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { SendJobWorkDialog, ReceiveJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
+import { JobWorkOrdersTab } from '@/components/inventory/jobWorkOrders/JobWorkOrdersTab'
 import { JobWorkDebitNoteDialog } from '@/components/inventory/JobWorkDebitNoteDialog'
 import { PurchaseBillDialog } from '@/components/purchase/PurchaseBillDialog'
 import { FilterMenu, type FilterChoice } from '@/components/masters/FilterMenu'
@@ -184,7 +185,7 @@ const PRESETS = [
 
 const PAGE = 50
 
-type View = 'challans' | 'dashboard'
+type View = 'orders' | 'challans' | 'dashboard'
 
 /** Per-unit totals, largest first: quantities in different units are never added. */
 function byUnit(rows: Array<{ uom: string; qty: number }>) {
@@ -197,11 +198,12 @@ function JobWorkScreen() {
   const params = useSearchParams()
   const router = useRouter()
   const pathname = usePathname()
-  const view: View = params.get('view') === 'dashboard' ? 'dashboard' : 'challans'
+  const asked = params.get('view')
+  const view: View = asked === 'dashboard' || asked === 'orders' ? asked : 'challans'
   const setView = (v: View) => {
     const next = new URLSearchParams(params.toString())
-    if (v === 'dashboard') next.set('view', 'dashboard')
-    else next.delete('view')
+    if (v === 'challans') next.delete('view')
+    else next.set('view', v)
     const qs = next.toString()
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false })
   }
@@ -213,6 +215,8 @@ function JobWorkScreen() {
   const [busy, setBusy] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
   const [sending, setSending] = useState(false)
+  // A new job work order (the Orders tab's window).
+  const [creatingOrder, setCreatingOrder] = useState(false)
   const [receiving, setReceiving] = useState<string | null>(null)
   /** Stock that just went out: its labels, and the packages it came from. */
   const [outward, setOutward] = useState<OutwardRef | null>(null)
@@ -938,6 +942,7 @@ function JobWorkScreen() {
           </div>
           <div className="flex rounded-lg border border-border bg-secondary p-1" role="tablist">
             {([
+              { key: 'orders', label: 'Orders', icon: ClipboardList },
               { key: 'challans', label: 'Challans', icon: List },
               { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
             ] as const).map((t) => (
@@ -956,32 +961,45 @@ function JobWorkScreen() {
             ))}
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button className="btn-ghost" onClick={() => void load()} disabled={loading} title="Refresh">
-            <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
-          </button>
-          <button
-            className="btn-secondary"
-            onClick={() => void exportRows()}
-            disabled={exporting || shown.length === 0}
-            title={narrowed ? 'Export the rows the filters leave' : 'Export every row'}
-          >
-            {exporting ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />} Export
-          </button>
-          {/* One job worker's account: sent, back, wasted, still with them. */}
-          <Link
-            href={`/print/job-work-statement${picked.worker?.length === 1 ? `?jobWorkerId=${picked.worker[0]}` : ''}`}
-            target="_blank"
-            className="btn-secondary"
-            title="What a job worker was sent, what came back and what they still hold"
-          >
-            <FileText size={15} /> Statement
-          </Link>
-          <button className="btn-primary" onClick={() => setSending(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
-            <Plus size={15} /> Send out
-          </button>
-        </div>
+        {view === 'orders' ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <button className="btn-secondary" onClick={() => setSending(true)}>
+              <Send size={15} /> Send out
+            </button>
+            <button className="btn-primary" onClick={() => setCreatingOrder(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
+              <Plus size={15} /> Create order
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <button className="btn-ghost" onClick={() => void load()} disabled={loading} title="Refresh">
+              <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
+            </button>
+            <button
+              className="btn-secondary"
+              onClick={() => void exportRows()}
+              disabled={exporting || shown.length === 0}
+              title={narrowed ? 'Export the rows the filters leave' : 'Export every row'}
+            >
+              {exporting ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />} Export
+            </button>
+            {/* One job worker's account: sent, back, wasted, still with them. */}
+            <Link
+              href={`/print/job-work-statement${picked.worker?.length === 1 ? `?jobWorkerId=${picked.worker[0]}` : ''}`}
+              target="_blank"
+              className="btn-secondary"
+              title="What a job worker was sent, what came back and what they still hold"
+            >
+              <FileText size={15} /> Statement
+            </Link>
+            <button className="btn-primary" onClick={() => setSending(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
+              <Plus size={15} /> Send out
+            </button>
+          </div>
+        )}
       </div>
+
+      {view === 'orders' && <JobWorkOrdersTab createOpen={creatingOrder} onCreateClose={() => setCreatingOrder(false)} />}
 
       {error && (
         <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">

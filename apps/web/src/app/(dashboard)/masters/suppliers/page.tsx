@@ -24,6 +24,8 @@ interface Supplier {
   rating: number | null
   isPreferred: boolean
   isMsme: boolean
+  /** An outside unit we pay for a process: offered on job work orders. */
+  isJobWorker?: boolean
   isActive: boolean
 }
 
@@ -44,6 +46,11 @@ const columns: Column<Supplier>[] = [
             title="MSME / Udyam registered: pay within 45 days"
           >
             MSME
+          </span>
+        )}
+        {s.isJobWorker && (
+          <span className="badge-purple whitespace-nowrap" title="Does job work for us: offered on job work orders">
+            Job worker
           </span>
         )}
         {s.isPreferred && (
