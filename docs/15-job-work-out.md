@@ -159,6 +159,8 @@ A customer's job-work garment goes in at ₹0. The rate is written on the receip
 - **One deploy window (owner, 11 Dec 2026, later):** the direct-MO, Phase 1 and Phase 2 migrations go on live together, in that order, in one window after all three PRs are approved, with a single re-count of live job work right before. Data step 2 runs in the same window, after the Phase 2 migration.
 - **What happened on live, 11 Dec 2026.** #148 (direct-MO and Phase 1: `20261211120000_mo_is_job_work`, `20261211130000_job_work_enums`, `20261211130100_job_work_orders`, `20261211140000_job_work_order_rules`) and #149 (sticker tracking Phase 1: `20261211120000_sticker_trace_links`) were merged before their migrations had run on live. Deploys never run migrations, so live ran the new code without them until the owner applied them on live, after the merge. From then on a PR with a migration is merged only after its migration has run on live (docs/05 §5, "Database changes going live").
 - **So the window above now holds Phase 2 alone:** `20261212100000_job_work_challan_orders`, after its PR is approved and before it is merged, with a re-count of live job work right before, then data step 2.
+- **Phase 2 on live:** its migration has been on live since 11 Dec 2026, 15:46 IST (docs/16 §13.6), and Phase 2 is merged as #152. Data step 2 was run read-only on live first; it is applied only after "APPROVED FOR LIVE".
+- **Phase 3 and later:** each phase's migration goes on live before its PR is merged. The Render guard (#154) stops the API's build when a migration in the repository is not on the database, but it does not stop Vercel: the web app would go live against an API still on the old build.
 - **The old code must keep working between the migration and the merge.** Every change below passes that test: new columns are nullable or have defaults, and the columns that drop `NOT NULL` are always filled by the old code.
 
 ### 5.2 Migrations by phase
@@ -847,6 +849,9 @@ The demo will use ₹1,00,000 and "textile job work within 50 km exempt" for Mah
 
 - **My default for live:** ₹50,000 with no exemption until your CA confirms the Maharashtra values. That is the stricter choice: it may ask for an e-way bill that wasn't needed, but never lets a challan go without one that was.
 
+**E. For the CA: the GST date of goods sent back for rework (added 11 Dec 2026; open).**
+Goods that came back and go out again for rework (R32): does the one year of section 143 run from when they first left us, or start again on the rework challan? **Until the CA answers, a rework challan keeps the original challan's GST start and return-by dates** (the stricter reading: never later than the first send), and prints "Rework of <original challan no.>".
+
 **D. For the CA: which goods the 50 km job work exemption covers (added 11 Dec 2026; open).**
 Within Maharashtra, the e-way bill is not needed for job work in hank, yarn, fabric and garments to a unit within 50 km. How the ERP matches an item today (`services/jobWork/eway.ts`):
 
@@ -872,6 +877,11 @@ To see which items fall back to the stricter rule: Reports → Job Work In & Out
 - **Legacy orders** (goods already out on the day this goes live) need no inspection, so they come back as they do today.
 
 ---
+
+### For Phase 4: when the job work charge enters stock value (owner, 11 Dec 2026)
+
+- The charge enters the stock value of what came back **when the pieces pass inspection** — or **at receipt** when the order needs no inspection — at **the order's rate** (R46). Passed goods carry material value + charge from that moment.
+- The job worker's bill **only corrects the difference** between what was charged at the order's rate and what the bill says (a rate or quantity difference), never adds the charge a second time.
 
 ## 10. Build order after approval
 
