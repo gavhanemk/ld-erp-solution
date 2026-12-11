@@ -7,6 +7,36 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 11 Dec 2026 — Sticker tracking, Phase 2: rolls through cutting
+
+**Migrations:**
+
+- `20261212110000_sticker_custody_enums` and `20261212110100_sticker_custody`: on `main` since #156, **not yet on live**.
+- `20261212110200_sticker_lay_rejects`: on branch `feat/sticker-tracking-phase-2`.
+
+Design: `docs/16-sticker-tracking.md` §2 and §14.
+
+**What they change.** They are additive. New values are added in their own migration, every new column is nullable or has a default, the new tables are empty, and no existing row is changed.
+
+- New enum values: `PackageStatus.ON_FLOOR`, and `PackageMoveType` gains `HANDED_OVER`, `COUNTED_IN`, `CONSUMED`, `LOSS` and `RETURNED`.
+- New enums: `HolderKind`, `HandoverStatus`, `LossPaidBy`, `LossAppliesTo`.
+- `stock_packages`: holder, held since, held for (an order), and the hand-over in transit.
+- `stock_package_moves`: holder and loss reason.
+- `item_categories.trackOnFloor`: false everywhere. A person switches it on.
+- `cutting_orders`: `markerLength`, `rollsRecorded` (false for every lay so far) and `rejectedBreakup`.
+- `production_bundles`: `plyFrom` and `plyTo`.
+- New tables: `package_handovers`, `loss_reasons` and `cutting_lay_rolls`.
+
+**On live:** none applied yet. Until the two on `main` are applied, the migration guard fails every Render build from `main`, and the running API stays as it is.
+
+**What you have to do:**
+
+1. With "APPROVED FOR LIVE", follow docs/16 §13.5 (back up, `migrate status`, `migrate deploy`). Then merge the branch.
+2. There is no data step.
+3. On your own database: `pnpm db:migrate`. Then add loss reasons in Masters → Loss Reasons, or run the demo seed on a demo database only.
+
+---
+
 ## 11 Dec 2026 — Sticker tracking, Phase 1: trace links
 
 **Migration:** `20261211120000_sticker_trace_links`

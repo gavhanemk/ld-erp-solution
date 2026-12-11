@@ -8,8 +8,10 @@
  *    on a receipt and a piece cut from it, a lay of bundles, finished goods
  *    tagged from them and a carton. Each opens from one scan (S9); history
  *    walks up from a garment to the roll and its receipt, and down from the
- *    roll to the garment (S6). Phase 2 lays record their rolls; until then the
- *    check writes that one link (roll → lay) itself, and says so.
+ *    roll to the garment (S6). This chain's lay is typed, as lays were before
+ *    Phase 2, so the check writes its one link (roll → lay) itself.
+ * 3. Phase 2, rolls through cutting (tools/sticker-floor-scenarios.ts): S1,
+ *    S2, S3 and the edge cases, rolled back the same way.
  *
  * The chain runs only against a database on this machine. From apps/api, with
  * the database in DATABASE_URL (and DIRECT_URL):
@@ -30,6 +32,7 @@ import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.s
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { generateGarments } from '../apps/api/src/services/garment.service'
 import { packCarton } from '../apps/api/src/services/fgCarton.service'
+import { floorScenarios } from './sticker-floor-scenarios'
 
 type Db = Prisma.TransactionClient | typeof prisma
 let pass = 0, fail = 0, skip = 0
@@ -211,6 +214,8 @@ async function chain() {
         await opens(tx, 'bundle, phone link', stickerLink(ADDRESS, b.code), 'BUNDLE', b.id)
         await opens(tx, 'lay', lay.cutOrderNumber, 'LAY', lay.id)
         await opens(tx, 'lay, phone link', stickerLink(ADDRESS, lay.cutOrderNumber), 'LAY', lay.id)
+        // E15 (R18): a lay with typed fabric figures, as every lay before Phase 2, stays as it was and says so.
+        check('E15 a typed lay reads "Rolls not recorded for this lay"', !!(await findSticker(tx, lay.cutOrderNumber))?.details.includes('Rolls not recorded for this lay'))
         await opens(tx, 'roll sticker', rollPkg.code, 'PACKAGE', rollPkg.id)
         await opens(tx, 'carton, typed short', `ct${Number(carton.code.slice(3))}`, 'CARTON', carton.id)
         await opens(tx, 'order number', mo.moNumber.toLowerCase(), 'DOCUMENT', mo.id)
@@ -245,6 +250,10 @@ async function main() {
   await onFile()
   console.log('')
   await chain()
+  console.log('')
+  // Phase 2: rolls through cutting (S1, S2, S3, E1–E15, E19, E31–E33).
+  if (isLocal()) await floorScenarios(check, skipped)
+  else skipped('Phase 2: rolls through cutting', 'it writes (and rolls back), so it runs only against a database on this machine')
   console.log(`\n${pass} passed, ${fail} failed, ${skip} skipped`)
 }
 

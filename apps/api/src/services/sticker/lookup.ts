@@ -297,7 +297,8 @@ async function layOf(db: Db, code: string): Promise<Sticker | null> {
       mo: { select: { id: true, moNumber: true } },
       moLine: { select: { color: true, style: { select: { code: true } } } },
       fabricItem: { select: { name: true } },
-      _count: { select: { bundles: true } },
+      rollsRecorded: true,
+      _count: { select: { bundles: true, layRolls: true } },
     },
   })
   if (!c) return null
@@ -312,6 +313,8 @@ async function layOf(db: Db, code: string): Promise<Sticker | null> {
       c.fabricItem?.name ?? null,
       c.lotNo ? `Lot ${c.lotNo}` : null,
       `${c.actualPieces || c.plannedPieces} pcs in ${c._count.bundles} ${c._count.bundles === 1 ? 'bundle' : 'bundles'}`,
+      // Lays made before rolls were recorded keep their typed fabric figures (docs/16 R18).
+      c.rollsRecorded ? `${c._count.layRolls} ${c._count.layRolls === 1 ? 'roll' : 'rolls'} recorded` : 'Rolls not recorded for this lay',
     ].filter((x): x is string => !!x),
     status: words(c.status),
     tone: c.status === 'CANCELLED' ? 'neutral' : c.status === 'COMPLETED' ? 'success' : 'info',

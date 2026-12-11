@@ -706,7 +706,26 @@ It also adds fields to `Operation`, `Supplier`, `Warehouse` and `Item`, and new 
 7. **Reuse, not duplicate.**
    - The contractor scorecard's "fabric loss against the norm" reads Job Work Out's `Operation.defaultLossNormPct`; there is no second norm field.
    - Job Work Out's debit-note proposals can read `LossReason.paidBy` for who bears a loss (R34).
-8. **Rolls on job-work challans.** Job Work Out's Phase 2 adds roll picking on challans. When a tracked roll goes out on one (E35), this build opens a hand-over to the `VENDOR` from that same transaction, through one call that their code makes. The call site is agreed when their Phase 2 is written.
+8. **Rolls on job-work challans.** Job Work Out's Phase 2 adds roll picking on challans. When a tracked roll goes out on one (E35), this build opens a hand-over to the `VENDOR` from that same transaction, through one call that their code makes.
+
+   **Agreed with the Job Work Out session, 11 Dec 2026:**
+
+   - **Phase 2 (this build): no call from Job Work Out's code.**
+     - Their send-out picks `IN_STOCK` rolls only, checked in three places, so a roll on the floor never goes on a challan.
+     - A sticker in a `JOB_WORK` store reads as held by that store's `warehouses.jobWorkerId`.
+     - Grade `Q` (back from a job worker, waiting for its inspection) shows as **To inspect** on the sticker page.
+   - **Phase 3 (contractors scan bundles): two functions in `services/sticker/custody.service.ts`, written by this build.**
+     - `afterChallanRollsSent(tx, { challanId, challanNumber, jobWorkerId, packageIds, userId })`. Job Work Out calls it at the end of `dispatchJobWorkChallan` (next to `markOrderSent`) and at the end of `sendForRework`.
+     - `afterChallanRollsBack(tx, { challanId, userId })`, called in the challan cancel route.
+     - Both write hand-overs and trace links only, never stock.
+     - Job Work Out adds the two calls once the functions are on `main`, with the owner's OK.
+   - **Loss reasons are one list** (the owner's instruction, 11 Dec 2026). Job Work Out's inspection rejects and damage use `loss_reasons`, recording the reason and its `paidBy` on each line. `paidBy` means:
+     - `VENDOR`: the outside unit (the job worker).
+     - `CONTRACTOR`: a person from the Contractors master working on our floor.
+     - `SUPPLIER`: the material's supplier.
+     - `US`: we bear it.
+
+     No reasons are written into a migration: a person adds them in Masters → Loss Reasons. Job Work Out adds its inspection relations to the loss-reasons master's refusal to delete a reason in use.
 
 ---
 
@@ -901,7 +920,7 @@ The order above was not followed for Phase 1, and live was without its columns f
 - **15:15 IST:** Job Work Out's #148 was merged before its migrations. Render deployed its API at 15:18.
 - **15:22 IST:** #149 (this phase) was merged before its migration. Render deployed its API at 15:25.
 - **15:34–15:46 IST:** 34 database errors on live: screens asked for columns that were not there yet. These were `suppliers.msmeCategory`, `operations.jobWorkMode` and `warehouses.jobWorkerId` (Job Work Out), and `company.stickerLinkAddress` (this phase).
-- **15:46 IST:** another session applied every pending migration with `prisma migrate deploy`:
+- **15:46 IST:** another session (the Purchase work) applied every pending migration with `prisma migrate deploy`:
   - Job Work Out's four, and this phase's `20261211120000_sticker_trace_links`;
   - Job Work Out's Phase 2 migration, `20261212100000_job_work_challan_orders`, ahead of its merge.
 
@@ -914,3 +933,89 @@ The order above was not followed for Phase 1, and live was without its columns f
   - Sticker check, read-only: 13 passed.
   - The sticker link address was left empty.
 - **The migration name stays** `20261211120000_sticker_trace_links`. It shares a timestamp with `20261211120000_mo_is_job_work`, and both are applied.
+
+---
+
+## 14. Phase 2 as built (11 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-2`. The schema went to `main` as #156; the code, screens and checks are this branch.
+
+### 14.1 What is built
+
+**Rolls on the floor** (`services/sticker/custody.service.ts`):
+
+- **Issue (R2, R3).** A roll of a category with **Keep tracking after issue** goes `ON_FLOOR`, in transit to the receiver, on the scanned issue (`POST /api/packages/:id/issue`). The stock ledger issue is written as before, by `issueRequisition`. Part of a roll goes as a child sticker, which is printed; the rest stays on the rack under its own code.
+- **To whom.** The receiver is the contractor picked on the issue. Otherwise it is the one contractor the order's steps name in the requisition's department. Otherwise it is that department (§5.1). `GET /api/packages/requisitions/:mrId/receivers` lists the choices.
+- **Count in (R4, R5).** `POST /api/packages/handovers/:id/count-in`. A difference within the count-in tolerance is accepted. A bigger one is held on the hand-over, and the move records the sender as the holder (R16). The package lock refuses a second count-in (R40), and the request key counts a repeat once (R39).
+- **Settle (R6).** `POST /api/packages/handovers/:id/settle`, with `inventory.stickers` approve, never by the person who counted it in.
+  - A short is found, claimed or written off, with the loss reason.
+  - An excess is kept, or written off when it was counted over by mistake.
+- **Hand on (R7).** `POST /api/packages/:id/hand-over`: the same two scans as an issue.
+- **End-bit back (R15).** `POST /api/packages/:id/return` writes the floor return (`returnFromFloor`) for what was measured, against the requisition the roll was issued on. The same code goes back `IN_STOCK`, and no new sticker is made. A difference from the sticker is held on that hand-over, against the holder (E9). Cancelling the floor return puts the roll back on the floor (R41).
+- **Declare waste (R15).** `POST /api/packages/:id/declare-waste`. Whoever holds the roll may declare it up to the threshold; above it, somebody who approves stickers.
+- **Typed issues are refused** for these categories while stickered metres are in the store (`SCAN_ROLLS`). Metres without a sticker can still be typed.
+- **Closing is refused while a roll is on the floor (E32).** This covers closing a requisition, closing an order, and the sales-order cancel and short-close that close its orders.
+
+**Lays with their rolls** (`services/sticker/layFigures.ts`, which is pure, and `lay.service.ts`):
+
+- **Endpoints.** `POST /api/production/cutting/:moId/lays/preview` and `…/lays` (R8–R14), and `POST /api/production/cutting/lays/:id/undo` (R17). The existing cancel route on a lay recorded roll by roll undoes it the same way.
+- **Through `createCutting`.** The lay is saved through `createCutting`, which now takes a bundle plan by ply range. `postEvent` is still the only path into the floor ledger.
+- **Each roll on a save:**
+  - a `CONSUMED` move, and `LOSS` moves for damaged metres and lay shorts;
+  - a `CORRECTED` move for whatever the lay tolerance let pass;
+  - the roll then holds exactly its end-bit;
+  - a `CuttingLayRoll` row;
+  - links roll → lay (metres) and roll → bundle (plies).
+- **Old lays.** "Correct fabric" refuses a lay recorded roll by roll. A lay's page says "N rolls recorded", or "Rolls not recorded for this lay" (R18).
+
+**Screens:**
+
+- Masters → **Loss Reasons**, a new screen key: `masters.loss-reasons`.
+- **Keep tracking after issue** on item categories.
+- The scanned package card gets:
+  - an **On the floor** tab: count in, return, hand on, declare waste, settle, and the hand-over list;
+  - **To whom** on an issue.
+- The sticker page has a button for the roll's next step.
+- The cutting sheet has **With rolls**: rolls scanned in the order laid, a live sum per roll, pieces by size with rejects, and the bundles before saving.
+- **Roll Reconciliation** report (Production).
+- Settings → Preferences → Stickers and floor:
+  - count-in tolerance, in metres and in %;
+  - lay tolerance;
+  - end allowance per ply;
+  - waste threshold;
+  - bundles keep to one roll.
+
+### 14.2 Where it departs from this note or the prompt
+
+- **Holders.** A sticker in a store keeps its store in `warehouseId`, as before. `holderKind`/`holderId` are filled only while it is on the floor, and in transit they still name the sender. So there is no holders backfill (§3.3 step 2 is not needed).
+- **Rejected pieces at the lay** are kept on the lay: `cutting_orders.rejectedBreakup`, one more migration, `20261212110200_sticker_lay_rejects`. They are not in any bundle and do not count as cut for the order, so the planner can cut them again. Consumption counts them: (laid + damaged) ÷ (good + rejected).
+- **The reason for declared waste** is picked in the Declare waste window from Loss Reasons, not set in Settings (§9). There is still no reason written in code.
+- **Waste above the threshold** needs `inventory.stickers` approve in one step. There is no separate request and approval.
+- **The migration diff** from `prisma migrate diff` also carried five statements of older drift that are not this build's: two foreign keys dropped and added again, and a column default. They were left out.
+- **#156 was merged before its migrations were on live.** The guard stops Render deploying `main` until they are applied (§13.5 step 2).
+
+### 14.3 Checks
+
+- `tools/check-lay-figures.ts`: 28 checks on the arithmetic alone.
+- `tools/check-sticker-tracking.ts` runs, after its Phase 1 checks, `tools/sticker-floor-scenarios.ts`:
+  - S1, S2, S3, E1–E15, E19 and E31–E33, R6, R7 and R17, and the report reconciling to the moves;
+  - all in one transaction that is rolled back;
+  - E19 with two real transactions on rows of its own, deleted afterwards.
+- The backfill now plans Phase 2's links too (issue hand-overs, roll → lay, roll → bundle), so its on-file check stays exact.
+
+### 14.4 On live, after "APPROVED FOR LIVE"
+
+The seven steps of §13.5, with these three migrations:
+
+- `20261212110000_sticker_custody_enums`
+- `20261212110100_sticker_custody`
+- `20261212110200_sticker_lay_rejects`
+
+No data step: nothing changes for a roll until a person switches on **Keep tracking after issue**.
+
+Live has nine fabric categories (read-only, 11 Dec 2026):
+
+- **Fabric**, under Raw Materials: active, tracked by package, 198 items, 175 rolls in stock.
+- Its eight sub-categories, all switched off and with no items: Cotton, Denim, Linen, Other Fabric, Poly Cotton, Silk Blend, Viscose, Yarn Dyed.
+
+Switching it on for **Fabric** covers them all, because the setting is read up the parent chain. Loss reasons are added in Masters → Loss Reasons before the first lay with rolls.
