@@ -60,6 +60,12 @@ async function ourStores(): Promise<Store[]> {
   return res.data.filter((w) => w.kind !== 'JOB_WORK')
 }
 
+/** What each receipt now holds for rework, one group a receipt (a rework challan is one receipt's). */
+async function reworkHeldOn(returnIds: string[], jobWorkerId: string): Promise<ReworkHeld[][]> {
+  const res = await api.get<{ data: ToInspect }>(`/inventory/job-work/receipts/to-inspect?jobWorkerId=${jobWorkerId}`, { fresh: true })
+  return returnIds.map((rid) => res.data.rework.filter((h) => h.returnId === rid)).filter((g) => g.length > 0)
+}
+
 const startOf = (l: ToInspectLine): InspRow => ({
   inspected: l.toInspect > 0 ? String(l.toInspect) : '',
   passed: null,
@@ -143,6 +149,8 @@ export function InspectDialog({
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Saved with rework: offered straight away (R32) — asked first, then one receipt's rework after another.
+  const [after, setAfter] = useState<{ queue: ReworkHeld[][]; sending: boolean } | null>(null)
   // One id per receipt until it saves (a retry is the same request), and the receipts already saved.
   const ids = useRef(new Map<string, string>())
   const saved = useRef(new Set<string>())
@@ -261,6 +269,10 @@ export function InspectDialog({
         saved.current.add(returnId)
         said.current.push(res.message)
       }
+      // Pieces for rework: offer to send them back now. If that read fails, they wait on the To inspect tab.
+      const reworkOn = [...new Set(asked.filter((l) => num(rows[l.returnLineId]?.rework) > 0).map((l) => l.returnId))]
+      const queue = reworkOn.length ? await reworkHeldOn(reworkOn, asked[0].jobWorker.id).catch(() => []) : []
+      if (queue.length) return setAfter({ queue, sending: false })
       onSaved(said.current.join(' '))
     } catch (err) {
       setError(`${said.current.length ? `${said.current.join(' ')} ` : ''}${apiErrorMessage(err)}`)
@@ -268,6 +280,52 @@ export function InspectDialog({
     } finally {
       setSaving(false)
     }
+  }
+
+  if (after) {
+    const later = () => onSaved(said.current.join(' '))
+    if (after.sending) {
+      const [first, ...rest] = after.queue
+      return (
+        <ReworkDialog
+          key={first[0].returnId}
+          lines={first}
+          onClose={later}
+          onSaved={(m) => {
+            said.current.push(m)
+            if (rest.length) setAfter({ queue: rest, sending: true })
+            else later()
+          }}
+        />
+      )
+    }
+    const held = after.queue.flat()
+    return (
+      <FormFrame
+        icon={RotateCcw}
+        title="Send rework back now?"
+        subtitle="Inspection saved"
+        width="max-w-xl"
+        primary={
+          <button type="button" className="btn-primary" onClick={() => setAfter({ ...after, sending: true })}>
+            <RotateCcw size={15} /> Send back for rework
+          </button>
+        }
+        footer={
+          <button type="button" className="btn-secondary" onClick={later}>
+            Later
+          </button>
+        }
+        onClose={later}
+      >
+        <p className="text-muted-foreground mb-2 text-xs">{said.current.join(' ')}</p>
+        <p className="text-sm text-foreground">
+          Held for rework: <b>{held.map((h) => `${qty(h.held)} ${h.item.uom?.symbol ?? ''} ${h.item.name}`.replace(/\s+/g, ' ')).join(', ')}</b>. Sent back, it goes to {held[0].jobWorker.name} on a
+          rework challan, with no new charge.
+        </p>
+        <p className="text-muted-foreground mt-1 text-xs">Later keeps {held.length === 1 ? 'it' : 'them'} under Held for rework on the To inspect tab of Job Work Out, to send from there.</p>
+      </FormFrame>
+    )
   }
 
   const saveButton = (
