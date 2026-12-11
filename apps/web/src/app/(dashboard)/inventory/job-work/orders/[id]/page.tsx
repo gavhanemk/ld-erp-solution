@@ -2,20 +2,34 @@
 
 import { use, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { AlertCircle, ArrowLeft, Ban, CheckCircle2, Loader2, Pencil, PencilLine, Printer, RefreshCw, Send, X } from 'lucide-react'
+import { AlertCircle, ArrowLeft, Ban, CheckCircle2, ClipboardCheck, Loader2, PackageCheck, Pencil, PencilLine, Printer, RefreshCw, Send, X } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { JobWorkOrderDialog } from '@/components/inventory/jobWorkOrders/JobWorkOrderDialog'
 import { AmendOrderDialog, CancelOrderDialog } from '@/components/inventory/jobWorkOrders/OrderDialogs'
-import { SendJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
-import { ORDER_STATUS, itemLabel, qty, rateText, type JobWorkOrder, type OrderChallan } from '@/components/inventory/jobWorkOrders/orderTypes'
+import { CancelInspectionDialog, InspectDialog } from '@/components/inventory/jobWorkOrders/InspectDialog'
+import { ReceiveJobWorkDialog, SendJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
+import { StickersReady } from '@/components/packages/StickersReady'
+import type { InwardRef } from '@/components/packages/InwardStickers'
+import {
+  ORDER_STATUS,
+  itemLabel,
+  qty,
+  rateText,
+  type InspectionStatus,
+  type JobWorkOrder,
+  type OrderChallan,
+  type OrderInspection,
+  type OrderReceipt,
+} from '@/components/inventory/jobWorkOrders/orderTypes'
 
 /*
  * One job work order (docs/15 §8.3): who does what, at what rate, by when, and
  * what goes out on it. What can be done depends on where it stands: a draft is
- * changed and released; a released order is sent out on, amended, or cancelled
- * while nothing has gone out on it. Its challans are listed with it; receipts,
- * inspections and bills join this page as those are tied to orders.
+ * changed and released; a released order is sent out on, received back on,
+ * amended, or cancelled while nothing has gone out on it. Its challans are
+ * listed with it, and its receipts with their inspections; bills join this
+ * page as those are tied to orders.
  */
 
 type History = { id: string; at: string; by: string | null; what: string }
@@ -29,6 +43,31 @@ const CHALLAN_STATUS: Record<OrderChallan['status'], { label: string; cls: strin
   CANCELLED: { label: 'Cancelled', cls: 'badge-neutral' },
 }
 
+/** Where a receipt line stands with inspection. */
+const INSPECTION: Record<InspectionStatus, { label: string; cls: string }> = {
+  TO_INSPECT: { label: 'To inspect', cls: 'badge-warning' },
+  INSPECTED: { label: 'Inspected', cls: 'badge-success' },
+  NOT_REQUIRED: { label: 'No inspection', cls: 'badge-neutral' },
+}
+
+/** An inspection's outcomes in a line, unit by unit: "285 pcs passed · 9 pcs rework · 4 pcs rejected". */
+const outcomes = (q: OrderInspection) =>
+  q.byUnit
+    .map(
+      (t) =>
+        [
+          [t.passed, 'passed'],
+          [t.rework, 'rework'],
+          [t.rejected, 'rejected'],
+          [t.damaged, 'damaged'],
+          [t.bGrade, 'B-grade'],
+        ]
+          .filter(([n]) => Number(n) > 0)
+          .map(([n, w]) => `${qty(Number(n))}${t.unit ? ` ${t.unit}` : ''} ${w}`)
+          .join(' · ') || `${qty(t.inspected)}${t.unit ? ` ${t.unit}` : ''} inspected`,
+    )
+    .join(' · ')
+
 export default function JobWorkOrderPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params)
   const [order, setOrder] = useState<JobWorkOrder | null>(null)
@@ -36,7 +75,11 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
-  const [dialog, setDialog] = useState<null | 'edit' | 'amend' | 'cancel' | 'send'>(null)
+  const [dialog, setDialog] = useState<null | 'edit' | 'amend' | 'cancel' | 'send' | 'receive'>(null)
+  // A receipt being inspected, an inspection being cancelled, and stickers for what just came back.
+  const [inspecting, setInspecting] = useState<string | null>(null)
+  const [cancelling, setCancelling] = useState<OrderInspection | null>(null)
+  const [inward, setInward] = useState<InwardRef | null>(null)
   const [releasing, setReleasing] = useState(false)
   const mayEdit = can('inventory', 'edit')
   const maySend = can('inventory', 'create')
@@ -84,6 +127,15 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
 
   const s = order ? ORDER_STATUS[order.status] : null
   const open = order && ['RELEASED', 'IN_PROGRESS'].includes(order.status)
+  // Loss and unworked are in what went out; one unit across the lines is shown, several are not added.
+  const inUnits = [...new Set(order?.lines.map((l) => l.inputItem.uom?.symbol ?? '') ?? [])]
+  const inUnit = order?.mode === 'SAME_ITEM' ? null : inUnits.length === 1 ? inUnits[0] : ''
+  /** The store each challan left from, by name: Receive back's Into store starts there. */
+  const sentFrom = Object.fromEntries((order?.challans ?? []).map((c) => [c.challanNumber, { name: c.from }]))
+  const done = (msg: string) => {
+    setMessage(msg)
+    void load()
+  }
 
   return (
     <div className="space-y-5">
@@ -139,9 +191,14 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
             </>
           )}
           {open && maySend && (
-            <button className="btn-primary" onClick={() => setDialog('send')}>
-              <Send size={15} /> Send out
-            </button>
+            <>
+              <button className="btn-secondary" onClick={() => setDialog('receive')}>
+                <PackageCheck size={15} /> Receive back
+              </button>
+              <button className="btn-primary" onClick={() => setDialog('send')}>
+                <Send size={15} /> Send out
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -297,6 +354,11 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                           <Link href={`/print/job-work/${c.id}`} target="_blank" title="Print the challan">
                             {c.challanNumber}
                           </Link>
+                          {c.purpose === 'REWORK' && (
+                            <span className="badge-warning ml-1.5 font-sans font-normal" title="Pieces sent back from inspection for rework, at no new charge">
+                              Rework
+                            </span>
+                          )}
                         </td>
                         <td className="whitespace-nowrap text-xs">{formatDate(c.challanDate)}</td>
                         <td className="whitespace-nowrap text-sm">{c.from}</td>
@@ -310,6 +372,27 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                   })}
                 </tbody>
               </table>
+            )}
+          </div>
+
+          <div className="glass-card overflow-x-auto p-0">
+            <h2 className="px-4 pt-4 text-sm font-semibold">Receipts</h2>
+            {(order.receipts ?? []).length === 0 ? (
+              <p className="text-muted-foreground px-4 pb-4 pt-2 text-sm">Nothing has come back on it yet.{open && maySend ? ' Receive back records what arrives.' : ''}</p>
+            ) : (
+              <div className="divide-y divide-border">
+                {(order.receipts ?? []).map((r) => (
+                  <Receipt
+                    key={r.id}
+                    receipt={r}
+                    inUnit={inUnit}
+                    mayInspect={maySend}
+                    mayCancel={mayEdit}
+                    onInspect={() => setInspecting(r.id)}
+                    onCancel={(q) => setCancelling(q)}
+                  />
+                ))}
+              </div>
             )}
           </div>
 
@@ -345,6 +428,176 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
             void load()
           }}
         />
+      )}
+      {order && dialog === 'receive' && (
+        <ReceiveJobWorkDialog
+          jobWorker={{ id: order.jobWorker.id, name: order.jobWorker.name }}
+          orderId={order.id}
+          sentFrom={sentFrom}
+          onClose={() => setDialog(null)}
+          onSaved={(msg, stickers) => {
+            setDialog(null)
+            if (stickers) setInward(stickers)
+            done(msg)
+          }}
+        />
+      )}
+      {order && inspecting && (
+        <InspectDialog
+          returnIds={[inspecting]}
+          jobWorkerId={order.jobWorker.id}
+          onClose={() => setInspecting(null)}
+          onSaved={(msg) => {
+            setInspecting(null)
+            done(msg)
+          }}
+        />
+      )}
+      {cancelling && (
+        <CancelInspectionDialog
+          inspection={cancelling}
+          onClose={() => setCancelling(null)}
+          onSaved={(msg) => {
+            setCancelling(null)
+            done(msg)
+          }}
+        />
+      )}
+      {inward && (
+        <StickersReady
+          source={inward}
+          onClose={() => setInward(null)}
+          onDone={(m) => {
+            setInward(null)
+            setMessage(m)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+/** One receipt on the order: what came back on each line, and its inspections. */
+function Receipt({
+  receipt: r,
+  inUnit,
+  mayInspect,
+  mayCancel,
+  onInspect,
+  onCancel,
+}: {
+  receipt: OrderReceipt
+  /** The unit of what went out (loss, unworked) on an order that makes something else; '' when the lines differ. */
+  inUnit: string | null
+  mayInspect: boolean
+  mayCancel: boolean
+  onInspect: () => void
+  onCancel: (q: OrderInspection) => void
+}) {
+  const waiting = !r.cancelled && r.lines.some((l) => l.inspectionStatus === 'TO_INSPECT')
+  // An inspection's figures are added up over its lines: shown with a unit only when they share one.
+  const units = [...new Set(r.lines.map((l) => l.unit))]
+  const unit = units.length === 1 ? units[0] : ''
+  return (
+    <div className={`px-4 py-3 ${r.cancelled ? 'opacity-60' : ''}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
+          <span className="font-mono font-semibold text-teal-400">{r.returnNumber}</span>
+          <span className="text-muted-foreground">{formatDate(r.returnDate)}</span>
+          <span className="text-foreground">their challan {r.theirChallanNo ?? 'none'}</span>
+          <span className="text-muted-foreground">· on {r.challanNumber}</span>
+          {r.cancelled && <span className="badge-neutral">Cancelled</span>}
+        </div>
+        {waiting && mayInspect && (
+          <button type="button" className="btn-primary h-7 px-2.5 text-xs" onClick={onInspect}>
+            <ClipboardCheck size={13} /> Inspect
+          </button>
+        )}
+      </div>
+      <div className="mt-2 overflow-x-auto">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Came back</th>
+              <th style={{ textAlign: 'right' }}>Received</th>
+              <th style={{ textAlign: 'right' }}>Their challan said</th>
+              <th style={{ textAlign: 'right' }}>Process loss</th>
+              <th style={{ textAlign: 'right' }}>Damaged, not returned</th>
+              <th style={{ textAlign: 'right' }}>Unworked</th>
+              <th>Inspection</th>
+            </tr>
+          </thead>
+          <tbody>
+            {r.lines.map((l, i) => {
+              const lossUnit = inUnit ?? l.unit
+              const st = INSPECTION[l.inspectionStatus]
+              const differs = l.theirQty != null && Math.abs(l.theirQty - l.received) > 0.0005
+              return (
+                <tr key={i}>
+                  <td className="text-sm">{l.item}</td>
+                  <td className="whitespace-nowrap text-right text-sm tabular-nums">
+                    {qty(l.received)} <span className="text-muted-foreground text-xs">{l.unit}</span>
+                  </td>
+                  <td className={`whitespace-nowrap text-right text-sm tabular-nums ${differs ? 'font-semibold text-amber-500' : ''}`}>
+                    {l.theirQty == null ? <span className="text-muted-foreground">—</span> : qty(l.theirQty)}
+                  </td>
+                  <td className="whitespace-nowrap text-right text-sm tabular-nums">
+                    {l.processLoss ? (
+                      <>
+                        {qty(l.processLoss)} <span className="text-muted-foreground text-xs">{lossUnit}</span>
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap text-right text-sm tabular-nums">
+                    {l.damagedNotReturned ? (
+                      <>
+                        {qty(l.damagedNotReturned)} <span className="text-muted-foreground text-xs">{l.unit}</span>
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap text-right text-sm tabular-nums">
+                    {l.unworked ? (
+                      <>
+                        {qty(l.unworked)} <span className="text-muted-foreground text-xs">{lossUnit}</span>
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap">
+                    <span className={st.cls}>{st.label}</span>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+      {r.inspections.length > 0 && (
+        <ul className="mt-2 space-y-1">
+          {r.inspections.map((q) => (
+            <li key={q.id} className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${q.cancelled ? 'opacity-60' : ''}`}>
+              <ClipboardCheck size={13} className="text-muted-foreground" />
+              <span className="font-mono font-semibold text-foreground">{q.inspectionNumber}</span>
+              <span className="text-muted-foreground">{formatDate(q.inspectionDate)}</span>
+              <span className="tabular-nums text-foreground">{outcomes(q)}</span>
+              {q.cancelled ? (
+                <span className="badge-neutral">Cancelled</span>
+              ) : (
+                mayCancel &&
+                !r.cancelled && (
+                  <button type="button" className="btn-ghost h-6 px-1.5 text-[11px] text-red-400" onClick={() => onCancel(q)} aria-label={`Cancel ${q.inspectionNumber}`}>
+                    <Ban size={12} /> Cancel
+                  </button>
+                )
+              )}
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   )

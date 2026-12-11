@@ -843,6 +843,8 @@ model User {
   jobWorkClosed        JobWorkChallan[] @relation("JobWorkClosedBy")
   jobWorkReturnsTaken  JobWorkReturn[]  @relation("JobWorkReturnReceivedBy")
   jobWorkReturnsCancelled JobWorkReturn[] @relation("JobWorkReturnCancelledBy")
+  jobWorkInspections      JobWorkInspection[] @relation("JobWorkInspector")
+  jobWorkInspectionsCancelled JobWorkInspection[] @relation("JobWorkInspectionCancelledBy")
   floorReturnsMade     FloorReturn[]    @relation("FloorReturnBy")
   floorReturnsCancelled FloorReturn[]   @relation("FloorReturnCancelledBy")
   fgReceiptsMade       FinishedGoodsReceipt[] @relation("FGRCreatedBy")
@@ -1878,6 +1880,7 @@ model Supplier {
   jobWorkOrders    JobWorkOrder[]    @relation("JobWorkOrderVendor")
   /// The store standing for this job worker's floor (normally one).
   jobWorkStores    Warehouse[]       @relation("JobWorkerStores")
+  jobWorkReturns   JobWorkReturn[]   @relation("JobWorkReturnsFrom")
   jobWorkRates     JobWorkRate[]     @relation("JobWorkRates")
   ledger           Ledger?
   sampleStages     SampleStage[]     @relation("SampleStageVendor")
@@ -1946,6 +1949,7 @@ model Warehouse {
   jobWorkSentFrom          JobWorkChallan[] @relation("JobWorkChallanFrom")
   jobWorkSentTo            JobWorkChallan[] @relation("JobWorkChallanTo")
   jobWorkReturnLines       JobWorkReturnLine[] @relation("JobWorkReturnLines")
+  jobWorkPassedInto        JobWorkInspectionLine[] @relation("JobWorkPassedInto")
   fgReceipts               FinishedGoodsReceipt[] @relation("FGRWarehouse")
   deliveryChallans         DeliveryChallan[]      @relation("DCWarehouse")
   creditNotes              CreditNote[]           @relation("CNWarehouse")
@@ -4651,6 +4655,12 @@ model JobWorkReturn {
   challan        JobWorkChallan @relation("JobWorkChallanReturns", fields: [challanId], references: [id])
   /// Rework challans that sent this receipt's goods out again (R11).
   reworkSentOn   JobWorkChallan[] @relation("JobWorkReworkOf")
+  /// The job worker it came back from (docs/15, Phase 3); filled from the challan for older receipts.
+  jobWorkerId      String?
+  jobWorker        Supplier?      @relation("JobWorkReturnsFrom", fields: [jobWorkerId], references: [id], onDelete: Restrict)
+  /// An unregistered unit with no paper: why there is no challan of theirs (R21).
+  noDocumentReason String?
+  inspections      JobWorkInspection[]
   returnDate     DateTime       @default(now())
   vehicleNo      String?
   lrNumber       String?
@@ -4674,7 +4684,57 @@ model JobWorkReturn {
 
   debitNotes PurchaseNote[]
   @@index([challanId])
+  @@index([jobWorkerId])
   @@map("job_work_returns")
+}
+
+/// An inspection of what came back (JWQ series, docs/15 Phase 3): each piece
+/// inspected ends passed, rework, rejected, damaged or B-grade (R27).
+model JobWorkInspection {
+  id               String        @id @default(cuid())
+  inspectionNumber String        @unique
+  returnId         String
+  jobWorkReturn    JobWorkReturn @relation(fields: [returnId], references: [id], onDelete: Restrict)
+  inspectionDate   DateTime      @default(now())
+  inspectorId      String
+  inspector        User          @relation("JobWorkInspector", fields: [inspectorId], references: [id])
+  notes            String?
+  createdAt        DateTime      @default(now())
+  cancelledAt      DateTime?
+  cancelledById    String?
+  cancelledBy      User?         @relation("JobWorkInspectionCancelledBy", fields: [cancelledById], references: [id])
+  cancelReason     String?
+
+  lines JobWorkInspectionLine[]
+
+  @@index([returnId])
+  @@map("job_work_inspections")
+}
+
+model JobWorkInspectionLine {
+  id                String              @id @default(cuid())
+  inspectionId      String
+  inspection        JobWorkInspection   @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  returnLineId      String
+  returnLine        JobWorkReturnLine   @relation(fields: [returnLineId], references: [id], onDelete: Restrict)
+  inspectedQty      Decimal             @db.Decimal(10, 3)
+  passedQty         Decimal             @default(0) @db.Decimal(10, 3)
+  /// Stays in the hold (grade Q) until "Send back for rework" (R32).
+  reworkQty         Decimal             @default(0) @db.Decimal(10, 3)
+  rejectedQty       Decimal             @default(0) @db.Decimal(10, 3)
+  rejectReason      JobWorkRejectReason?
+  rejectNote        String?
+  /// Beyond repair: leaves stock as damaged at the job worker, at its value (R29).
+  damagedQty        Decimal             @default(0) @db.Decimal(10, 3)
+  /// Accepted as B-grade — when the rework rounds are used up (R33).
+  bGradeQty         Decimal             @default(0) @db.Decimal(10, 3)
+  /// The process's checklist: [{ check, ok, qty, reason }] (R28).
+  checks            Json?
+  passedWarehouseId String?
+  passedWarehouse   Warehouse?          @relation("JobWorkPassedInto", fields: [passedWarehouseId], references: [id], onDelete: Restrict)
+
+  @@index([returnLineId])
+  @@map("job_work_inspection_lines")
 }
 
 model JobWorkReturnLine {
@@ -4708,6 +4768,23 @@ model JobWorkReturnLine {
   /// Came back, but not passed: booked into the store held (grade R), apart
   /// from the good, until someone decides what becomes of it.
   rejectedQty   Decimal            @default(0) @db.Decimal(10, 3)
+
+  /// The order line it settles (docs/15, Phase 3); empty on receipts from before.
+  orderLineId      String?
+  orderLine        JobWorkOrderLine? @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  /// What their challan says came back. A difference from receivedQty is held
+  /// against the job worker as short or excess in transit, never written over (R23).
+  theirQty         Decimal?          @db.Decimal(10, 3)
+  /// Input back as itself, unworked (a converting process), into our store (R22).
+  unworkedQty      Decimal           @default(0) @db.Decimal(10, 3)
+  /// Why the input used was typed instead of worked out from the yield (R22).
+  actualUseReason  String?
+  /// What one piece that came back is worth, frozen at receipt (R25).
+  valuePerUnit     Decimal?          @db.Decimal(14, 4)
+  /// TO_INSPECT: it came in as grade Q, held until inspected (docs/15 §3).
+  inspectionStatus InspectionStatus  @default(NOT_REQUIRED)
+  inspectionLines  JobWorkInspectionLine[]
+  @@index([orderLineId])
   @@map("job_work_return_lines")
 }
 
@@ -5175,6 +5252,20 @@ enum JobWorkChallanPurpose {
   REWORK
 }
 
+/// Whether what came back on a receipt line waits for inspection (stock grade Q, "To inspect").
+enum InspectionStatus {
+  TO_INSPECT
+  INSPECTED
+  NOT_REQUIRED
+}
+
+/// Why pieces were rejected at inspection: the job worker's workmanship (they pay), our material (we pay the charge), or other.
+enum JobWorkRejectReason {
+  WORKMANSHIP
+  OUR_MATERIAL
+  OTHER
+}
+
 /// Under the MSME Act, micro and small enterprises are paid within 15 days,
 /// or 45 with a written agreement.
 enum MsmeCategory {
@@ -5601,6 +5692,8 @@ model JobWorkOrderLine {
 
   /// What went out on this line, challan by challan.
   challanLines      JobWorkChallanLine[]
+  /// What came back on it, receipt by receipt.
+  returnLines       JobWorkReturnLine[]
 
   @@unique([orderId, lineNo])
   @@index([inputItemId])

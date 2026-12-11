@@ -5671,6 +5671,7 @@ export async function createJobWorkChallan(
       }
       if (pkg.status !== 'IN_STOCK') throw new AppError(`${pkg.code} is no longer in stock.`, 400, 'NOT_IN_STOCK')
       if (pkg.grade === 'R') throw new AppError(`${pkg.code} is on hold (rejected at receipt), so it cannot be sent.`, 409, 'HELD')
+      if (pkg.grade === 'Q') throw new AppError(`${pkg.code} is To inspect: it came back from a job worker and waits for inspection, so it cannot be sent until it is inspected.`, 409, 'TO_INSPECT')
       if (r.qty > Number(pkg.qty) + 1e-9) throw new AppError(`${pkg.code} has only ${Number(pkg.qty)} in it.`, 400, 'OVER_PACKAGE')
       const onOther = (await rollsOnChallans(tx, [pkg])).get(pkg.id)
       if (onOther) {
@@ -6049,7 +6050,7 @@ router.get('/job-work/rolls', requirePermission(MODULE, 'view'), async (req, res
     .parse(req.query)
   const spot = { itemId: q.itemId, warehouseId: q.warehouseId, ownership: q.ownership, ownerCustomerId: q.ownerCustomerId || null }
   const found = await prisma.stockPackage.findMany({
-    where: { ...spot, status: 'IN_STOCK', grade: { not: 'R' } },
+    where: { ...spot, status: 'IN_STOCK', grade: { notIn: ['R', 'Q'] } },
     orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
     take: 500,
     select: { id: true, code: true, barcode: true, qty: true, lotNo: true, createdAt: true, sourceType: true, sourceId: true },
@@ -6332,7 +6333,7 @@ router.get('/job-work/:id', requirePermission(MODULE, 'view'), async (req, res) 
  * order's received quantity. A counter and the documents it counts drift apart
  * the first time one is cancelled.
  */
-async function stillOut(tx: Prisma.TransactionClient, challanId: string) {
+export async function stillOut(tx: Prisma.TransactionClient, challanId: string) {
   const challan = await tx.jobWorkChallan.findUnique({
     where: { id: challanId },
     include: { lines: { include: { item: { select: { name: true, ...ITEM_SHADE } } } } },
@@ -6393,9 +6394,12 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
   await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challans WHERE id = ${data.challanId} FOR UPDATE`
   const challan = await tx.jobWorkChallan.findUnique({
     where: { id: data.challanId },
-    include: { lines: { include: { item: { select: { name: true } } } }, jobWorker: true },
+    include: { lines: { include: { item: { select: { name: true } } } }, jobWorker: true, order: { select: { inspectionRequired: true } } },
   })
   if (!challan) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
+  // On an order that is inspected, what comes back waits in the hold — stock grade Q,
+  // "To inspect" — until inspected (docs/15 §3, R24). Nothing issues, moves or sells it.
+  const hold = challan.order?.inspectionRequired === true
   if (challan.cancelledAt) {
     throw new AppError(
       `${challan.challanNumber} was cancelled, so nothing can come back against it.`,
@@ -6457,6 +6461,8 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
     data: {
       returnNumber,
       challanId: challan.id,
+      jobWorkerId: challan.jobWorkerId,
+      noDocumentReason: data.noDocumentReason?.trim() || null,
       returnDate: when,
       vehicleNo: data.vehicleNo ?? null,
       lrNumber: data.lrNumber ?? null,
@@ -6476,6 +6482,11 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
           rejectedQty: l.rejectedQty ?? 0,
           warehouseId: l.warehouseId,
           notes: l.notes ?? null,
+          orderLineId: l.orderLineId ?? outstanding.get(l.challanLineId)?.line.orderLineId ?? null,
+          theirQty: l.theirQty ?? null,
+          unworkedQty: l.unworkedQty ?? 0,
+          actualUseReason: l.actualUseReason?.trim() || null,
+          inspectionStatus: hold && l.receivedQty > 0 ? 'TO_INSPECT' : 'NOT_REQUIRED',
         })),
       },
     },
@@ -6512,6 +6523,25 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
     })
 
     const rejected = Number(line.rejectedQty)
+    // Input back as itself, unworked: into our store as it went, at what it left at (R22).
+    const unworked = Number(line.unworkedQty)
+    if (unworked > 0) {
+      await recordMovement(tx, {
+        brandId: share,
+        itemId: o.line.itemId,
+        warehouseId: line.warehouseId,
+        ...owner,
+        sizeId: o.line.sizeId,
+        transactionType: 'PRODUCTION',
+        direction: 'IN',
+        qty: unworked,
+        unitRate: theirs ? 0 : out.unitRate,
+        referenceType: 'JOB_WORK_RETURN',
+        referenceId: created.id,
+        transactionDate: when,
+        notes: `${returnNumber}: back unworked from ${challan.jobWorker.name}`,
+      })
+    }
     if (received <= 0 && rejected <= 0) continue
 
     // Whatever arrived comes into our store, carrying the value of the
@@ -6519,9 +6549,14 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
     // hundred panels makes each panel worth ₹26.67, and the mill's stock
     // value does not move because cloth was cut. Damaged pieces take their
     // share of that value with them — it is what the job worker is charged
-    // for — rather than loading it onto the good ones.
-    const carriedValue = round2(consumed * out.unitRate)
+    // for — rather than loading it onto the good ones. Process loss within
+    // the norm is absorbed into the good pieces; unworked input went back as
+    // itself above (R25).
+    const carriedValue = round2((consumed - unworked) * out.unitRate)
     const each = theirs ? 0 : round2(carriedValue / (received + rejected + damaged))
+    // What one piece that came back is worth, frozen on the line: the debit note
+    // for a damaged one charges this, not the metre rate of the cloth (R25, D1).
+    await tx.jobWorkReturnLine.update({ where: { id: line.id }, data: { valuePerUnit: theirs ? null : each } })
     const back = {
       brandId: share,
       itemId: line.itemId,
@@ -6537,7 +6572,12 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
     }
 
     if (received > 0) {
-      await recordMovement(tx, { ...back, qty: received, notes: `${returnNumber}: ${challan.process} at ${challan.jobWorker.name}` })
+      await recordMovement(tx, {
+        ...back,
+        qty: received,
+        ...(hold ? { grade: 'Q' } : {}),
+        notes: `${returnNumber}: ${challan.process} at ${challan.jobWorker.name}${hold ? ' — to inspect' : ''}`,
+      })
     }
     // Came back but not passed: into the same store, held apart (grade R)
     // until someone decides — rework, back to the job worker, or written off.
@@ -6596,15 +6636,30 @@ router.post(
         { itemId: l.itemId, qty: l.damagedQty, what: 'Damaged' },
       ]),
     )
-    const result = await prisma.$transaction((tx) => createJobWorkReturn(tx, data, req.user?.id ?? null), { timeout: 60_000, maxWait: 20_000 })
+    // A double click or a retry saves it once (D11): the repeat gets the same receipt back.
+    const once = await prisma.$transaction(
+      (tx) =>
+        onceFor(tx, requestIdOf(req.body), 'JOB_WORK_RETURN', req.user?.id ?? null, async () => {
+          const r = await createJobWorkReturn(tx, data, req.user?.id ?? null)
+          return { returnId: r.returnId, returnNumber: r.returnNumber, challanId: r.challan.id }
+        }),
+      { timeout: 60_000, maxWait: 20_000 },
+    )
+    const result = {
+      returnId: once.result.returnId,
+      returnNumber: once.result.returnNumber,
+      challan: await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: once.result.challanId }, include: jobWorkInclude }),
+    }
 
-    await writeAuditLog(req, {
-      module: MODULE,
-      action: 'CREATE',
-      entityType: 'JobWorkReturn',
-      entityId: result.returnId,
-      after: result.challan,
-    })
+    if (!once.repeat) {
+      await writeAuditLog(req, {
+        module: MODULE,
+        action: 'CREATE',
+        entityType: 'JobWorkReturn',
+        entityId: result.returnId,
+        after: result.challan,
+      })
+    }
 
     const made = await autoStickers({ sourceType: 'JOB_WORK_RETURN', sourceId: result.returnId }, req.user?.id ?? null)
     res.status(201).json({
@@ -6920,6 +6975,13 @@ router.patch('/job-work/returns/:id/cancel', requirePermission(MODULE, 'edit'), 
           'CHARGED',
         )
       }
+      // Inspected, it is no longer just a receipt (R26, E23): the inspection comes off first.
+      const inspected = await tx.jobWorkInspection.findFirst({ where: { returnId: before.id, cancelledAt: null }, select: { inspectionNumber: true } })
+      if (inspected) {
+        throw new AppError(`${before.returnNumber} has been inspected (${inspected.inspectionNumber}), so it cannot be cancelled. Cancel the inspection first.`, 409, 'INSPECTED')
+      }
+      const rework = await tx.jobWorkChallan.findFirst({ where: { reworkOfReturnId: before.id, status: { not: 'CANCELLED' } }, select: { challanNumber: true } })
+      if (rework) throw new AppError(`Rework from ${before.returnNumber} went back on ${rework.challanNumber}. Cancel that challan first.`, 409, 'REWORK_SENT')
       // The challan's status is worked out again below: held while that happens.
       await lockRow(tx, 'jobWorkChallan', before.challanId)
       await assertStockUnused(tx, {
@@ -7185,6 +7247,8 @@ router.patch(
         }
         const asRolls = line.rolls.length > 0 && rolls.length === line.rolls.length
         await transferStock(tx, {
+          // Rework left the hold (grade Q): cancelled, it is back in the hold, to inspect.
+          ...(before.purpose === 'REWORK' ? { toGrade: 'Q' } : {}),
           brandId: await jobWorkShare(tx, before.id, before.toWarehouseId, line),
           itemId: line.itemId,
           fromWarehouseId: before.toWarehouseId,

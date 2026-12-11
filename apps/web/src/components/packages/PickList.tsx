@@ -239,7 +239,7 @@ export function PickList({
               <b className="text-foreground">Use first</b> = came in earliest: use these before the others.
               {owed != null && covers.size > 0 && ` The green buttons are enough for the ${qtyText(owed)} ${unit} still to give.`}
               {pick.loose > 0 && ` ${qtyText(pick.loose)} ${unit} has no sticker.`}
-              {pick.held.packages > 0 && ` ${pick.held.packages} on hold (rejected), not shown.`}
+              {pick.held.packages > 0 && ` ${pick.held.packages} on hold (rejected, or to inspect), not shown.`}
             </span>
           </p>
         </>

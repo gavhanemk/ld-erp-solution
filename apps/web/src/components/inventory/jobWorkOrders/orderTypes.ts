@@ -66,6 +66,8 @@ export interface JobWorkOrder {
   lines: OrderLine[]
   /** On the order page only: the challans that went out on it, newest first. */
   challans?: OrderChallan[]
+  /** On the order page only: what came back on it, receipt by receipt, newest first. */
+  receipts?: OrderReceipt[]
 }
 
 export interface OrderChallan {
@@ -73,11 +75,133 @@ export interface OrderChallan {
   challanNumber: string
   challanDate: string
   status: 'PENDING_APPROVAL' | 'SENT' | 'PARTLY_BACK' | 'CLOSED' | 'CANCELLED'
+  /** REWORK: pieces sent back from the inspection hold, at no new charge. */
+  purpose?: 'FRESH' | 'REWORK'
   from: string
   eWayRequired: boolean | null
   eWayBillNo: string | null
   lines: Array<{ item: string; qty: number; unit: string }>
 }
+
+/** Whether a receipt line waits for inspection (stock grade Q, "To inspect"). */
+export type InspectionStatus = 'TO_INSPECT' | 'INSPECTED' | 'NOT_REQUIRED'
+
+/** A receipt (JWR) on the order page, with its inspections (docs/15 Phase 3). */
+export interface OrderReceipt {
+  id: string
+  returnNumber: string
+  returnDate: string
+  theirChallanNo: string | null
+  challanNumber: string
+  cancelled: boolean
+  lines: Array<{
+    item: string
+    unit: string
+    received: number
+    theirQty: number | null
+    processLoss: number
+    damagedNotReturned: number
+    unworked: number
+    inspectionStatus: InspectionStatus
+  }>
+  inspections: OrderInspection[]
+}
+
+/** An inspection (JWQ): its figures added up over the lines it covered. */
+/** An inspection's outcomes in one unit: pieces and metres are never added together. */
+export interface InspectionTotals {
+  unit: string
+  inspected: number
+  passed: number
+  rework: number
+  rejected: number
+  damaged: number
+  bGrade: number
+}
+
+export interface OrderInspection {
+  id: string
+  inspectionNumber: string
+  inspectionDate: string
+  cancelled: boolean
+  byUnit: InspectionTotals[]
+}
+
+/** An item as Receive back gets it. */
+export interface BackItem {
+  id: string
+  code: string
+  name: string
+  color: string | null
+  uom: { symbol: string } | null
+}
+
+/** One order line still out with a job worker (GET /inventory/job-work/receipts/pending). */
+export interface PendingLine {
+  orderLineId: string
+  order: { id: string; orderNumber: string; process: string | null; mode: JobWorkMode; inspectionRequired: boolean; lossNormPct: number }
+  inputItem: BackItem
+  outputItem: BackItem
+  /** "Ours", or "Raymond's". */
+  whose: string
+  yieldPerInput: number
+  /** Still out, in what went out. */
+  pending: number
+  /** What that makes, at the order's yield. */
+  expectedBack: number
+  /** The challan lines it is out on, oldest first. */
+  challanLines: Array<{ id: string; challanNumber: string; challanDate: string; purpose: 'FRESH' | 'REWORK'; reworkRound: number; out: number }>
+}
+
+/** A receipt line waiting for inspection (GET /inventory/job-work/receipts/to-inspect). */
+export interface ToInspectLine {
+  returnLineId: string
+  returnId: string
+  returnNumber: string
+  returnDate: string
+  theirChallanNo: string | null
+  jobWorker: { id: string; name: string }
+  challanNumber: string
+  order: { id: string; orderNumber: string } | null
+  process: string | null
+  /** The process's checklist: every check answered at inspection. */
+  checks: string[]
+  item: { id: string; code: string; name: string; uom: { symbol: string } | null }
+  store: { id: string; name: string }
+  received: number
+  inspected: number
+  toInspect: number
+  valuePerUnit: number | null
+  reworkRound: number
+  /** Another round of rework is allowed; past the limit, reject or B-grade. */
+  reworkAllowed: boolean
+}
+
+/** Rework pieces still in the hold, waiting to go back to the job worker. */
+export interface ReworkHeld {
+  returnLineId: string
+  returnId: string
+  returnNumber: string
+  jobWorker: { id: string; name: string }
+  order: { id: string; orderNumber: string } | null
+  item: { code: string; name: string; uom: { symbol: string } | null }
+  store: { id: string; name: string }
+  held: number
+  nextRound: number
+}
+
+export interface ToInspect {
+  lines: ToInspectLine[]
+  rework: ReworkHeld[]
+}
+
+/** Why pieces were rejected at inspection: who pays follows from it. */
+export const REJECT_REASONS = [
+  { value: 'WORKMANSHIP', label: 'Workmanship', sub: 'The job worker pays' },
+  { value: 'OUR_MATERIAL', label: 'Our material', sub: 'We pay the charge' },
+  { value: 'OTHER', label: 'Other', sub: 'Say what in the note' },
+] as const
+export type RejectReason = (typeof REJECT_REASONS)[number]['value']
 
 /** What Send out reads once a job worker is picked (GET /inventory/job-work/orders/sending). */
 export interface Sending {

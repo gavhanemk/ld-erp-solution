@@ -211,7 +211,7 @@ export async function sharePositions(tx: Prisma.TransactionClient, spot: StockSp
       FROM ld_erp.stock_ledger
       WHERE "itemId" = ${spot.itemId} AND "warehouseId" = ${spot.warehouseId}
         AND ownership = ${spot.ownership}::ld_erp."StockOwnership" AND "ownerCustomerId" IS NOT DISTINCT FROM ${spot.ownerCustomerId}::text
-        AND "sizeId" IS NULL AND grade IN ('A', 'R')
+        AND "sizeId" IS NULL AND grade IN ('A', 'R', 'Q')
       GROUP BY "brandId"`,
     tx.stockPackage.groupBy({
       by: ['brandId'],
@@ -235,12 +235,14 @@ export async function sharePositions(tx: Prisma.TransactionClient, spot: StockSp
  */
 export async function positionOf(tx: Prisma.TransactionClient, spot: StockSpot) {
   // Usable and held together, as `positionsOf` and the sticker sync count
-  // them: a held roll is still a roll on the rack with its sticker.
+  // them: a held roll — rejected, or waiting for inspection — is still a roll
+  // on the rack with its sticker.
   // One share when the spot names one (null is central); else every share together.
   const key = { itemId: spot.itemId, warehouseId: spot.warehouseId, ownership: spot.ownership, ownerCustomerId: spot.ownerCustomerId, brandId: spot.brandId }
-  const [ledger, held, packed] = await Promise.all([
+  const [ledger, held, toInspect, packed] = await Promise.all([
     balanceOf(tx, key),
     balanceOf(tx, { ...key, grade: 'R' }),
+    balanceOf(tx, { ...key, grade: 'Q' }),
     tx.stockPackage.aggregate({
       where: {
         itemId: spot.itemId,
@@ -255,7 +257,7 @@ export async function positionOf(tx: Prisma.TransactionClient, spot: StockSpot) 
     }),
   ])
   const inPackages = round3(Number(packed._sum.qty ?? 0))
-  const inStore = round3(ledger.qty + held.qty)
+  const inStore = round3(ledger.qty + held.qty + toInspect.qty)
   return {
     inStore,
     inPackages,
@@ -351,7 +353,7 @@ export async function positionsOf(tx: Prisma.TransactionClient, spots: StockSpot
         tx.$queryRaw<Array<{ itemId: string; warehouseId: string; ownership: StockOwnership; ownerCustomerId: string | null; brandId: string | null; qty: number }>>`
           SELECT "itemId", "warehouseId", ownership::text AS ownership, "ownerCustomerId", "brandId", COALESCE(SUM("inQty" - "outQty"), 0)::float8 AS qty
           FROM ld_erp.stock_ledger
-          WHERE "itemId" = ANY(${itemIds}::text[]) AND "sizeId" IS NULL AND grade IN ('A', 'R')
+          WHERE "itemId" = ANY(${itemIds}::text[]) AND "sizeId" IS NULL AND grade IN ('A', 'R', 'Q')
           GROUP BY 1, 2, 3, 4, 5`,
         tx.stockPackage.groupBy({
           by: ['itemId', 'warehouseId', 'ownership', 'ownerCustomerId', 'brandId'],
@@ -902,7 +904,7 @@ export async function olderPackage(
       ownership: pkg.ownership,
       ownerCustomerId: pkg.ownerCustomerId,
       status: 'IN_STOCK',
-      grade: { not: 'R' },
+      grade: { notIn: ['R', 'Q'] },
       qty: { gt: 0 },
       createdAt: { lt: pkg.createdAt },
       id: { notIn: [pkg.id, ...exclude] },

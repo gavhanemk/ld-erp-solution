@@ -373,7 +373,7 @@ export function ReallocationDialog({ onClose, onSaved }: { onClose: () => void; 
                               {it ? `${it.code} · ${it.name}` : h.itemId}
                               {itemShade(it) ? ` · ${itemShade(it)}` : ''}
                               {h.sizeCode ? ` · size ${h.sizeCode}` : ''}
-                              {h.grade && h.grade !== 'A' ? ` · grade ${h.grade}` : ''} · {h.qty.toLocaleString('en-IN')} {it?.uom?.symbol ?? ''}
+                              {h.grade && h.grade !== 'A' ? ` · ${h.grade === 'Q' ? 'to inspect' : `grade ${h.grade}`}` : ''} · {h.qty.toLocaleString('en-IN')} {it?.uom?.symbol ?? ''}
                             </option>
                           )
                         })}

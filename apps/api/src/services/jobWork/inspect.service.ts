@@ -1,0 +1,567 @@
+import type { Prisma } from '@prisma/client'
+import { z } from 'zod'
+import { AppError } from '../../middleware/errorHandler'
+import { nextDocumentNumber } from '../../lib/docNumber'
+import { lockRow } from '../../lib/lockRow'
+import { getNumericPreference } from '../../lib/preferences'
+import { recordMovement, transferStock } from '../stock.service'
+import { cutOffForMove, recordPackageMove, takeFromPackage } from '../package.service'
+import { cleanEWayNo, eWayFor } from './eway'
+import { unitStoreFor } from './sendOut'
+
+/**
+ * Inspection of what came back, and rework (docs/15 Phase 3, R27–R33).
+ *
+ * What comes back on an order that is inspected waits in its store as stock
+ * grade Q, "To inspect" (§3). An inspection takes some or all of a receipt
+ * line and puts each piece in exactly one place:
+ *
+ *   passed    Q → A, in the same store or the one picked
+ *   rejected  Q → R, with a reason (workmanship, our material, other)
+ *   B-grade   Q → B (when the rework rounds are used up)
+ *   damaged   Q out of stock, "damaged at the job worker", at its value
+ *   rework    stays Q until "Send back for rework", a REWORK challan to the
+ *             same job worker on the same order line, no new charge (R32)
+ *
+ * Charges on what passes are Phase 4's.
+ */
+
+type Tx = Prisma.TransactionClient
+
+const round3 = (n: number) => Math.round(n * 1000) / 1000
+const qty = z.number({ invalid_type_error: 'Quantity has to be a number' }).min(0, 'A quantity cannot be below nothing').max(9_999_999, 'That quantity looks like a typo')
+
+// ── What the screens send ────────────────────────────────────────────────────
+
+export const inspectSchema = z.object({
+  returnId: z.string().min(1, 'Pick the receipt'),
+  inspectionDate: z.coerce.date().optional(),
+  notes: z.string().trim().max(1000).optional().nullable(),
+  requestId: z.string().optional(),
+  lines: z
+    .array(
+      z.object({
+        returnLineId: z.string().min(1),
+        inspectedQty: z.number().positive('Inspect more than nothing').max(9_999_999),
+        passedQty: qty.default(0),
+        reworkQty: qty.default(0),
+        rejectedQty: qty.default(0),
+        rejectReason: z.enum(['WORKMANSHIP', 'OUR_MATERIAL', 'OTHER']).optional().nullable(),
+        rejectNote: z.string().trim().max(300).optional().nullable(),
+        damagedQty: qty.default(0),
+        bGradeQty: qty.default(0),
+        /** Passed goods go here; left out, they stay in the store they came into. */
+        passedWarehouseId: z.string().min(1).optional().nullable(),
+        /** The process's checklist (R28): every check answered; a failure says on how many, and why. */
+        checks: z
+          .array(z.object({ check: z.string().min(1).max(100), ok: z.boolean(), qty: qty.optional().nullable(), reason: z.string().trim().max(300).optional().nullable() }))
+          .max(30)
+          .optional(),
+      }),
+    )
+    .min(1, 'Inspect at least one line')
+    .max(50),
+})
+
+export const cancelInspectionSchema = z.object({ reason: z.string().trim().min(5, 'Say why — one line is enough').max(500) })
+
+export const reworkSchema = z.object({
+  lines: z.array(z.object({ returnLineId: z.string().min(1), qty: z.number().positive('Send more than nothing').max(9_999_999) })).min(1).max(50),
+  expectedBackOn: z.coerce.date().optional().nullable(),
+  vehicleNo: z.string().max(20).optional().nullable(),
+  transporter: z.string().max(120).optional().nullable(),
+  lrNumber: z.string().max(50).optional().nullable(),
+  lrDate: z.coerce.date().optional().nullable(),
+  eWayBillNo: z.string().trim().max(20).optional().nullable(),
+  eWayBillDate: z.coerce.date().optional().nullable(),
+  notes: z.string().trim().max(1000).optional().nullable(),
+  requestId: z.string().optional(),
+})
+
+// ── Stickers follow the grade ────────────────────────────────────────────────
+
+/**
+ * The stickers of goods in the hold follow what the inspection decided: whole
+ * packages oldest first are re-graded (or emptied when the goods leave stock,
+ * or moved to the job worker for rework); a package only partly taken is cut,
+ * the part getting a sticker of its own. Goods with no sticker need nothing.
+ */
+async function shiftStickers(
+  tx: Tx,
+  a: {
+    itemId: string
+    warehouseId: string
+    qty: number
+    fromGrade: string
+    /** null: the goods leave stock (damaged). */
+    toGrade: string | null
+    toWarehouseId?: string | null
+    notes: string
+    ref: { referenceType: string; referenceId: string; referenceNumber: string }
+    userId: string | null
+  },
+) {
+  const pkgs = await tx.stockPackage.findMany({
+    where: { itemId: a.itemId, warehouseId: a.warehouseId, grade: a.fromGrade, status: 'IN_STOCK' },
+    orderBy: { createdAt: 'asc' },
+    select: { id: true, code: true, qty: true, itemId: true, warehouseId: true, ownership: true, ownerCustomerId: true, packType: true, packUnit: true, lotNo: true, rack: true, sourceId: true, sourceRef: true, grnLineId: true, grade: true },
+  })
+  let left = round3(a.qty)
+  for (const p of pkgs) {
+    if (left <= 0.0005) break
+    const has = round3(Number(p.qty))
+    const take = Math.min(has, left)
+    left = round3(left - take)
+    if (a.toGrade === null) {
+      await takeFromPackage(tx, p, take, { notes: a.notes, userId: a.userId, ...a.ref })
+      continue
+    }
+    const moving = a.toWarehouseId && a.toWarehouseId !== a.warehouseId ? a.toWarehouseId : null
+    const part = take < has - 0.0005 ? await cutOffForMove(tx, p, take, { notes: a.notes, userId: a.userId, toWarehouseId: moving ?? a.warehouseId, ...a.ref }) : null
+    const id = part?.id ?? p.id
+    await tx.stockPackage.update({ where: { id }, data: { grade: a.toGrade, ...(moving ? { warehouseId: moving, rack: null } : {}) } })
+    await recordPackageMove(tx, {
+      packageId: id,
+      type: moving ? 'TRANSFERRED' : a.toGrade === 'A' ? 'RELEASED' : 'EDITED',
+      qty: take,
+      balanceAfter: take,
+      warehouseId: a.warehouseId,
+      toWarehouseId: moving,
+      notes: a.notes,
+      userId: a.userId,
+      ...a.ref,
+    })
+  }
+}
+
+// ── Reading ──────────────────────────────────────────────────────────────────
+
+/** How much of each receipt line has been inspected, and sent back for rework. */
+async function inspectedOf(db: Tx, returnLineIds: string[]) {
+  const rows = await db.jobWorkInspectionLine.findMany({
+    where: { returnLineId: { in: returnLineIds }, inspection: { cancelledAt: null } },
+    select: { returnLineId: true, inspectedQty: true, reworkQty: true },
+  })
+  const inspected = new Map<string, number>()
+  const rework = new Map<string, number>()
+  for (const r of rows) {
+    inspected.set(r.returnLineId, round3((inspected.get(r.returnLineId) ?? 0) + Number(r.inspectedQty)))
+    rework.set(r.returnLineId, round3((rework.get(r.returnLineId) ?? 0) + Number(r.reworkQty)))
+  }
+  return { inspected, rework }
+}
+
+/** What of a receipt line's rework pieces has already gone back to the job worker. */
+async function reworkSentOf(db: Tx, returnId: string) {
+  const rows = await db.jobWorkChallanLine.findMany({
+    where: { challan: { reworkOfReturnId: returnId, status: { not: 'CANCELLED' } } },
+    select: { itemId: true, qty: true },
+  })
+  const sent = new Map<string, number>()
+  for (const r of rows) sent.set(r.itemId, round3((sent.get(r.itemId) ?? 0) + Number(r.qty)))
+  return sent
+}
+
+/**
+ * What waits for inspection, and what is held for rework, line by line —
+ * with the process's checklist and whether the rework rounds allow another.
+ */
+export async function toInspect(db: Tx, q: { jobWorkerId?: string | null }) {
+  const limit = await getNumericPreference('jobWorkReworkRounds', 2)
+  const lines = await db.jobWorkReturnLine.findMany({
+    where: { inspectionStatus: 'TO_INSPECT', jobWorkReturn: { cancelledAt: null, ...(q.jobWorkerId ? { jobWorkerId: q.jobWorkerId } : {}) } },
+    orderBy: { jobWorkReturn: { returnDate: 'asc' } },
+    select: {
+      id: true,
+      receivedQty: true,
+      valuePerUnit: true,
+      item: { select: { id: true, code: true, name: true, uom: { select: { symbol: true } } } },
+      warehouse: { select: { id: true, name: true } },
+      jobWorkReturn: { select: { id: true, returnNumber: true, returnDate: true, theirChallanNo: true, jobWorker: { select: { id: true, name: true } } } },
+      challanLine: { select: { reworkRound: true, challan: { select: { challanNumber: true } } } },
+      orderLine: { select: { order: { select: { id: true, orderNumber: true, operation: { select: { name: true, inspectionChecks: true } } } } } },
+    },
+  })
+  const { inspected } = await inspectedOf(db, lines.map((l) => l.id))
+  return lines
+    .map((l) => ({
+      returnLineId: l.id,
+      returnId: l.jobWorkReturn.id,
+      returnNumber: l.jobWorkReturn.returnNumber,
+      returnDate: l.jobWorkReturn.returnDate,
+      theirChallanNo: l.jobWorkReturn.theirChallanNo,
+      jobWorker: l.jobWorkReturn.jobWorker,
+      challanNumber: l.challanLine.challan.challanNumber,
+      order: l.orderLine?.order ? { id: l.orderLine.order.id, orderNumber: l.orderLine.order.orderNumber } : null,
+      process: l.orderLine?.order.operation?.name ?? null,
+      checks: l.orderLine?.order.operation?.inspectionChecks ?? [],
+      item: l.item,
+      store: l.warehouse,
+      received: Number(l.receivedQty),
+      inspected: inspected.get(l.id) ?? 0,
+      toInspect: round3(Number(l.receivedQty) - (inspected.get(l.id) ?? 0)),
+      valuePerUnit: l.valuePerUnit == null ? null : Number(l.valuePerUnit),
+      reworkRound: l.challanLine.reworkRound,
+      /** Another round of rework is allowed (R33). */
+      reworkAllowed: l.challanLine.reworkRound < limit,
+    }))
+    .filter((l) => l.toInspect > 0.0005)
+}
+
+/** Rework pieces still in the hold, waiting to go back (R32). */
+export async function reworkHeld(db: Tx, q: { jobWorkerId?: string | null }) {
+  const rows = await db.jobWorkInspectionLine.findMany({
+    where: { reworkQty: { gt: 0 }, inspection: { cancelledAt: null, jobWorkReturn: { cancelledAt: null, ...(q.jobWorkerId ? { jobWorkerId: q.jobWorkerId } : {}) } } },
+    select: {
+      returnLine: {
+        select: {
+          id: true,
+          itemId: true,
+          returnId: true,
+          item: { select: { code: true, name: true, uom: { select: { symbol: true } } } },
+          warehouse: { select: { id: true, name: true } },
+          jobWorkReturn: { select: { returnNumber: true, jobWorker: { select: { id: true, name: true } } } },
+          challanLine: { select: { reworkRound: true } },
+          orderLine: { select: { order: { select: { id: true, orderNumber: true } } } },
+        },
+      },
+    },
+  })
+  const byLine = new Map<string, (typeof rows)[number]['returnLine']>()
+  for (const r of rows) byLine.set(r.returnLine.id, r.returnLine)
+  const { rework } = await inspectedOf(db, [...byLine.keys()])
+  const out = []
+  for (const l of byLine.values()) {
+    const sent = (await reworkSentOf(db, l.returnId)).get(l.itemId) ?? 0
+    const held = round3((rework.get(l.id) ?? 0) - sent)
+    if (held > 0.0005) {
+      out.push({
+        returnLineId: l.id,
+        returnId: l.returnId,
+        returnNumber: l.jobWorkReturn.returnNumber,
+        jobWorker: l.jobWorkReturn.jobWorker,
+        order: l.orderLine?.order ?? null,
+        item: l.item,
+        store: l.warehouse,
+        held,
+        nextRound: l.challanLine.reworkRound + 1,
+      })
+    }
+  }
+  return out
+}
+
+// ── Inspect ──────────────────────────────────────────────────────────────────
+
+export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userId: string) {
+  await lockRow(tx, 'jobWorkReturn', data.returnId)
+  const r = await tx.jobWorkReturn.findUnique({
+    where: { id: data.returnId },
+    select: {
+      id: true,
+      returnNumber: true,
+      cancelledAt: true,
+      jobWorker: { select: { name: true } },
+      lines: {
+        select: {
+          id: true,
+          itemId: true,
+          warehouseId: true,
+          receivedQty: true,
+          inspectionStatus: true,
+          item: { select: { name: true } },
+          challanLine: { select: { reworkRound: true, ownership: true, ownerCustomerId: true, sizeId: true, itemId: true } },
+          orderLine: { select: { order: { select: { operation: { select: { inspectionChecks: true } } } } } },
+        },
+      },
+    },
+  })
+  if (!r) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
+  if (r.cancelledAt) throw new AppError(`${r.returnNumber} is cancelled.`, 409, 'CANCELLED')
+  const limit = await getNumericPreference('jobWorkReworkRounds', 2)
+  const { inspected } = await inspectedOf(tx, r.lines.map((l) => l.id))
+  const asked = new Map<string, number>()
+
+  for (const l of data.lines) {
+    const line = r.lines.find((x) => x.id === l.returnLineId)
+    if (!line) throw new AppError(`That line is not on ${r.returnNumber}.`, 400, 'NOT_ON_RECEIPT')
+    if (line.inspectionStatus !== 'TO_INSPECT') {
+      throw new AppError(`${line.item.name} on ${r.returnNumber} ${line.inspectionStatus === 'INSPECTED' ? 'is already inspected' : 'needs no inspection'}.`, 409, 'NOT_TO_INSPECT')
+    }
+    const now = round3((asked.get(line.id) ?? 0) + l.inspectedQty)
+    asked.set(line.id, now)
+    const left = round3(Number(line.receivedQty) - (inspected.get(line.id) ?? 0))
+    if (now > left + 1e-9) throw new AppError(`${line.item.name}: ${left} is still to inspect on ${r.returnNumber}, and ${now} is being inspected.`, 400, 'OVER_INSPECT')
+    const ends = round3(l.passedQty + l.reworkQty + l.rejectedQty + l.damagedQty + l.bGradeQty)
+    if (ends !== round3(l.inspectedQty)) {
+      throw new AppError(
+        `${line.item.name}: ${l.passedQty} passed + ${l.reworkQty} rework + ${l.rejectedQty} rejected + ${l.damagedQty} damaged + ${l.bGradeQty} B-grade is ${ends}, but ${l.inspectedQty} was inspected. Every piece ends in one place.`,
+        400,
+        'INSPECTION_NOT_ACCOUNTED',
+      )
+    }
+    if (l.rejectedQty > 0 && !l.rejectReason) throw new AppError(`${line.item.name}: say why ${l.rejectedQty} were rejected — workmanship, our material or other.`, 400, 'REJECT_REASON')
+    if (l.reworkQty > 0 && line.challanLine.reworkRound >= limit) {
+      throw new AppError(
+        `${line.item.name} has been back for rework ${line.challanLine.reworkRound} ${line.challanLine.reworkRound === 1 ? 'time' : 'times'}, the most allowed (Settings → Preferences → Job work). Reject these pieces or accept them as B-grade.`,
+        400,
+        'REWORK_LIMIT',
+      )
+    }
+    // The process's checklist (R28): every check answered; a failure on how many, and why.
+    const wanted = line.orderLine?.order.operation?.inspectionChecks ?? []
+    if (wanted.length) {
+      const given = new Map((l.checks ?? []).map((c) => [c.check, c]))
+      const missing = wanted.filter((w) => !given.has(w))
+      if (missing.length) throw new AppError(`${line.item.name}: answer the checks ${missing.join(', ')} — passed or failed.`, 400, 'CHECKS_MISSING')
+    }
+    for (const c of l.checks ?? []) {
+      if (!c.ok && (!(Number(c.qty) > 0) || (c.reason ?? '').trim().length < 3)) {
+        throw new AppError(`${line.item.name}: "${c.check}" failed — say on how many pieces, and why.`, 400, 'CHECK_FAILURE_REASON')
+      }
+    }
+    if (l.passedWarehouseId && l.passedQty > 0) {
+      const w = await tx.warehouse.findUnique({ where: { id: l.passedWarehouseId }, select: { isActive: true, kind: true, name: true } })
+      if (!w?.isActive) throw new AppError('That store is not in use.', 400, 'BAD_WAREHOUSE')
+      if (w.kind === 'JOB_WORK') throw new AppError(`${w.name} is a job worker's store. Passed goods come into one of ours.`, 400, 'BAD_WAREHOUSE')
+    }
+  }
+
+  const when = data.inspectionDate ?? new Date()
+  const inspectionNumber = await nextDocumentNumber(tx, 'JWQ', when)
+  const made = await tx.jobWorkInspection.create({
+    data: {
+      inspectionNumber,
+      returnId: r.id,
+      inspectionDate: when,
+      inspectorId: userId,
+      notes: data.notes ?? null,
+      lines: {
+        create: data.lines.map((l) => ({
+          returnLineId: l.returnLineId,
+          inspectedQty: l.inspectedQty,
+          passedQty: l.passedQty,
+          reworkQty: l.reworkQty,
+          rejectedQty: l.rejectedQty,
+          rejectReason: l.rejectedQty > 0 ? (l.rejectReason ?? null) : null,
+          rejectNote: l.rejectNote ?? null,
+          damagedQty: l.damagedQty,
+          bGradeQty: l.bGradeQty,
+          checks: (l.checks ?? []) as Prisma.InputJsonValue,
+          passedWarehouseId: l.passedQty > 0 ? (l.passedWarehouseId ?? null) : null,
+        })),
+      },
+    },
+  })
+
+  // The stock follows: out of the hold, into where each piece ended.
+  const ref = { referenceType: 'JOB_WORK_INSPECTION', referenceId: made.id, referenceNumber: inspectionNumber }
+  for (const l of data.lines) {
+    const line = r.lines.find((x) => x.id === l.returnLineId)!
+    const key = {
+      itemId: line.itemId,
+      warehouseId: line.warehouseId,
+      ownership: line.challanLine.ownership,
+      ownerCustomerId: line.challanLine.ownerCustomerId,
+      sizeId: line.itemId === line.challanLine.itemId ? line.challanLine.sizeId : null,
+    }
+    // The share the receipt put it in on (multi-brand), both ways.
+    const brandId =
+      (await tx.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: r.id, itemId: line.itemId, warehouseId: line.warehouseId, grade: 'Q', inQty: { gt: 0 } }, select: { brandId: true } }))?.brandId ?? null
+    const regrade = async (q: number, to: string, words: string, into?: string | null) => {
+      if (q <= 0) return
+      const out = await recordMovement(tx, { ...key, brandId, transactionType: 'TRANSFER', direction: 'OUT', qty: q, grade: 'Q', referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: ${words}`, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
+      await recordMovement(tx, { ...key, brandId, warehouseId: into ?? line.warehouseId, transactionType: 'TRANSFER', direction: 'IN', qty: q, unitRate: out.unitRate, grade: to, referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: ${words}`, earlierDate: 'move-up' })
+      await shiftStickers(tx, { itemId: line.itemId, warehouseId: line.warehouseId, qty: q, fromGrade: 'Q', toGrade: to, toWarehouseId: into ?? null, notes: `${inspectionNumber}: ${words}`, ref, userId })
+    }
+    await regrade(l.passedQty, 'A', 'passed', l.passedWarehouseId)
+    await regrade(l.rejectedQty, 'R', `rejected (${(l.rejectReason ?? 'OTHER').toLowerCase().replace('_', ' ')})`)
+    await regrade(l.bGradeQty, 'B', 'accepted as B-grade')
+    if (l.damagedQty > 0) {
+      // Beyond repair: out of stock, at its value, as damaged at the job worker (R29).
+      await recordMovement(tx, { ...key, brandId, transactionType: 'ADJUSTMENT', direction: 'OUT', qty: l.damagedQty, grade: 'Q', referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: damaged at ${r.jobWorker?.name ?? 'the job worker'}`, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
+      await shiftStickers(tx, { itemId: line.itemId, warehouseId: line.warehouseId, qty: l.damagedQty, fromGrade: 'Q', toGrade: null, notes: `${inspectionNumber}: damaged`, ref, userId })
+    }
+  }
+
+  // Fully inspected lines are done; part-inspected wait for the rest.
+  const after = await inspectedOf(tx, r.lines.map((l) => l.id))
+  for (const line of r.lines) {
+    if (line.inspectionStatus !== 'TO_INSPECT') continue
+    if ((after.inspected.get(line.id) ?? 0) >= Number(line.receivedQty) - 0.0005) await tx.jobWorkReturnLine.update({ where: { id: line.id }, data: { inspectionStatus: 'INSPECTED' } })
+  }
+  return { id: made.id, inspectionNumber, returnNumber: r.returnNumber }
+}
+
+/**
+ * Cancel an inspection (R31): only while nothing it passed has moved on, no
+ * rework from the receipt has gone back, and (Phase 4) none of its charges is
+ * billed. Its stock goes back into the hold.
+ */
+export async function cancelInspection(tx: Tx, id: string, reason: string, userId: string) {
+  await lockRow(tx, 'jobWorkInspection', id)
+  const q = await tx.jobWorkInspection.findUnique({
+    where: { id },
+    select: { id: true, inspectionNumber: true, cancelledAt: true, returnId: true, lines: { select: { returnLineId: true } } },
+  })
+  if (!q) throw new AppError('That inspection does not exist', 404, 'NOT_FOUND')
+  if (q.cancelledAt) throw new AppError(`${q.inspectionNumber} is already cancelled.`, 409, 'ALREADY_CANCELLED')
+  const rework = await tx.jobWorkChallan.findFirst({ where: { reworkOfReturnId: q.returnId, status: { not: 'CANCELLED' } }, select: { challanNumber: true } })
+  if (rework) throw new AppError(`Rework from this receipt went back on ${rework.challanNumber}. Cancel that challan first.`, 409, 'REWORK_SENT')
+  const { assertStockUnused } = await import('../stock.service')
+  await assertStockUnused(tx, { referenceId: q.id, label: q.inspectionNumber, suggestion: 'Bring the goods back into the store first, or correct the stock with a stock adjustment.' })
+
+  const why = `${q.inspectionNumber} cancelled: ${reason}`
+  const rows = await tx.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q.id }, orderBy: { createdAt: 'asc' } })
+  const ref = { referenceType: 'JOB_WORK_INSPECTION_CANCELLED', referenceId: q.id, referenceNumber: q.inspectionNumber }
+  // What it put in comes out; what it took out of the hold goes back in.
+  for (const x of rows.filter((x) => Number(x.inQty) > 0)) {
+    await recordMovement(tx, { brandId: x.brandId, itemId: x.itemId, warehouseId: x.warehouseId, sizeId: x.sizeId, grade: x.grade, ownership: x.ownership, ownerCustomerId: x.ownerCustomerId, transactionType: 'TRANSFER', direction: 'OUT', qty: Number(x.inQty), referenceType: ref.referenceType, referenceId: q.id, notes: why, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
+    await shiftStickers(tx, { itemId: x.itemId, warehouseId: x.warehouseId, qty: Number(x.inQty), fromGrade: x.grade, toGrade: 'Q', notes: why, ref, userId })
+  }
+  for (const x of rows.filter((x) => Number(x.outQty) > 0)) {
+    await recordMovement(tx, { brandId: x.brandId, itemId: x.itemId, warehouseId: x.warehouseId, sizeId: x.sizeId, grade: x.grade, ownership: x.ownership, ownerCustomerId: x.ownerCustomerId, transactionType: 'TRANSFER', direction: 'IN', qty: Number(x.outQty), unitRate: Number(x.unitRate ?? 0), referenceType: ref.referenceType, referenceId: q.id, notes: why, earlierDate: 'move-up' })
+  }
+  // Passed into another store: its stickers come back with it. (Damaged ones' stickers stay emptied.)
+  await tx.jobWorkInspection.update({ where: { id: q.id }, data: { cancelledAt: new Date(), cancelledById: userId, cancelReason: reason } })
+  await tx.jobWorkReturnLine.updateMany({ where: { id: { in: q.lines.map((l) => l.returnLineId) }, inspectionStatus: 'INSPECTED' }, data: { inspectionStatus: 'TO_INSPECT' } })
+  return { id: q.id, inspectionNumber: q.inspectionNumber }
+}
+
+// ── Send back for rework ─────────────────────────────────────────────────────
+
+/** A calendar year after a day: section 143's "within one year". */
+function yearAfter(d: Date) {
+  const out = new Date(d)
+  out.setFullYear(out.getFullYear() + 1)
+  return out
+}
+
+/**
+ * Send back for rework (R32, R33): the rework pieces of a receipt go back to
+ * the job worker on a REWORK challan — the same order line, from the hold, no
+ * new charge. Each time is a round; past the limit they are rejected or taken
+ * as B-grade instead. A fresh dispatch of goods that came back: its own GST
+ * date, and its print names the receipt (R11).
+ */
+export async function sendForRework(tx: Tx, returnId: string, data: z.infer<typeof reworkSchema>, user: { id: string }) {
+  await lockRow(tx, 'jobWorkReturn', returnId)
+  const r = await tx.jobWorkReturn.findUnique({
+    where: { id: returnId },
+    select: {
+      id: true,
+      returnNumber: true,
+      cancelledAt: true,
+      challan: { select: { id: true, jobWorkerId: true, process: true, orderId: true, soId: true, moId: true, jobWorker: { select: { name: true, isActive: true } } } },
+      lines: {
+        select: {
+          id: true,
+          itemId: true,
+          warehouseId: true,
+          valuePerUnit: true,
+          orderLineId: true,
+          item: { select: { name: true, hsnCode: true, isToolOrDie: true } },
+          challanLine: { select: { reworkRound: true, ownership: true, ownerCustomerId: true, sizeId: true, itemId: true, orderLineId: true, declaredUnitValue: true } },
+        },
+      },
+    },
+  })
+  if (!r) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
+  if (r.cancelledAt) throw new AppError(`${r.returnNumber} is cancelled.`, 409, 'CANCELLED')
+  if (!r.challan.jobWorker.isActive) throw new AppError(`${r.challan.jobWorker.name} is no longer active, so nothing can be sent to them.`, 400, 'SUPPLIER_INACTIVE')
+  const limit = await getNumericPreference('jobWorkReworkRounds', 2)
+  const { rework } = await inspectedOf(tx, r.lines.map((l) => l.id))
+  const sent = await reworkSentOf(tx, r.id)
+
+  const picked = data.lines.map((x) => {
+    const line = r.lines.find((l) => l.id === x.returnLineId)
+    if (!line) throw new AppError(`That line is not on ${r.returnNumber}.`, 400, 'NOT_ON_RECEIPT')
+    const held = round3((rework.get(line.id) ?? 0) - (sent.get(line.itemId) ?? 0))
+    if (x.qty > held + 1e-9) throw new AppError(`${line.item.name}: ${held} from ${r.returnNumber} is held for rework, and ${x.qty} is being sent.`, 400, 'OVER_REWORK')
+    const round = line.challanLine.reworkRound + 1
+    if (round > limit) {
+      throw new AppError(`${line.item.name} has been back for rework ${line.challanLine.reworkRound} times, the most allowed. Reject these pieces or accept them as B-grade at inspection.`, 400, 'REWORK_LIMIT')
+    }
+    return { line, qty: x.qty, round }
+  })
+  const from = [...new Set(picked.map((p) => p.line.warehouseId))]
+  if (from.length > 1) throw new AppError('Rework that is held in two stores goes on two challans: one store a challan.', 400, 'ONE_STORE')
+
+  const toWarehouseId = await unitStoreFor(tx, r.challan.jobWorkerId, null)
+  const now = new Date()
+  const valueOf = (p: (typeof picked)[number]) => Number(p.line.valuePerUnit ?? p.line.challanLine.declaredUnitValue ?? 0)
+  const consignment = Math.round(picked.reduce((t, p) => t + valueOf(p) * p.qty, 0) * 100) / 100
+  const eWay = await eWayFor(tx, { jobWorkerId: r.challan.jobWorkerId, toWarehouseId, value: consignment, itemIds: picked.map((p) => p.line.itemId) })
+  const eWayNo = cleanEWayNo(data.eWayBillNo)
+  if (eWayNo && !/^\d{12}$/.test(eWayNo)) throw new AppError(`${eWayNo} is not an e-way bill number: it is 12 digits.`, 400, 'EWAY_NO_BAD')
+  if (eWay.required && eWay.blocks && !eWayNo) throw new AppError(`${eWay.reason}. Type the e-way bill number to send it out.`, 400, 'EWAY_REQUIRED')
+
+  const challanNumber = await nextDocumentNumber(tx, 'JW', now)
+  const challan = await tx.jobWorkChallan.create({
+    data: {
+      challanNumber,
+      jobWorkerId: r.challan.jobWorkerId,
+      process: r.challan.process,
+      orderId: r.challan.orderId,
+      soId: r.challan.soId,
+      moId: r.challan.moId,
+      purpose: 'REWORK',
+      reworkOfReturnId: r.id,
+      eWayRequired: eWay.required,
+      eWayReason: eWay.reason,
+      fromWarehouseId: from[0],
+      toWarehouseId,
+      challanDate: now,
+      expectedBackOn: data.expectedBackOn ?? null,
+      vehicleNo: data.vehicleNo ?? null,
+      transporter: data.transporter ?? null,
+      lrNumber: data.lrNumber ?? null,
+      lrDate: data.lrDate ?? null,
+      eWayBillNo: eWayNo,
+      eWayBillDate: data.eWayBillDate ?? null,
+      notes: [`Rework of ${r.returnNumber}`, data.notes].filter(Boolean).join(' · '),
+      status: 'SENT',
+      sentById: user.id,
+      lines: {
+        create: picked.map((p) => ({
+          itemId: p.line.itemId,
+          qty: p.qty,
+          orderLineId: p.line.orderLineId ?? p.line.challanLine.orderLineId,
+          reworkRound: p.round,
+          hsnCode: p.line.item.hsnCode ?? null,
+          ownership: p.line.challanLine.ownership,
+          ownerCustomerId: p.line.challanLine.ownerCustomerId,
+          sizeId: p.line.itemId === p.line.challanLine.itemId ? p.line.challanLine.sizeId : null,
+          declaredUnitValue: valueOf(p) || null,
+          valueSource: 'REWORK',
+          gstBaseDate: now,
+          gstReturnBy: p.line.item.isToolOrDie ? null : yearAfter(now),
+        })),
+      },
+    },
+    include: { lines: true },
+  })
+  // From the hold to the job worker's floor: grade Q out, and there it is simply stock out for work.
+  for (const p of picked) {
+    const key = { ownership: p.line.challanLine.ownership, ownerCustomerId: p.line.challanLine.ownerCustomerId, sizeId: p.line.itemId === p.line.challanLine.itemId ? p.line.challanLine.sizeId : null }
+    const t = await transferStock(tx, {
+      itemId: p.line.itemId,
+      fromWarehouseId: from[0],
+      toWarehouseId,
+      qty: p.qty,
+      ...key,
+      grade: 'Q',
+      toGrade: 'A',
+      referenceType: 'JOB_WORK_CHALLAN',
+      referenceId: challan.id,
+      transactionDate: now,
+      notes: `${challanNumber}: rework of ${r.returnNumber} at ${r.challan.jobWorker.name}`,
+      stickers: 'caller',
+      ignoreReservations: true,
+    })
+    await shiftStickers(tx, { itemId: p.line.itemId, warehouseId: from[0], qty: p.qty, fromGrade: 'Q', toGrade: 'A', toWarehouseId, notes: `${challanNumber}: rework`, ref: { referenceType: 'JOB_WORK_CHALLAN', referenceId: challan.id, referenceNumber: challanNumber }, userId: user.id })
+    const line = challan.lines.find((l) => l.itemId === p.line.itemId && Number(l.qty) === p.qty)
+    if (line) await tx.jobWorkChallanLine.update({ where: { id: line.id }, data: { unitRate: t.unitRate } })
+  }
+  return { id: challan.id, challanNumber, eWayRequired: eWay.required, eWayReason: eWay.reason, eWayBillNo: eWayNo }
+}

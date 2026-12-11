@@ -221,21 +221,81 @@ router.get('/:id', requirePermission(MODULE, 'view'), async (req: AuthRequest, r
       challanNumber: true,
       challanDate: true,
       status: true,
+      purpose: true,
       eWayRequired: true,
       eWayBillNo: true,
       fromWarehouse: { select: { name: true } },
       lines: { select: { qty: true, item: { select: { name: true, uom: { select: { symbol: true } } } } } },
     },
   })
+  // What came back on it, receipt by receipt, and each receipt's inspections (Phase 3).
+  const receipts = await prisma.jobWorkReturn.findMany({
+    where: { lines: { some: { orderLine: { orderId: o.id } } } },
+    orderBy: { returnDate: 'desc' },
+    select: {
+      id: true,
+      returnNumber: true,
+      returnDate: true,
+      theirChallanNo: true,
+      cancelledAt: true,
+      challan: { select: { challanNumber: true } },
+      lines: { where: { orderLine: { orderId: o.id } }, select: { receivedQty: true, wastedQty: true, damagedQty: true, unworkedQty: true, theirQty: true, inspectionStatus: true, item: { select: { name: true, uom: { select: { symbol: true } } } } } },
+      inspections: {
+        orderBy: { inspectionDate: 'desc' },
+        select: {
+          id: true,
+          inspectionNumber: true,
+          inspectionDate: true,
+          cancelledAt: true,
+          lines: { select: { inspectedQty: true, passedQty: true, reworkQty: true, rejectedQty: true, damagedQty: true, bGradeQty: true, returnLine: { select: { item: { select: { uom: { select: { symbol: true } } } } } } } },
+        },
+      },
+    },
+  })
   res.json({
     success: true,
     data: {
       ...(await shaped(o, req)),
+      receipts: receipts.map((r) => ({
+        id: r.id,
+        returnNumber: r.returnNumber,
+        returnDate: r.returnDate,
+        theirChallanNo: r.theirChallanNo,
+        challanNumber: r.challan.challanNumber,
+        cancelled: r.cancelledAt != null,
+        lines: r.lines.map((l) => ({
+          item: l.item.name,
+          unit: l.item.uom?.symbol ?? '',
+          received: Number(l.receivedQty),
+          theirQty: l.theirQty == null ? null : Number(l.theirQty),
+          processLoss: Number(l.wastedQty),
+          damagedNotReturned: Number(l.damagedQty),
+          unworked: Number(l.unworkedQty),
+          inspectionStatus: l.inspectionStatus,
+        })),
+        inspections: r.inspections.map((q) => {
+          // Totals by unit: pieces and metres are never added together.
+          const byUnit = new Map<string, { unit: string; inspected: number; passed: number; rework: number; rejected: number; damaged: number; bGrade: number }>()
+          for (const l of q.lines) {
+            const unit = l.returnLine.item.uom?.symbol ?? ''
+            const t = byUnit.get(unit) ?? { unit, inspected: 0, passed: 0, rework: 0, rejected: 0, damaged: 0, bGrade: 0 }
+            t.inspected += Number(l.inspectedQty)
+            t.passed += Number(l.passedQty)
+            t.rework += Number(l.reworkQty)
+            t.rejected += Number(l.rejectedQty)
+            t.damaged += Number(l.damagedQty)
+            t.bGrade += Number(l.bGradeQty)
+            byUnit.set(unit, t)
+          }
+          return { id: q.id, inspectionNumber: q.inspectionNumber, inspectionDate: q.inspectionDate, cancelled: q.cancelledAt != null, byUnit: [...byUnit.values()] }
+        }),
+      })),
       challans: challans.map((c) => ({
         id: c.id,
         challanNumber: c.challanNumber,
         challanDate: c.challanDate,
         status: c.status,
+        purpose: c.purpose,
         from: c.fromWarehouse.name,
         eWayRequired: c.eWayRequired,
         eWayBillNo: c.eWayBillNo,

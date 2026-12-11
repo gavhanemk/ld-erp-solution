@@ -870,10 +870,20 @@ export const createJobWorkReturnSchema = z
     theirChallanDate: z.coerce.date().optional().nullable(),
     eWayBillNo: z.string().trim().max(20).optional().nullable(),
     notes: z.string().max(1000).optional().nullable(),
+    /** An unregistered unit with no challan of theirs: why (R21). */
+    noDocumentReason: z.string().trim().max(300).optional().nullable(),
     lines: z
       .array(
         z.object({
           challanLineId: z.string().min(1, 'Every line has to say what it came back against'),
+          /** The order line it settles (docs/15 Phase 3). Left out: the challan line's. */
+          orderLineId: z.string().min(1).optional().nullable(),
+          /** What their challan says came back (R22, R23). */
+          theirQty: z.number().min(0).max(9_999_999).optional().nullable(),
+          /** Input back as itself, unworked — a converting process (R22). */
+          unworkedQty: z.number().min(0).max(9_999_999).optional(),
+          /** Why the input used was typed rather than worked out from the yield. */
+          actualUseReason: z.string().trim().max(300).optional().nullable(),
           /** How much of what went out this row accounts for. */
           consumedQty: qty,
           /** What arrived. The same item unless the unit made something of it. */

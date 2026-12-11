@@ -281,7 +281,7 @@ export default function PrintJobWorkChallan() {
       barcode: <span style={CODE}>{r.barcode}</span>,
       lot: r.lotNo ?? <Dash />,
       design: r.designNo ?? <Dash />,
-      grade: r.grade === 'A' ? 'Fresh' : r.grade,
+      grade: r.grade === 'A' ? 'Fresh' : r.grade === 'Q' ? 'To inspect' : r.grade,
       bale: r.baleNo ?? <Dash />,
       qty: `${qty(r.qty)} ${r.uom}`.trim(),
       party: r.partyChallanNo ? `${r.partyChallanNo}${r.partyChallanDate ? ` · ${shortDate(r.partyChallanDate)}` : ''}` : <Dash />,

@@ -2,8 +2,8 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { newRequestId } from '@/lib/utils'
-import { Loader2, Plus, Trash2, Copy, Send, Undo2, Factory, Truck, Boxes, FileText, ScanLine } from 'lucide-react'
-import { api, ApiError, masterResource } from '@/lib/api'
+import { Loader2, Plus, Trash2, Copy, Send, Undo2, Factory, Truck, Boxes, FileText, ScanLine, ChevronDown, ChevronUp, ClipboardCheck } from 'lucide-react'
+import { api, ApiError, apiErrorMessage, can, currentUser, masterResource } from '@/lib/api'
 import { everyItem, isExpenseItem, itemShade, type ShadeFields } from '@/lib/items'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
@@ -11,10 +11,12 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import type { OutwardRef } from '@/components/packages/packageTypes'
-import { ORDER_STATUS, itemLabel, type JobWorkMode, type JobWorkOrder, type Sending } from './jobWorkOrders/orderTypes'
+import { ORDER_STATUS, itemLabel, type JobWorkMode, type JobWorkOrder, type PendingLine, type Sending } from './jobWorkOrders/orderTypes'
+import { settleFigures } from './jobWorkOrders/settle'
+import { InspectDialog } from './jobWorkOrders/InspectDialog'
 
 /**
- * Sending material out to a job worker, and taking it back.
+ * Sending material out to a job worker, and receiving it back.
  *
  * Every challan goes out on a job work order (docs/15, Phase 2): one already
  * released, its lines listed with what each still has to send, or a Quick
@@ -23,9 +25,10 @@ import { ORDER_STATUS, itemLabel, type JobWorkMode, type JobWorkOrder, type Send
  *
  * The material may be ours, or a customer's — cut panels from their fabric
  * going out for embroidery. Each line says whose it is; a customer's stays
- * theirs at the unit and comes back as theirs. Coming back, every piece
- * settled is good, damaged at the unit, or wasted, and the three must add up
- * to what is being settled.
+ * theirs at the unit and comes back as theirs. Coming back (Phase 3), each
+ * order line still out takes what was counted, what their challan says, the
+ * process loss and the store it comes into, checked live the way the server
+ * settles it.
  *
  * Two dialogs rather than one screen doing both, because they happen weeks
  * apart and to different people: the store sends the cloth, and whoever is on
@@ -1511,6 +1514,653 @@ interface ChallanLine {
   item: { id: string; name: string; uom: { symbol: string } | null } & ShadeFields
 }
 
+/** A challan opened from its row on the challans list: its job worker, and its lines for the old form. */
+export interface ReceiveChallan {
+  id: string
+  challanNumber: string
+  process: string
+  jobWorker: { id: string; name: string }
+  fromWarehouse: { id: string; name: string }
+  lines: ChallanLine[]
+}
+
+/** A store for Into store: ours only, never a job worker's. */
+interface StoreOption extends Option {
+  kind?: string
+}
+
+/** One order line on Receive back, as typed. */
+interface BackRow {
+  /** Counted at our gate, in what comes back. */
+  received: string
+  /** Their challan's count; null follows Received until changed. */
+  their: string | null
+  /** Process loss, declared by the unit, in what went out. */
+  loss: string
+  /** Input back as itself, in what went out (a process that makes something else). */
+  unworked: string
+  /** Spoiled there and not returned, in what comes back. */
+  damaged: string
+  /** '' is the store it went out from, else the first general store. */
+  warehouseId: string
+  more: boolean
+  /** Input used, typed instead of worked out from the yield — with a reason. */
+  actualUse: string
+  actualUseReason: string
+  /** '' settles the oldest challan first. */
+  challanLineId: string
+}
+
+const emptyBack = (): BackRow => ({ received: '', their: null, loss: '', unworked: '', damaged: '', warehouseId: '', more: false, actualUse: '', actualUseReason: '', challanLineId: '' })
+const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+/** What Receive back saved: the receipts (one per challan settled), and how much waits for inspection. */
+interface Received {
+  message: string
+  receipts: Array<{ id: string; returnNumber: string; challanNumber: string; challanStatus: string }>
+  toInspect: number
+  stickers?: InwardRef
+}
+
+/**
+ * Receive back, by job worker (docs/15 Phase 3, R20–R26): every order line
+ * still out with them, and what came back on each in four boxes — Received,
+ * Their challan says, Process loss, Into store. A line that makes something
+ * else (fabric into cut sets) also shows Unworked back and Damaged, not
+ * returned; the rest sits under More. Under each line the live check adds it
+ * up the way the server will. One save may settle several challans; each gets
+ * its own receipt. What comes back on an order that is inspected waits as
+ * "To inspect", and the window offers to inspect it straight away.
+ *
+ * A challan with no order (made before orders, very old) is taken back on its
+ * own form, as it always was.
+ */
+export function ReceiveJobWorkDialog({
+  jobWorker: openedFor,
+  orderId,
+  challan,
+  sentFrom,
+  onClose,
+  onSaved,
+}: {
+  /** Opened for a job worker (an order's page): they come picked. */
+  jobWorker?: { id: string; name: string }
+  /** Opened from an order's page: that order's lines come first. */
+  orderId?: string
+  /** Opened from a challan's row: its job worker comes picked and its lines come first. */
+  challan?: ReceiveChallan
+  /** The store each challan left from, by challan number: Into store starts there. */
+  sentFrom?: Record<string, { id?: string; name: string }>
+  onClose: () => void
+  /** `stickers`: the first receipt just saved, for its sticker window. */
+  onSaved: (message: string, stickers?: InwardRef) => void
+}) {
+  const own = openedFor ?? challan?.jobWorker ?? null
+  const [workers, setWorkers] = useState<Option[]>(own ? [own] : [])
+  const [stores, setStores] = useState<StoreOption[]>([])
+  // Better yield allowed (Settings → Preferences → Job work): read where the rights allow, else its default.
+  const [overPct, setOverPct] = useState<{ pct: number; known: boolean }>({ pct: 2, known: false })
+  const [loadingLists, setLoadingLists] = useState(true)
+
+  const [jobWorkerId, setJobWorkerId] = useState(own?.id ?? '')
+  const [pending, setPending] = useState<PendingLine[] | null>(null)
+  const [pendingFailed, setPendingFailed] = useState(false)
+  const [rows, setRows] = useState<Record<string, BackRow>>({})
+  const [returnDate, setReturnDate] = useState(localDay())
+  const [theirChallanNo, setTheirChallanNo] = useState('')
+  const [theirChallanDate, setTheirChallanDate] = useState('')
+  const [noDocument, setNoDocument] = useState(false)
+  const [noDocumentReason, setNoDocumentReason] = useState('')
+  const [vehicleNo, setVehicleNo] = useState('')
+  const [lrNumber, setLrNumber] = useState('')
+  const [eWayBillNo, setEWayBillNo] = useState('')
+  const [notes, setNotes] = useState('')
+
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [done, setDone] = useState<Received | null>(null)
+  const [inspecting, setInspecting] = useState(false)
+  // One id until it saves: a double click or a retry is the same receipt, made once (D11).
+  const requestId = useRef(newRequestId())
+  const receiver = (currentUser() as { name?: string } | null)?.name ?? 'You'
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const [s, w, prefs] = await Promise.all([
+          api.get<{ data: Option[] }>('/masters/suppliers?limit=200&active=true&isJobWorker=true'),
+          masterResource<StoreOption>('warehouses').list({ limit: 100, active: true }),
+          can('settings', 'view') ? api.get<{ data: Record<string, unknown> }>('/settings/preferences').catch(() => null) : null,
+        ])
+        if (cancelled) return
+        // The job worker it was opened for stays on the list even if no longer marked one.
+        setWorkers(own && !s.data.some((x) => x.id === own.id) ? [...s.data, own] : s.data)
+        setStores(w.data.filter((x) => x.kind !== 'JOB_WORK'))
+        const pct = Number(prefs?.data?.jobWorkOverReceiptPct)
+        if (prefs && Number.isFinite(pct)) setOverPct({ pct, known: true })
+      } catch {
+        if (!cancelled) setError('Could not load job workers and stores.')
+      } finally {
+        if (!cancelled) setLoadingLists(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+    // Read once when it opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // What is still out with the job worker, by order line.
+  useEffect(() => {
+    setPending(null)
+    setPendingFailed(false)
+    if (!jobWorkerId) return
+    let cancelled = false
+    api
+      .get<{ data: PendingLine[] }>(`/inventory/job-work/receipts/pending?jobWorkerId=${jobWorkerId}`, { fresh: true })
+      .then((res) => {
+        if (cancelled) return
+        setPending(res.data)
+        setRows((prev) => Object.fromEntries(res.data.map((p) => [p.orderLineId, prev[p.orderLineId] ?? emptyBack()])))
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setPendingFailed(true)
+        setError(apiErrorMessage(err, 'Could not load what is out with the job worker.'))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [jobWorkerId])
+
+  const workerName = workers.find((w) => w.id === jobWorkerId)?.name ?? 'the job worker'
+  const fromChallan = useMemo(() => new Set(challan?.lines.map((l) => l.id) ?? []), [challan])
+  const onOpened = (p: PendingLine) => p.order.id === orderId || p.challanLines.some((c) => fromChallan.has(c.id))
+  // The opened order's or challan's lines first, then order by order.
+  const sorted = useMemo(
+    () =>
+      [...(pending ?? [])].sort(
+        (a, b) =>
+          Number(onOpened(b)) - Number(onOpened(a)) || a.order.orderNumber.localeCompare(b.order.orderNumber) || a.inputItem.name.localeCompare(b.inputItem.name),
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pending, fromChallan, orderId],
+  )
+  const groups = useMemo(() => {
+    const m = new Map<string, { order: PendingLine['order']; lines: PendingLine[] }>()
+    for (const p of sorted) {
+      const g = m.get(p.order.id) ?? { order: p.order, lines: [] }
+      g.lines.push(p)
+      m.set(p.order.id, g)
+    }
+    return [...m.values()]
+  }, [sorted])
+
+  const rowOf = (p: PendingLine) => rows[p.orderLineId] ?? emptyBack()
+  const setRow = (id: string, patch: Partial<BackRow>) => setRows((prev) => ({ ...prev, [id]: { ...(prev[id] ?? emptyBack()), ...patch } }))
+  const converts = (p: PendingLine) => p.order.mode === 'CONVERTS'
+  const inUom = (p: PendingLine) => p.inputItem.uom?.symbol ?? ''
+  const outUom = (p: PendingLine) => (converts(p) ? p.outputItem : p.inputItem).uom?.symbol ?? ''
+  const backName = (p: PendingLine) => (converts(p) ? p.outputItem : p.inputItem).name
+  const filledRow = (r: BackRow) => [r.received, r.unworked, r.loss, r.damaged].some((v) => num(v) > 0)
+
+  /** Still out on the challan picked, or on the whole order line. */
+  const outOf = (p: PendingLine, r: BackRow) => (r.challanLineId ? (p.challanLines.find((c) => c.id === r.challanLineId)?.out ?? 0) : p.pending)
+  const figuresOf = (p: PendingLine, r: BackRow) =>
+    settleFigures({
+      mode: p.order.mode,
+      yieldPerInput: p.yieldPerInput,
+      pending: outOf(p, r),
+      received: num(r.received),
+      unworked: converts(p) ? num(r.unworked) : 0,
+      processLoss: num(r.loss),
+      damagedNotReturned: num(r.damaged),
+      actualUse: converts(p) && num(r.actualUse) > 0 ? num(r.actualUse) : null,
+      overReceiptPct: overPct.pct,
+    })
+
+  /** Into store: the store the goods went out from, else the first general store — never a job worker's. */
+  const storeOf = (p: PendingLine, r: BackRow) => {
+    if (r.warehouseId) return r.warehouseId
+    const cl = r.challanLineId ? p.challanLines.find((c) => c.id === r.challanLineId) : p.challanLines[0]
+    const from = cl ? sentFrom?.[cl.challanNumber] : undefined
+    const hit = from ? (stores.find((s) => s.id === from.id) ?? stores.find((s) => s.name === from.name)) : undefined
+    return hit?.id ?? stores.find((s) => (s.kind ?? 'GENERAL') === 'GENERAL')?.id ?? stores[0]?.id ?? ''
+  }
+
+  const filled = sorted.filter((p) => filledRow(rowOf(p)))
+  const legacy = Boolean(challan && pending && jobWorkerId === challan.jobWorker.id && !pending.some(onOpened) && challan.lines.some((l) => l.outstanding > 0))
+
+  const save = async () => {
+    setError(null)
+    if (!jobWorkerId) return setError('Pick the job worker.')
+    if (!pending) return setError(`Still loading what is out with ${workerName}. Try again in a moment.`)
+    if (noDocument ? noDocumentReason.trim().length < 5 : !theirChallanNo.trim())
+      return setError(noDocument ? 'Say why there is no challan — an unregistered unit with no paper. One line is enough.' : 'Type their challan number — or tick No document and say why there is none.')
+    if (!filled.length) return setError('Type what came back on at least one line.')
+    for (const p of filled) {
+      const r = rowOf(p)
+      const name = `${backName(p)} on ${p.order.orderNumber}`
+      if (!storeOf(p, r)) return setError(`${name}: pick the store it comes into.`)
+      const f = figuresOf(p, r)
+      // Better yield rests on a setting not every role can read: when it is not known here, the server decides.
+      if (f.problem && (f.problem.code !== 'OVER_YIELD' || overPct.known)) return setError(`${name}: ${f.problem.message}`)
+      if (converts(p) && num(r.actualUse) > 0 && r.actualUseReason.trim().length < 5) return setError(`${name}: say why the input used differs from the yield — one line is enough.`)
+    }
+
+    setSaving(true)
+    try {
+      const res = await api.post<{ message: string; data: { jobWorker: string; receipts: Received['receipts']; flags: string[]; toInspect: number } }>('/inventory/job-work/receipts', {
+        jobWorkerId,
+        returnDate: returnDate || undefined,
+        theirChallanNo: noDocument ? null : theirChallanNo.trim(),
+        theirChallanDate: noDocument ? null : theirChallanDate || null,
+        noDocumentReason: noDocument ? noDocumentReason.trim() : null,
+        vehicleNo: vehicleNo.trim() || null,
+        lrNumber: lrNumber.trim() || null,
+        eWayBillNo: eWayBillNo.trim() || null,
+        notes: notes.trim() || null,
+        requestId: requestId.current,
+        lines: filled.map((p) => {
+          const r = rowOf(p)
+          return {
+            orderLineId: p.orderLineId,
+            ...(r.challanLineId ? { challanLineId: r.challanLineId } : {}),
+            receivedQty: num(r.received),
+            // Their count, kept as it is: a difference is held against the job worker, never written over.
+            ...(r.their != null || num(r.received) > 0 ? { theirQty: num(r.their ?? r.received) } : {}),
+            ...(converts(p) ? { unworkedQty: num(r.unworked) } : {}),
+            processLossQty: num(r.loss),
+            damagedNotReturnedQty: num(r.damaged),
+            ...(converts(p) && num(r.actualUse) > 0 ? { actualUseQty: num(r.actualUse), actualUseReason: r.actualUseReason.trim() } : {}),
+            warehouseId: storeOf(p, r),
+          }
+        }),
+      })
+      requestId.current = newRequestId()
+      // Each receipt has its stickers made; the window opens on the first, the rest wait in Ready to print.
+      const first = res.data.receipts[0]
+      const stickers: InwardRef | undefined = first ? { type: 'JOB_WORK_RETURN', id: first.id } : undefined
+      if (res.data.toInspect > 0) setDone({ message: res.message, receipts: res.data.receipts, toInspect: res.data.toInspect, stickers })
+      else onSaved(res.message, stickers)
+    } catch (err) {
+      setError(apiErrorMessage(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // A challan from before orders: its own form, as before.
+  if (legacy && challan) return <ReceiveChallanDialog challan={challan} onClose={onClose} onSaved={onSaved} />
+
+  if (done) {
+    const later = () => onSaved(done.message, done.stickers)
+    if (inspecting) {
+      return (
+        <InspectDialog
+          returnIds={done.receipts.map((r) => r.id)}
+          jobWorkerId={jobWorkerId}
+          onClose={later}
+          onSaved={(m) => onSaved(`${done.message} ${m}`, done.stickers)}
+        />
+      )
+    }
+    return (
+      <FormFrame
+        icon={ClipboardCheck}
+        title="Inspect now?"
+        subtitle={done.message}
+        width="max-w-xl"
+        primary={
+          <button type="button" className="btn-primary" onClick={() => setInspecting(true)}>
+            <ClipboardCheck size={15} /> Inspect now
+          </button>
+        }
+        footer={
+          <button type="button" className="btn-secondary" onClick={later}>
+            Later
+          </button>
+        }
+        onClose={later}
+      >
+        <p className="text-sm text-foreground">
+          {done.toInspect} {done.toInspect === 1 ? 'line waits' : 'lines wait'} in the store as <b>To inspect</b>: not used, sent or sold until inspected.
+        </p>
+        <p className="text-muted-foreground mt-1 text-xs">Later puts {done.toInspect === 1 ? 'it' : 'them'} on the To inspect tab of Job Work Out.</p>
+      </FormFrame>
+    )
+  }
+
+  const saveButton = (
+    <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || loadingLists}>
+      {saving ? <Loader2 size={15} className="animate-spin" /> : <Undo2 size={15} />}
+      Receive back
+    </button>
+  )
+
+  const qtyBox = (value: string, onChange: (v: string) => void, label: string, uom: string, bad = false) => (
+    <div className="relative">
+      <StepInput decimals className={`form-input pr-10 text-right ${bad ? 'border-red-500/60' : ''}`} value={value} onValueChange={onChange} placeholder="0" aria-label={label} />
+      {uom && <span className="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs">{uom}</span>}
+    </div>
+  )
+
+  /** The live check under a line: what it settles, worked out as the server will. */
+  const checkLine = (p: PendingLine, r: BackRow) => {
+    if (!filledRow(r)) return null
+    const f = figuresOf(p, r)
+    if (f.problem) return <p className="mt-2 text-xs text-red-500">{f.problem.message}</p>
+    let text: string
+    if (!converts(p)) {
+      const parts = [`${fmt(num(r.received))} received`, num(r.loss) > 0 && `${fmt(num(r.loss))} process loss`, num(r.damaged) > 0 && `${fmt(num(r.damaged))} damaged`].filter(Boolean)
+      text = `Settled ${fmt(f.settled)} = ${parts.join(' + ')} ✓`
+    } else {
+      const used = `${fmt(f.inputUsed)} ${inUom(p)} (${num(r.actualUse) > 0 ? 'typed' : `${fmt(num(r.received))} ÷ ${fmt(p.yieldPerInput)}`})`
+      const rest = [num(r.unworked) > 0 && `${fmt(num(r.unworked))} unworked`, num(r.loss) > 0 && `${fmt(num(r.loss))} loss`, f.damagedInput > 0 && `${fmt(f.damagedInput)} damaged`].filter(Boolean)
+      text = `Uses ${[used, ...rest].join(' + ')} = ${fmt(f.settled)} ✓`
+    }
+    const left = round3(outOf(p, r) - f.settled)
+    return (
+      <p className="mt-2 text-xs tabular-nums text-emerald-600">
+        {text}
+        <span className="text-muted-foreground">
+          {' '}
+          · {fmt(left)} {inUom(p)} still out after this
+        </span>
+        {f.betterYield && <span className="text-amber-600"> · better yield</span>}
+      </p>
+    )
+  }
+
+  /** Their challan's count against ours: the difference is held against the job worker. */
+  const transitNote = (p: PendingLine, r: BackRow) => {
+    if (r.their == null) return null
+    const theirs = num(r.their)
+    const ours = num(r.received)
+    if (Math.abs(theirs - ours) <= 0.0005) return null
+    return (
+      <p className="text-muted-foreground mt-1 text-xs">
+        {theirs > ours ? 'Short' : 'Excess'} in transit: their challan says {fmt(theirs)}, {fmt(ours)} counted — held against {workerName}.
+      </p>
+    )
+  }
+
+  return (
+    <FormFrame
+      icon={Undo2}
+      title="Receive back"
+      subtitle="What came back from a job worker, against what is still out with them. Type what you counted; their challan's count stays as they wrote it. Lines left empty are not touched."
+      width="max-w-6xl"
+      primary={saveButton}
+      footer={
+        <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
+          Cancel
+        </button>
+      }
+      footerNote={pending ? `${filled.length} of ${pending.length} ${pending.length === 1 ? 'line' : 'lines'} being received` : undefined}
+      error={error}
+      onClose={onClose}
+      busy={saving}
+    >
+      <Section icon={Factory} title="Receipt">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="block min-w-0">
+            <Req>Job worker</Req>
+            <SmartSelect
+              className="form-input"
+              value={jobWorkerId}
+              onChange={(e) => setJobWorkerId(e.target.value)}
+              disabled={loadingLists && !own}
+              autoFocus={!own}
+              aria-label="Job worker"
+            >
+              <option value="">{loadingLists ? 'Loading...' : 'Choose a job worker...'}</option>
+              {workers.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
+              ))}
+            </SmartSelect>
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">Receipt date</span>
+            <input type="date" className="form-input" value={returnDate} onChange={(e) => setReturnDate(e.target.value)} />
+          </label>
+          <div className="block min-w-0">
+            <span className="form-label">Received by</span>
+            <span className={shownCls}>{receiver}</span>
+          </div>
+          <label className="block min-w-0">
+            <span className="form-label">Note</span>
+            <input className="form-input placeholder:text-muted-foreground/60" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Anything worth remembering" />
+          </label>
+        </div>
+      </Section>
+
+      <Section icon={FileText} title="Their paperwork">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+          {noDocument ? (
+            <label className="block min-w-0 sm:col-span-2">
+              <Req>Why there is no challan</Req>
+              <input
+                className="form-input placeholder:text-muted-foreground/60"
+                value={noDocumentReason}
+                onChange={(e) => setNoDocumentReason(e.target.value)}
+                placeholder="Unregistered unit, gives no paper"
+                autoFocus
+              />
+            </label>
+          ) : (
+            <>
+              <label className="block min-w-0">
+                <Req>Their challan no.</Req>
+                <input
+                  className="form-input placeholder:text-muted-foreground/60"
+                  value={theirChallanNo}
+                  onChange={(e) => setTheirChallanNo(e.target.value)}
+                  placeholder="As on their paperwork"
+                  autoFocus={Boolean(own)}
+                />
+              </label>
+              <label className="block min-w-0">
+                <span className="form-label">Their challan date</span>
+                <input type="date" className="form-input" value={theirChallanDate} onChange={(e) => setTheirChallanDate(e.target.value)} />
+              </label>
+            </>
+          )}
+          <label className="flex min-w-0 items-center gap-2 self-end pb-2 text-sm text-foreground">
+            <input type="checkbox" checked={noDocument} onChange={(e) => setNoDocument(e.target.checked)} />
+            No document — an unregistered unit
+          </label>
+          <span className="hidden lg:block" />
+          <label className="block min-w-0">
+            <span className="form-label">Vehicle number</span>
+            <input className="form-input placeholder:text-muted-foreground/60" value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value)} placeholder="e.g. MH04AB1234" />
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">LR number</span>
+            <input className="form-input" value={lrNumber} onChange={(e) => setLrNumber(e.target.value)} />
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">Their e-way bill no.</span>
+            <input className="form-input" value={eWayBillNo} onChange={(e) => setEWayBillNo(e.target.value)} placeholder="When they needed one" />
+          </label>
+        </div>
+      </Section>
+
+      <Section icon={Boxes} title="What came back">
+        {!jobWorkerId ? (
+          <p className="text-muted-foreground text-sm">Pick the job worker: what is still out with them is listed here.</p>
+        ) : !pending ? (
+          <p className="text-muted-foreground text-sm">{pendingFailed ? `Could not load what is out with ${workerName}. Close the window and open it again.` : `Loading what is out with ${workerName}...`}</p>
+        ) : pending.length === 0 ? (
+          <p className="text-muted-foreground text-sm">Nothing is out with {workerName} on a job work order.</p>
+        ) : (
+          <div className="space-y-4">
+            {groups.map((g) => (
+              <div key={g.order.id}>
+                <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                  <span className="font-mono font-semibold text-teal-400">{g.order.orderNumber}</span>
+                  <span className="text-foreground">{g.order.process ?? 'No process'}</span>
+                  {g.order.inspectionRequired && <span className="badge-warning">Inspected — waits as To inspect</span>}
+                  {g.order.lossNormPct > 0 && <span className="text-muted-foreground">· process loss allowed {fmt(g.order.lossNormPct)}%</span>}
+                </div>
+                <div className="space-y-2">
+                  {g.lines.map((p) => {
+                    const r = rowOf(p)
+                    const conv = converts(p)
+                    const f = filledRow(r) ? figuresOf(p, r) : null
+                    const bad = Boolean(f?.problem)
+                    const hiddenSet = !r.more && ((!conv && num(r.damaged) > 0) || num(r.actualUse) > 0 || Boolean(r.challanLineId))
+                    const damagedBox = (
+                      <label className="block min-w-0">
+                        <span className="form-label">Damaged, not returned</span>
+                        {qtyBox(r.damaged, (v) => setRow(p.orderLineId, { damaged: v }), `Damaged, not returned: ${backName(p)}`, outUom(p))}
+                      </label>
+                    )
+                    return (
+                      <div key={p.orderLineId} className={`rounded-lg border p-3 ${bad ? 'border-red-500/40' : 'border-border'}`}>
+                        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+                          <div className="min-w-0 text-sm">
+                            <span className="font-medium text-foreground">{itemLabel(p.inputItem)}</span>
+                            {conv ? (
+                              <span className="text-foreground"> → {itemLabel(p.outputItem)}</span>
+                            ) : (
+                              <span className="text-muted-foreground"> · comes back as itself</span>
+                            )}
+                            <span className="text-muted-foreground"> · {p.whose}</span>
+                            {onOpened(p) && challan && <span className="badge-info ml-2">on {challan.challanNumber}</span>}
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <div className="text-right text-xs tabular-nums">
+                              <span className="text-muted-foreground">Still out </span>
+                              <span className="font-semibold text-amber-500">
+                                {fmt(p.pending)} {inUom(p)}
+                              </span>
+                              {conv && (
+                                <div className="text-muted-foreground text-[11px]">
+                                  makes about {fmt(p.expectedBack)} {outUom(p)}
+                                </div>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              className="btn-ghost h-7 px-2 text-xs"
+                              onClick={() => setRow(p.orderLineId, { more: !r.more })}
+                              aria-expanded={r.more}
+                              title={hiddenSet ? 'Something is filled in under More' : undefined}
+                            >
+                              More{hiddenSet ? ' •' : ''} {r.more ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className={`mt-2 grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2 ${conv ? 'lg:grid-cols-6' : 'lg:grid-cols-4'}`}>
+                          <label className="block min-w-0">
+                            <span className="form-label">Received</span>
+                            {qtyBox(r.received, (v) => setRow(p.orderLineId, { received: v }), `Received: ${backName(p)}`, outUom(p), bad)}
+                          </label>
+                          <label className="block min-w-0">
+                            <span className="form-label">Their challan says</span>
+                            {qtyBox(r.their ?? r.received, (v) => setRow(p.orderLineId, { their: v }), `Their challan says: ${backName(p)}`, outUom(p))}
+                            {r.their != null && (
+                              <button type="button" className="btn-ghost h-6 w-full justify-end px-0 text-[11px]" onClick={() => setRow(p.orderLineId, { their: null })}>
+                                Same as received
+                              </button>
+                            )}
+                          </label>
+                          <label className="block min-w-0">
+                            <span className="form-label">Process loss</span>
+                            {qtyBox(r.loss, (v) => setRow(p.orderLineId, { loss: v }), `Process loss: ${p.inputItem.name}`, inUom(p))}
+                          </label>
+                          <label className="block min-w-0">
+                            <span className="form-label">Into store</span>
+                            <SmartSelect
+                              className="form-input"
+                              value={storeOf(p, r)}
+                              onChange={(e) => setRow(p.orderLineId, { warehouseId: e.target.value })}
+                              disabled={loadingLists}
+                              aria-label={`Into store: ${backName(p)}`}
+                            >
+                              <option value="">{loadingLists ? 'Loading...' : 'Choose a store...'}</option>
+                              {stores.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name}
+                                </option>
+                              ))}
+                            </SmartSelect>
+                          </label>
+                          {conv && (
+                            <>
+                              <label className="block min-w-0">
+                                <span className="form-label">Unworked back</span>
+                                {qtyBox(r.unworked, (v) => setRow(p.orderLineId, { unworked: v }), `Unworked back: ${p.inputItem.name}`, inUom(p))}
+                              </label>
+                              {damagedBox}
+                            </>
+                          )}
+                        </div>
+
+                        {r.more && (
+                          <div className="mt-2 grid grid-cols-1 gap-x-3 gap-y-2 border-t border-border/60 pt-2 sm:grid-cols-2 lg:grid-cols-4">
+                            {!conv && damagedBox}
+                            {conv && (
+                              <>
+                                <label className="block min-w-0">
+                                  <span className="form-label">Input actually used</span>
+                                  {qtyBox(r.actualUse, (v) => setRow(p.orderLineId, { actualUse: v }), `Input actually used: ${p.inputItem.name}`, inUom(p))}
+                                  <span className="text-muted-foreground mt-1 block text-[11px]">Empty: worked out from the yield</span>
+                                </label>
+                                <label className="block min-w-0">
+                                  {num(r.actualUse) > 0 ? <Req>Why</Req> : <span className="form-label">Why</span>}
+                                  <input
+                                    className={`form-input ${num(r.actualUse) > 0 && r.actualUseReason.trim().length < 5 ? 'border-amber-500/60' : ''}`}
+                                    value={r.actualUseReason}
+                                    onChange={(e) => setRow(p.orderLineId, { actualUseReason: e.target.value })}
+                                    placeholder="Weighed at the gate"
+                                    disabled={!(num(r.actualUse) > 0)}
+                                  />
+                                </label>
+                              </>
+                            )}
+                            <label className="block min-w-0">
+                              <span className="form-label">Against challan</span>
+                              <SmartSelect
+                                className="form-input"
+                                value={r.challanLineId}
+                                onChange={(e) => setRow(p.orderLineId, { challanLineId: e.target.value })}
+                                aria-label={`Against challan: ${backName(p)}`}
+                              >
+                                <option value="" data-sub="The oldest challan is settled first">
+                                  Oldest first
+                                </option>
+                                {p.challanLines.map((c) => (
+                                  <option key={c.id} value={c.id} data-sub={`${dmy(c.challanDate)} · ${fmt(c.out)} ${inUom(p)} out`}>
+                                    {c.purpose === 'REWORK' ? `${c.challanNumber} — rework round ${c.reworkRound}` : c.challanNumber}
+                                  </option>
+                                ))}
+                              </SmartSelect>
+                            </label>
+                          </div>
+                        )}
+
+                        {checkLine(p, r)}
+                        {transitNote(p, r)}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Section>
+    </FormFrame>
+  )
+}
+
 interface ReturnEntry {
   consumed: string
   itemId: string
@@ -1529,19 +2179,16 @@ const balanceOf = (e: ReturnEntry | undefined, sentItemId: string) => {
   return { accounted, ok: Math.abs(accounted - num(e.consumed)) < 1e-9 }
 }
 
-export function ReceiveJobWorkDialog({
+/**
+ * The old per-challan form, kept for a challan made before job work orders:
+ * Receive back works by order line, and such a challan has none.
+ */
+function ReceiveChallanDialog({
   challan,
   onClose,
   onSaved,
 }: {
-  challan: {
-    id: string
-    challanNumber: string
-    process: string
-    jobWorker: { name: string }
-    fromWarehouse: { id: string; name: string }
-    lines: ChallanLine[]
-  }
+  challan: ReceiveChallan
   onClose: () => void
   /** `stickers`: the return just saved, for its sticker window. */
   onSaved: (message: string, stickers?: InwardRef) => void
@@ -1577,6 +2224,8 @@ export function ReceiveJobWorkDialog({
   const [loadingLists, setLoadingLists] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // A double click or a retry is the same return, saved once.
+  const requestId = useRef(newRequestId())
 
   useEffect(() => {
     let cancelled = false
@@ -1633,6 +2282,7 @@ export function ReceiveJobWorkDialog({
         lrNumber: lrNumber.trim() || null,
         eWayBillNo: eWayBillNo.trim() || null,
         notes: notes || null,
+        requestId: requestId.current,
         lines: lines.map(({ line, e }) => ({
           challanLineId: line.id,
           consumedQty: num(e.consumed),
@@ -1644,9 +2294,10 @@ export function ReceiveJobWorkDialog({
           warehouseId: e.warehouseId,
         })),
       })
+      requestId.current = newRequestId()
       onSaved(res.message ?? 'Return saved.', res.returnId ? { type: 'JOB_WORK_RETURN', id: res.returnId } : undefined)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not save. Try again.')
+      setError(apiErrorMessage(err))
     } finally {
       setSaving(false)
     }
@@ -1655,7 +2306,7 @@ export function ReceiveJobWorkDialog({
   const takeButton = (
     <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || loadingLists}>
       {saving ? <Loader2 size={15} className="animate-spin" /> : <Undo2 size={15} />}
-      Take it back
+      Receive back
     </button>
   )
 
@@ -1677,8 +2328,8 @@ export function ReceiveJobWorkDialog({
   return (
     <FormFrame
       icon={Undo2}
-      title={`Take back ${challan.challanNumber}`}
-      subtitle={`${challan.process} at ${challan.jobWorker.name}. Good + rejected + damaged + wasted must add up to what is being settled. Rejected comes into the store held, apart from the good; damaged pieces can be charged to the unit on a debit note. If the unit made something of it, change the item that came back.`}
+      title={`Receive back ${challan.challanNumber}`}
+      subtitle={`${challan.process} at ${challan.jobWorker.name}. A challan from before job work orders, so it is taken back on its own. Good + rejected + damaged + wasted must add up to what is being settled. Rejected comes into the store held, apart from the good; damaged pieces can be charged to the unit on a debit note. If the unit made something of it, change the item that came back.`}
       width="max-w-6xl"
       primary={takeButton}
       footer={

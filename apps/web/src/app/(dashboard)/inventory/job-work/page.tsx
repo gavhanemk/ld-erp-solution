@@ -6,10 +6,12 @@ import Link from 'next/link'
 import {
   Printer, Plus, Search, RefreshCw, AlertCircle, Ban, X, Download, Loader2, CalendarDays, List,
   LayoutDashboard, PackageCheck, Truck, AlarmClock, ShieldAlert, Recycle, Timer, Send, Factory, Hourglass,
-  LineChart, Target, Users, PieChart as PieIcon, Layers, ArrowRight, FileMinus, FileText, CheckCircle2, ClipboardList } from 'lucide-react'
-import { api, ApiError, can } from '@/lib/api'
+  LineChart, Target, Users, PieChart as PieIcon, Layers, ArrowRight, FileMinus, FileText, CheckCircle2, ClipboardList, ClipboardCheck } from 'lucide-react'
+import { api, ApiError, apiErrorMessage, can } from '@/lib/api'
 import { SendJobWorkDialog, ReceiveJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
 import { JobWorkOrdersTab } from '@/components/inventory/jobWorkOrders/JobWorkOrdersTab'
+import { ToInspectTab } from '@/components/inventory/jobWorkOrders/ToInspectTab'
+import type { ToInspect } from '@/components/inventory/jobWorkOrders/orderTypes'
 import { JobWorkDebitNoteDialog } from '@/components/inventory/JobWorkDebitNoteDialog'
 import { PurchaseBillDialog } from '@/components/purchase/PurchaseBillDialog'
 import { FilterMenu, type FilterChoice } from '@/components/masters/FilterMenu'
@@ -185,7 +187,7 @@ const PRESETS = [
 
 const PAGE = 50
 
-type View = 'orders' | 'challans' | 'dashboard'
+type View = 'orders' | 'challans' | 'inspect' | 'dashboard'
 
 /** Per-unit totals, largest first: quantities in different units are never added. */
 function byUnit(rows: Array<{ uom: string; qty: number }>) {
@@ -199,7 +201,7 @@ function JobWorkScreen() {
   const router = useRouter()
   const pathname = usePathname()
   const asked = params.get('view')
-  const view: View = asked === 'dashboard' || asked === 'orders' ? asked : 'challans'
+  const view: View = asked === 'dashboard' || asked === 'orders' || asked === 'inspect' ? asked : 'challans'
   const setView = (v: View) => {
     const next = new URLSearchParams(params.toString())
     if (v === 'challans') next.delete('view')
@@ -217,7 +219,13 @@ function JobWorkScreen() {
   const [sending, setSending] = useState(false)
   // A new job work order (the Orders tab's window).
   const [creatingOrder, setCreatingOrder] = useState(false)
-  const [receiving, setReceiving] = useState<string | null>(null)
+  // Receive back: from a challan's row (its job worker picked, its lines first), or for any job worker.
+  const [receiving, setReceiving] = useState<{ challanId: string | null } | null>(null)
+  // What waits for inspection and for rework: the To inspect tab, and the count on it.
+  const [inspect, setInspect] = useState<ToInspect | null>(null)
+  const [inspectLoading, setInspectLoading] = useState(true)
+  const [inspectError, setInspectError] = useState<string | null>(null)
+  const mayReceive = can('inventory', 'create')
   /** Stock that just went out: its labels, and the packages it came from. */
   const [outward, setOutward] = useState<OutwardRef | null>(null)
   /** A return just saved: stickers for what came back, ready to print. */
@@ -261,6 +269,26 @@ function JobWorkScreen() {
   useEffect(() => {
     void load()
   }, [load])
+
+  const loadInspect = useCallback(async () => {
+    setInspectLoading(true)
+    try {
+      const res = await api.get<{ data: ToInspect }>('/inventory/job-work/receipts/to-inspect', { fresh: true })
+      setInspect(res.data)
+      setInspectError(null)
+    } catch (err) {
+      setInspectError(apiErrorMessage(err, 'Could not load what waits for inspection.'))
+    } finally {
+      setInspectLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadInspect()
+  }, [loadInspect])
+
+  /** Receipts waiting for inspection: the count on the To inspect tab. */
+  const toInspectCount = useMemo(() => new Set(inspect?.lines.map((l) => l.returnId) ?? []).size, [inspect])
 
   useEffect(() => {
     setPage(1)
@@ -826,7 +854,14 @@ function JobWorkScreen() {
 
   const pages = Math.ceil(shown.length / PAGE) || 1
   const pageRows = shown.slice((page - 1) * PAGE, page * PAGE)
-  const receivingLines = receiving ? challanLines(receiving) : []
+  const receivingLines = receiving?.challanId ? challanLines(receiving.challanId) : []
+  /** The store each challan left from: Receive back's Into store starts there. */
+  const sentFrom = useMemo(() => Object.fromEntries(rows.map((r) => [r.challanNumber, { id: r.fromWarehouseId, name: r.fromWarehouseName }])), [rows])
+  /** After Receive back, an inspection or a rework: both lists read again. */
+  const reloadAll = () => {
+    void load()
+    void loadInspect()
+  }
 
   const filterBar = (
     <div className="space-y-2 px-4 py-3">
@@ -938,12 +973,13 @@ function JobWorkScreen() {
         <div className="flex flex-wrap items-center gap-4">
           <div>
             <h1 className="page-title">Job Work Out</h1>
-            <p className="text-muted-foreground text-xs">Goods sent to job workers on a Job Work Challan, and taken back</p>
+            <p className="text-muted-foreground text-xs">Goods sent to job workers on a Job Work Challan, received back and inspected</p>
           </div>
           <div className="flex rounded-lg border border-border bg-secondary p-1" role="tablist">
             {([
               { key: 'orders', label: 'Orders', icon: ClipboardList },
               { key: 'challans', label: 'Challans', icon: List },
+              { key: 'inspect', label: 'To inspect', icon: ClipboardCheck },
               { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
             ] as const).map((t) => (
               <button
@@ -957,18 +993,39 @@ function JobWorkScreen() {
                 }`}
               >
                 <t.icon size={15} /> {t.label}
+                {t.key === 'inspect' && toInspectCount > 0 && (
+                  <span className="badge-warning ml-0.5 px-1.5 py-0 text-[10px] tabular-nums" title={`${toInspectCount} ${toInspectCount === 1 ? 'receipt waits' : 'receipts wait'} for inspection`}>
+                    {toInspectCount}
+                  </span>
+                )}
               </button>
             ))}
           </div>
         </div>
         {view === 'orders' ? (
           <div className="flex flex-wrap items-center gap-2">
+            {mayReceive && (
+              <button className="btn-secondary" onClick={() => setReceiving({ challanId: null })}>
+                <PackageCheck size={15} /> Receive back
+              </button>
+            )}
             <button className="btn-secondary" onClick={() => setSending(true)}>
               <Send size={15} /> Send out
             </button>
             <button className="btn-primary" onClick={() => setCreatingOrder(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
               <Plus size={15} /> Create order
             </button>
+          </div>
+        ) : view === 'inspect' ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <button className="btn-ghost" onClick={() => void loadInspect()} disabled={inspectLoading} title="Refresh">
+              <RefreshCw size={15} className={inspectLoading ? 'animate-spin' : undefined} />
+            </button>
+            {mayReceive && (
+              <button className="btn-primary" onClick={() => setReceiving({ challanId: null })} data-hotkey="new" aria-keyshortcuts="Alt+N">
+                <PackageCheck size={15} /> Receive back
+              </button>
+            )}
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
@@ -992,6 +1049,11 @@ function JobWorkScreen() {
             >
               <FileText size={15} /> Statement
             </Link>
+            {mayReceive && (
+              <button className="btn-secondary" onClick={() => setReceiving({ challanId: null })}>
+                <PackageCheck size={15} /> Receive back
+              </button>
+            )}
             <button className="btn-primary" onClick={() => setSending(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
               <Plus size={15} /> Send out
             </button>
@@ -1016,9 +1078,21 @@ function JobWorkScreen() {
         </div>
       )}
 
+      {view === 'inspect' && (
+        <ToInspectTab
+          data={inspect}
+          loading={inspectLoading}
+          error={inspectError}
+          onSaved={(m) => {
+            setMessage(m)
+            reloadAll()
+          }}
+        />
+      )}
+
       {/* The search, the period and the dropdowns, the same on both tabs.
           Raised so an open dropdown lies over the cards and charts. */}
-      <div className="glass-card relative z-30 p-0">{filterBar}</div>
+      {view !== 'inspect' && <div className="glass-card relative z-30 p-0">{filterBar}</div>}
 
       {view === 'challans' && (
         <>
@@ -1289,15 +1363,15 @@ function JobWorkScreen() {
                           </td>
                           <td className="whitespace-nowrap text-right">
                             <div className="flex justify-end gap-1.5">
-                              {open && (
+                              {open && mayReceive && (
                                 <button
                                   type="button"
                                   className="btn-primary h-7 px-2.5 text-xs"
-                                  onClick={() => setReceiving(r.challanId)}
+                                  onClick={() => setReceiving({ challanId: r.challanId })}
                                   title="Record what has come back"
-                                  aria-label={`Take back ${r.challanNumber}`}
+                                  aria-label={`Receive back ${r.challanNumber}`}
                                 >
-                                  <PackageCheck size={13} /> Take back
+                                  <PackageCheck size={13} /> Receive back
                                 </button>
                               )}
                               <ActionMenu label={`Actions for ${r.challanNumber}`} items={actions} />
@@ -1476,15 +1550,17 @@ function JobWorkScreen() {
                         </td>
                         <td className="whitespace-nowrap text-right">
                           <div className="flex justify-end gap-1.5">
-                            <button
-                              type="button"
-                              className="btn-primary h-7 px-2.5 text-xs"
-                              onClick={() => setReceiving(c.r.challanId)}
-                              title="Record what has come back"
-                              aria-label={`Take back ${c.r.challanNumber}`}
-                            >
-                              <PackageCheck size={13} /> Take back
-                            </button>
+                            {mayReceive && (
+                              <button
+                                type="button"
+                                className="btn-primary h-7 px-2.5 text-xs"
+                                onClick={() => setReceiving({ challanId: c.r.challanId })}
+                                title="Record what has come back"
+                                aria-label={`Receive back ${c.r.challanNumber}`}
+                              >
+                                <PackageCheck size={13} /> Receive back
+                              </button>
+                            )}
                             <ActionMenu
                               label={`Actions for ${c.r.challanNumber}`}
                               items={[
@@ -1539,27 +1615,33 @@ function JobWorkScreen() {
         />
       )}
 
-      {receiving && receivingLines.length > 0 && (
+      {/* By job worker. From a challan's row its job worker comes picked; a challan made before orders keeps its own form. */}
+      {receiving && (!receiving.challanId || receivingLines.length > 0) && (
         <ReceiveJobWorkDialog
-          challan={{
-            id: receiving,
-            challanNumber: receivingLines[0].challanNumber,
-            process: receivingLines[0].process,
-            jobWorker: { name: receivingLines[0].jobWorkerName },
-            fromWarehouse: { id: receivingLines[0].fromWarehouseId, name: receivingLines[0].fromWarehouseName },
-            lines: receivingLines.map((l) => ({
-              id: l.id,
-              qty: l.sentQty,
-              outstanding: l.stillOutQty,
-              item: { id: l.itemId, name: l.itemName, uom: { symbol: l.uom }, designNo: l.designNo, color: l.color, styleId: l.styleId },
-            })),
-          }}
+          challan={
+            receiving.challanId && receivingLines.length
+              ? {
+                  id: receiving.challanId,
+                  challanNumber: receivingLines[0].challanNumber,
+                  process: receivingLines[0].process,
+                  jobWorker: { id: receivingLines[0].jobWorkerId, name: receivingLines[0].jobWorkerName },
+                  fromWarehouse: { id: receivingLines[0].fromWarehouseId, name: receivingLines[0].fromWarehouseName },
+                  lines: receivingLines.map((l) => ({
+                    id: l.id,
+                    qty: l.sentQty,
+                    outstanding: l.stillOutQty,
+                    item: { id: l.itemId, name: l.itemName, uom: { symbol: l.uom }, designNo: l.designNo, color: l.color, styleId: l.styleId },
+                  })),
+                }
+              : undefined
+          }
+          sentFrom={sentFrom}
           onClose={() => setReceiving(null)}
           onSaved={(msg, stickers) => {
             setReceiving(null)
             setMessage(msg)
             if (stickers) setInward(stickers)
-            void load()
+            reloadAll()
           }}
         />
       )}

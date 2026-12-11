@@ -125,6 +125,30 @@ the floor joins (Phase 5), after that deploy.
 
 ---
 
+## 11 Dec 2026 — Job Work Out, Phase 3: receive back, inspection, rework
+
+**Migration:** `20261212120000_job_work_receipts`
+**Branch:** `feat/jwo-3-receive-inspect` (on top of `feat/jwo-2-send-out`; design: `docs/15-job-work-out.md`)
+**What it changes** (all additive; no existing row is changed except one fill):
+- New enums `InspectionStatus` (`TO_INSPECT`, `INSPECTED`, `NOT_REQUIRED`) and
+  `JobWorkRejectReason` (`WORKMANSHIP`, `OUR_MATERIAL`, `OTHER`).
+- `job_work_returns`: `jobWorkerId` (filled from each receipt's challan by one
+  UPDATE) and `noDocumentReason`. `challanId` stays required: a receipt by job
+  worker across several challans is saved as one receipt per challan.
+- `job_work_return_lines`: `orderLineId`, `theirQty`, `unworkedQty` (default 0),
+  `actualUseReason`, `valuePerUnit`, `inspectionStatus` (default `NOT_REQUIRED`, so
+  every existing line reads as before).
+- New tables `job_work_inspections` and `job_work_inspection_lines`.
+- A `JWQ` number series for every company that has none (prefix JWQ, padding 4).
+- Stock grade `Q` ("To inspect") needs no migration: the grade is text.
+
+### What you have to do
+- `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
+- On live: before the branch is merged (docs/05 §5), after Phase 2's, with a re-count
+  of live job work right before.
+
+---
+
 ## 11 Dec 2026 — Job Work Out, Phase 2: challans go out on orders
 
 **Migration:** `20261212100000_job_work_challan_orders`
