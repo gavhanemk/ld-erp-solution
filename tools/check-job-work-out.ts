@@ -993,6 +993,14 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   }
   await countUp(panel, 700, 38)
   await countUp(cloth, 1100, 180)
+  // The check's own loss reasons (Masters → Loss Reasons, shared with sticker tracking): made on the
+  // demo by name, switched off again when the run ends. One fabric-only and one switched off, to be refused.
+  const reasonNamed = (name: string, paidBy: 'SUPPLIER' | 'CONTRACTOR' | 'VENDOR' | 'US', appliesTo: 'FABRIC' | 'PIECES' | 'BOTH', isActive = true) =>
+    prisma.lossReason.upsert({ where: { name }, create: { name, paidBy, appliesTo, isActive, sortOrder: 900 }, update: { paidBy, appliesTo, isActive } })
+  const workmanship = await reasonNamed('ZZTEST JW Workmanship', 'VENDOR', 'PIECES')
+  const unitDamage = await reasonNamed('ZZTEST JW Unit damage', 'VENDOR', 'BOTH')
+  const fabricOnly = await reasonNamed('ZZTEST JW Weaving flaw', 'SUPPLIER', 'FABRIC')
+  const switchedOff = await reasonNamed('ZZTEST JW Old reason', 'US', 'BOTH', false)
   await countUp(washPanel, 100, 38)
   const emb = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWEMB' } })
   const cut = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWCUT' } })
@@ -1136,13 +1144,45 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const notAdding = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 570, checks: checksOk }])
   check('R27: every piece inspected ends in one place', notAdding.status === 400 && notAdding.body?.code === 'INSPECTION_NOT_ACCOUNTED', [notAdding.status, notAdding.body?.code])
   const noReason = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 584, rejectedQty: 6, checks: checksOk }])
-  check('rejected pieces need a reason', noReason.status === 400 && noReason.body?.code === 'REJECT_REASON', [noReason.status, noReason.body?.code])
+  check('rejected pieces need a loss reason', noReason.status === 400 && noReason.body?.code === 'REJECT_REASON', [noReason.status, noReason.body?.code])
+  const noDamageReason = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 588, damagedQty: 2, checks: checksOk }])
+  check('…and so do damaged pieces', noDamageReason.status === 400 && noDamageReason.body?.code === 'DAMAGE_REASON', [noDamageReason.status, noDamageReason.body?.code])
+  const wrongKind = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 584, rejectedQty: 6, rejectReasonId: fabricOnly.id, checks: checksOk }])
+  check('a reason for fabric only cannot be picked for pieces', wrongKind.status === 400 && wrongKind.body?.code === 'REASON_KIND', [wrongKind.status, wrongKind.body?.code])
+  const offReason = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 588, damagedQty: 2, damagedReasonId: switchedOff.id, checks: checksOk }])
+  check('a reason switched off in the master cannot be picked', offReason.status === 400 && offReason.body?.code === 'REASON_OFF', [offReason.status, offReason.body?.code])
+  const offered = (await call('GET', `${RCV}/loss-reasons?kind=PIECES`)).body?.data ?? []
+  check(
+    'the picker offers active reasons for pieces (and both), never fabric-only or switched-off ones',
+    offered.some((x: any) => x.id === workmanship.id && x.paidBy === 'VENDOR') && offered.some((x: any) => x.id === unitDamage.id) && !offered.some((x: any) => x.id === fabricOnly.id || x.id === switchedOff.id),
+    offered.map((x: any) => x.name),
+  )
   const aBefore = await bal(panel, store, 'A')
   const rBefore = await bal(panel, store, 'R')
   const qMid = await bal(panel, store, 'Q')
-  const q1 = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 570, reworkQty: 12, rejectedQty: 6, rejectReason: 'WORKMANSHIP', damagedQty: 2, checks: [{ check: 'Position', ok: false, qty: 6, reason: 'Logo off centre' }, { check: 'Colour', ok: true }] }])
+  const q1 = await inspect([
+    {
+      returnLineId: line1.id,
+      inspectedQty: 590,
+      passedQty: 570,
+      reworkQty: 12,
+      rejectedQty: 6,
+      rejectReasonId: workmanship.id,
+      damagedQty: 2,
+      damagedReasonId: unitDamage.id,
+      checks: [{ check: 'Position', ok: false, qty: 6, reason: 'Logo off centre' }, { check: 'Colour', ok: true }],
+    },
+  ])
   check('S1: 590 inspected — 570 passed, 12 rework, 6 rejected (workmanship), 2 damaged', q1.status === 201, [q1.status, q1.body?.message])
   if (!okay(q1)) return
+  const q1Line = await prisma.jobWorkInspectionLine.findFirstOrThrow({ where: { inspectionId: q1.body.data.id }, select: { rejectReasonId: true, rejectPaidBy: true, damagedReasonId: true, damagedPaidBy: true } })
+  check(
+    'each rejected and damaged line records its loss reason and who pays: the job worker (VENDOR) for both',
+    q1Line.rejectReasonId === workmanship.id && q1Line.rejectPaidBy === 'VENDOR' && q1Line.damagedReasonId === unitDamage.id && q1Line.damagedPaidBy === 'VENDOR',
+    q1Line,
+  )
+  const delReason = await call('DELETE', `/masters/loss-reasons/${workmanship.id}?permanent=true`)
+  check('a loss reason named on an inspection cannot be deleted for good: switch it off instead', delReason.status >= 400 && (await prisma.lossReason.count({ where: { id: workmanship.id } })) === 1, [delReason.status, delReason.body?.message])
   check('R29: 570 into usable stock (grade A), 6 held as rejected (R), 12 stay in the hold, 2 out as damaged', (await bal(panel, store, 'A')) - aBefore === 570 && (await bal(panel, store, 'R')) - rBefore === 6 && qMid - (await bal(panel, store, 'Q')) === 578, {
     a: (await bal(panel, store, 'A')) - aBefore,
     r: (await bal(panel, store, 'R')) - rBefore,
@@ -1221,7 +1261,7 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const line3 = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: r3.body.data.receipts[0].id } })
   check('S3: each set is worth (976 + 6) × ₹180 ÷ 610 = ₹289.77', Number(line3.valuePerUnit) === 289.77, line3.valuePerUnit)
   check('…the 18 m unworked are back in the store as fabric', round3((await bal(cloth, store, 'A')) - clothBefore) === 18, round3((await bal(cloth, store, 'A')) - clothBefore))
-  const inspect3 = (requestId = rid()) => call('POST', `${RCV}/inspections`, { returnId: r3.body.data.receipts[0].id, requestId, lines: [{ returnLineId: line3.id, inspectedQty: 610, passedQty: 608, damagedQty: 2 }] })
+  const inspect3 = (requestId = rid()) => call('POST', `${RCV}/inspections`, { returnId: r3.body.data.receipts[0].id, requestId, lines: [{ returnLineId: line3.id, inspectedQty: 610, passedQty: 608, damagedQty: 2, damagedReasonId: unitDamage.id }] })
   const q3 = await inspect3()
   check('S3: inspected — 608 passed, 2 damaged', q3.status === 201, [q3.status, q3.body?.message])
   if (okay(q3)) {
@@ -1379,6 +1419,7 @@ main()
     console.error('FAIL  the run stopped:', e?.message ?? e)
   })
   .finally(async () => {
+    await prisma.lossReason.updateMany({ where: { name: { startsWith: 'ZZTEST JW ' } }, data: { isActive: false } }).catch(() => undefined)
     console.log(`\n${pass} passed, ${fail} failed`)
     if (fail) process.exitCode = 1
     await prisma.$disconnect()

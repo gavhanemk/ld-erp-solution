@@ -171,6 +171,8 @@ export interface ToInspectLine {
   /** The process's checklist: every check answered at inspection. */
   checks: string[]
   item: { id: string; code: string; name: string; uom: { symbol: string } | null }
+  /** Fabric or pieces: which loss reasons apply to it. */
+  kind: 'FABRIC' | 'PIECES'
   store: { id: string; name: string }
   received: number
   inspected: number
@@ -199,13 +201,22 @@ export interface ToInspect {
   rework: ReworkHeld[]
 }
 
-/** Why pieces were rejected at inspection: who pays follows from it. */
-export const REJECT_REASONS = [
-  { value: 'WORKMANSHIP', label: 'Workmanship', sub: 'The job worker pays' },
-  { value: 'OUR_MATERIAL', label: 'Our material', sub: 'We pay the charge' },
-  { value: 'OTHER', label: 'Other', sub: 'Say what in the note' },
-] as const
-export type RejectReason = (typeof REJECT_REASONS)[number]['value']
+/**
+ * Why pieces were rejected or damaged at inspection: a reason from Masters →
+ * Loss Reasons (shared with sticker tracking), and who pays follows from it.
+ */
+export interface LossReason {
+  id: string
+  name: string
+  paidBy: 'SUPPLIER' | 'CONTRACTOR' | 'VENDOR' | 'US'
+  appliesTo: 'FABRIC' | 'PIECES' | 'BOTH'
+}
+export const PAID_BY: Record<LossReason['paidBy'], string> = {
+  SUPPLIER: 'The supplier pays',
+  CONTRACTOR: 'A contractor pays',
+  VENDOR: 'The job worker pays',
+  US: 'We bear it',
+}
 
 /** What Send out reads once a job worker is picked (GET /inventory/job-work/orders/sending). */
 export interface Sending {

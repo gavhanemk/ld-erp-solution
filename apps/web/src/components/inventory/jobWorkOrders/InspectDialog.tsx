@@ -8,7 +8,7 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
-import { REJECT_REASONS, qty, type RejectReason, type ReworkHeld, type ToInspect, type ToInspectLine } from './orderTypes'
+import { PAID_BY, qty, type LossReason, type ReworkHeld, type ToInspect, type ToInspectLine } from './orderTypes'
 
 /*
  * Inspecting what came back from a job worker, and sending pieces back for
@@ -40,9 +40,12 @@ interface InspRow {
   passed: string | null
   rework: string
   rejected: string
-  reason: RejectReason | ''
+  /** Why rejected: a loss reason's id. */
+  reason: string
   note: string
   damaged: string
+  /** Why damaged: a loss reason's id. */
+  damagedReason: string
   bGrade: string
   /** Where passed goods go: the store they are in, unless another is picked. */
   into: string
@@ -74,6 +77,7 @@ const startOf = (l: ToInspectLine): InspRow => ({
   reason: '',
   note: '',
   damaged: '',
+  damagedReason: '',
   bGrade: '',
   into: l.store.id,
   checks: Object.fromEntries(l.checks.map((c) => [c, { ...PASSED }])),
@@ -86,6 +90,21 @@ const figuresOf = (r: InspRow) => {
   const passed = r.passed == null ? round3(Math.max(0, inspected - bad)) : num(r.passed)
   const ends = round3(passed + bad)
   return { inspected, passed, bad, ends, ok: Math.abs(ends - inspected) < 1e-9 }
+}
+
+/** A loss reason for rejected or damaged pieces, from Masters → Loss Reasons, with who pays under each. */
+function ReasonSelect({ reasons, kind, value, onChange, label }: { reasons: LossReason[]; kind: 'FABRIC' | 'PIECES'; value: string; onChange: (v: string) => void; label: string }) {
+  const fits = reasons.filter((x) => x.appliesTo === 'BOTH' || x.appliesTo === kind)
+  return (
+    <SmartSelect className={`form-input ${!value ? 'border-amber-500/60' : ''}`} value={value} onChange={(e) => onChange(e.target.value)} aria-label={label}>
+      <option value="">{fits.length ? 'Pick the reason…' : 'No loss reasons yet: add them in Masters → Loss Reasons'}</option>
+      {fits.map((x) => (
+        <option key={x.id} value={x.id} data-sub={PAID_BY[x.paidBy]}>
+          {x.name}
+        </option>
+      ))}
+    </SmartSelect>
+  )
 }
 
 /** A labelled number box with its unit inside. */
@@ -144,6 +163,8 @@ export function InspectDialog({
 }) {
   const [lines, setLines] = useState<ToInspectLine[] | null>(given ? given.filter((l) => returnIds.includes(l.returnId)) : null)
   const [stores, setStores] = useState<Store[]>([])
+  // Masters → Loss Reasons, active: why pieces were rejected or damaged, and who pays.
+  const [reasons, setReasons] = useState<LossReason[]>([])
   const [rows, setRows] = useState<Record<string, InspRow>>({})
   const [inspectionDate, setInspectionDate] = useState(localDay())
   const [notes, setNotes] = useState('')
@@ -166,6 +187,14 @@ export function InspectDialog({
       })
       .catch(() => {
         if (!cancelled) setStores([])
+      })
+    api
+      .get<{ data: LossReason[] }>('/inventory/job-work/receipts/loss-reasons', { fresh: true })
+      .then((res) => {
+        if (!cancelled) setReasons(res.data)
+      })
+      .catch(() => {
+        if (!cancelled) setReasons([])
       })
     if (!given) {
       api
@@ -221,7 +250,8 @@ export function InspectDialog({
         )
       if (num(r.rework) > 0 && !l.reworkAllowed)
         return setError(`${name} has been back for rework ${l.reworkRound} ${l.reworkRound === 1 ? 'time' : 'times'}, the most allowed. Reject these pieces or take them as B-grade.`)
-      if (num(r.rejected) > 0 && !r.reason) return setError(`${name}: say why ${qty(num(r.rejected))} were rejected — workmanship, our material or other.`)
+      if (num(r.rejected) > 0 && !r.reason) return setError(`${name}: say why ${qty(num(r.rejected))} were rejected — pick a loss reason.`)
+      if (num(r.damaged) > 0 && !r.damagedReason) return setError(`${name}: say why ${qty(num(r.damaged))} were damaged — pick a loss reason.`)
       for (const c of l.checks) {
         const k = r.checks[c] ?? PASSED
         if (!k.ok && (!(num(k.qty) > 0) || k.why.trim().length < 3)) return setError(`${name}: "${c}" failed — say on how many pieces, and why.`)
@@ -249,9 +279,10 @@ export function InspectDialog({
               passedQty: f.passed,
               reworkQty: num(r.rework),
               rejectedQty: num(r.rejected),
-              rejectReason: num(r.rejected) > 0 ? r.reason : null,
+              rejectReasonId: num(r.rejected) > 0 ? r.reason : null,
               rejectNote: num(r.rejected) > 0 ? r.note.trim() || null : null,
               damagedQty: num(r.damaged),
+              damagedReasonId: num(r.damaged) > 0 ? r.damagedReason : null,
               bGradeQty: num(r.bGrade),
               // Left out, passed goods stay in the store they came into.
               passedWarehouseId: f.passed > 0 && r.into && r.into !== l.store.id ? r.into : null,
@@ -454,7 +485,7 @@ export function InspectDialog({
                         <QtyBox label="B-grade" value={r.bGrade} onChange={(v) => setRow(l.returnLineId, { bGrade: v })} uom={uom} />
                       </div>
 
-                      {(num(r.rejected) > 0 || f.passed > 0) && (
+                      {(num(r.rejected) > 0 || num(r.damaged) > 0 || f.passed > 0) && (
                         <div className="mt-2 grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2 lg:grid-cols-4">
                           {num(r.rejected) > 0 && (
                             <>
@@ -462,25 +493,33 @@ export function InspectDialog({
                                 <span className="form-label">
                                   Why rejected<span className="ml-0.5 text-red-500">*</span>
                                 </span>
-                                <SmartSelect
-                                  className={`form-input ${!r.reason ? 'border-amber-500/60' : ''}`}
+                                <ReasonSelect
+                                  reasons={reasons}
+                                  kind={l.kind}
                                   value={r.reason}
-                                  onChange={(e) => setRow(l.returnLineId, { reason: e.target.value as RejectReason | '' })}
-                                  aria-label={`Why ${l.item.name} was rejected`}
-                                >
-                                  <option value="">Pick the reason…</option>
-                                  {REJECT_REASONS.map((x) => (
-                                    <option key={x.value} value={x.value} data-sub={x.sub}>
-                                      {x.label}
-                                    </option>
-                                  ))}
-                                </SmartSelect>
+                                  onChange={(v) => setRow(l.returnLineId, { reason: v })}
+                                  label={`Why ${l.item.name} was rejected`}
+                                />
                               </label>
                               <label className="block min-w-0">
                                 <span className="form-label">Rejection note</span>
                                 <input className="form-input" value={r.note} onChange={(e) => setRow(l.returnLineId, { note: e.target.value })} placeholder="What was wrong" />
                               </label>
                             </>
+                          )}
+                          {num(r.damaged) > 0 && (
+                            <label className="block min-w-0">
+                              <span className="form-label">
+                                Why damaged<span className="ml-0.5 text-red-500">*</span>
+                              </span>
+                              <ReasonSelect
+                                reasons={reasons}
+                                kind={l.kind}
+                                value={r.damagedReason}
+                                onChange={(v) => setRow(l.returnLineId, { damagedReason: v })}
+                                label={`Why ${l.item.name} was damaged`}
+                              />
+                            </label>
                           )}
                           {f.passed > 0 && (
                             <label className="block min-w-0">

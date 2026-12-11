@@ -4,6 +4,7 @@ import { AppError } from '../../middleware/errorHandler'
 import { nextDocumentNumber } from '../../lib/docNumber'
 import { lockRow } from '../../lib/lockRow'
 import { getNumericPreference } from '../../lib/preferences'
+import { isFabricCategory } from '../../lib/fabric'
 import { recordMovement, transferStock } from '../stock.service'
 import { cutOffForMove, recordPackageMove, takeFromPackage } from '../package.service'
 import { cleanEWayNo, eWayFor } from './eway'
@@ -46,9 +47,12 @@ export const inspectSchema = z.object({
         passedQty: qty.default(0),
         reworkQty: qty.default(0),
         rejectedQty: qty.default(0),
-        rejectReason: z.enum(['WORKMANSHIP', 'OUR_MATERIAL', 'OTHER']).optional().nullable(),
+        /** Why rejected: a reason from Masters → Loss Reasons; who pays comes with it. */
+        rejectReasonId: z.string().min(1).optional().nullable(),
         rejectNote: z.string().trim().max(300).optional().nullable(),
         damagedQty: qty.default(0),
+        /** Why damaged: as for rejected pieces. */
+        damagedReasonId: z.string().min(1).optional().nullable(),
         bGradeQty: qty.default(0),
         /** Passed goods go here; left out, they stay in the store they came into. */
         passedWarehouseId: z.string().min(1).optional().nullable(),
@@ -166,6 +170,21 @@ async function reworkSentOf(db: Tx, returnId: string) {
  * What waits for inspection, and what is held for rework, line by line —
  * with the process's checklist and whether the rework rounds allow another.
  */
+/** Fabric or pieces, for the loss reasons that apply (appliesTo FABRIC / PIECES / BOTH). */
+const kindOf = (item: { category: { name: string; parent: { name: string } | null } | null }) => (isFabricCategory(item.category) ? 'FABRIC' : 'PIECES') as 'FABRIC' | 'PIECES'
+
+/**
+ * The loss reasons a job work inspection may pick (read-only; the master screen
+ * keeps them): active, for fabric or pieces, in the master's order.
+ */
+export async function lossReasonsFor(db: Tx, kind?: 'FABRIC' | 'PIECES' | null) {
+  return db.lossReason.findMany({
+    where: { isActive: true, ...(kind ? { appliesTo: { in: [kind, 'BOTH'] } } : {}) },
+    orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+    select: { id: true, name: true, paidBy: true, appliesTo: true },
+  })
+}
+
 export async function toInspect(db: Tx, q: { jobWorkerId?: string | null }) {
   const limit = await getNumericPreference('jobWorkReworkRounds', 2)
   const lines = await db.jobWorkReturnLine.findMany({
@@ -175,7 +194,7 @@ export async function toInspect(db: Tx, q: { jobWorkerId?: string | null }) {
       id: true,
       receivedQty: true,
       valuePerUnit: true,
-      item: { select: { id: true, code: true, name: true, uom: { select: { symbol: true } } } },
+      item: { select: { id: true, code: true, name: true, uom: { select: { symbol: true } }, category: { select: { name: true, parent: { select: { name: true } } } } } },
       warehouse: { select: { id: true, name: true } },
       jobWorkReturn: { select: { id: true, returnNumber: true, returnDate: true, theirChallanNo: true, jobWorker: { select: { id: true, name: true } } } },
       challanLine: { select: { reworkRound: true, challan: { select: { challanNumber: true } } } },
@@ -195,7 +214,9 @@ export async function toInspect(db: Tx, q: { jobWorkerId?: string | null }) {
       order: l.orderLine?.order ? { id: l.orderLine.order.id, orderNumber: l.orderLine.order.orderNumber } : null,
       process: l.orderLine?.order.operation?.name ?? null,
       checks: l.orderLine?.order.operation?.inspectionChecks ?? [],
-      item: l.item,
+      item: { id: l.item.id, code: l.item.code, name: l.item.name, uom: l.item.uom },
+      /** Which loss reasons apply to it: fabric's, or pieces'. */
+      kind: kindOf(l.item),
       store: l.warehouse,
       received: Number(l.receivedQty),
       inspected: inspected.get(l.id) ?? 0,
@@ -269,7 +290,7 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
           warehouseId: true,
           receivedQty: true,
           inspectionStatus: true,
-          item: { select: { name: true } },
+          item: { select: { name: true, category: { select: { name: true, parent: { select: { name: true } } } } } },
           challanLine: { select: { reworkRound: true, ownership: true, ownerCustomerId: true, sizeId: true, itemId: true } },
           orderLine: { select: { order: { select: { operation: { select: { inspectionChecks: true } } } } } },
         },
@@ -281,6 +302,20 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
   const limit = await getNumericPreference('jobWorkReworkRounds', 2)
   const { inspected } = await inspectedOf(tx, r.lines.map((l) => l.id))
   const asked = new Map<string, number>()
+  // The loss reasons named, read once: who pays is copied from each when saved.
+  const reasonIds = [...new Set(data.lines.flatMap((l) => [l.rejectedQty > 0 ? l.rejectReasonId : null, l.damagedQty > 0 ? l.damagedReasonId : null]).filter((x): x is string => !!x))]
+  const reasons = new Map(
+    (await tx.lossReason.findMany({ where: { id: { in: reasonIds } }, select: { id: true, name: true, paidBy: true, appliesTo: true, isActive: true } })).map((x) => [x.id, x]),
+  )
+  const reasonFor = (id: string | null | undefined, itemName: string, kind: 'FABRIC' | 'PIECES', what: string) => {
+    const x = id ? reasons.get(id) : undefined
+    if (!x) throw new AppError(`${itemName}: that reason for the ${what} is not in Masters → Loss Reasons.`, 404, 'NOT_FOUND')
+    if (!x.isActive) throw new AppError(`${itemName}: "${x.name}" is switched off in Masters → Loss Reasons. Pick another.`, 400, 'REASON_OFF')
+    if (x.appliesTo !== 'BOTH' && x.appliesTo !== kind) {
+      throw new AppError(`${itemName}: "${x.name}" is a loss reason for ${x.appliesTo === 'FABRIC' ? 'fabric' : 'pieces'}, and this is ${kind === 'FABRIC' ? 'fabric' : 'pieces'}.`, 400, 'REASON_KIND')
+    }
+    return x
+  }
 
   for (const l of data.lines) {
     const line = r.lines.find((x) => x.id === l.returnLineId)
@@ -300,7 +335,11 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
         'INSPECTION_NOT_ACCOUNTED',
       )
     }
-    if (l.rejectedQty > 0 && !l.rejectReason) throw new AppError(`${line.item.name}: say why ${l.rejectedQty} were rejected — workmanship, our material or other.`, 400, 'REJECT_REASON')
+    // Every rejected or damaged line says why, and so who pays (Loss Reasons).
+    if (l.rejectedQty > 0 && !l.rejectReasonId) throw new AppError(`${line.item.name}: say why ${l.rejectedQty} were rejected — pick a loss reason.`, 400, 'REJECT_REASON')
+    if (l.damagedQty > 0 && !l.damagedReasonId) throw new AppError(`${line.item.name}: say why ${l.damagedQty} were damaged — pick a loss reason.`, 400, 'DAMAGE_REASON')
+    if (l.rejectedQty > 0) reasonFor(l.rejectReasonId, line.item.name, kindOf(line.item), 'rejection')
+    if (l.damagedQty > 0) reasonFor(l.damagedReasonId, line.item.name, kindOf(line.item), 'damage')
     if (l.reworkQty > 0 && line.challanLine.reworkRound >= limit) {
       throw new AppError(
         `${line.item.name} has been back for rework ${line.challanLine.reworkRound} ${line.challanLine.reworkRound === 1 ? 'time' : 'times'}, the most allowed (Settings → Preferences → Job work). Reject these pieces or accept them as B-grade.`,
@@ -343,9 +382,12 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
           passedQty: l.passedQty,
           reworkQty: l.reworkQty,
           rejectedQty: l.rejectedQty,
-          rejectReason: l.rejectedQty > 0 ? (l.rejectReason ?? null) : null,
+          rejectReasonId: l.rejectedQty > 0 ? l.rejectReasonId! : null,
+          rejectPaidBy: l.rejectedQty > 0 ? reasons.get(l.rejectReasonId!)!.paidBy : null,
           rejectNote: l.rejectNote ?? null,
           damagedQty: l.damagedQty,
+          damagedReasonId: l.damagedQty > 0 ? l.damagedReasonId! : null,
+          damagedPaidBy: l.damagedQty > 0 ? reasons.get(l.damagedReasonId!)!.paidBy : null,
           bGradeQty: l.bGradeQty,
           checks: (l.checks ?? []) as Prisma.InputJsonValue,
           passedWarehouseId: l.passedQty > 0 ? (l.passedWarehouseId ?? null) : null,
@@ -375,11 +417,11 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
       await shiftStickers(tx, { itemId: line.itemId, warehouseId: line.warehouseId, qty: q, fromGrade: 'Q', toGrade: to, toWarehouseId: into ?? null, notes: `${inspectionNumber}: ${words}`, ref, userId })
     }
     await regrade(l.passedQty, 'A', 'passed', l.passedWarehouseId)
-    await regrade(l.rejectedQty, 'R', `rejected (${(l.rejectReason ?? 'OTHER').toLowerCase().replace('_', ' ')})`)
+    await regrade(l.rejectedQty, 'R', `rejected (${reasons.get(l.rejectReasonId ?? '')?.name ?? 'no reason'})`)
     await regrade(l.bGradeQty, 'B', 'accepted as B-grade')
     if (l.damagedQty > 0) {
       // Beyond repair: out of stock, at its value, as damaged at the job worker (R29).
-      await recordMovement(tx, { ...key, brandId, transactionType: 'ADJUSTMENT', direction: 'OUT', qty: l.damagedQty, grade: 'Q', referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: damaged at ${r.jobWorker?.name ?? 'the job worker'}`, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
+      await recordMovement(tx, { ...key, brandId, transactionType: 'ADJUSTMENT', direction: 'OUT', qty: l.damagedQty, grade: 'Q', referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: damaged at ${r.jobWorker?.name ?? 'the job worker'} (${reasons.get(l.damagedReasonId ?? '')?.name ?? 'no reason'})`, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
       await shiftStickers(tx, { itemId: line.itemId, warehouseId: line.warehouseId, qty: l.damagedQty, fromGrade: 'Q', toGrade: null, notes: `${inspectionNumber}: damaged`, ref, userId })
     }
   }

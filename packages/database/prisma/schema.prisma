@@ -4726,10 +4726,19 @@ model JobWorkInspectionLine {
   /// Stays in the hold (grade Q) until "Send back for rework" (R32).
   reworkQty         Decimal             @default(0) @db.Decimal(10, 3)
   rejectedQty       Decimal             @default(0) @db.Decimal(10, 3)
-  rejectReason      JobWorkRejectReason?
+  /// Why rejected: the Loss Reasons master (docs/16 R33, shared with sticker tracking),
+  /// and who pays — copied from the reason when saved, so a later change to the
+  /// master does not rewrite it. Recorded only; Phase 4 bills from it.
+  rejectReasonId    String?
+  rejectReason      LossReason?         @relation("JobWorkRejectReason", fields: [rejectReasonId], references: [id], onDelete: Restrict)
+  rejectPaidBy      LossPaidBy?
   rejectNote        String?
   /// Beyond repair: leaves stock as damaged at the job worker, at its value (R29).
   damagedQty        Decimal             @default(0) @db.Decimal(10, 3)
+  /// Why damaged, and who pays: as for rejected pieces.
+  damagedReasonId   String?
+  damagedReason     LossReason?         @relation("JobWorkDamageReason", fields: [damagedReasonId], references: [id], onDelete: Restrict)
+  damagedPaidBy     LossPaidBy?
   /// Accepted as B-grade — when the rework rounds are used up (R33).
   bGradeQty         Decimal             @default(0) @db.Decimal(10, 3)
   /// The process's checklist: [{ check, ok, qty, reason }] (R28).
@@ -4738,6 +4747,8 @@ model JobWorkInspectionLine {
   passedWarehouse   Warehouse?          @relation("JobWorkPassedInto", fields: [passedWarehouseId], references: [id], onDelete: Restrict)
 
   @@index([returnLineId])
+  @@index([rejectReasonId])
+  @@index([damagedReasonId])
   @@map("job_work_inspection_lines")
 }
 
@@ -5268,12 +5279,6 @@ enum InspectionStatus {
 }
 
 /// Why pieces were rejected at inspection: the job worker's workmanship (they pay), our material (we pay the charge), or other.
-enum JobWorkRejectReason {
-  WORKMANSHIP
-  OUR_MATERIAL
-  OTHER
-}
-
 /// Under the MSME Act, micro and small enterprises are paid within 15 days,
 /// or 45 with a written agreement.
 enum MsmeCategory {
@@ -8355,6 +8360,9 @@ model LossReason {
   packageMoves StockPackageMove[]
   handovers    PackageHandover[]
   layRolls     CuttingLayRoll[]
+  /// Job work inspection lines that name it (docs/15 Phase 3): rejected, damaged.
+  jobWorkRejects JobWorkInspectionLine[] @relation("JobWorkRejectReason")
+  jobWorkDamages JobWorkInspectionLine[] @relation("JobWorkDamageReason")
 
   @@map("loss_reasons")
 }

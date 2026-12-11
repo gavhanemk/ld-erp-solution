@@ -3422,6 +3422,9 @@ router.use(
       packageMoves: { one: 'roll move', many: 'roll moves', then: 'refuse' },
       handovers: { one: 'hand-over', many: 'hand-overs', then: 'refuse' },
       layRolls: { one: 'roll on a lay', many: 'rolls on lays', then: 'refuse' },
+      // Job work inspections (docs/15 Phase 3): pieces rejected or damaged for this reason.
+      jobWorkRejects: { one: 'job work inspection rejection', many: 'job work inspection rejections', then: 'refuse' },
+      jobWorkDamages: { one: 'job work inspection damage', many: 'job work inspection damages', then: 'refuse' },
     },
   }),
 )
