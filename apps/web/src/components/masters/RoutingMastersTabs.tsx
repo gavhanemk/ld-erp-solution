@@ -5,14 +5,16 @@ import { usePathname } from 'next/navigation'
 
 /**
  * Routing Masters: what a routing is built from, on one screen with a tab
- * each — the processes, the lines and tables each one runs on, and the
- * contractors who do them. Each tab keeps its own address, so a link to the
- * contractors still opens the contractors.
+ * each — the processes, the lines and tables each one runs on, the
+ * contractors who do them, and what an outside unit is paid for one. Each tab
+ * keeps its own address, so a link to the contractors still opens the
+ * contractors.
  */
 export const ROUTING_MASTER_TABS = [
   { label: 'Processes', href: '/masters/processes' },
   { label: 'Lines & tables', href: '/masters/workstations' },
   { label: 'Contractors', href: '/masters/contractors' },
+  { label: 'Job work rates', href: '/masters/job-work-rates' },
 ]
 
 export function RoutingMastersTabs() {

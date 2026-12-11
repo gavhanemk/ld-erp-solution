@@ -214,6 +214,9 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       id: true,
       moNumber: true,
       status: true,
+      isJobWork: true,
+      customerId: true,
+      customer: { select: { name: true } },
       so: { select: { id: true, soNumber: true, customerId: true, isJobWork: true, customer: { select: { name: true } } } },
       steps: { select: { departmentId: true, sequence: true, sizeChanges: { where: { undoneAt: null }, select: { id: true }, take: 1 } } },
       lines: {
@@ -263,12 +266,16 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
   const firstStepOf = new Map<string, number>()
   for (const s of mo.steps) firstStepOf.set(s.departmentId, Math.min(firstStepOf.get(s.departmentId) ?? Infinity, s.sequence))
 
+  // Job work from its sales order or the MO itself: whose material it is made from.
+  const jobWorkFor = mo.isJobWork ? (mo.so?.customerId ?? mo.customerId) : null
+  // The customer whose material a line may be: the order's, or a direct job-work MO's.
+  const orderCustomer = mo.so?.customerId ?? jobWorkFor
   // What this customer has sent us before: on a job-work order, theirs to use.
   const supplied = new Set<string>(
-    mo.so?.isJobWork
+    jobWorkFor
       ? (
           await db.customerGRNLine.findMany({
-            where: { grn: { customerId: mo.so.customerId, status: 'POSTED' } },
+            where: { grn: { customerId: jobWorkFor, status: 'POSTED' } },
             select: { itemId: true },
             distinct: ['itemId'],
           })
@@ -330,10 +337,10 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
         ? counts.reduce((s, sz) => s + sz.qty * (bySize.get(sz.sizeId) ?? Number(b.effectiveQty)), 0)
         : line.totalQty * Number(b.effectiveQty)
       const baseKey = `${b.componentItem.id}|${b.department?.id ?? ''}`
-      const byDefault = !!mo.so && (b.customerSupplied || (mo.so.isJobWork && (supplied.has(b.componentItem.id) || isFabric)))
-      const theirs = !!mo.so && (opts.swap?.has(baseKey) ? !byDefault : byDefault)
+      const byDefault = !!orderCustomer && (b.customerSupplied || (!!jobWorkFor && (supplied.has(b.componentItem.id) || isFabric)))
+      const theirs = !!orderCustomer && (opts.swap?.has(baseKey) ? !byDefault : byDefault)
       const ownership = theirs ? 'CUSTOMER_OWNED' : 'OWNED'
-      const ownerCustomerId = theirs ? mo.so!.customerId : null
+      const ownerCustomerId = theirs ? orderCustomer : null
       const key = `${b.componentItem.id}|${ownership}|${ownerCustomerId ?? ''}|${b.department?.id ?? ''}`
       const row = rows.get(key) ?? {
         key,
@@ -510,7 +517,9 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
     }
   })
 
-  return { mo: { id: mo.id, moNumber: mo.moNumber, status: mo.status, so: mo.so }, rows: data, missing, warehouses }
+  // Whose material a line may be switched to: the order's customer, or a direct job-work MO's.
+  const owner = mo.so ? { id: mo.so.customerId, name: mo.so.customer.name } : jobWorkFor && mo.customer ? { id: jobWorkFor, name: mo.customer.name } : null
+  return { mo: { id: mo.id, moNumber: mo.moNumber, status: mo.status, so: mo.so, isJobWork: mo.isJobWork, owner }, rows: data, missing, warehouses }
 }
 
 /**

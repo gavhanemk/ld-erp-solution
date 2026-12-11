@@ -78,6 +78,8 @@ import {
   createItemSchema,
   createMachineSchema,
   createOperationSchema,
+  createJobWorkRateSchema,
+  updateJobWorkRateSchema,
   createRoutingSchema,
   routingSimilaritySchema,
   createSizeGroupSchema,
@@ -574,6 +576,41 @@ router.get('/suppliers/import-template', requirePermission(MODULE, 'create'), as
   res.send(buffer)
 })
 
+/**
+ * "Create store" for a job worker (docs/15, D5): the store standing for their
+ * floor, made in one step from the supplier, so Send out has somewhere — and
+ * only one place — to send their goods.
+ */
+router.post('/suppliers/:id/job-work-store', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const { distanceKm } = z
+    .object({ distanceKm: z.number().min(0, 'A distance cannot be negative').max(5000, 'That distance looks like a typo').optional().nullable() })
+    .parse(req.body ?? {})
+  const supplier = await prisma.supplier.findUnique({
+    where: { id: req.params.id },
+    select: { id: true, name: true, jobWorkStores: { where: { isActive: true }, select: { name: true } } },
+  })
+  if (!supplier) throw new AppError('That supplier does not exist', 404, 'NOT_FOUND')
+  await assertJobWorkerFor(supplier.id, `A store for ${supplier.name}`)
+  if (supplier.jobWorkStores.length) {
+    throw new AppError(
+      `${supplier.name} already has a store: ${supplier.jobWorkStores.map((s) => s.name).join(', ')}. Send their goods there, or add another in Masters → Warehouses.`,
+      409,
+      'HAS_STORE',
+    )
+  }
+  const { companyId } = (await currentCompanyId()) as { companyId: string }
+  // "<job worker> (job work)", made unique the way the store master is: by name, ignoring capitals.
+  let name = `${supplier.name} (job work)`
+  for (let n = 2; await prisma.warehouse.findFirst({ where: { name: { equals: name, mode: 'insensitive' } }, select: { id: true } }); n++) {
+    name = `${supplier.name} (job work ${n})`
+  }
+  const store = await prisma.warehouse.create({
+    data: { companyId, code: await nextMasterCode('warehouse'), name, kind: 'JOB_WORK', jobWorkerId: supplier.id, distanceKm: distanceKm ?? null },
+  })
+  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'Warehouse', entityId: store.id, after: store })
+  res.status(201).json({ success: true, message: `${store.name} made. Goods sent to ${supplier.name} go there.`, data: store })
+})
+
 router.post('/suppliers/import', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const { fileName, file, confirm } = importBody.parse(req.body)
   const rows = await supplierImport.readSheet(Buffer.from(file, 'base64'), fileName)
@@ -649,6 +686,8 @@ router.use(
       },
       isPreferred: flagFilter('isPreferred'),
       isMsme: flagFilter('isMsme'),
+      // The job worker pickers (orders, rate card, job work stores) ask for these only.
+      isJobWorker: flagFilter('isJobWorker'),
     },
     facets: ['category', 'state', 'city', 'creditDays', 'rating', 'gst', 'isPreferred', 'isMsme'],
     customFacets: {
@@ -1839,10 +1878,32 @@ router.use(
           )
         }
       }
+      // A job work store stands for one job worker's floor (docs/15, D5): it names
+      // them, and only a job work store does. Naming one makes the store job work.
+      if (data.jobWorkerId && data.kind === undefined && before?.kind !== 'JOB_WORK') data.kind = 'JOB_WORK'
+      const kind = (data.kind as string | undefined) ?? (before?.kind as string | undefined)
+      const jobWorkerId = data.jobWorkerId !== undefined ? (data.jobWorkerId as string | null) : ((before?.jobWorkerId as string | null | undefined) ?? null)
+      if (kind === 'JOB_WORK') await assertJobWorkerFor(jobWorkerId, String(data.name ?? before?.name ?? 'This store'))
+      else if (jobWorkerId) {
+        throw new AppError('Only a job work store stands for a job worker. Set its kind to Job work, or clear the job worker.', 400, 'NOT_JOB_WORK_STORE')
+      }
       return { data }
     },
   }),
 )
+
+/** A job work store's job worker: named, and switched on as a job worker in Suppliers. */
+async function assertJobWorkerFor(jobWorkerId: string | null, storeName: string) {
+  if (!jobWorkerId) {
+    throw new AppError(`${storeName} is a job work store: say which job worker's floor it stands for.`, 400, 'JOB_WORKER_REQUIRED')
+  }
+  const s = await prisma.supplier.findUnique({ where: { id: jobWorkerId }, select: { name: true, isJobWorker: true, isActive: true } })
+  if (!s) throw new AppError('That job worker does not exist', 404, 'NOT_FOUND')
+  if (!s.isJobWorker) {
+    throw new AppError(`${s.name} is not marked as a job worker. Switch on "Job worker" for them in Masters → Suppliers first.`, 400, 'NOT_JOB_WORKER')
+  }
+  if (!s.isActive) throw new AppError(`${s.name} is switched off. Reactivate them in Masters → Suppliers first.`, 400, 'INACTIVE')
+}
 
 /**
  * The multi-brand plan's cost centres, on request: the departments it names
@@ -1977,7 +2038,25 @@ router.use(
     sortableFields: ['name', 'code', 'smv', 'sortOrder', 'kind'],
     defaultSort: { field: 'sortOrder', order: 'asc' },
     // Where each process is used, so nobody switches off one a routing needs.
-    include: { department: true, _count: { select: { routingSteps: true, moSteps: true } } },
+    include: {
+      department: true,
+      jobWorkExpenseItem: { select: { id: true, code: true, name: true } },
+      _count: { select: { routingSteps: true, moSteps: true } },
+    },
+    // A process's own expense head for job worker bills must be an expense head.
+    beforeSave: async (data) => {
+      if (data.jobWorkExpenseItemId) {
+        const head = await prisma.item.findFirst({
+          where: {
+            id: String(data.jobWorkExpenseItemId),
+            category: { OR: [{ parentId: null, itemGroup: 'EXPENSES' }, { parent: { itemGroup: 'EXPENSES' } }] },
+          },
+          select: { id: true },
+        })
+        if (!head) throw new AppError('Pick an expense head (an item under Expenses) for job worker bills, or leave it blank.', 400, 'NOT_EXPENSE_HEAD')
+      }
+      return { data }
+    },
     beforeDeactivate: async (before) => {
       const used = await prisma.routing.findMany({ where: { isActive: true, steps: { some: { operationId: before.id } } }, select: { name: true }, orderBy: { name: 'asc' } })
       if (used.length) {
@@ -1987,6 +2066,88 @@ router.use(
           'IN_USE',
         )
       }
+    },
+  }),
+)
+
+/**
+ * The job work rate card (docs/15): optional; a process's own job-work rate is
+ * used when no line here matches. Two lines for the same process, job worker
+ * and style or category may not be in force on the same day, so an order never
+ * has two rates to pick from at one level.
+ */
+router.use(
+  '/job-work-rates',
+  crudRouter({
+    model: 'jobWorkRate',
+    module: MODULE,
+    entityType: 'JobWorkRate',
+    createSchema: createJobWorkRateSchema,
+    updateSchema: updateJobWorkRateSchema,
+    searchFields: ['operation.name', 'jobWorker.name', 'style.name', 'style.code', 'itemCategory.name'],
+    sortableFields: ['effectiveFrom', 'rate', 'createdAt'],
+    defaultSort: { field: 'effectiveFrom', order: 'desc' },
+    include: {
+      operation: { select: { id: true, code: true, name: true } },
+      jobWorker: { select: { id: true, code: true, name: true } },
+      style: { select: { id: true, code: true, name: true } },
+      itemCategory: { select: { id: true, name: true } },
+    },
+    permanentDelete: { orders: { one: 'job work order', many: 'job work orders', then: 'refuse' } },
+    beforeSave: async (data, before) => {
+      // Asked for, not stored: end the older line the day before this one starts.
+      const endPrevious = data.endPrevious === true
+      delete data.endPrevious
+      const line = { ...(before ?? {}), ...data } as Record<string, unknown>
+      const operation = await prisma.operation.findUnique({ where: { id: String(line.operationId) }, select: { name: true, isActive: true } })
+      if (!operation) throw new AppError('That process does not exist', 404, 'NOT_FOUND')
+      if (!operation.isActive) throw new AppError(`${operation.name} is switched off. Reactivate it in Masters → Processes first.`, 400, 'INACTIVE')
+      if (line.jobWorkerId) await assertJobWorkerFor(String(line.jobWorkerId), 'A rate for a job worker')
+      if (line.isActive === false) return { data }
+      // Active lines in force on any of the same days, for exactly the same
+      // process, job worker, style and category: an order would have two rates.
+      const from = new Date(String(line.effectiveFrom))
+      const to = line.effectiveTo ? new Date(String(line.effectiveTo)) : null
+      const clashes = await prisma.jobWorkRate.findMany({
+        where: {
+          isActive: true,
+          ...(before?.id ? { id: { not: String(before.id) } } : {}),
+          operationId: String(line.operationId),
+          jobWorkerId: (line.jobWorkerId as string | null) ?? null,
+          styleId: (line.styleId as string | null) ?? null,
+          itemCategoryId: (line.itemCategoryId as string | null) ?? null,
+          ...(to ? { effectiveFrom: { lte: to } } : {}),
+          OR: [{ effectiveTo: null }, { effectiveTo: { gte: from } }],
+        },
+        orderBy: { effectiveFrom: 'asc' },
+        include: { jobWorker: { select: { name: true } }, style: { select: { name: true } }, itemCategory: { select: { name: true } } },
+      })
+      if (!clashes.length) return { data }
+      const day = (d: Date) => d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })
+      const dayKey = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+      const dayBefore = new Date(from.getTime() - 86_400_000)
+      // An older line can be ended the day before this one starts only when it started before it.
+      const endable = clashes.every((c) => dayKey(c.effectiveFrom) < dayKey(from))
+      const first = clashes[0]
+      const who = [first.jobWorker?.name ?? 'any job worker', first.style?.name ?? first.itemCategory?.name].filter(Boolean).join(' · ')
+      if (!endPrevious) {
+        throw new AppError(
+          `${operation.name} · ${who} already has a rate from ${day(first.effectiveFrom)}${first.effectiveTo ? ` to ${day(first.effectiveTo)}` : ' with no end date'}. ` +
+            (endable ? `End it on ${day(dayBefore)}, the day before this one starts: tick "End the older line" and save again.` : 'Change its dates first, or change it instead.'),
+          409,
+          'RATE_OVERLAP',
+          { clashIds: clashes.map((c) => c.id), endOn: endable ? dayBefore : null },
+        )
+      }
+      if (!endable) {
+        throw new AppError(
+          `${operation.name} · ${who}'s rate starts on ${day(first.effectiveFrom)}, not before this one, so it cannot be ended the day before this one starts. Change its dates instead.`,
+          409,
+          'CANNOT_END_PREVIOUS',
+        )
+      }
+      for (const c of clashes) await prisma.jobWorkRate.update({ where: { id: c.id }, data: { effectiveTo: dayBefore } })
+      return { data }
     },
   }),
 )

@@ -78,6 +78,8 @@ interface MoDetail {
    */
   detailsBlock?: string | null
   heldAt: string | null
+  /** Made from the customer's own material: from its sales order, or a direct job-work MO. */
+  isJobWork?: boolean
   /** Why it is on hold: a floor hold, or its sales order's cancellation waiting for approval. */
   holdReason?: string | null
   totalStitchedQty?: number
@@ -138,7 +140,12 @@ interface PlanRow {
 }
 
 interface MaterialPlan {
-  mo: { so: { id: string; soNumber: string; customerId: string; isJobWork: boolean; customer: { name: string } } | null }
+  mo: {
+    so: { id: string; soNumber: string; customerId: string; isJobWork: boolean; customer: { name: string } } | null
+    isJobWork?: boolean
+    /** Whose material a line may be: the order's customer, or a direct job-work MO's. */
+    owner?: { id: string; name: string } | null
+  }
   rows: PlanRow[]
   missing: Array<{ style: string; color: string; pieces: number }>
   warehouses: Array<{ id: string; name: string }>
@@ -566,7 +573,7 @@ export function ManufacturingOrderDetailDialog({
                   <span className={(PROGRESS[mo.progress ?? 'NOT_STARTED'] ?? PROGRESS.NOT_STARTED).cls}>{(PROGRESS[mo.progress ?? 'NOT_STARTED'] ?? PROGRESS.NOT_STARTED).label}</span>
                 ) : null}
                 {mo?.heldAt && <span className="badge-warning">On hold</span>}
-                {mo?.so?.isJobWork && <span className="badge-purple">Job work</span>}
+                {(mo?.isJobWork || mo?.so?.isJobWork) && <span className="badge-purple">Job work</span>}
               </div>
               {mo && (
                 <p className="text-muted-foreground mt-0.5 truncate text-[13px]">
@@ -930,16 +937,16 @@ export function ManufacturingOrderDetailDialog({
                                         {itemShade(r.item) && <div className="text-muted-foreground text-[11px]">{itemShade(r.item)}</div>}
                                         <div className="text-muted-foreground flex flex-wrap items-center gap-1.5 text-[11px]">
                                           {r.styles.join(', ')}
-                                          {live && mayRaise && plan.mo.so ? (
+                                          {live && mayRaise && plan.mo.owner ? (
                                             // Whose cloth this is: the plan's guess, switchable.
                                             <button
                                               type="button"
                                               className={`${r.ownership === 'CUSTOMER_OWNED' ? 'badge-purple' : 'badge-neutral'} cursor-pointer hover:opacity-80`}
                                               onClick={() => flip(r)}
                                               disabled={loadingPlan}
-                                              title={`Switch to ${r.ownership === 'CUSTOMER_OWNED' ? 'our own stock' : `${plan.mo.so.customer.name}'s stock`}`}
+                                              title={`Switch to ${r.ownership === 'CUSTOMER_OWNED' ? 'our own stock' : `${plan.mo.owner.name}'s stock`}`}
                                             >
-                                              {r.ownership === 'CUSTOMER_OWNED' ? `${plan.mo.so.customer.name}'s` : 'Ours'} ⇄
+                                              {r.ownership === 'CUSTOMER_OWNED' ? `${plan.mo.owner.name}'s` : 'Ours'} ⇄
                                             </button>
                                           ) : (
                                             r.ownership === 'CUSTOMER_OWNED' && <span className="badge-purple">Customer&apos;s</span>

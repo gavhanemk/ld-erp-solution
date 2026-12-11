@@ -1,0 +1,965 @@
+# 15 — Job Work Out: Phase 0 design note
+
+**Status:** Phase 0 **approved on 11 Dec 2026**, with the decisions recorded in §8.1. Phase 1 has started.
+**Spec:** `docs/Job Work Out Master Build Prompt.md` (written against `dbd51c9`).
+**Checked against:** `main` at `c6357d3e` (#144, 10 Dec 2026). No job-work file changed between the two commits, and no open branch touches job work or `floor.service.ts`.
+**Written:** 11 Dec 2026.
+
+This note answers the six things Phase 0 asks for. It also lists what the code does differently from the spec, and the defaults I took to keep the clerk's day simple.
+
+---
+
+## 1. What changed against the spec
+
+### 1.1 The spec's "what exists" (§2)
+
+Most of §2 is right. These five points are different in the code.
+
+| Spec says | Code does | Where |
+|---|---|---|
+| "Rolls are picked" | Only a **customer's** stickered rolls are picked at Send out. Our own goods go by quantity, and their stickers move later in the outward labels window. | `JobWorkDialogs.tsx:435-438`, `inventory.routes.ts:5454` |
+| "A manager approves when a value is typed or missing" | A **missing** value is refused (`VALUE_MISSING`) until someone types one. Only a typed value that is new, or differs from the known value, goes to approval. Approving re-dates the challan to the approval day. | `inventory.routes.ts:5751-5763`, `:7142` |
+| Onward challans "keep the original GST date" | They do when made. But **approving** a challan overwrites the GST base date on every line of ours, onward lines included. See D9. | `inventory.routes.ts:7145-7150` |
+| Floor: "a transfer to a vendor takes a JW challan number" | True. But it is a `ProcessTransfer`, not a `JobWorkChallan` row. It moves no stock and carries no value. | `floor.service.ts:308` |
+| Floor `JobWorkOrder` statuses OPEN / CLOSED / CANCELLED | **CANCELLED is never written.** Only OPEN (on create) and CLOSED (on close). | `floor.service.ts:362`, `:990` |
+
+Also true, and not in the spec:
+
+- The Receive back dialog allows **one row per challan line**.
+- The **JW series is shared** by store challans, floor transfers and sampling job work (`numberSeries.ts:71`).
+- `tools/check-job-work.mjs` has **29 checks**, as the spec says. They cover the challan, a partial return, two refusals, a closing return with waste, and customer material in. They do **not** cover approval, rolls, onward challans, rejected or damaged pieces, the debit note, close by hand, cancelling a receipt, a customer's goods on a challan, or the request id. The 15 job-work checks are skipped when the test store has no stock.
+- `tools/check-production-floor.ts` has 11 job-work checks and 4 refusals (Order B, lines 450-509). None of them checks stock value or accounts.
+
+### 1.2 Defects D1–D8
+
+All eight are confirmed. Three have more to them than the spec says.
+
+| # | Confirmed | What more I found |
+|---|---|---|
+| D1 | Yes. The dialog and the server both default to the sent item's rate (₹/metre) for damaged output pieces. | The receipt already works out the right value per piece (`inventory.routes.ts:6426`) but never stores it. For a customer's goods the rate is empty or 0. |
+| D2 | Yes. Close by hand writes a real JWR with everything as `wastedQty`. | **That JWR can be cancelled from the page.** The challan reopens, but `closedAt`, `closedBy` and `closeReason` stay set. Listed as D10. |
+| D3 | Yes. "Table 5B" lists onward challans. | **5A** is also off. A receipt has no "returned by", so every row is put under the challan's job worker. For goods that came back on an onward challan, the "original challan" column shows the onward challan. |
+| D4 | Yes. Returned goods carry material value only. | — |
+| D5 | Yes. "Goes to" lists every active store (up to 100). | `WarehouseKind.JOB_WORK` exists but nothing requires it. |
+| D6 | Yes. Typed, trimmed to 20 characters, never checked. | The receipt has `eWayBillNo` but no date. |
+| D7 | Yes. The dialog offers sales orders only. | The API already accepts `moId`; only the dialog lacks it. |
+| D8 | Yes. Bills are linked to a challan only by supplier. | The server also lets a bill link to a challan still **waiting for approval**; only the screen hides it. Floor bill numbers are free text on the `WipEvent`. |
+
+### 1.3 New defects to fix in the same work
+
+| # | Defect | Fix, and in which phase |
+|---|---|---|
+| D9 | Approving a challan re-dates the GST base date of **onward** lines to the approval day. They must keep their parent's date (R11). | Approval re-dates only fresh lines of ours. **Phase 1, first commit.** |
+| D10 | Cancelling a close-by-hand receipt reopens the challan but leaves it marked closed. | Cancelling a receipt that reopens a challan also clears its close fields. Later, close by hand is replaced by **Write off as lost** (Phase 4). **Phase 1, first commit.** |
+| D11 | **Receive back** and the **debit note** have no double-save guard (`createOnce`). The debit note also takes no row lock. E26 needs both. | Add `createOnce` and a row lock. Phase 3 (receipts) and Phase 4 (notes). |
+| D12 | **Stock in JOB_WORK and WIP stores counts as free stock.** It is offered to requisitions, reservations, issue, the MO material plan and reorder. The stock reports already leave those stores out. R18 says it must not be offered. | Add `JOB_WORK` to `NOT_OFFERED_KINDS` in `availability.service.ts`. Leave WIP alone; it belongs to the floor. **Phase 2.** |
+| D13 | The Job Work Material report hard-codes the 60-day GST warning and ageing at 15/30/60 days. | Read them from settings (default 30/60/90 and 60). Phase 6. |
+| D14 | Floor order numbers with a brand prefix pass 16 characters, e.g. `VHAGAR-2627-0001-JW1` is 20. | No change. The order number is an internal reference; the number GST cares about is the challan's JW number. Noted only. |
+
+### 1.4 Where the spec meets the house rules
+
+| Point | Decision |
+|---|---|
+| The spec gives Inspect to `quality:create`. **There is no `quality` module**; the 13 modules are fixed. | Inspect uses `inventory:create`. The person who received may also inspect, as in GRN QC. |
+| `docs/04` §1 lists no JWO or JWQ document. | Add both series the same way JWLOT was added: in `seed-core.ts`, plus a migration that inserts them for every company that lacks them. The "one series for GST" rule (`docs/09` §3) is about challans, and challans stay on JW. |
+| `docs/07`: rejected goods stay in the same store; there is no rejection store. | The inspection hold is a grade, not a store (§3). |
+| `docs/08` §2: "the value of the one carries into the other". | Still true for the material. R46 adds the job worker's charge on top, which is what the goods cost. The books are periodic: the bill goes to Job Work Charges, and closing stock includes the charge, so the year's profit is right. `docs/08` gets a line when Phase 4 lands. |
+| `docs/09` §5: accounts are deliberately untouched for job-work charges. | R41 keeps it so. Job worker bills are ordinary purchase bills and use the posting that exists. |
+
+### 1.5 Data on the live copy
+
+The local copy of live (`lderp_restore_livecopy`, last activity 8 Dec 2026) has **no job work at all**: 0 orders, 0 challans, 0 receipts, 0 job-worker bills, 0 floor vendor returns. Its stores are 6 GENERAL and 1 SAMPLE, none of them JOB_WORK.
+
+So the backfill in §5 will most likely change nothing on live. It is still written in full, and each step runs on a fresh copy of live before it runs on live.
+
+---
+
+## 2. Keeping it simple for the clerk
+
+You asked me not to make the process or the screens complicated. The spec is large, so these defaults keep a clerk's normal day short. None of them breaks a rule in the spec.
+
+1. **Send out is the main door.** Send out first offers an **open order for the same job worker + process + MO/SO**. If there is none, **Quick order** is switched on by itself. The clerk picks job worker and process (from the master), the rate fills in, and one Save makes the order and the challan (R1). **Create order** first is only for planned work. With no rate found, the order is flagged and billing is blocked until a rate is set.
+2. **Receive back shows four boxes per line:** Received · Their challan says · Process loss · Into store. Under them, the live check "Settled 600 = 590 + 10 ✓".
+   - "Their challan says" starts equal to Received. The clerk changes it only when their paper differs.
+   - "Unworked back" and "Damaged, not returned" appear on lines that convert (fabric → sets), and under **More** on other lines.
+3. **Inspect straight after receiving.** Saving a receipt that needs inspection asks **"Inspect now?"**, the same prompt GRN QC uses today. Answering **Later** puts it on the **To inspect** tab.
+   - Passed starts at the full quantity. The inspector types only the bad pieces.
+   - Every checklist item starts ticked. Untick only what failed.
+4. **Settle makes its own list.** Damaged, lost, excess loss and scrapped pieces appear as proposals with the rupee figure worked out. Each has two buttons: **Raise debit note** or **Dismiss** (with a reason).
+5. **The rate card is optional.** With no rate card, the process's own job-work rate is used. The rate card is for when a job worker or style is paid differently.
+6. **The e-way bill box decides by itself.** It shows one sentence, e.g. "Not needed — within Maharashtra, value ₹62,400 below ₹1,00,000". The clerk types a number only when one is needed.
+7. **Inspection can be switched off per process.** A process like washing can go straight to stock (R24's "no inspection" path). The charge then accrues at receipt.
+8. **One hub.** The existing Job Work Out page keeps its place in the menu. It gains tiles and tabs in the same compact style as Job Work In.
+
+---
+
+## 3. R24 — the inspection hold: a grade, not a store
+
+**Approved on 11 Dec 2026.** Phase 3 lists every way stock can leave and adds a test that grade `Q` is refused or left out on each (§8.1, decision 4).
+
+**Choice:** goods that need inspection come into the store the clerk picks, as **grade `Q`**, labelled **"To inspect"** on screen.
+
+- **Passed** → `Q` out, `A` in, in the same store (or the store picked at inspection).
+- **Rejected** → `Q` out, `R` in. Rejected goods sit where they are, as they do today.
+- **Rework** stays `Q` until **Send back for rework**.
+- **Damaged** → `Q` out, as "damaged at job worker".
+
+**Why a grade:**
+
+1. **It is already blocked from use.** The free-stock rule offers only grade `A` (`availability.service.ts:23-46`). So issue, reserve, requisition and the MO material plan never see grade `Q` stock. On the stock screen, `onHand` already shows every grade except A and B under "Held" (`stock.service.ts:1179`).
+2. **It can't be moved by hand.** Every manual move screen offers only A, B or R (`stockGrade` in `inventory.schemas.ts:171`, and the challan, FG and garment routes). Grade `Q` stock leaves the hold only through inspection, which is exactly what R24 asks.
+3. **It is the pattern the ERP already uses.** GRN QC re-grades A→R in the same store (`grn-qc.routes.ts:108-147`). Customer material (CGRN) holds goods in the same store. `docs/07` says there is no separate rejection store.
+4. **It makes R46 easy.** The grade is part of the stock balance key, so grade `Q` and grade `A` of the same item in the same store have separate average rates. "Out of hold at its value, in to usable at value + charge" is two movements in one store.
+5. **Nothing to set up.** A `QC_HOLD` store would need creating per site, a setting to point at it, a transfer into it and another out of it, and a second store box on the Receive back screen. The grade needs none of that.
+
+**Why not grade `R` or `H`:** `R` already means rejected. Opening stock already maps "Hold" to `R`. A new letter keeps "waiting to be checked" apart from "checked and failed".
+
+**What it costs:** screens that print a grade need a label for `Q` ("To inspect"). The trace screen needs it too. Year-end stock value already includes every grade (`finalAccounts.service.ts:40-49`), so held goods stay in closing stock at their value.
+
+The §11 setting "Inspection store (or grade)" is therefore not needed.
+
+---
+
+## 4. R47 — how Finished Goods In values garments today
+
+**What the code does:** `createFgReceipt` (`finishedGoods.routes.ts:248-434`) values each garment at a **standard cost**, never at actual cost. It takes, in order:
+
+1. the approved BOM's `costPerPiece` for that colour;
+2. else a colourless approved BOM;
+3. else the item's `standardRate`;
+4. else it refuses with `NO_RATE`.
+
+A customer's job-work garment goes in at ₹0. The rate is written on the receipt line (`unitRate`, `rateSource`) and on the stock ledger as a PRODUCTION IN.
+
+**What a BOM cost holds:** `costBom` (`bom.service.ts:156-194`) is material + **labour rows** + overhead. Labour rows are typed by hand, per piece, and can name a department. **So a BOM can already carry "Embroidery ₹4.50" or "Stitching ₹18" as a labour row.**
+
+**Neither** the material actually issued **nor** the job-work charges actually paid feed into Finished Goods In. There is no MO cost sheet. The nearest thing is the WIP Reconciliation report (`wip-reconciliation.ts:107-126`), which compares material issued with FG received at the BOM rate.
+
+**What the spec says to do:** "If it values them, add the MO's job work charges per piece. If it does not, add an MO cost sheet."
+
+**My default:** keep Finished Goods In at the BOM cost, and add an **MO cost sheet** in Phase 5.
+
+- The cost sheet shows, per MO and per piece: material issued + job-work charges (actual), next to the BOM cost (standard), with the difference.
+- Adding actual charges on top of the BOM cost would **count the work twice** wherever the BOM already has a labour row for it.
+
+**Decided on 11 Dec 2026:** finished goods stay at the BOM cost, and Phase 5 adds the MO cost sheet. The details are in §8.1, decision 1.
+
+---
+
+## 5. Migration and backfill plan
+
+### 5.1 Rules for every migration
+
+- Hand-written SQL in `packages/database/prisma/migrations/<timestamp>_<name>/`, applied with `prisma migrate deploy`. Never `migrate dev`, `db push` or reset. Never `prisma format`.
+- Additive only. No column dropped, no applied migration edited.
+- **New enum values go in a migration of their own.** Postgres refuses to use a value added in the same transaction. So "add the value" and "use the value" (defaults, data updates) are separate folders.
+- Each phase's migration goes on a fresh copy of live first and then, with your OK, on live **before** its PR is merged, as we do now. Each gets an entry in `MIGRATION-NOTES.md`.
+- **Right before each migration, re-count live job work** (orders, challans, receipts, close-by-hand receipts, unit stores), read-only, and report the counts.
+- **Order on live (owner, 11 Dec 2026):** first `20261211120000_mo_is_job_work` (branch `feat/direct-mo-job-work`, once its PR is approved); then Job Work Out's migrations below, with a re-count of live job work right before them.
+- **The old code must keep working between the migration and the merge.** Every change below passes that test: new columns are nullable or have defaults, and the columns that drop `NOT NULL` are always filled by the old code.
+
+### 5.2 Migrations by phase
+
+| Phase | Migration | What it does |
+|---|---|---|
+| 1 | `20261211130000_job_work_enums` | Adds the enums Phase 1 uses (`JobWorkMode`, `RateBasis`, `JobWorkSource`, `MsmeCategory`); adds `DRAFT`, `RELEASED`, `IN_PROGRESS`, `COMPLETED`, `SHORT_CLOSED` to `JobWorkOrderStatus`. Nothing uses them yet. Each later phase adds its own enums. **Applied on demo, 11 Dec.** |
+| 1 | `20261211130100_job_work_orders` | `JobWorkOrder`: `moId`, `stepId`, `rate` drop `NOT NULL` (the MO and step links stay ON DELETE RESTRICT); the new columns, with `source` defaulting to `FLOOR`. New tables `job_work_order_lines` and `job_work_rates`. New columns on `operations` (job work defaults, including the optional expense head), `suppliers`, `warehouses`. Inserts the `JWO` series for every company that lacks it (the JWLOT pattern). **Applied on demo, 11 Dec.** |
+| 1 | `20261211140000_job_work_order_rules` | CHECK constraints on `job_work_orders`: a FLOOR order has its MO and step; a STORE order has its process. `rateByHand` (a rate set by an approved change, kept when a draft is edited). Every existing row already obeys both rules (checked on demo first). **Applied on demo, 11 Dec.** |
+| 2 | `…_job_work_challan_orders` | `job_work_challans`: `orderId`, `purpose`, `reworkOfReturnId`, `eWayRequired`, `eWayReason`. `job_work_challan_lines`: `orderLineId`, `reworkRound`. `items.isToolOrDie` (R11 uses it). |
+| 3 | `…_job_work_receipts` | `job_work_returns`: `challanId` drops `NOT NULL`; adds `jobWorkerId`, `noDocumentReason`. `job_work_return_lines`: the new quantity columns, `valuePerUnit`, `inspectionStatus` (default `NOT_REQUIRED`). New tables `job_work_inspections` and `job_work_inspection_lines`. The `JWQ` series, with its table. |
+| 4 | `…_job_work_note_reasons` | Adds `LOST_AT_JOB_WORKER`, `EXCESS_PROCESS_LOSS`, `REJECTED_WORKMANSHIP` to `PurchaseNoteReason`. |
+| 4 | `…_job_work_charges` | New tables `job_work_charges`, `job_work_charge_billings`, `job_work_proposals`. `purchase_notes.jobWorkOrderId`. |
+| 5 | `…_job_work_order_default` | Changes the `job_work_orders.status` default from `OPEN` to `DRAFT`. **The one exception to "before the merge":** it goes on live just after the Phase 5 deploy, together with data step 1, because today's floor code relies on new orders starting as `OPEN`. |
+
+### 5.3 Data steps (spec §14)
+
+Each is a script under `tools/`, run on a copy of live first. Each prints what it would change and only writes when given `--apply`.
+
+1. **Floor orders: `OPEN` → `IN_PROGRESS`, `source = FLOOR`, `operationId` from the order's `MOStep`.**
+   - Runs **after** the Phase 5 deploy, not before. Today's floor code looks for `OPEN`. If the data flipped first, the next send would find no open order and quietly make a second one (`…-JW2`).
+   - Phase 5's code treats `OPEN` and `IN_PROGRESS` alike and sets the status itself on every new order, so it works before and after the flip.
+   - The Phase 5 default migration (`OPEN` → `DRAFT`) is applied at the same time.
+   - On the 8 Dec copy: 0 orders.
+2. **Open store challans with no order** (status SENT, PARTLY_BACK or PENDING_APPROVAL).
+   - One order per challan, marked **Legacy**: status from the challan, one order line per challan line, rate empty (the screen says "Set rate before billing").
+   - Legacy orders have `inspectionRequired = false`, so goods already out come back exactly as they would have today.
+   - A store order must name its process (the database refuses one without, since `20261211140000`). An old challan's process is free text, so the script maps each to a process in Masters → Processes by name, and lists the ones it cannot match for a person to pick before it writes.
+   - Runs at the Phase 2 deploy. On the 8 Dec copy: 0 challans.
+3. **Closed and cancelled challans** stay without an order and read-only. Their receipts keep `challanId`.
+4. **Receipts:** existing return lines get `inspectionStatus = NOT_REQUIRED` from the column default. `jobWorkerId` is filled from each receipt's challan. Phase 3.
+5. **Close-by-hand receipts:** `wastedQty` → `lostQty`. The script lists them for you first; it applies only after you say so. Phase 4. On the 8 Dec copy: 0.
+6. **Job worker stores:** for each store that has received a job-work challan, the script proposes the job worker from its challan history. You confirm on the Suppliers screen; only then are `jobWorkerId` and `kind = JOB_WORK` set. Phase 1. On the 8 Dec copy: none.
+7. **Job worker switch:** suppliers already used on a job-work challan, a floor job-work order or a job-work workstation get **Job worker** switched on. It only adds them to the job-worker pickers. Phase 1.
+8. **Seed:** `JWO` and `JWQ` in `seed-core.ts` beside `JW`. The demo seed (only) gets the Maharashtra e-way values (₹1,00,000; textile job work within 50 km exempt).
+
+---
+
+## 6. The exact Prisma diff
+
+Everything not shown is unchanged. `// + new` marks an addition; `// CHANGED` marks a change to an existing field.
+
+<details>
+<summary>New enums</summary>
+
+```prisma
+/// What comes back: the same item one step on, or something else by a yield.
+enum JobWorkMode {
+  SAME_ITEM
+  CONVERTS
+}
+
+/// How a job worker's charge is counted.
+enum RateBasis {
+  PER_PIECE
+  PER_DOZEN
+  PER_METRE
+  PER_KG
+  LUMP_SUM
+}
+
+/// Which path made the order: Job Work Out (store) or the Production Floor.
+enum JobWorkSource {
+  STORE
+  FLOOR
+}
+
+enum JobWorkChallanPurpose {
+  FRESH
+  REWORK
+}
+
+enum InspectionStatus {
+  TO_INSPECT
+  INSPECTED
+  NOT_REQUIRED
+}
+
+enum JobWorkChargeSource {
+  INSPECTION
+  FLOOR_RETURN
+  ADJUSTMENT
+}
+
+enum MsmeCategory {
+  MICRO
+  SMALL
+  MEDIUM
+}
+
+/// Why pieces were rejected at inspection. It decides who pays (R30, R34).
+enum JobWorkRejectReason {
+  WORKMANSHIP
+  OUR_MATERIAL
+  OTHER
+}
+
+/// A debit-note proposal on the Settle tab (R37).
+enum JobWorkProposalKind {
+  DAMAGED            // damaged at inspection, or damaged and not returned
+  LOST               // written off as lost
+  EXCESS_LOSS        // process loss above the norm
+  SCRAP_WORKMANSHIP  // rejected for workmanship, then scrapped
+}
+
+enum JobWorkProposalStatus {
+  OPEN
+  RAISED
+  DISMISSED
+}
+```
+</details>
+
+<details>
+<summary>Changed enums (values added; nothing removed)</summary>
+
+```prisma
+enum JobWorkOrderStatus {
+  OPEN          // kept: Postgres can't drop a value; no row uses it after data step 1
+  DRAFT         // + new
+  RELEASED      // + new
+  IN_PROGRESS   // + new
+  COMPLETED     // + new
+  SHORT_CLOSED  // + new
+  CLOSED
+  CANCELLED
+}
+
+enum PurchaseNoteReason {
+  PURCHASE_RETURN
+  SHORT_QUANTITY
+  DAMAGED_MATERIAL
+  QUALITY_REJECTION
+  WRONG_MATERIAL
+  WRONG_RATE
+  EXCESS_BILLING
+  POST_PURCHASE_DISCOUNT
+  OTHER
+  LOST_AT_JOB_WORKER     // + new
+  EXCESS_PROCESS_LOSS    // + new
+  REJECTED_WORKMANSHIP   // + new
+}
+```
+</details>
+
+<details>
+<summary>JobWorkOrder (changed) and JobWorkOrderLine (new)</summary>
+
+```prisma
+model JobWorkOrder {
+  id            String              @id @default(cuid())
+  orderNumber   String              @unique
+  moId          String?             // CHANGED: was required; the service requires it when source = FLOOR
+  mo            ManufacturingOrder? @relation(fields: [moId], references: [id])
+  stepId        String?             // CHANGED: was required; the service requires it when source = FLOOR
+  step          MOStep?             @relation(fields: [stepId], references: [id])
+  vendorId      String
+  vendor        Supplier            @relation("JobWorkOrderVendor", fields: [vendorId], references: [id])
+  workstationId String?
+  workstation   Workstation?        @relation("JobWorkOrderUnit", fields: [workstationId], references: [id])
+  rate          Decimal?            @db.Decimal(10, 2)  // CHANGED: was required; empty only on a Legacy order
+  plannedQty    Int?
+  expectedBy    DateTime?
+  status        JobWorkOrderStatus  @default(OPEN)      // default becomes DRAFT in the Phase 5 migration, after the deploy
+  notes         String?
+  createdById   String
+  createdBy     User                @relation("JobWorkOrderCreatedBy", fields: [createdById], references: [id])
+  closedAt      DateTime?
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+
+  source             JobWorkSource @default(FLOOR)       // + new; every existing row is a floor order
+  operationId        String?                              // + new; the service requires it for new orders
+  operation          Operation?    @relation("JobWorkOrderProcess", fields: [operationId], references: [id], onDelete: Restrict)
+  mode               JobWorkMode   @default(SAME_ITEM)   // + new
+  soId               String?                              // + new
+  so                 SalesOrder?   @relation("JobWorkOrderSO", fields: [soId], references: [id], onDelete: Restrict)
+  rateBasis          RateBasis     @default(PER_PIECE)   // + new
+  rateCardId         String?                              // + new
+  rateCard           JobWorkRate?  @relation(fields: [rateCardId], references: [id], onDelete: Restrict)
+  rateSource         String?                              // + new; frozen words, e.g. "Rate card: Embroidery · Ambika · ₹4.50 a piece"
+  lossNormPct        Decimal       @default(0) @db.Decimal(5, 2) // + new
+  inspectionRequired Boolean       @default(false)       // + new; false keeps existing floor rows as they are
+  isLegacy           Boolean       @default(false)       // + new; made by data step 2
+  releasedAt         DateTime?                            // + new
+  releasedById       String?                              // + new
+  releasedBy         User?         @relation("JobWorkOrderReleasedBy", fields: [releasedById], references: [id])
+  completedAt        DateTime?                            // + new
+  closedById         String?                              // + new
+  closedBy           User?         @relation("JobWorkOrderClosedBy", fields: [closedById], references: [id])
+  closeReason        String?                              // + new
+  cancelledAt        DateTime?                            // + new
+  cancelledById      String?                              // + new
+  cancelledBy        User?         @relation("JobWorkOrderCancelledBy", fields: [cancelledById], references: [id])
+  cancelReason       String?                              // + new
+
+  transfers  ProcessTransfer[]
+  wipEvents  WipEvent[]
+  lines      JobWorkOrderLine[]   // + new
+  challans   JobWorkChallan[]     // + new
+  charges    JobWorkCharge[]      // + new
+  proposals  JobWorkProposal[]    // + new
+  debitNotes PurchaseNote[]       // + new
+
+  @@index([vendorId, status])
+  @@index([moId])
+  @@index([source, status])       // + new
+  @@map("job_work_orders")
+}
+
+model JobWorkOrderLine {
+  id                String         @id @default(cuid())
+  orderId           String
+  order             JobWorkOrder   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  lineNo            Int
+  inputItemId       String
+  inputItem         Item           @relation("JobWorkOrderLineInput", fields: [inputItemId], references: [id], onDelete: Restrict)
+  inputSizeId       String?
+  inputSize         Size?          @relation("JobWorkOrderLineInputSize", fields: [inputSizeId], references: [id], onDelete: Restrict)
+  ownership         StockOwnership @default(OWNED)
+  ownerCustomerId   String?
+  ownerCustomer     Customer?      @relation("JobWorkOrderLineOwner", fields: [ownerCustomerId], references: [id], onDelete: Restrict)
+  plannedQty        Decimal        @db.Decimal(12, 3)  // in the input item's unit
+  outputItemId      String                             // equals the input on SAME_ITEM
+  outputItem        Item           @relation("JobWorkOrderLineOutput", fields: [outputItemId], references: [id], onDelete: Restrict)
+  outputSizeId      String?
+  outputSize        Size?          @relation("JobWorkOrderLineOutputSize", fields: [outputSizeId], references: [id], onDelete: Restrict)
+  yieldPerInput     Decimal        @default(1) @db.Decimal(12, 6)  // output per 1 input unit
+  expectedOutputQty Decimal        @db.Decimal(12, 3)               // planned × yield
+  rateOverride      Decimal?       @db.Decimal(10, 2)
+  notes             String?
+
+  challanLines JobWorkChallanLine[]
+  returnLines  JobWorkReturnLine[]
+  charges      JobWorkCharge[]
+  proposals    JobWorkProposal[]
+
+  @@unique([orderId, lineNo])
+  @@index([inputItemId])
+  @@map("job_work_order_lines")
+}
+```
+</details>
+
+<details>
+<summary>Challan, receipt and their lines (additions; one field becomes optional)</summary>
+
+```prisma
+model JobWorkChallan {
+  // … every existing field unchanged, except that the existing relation gets a name,
+  // because a second relation to JobWorkReturn is added (no database change):
+  returns          JobWorkReturn[]       @relation("JobWorkChallanReturns")
+
+  orderId          String?                                 // + new; the service requires it for new challans
+  order            JobWorkOrder?         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  purpose          JobWorkChallanPurpose @default(FRESH)   // + new
+  reworkOfReturnId String?                                 // + new; a rework challan names the receipt it re-sends (R11)
+  reworkOfReturn   JobWorkReturn?        @relation("JobWorkReworkOf", fields: [reworkOfReturnId], references: [id], onDelete: Restrict)
+  eWayRequired     Boolean?                                // + new; worked out and frozen at save (R12)
+  eWayReason       String?                                 // + new; e.g. "Not required: within the state, value ₹62,400, below ₹1,00,000"
+
+  @@index([orderId])                                       // + new
+}
+
+model JobWorkChallanLine {
+  // … every existing field unchanged …
+  orderLineId String?                                      // + new; the service requires it for new challans
+  orderLine   JobWorkOrderLine? @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  reworkRound Int               @default(0)                // + new; 0 = fresh, 1, 2 … = rework round (R33)
+
+  @@index([orderLineId])                                   // + new
+}
+
+model JobWorkReturn {
+  // … every existing field unchanged, except:
+  challanId        String?                                 // CHANGED: was required. A new receipt is for one job worker
+                                                           // and may settle lines of several challans (R20). Old rows keep it.
+  challan          JobWorkChallan? @relation("JobWorkChallanReturns", fields: [challanId], references: [id])
+  jobWorkerId      String?                                 // + new; filled from the challan for old rows; required by the service
+  jobWorker        Supplier?       @relation("JobWorkReturnsFrom", fields: [jobWorkerId], references: [id], onDelete: Restrict)
+  noDocumentReason String?                                 // + new; unregistered unit with no paper (R21)
+
+  inspections  JobWorkInspection[]                         // + new
+  reworkSentOn JobWorkChallan[]    @relation("JobWorkReworkOf") // + new
+
+  @@index([jobWorkerId])                                   // + new
+}
+
+model JobWorkReturnLine {
+  // … every existing field unchanged. wastedQty now means PROCESS LOSS. …
+  orderLineId           String?                            // + new
+  orderLine             JobWorkOrderLine? @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  theirQty              Decimal?  @db.Decimal(10, 3)       // + new; what their challan says
+  unworkedQty           Decimal   @default(0) @db.Decimal(10, 3) // + new; input back as itself (CONVERTS)
+  damagedNotReturnedQty Decimal   @default(0) @db.Decimal(10, 3) // + new
+  lostQty               Decimal   @default(0) @db.Decimal(10, 3) // + new; Write off as lost writes here (D2)
+  actualUseReason       String?                            // + new; when the clerk types actual input use (R22)
+  valuePerUnit          Decimal?  @db.Decimal(14, 4)       // + new; frozen value per piece of what came back (D1, R25)
+  inspectionStatus      InspectionStatus @default(NOT_REQUIRED) // + new
+
+  inspectionLines JobWorkInspectionLine[]                  // + new
+  proposals       JobWorkProposal[]                        // + new
+}
+```
+</details>
+
+<details>
+<summary>Inspection (new, JWQ series)</summary>
+
+```prisma
+model JobWorkInspection {
+  id               String        @id @default(cuid())
+  inspectionNumber String        @unique
+  returnId         String
+  jobWorkReturn    JobWorkReturn @relation(fields: [returnId], references: [id], onDelete: Restrict)
+  inspectionDate   DateTime      @default(now())
+  inspectorId      String
+  inspector        User          @relation("JobWorkInspector", fields: [inspectorId], references: [id])
+  notes            String?
+  createdAt        DateTime      @default(now())
+  cancelledAt      DateTime?
+  cancelledById    String?
+  cancelledBy      User?         @relation("JobWorkInspectionCancelledBy", fields: [cancelledById], references: [id])
+  cancelReason     String?
+
+  lines JobWorkInspectionLine[]
+
+  @@index([returnId])
+  @@map("job_work_inspections")
+}
+
+model JobWorkInspectionLine {
+  id                String               @id @default(cuid())
+  inspectionId      String
+  inspection        JobWorkInspection    @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  returnLineId      String
+  returnLine        JobWorkReturnLine    @relation(fields: [returnLineId], references: [id], onDelete: Restrict)
+  inspectedQty      Decimal              @db.Decimal(10, 3)
+  passedQty         Decimal              @default(0) @db.Decimal(10, 3)
+  reworkQty         Decimal              @default(0) @db.Decimal(10, 3)
+  rejectedQty       Decimal              @default(0) @db.Decimal(10, 3)
+  rejectReason      JobWorkRejectReason?
+  rejectNote        String?
+  damagedQty        Decimal              @default(0) @db.Decimal(10, 3)
+  checks            Json?                // [{ check: "Colour", ok: false, qty: 6, reason: "…" }]
+  passedWarehouseId String?
+  passedWarehouse   Warehouse?           @relation("JobWorkPassedInto", fields: [passedWarehouseId], references: [id], onDelete: Restrict)
+
+  charges   JobWorkCharge[]
+  proposals JobWorkProposal[]
+
+  @@index([returnLineId])
+  @@map("job_work_inspection_lines")
+}
+```
+</details>
+
+<details>
+<summary>Charges, billing link and settle proposals (new)</summary>
+
+```prisma
+model JobWorkCharge {
+  id               String                 @id @default(cuid())
+  orderId          String
+  order            JobWorkOrder           @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderLineId      String?
+  orderLine        JobWorkOrderLine?      @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  jobWorkerId      String
+  jobWorker        Supplier               @relation("JobWorkCharges", fields: [jobWorkerId], references: [id], onDelete: Restrict)
+  source           JobWorkChargeSource
+  inspectionLineId String?
+  inspectionLine   JobWorkInspectionLine? @relation(fields: [inspectionLineId], references: [id], onDelete: Restrict)
+  wipEventId       String?
+  wipEvent         WipEvent?              @relation("JobWorkChargeFloor", fields: [wipEventId], references: [id], onDelete: Restrict)
+  chargeDate       DateTime               @default(now())
+  qty              Decimal                @db.Decimal(12, 3)
+  basis            RateBasis
+  rate             Decimal                @db.Decimal(10, 2)
+  amount           Decimal                @db.Decimal(12, 2)
+  waived           Boolean                @default(false)
+  waivedById       String?
+  waivedBy         User?                  @relation("JobWorkChargeWaivedBy", fields: [waivedById], references: [id])
+  waiveReason      String?
+  createdAt        DateTime               @default(now())
+
+  billings JobWorkChargeBilling[]
+
+  @@index([jobWorkerId, waived])
+  @@index([orderId])
+  @@map("job_work_charges")
+}
+
+model JobWorkChargeBilling {
+  id                String          @id @default(cuid())
+  chargeId          String
+  charge            JobWorkCharge   @relation(fields: [chargeId], references: [id], onDelete: Restrict)
+  purchaseInvoiceId String
+  purchaseInvoice   PurchaseInvoice @relation("JobWorkChargeBills", fields: [purchaseInvoiceId], references: [id], onDelete: Restrict)
+  qty               Decimal         @db.Decimal(12, 3)
+  rate              Decimal         @db.Decimal(10, 2)
+  amount            Decimal         @db.Decimal(12, 2)
+
+  @@index([chargeId])
+  @@index([purchaseInvoiceId])
+  @@map("job_work_charge_billings")
+}
+
+/// Not in the spec's §6. Added because R37's "Dismiss with a reason" needs a row
+/// to keep the reason on, and a proposal must stay resolved once decided.
+model JobWorkProposal {
+  id               String                 @id @default(cuid())
+  orderId          String
+  order            JobWorkOrder           @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderLineId      String?
+  orderLine        JobWorkOrderLine?      @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  kind             JobWorkProposalKind
+  qty              Decimal                @db.Decimal(12, 3)
+  valuePerUnit     Decimal                @db.Decimal(14, 4)  // the receipt's valuePerUnit for output pieces; the input rate for input units (D1)
+  amount           Decimal                @db.Decimal(12, 2)
+  returnLineId     String?
+  returnLine       JobWorkReturnLine?     @relation(fields: [returnLineId], references: [id], onDelete: Restrict)
+  inspectionLineId String?
+  inspectionLine   JobWorkInspectionLine? @relation(fields: [inspectionLineId], references: [id], onDelete: Restrict)
+  status           JobWorkProposalStatus  @default(OPEN)
+  noteId           String?                // the draft PurchaseNote, once raised
+  note             PurchaseNote?          @relation("JobWorkProposalNote", fields: [noteId], references: [id], onDelete: Restrict)
+  dismissReason    String?
+  decidedById      String?
+  decidedBy        User?                  @relation("JobWorkProposalDecidedBy", fields: [decidedById], references: [id])
+  decidedAt        DateTime?
+  createdAt        DateTime               @default(now())
+
+  @@index([orderId, status])
+  @@map("job_work_proposals")
+}
+```
+</details>
+
+<details>
+<summary>Rate card (new master)</summary>
+
+```prisma
+model JobWorkRate {
+  id             String        @id @default(cuid())
+  operationId    String
+  operation      Operation     @relation("JobWorkRates", fields: [operationId], references: [id], onDelete: Restrict)
+  jobWorkerId    String?       // blank = any job worker
+  jobWorker      Supplier?     @relation("JobWorkRates", fields: [jobWorkerId], references: [id], onDelete: Restrict)
+  styleId        String?
+  style          Style?        @relation("JobWorkRates", fields: [styleId], references: [id], onDelete: Restrict)
+  itemCategoryId String?
+  itemCategory   ItemCategory? @relation("JobWorkRates", fields: [itemCategoryId], references: [id], onDelete: Restrict)
+  basis          RateBasis
+  rate           Decimal       @db.Decimal(10, 2)
+  lossNormPct    Decimal?      @db.Decimal(5, 2)
+  turnaroundDays Int?
+  effectiveFrom  DateTime
+  effectiveTo    DateTime?
+  isActive       Boolean       @default(true)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  orders JobWorkOrder[]
+
+  @@index([operationId, isActive])
+  @@index([jobWorkerId])
+  @@map("job_work_rates")
+}
+```
+</details>
+
+<details>
+<summary>Masters and other models (additions only)</summary>
+
+```prisma
+model Operation {
+  // … existing fields; jobWorkRate stays as the last step of the rate resolution …
+  jobWorkMode        JobWorkMode @default(SAME_ITEM)  // + new
+  defaultRateBasis   RateBasis   @default(PER_PIECE)  // + new
+  defaultLossNormPct Decimal?    @db.Decimal(5, 2)    // + new; blank = the setting's default
+  inspectionRequired Boolean     @default(true)       // + new
+  inspectionChecks   String[]    @default([])         // + new; e.g. "Position", "Colour", "Thread trimming"
+  jobWorkSac         String?                          // + new; blank = 9988 (R40)
+  jobWorkExpenseItemId String?                        // + new; optional expense head for this process's bills; empty = "Job Work Charges" (§8.1, decision 2)
+  jobWorkExpenseItem   Item?  @relation("ProcessJobWorkExpenseHead", fields: [jobWorkExpenseItemId], references: [id], onDelete: Restrict)
+
+  jobWorkOrders JobWorkOrder[] @relation("JobWorkOrderProcess") // + new
+  jobWorkRates  JobWorkRate[]  @relation("JobWorkRates")        // + new
+}
+
+model Supplier {
+  // … existing fields; isMsme, msmeNumber, creditDays stay …
+  isJobWorker          Boolean       @default(false) // + new
+  msmeCategory         MsmeCategory?                 // + new
+  msmeWrittenAgreement Boolean       @default(false) // + new
+
+  jobWorkStores  Warehouse[]     @relation("JobWorkerStores")    // + new
+  jobWorkReturns JobWorkReturn[] @relation("JobWorkReturnsFrom") // + new
+  jobWorkCharges JobWorkCharge[] @relation("JobWorkCharges")     // + new
+  jobWorkRates   JobWorkRate[]   @relation("JobWorkRates")       // + new
+}
+
+model Warehouse {
+  // … existing fields …
+  jobWorkerId String?                                 // + new; the service requires it when kind = JOB_WORK (D5)
+  jobWorker   Supplier? @relation("JobWorkerStores", fields: [jobWorkerId], references: [id], onDelete: Restrict)
+  distanceKm  Decimal?  @db.Decimal(7, 1)             // + new; from our factory, for the e-way exemption
+
+  @@index([jobWorkerId])                              // + new
+}
+
+model Item {
+  // … existing fields …
+  isToolOrDie Boolean @default(false)                 // + new; moulds, dies, screens, frames: no s.143 deadline (R11)
+}
+
+model PurchaseNote {
+  // … existing fields; jobWorkReturnId stays …
+  jobWorkOrderId String?                              // + new
+  jobWorkOrder   JobWorkOrder?     @relation(fields: [jobWorkOrderId], references: [id], onDelete: Restrict)
+  proposals      JobWorkProposal[] @relation("JobWorkProposalNote") // + new
+
+  @@index([jobWorkOrderId])                           // + new
+}
+
+model PurchaseInvoice {
+  // … existing fields; jobWorkChallanId stays for old bills …
+  jobWorkBillings JobWorkChargeBilling[] @relation("JobWorkChargeBills") // + new (relation only, no column)
+}
+
+// Back-relations only, no columns: User (released / closed / cancelled by,
+// inspector, inspection cancelled by, waived by, decided by), SalesOrder
+// (JobWorkOrderSO), Item (order line input / output, process expense head), Size (input / output),
+// Customer (JobWorkOrderLineOwner), Style, ItemCategory, WipEvent (JobWorkChargeFloor).
+```
+</details>
+
+**Notes on the diff**
+
+- **`JobWorkProposal` is not in the spec.** Without it, a dismissed proposal would come back on the next look, and the dismiss reason would have nowhere to live.
+- **`rateSource`, `isLegacy`, `reworkRound`, `reworkOfReturnId` and `actualUseReason`** are not named in §6. They hold what R2, §14 step 2, R33, R11 and R22 need.
+- **R51 (scrap that comes back, or sold at the unit)** gets no field now. Scrap that comes back is received as a scrap item on the receipt. Selling it at the unit goes with Phase 7, as the spec allows.
+- **Nothing about the inspection hold** is in the schema: grade `Q` is a value of the existing `grade` column (§3).
+
+---
+
+## 7. Screen map
+
+| Screen | Where | New or existing | Phase |
+|---|---|---|---|
+| **Job Work Out hub**: 6 tiles; tabs Orders · Challans · Receipts · To inspect · To bill · Settle; filters | `/inventory/job-work` | Existing page, reworked | 1 (Orders), 2 (Challans), 3, 4 |
+| **Create order** (Save draft / Save and release) | Dialog in `FormFrame` from the hub | New | 1 |
+| **Order page**: header, progress strip, lines with R17 figures; tabs Challans · Receipts · Inspections · Charges and bills · Debit notes · History | `/inventory/job-work/orders/[id]` | New | 1, growing each phase |
+| **Send out**, with Quick order, MO or SO, e-way box | Existing Send dialog in `JobWorkDialogs.tsx` | Reworked | 2 |
+| **Receive back**, by job worker, with the live check | Existing Receive dialog in `JobWorkDialogs.tsx` | Reworked | 3 |
+| **Inspect**: opens from "Inspect now?" after saving a receipt, or from the To inspect tab | Dialog | New | 3 |
+| **Send back for rework** | Button inside Inspect and on the Settle tab | New | 3 |
+| **Settle**: Raise debit note · Dismiss · Write off as lost · Accept as B-grade · Scrap · Waive charge | Tab on the hub and on the order page; small dialogs | New (replaces Close by hand and the debit-note dialog) | 4 |
+| **Book job worker bill**: tick unbilled charges, then their invoice | Button on Purchase → Bills and on the hub's To bill tab | New dialog; saves through the existing bill service | 4 |
+| **Job work rates** | Masters → Job work rates (`MasterTable`) | New | 1 |
+| **Processes → Job work defaults**: mode, basis, loss norm, inspection, checks, SAC | `/masters/processes` form | Existing form, new section | 1 |
+| **Suppliers**: Job worker switch, MSME category, written agreement; the job worker's store, its km, **Create store** | `/masters/suppliers` form | Existing form, new section | 1 |
+| **Settings → Preferences → Job work** | `/settings/preferences` | Existing page, new group | 1–4 |
+| **Production Floor** screens (Send on, Vendor return, Stage sheet) | Floor | Kept; they call the shared order and charge services | 5 |
+| Floor job work in the hub, with a **Floor** badge, linking to the floor | Hub | New rows | 5 |
+| **MO cost sheet** (material + job-work charges per piece vs BOM) | MO page tab or report | New (if you agree to §4) | 5 |
+| **Prints**: job work order · challan (R49 fields) · receipt note · inspection report · job worker statement · debit note | `app/(print)/print/…` | Challan and debit note exist; the rest are new | 1–6 |
+| **Reports** (the nine in §9 of the spec), ITC-04 re-map | Report registry | ITC-04 and Job Work Material exist; the rest are new | 6 |
+
+The menu keeps one entry: Inventory → Job Work & Customer Goods → Job Work Out.
+
+### Settings and how each fits the existing settings screen
+
+The settings screen supports three kinds of value: yes/no, a pick-list and a number. Every job-work setting fits one of these.
+
+| Setting | Kind | Default |
+|---|---|---|
+| Inspection required by default | yes/no | Yes (each process can switch it off) |
+| Over-send tolerance % | number | 0 |
+| Over-receipt (yield) tolerance % | number | 2 |
+| Bill quantity tolerance % · Bill rate tolerance % | numbers | 0 · 0 |
+| Default process loss norm % | number | 1 |
+| Ageing alert days (first, second, third) | numbers | 30, 60, 90 |
+| GST warning days before return-by | number | 60 |
+| Rework rounds before reject or B-grade | number | 2 |
+| B-grade charge % of rate | number | 50 |
+| Lost write-off limit (₹) | number | 25,000 |
+| E-way bill limit within our state (₹) | number | 1,00,000 (§8.1, decision 3) |
+| E-way exemption: job work in hank, yarn, fabric and garments within (km) | number | 50 |
+| Block Send out within the state when an e-way bill is missing | yes/no | No (warn only) until the CA confirms; inter-state always blocks |
+| GST % on job work debit notes | number | 0 |
+| MSME payment days without / with written agreement | numbers | 15 / 45 |
+| ITC-04 half-yearly (last year's turnover above ₹5 crore) | yes/no | No, until accounts answer |
+
+The spec asks for e-way limits "per state". Goods moving **within** a state only ever move within **our** state, so one limit and one exemption are enough. Inter-state movement needs an e-way bill at any value (R12). A unit store with no distance counts as more than 50 km.
+
+---
+
+## 8. Defaults for the spec's open questions (§18)
+
+These are used until someone answers. Each answer is recorded here when it comes.
+
+| # | Question | Ask | Default until answered | Needed by |
+|---|---|---|---|---|
+| Q1 | Pay basis per process | Production | Per piece; per metre for fabric processes (dyeing, washing of fabric) | Phase 1 (set on each process; easy to change) |
+| Q2 | Process loss norm per process | Production manager | 1%; 0.5% for embroidery and printing | Phase 1 |
+| Q3 | Is rework ever paid? | Production | Not paid, unless the reject reason is "our material" | Phase 3 |
+| Q4 | Who may write off as lost, and up to what value? | Principals | Anyone with `inventory:approve`, not the raiser, up to ₹25,000. Above that, only Admin or Super Admin. | Phase 4 |
+| Q5 | Trim kit from us, or their own thread and labels? | Production | Our trims go on the same challan as extra order lines | Phase 2 |
+| Q6 | Which job workers are micro or small, and with a written agreement? | Accounts | Not MSME until marked on the supplier | Phase 4 |
+| Q7 | GST rate on job work bills, by process | CA | 5% on SAC 9988 (textile job work), taken from the tax master, never from code | Phase 4 |
+| Q8 | GST and ITC on goods lost at a unit; GST on debit notes | CA | Lost goods go on an "ITC to review" list; debit notes at 0% (a setting) | Phase 4 |
+| Q9 | ITC-04 mapping of onward movements | CA | As R50: 5A = back from the job worker first sent to; 5B = back from another one | Phase 6 (before the first filing) |
+| Q10 | Was last year's turnover above ₹5 crore? | Accounts | Ask before the first ITC-04 filing; the setting starts at "No" | Phase 6 |
+| Q11 | Does a rework re-dispatch get a fresh one-year date? | CA | Yes, and its print names the receipt it came back on | Phase 3 |
+| Q12 | Declaration wording on the challan | CA | The existing text | Phase 2 |
+
+### 8.1 Decisions of 11 Dec 2026 (Phase 0 review)
+
+1. **Finished goods stay at the BOM cost.** (Phase 5)
+   - Add a **cost sheet per MO**: BOM against actual, by heading (fabric, trims, each job work process, in-house), with the difference in ₹ and %.
+   - Actual = material issued at stock value + floor job work charges.
+   - **Never add a Job Work Out charge again.** It is already in the stock value of what was issued (R46).
+   - Flag any MO that has an actual charge for a process the BOM has no line for.
+2. **One "Job Work Charges" expense head.** (Phase 4)
+   - The cost centre on each bill line is the process's department (`Operation.departmentId`).
+   - The process master gets an optional per-process expense head, empty by default. When it is set, it is used instead.
+3. **E-way bill.** (Phase 2)
+   - Inter-state: always required. **Send out is blocked** without the number.
+   - Within the state: ₹1,00,000, and the 50 km job work exemption for hank, yarn, fabric and garments. **Warn instead of block** until the CA confirms.
+   - A unit store with no distance counts as more than 50 km.
+4. **The inspection hold is the "To inspect" grade (`Q`).** Approved. (Phase 3)
+   - List every way stock can leave: issue, transfer, job work send, DC, adjustment, stock count, scan issue, availability and the material plan.
+   - Add a test for each that grade `Q` is refused or left out.
+5. **Auto order on Send out.** (Phase 2)
+   - Offer an open order for the same job worker + process + MO/SO first.
+   - The process comes from the master.
+   - With no rate found, the order is flagged, and billing is blocked until a rate is set.
+6. **Receive back.** (Phase 3)
+   - The four boxes are Received · Their challan says · Process loss · Into store.
+   - Damaged-not-returned and unworked appear on conversion lines, or behind **More**.
+7. **Values, rolls, permission.**
+   - Keep refusing challans with no value.
+   - Phase 2 adds roll picking for our own stock, oldest first.
+   - Inspect uses `inventory:create` for now.
+8. **Backfill.** Keep the backfill script, and re-count live job work right before each migration.
+9. **Order of the fixes.**
+   - First commit of Phase 1: D9 (lines sent on from another unit keep their parent's GST date when a challan is approved) and D10 (the cancellable close-by-hand receipt), with tests.
+   - Free stock at job workers (D12) goes in Phase 2.
+   - Double-save protection on Receive back (D11) goes in Phase 3.
+
+Added after the first commit (11 Dec 2026):
+
+10. **Repair `tools/check-job-work.mjs`.** Fix its setup only: the customer's receipt gets a Lot Configuration, and the store it sends from has stock. The #111 rule is not relaxed. Both check tools are listed in the definition of done (§11).
+11. **Cancelling a receipt on a challan closed by hand.**
+    - Cancelling any receipt on it (the close-by-hand receipt itself, or an earlier one) needs `inventory:approve` and a reason.
+    - Ordinary receipt cancels on open challans stay at `inventory:edit`.
+    - The refusal names the challan and when it was closed by hand.
+    - The reason goes in the audit log.
+    - Checks cover both the refused and the allowed case.
+
+---
+
+## 9. Questions for you before the phases that need them
+
+**All three were answered on 11 Dec 2026; the answers are in §8.1 (decisions 1, 2 and 3).** The questions are kept below as they were asked.
+
+You asked me to ask rather than guess on money, GST and stock. These three were open.
+
+**A. Finished Goods In value (R47; needed by Phase 5).**
+Finished Goods In values garments at the BOM cost, which can already include labour rows such as "Embroidery ₹4.50".
+
+- **Option 1 (my default):** keep Finished Goods In at the BOM cost, and add an MO cost sheet showing actual material + actual job-work charges per piece against the BOM.
+- **Option 2:** add each MO's actual job-work charges per piece on top of the BOM cost. Outside-process labour rows would then have to come out of every BOM, or they are counted twice.
+
+**B. Which expense head job worker bills go to (needed by Phase 4).**
+A bill line must name an expense head.
+
+- **My default:** one expense head called "Job Work Charges". You pick it once in Settings, and the posting rules already put a head with "job work" in its name under Direct Expenses.
+- **The other way:** one head per process (Embroidery Charges, Washing Charges, …).
+
+The brand on each bill line comes from the order's MO or SO through the line's cost centre, which already exists. No posting rule changes.
+
+**C. E-way bill values on live (needed by Phase 2).**
+The demo will use ₹1,00,000 and "textile job work within 50 km exempt" for Maharashtra, as the spec says.
+
+- **My default for live:** ₹50,000 with no exemption until your CA confirms the Maharashtra values. That is the stricter choice: it may ask for an e-way bill that wasn't needed, but never lets a challan go without one that was.
+
+**Defaults I've taken that you may want to overrule:**
+
+- **A customer's goods sent for job work stay at ₹0.** The job worker's charge is not added to their value (R46 applies to our goods only). The charge is our cost and is billed by the unit as usual.
+- **Legacy orders** (goods already out on the day this goes live) need no inspection, so they come back as they do today.
+
+---
+
+## 10. Build order after approval
+
+One branch and one PR per phase, in the spec's order. Each phase ends with:
+
+- its acceptance tests passing on the demo database;
+- `tools/check-job-work.mjs` and `tools/check-production-floor.ts` still passing;
+- both apps type-checking.
+
+You then test on localhost. I push and give you the compare link when you say so. Each phase's migration goes on live with your OK before its merge.
+
+| Phase | Branch | Accept when |
+|---|---|---|
+| 1 | `feat/jwo-1-masters-order` | First commit: D9 and D10, with tests. Then: rate resolution passes its tests; an order can be created, released, amended and cancelled; status sync is right. D5 is fixed. |
+| 2 | `feat/jwo-2-send-out` | E16–E18 and E24 pass; a challan can't reach another unit's store. D6, D7 and D12 are fixed; roll picking for our own stock, oldest first. |
+| 3 | `feat/jwo-3-receive-inspect` | S1 and S3 (up to inspection), E1–E7, E23 and E25–E27 pass. D11 (receipts) is fixed. Grade `Q` is refused or left out on every way stock can leave, each with a test. |
+| 4 | `feat/jwo-4-settle-bill-value` | S1, S3 and S6 end to end; E8–E12 and E19–E22. D1, D2, D4, D8 and D11 (notes) are fixed. |
+| 5 | `feat/jwo-5-floor` | S9 passes and the floor check still passes; the MO cost sheet shows BOM against actual by heading. Data step 1 runs after the deploy. The floor check gains a case that cuts a customer's fabric on a direct job-work MO (stages set up, sizes issued to a cutter): cut there, and refused on a direct MO that is not job work. |
+| 6 | `feat/jwo-6-reports` | S2 shows the receipt in 5B; every report reconciles to `figures.ts`. D3 and D13 are fixed (ITC-04 after the CA confirms). |
+| 7 | optional | Table 5C and scrap sale at the unit. |
+
+---
+
+## 11. Definition of done
+
+Every phase is done only when all of these hold. The spec's §17 list still applies on top.
+
+**The check tools pass, on the demo database (`lderp_demo`) only:**
+
+| Tool | What it checks | How to run it (from `apps/api`, with a demo-only API running) |
+|---|---|---|
+| `tools/check-job-work.mjs` | Customer material in (Lot Configuration, QC, approval), held apart from our stock and out of its value; a requisition for it through the check's own ZZTEST customer's direct job-work MO (tools/zztest-job-work-mo.mjs; no sales order); our fabric out to a job worker and back, partly and fully, with the refusals. 31 checks. | `E2E_API=http://localhost:5114/api node ../../tools/check-job-work.mjs --write-test-data` |
+| `tools/check-job-work-out.ts` | Job Work Out as it is built, phase by phase. Refuses any database but `lderp_demo`. Phase 1: D9, D10, who may cancel a receipt on a challan closed by hand, job workers and their stores (D5), process defaults, the rate card, the order from draft to cancelled (R1–R7), floor orders kept apart, and ITC-04 / Job Work Material listing store and floor job work; a direct job-work MO and one through a sales order. 87 checks. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=http://localhost:5114/api npx tsx ../../tools/check-job-work-out.ts` |
+| `tools/check-production-floor.ts` | The production floor end to end, including outside stages on job work orders. Rolled back, so nothing is kept. | `DATABASE_URL=<demo> npx tsx ../../tools/check-production-floor.ts` |
+| `tools/check-job-work-rates.ts` | Which rate a new order takes from the rate card (every level, dates, ties, no rate). No database. 27 checks. | `npx tsx ../../tools/check-job-work-rates.ts` |
+| `tools/check-direct-mo-job-work.ts` | A direct MO: ours issued to it; a customer's only on a released job-work MO of theirs; what it makes is theirs; linking to a sales order; edits. Demo only. 31 checks. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=… npx tsx ../../tools/check-direct-mo-job-work.ts` |
+
+**And:**
+
+- Both apps type-check.
+- Each defect fixed has a check that failed on the code before the fix.
+- `check-job-work.mjs` was repaired on 11 Dec 2026. Only its setup changed: the customer's receipt carries its Lot Configuration and goes through QC and approval, a requisition names the customer's job-work MO, and the store it sends from is counted up when it is short. No rule was relaxed.
+- Test material is the checks' own: ZZTEST job workers, stores, processes, rate lines, customer, job-work sales order and MO. Stock they need is counted in with an approved stock adjustment, never written to the ledger directly.
+- The backfill (`tools/job-work-backfill.ts`) is read-only unless `--apply`; it re-counts job work every time it runs.
+
+---
+
+## 12. Phase 1 as built (order service and API)
+
+### 12.1 Endpoints
+
+All under `/api`, guarded, every write in the audit log.
+
+| Method and path | Right | What it does |
+|---|---|---|
+| `GET /inventory/job-work/orders` | inventory:view | Orders, newest first. `?source=STORE` (default) \| `FLOOR` \| `ALL`, `status`, `jobWorkerId`, `operationId`, `q`, `page`, `limit` |
+| `GET /inventory/job-work/orders/rate-preview` | inventory:view | What a new order starts with: rate and its source, loss norm, inspection, mode, due back |
+| `GET /inventory/job-work/orders/:id` | inventory:view | One order with its lines |
+| `POST /inventory/job-work/orders` | inventory:create | Save draft, or Save and release (`release: true`). A repeated `requestId` saves once |
+| `PATCH /inventory/job-work/orders/:id` | inventory:edit | Edit a draft |
+| `POST /inventory/job-work/orders/:id/release` | inventory:edit | Draft → released |
+| `POST /inventory/job-work/orders/:id/amend` | inventory:edit (+ purchase:approve for the rate) | Quantities, due date, rate; loss norm and inspection on a draft only |
+| `POST /inventory/job-work/orders/:id/cancel` | inventory:edit | With a reason; while nothing has gone out |
+| `GET /inventory/job-work/orders/:id/print` | inventory:view | The printed order: company header, template `JWO` ("JOB WORK ORDER"), the order and the job worker's address |
+| `GET /inventory/job-work/orders/:id/history` | inventory:view | The audit entries in words: saved as a draft, made and released, released, changed (what), cancelled (why) |
+| `CRUD /masters/job-work-rates` | masters:* | The rate card. An active line overlapping another for the same process, job worker, style and category is refused (`RATE_OVERLAP`, with `data.endOn`, the day before it starts); sent again with `endPrevious: true`, the older line ends that day (`CANNOT_END_PREVIOUS` when the older one starts the same day or later) |
+| `POST /masters/suppliers/:id/job-work-store` | masters:create | Create store for a job worker |
+| `GET /masters/suppliers?isJobWorker=true` | masters:view | Job workers only, for the job worker pickers |
+| `PATCH /masters/suppliers/:id` | masters:edit | Now also `isJobWorker`, `msmeCategory`, `msmeWrittenAgreement` |
+| `PATCH /masters/operations/:id` | masters:edit | Now also the job work defaults and the optional expense head |
+| `PATCH /masters/warehouses/:id` | masters:edit | Now also `jobWorkerId`, `distanceKm` (D5 rules) |
+
+The rate and the words naming it are `null` for anyone without `purchase:view`.
+
+### 12.2 Status changes
+
+| From → to | What does it | Refused, with its code |
+|---|---|---|
+| new → DRAFT | Save draft | Not a job worker (`NOT_JOB_WORKER`), switched off (`INACTIVE`), MO/SO closed (`MO_NOT_OPEN`, `SO_NOT_OPEN`), MO and SO disagree (`WRONG_ORDER`), a customer's goods for another customer's or a non-job-work order (`WRONG_OWNER`, `NOT_JOB_WORK`, `NEEDS_ORDER`), a variant parent (`PICK_A_VARIANT`), a line twice (`DUPLICATE_LINE`), converting with no yield (`NO_YIELD`) |
+| new → RELEASED | Save and release | As above |
+| DRAFT → RELEASED | Release | Not a draft (`NOT_DRAFT`), no lines (`NO_LINES`), job worker or process no longer usable |
+| DRAFT → CANCELLED | Cancel, with a reason | Already cancelled (`ALREADY_CANCELLED`) |
+| RELEASED → CANCELLED | Cancel, with a reason | Goods out on it (`GOODS_SENT`; live from Phase 2) |
+| RELEASED → IN_PROGRESS | First challan | Phase 2 |
+| → COMPLETED, SHORT_CLOSED, CLOSED | Receipts, inspection, settlement | Phases 3–4 |
+
+A floor order is refused by every action here (`NOT_STORE_ORDER`), and the floor's own actions refuse a store order (`NOT_FLOOR`).
+
+### 12.3 R1–R7
+
+| Rule | Enforced where | Checks (`check-job-work-out.ts`) |
+|---|---|---|
+| R1 order before challan; Quick order | `createOrder` with `release: true` makes and releases in one transaction. The challan side is Phase 2 | Save and release; a double click saves once |
+| R2 rate from the card, frozen | `rateFor` + `resolveRate` at creation; copied with its source words; an edited draft looks it up again when the job worker, process, MO or any line's item changes, unless it was set by hand (`rateByHand`) | Unit A's line; any-worker line; card edited later, order unchanged; no rate → flagged; a draft's item moved to another category follows the card, back again, a hand-set rate stays; `check-job-work-rates.ts` (27) |
+| R3 amend | `amendOrder`: quantity not below sent; due date; rate only by purchase:approve, not the maker, with a reason | Up, down, due date; clerk refused; maker refused; no reason refused; approver changes it, words name who and why |
+| R4 loss norm and inspection copied, draft-only | `prepare` copies them; `amendOrder` refuses them after release | From card and process; refused when released; changed on a draft |
+| R5 expected output | `shapeLines`: same item = input; converting = typed yield, else the MO's BOM | 100 for 100; no MO → yield needed; typed 0.625; from the MO's BOM |
+| R6 statuses | `releaseOrder`, `cancelOrder` as in 12.2 | Release; not twice; cancelled not released or amended |
+| R7 cancel while nothing sent | `cancelOrder`, with a reason | Reason needed; released cancelled; draft cancelled; not twice |
+
+### 12.4 Screens
+
+| Where | What is on it |
+|---|---|
+| Inventory → Job Work Out → **Orders** tab (`/inventory/job-work?view=orders`) | Every store order, newest first: number and date, status, job worker, process, MO/SO or Stock, what goes out, planned quantity, rate (only with purchase:view), due back. Search and a status filter. Row menu: Open, Change and Release for a draft, Print order. Header buttons: Send out and **Create order** (Alt+N). Challans stays the tab that opens by default |
+| **Create order** window (FormFrame) | Job worker (job workers only), process, For (Stock / an MO / an SO), due back. The rate is read-only and comes from the card, with its source in words; loss % and inspection start from the card or process and can be changed on a draft. Lines: item, whose (only on a job-work MO or SO), quantity in the item's unit, and for a converting process what comes back, per unit, and expected back. Save draft or Save and release; Save stays enabled and lists what is still needed |
+| The order page (`/inventory/job-work/orders/:id`) | Status badge, "No rate — set it before billing" when there is none. The facts, the lines, and the history. Buttons by status: a draft is changed, released or cancelled; a released order is amended or cancelled; an order at the job worker is amended. Amend changes quantities and due back; the rate only for someone with purchase:approve, with a reason |
+| Print (`/print/job-work-order/:id`) | Black and white, laid out like the store's other papers: "To," the job worker with the order's facts beside them, the work to be done, the lines, the rate, the conditions (template terms, or the order's own: quote the number, loss allowed, inspection, send back by, goods stay their owner's), and signatures. A draft or cancelled order says so across the top |
+| Masters → Routing Masters → **Job work rates** | The rate card: process, job worker or any, style or category or any goods, rate and how it is paid, loss %, turnaround, from and to. Saving a line that overlaps a running one for the same thing is refused with the day to end it on; ticking "End the older line" ends it |
+| Masters → Processes | A **Job work** section: what comes back, how it is paid, loss %, SAC, expense head, inspection and its checks |
+| Masters → Suppliers | **Job Worker** tick, MSME category and written agreement, and **Their Store**: shows the job worker's store or makes it in one step. A purple "Job worker" badge in the list |
+| Masters → Warehouses | A job work store asks for its job worker and the distance from our factory |
+

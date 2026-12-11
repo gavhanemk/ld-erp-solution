@@ -54,6 +54,19 @@ const stepSelect = {
   ratePerPiece: true,
 } satisfies Prisma.MOStepSelect
 
+/**
+ * A floor job work order's MO and step, which every floor order has. One made
+ * from a store (Job Work Out, docs/15) has neither and is never handled here.
+ */
+async function floorOrderHead(tx: Tx, jobWorkOrderId: string) {
+  const head = await tx.jobWorkOrder.findUnique({ where: { id: jobWorkOrderId }, select: { orderNumber: true, source: true, moId: true, stepId: true } })
+  if (!head) throw new AppError('Job work order not found', 404, 'NOT_FOUND')
+  if (head.source !== 'FLOOR' || !head.moId || !head.stepId) {
+    throw new AppError(`${head.orderNumber} is a Job Work Out order, not one of the Production Floor's. Open it under Inventory → Job Work Out.`, 409, 'NOT_FLOOR')
+  }
+  return { moId: head.moId, stepId: head.stepId }
+}
+
 /** The order, locked, with its route — refused when nothing may move on it. */
 async function openMo(tx: Tx, moId: string) {
   await lockMo(tx, moId)
@@ -356,7 +369,8 @@ async function jobWorkOrderFor(tx: Tx, mo: OpenMo, step: OpenMo['steps'][number]
   const open = await tx.jobWorkOrder.findFirst({ where: { moId: mo.id, stepId: step.id, vendorId, status: 'OPEN' } })
   if (open) return open
   const [count, unit] = await Promise.all([
-    tx.jobWorkOrder.count({ where: { moId: mo.id } }),
+    // JW1, JW2… count the floor's own; a Job Work Out order for this MO takes none of them.
+    tx.jobWorkOrder.count({ where: { moId: mo.id, source: 'FLOOR' } }),
     step.workstationId ? tx.workstation.findUnique({ where: { id: step.workstationId }, select: { id: true, supplierId: true } }) : null,
   ])
   return tx.jobWorkOrder.create({
@@ -818,13 +832,12 @@ export const vendorReturnSchema = z.object({
  * off what they hold for rework; fresh work comes off the rest first.
  */
 export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<typeof vendorReturnSchema>, userId: string) {
-  const head = await tx.jobWorkOrder.findUnique({ where: { id: jobWorkOrderId }, select: { moId: true } })
-  if (!head) throw new AppError('Job work order not found', 404, 'NOT_FOUND')
+  const head = await floorOrderHead(tx, jobWorkOrderId)
   const mo = await openMo(tx, head.moId)
   if (await seen(tx, d.clientKey)) return { duplicate: true }
   const j = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: jobWorkOrderId }, include: { vendor: { select: { name: true } } } })
   if (j.status !== 'OPEN') throw new AppError(`${j.orderNumber} is ${j.status.toLowerCase()}.`, 409, 'NOT_OPEN')
-  const step = stepOf(mo, j.stepId)
+  const step = stepOf(mo, head.stepId)
   const lines = byBundle(d.lines, (a, b) => ({ bundleId: a.bundleId, accepted: a.accepted + b.accepted, rejected: a.rejected + b.rejected, damaged: a.damaged + b.damaged })).filter(
     (l) => l.accepted + l.rejected + l.damaged > 0,
   )
@@ -887,8 +900,8 @@ export const sendBackSchema = z.object({
 
 /** Rejected pieces sent back to the unit to put right, on a challan of their own. */
 export async function sendBack(tx: Tx, jobWorkOrderId: string, d: z.infer<typeof sendBackSchema>, userId: string) {
-  const head = await tx.jobWorkOrder.findUnique({ where: { id: jobWorkOrderId }, select: { moId: true } })
-  if (!head) throw new AppError('Job work order not found', 404, 'NOT_FOUND')
+  const head = await floorOrderHead(tx, jobWorkOrderId)
+  const stepId = head.stepId
   const mo = await openMo(tx, head.moId)
   if (await seen(tx, d.clientKey)) return { transfer: await tx.processTransfer.findUniqueOrThrow({ where: { clientKey: d.clientKey! } }), duplicate: true }
   const j = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: jobWorkOrderId } })
@@ -906,8 +919,8 @@ export async function sendBack(tx: Tx, jobWorkOrderId: string, d: z.infer<typeof
     data: {
       transferNumber: await nextDocumentNumber(tx, 'JW', when),
       moId: mo.id,
-      fromStepId: j.stepId,
-      toStepId: j.stepId,
+      fromStepId: stepId,
+      toStepId: stepId,
       vendorId: j.vendorId,
       jobWorkOrderId: j.id,
       isRework: true,
@@ -923,18 +936,18 @@ export async function sendBack(tx: Tx, jobWorkOrderId: string, d: z.infer<typeof
   await postEvent(tx, {
     moId: mo.id,
     type: 'DISPATCH',
-    stepId: j.stepId,
+    stepId: stepId,
     transferId: transfer.id,
     vendorId: j.vendorId,
     jobWorkOrderId: j.id,
-    reworkStepId: j.stepId,
+    reworkStepId: stepId,
     reason: d.reason,
     eventDate: when,
     personName: d.issuedBy,
     createdById: userId,
     moves: lines.flatMap((l): Move[] => [
-      { stepId: j.stepId, bundleId: l.bundleId, bucket: d.from, qty: -l.qty },
-      { stepId: j.stepId, bundleId: l.bundleId, bucket: 'REWORK', qty: l.qty, vendorId: j.vendorId, reworkStepId: j.stepId },
+      { stepId: stepId, bundleId: l.bundleId, bucket: d.from, qty: -l.qty },
+      { stepId: stepId, bundleId: l.bundleId, bucket: 'REWORK', qty: l.qty, vendorId: j.vendorId, reworkStepId: stepId },
     ]),
   })
   await syncProgress(tx, mo.id)
@@ -980,12 +993,11 @@ export async function syncChallans(tx: Tx, jobWorkOrderId: string) {
 
 /** Closes a job work order once the unit holds nothing of it. */
 export async function closeJobWorkOrder(tx: Tx, jobWorkOrderId: string) {
-  const head = await tx.jobWorkOrder.findUnique({ where: { id: jobWorkOrderId }, select: { moId: true } })
-  if (!head) throw new AppError('Job work order not found', 404, 'NOT_FOUND')
+  const head = await floorOrderHead(tx, jobWorkOrderId)
   await lockMo(tx, head.moId)
   const j = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: jobWorkOrderId }, include: { vendor: { select: { name: true } } } })
   if (j.status !== 'OPEN') throw new AppError(`${j.orderNumber} is already ${j.status.toLowerCase()}.`, 409, 'NOT_OPEN')
-  const held = (await balancesOf(tx, j.moId)).filter((r) => r.stepId === j.stepId && r.vendorId === j.vendorId).reduce((s, r) => s + r.qty, 0)
+  const held = (await balancesOf(tx, head.moId)).filter((r) => r.stepId === head.stepId && r.vendorId === j.vendorId).reduce((s, r) => s + r.qty, 0)
   if (held > 0) throw new AppError(`${j.vendor.name} still holds ${held} pieces of ${j.orderNumber}. Record them back (damaged, if they are lost) first.`, 409, 'STILL_HELD')
   return tx.jobWorkOrder.update({ where: { id: j.id }, data: { status: 'CLOSED', closedAt: new Date() } })
 }

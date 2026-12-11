@@ -31,6 +31,66 @@ npx tsx ../../tools/check-sticker-tracking.ts          # read-only check
 
 On a copy of live (11 Dec 12:57 IST) it writes 532 links: 393 GRN, 139 CGRN.
 
+It shares its timestamp with `20261211120000_mo_is_job_work` (Job Work Out, on
+`main`): the two touch different tables, and `prisma migrate deploy` applies any
+migration not yet recorded, in name order, so it goes in after the job work
+ones already on live. Nothing to do about it.
+
+---
+
+## 11 Dec 2026 — A manufacturing order says whether it is job work
+
+**Migration:** `20261211120000_mo_is_job_work`
+**Branch:** `feat/direct-mo-job-work`
+**What it changes:**
+- `manufacturing_orders.isJobWork` (boolean, default false): made from the customer's
+  own material. A direct MO for a customer can now be job work, with no sales order.
+- Every MO raised from a job-work sales order is set to true from it (one UPDATE), so
+  every existing MO reads exactly as before.
+
+### What you have to do
+- `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
+- On live: apply before the branch is merged (the code reads the column), once its PR
+  is approved — and before Job Work Out's migrations, which come after it (owner's
+  order, 11 Dec 2026).
+
+---
+
+## 11 Dec 2026 — Job Work Out, Phase 1: the job work order, its lines, the rate card
+
+**Migrations:** `20261211130000_job_work_enums`, `20261211130100_job_work_orders`, `20261211140000_job_work_order_rules`
+**Branch:** `feat/jwo-1-masters-order` (design: `docs/15-job-work-out.md`)
+**What they change** (all additive; no existing row is changed):
+- New enums `JobWorkMode`, `RateBasis`, `JobWorkSource`, `MsmeCategory`, and five
+  new `JobWorkOrderStatus` values (`DRAFT`, `RELEASED`, `IN_PROGRESS`, `COMPLETED`,
+  `SHORT_CLOSED`). These are in a migration of their own, so nothing uses a new
+  value in the same transaction.
+- `job_work_orders`: `moId`, `stepId` and `rate` are no longer required (a store
+  order may have no MO, step or rate yet). The floor's code always fills them, and
+  the MO and step links stay ON DELETE RESTRICT. New columns `source` (default
+  FLOOR, which every existing order is), `operationId`, `mode`, `soId`,
+  `rateBasis`, `rateCardId`, `rateSource`, `lossNormPct`, `inspectionRequired`,
+  `isLegacy`, and released / completed / closed-by / cancelled fields.
+- New tables `job_work_order_lines` and `job_work_rates` (the rate card).
+- `operations`: job work defaults (`jobWorkMode`, `defaultRateBasis`,
+  `defaultLossNormPct`, `inspectionRequired`, `inspectionChecks`, `jobWorkSac`,
+  `jobWorkExpenseItemId`).
+- `suppliers`: `isJobWorker`, `msmeCategory`, `msmeWrittenAgreement`.
+- `warehouses`: `jobWorkerId` (the job worker a JOB_WORK store stands for) and
+  `distanceKm`.
+- A `JWO` number series for every company that has none (prefix JWO, padding 4).
+- `20261211140000_job_work_order_rules`: CHECK constraints — a FLOOR order has its MO and
+  step, a STORE order its process (every existing row already obeys both) — and
+  `rateByHand` (default false; true where the rate words say "Changed by").
+
+Existing floor orders keep status `OPEN`. They move to `IN_PROGRESS` only when
+the floor joins (Phase 5), after that deploy.
+
+### What you have to do
+- `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
+- On live: re-count live job work right before applying (docs/15 §5.1), and apply
+  before the branch is merged.
+
 ---
 
 ## 5 Dec 2026 — Job Work In: Packed as, Transport master, lots and roll keys

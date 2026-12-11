@@ -97,6 +97,8 @@ export async function cuttingPrep(db: Db, moId: string) {
       heldAt: true,
       totalPlannedQty: true,
       totalCutQty: true,
+      isJobWork: true,
+      customerId: true,
       so: { select: { id: true, soNumber: true, isJobWork: true, customerId: true, customer: { select: { name: true } } } },
       lines: {
         select: {
@@ -285,6 +287,8 @@ export async function cuttingPrep(db: Db, moId: string) {
       totalPlannedQty: mo.totalPlannedQty,
       totalCutQty: mo.totalCutQty,
       so: mo.so,
+      isJobWork: mo.isJobWork,
+      customerId: mo.customerId,
       routed: mo.steps.length > 0,
       cuttingStep,
       nextBundleNo: (lastBundle._max.bundleNo ?? 0) + 1,
@@ -668,11 +672,12 @@ export async function createCutting(
       'MIXED_OWNERS',
     )
   }
-  // A customer's fabric is cut only on that customer's job-work order: what
-  // is made from it must stay theirs.
-  if (fabric.theirs && (!mo.so?.isJobWork || mo.so.customerId !== fabric.ownerCustomerId)) {
+  // A customer's fabric is cut only on that customer's job-work order — from
+  // its sales order or a direct job-work MO — so what is made from it stays theirs.
+  const jobWorkFor = mo.isJobWork ? (mo.so?.customerId ?? mo.customerId) : null
+  if (fabric.theirs && jobWorkFor !== fabric.ownerCustomerId) {
     throw new AppError(
-      `${fabricWords(fabric)} issued to ${mo.moNumber} is a customer's fabric, but ${mo.so ? `${mo.so.soNumber} is not their job-work order` : 'the order is not a job-work order of theirs'}. Return it to the store; it cannot be cut here.`,
+      `${fabricWords(fabric)} issued to ${mo.moNumber} is a customer's fabric, but ${mo.so ? `${mo.so.soNumber} is not their job-work order` : `${mo.moNumber} is not a job-work order of theirs`}. Return it to the store; it cannot be cut here.`,
       409,
       'WRONG_OWNER',
     )

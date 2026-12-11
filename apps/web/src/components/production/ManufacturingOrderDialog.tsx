@@ -61,6 +61,8 @@ interface SavedMo {
   purpose: 'ORDER' | DirectPurpose
   /** A direct order made for a customer: who. */
   customerId: string | null
+  /** Made from the customer's own material (job work). */
+  isJobWork: boolean
   routingId: string | null
   plannedStartDate: string | null
   plannedEndDate: string | null
@@ -144,6 +146,7 @@ export function ManufacturingOrderDialog({
   const [purpose, setPurpose] = useState<DirectPurpose>('STOCK')
   const [customers, setCustomers] = useState<Array<{ id: string; name: string; code: string | null; billingCity: string | null }>>([])
   const [customerId, setCustomerId] = useState('')
+  const [isJobWork, setIsJobWork] = useState(false)
   const [directStyles, setDirectStyles] = useState<DirectStyle[]>([])
   const [directLines, setDirectLines] = useState<DirectLine[]>([newDirectLine()])
   const [infos, setInfos] = useState<Record<string, StyleInfo>>({})
@@ -186,6 +189,7 @@ export function ManufacturingOrderDialog({
     setBrandPicked(false)
     setPurpose('STOCK')
     setCustomerId('')
+    setIsJobWork(false)
     setDirectLines([newDirectLine()])
     setLoading(true)
     void (async () => {
@@ -214,6 +218,7 @@ export function ManufacturingOrderDialog({
             setBrandPicked(true)
             setPurpose(mo.data.purpose === 'ORDER' ? 'STOCK' : mo.data.purpose)
             setCustomerId(mo.data.customerId ?? '')
+            setIsJobWork(!!mo.data.isJobWork)
             setDirectLines(
               mo.data.lines.map((l) => ({
                 ...newDirectLine(l.styleId, l.color),
@@ -365,6 +370,7 @@ export function ManufacturingOrderDialog({
           brandId,
           purpose,
           customerId: purpose === 'CUSTOMER' ? customerId : null,
+          isJobWork: purpose === 'CUSTOMER' && isJobWork,
           lines: directLines
             .map((l, i) => ({ l, info: infos[l.styleId], n: directTotals[i] }))
             .filter((x) => x.n > 0)
@@ -547,6 +553,12 @@ export function ManufacturingOrderDialog({
                             ))}
                           </SmartSelect>
                         </Field>
+                      )}
+                      {purpose === 'CUSTOMER' && (
+                        <label className="flex items-center gap-2 text-sm sm:col-span-2">
+                          <input type="checkbox" checked={isJobWork} onChange={(e) => setIsJobWork(e.target.checked)} />
+                          Made from the customer&apos;s own material (job work)
+                        </label>
                       )}
                     </>
                   ) : (

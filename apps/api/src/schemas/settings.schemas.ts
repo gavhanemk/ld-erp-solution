@@ -261,6 +261,17 @@ export const PREFERENCES: PreferenceDefinition[] = [
     affects: 'Dashboard pending approvals',
   },
   {
+    key: 'jobWorkLossNormPct',
+    label: 'Default process loss norm %',
+    help: 'What a job work order allows the job worker to lose in the process (end bits, shrinkage) when neither the rate card nor the process says. Loss above it is recovered by debit note.',
+    group: 'Job work',
+    type: 'number',
+    default: 1,
+    min: 0,
+    max: 100,
+    affects: 'New job work orders',
+  },
+  {
     key: 'stickerLineageDepth',
     label: 'How far back and forward a sticker’s history reaches',
     help: 'Steps followed from a sticker to where it came from and where it went: roll, lay, bundle, garment… Raise it only if a long chain is cut short.',
