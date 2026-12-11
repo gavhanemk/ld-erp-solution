@@ -33,7 +33,9 @@ import {
   endBitBack,
   handOn,
   issueOf,
+  floorState,
   issueToFloor,
+  keepsOnFloor,
   onFloorRules,
   receiverChoices,
   receiverFor,
@@ -321,6 +323,9 @@ async function detail(id: string) {
     mergedInto,
     mergedFrom,
     held: pkg.grade === 'R',
+    /** Off the rack on the floor (docs/16 Phase 2): who has it, a hand-over waiting, what is still to settle. */
+    floor: await floorState(prisma, pkg),
+    keepsOnFloor: await keepsOnFloor(prisma, pkg.itemId),
     /** Its lot was given at Job Work In receiving, so it is not edited (5 Dec 2026). */
     lotLocked: await isReceivedLot(prisma, pkg.lotNo),
     /** Printed, then changed: why its sticker no longer says what it is. */

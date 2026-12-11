@@ -35,6 +35,7 @@ export interface PackageStory {
 
 const STATUS: Record<string, { label: string; cls: string }> = {
   IN_STOCK: { label: 'In store', cls: 'badge-success' },
+  ON_FLOOR: { label: 'On the floor', cls: 'badge-info' },
   EMPTY: { label: 'Used up', cls: 'badge-neutral' },
   SPLIT: { label: 'Cut into pieces', cls: 'badge-info' },
   VOID: { label: 'Sticker withdrawn', cls: 'badge-neutral' },

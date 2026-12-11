@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { AlertTriangle, Ban, Boxes, CalendarDays, PackageOpen, Pencil, Printer, Ruler, Scissors, Send, Users } from 'lucide-react'
+import { AlertTriangle, Ban, Boxes, CalendarDays, Layers, PackageOpen, Pencil, Printer, Ruler, Scissors, Send, Users } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
@@ -10,6 +10,7 @@ import { SheetHeader, SizeTable } from './SheetHeader'
 import { NextSteps, type NextStep } from './NextSteps'
 import { CutterIssueDialog } from './CutterIssueDialog'
 import { CutterReceiveDialog } from './CutterReceiveDialog'
+import { RollLayDialog } from './RollLayDialog'
 import { LayFabricDialog } from './LayFabricDialog'
 import { SendOnDialog } from './SendOnDialog'
 import { MoDetailsDialog } from '../MoDetailsDialog'
@@ -25,6 +26,7 @@ import { fabricName, fabricQty, fabricRecordLines, pcs, type FlowStep, type JobC
 type Open =
   | { kind: 'issue' }
   | { kind: 'receive'; issue: JobCardCutting }
+  | { kind: 'rolls'; issue: JobCardCutting }
   | { kind: 'send' }
   | { kind: 'cancel'; issue: JobCardCutting }
   /** A lay still with its contractor, its details put right: lot no., fabric given, layers… */
@@ -123,6 +125,8 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
       ),
       actions: [
         ...(mayCreate ? [{ label: 'Receive cut', icon: PackageOpen, primary: true, onClick: () => setOpen({ kind: 'receive', issue: c }) }] : []),
+        // Roll by roll (docs/16 Phase 2): rolls scanned in the order laid, bundles by ply range.
+        ...(mayCreate ? [{ label: 'Receive with rolls', icon: Layers, onClick: () => setOpen({ kind: 'rolls', issue: c }) }] : []),
         // Until it comes back cut: a lot no. or fabric given left off at issue is added here.
         ...(can('production', 'edit') ? [{ label: 'Edit', icon: Pencil, onClick: () => setOpen({ kind: 'edit', issue: c }) }] : []),
       ],
@@ -243,6 +247,11 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
                           <PackageOpen size={13} /> Receive cut
                         </button>
                       )}
+                      {mayCreate && c.status === 'IN_PROGRESS' && (
+                        <button type="button" className="btn-ghost h-7 px-2.5 text-xs" title="Scan the rolls laid, with their plies: bundles are tied by ply range" onClick={() => setOpen({ kind: 'rolls', issue: c })}>
+                          <Layers size={13} /> With rolls
+                        </button>
+                      )}
                       {can('production', 'edit') && c.status === 'IN_PROGRESS' && (
                         <button
                           type="button"
@@ -352,6 +361,17 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
       {open?.kind === 'fabric' && <LayFabricDialog lay={open.issue} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'receive' && (
         <CutterReceiveDialog
+          d={d}
+          issue={open.issue}
+          onClose={() => setOpen(null)}
+          onSaved={(message, cuttingId) => {
+            done(message)
+            openWindow(`/print/bundles?mo=${d.mo.id}&cutting=${cuttingId}`)
+          }}
+        />
+      )}
+      {open?.kind === 'rolls' && (
+        <RollLayDialog
           d={d}
           issue={open.issue}
           onClose={() => setOpen(null)}

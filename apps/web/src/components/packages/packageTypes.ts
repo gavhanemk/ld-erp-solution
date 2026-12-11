@@ -23,6 +23,7 @@ export const packLabel = (t: string) => PACK_TYPES.find((p) => p.value === t)?.l
 
 export const STATUS: Record<string, { label: string; cls: string }> = {
   IN_STOCK: { label: 'In stock', cls: 'badge-success' },
+  ON_FLOOR: { label: 'On the floor', cls: 'badge-info' },
   EMPTY: { label: 'Empty', cls: 'badge-neutral' },
   SPLIT: { label: 'Retired (split)', cls: 'badge-info' },
   MERGED: { label: 'Retired (put together)', cls: 'badge-info' },
@@ -171,4 +172,42 @@ export interface PackageDetail {
   moves: PackageMove[]
   newPackage?: { id: string; code: string } | null
   newPackages?: Array<{ id: string; code: string; qty: number }>
+  /** Its category keeps a roll tracked on the floor after issue (docs/16 R2): issued to someone, by scan. */
+  keepsOnFloor?: boolean
+  /** Off the rack on the floor: who has it, a hand-over waiting, what is still to settle. */
+  floor?: FloorState | null
+  /** After a scanned issue: the part issued as a sticker of its own, and whom it went to. */
+  newSticker?: { id: string; code: string; qty: number } | null
+  onFloor?: { handoverId: string; to: string } | null
+}
+
+export interface FloorHandover {
+  id: string
+  from: string
+  to: string
+  status: 'IN_TRANSIT' | 'COUNTED' | 'CANCELLED'
+  sentQty: number
+  receivedQty: number | null
+  shortQty: number
+  excessQty: number
+  settledQty: number
+  /** Short or over still to settle. */
+  openQty: number
+  reference: string | null
+  referenceType: string | null
+  sentAt: string
+  sentBy: string
+  receivedAt: string | null
+  receivedBy: string | null
+  receivedById: string | null
+  reason: { name: string; paidBy: string } | null
+}
+
+export interface FloorState {
+  onFloor: boolean
+  holder: { kind: string | null; id: string | null; name: string; since: string | null } | null
+  mo: { id: string; moNumber: string } | null
+  inTransit: { handoverId: string; from: string; to: string; toKind: string; sentQty: number; sentAt: string } | null
+  wasteThreshold: number
+  handovers: FloorHandover[]
 }

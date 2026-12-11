@@ -660,3 +660,56 @@ export async function assertNoRollsOnFloor(db: Db, on: { mrId: string } | { moId
     'ROLLS_ON_FLOOR',
   )
 }
+
+/**
+ * A package's life off the rack, for its screens: who has it and since when,
+ * the order it is for, a hand-over waiting for its count-in, and every
+ * hand-over with what is still to settle on it. Null for a package that has
+ * never left a store this way.
+ */
+export async function floorState(
+  db: Db,
+  pkg: { id: string; status: string; holderKind: HolderKind | null; holderId: string | null; heldSince: Date | null; heldForMoId: string | null; openHandoverId: string | null },
+) {
+  const handovers = await db.packageHandover.findMany({
+    where: { packageId: pkg.id },
+    orderBy: { sentAt: 'desc' },
+    take: 30,
+    include: { sentBy: { select: { name: true } }, receivedBy: { select: { name: true } }, lossReason: { select: { name: true, paidBy: true } } },
+  })
+  if (!handovers.length && pkg.status !== 'ON_FLOOR') return null
+  const name = await holderNames(db, [{ kind: pkg.holderKind, id: pkg.holderId }, ...handovers.flatMap((h) => [{ kind: h.fromKind, id: h.fromId }, { kind: h.toKind, id: h.toId }])])
+  const mo = pkg.heldForMoId ? await db.manufacturingOrder.findUnique({ where: { id: pkg.heldForMoId }, select: { id: true, moNumber: true } }) : null
+  const open = pkg.openHandoverId ? handovers.find((h) => h.id === pkg.openHandoverId) : undefined
+  return {
+    onFloor: pkg.status === 'ON_FLOOR',
+    holder: pkg.status === 'ON_FLOOR' ? { kind: pkg.holderKind, id: pkg.holderId, name: name({ kind: pkg.holderKind, id: pkg.holderId }), since: pkg.heldSince } : null,
+    mo,
+    inTransit: open ? { handoverId: open.id, from: name({ kind: open.fromKind, id: open.fromId }), to: name({ kind: open.toKind, id: open.toId }), toKind: open.toKind, sentQty: Number(open.sentQty), sentAt: open.sentAt } : null,
+    wasteThreshold: await getNumericPreference('stickerEndBitWasteM', 0.5),
+    handovers: handovers.map((h) => {
+      const short = Number(h.shortQty)
+      const excess = Number(h.excessQty)
+      return {
+        id: h.id,
+        from: name({ kind: h.fromKind, id: h.fromId }),
+        to: name({ kind: h.toKind, id: h.toId }),
+        status: h.status,
+        sentQty: Number(h.sentQty),
+        receivedQty: h.receivedQty == null ? null : Number(h.receivedQty),
+        shortQty: short,
+        excessQty: excess,
+        settledQty: Number(h.settledQty),
+        openQty: round3(Math.max(0, (short > 0 ? short : excess) - Number(h.settledQty))),
+        reference: h.referenceNumber,
+        referenceType: h.referenceType,
+        sentAt: h.sentAt,
+        sentBy: h.sentBy.name,
+        receivedAt: h.receivedAt,
+        receivedBy: h.receivedBy?.name ?? null,
+        receivedById: h.receivedById,
+        reason: h.lossReason ? { name: h.lossReason.name, paidBy: h.lossReason.paidBy } : null,
+      }
+    }),
+  }
+}

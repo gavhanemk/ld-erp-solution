@@ -4,6 +4,7 @@ import { cartonCodeCandidates } from '../fgCarton.service'
 import { PACKAGE_STATUS } from '../trace.service'
 import { PLACE, TERMINAL } from '../wip.service'
 import { resolveCode, type Resolved } from './resolve'
+import { holderNames } from './custody.service'
 
 /*
  * The scan resolver's second half (R27): the record a code is, and what its
@@ -51,7 +52,7 @@ const GARMENT_STATUS: Record<string, [string, Tone]> = {
   VOID: ['Tag withdrawn', 'neutral'],
   SCRAPPED: ['Written off', 'danger'],
 }
-const PACKAGE_TONE: Record<string, Tone> = { IN_STOCK: 'success', EMPTY: 'neutral', SPLIT: 'neutral', VOID: 'neutral', MERGED: 'neutral' }
+const PACKAGE_TONE: Record<string, Tone> = { IN_STOCK: 'success', ON_FLOOR: 'info', EMPTY: 'neutral', SPLIT: 'neutral', VOID: 'neutral', MERGED: 'neutral' }
 
 /** What a scanned or typed code is, or null when nothing on file has it. */
 export async function findSticker(db: Db, input: string): Promise<Sticker | null> {
@@ -82,24 +83,49 @@ async function packageOf(db: Db, r: Resolved): Promise<Sticker | null> {
       item: { select: { name: true, uom: { select: { symbol: true } } } },
       warehouse: { select: { name: true } },
       mergedInto: { select: { code: true } },
-      moves: { where: { type: { in: ['CREATED', 'SPLIT_FROM', 'MERGED_FROM', 'TRANSFERRED'] } }, select: { createdAt: true }, orderBy: { createdAt: 'desc' }, take: 1 },
+      moves: { where: { type: { in: ['CREATED', 'SPLIT_FROM', 'MERGED_FROM', 'TRANSFERRED', 'RETURNED'] } }, select: { createdAt: true }, orderBy: { createdAt: 'desc' }, take: 1 },
+      holderKind: true,
+      holderId: true,
+      heldSince: true,
+      heldForMo: { select: { id: true, moNumber: true } },
+      openHandover: { select: { toKind: true, toId: true, sentAt: true } },
     },
     orderBy: { code: 'asc' },
   })
   if (!p) return null
   const inStore = p.status === 'IN_STOCK'
+  // On the floor (docs/16 Phase 2): who has it, or whom it is on its way to.
+  const onFloor = p.status === 'ON_FLOOR'
+  const name = onFloor
+    ? await holderNames(db as Prisma.TransactionClient, [
+        { kind: p.holderKind, id: p.holderId },
+        ...(p.openHandover ? [{ kind: p.openHandover.toKind, id: p.openHandover.toId }] : []),
+      ])
+    : null
+  const floorHolder = name
+    ? p.openHandover
+      ? { name: `On its way to ${name({ kind: p.openHandover.toKind, id: p.openHandover.toId })}`, since: p.openHandover.sentAt }
+      : { name: name({ kind: p.holderKind, id: p.holderId }), since: p.heldSince }
+    : null
   return {
     kind: 'PACKAGE',
     traceKind: 'PACKAGE',
     id: p.id,
     code: p.code,
     title: p.item.name,
-    details: [p.lotNo ? `Lot ${p.lotNo}` : null, p.grade === 'R' ? 'On hold' : null, p.ownership === 'CUSTOMER_OWNED' && p.ownerCustomer ? `${p.ownerCustomer.name}'s` : null].filter((x): x is string => !!x),
-    status: p.status === 'MERGED' && p.mergedInto ? `Put into ${p.mergedInto.code}` : (PACKAGE_STATUS[p.status] ?? words(p.status)),
-    tone: PACKAGE_TONE[p.status] ?? 'neutral',
+    details: [
+      p.lotNo ? `Lot ${p.lotNo}` : null,
+      p.grade === 'R' ? 'On hold' : null,
+      // A roll back from a job worker, waiting for its inspection (agreed with Job Work Out, 11 Dec 2026).
+      p.grade === 'Q' ? 'To inspect' : null,
+      p.ownership === 'CUSTOMER_OWNED' && p.ownerCustomer ? `${p.ownerCustomer.name}'s` : null,
+    ].filter((x): x is string => !!x),
+    status:
+      p.status === 'MERGED' && p.mergedInto ? `Put into ${p.mergedInto.code}` : onFloor && p.openHandover ? 'In transit' : (PACKAGE_STATUS[p.status] ?? words(p.status)),
+    tone: onFloor && p.openHandover ? 'warning' : (PACKAGE_TONE[p.status] ?? 'neutral'),
     left: { qty: n(p.qty), unit: p.item.uom.symbol },
-    holder: inStore ? { name: `${p.warehouse.name}${p.rack ? `, rack ${p.rack}` : ''}`, since: p.moves[0]?.createdAt ?? p.createdAt } : null,
-    order: null,
+    holder: inStore ? { name: `${p.warehouse.name}${p.rack ? `, rack ${p.rack}` : ''}`, since: p.moves[0]?.createdAt ?? p.createdAt } : floorHolder,
+    order: onFloor && p.heldForMo ? { kind: 'mo', id: p.heldForMo.id, number: p.heldForMo.moNumber } : null,
     module: 'inventory',
     trace: `p=${p.id}`,
     screen: null,

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
-import { AlertTriangle, ExternalLink, Loader2, Lock, MapPin, Printer, RefreshCw, Route, ScanLine } from 'lucide-react'
+import { AlertTriangle, ExternalLink, Loader2, Lock, MapPin, PackageCheck, Printer, RefreshCw, Route, ScanLine } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { Lineage } from '@/components/sticker/Lineage'
 import { StickerHistory } from '@/components/sticker/StickerHistory'
@@ -142,6 +142,13 @@ export default function StickerPage() {
         </div>
 
         <div className="flex flex-wrap gap-2">
+          {/* A roll or package is worked on its card in Stickers & Scan: count in, return, issue (docs/16 Phase 2). */}
+          {s.kind === 'PACKAGE' && (
+            <Link href={`/inventory/scan?code=${encodeURIComponent(s.code)}`} className="btn-primary min-h-[44px]">
+              <PackageCheck size={15} />{' '}
+              {s.status === 'In transit' ? 'Count it in' : s.status === 'On the floor' ? 'Return, hand on or declare waste' : s.status === 'In store' ? 'Issue, move or split' : 'Open its card'}
+            </Link>
+          )}
           {s.trace && (
             <Link href={`/inventory/trace?${s.trace}`} className="btn-secondary min-h-[44px]">
               <Route size={15} /> Track &amp; trace

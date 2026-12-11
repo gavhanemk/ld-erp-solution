@@ -47,6 +47,15 @@ export const subCategoryFormFields: FormField[] = [
     placeholder: 'QR sticker on each package',
     help: 'Stickers are made after every inward of items filed here.',
   },
+  // A roll stays tracked on the floor after it is issued (docs/16 R2): fabric.
+  {
+    name: 'trackOnFloor',
+    label: 'Keep tracking after issue',
+    type: 'checkbox',
+    placeholder: 'Rolls stay on their sticker on the floor',
+    showIf: (v) => Boolean(v.trackPackages),
+    help: 'For fabric: an issued roll keeps its sticker until it is laid, returned or declared waste, and is issued by scanning it.',
+  },
   // From Units of Measure, with "Add new unit"; kept by the unit's name.
   {
     name: 'packUnit',
