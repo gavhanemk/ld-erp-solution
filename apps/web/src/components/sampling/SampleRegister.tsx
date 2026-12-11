@@ -1,7 +1,7 @@
 'use client'
-import { useCallback, useEffect, useState } from 'react'
+import { Suspense, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import {
   FlaskConical,
   Plus,
@@ -29,7 +29,7 @@ import { DeleteOrderDialog, type DeleteChoice } from '@/components/purchase/Dele
 import { Field } from './SampleSpecEditor'
 import { FORM_GRID_3 } from './spec/parts'
 import { SampleRequestEditor, TechPackFields } from './SampleRequestEditor'
-import { sampleHref } from './samplingFlow'
+import { registerParams, registerSearch, sampleHref } from './samplingFlow'
 import type { SampleRequest, Lookups } from './types'
 import { SAMPLE_STATE_LABEL, STYLE_STAGE_LABEL } from '@ld-erp/shared'
 
@@ -59,20 +59,52 @@ const VIEW_TEXT: Record<RegisterView, { title: string; subtitle: string; empty: 
   },
 }
 
+/** Where "Requests" on a sample goes back to: the list it was opened from (backTarget). */
+export const SAMPLE_RETURN_KEY = 'sampling:return'
+
 /**
  * The sample register, one tab of Sample Requests (11 Dec 2026): All, or one
  * stage of it. Each row opens its sample at the sample's own address.
  */
 export function SampleRegister({ view }: { view: RegisterView }) {
+  return (
+    <Suspense fallback={null}>
+      <Register view={view} />
+    </Suspense>
+  )
+}
+
+function Register({ view }: { view: RegisterView }) {
   const router = useRouter()
+  const pathname = usePathname()
+  const params = useSearchParams()
+  // The search, page and switch live in the address, so Back from a sample
+  // finds the list as it was left.
+  const [initial] = useState(() => registerParams(params.toString()))
   const [data, setData] = useState<Paginated<SampleRequest> | null>(null),
     [lookups, setLookups] = useState<Lookups | null>(null)
-  const [q, setQ] = useState(''),
-    [search, setSearch] = useState(''),
-    [page, setPage] = useState(1),
+  const [q, setQ] = useState(initial.q),
+    [search, setSearch] = useState(initial.q),
+    [page, setPage] = useState(initial.page),
     // All only: cancelled requests shown unless switched off.
-    [showCancelled, setShowCancelled] = useState(true),
+    [showCancelled, setShowCancelled] = useState(initial.showCancelled),
     [creating, setCreating] = useState(false)
+  const here = (() => {
+    const qs = registerSearch({ q: search, page, showCancelled: view === 'Requests' ? showCancelled : true })
+    return qs ? `${pathname}?${qs}` : pathname
+  })()
+  const current = params.toString() ? `${pathname}?${params.toString()}` : pathname
+  useEffect(() => {
+    if (here !== current) router.replace(here, { scroll: false })
+  }, [here, current, router])
+  /** Remembered as the sample is opened, for its "Requests" button to come back to. */
+  const rememberReturn = () => {
+    try {
+      sessionStorage.setItem(SAMPLE_RETURN_KEY, here)
+    } catch {
+      // Private windows may refuse storage: Back then goes to Sample Requests.
+    }
+  }
   const [error, setError] = useState(''),
     [loading, setLoading] = useState(false)
   // A row's actions, done from the register: what was done says so here.
@@ -105,7 +137,10 @@ export function SampleRegister({ view }: { view: RegisterView }) {
       .then((r) => setLookups(r.data))
       .catch((e) => setError(apiErrorMessage(e)))
   }, [])
-  const open = (r: SampleRequest) => router.push(sampleHref(r.number))
+  const open = (r: SampleRequest) => {
+    rememberReturn()
+    router.push(sampleHref(r.number))
+  }
   /** The request whole, as the editor needs it: the register carries only its latest round. */
   const editDetails = async (id: string) => {
     try {
@@ -412,7 +447,12 @@ export function SampleRegister({ view }: { view: RegisterView }) {
                 </td>
                 <td>
                   <div className="flex items-center justify-end gap-2">
-                    <Link className="btn-secondary" data-row-open href={sampleHref(r.number)}>
+                    <Link
+                      className="btn-secondary"
+                      data-row-open
+                      href={sampleHref(r.number)}
+                      onClick={rememberReturn}
+                    >
                       Open sample
                     </Link>
                     <ActionMenu label={`Actions for ${r.number}`} items={rowActions(r)} />

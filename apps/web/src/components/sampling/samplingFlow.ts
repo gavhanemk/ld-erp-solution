@@ -102,6 +102,41 @@ export function parseStep(raw: string | null | undefined): SampleSection | null 
 export function roundIdFor(request: Pick<SampleRequest, 'rounds'>, revision: number | null | undefined) {
   return (request.rounds.find((r) => r.revision === revision) ?? request.rounds[0]).id
 }
+/** A register tab's search, page and Show cancelled switch, as its address holds them. */
+export interface RegisterState {
+  q: string
+  page: number
+  showCancelled: boolean
+}
+/** Read from the address, so Back from a sample finds the list as it was left. */
+export function registerParams(search: string | URLSearchParams): RegisterState {
+  const p = typeof search === 'string' ? new URLSearchParams(search) : search
+  const page = Number(p.get('page'))
+  return {
+    q: p.get('q') ?? '',
+    page: Number.isInteger(page) && page > 1 ? page : 1,
+    showCancelled: p.get('cancelled') !== 'hide',
+  }
+}
+/** Written to the address; the defaults are left out. */
+export function registerSearch(s: RegisterState) {
+  const p = new URLSearchParams()
+  if (s.q) p.set('q', s.q)
+  if (s.page > 1) p.set('page', String(s.page))
+  if (!s.showCancelled) p.set('cancelled', 'hide')
+  return p.toString()
+}
+/**
+ * Where "Requests" goes from a sample: the Sampling list it was opened from,
+ * as remembered when it was opened, else Sample Requests. Never a page
+ * outside Sampling, and never another sample.
+ */
+export function backTarget(stored: string | null | undefined) {
+  const fallback = '/sampling/requests'
+  if (!stored || !stored.startsWith('/sampling/') || stored.startsWith('//')) return fallback
+  if (/^\/sampling\/requests\/[^/?#]+/.test(stored)) return fallback
+  return stored
+}
 const round3 = (v: number) => Math.round(v * 1000) / 1000
 export const materialHeld = (m: SampleMaterial) =>
   round3(+m.issuedQty - +m.usedQty - +m.wasteQty - +m.returnedQty)

@@ -6,7 +6,8 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
 import { api, apiErrorMessage } from '@/lib/api'
 import { SampleWorkspace } from '@/components/sampling/SampleWorkspace'
-import { parseStep } from '@/components/sampling/samplingFlow'
+import { SAMPLE_RETURN_KEY } from '@/components/sampling/SampleRegister'
+import { backTarget, parseStep } from '@/components/sampling/samplingFlow'
 import { mergeItems } from '@/components/sampling/specRules'
 import type { Lookups, SampleRequest } from '@/components/sampling/types'
 
@@ -16,6 +17,15 @@ import type { Lookups, SampleRequest } from '@/components/sampling/types'
  * loads the request and the sampling lists itself, so a link from anywhere
  * (another tab, another module, a bookmark) opens it.
  */
+/** The list this sample was opened from, if the register remembered one. */
+function storedReturn() {
+  try {
+    return sessionStorage.getItem(SAMPLE_RETURN_KEY)
+  } catch {
+    return null
+  }
+}
+
 function SamplePage() {
   const router = useRouter()
   const { ref } = useParams<{ ref: string }>()
@@ -62,8 +72,9 @@ function SamplePage() {
       lookups={lookups}
       initialStep={parseStep(search.get('step'))}
       initialRound={Number(search.get('round')) || null}
-      // Back to the list it was opened from; to the register when opened by a link.
-      back={() => (window.history.length > 1 ? router.back() : router.push('/sampling/requests'))}
+      // Back to the list it was opened from, as it was left; to Sample Requests
+      // when opened by a link. Never out of the ERP.
+      back={() => router.push(backTarget(storedReturn()))}
       // Kept with the page's lists, so a material found or added from one
       // line stays offered after another round or a style change.
       onItemsFound={(found) => setLookups((l) => (l ? { ...l, items: mergeItems(l.items, found) } : l))}

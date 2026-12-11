@@ -2576,4 +2576,20 @@ check('a round in an address opens that round, else the latest', () => {
   assert.equal(flow.roundIdFor(request, 9), 'r2')
   assert.equal(flow.roundIdFor(request, null), 'r2')
 })
+// Final review: Back from a sample keeps the register's search, page and switch.
+check('the register keeps its search, page and switch in the address', () => {
+  assert.deepEqual(flow.registerParams('q=shirt&page=3&cancelled=hide'), { q: 'shirt', page: 3, showCancelled: false })
+  assert.deepEqual(flow.registerParams(''), { q: '', page: 1, showCancelled: true })
+  assert.deepEqual(flow.registerParams('page=abc'), { q: '', page: 1, showCancelled: true })
+  assert.equal(flow.registerSearch({ q: 'shirt', page: 3, showCancelled: false }), 'q=shirt&page=3&cancelled=hide')
+  assert.equal(flow.registerSearch({ q: '', page: 1, showCancelled: true }), '')
+})
+check('back from a sample returns to the list it came from, never outside Sampling', () => {
+  assert.equal(flow.backTarget('/sampling/in-progress?q=navy&page=2'), '/sampling/in-progress?q=navy&page=2')
+  assert.equal(flow.backTarget(null), '/sampling/requests')
+  assert.equal(flow.backTarget('https://example.com/x'), '/sampling/requests')
+  assert.equal(flow.backTarget('//example.com/sampling/x'), '/sampling/requests')
+  assert.equal(flow.backTarget('/sampling/requests/SMP-2627-0001'), '/sampling/requests')
+  assert.equal(flow.backTarget('/purchase/orders'), '/sampling/requests')
+})
 console.log(`${passed} Sampling UI workflow checks passed.`)
