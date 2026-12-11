@@ -42,6 +42,8 @@ export function SamplingList<T>(props: {
   noun: [string, string]
   /** Beside Open: a print of the row's own paper, say. */
   extra?: (row: T) => React.ReactNode
+  /** The row buttons' column, wider for more than one extra button. */
+  actionsWidth?: number
 }) {
   return (
     <Suspense fallback={null}>
@@ -62,6 +64,7 @@ function List<T>({
   empty,
   noun,
   extra,
+  actionsWidth,
 }: Parameters<typeof SamplingList<T>>[0]) {
   const router = useRouter()
   const pathname = usePathname()
@@ -172,7 +175,7 @@ function List<T>({
                     {c.label}
                   </th>
                 ))}
-                <th className="border-border bg-secondary sticky right-0 z-10 border-l" style={{ width: extra ? 160 : 84 }}>
+                <th className="border-border bg-secondary sticky right-0 z-10 border-l" style={{ width: actionsWidth ?? (extra ? 160 : 84) }}>
                   <span className="sr-only">Open</span>
                 </th>
               </tr>

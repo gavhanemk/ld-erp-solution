@@ -40,7 +40,16 @@ import {
   type SampleAfterCommit,
 } from '../services/sampling.service'
 import { costSheetOf } from '../services/sampleCost.service'
-import { floorRounds, jobWorkList, materialNeeds, sampleHoldings } from '../services/sampleLists.service'
+import {
+  costSheetList,
+  decisionList,
+  dispatchList,
+  floorRounds,
+  handoverList,
+  jobWorkList,
+  materialNeeds,
+  sampleHoldings,
+} from '../services/sampleLists.service'
 import {
   DELETE_ONLY_DRAFTS,
   binSample,
@@ -705,6 +714,25 @@ router.get('/floor', async (req, res) => {
 router.get('/job-work', async (req, res) => {
   const { q } = listQuery.parse(req.query)
   res.json({ success: true, data: await prisma.$transaction((tx) => jobWorkList(tx, q), T) })
+})
+// The Buyer & Handover tabs: Delivery Challans, Buyer Decisions, Cost Sheets, Handover.
+router.get('/dispatches', async (req, res) => {
+  const { q } = listQuery.parse(req.query)
+  res.json({ success: true, data: await prisma.$transaction((tx) => dispatchList(tx, q), T) })
+})
+router.get('/decisions', async (req, res) => {
+  const { q } = listQuery.parse(req.query)
+  res.json({ success: true, data: await prisma.$transaction((tx) => decisionList(tx, q), T) })
+})
+router.get('/handovers', async (req, res) => {
+  const { q } = listQuery.parse(req.query)
+  res.json({ success: true, data: await prisma.$transaction((tx) => handoverList(tx, q), T) })
+})
+router.get('/cost-sheets', async (req: AuthRequest, res) => {
+  // What samples cost is for those who see costs, as on the sample itself.
+  if (!seesCosts(req)) throw new AppError(COSTS_HIDDEN, 403, 'FORBIDDEN')
+  const { q } = listQuery.parse(req.query)
+  res.json({ success: true, data: await prisma.$transaction((tx) => costSheetList(tx, q), T) })
 })
 router.get('/holdings', async (req, res) => {
   const { q, leftovers } = listQuery.extend({ leftovers: z.enum(['true', 'false']).optional() }).parse(req.query)

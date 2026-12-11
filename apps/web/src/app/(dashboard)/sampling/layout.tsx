@@ -2,7 +2,13 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { activeSamplingTab, isSamplePage, samplingSectionOf } from '@/components/layout/samplingSections'
+import { can } from '@/lib/api'
+import {
+  activeSamplingTab,
+  COST_SHEETS_HREF,
+  isSamplePage,
+  samplingSectionOf,
+} from '@/components/layout/samplingSections'
 
 /**
  * The tabs across the top of a sampling screen: the other screens of the same
@@ -15,12 +21,15 @@ export default function SamplingLayout({ children }: { children: React.ReactNode
     return <div className="glass-card p-5">Sampling is not switched on here.</div>
   const section = samplingSectionOf(pathname)
   const active = section && activeSamplingTab(pathname, section)
+  // What samples cost is for those who see costs, as on the sample itself.
+  const seesCosts = can('sampling', 'approve') || can('accounts', 'view')
+  const tabs = (section?.tabs ?? []).filter((t) => t.href !== COST_SHEETS_HREF || seesCosts)
 
   return (
     <>
-      {section && section.tabs.length > 1 && !isSamplePage(pathname) && (
+      {section && tabs.length > 1 && !isSamplePage(pathname) && (
         <nav className="-mt-1 mb-4 flex gap-1 overflow-x-auto border-b border-border" aria-label={section.label}>
-          {section.tabs.map((t) => {
+          {tabs.map((t) => {
             const on = t.href === active
             return (
               <Link

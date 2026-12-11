@@ -292,6 +292,25 @@ async function main() {
   })
   await act('DISPATCH', send([W(M, 2), W(L, 1)], { awb: 'AWB-3', returnable: true, expectedBack: today, declaredValue: 1500 }))
   const second = doc.rounds[0].dispatches[2]
+  // The Buyer & Handover tabs (11 Dec 2026), across all samples, by the page's own rules.
+  const dispatchRows = async () =>
+    (await call('GET', `/sampling/dispatches?q=${encodeURIComponent(doc.number)}`)).body.data.filter((d) => d.requestNumber === doc.number)
+  const decisionRows = async () =>
+    (await call('GET', `/sampling/decisions?q=${encodeURIComponent(doc.number)}`)).body.data.filter((d) => d.number === doc.number)
+  const challans = await dispatchRows()
+  const awaiting = await decisionRows()
+  check('Delivery Challans lists every challan of the sample, cancelled ones as records', () => {
+    const live = challans.find((d) => d.id === second.id)
+    assert.equal(live.number, second.number)
+    assert.equal(live.revision, 1)
+    assert.deepEqual([live.colours, live.pieces, live.cancelled], [['White'], 3, false])
+    assert.equal(live.awb, 'AWB-3')
+    assert.equal(challans.filter((d) => d.cancelled).length, 2)
+  })
+  check('Buyer Decisions shows what waits for the buyer, and what we dropped', () => {
+    const byColour = Object.fromEntries(awaiting.map((d) => [d.colour, [d.status, d.sentPieces]]))
+    assert.deepEqual(byColour, { White: ['AWAITING', 3], Black: ['DROPPED', 0] })
+  })
 
   // ── The buyer's word, colour by colour ──────────────────────────────────────
   const onFailed = await act('DECIDE', decide([{ colour: 'Blue', result: 'APPROVED', conditions: '' }]), 409)
@@ -315,6 +334,13 @@ async function main() {
     assert.equal(doc.rounds[0].decision.result, 'CHANGES_REQUIRED')
     assert.equal(doc.events[0].action, 'DECIDE')
     assert.deepEqual(doc.events[0].detail.data.colours, [{ colour: 'White', result: 'APPROVED', conditions: '' }])
+  })
+  const decided = await decisionRows()
+  check('Buyer Decisions shows the buyer’s word once recorded, with who and when', () => {
+    const white = decided.find((d) => d.colour === 'White')
+    assert.equal(white.status, 'APPROVED')
+    assert.equal(white.buyerName, 'Example buyer')
+    assert.ok(white.decidedAt)
   })
 
   // ── Viewers and the printed challan ─────────────────────────────────────────

@@ -1,14 +1,19 @@
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
 import {
   closeOutSettled,
+  colourOutcomes,
   floorStanding,
+  handoverReady,
   jobOutstanding,
+  qtyCells,
   type FloorStanding,
+  type SampleCostSheet,
   type SampleNeed,
   type SampleSpecification,
 } from '@ld-erp/shared'
 import { requestPools } from './samplePool.service'
 import { sampleNeeds } from './sampleSourcing.service'
+import { handoverStanding } from './sampleHandover.service'
 
 type Tx = Prisma.TransactionClient
 
@@ -301,6 +306,326 @@ export async function jobWorkList(tx: Tx, q = ''): Promise<JobWorkRow[]> {
       back: sum('back'),
       out,
       status: j.cancelledAt ? 'CANCELLED' : out > 0 ? 'OPEN' : 'CLOSED',
+    }
+  })
+}
+
+// ── Buyer & Handover tabs ─────────────────────────────────────────────────────
+
+/** What colourOutcomes and handoverReady read of a round, as the sample page loads it. */
+const reviewRound = {
+  revision: true,
+  state: true,
+  specification: true,
+  qc: true,
+  submission: true,
+  decision: true,
+  handover: true,
+  dispatches: { select: { cells: true, cancelledAt: true } },
+  stages: {
+    orderBy: { sequence: 'asc' as const },
+    select: {
+      id: true,
+      sequence: true,
+      name: true,
+      execution: true,
+      departmentId: true,
+      wholeStep: true,
+      doneQty: true,
+      rejectedQty: true,
+      completedAt: true,
+    },
+  },
+  works: { select: { id: true, stageId: true, cells: true, undoneAt: true } },
+  transfers: {
+    select: { id: true, fromStageId: true, toStageId: true, cells: true, receivedCells: true, undoneAt: true },
+  },
+  jobWorks: {
+    select: { id: true, stageId: true, cells: true, cancelledAt: true, returns: { select: { id: true, cells: true, undoneAt: true } } },
+  },
+} satisfies Prisma.SampleRoundSelect
+type ReviewRow = Prisma.SampleRoundGetPayload<{ select: typeof reviewRound }>
+/** A round as the shared review rules read it. */
+const asReview = (r: ReviewRow) => ({
+  ...r,
+  specification: r.specification as unknown as Pick<SampleSpecification, 'colours' | 'measurements'>,
+})
+
+/** One sample delivery challan (the SDC series). */
+export interface DispatchRow {
+  id: string
+  number: string
+  sentOn: Date
+  recipient: string
+  mode: string
+  courier: string | null
+  awb: string | null
+  requestId: string
+  requestNumber: string
+  title: string
+  buyer: string | null
+  revision: number
+  colours: string[]
+  pieces: number
+  cancelled: boolean
+  requestCancelled: boolean
+}
+
+/**
+ * Delivery Challans: every challan that sent samples to the buyer, newest
+ * first, found by its own number, courier or airway bill, or its request's.
+ * Cancelled challans and cancelled requests' challans stay: they are records.
+ */
+export async function dispatchList(tx: Tx, q = ''): Promise<DispatchRow[]> {
+  const term = q.trim()
+  const like = { contains: term, mode: 'insensitive' as const }
+  const rows = await tx.sampleDispatch.findMany({
+    where: {
+      round: { request: { deletedAt: null } },
+      ...(term
+        ? {
+            OR: [
+              { number: like },
+              { courier: like },
+              { awb: like },
+              { recipient: like },
+              { round: { request: requestSearch(term) } },
+            ],
+          }
+        : {}),
+    },
+    select: {
+      id: true,
+      number: true,
+      sentOn: true,
+      recipient: true,
+      mode: true,
+      courier: true,
+      awb: true,
+      cells: true,
+      cancelledAt: true,
+      round: {
+        select: {
+          revision: true,
+          request: { select: { id: true, number: true, title: true, cancelledAt: true, customer: { select: { name: true } } } },
+        },
+      },
+    },
+    orderBy: [{ sentOn: 'desc' }, { number: 'desc' }],
+  })
+  return rows.map((d): DispatchRow => {
+    const cells = qtyCells(d.cells)
+    return {
+      id: d.id,
+      number: d.number,
+      sentOn: d.sentOn,
+      recipient: d.recipient,
+      mode: d.mode,
+      courier: d.courier,
+      awb: d.awb,
+      requestId: d.round.request.id,
+      requestNumber: d.round.request.number,
+      title: d.round.request.title,
+      buyer: d.round.request.customer?.name ?? null,
+      revision: d.round.revision,
+      colours: [...new Set(cells.map((c) => c.colour))],
+      pieces: cells.reduce((t, c) => t + c.qty, 0),
+      cancelled: !!d.cancelledAt,
+      requestCancelled: !!d.round.request.cancelledAt,
+    }
+  })
+}
+
+/** One colour of one round, sent to the buyer or decided. */
+export interface DecisionRow {
+  requestId: string
+  number: string
+  title: string
+  buyer: string | null
+  revision: number
+  colour: string
+  sentPieces: number
+  /** The buyer's word (APPROVED, CHANGES_REQUIRED, REJECTED), DROPPED by us, or AWAITING. */
+  status: string
+  decidedAt: string | Date | null
+  buyerName: string | null
+  conditions: string | null
+}
+
+/**
+ * Buyer Decisions: every colour of every round that went to the buyer or was
+ * decided, by colourOutcomes as the sample page reads it. Awaiting first, then
+ * the newest decisions. Open requests only.
+ */
+export async function decisionList(tx: Tx, q = ''): Promise<DecisionRow[]> {
+  const requests = await tx.sampleRequest.findMany({
+    where: {
+      deletedAt: null,
+      cancelledAt: null,
+      rounds: { some: { OR: [{ dispatches: { some: {} } }, { submission: { not: Prisma.AnyNull } }, { decision: { not: Prisma.AnyNull } }] } },
+      ...requestSearch(q.trim()),
+    },
+    select: {
+      id: true,
+      number: true,
+      title: true,
+      customer: { select: { name: true } },
+      rounds: { orderBy: { revision: 'desc' }, select: reviewRound },
+    },
+    orderBy: { number: 'asc' },
+  })
+  const rows = requests.flatMap((r) =>
+    r.rounds.flatMap((round) =>
+      colourOutcomes(asReview(round))
+        .filter((o) => o.sent.length > 0 || o.decision)
+        .map(
+          (o): DecisionRow => ({
+            requestId: r.id,
+            number: r.number,
+            title: r.title,
+            buyer: r.customer?.name ?? null,
+            revision: round.revision,
+            colour: o.colour,
+            sentPieces: o.sent.reduce((t, c) => t + c.qty, 0),
+            status: o.decision?.result ?? 'AWAITING',
+            decidedAt: o.decision?.at ?? null,
+            buyerName: o.decision?.buyerName || null,
+            conditions: o.decision?.conditions || null,
+          })
+        )
+    )
+  )
+  const when = (d: DecisionRow) => (d.decidedAt ? new Date(d.decidedAt).getTime() : 0)
+  return rows.sort((a, b) =>
+    a.status === 'AWAITING' && b.status !== 'AWAITING'
+      ? -1
+      : b.status === 'AWAITING' && a.status !== 'AWAITING'
+        ? 1
+        : when(b) - when(a)
+  )
+}
+
+/** A request ready to hand over, or with its handover prepared or accepted. */
+export interface HandoverRow {
+  requestId: string
+  number: string
+  title: string
+  buyer: string | null
+  /** The colours approved, which a handover BOM may be for. */
+  approved: string[]
+  handover: ReturnType<typeof handoverStanding>
+  status: 'TO_PREPARE' | 'PREPARED' | 'ACCEPTED'
+}
+
+/**
+ * Handover: requests ready by the page's own rule (handoverReady: every colour
+ * ended and one approved, in whichever round), or already handed over. Open
+ * requests only; narrowed in the database to those with an approved round or
+ * a handover, then the rule decides.
+ */
+export async function handoverList(tx: Tx, q = ''): Promise<HandoverRow[]> {
+  const requests = await tx.sampleRequest.findMany({
+    where: {
+      deletedAt: null,
+      cancelledAt: null,
+      rounds: { some: { OR: [{ state: 'APPROVED' }, { handover: { not: Prisma.AnyNull } }] } },
+      ...requestSearch(q.trim()),
+    },
+    select: {
+      id: true,
+      number: true,
+      title: true,
+      customer: { select: { name: true } },
+      rounds: { orderBy: { revision: 'desc' }, select: reviewRound },
+    },
+    orderBy: { number: 'asc' },
+  })
+  return requests.flatMap((r): HandoverRow[] => {
+    const ready = handoverReady(r.rounds.map(asReview))
+    const handover = handoverStanding(r.rounds.find((x) => x.handover)?.handover ?? null)
+    if (!ready.ready && !handover) return []
+    return [
+      {
+        requestId: r.id,
+        number: r.number,
+        title: r.title,
+        buyer: r.customer?.name ?? null,
+        approved: ready.approved,
+        handover,
+        status: handover?.acceptedAt ? 'ACCEPTED' : handover ? 'PREPARED' : 'TO_PREPARE',
+      },
+    ]
+  })
+}
+
+/** A request's cost sheet: provisional, or the figures it was finalised at. */
+export interface CostSheetRow {
+  requestId: string
+  number: string
+  title: string
+  buyer: string | null
+  state: string
+  cancelled: boolean
+  finalised: {
+    at: Date
+    by: string | null
+    material: number
+    labour: number
+    misc: number
+    total: number
+    pieces: number
+    perPiece: number | null
+  } | null
+}
+
+/**
+ * Cost Sheets: every request past its first release, finalised ones with the
+ * figures they stand at, the rest provisional (worked out on the sample page).
+ * Cancelled requests stay: their costs are still finalised as they stopped.
+ * For those who see costs only; the route checks that.
+ */
+export async function costSheetList(tx: Tx, q = ''): Promise<CostSheetRow[]> {
+  const requests = await tx.sampleRequest.findMany({
+    where: {
+      deletedAt: null,
+      rounds: { some: { releasedAt: { not: null } } },
+      ...requestSearch(q.trim()),
+    },
+    select: {
+      id: true,
+      number: true,
+      title: true,
+      state: true,
+      cancelledAt: true,
+      costSheet: true,
+      costFinalisedAt: true,
+      costFinalisedBy: true,
+      customer: { select: { name: true } },
+    },
+    orderBy: { number: 'desc' },
+  })
+  return requests.map((r): CostSheetRow => {
+    const s = r.costFinalisedAt ? (r.costSheet as unknown as SampleCostSheet | null) : null
+    return {
+      requestId: r.id,
+      number: r.number,
+      title: r.title,
+      buyer: r.customer?.name ?? null,
+      state: r.cancelledAt ? 'CANCELLED' : r.state,
+      cancelled: !!r.cancelledAt,
+      finalised:
+        r.costFinalisedAt && s
+          ? {
+              at: r.costFinalisedAt,
+              by: r.costFinalisedBy,
+              material: s.material,
+              labour: s.labour,
+              misc: s.misc,
+              total: s.total,
+              pieces: s.pieces,
+              perPiece: s.perPiece,
+            }
+          : null,
     }
   })
 }

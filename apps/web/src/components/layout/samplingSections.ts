@@ -46,15 +46,19 @@ export const SAMPLING_SECTIONS: SamplingSection[] = [
   },
   {
     label: 'Buyer & Handover',
-    planned: true,
     tabs: [
-      { label: 'Cost Sheets', href: '/sampling/costs' },
+      // Delivery Challans first: the menu opens a section's first tab, and Cost
+      // Sheets is only for those who see costs (COST_SHEETS_HREF below).
       { label: 'Delivery Challans', href: '/sampling/dispatches' },
       { label: 'Buyer Decisions', href: '/sampling/decisions' },
+      { label: 'Cost Sheets', href: '/sampling/costs' },
       { label: 'Handover', href: '/sampling/handover' },
     ],
   },
 ]
+
+/** The tab shown only to those who see what samples cost (sampling approve, or accounts view). */
+export const COST_SHEETS_HREF = '/sampling/costs'
 
 /** The section a page belongs to, if any. */
 export const samplingSectionOf = (pathname: string) =>

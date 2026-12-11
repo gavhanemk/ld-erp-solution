@@ -223,6 +223,17 @@ async function main() {
   // can still be finalised now, before sending: the leftover is simply not counted.
   await act('FINALISE_COST', { notes: 'Before sending' })
   const earlyFinal = (await call('GET', `/sampling/${doc.id}/cost`)).body.data.finalised
+  // The Cost Sheets tab (11 Dec 2026): the finalised figures, for those who see costs only.
+  const costRow = (await call('GET', `/sampling/cost-sheets?q=${encodeURIComponent(doc.number)}`)).body.data.find(
+    (c) => c.requestId === doc.id
+  )
+  const costsHidden = await call('GET', `/sampling/cost-sheets?q=${encodeURIComponent(doc.number)}`, undefined, 'sampling:view,sampling:edit')
+  check('Cost Sheets lists a finalised sheet with its total, and only to those who see costs', () => {
+    assert.ok(costRow.finalised.at)
+    assert.equal(costRow.finalised.total, earlyFinal.sheet.total)
+    assert.equal(costRow.finalised.perPiece, earlyFinal.sheet.perPiece)
+    assert.equal(costsHidden.status, 403)
+  })
   const usedWhileFinal = await act(
     'CLOSE_MATERIAL',
     { itemId: 'sample-fabric', warehouseId: SAMPLE_STORE, qty: 1, kind: 'USED', reason: 'Into the sample' },

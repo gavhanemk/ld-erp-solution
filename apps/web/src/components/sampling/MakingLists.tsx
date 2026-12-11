@@ -201,7 +201,7 @@ export function JobWorkList() {
             return (
               <span className="inline-flex items-center gap-1.5">
                 <span className={JOB_STATUS[j.status].badge}>{JOB_STATUS[j.status].label}</span>
-                {j.requestCancelled && <span className="badge-danger">Request cancelled</span>}
+                {j.requestCancelled && j.status !== 'CANCELLED' && <span className="badge-danger">Request cancelled</span>}
               </span>
             )
           default:

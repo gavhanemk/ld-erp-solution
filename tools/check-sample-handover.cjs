@@ -225,6 +225,15 @@ async function main() {
   await act('MATERIAL', { materialId: fabric.id, kind: 'WASTE', qty: 0.5, reason: 'Cutting waste' })
   await act('MATERIAL', { materialId: button.id, kind: 'USE', qty: 6, reason: 'Sewn on' })
   const both = { boms: [{ colour: 'White', bomId: null }, { colour: 'Navy', bomId: null }], routingId: null, notes: 'Pattern v1 approved' }
+  // The Handover tab (11 Dec 2026): ready by the page's own rule, then prepared, then accepted.
+  const handoverRow = async () =>
+    (await call('GET', `/sampling/handovers?q=${encodeURIComponent(doc.number)}`)).body.data.find((h) => h.requestId === doc.id)
+  const toPrepare = await handoverRow()
+  check('Handover lists a request the buyer approved, still to prepare', () => {
+    assert.equal(toPrepare.status, 'TO_PREPARE')
+    assert.deepEqual(toPrepare.approved.sort(), ['Navy', 'White'])
+    assert.equal(toPrepare.handover, null)
+  })
   const costFirst = await act('HANDOVER', both, 409)
   await act('FINALISE_COST', { notes: 'Sent with the samples' })
   // Another style's BOM is not this one's.
@@ -232,6 +241,12 @@ async function main() {
   const notApprover = await act('HANDOVER', both, 403, 'sampling:view,sampling:edit')
   const ordersBefore = await db.manufacturingOrder.count()
   const handed = await act('HANDOVER', both)
+  const prepared = await handoverRow()
+  check('once prepared, Handover shows who prepared it, waiting for production', () => {
+    assert.equal(prepared.status, 'PREPARED')
+    assert.ok(prepared.handover.preparedAt)
+    assert.ok(!prepared.handover.acceptedAt)
+  })
   check('handover waits for the costs, takes only this style’s BOMs, and needs sampling approval', () => {
     assert.equal(costFirst.body.code, 'COST_NOT_FINAL')
     assert.equal(otherBom.body.code, 'HANDOVER_BOM')
@@ -328,6 +343,11 @@ async function main() {
   doc = (await call('GET', `/sampling/${doc.id}`)).body.data
   const notProduction = await act('ACCEPT_HANDOVER', {}, 403, 'sampling:view,sampling:edit')
   await act('ACCEPT_HANDOVER')
+  const accepted = await handoverRow()
+  check('accepted by production, Handover says so', () => {
+    assert.equal(accepted.status, 'ACCEPTED')
+    assert.ok(accepted.handover.acceptedAt)
+  })
   const again = await act('HANDOVER', both, 409)
   const newRound = await act('NEW_ROUND', 'Another milestone after handover', 409)
   const ordersAfter = await db.manufacturingOrder.count()
