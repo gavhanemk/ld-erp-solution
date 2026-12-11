@@ -16,7 +16,8 @@ import {
   Search,
   Trash2,
 } from 'lucide-react'
-import { api, ApiError, masterResource, type Paginated } from '@/lib/api'
+import { api, ApiError, currentUser, masterResource, type Paginated } from '@/lib/api'
+import { isAdminRole } from '@/lib/access'
 import { neverSentDraft, PurchaseOrderDialog, type PurchaseOrder } from '@/components/purchase/PurchaseOrderDialog'
 import { PurchaseBillDialog } from '@/components/purchase/PurchaseBillDialog'
 import { DeleteOrderDialog } from '@/components/purchase/DeleteOrderDialog'
@@ -67,6 +68,8 @@ export default function ServiceOrdersPage() {
 
   const [rows, setRows] = useState<PurchaseOrder[]>([])
   const [total, setTotal] = useState(0)
+  // The totals line under the list: every order the search and filters match (owner, 11 Dec 2026, as on Purchase Orders).
+  const [summary, setSummary] = useState<{ orders: number; cancelled: number; amount: number } | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
@@ -121,6 +124,7 @@ export default function ServiceOrdersPage() {
       const res = await api.get<Paginated<PurchaseOrder>>(query(page, rowsPerPage))
       setRows(res.data)
       setTotal(res.pagination.total)
+      setSummary((res as { summary?: { orders: number; cancelled: number; amount: number } }).summary ?? null)
     } catch (err) {
       setError(
         err instanceof ApiError
@@ -198,7 +202,7 @@ export default function ServiceOrdersPage() {
     const items: RowAction[] = [
       {
         key: 'print',
-        label: 'Print order',
+        label: 'View / Print order',
         icon: <Printer size={15} />,
         href: `/print/purchase-order/${po.id}`,
         newTab: true,
@@ -213,6 +217,8 @@ export default function ServiceOrdersPage() {
       })
     }
     // Correctable until a bill is booked against it; the server refuses after.
+    // Billed, it still shows, greyed, saying what to do first (owner, 11 Dec 2026).
+    const billedHint = 'Billed — cancel its bill on Expenses first'
     if (po.status === 'DRAFT' || po.status === 'SENT') {
       items.push({
         key: 'edit',
@@ -220,6 +226,11 @@ export default function ServiceOrdersPage() {
         icon: <Pencil size={15} />,
         onClick: () => setDialog({ open: true, record: po }),
       })
+    } else if (po.status === 'PARTIALLY_RECEIVED' || po.status === 'COMPLETED') {
+      items.push({ key: 'edit', label: 'Edit order', icon: <Pencil size={15} />, disabled: true, hint: billedHint })
+    }
+    if (po.status === 'COMPLETED') {
+      items.push({ key: 'cancel', label: 'Cancel order', icon: <Ban size={15} />, disabled: true, hint: billedHint })
     }
     if (po.status !== 'CANCELLED' && po.status !== 'COMPLETED') {
       items.push({
@@ -233,9 +244,10 @@ export default function ServiceOrdersPage() {
         },
       })
     }
-    // Only a draft never sent can be deleted — to the recycle bin or for good,
-    // the same as a purchase order, whose number series it shares (27 Nov 2026).
-    if (neverSentDraft(po)) {
+    // A draft never sent can be deleted — to the recycle bin or for good, the
+    // same as a purchase order, whose number series it shares (27 Nov 2026);
+    // once cancelled, an admin may delete it too, as on Purchase Orders.
+    if (neverSentDraft(po) || (po.status === 'CANCELLED' && isAdminRole(currentUser()?.role))) {
       items.push({
         key: 'delete',
         label: 'Delete order',
@@ -422,19 +434,22 @@ export default function ServiceOrdersPage() {
             </div>
 
             <div className="list-rows w-full">
-              <table className="data-table w-full">
+              {/* As on Purchase Orders (owner, 11 Dec 2026): PO No first, Supplier Name,
+                  PO Date, Reference, the figures before Status, a totals line, and the
+                  last column pinned at the right edge. */}
+              <table className="data-table pin-end w-full">
                 <thead>
                   <tr className="bg-secondary">
                     <th style={{ width: 30 }} />
-                    <th>Date</th>
-                    <th>Order No.</th>
+                    <th>PO No</th>
+                    <th>Supplier Name</th>
+                    <th>PO Date</th>
                     <th className="col-wide">Reference</th>
-                    <th>Supplier</th>
-                    <th>Status</th>
-                    <th style={{ textAlign: 'right' }}>Amount</th>
+                    <th style={{ textAlign: 'right' }}>Total Amount</th>
                     <th className="col-roomy" style={{ textAlign: 'right' }}>
-                      Left to bill
+                      Left to Bill
                     </th>
+                    <th>Status</th>
                     <th />
                   </tr>
                 </thead>
@@ -457,7 +472,6 @@ export default function ServiceOrdersPage() {
                               {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                             </button>
                           </td>
-                          <td className="whitespace-nowrap text-xs">{formatDate(po.poDate)}</td>
                           <td className="whitespace-nowrap font-mono text-xs">
                             <Link
                               href={`/print/purchase-order/${po.id}`}
@@ -467,20 +481,24 @@ export default function ServiceOrdersPage() {
                               {po.poNumber}
                             </Link>
                           </td>
-                          <td className="col-wide text-xs">
-                            {po.reference || <span className="text-muted-foreground">—</span>}
-                          </td>
                           <td>
                             <div className="text-foreground max-w-[15rem] truncate font-medium">{po.supplier?.name}</div>
+                            {po.supplier?.gstin && (
+                              <div className="text-muted-foreground font-mono text-[10.5px]">{po.supplier.gstin}</div>
+                            )}
                           </td>
-                          <td>
-                            <span className={s.cls}>{s.label}</span>
+                          <td className="whitespace-nowrap text-xs">{formatDate(po.poDate)}</td>
+                          <td className="col-wide text-xs">
+                            {po.reference || <span className="text-muted-foreground">—</span>}
                           </td>
                           <td className="whitespace-nowrap text-right font-semibold tabular-nums">
                             ₹{money(po.totalAmount)}
                           </td>
                           <td className="col-roomy whitespace-nowrap text-right tabular-nums">
                             {billable(po) ? `₹${money(leftToBill(po))}` : <span className="text-muted-foreground">—</span>}
+                          </td>
+                          <td>
+                            <span className={s.cls}>{s.label}</span>
                           </td>
                           <td className="whitespace-nowrap text-right">
                             <div className="flex items-center justify-end gap-1.5">
@@ -549,6 +567,21 @@ export default function ServiceOrdersPage() {
                     )
                   })}
                 </tbody>
+                {/* The totals line (as on Purchase Orders): every order the search and filters match. */}
+                {summary && (
+                  <tfoot>
+                    <tr className="bg-secondary/70 text-foreground font-semibold">
+                      <td colSpan={5} className="whitespace-nowrap px-3 py-2.5">
+                        Total · {summary.orders.toLocaleString('en-IN')} {summary.orders === 1 ? 'order' : 'orders'}
+                        {summary.cancelled ? <span className="text-muted-foreground font-normal"> · {summary.cancelled} cancelled left out</span> : null}
+                      </td>
+                      <td data-total="amount" className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                        ₹{money(summary.amount)}
+                      </td>
+                      <td colSpan={3} />
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           </div>
