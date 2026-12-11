@@ -654,16 +654,22 @@ export function dueWhere(due: 'late' | 'week', now = new Date()): Prisma.SampleR
 
 /** The Sampling dashboard's figures, each counted by the list it opens. */
 export async function sampleDashboard(tx: Tx, now = new Date()) {
-  const [late, dueThisWeek, byState, floor, qcDue, handovers, needs, leftovers] = await Promise.all([
+  const [late, dueThisWeek, floor, qcDue, handovers, needs, leftovers] = await Promise.all([
     tx.sampleRequest.count({ where: { deletedAt: null, ...dueWhere('late', now) } }),
     tx.sampleRequest.count({ where: { deletedAt: null, ...dueWhere('week', now) } }),
-    tx.sampleRequest.groupBy({ by: ['state'], where: { deletedAt: null, cancelledAt: null }, _count: { _all: true } }),
     floorRounds(tx, {}),
     floorRounds(tx, { qc: true }),
     handoverList(tx, ''),
     materialNeeds(tx, ''),
     sampleHoldings(tx, { leftovers: true }),
   ])
+  // Open requests: one accepted into production is finished, so it is not counted.
+  const finished = handovers.filter((h) => h.status === 'ACCEPTED').map((h) => h.requestId)
+  const byState = await tx.sampleRequest.groupBy({
+    by: ['state'],
+    where: { deletedAt: null, cancelledAt: null, id: { notIn: finished } },
+    _count: { _all: true },
+  })
   const count = (...states: string[]) =>
     byState.filter((s) => states.includes(s.state)).reduce((t, s) => t + s._count._all, 0)
   return {

@@ -342,7 +342,15 @@ async function main() {
   expect(await call('PATCH', `/masters/bom/${navy.id}/approve`), 200)
   doc = (await call('GET', `/sampling/${doc.id}`)).body.data
   const notProduction = await act('ACCEPT_HANDOVER', {}, 403, 'sampling:view,sampling:edit')
+  // The dashboard's "Open requests by stage": an accepted request is finished, not open.
+  const approvedOnBoard = async () =>
+    (await call('GET', '/sampling/dashboard')).body.data.stages.find((s) => s.key === 'approved').count
+  const openBefore = await approvedOnBoard()
   await act('ACCEPT_HANDOVER')
+  const openAfter = await approvedOnBoard()
+  check('once accepted into production, the request leaves the open requests on the dashboard', () => {
+    assert.equal(openAfter, openBefore - 1)
+  })
   const accepted = await handoverRow()
   check('accepted by production, Handover says so', () => {
     assert.equal(accepted.status, 'ACCEPTED')
