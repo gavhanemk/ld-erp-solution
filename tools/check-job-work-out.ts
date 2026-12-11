@@ -1180,6 +1180,57 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const [x, y] = await Promise.all([receive([{ orderLineId: ol4, receivedQty: 3, warehouseId: store }]), receive([{ orderLineId: ol4, receivedQty: 3, warehouseId: store }])])
   check('E27: two receipts at once for the last 3: one goes, the other is refused', [x.status, y.status].sort().join() === '201,400', [x.status, x.body?.code, y.status, y.body?.code])
 
+  // ── Oldest first stays inside one owner and one order (R20) ──
+  // The same item out with Unit A three ways, the customer's and another order's sent first:
+  // a receipt for our order settles only our order's challan.
+  console.log('\nOldest first stays inside one owner and one order (R20)')
+  const own = await makeJobWorkMo(call)
+  const theirs = { ownership: 'CUSTOMER_OWNED', ownerCustomerId: own.customer.id }
+  const units = (await call('GET', '/masters/uoms?limit=100&active=true')).body?.data ?? []
+  const box = units.find((u: any) => /box|packet|bundle/i.test(u.name ?? ''))
+  const cg = await call('POST', '/inventory/customer-grn', {
+    customerId: own.customer.id,
+    warehouseId: store,
+    challanNumber: `ZZ-CG-${Date.now().toString().slice(-6)}`,
+    notes: 'ZZTEST customer panels for the Phase 3 checks',
+    action: 'SUBMIT',
+    lines: [{ itemId: panel, challanQty: 4, receivedQty: 4, declaredUnitValue: 38, packUomId: box?.id, rolls: [{ meters: 4 }] }],
+  })
+  const cgQc = cg.body?.data?.id ? await call('POST', `/inventory/customer-grn/${cg.body.data.id}/inspect`, { lines: (cg.body.data.lines ?? []).map((l: any) => ({ lineId: l.id, rejectedQty: 0 })), inspectionNotes: 'ZZTEST', approve: true }) : cg
+  check(`${own.customer.name}'s 4 front panels come in (Job Work In)`, cgQc.status === 200 && cgQc.body?.data?.status === 'POSTED', [cg.status, cg.body?.message, cgQc.status, cgQc.body?.message])
+  const oTheirs = await order({ operationId: wash.id, moId: own.mo.id, lines: [{ inputItemId: panel, plannedQty: 4, ...theirs }] })
+  const sentTheirs = await call('POST', JW, { jobWorkerId: A.supplier.id, orderId: oTheirs.id, fromWarehouseId: store, lines: [{ itemId: panel, qty: 4, ...theirs }] })
+  check("…and go out to Unit A on the customer's order", sentTheirs.status === 201, [sentTheirs.status, sentTheirs.body?.message])
+  const cTheirs = sentTheirs.body?.data as { id: string; challanNumber: string; lines: Array<{ id: string }> }
+  const oOther = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 3 }] })
+  const cOther = await send(oOther.id, panel, 3)
+  const oMine = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 3 }] })
+  const cMine = await send(oMine.id, panel, 3)
+  const [olTheirs, olOther, olMine] = [oTheirs.lines[0].id, oOther.lines[0].id, oMine.lines[0].id]
+  if (cTheirs?.lines?.length) {
+    const onTheirs = await receive([{ orderLineId: olMine, challanLineId: cTheirs.lines[0].id, receivedQty: 1, warehouseId: store }])
+    check("a receipt for our order cannot settle the customer's challan, even when named", onTheirs.status === 400 && onTheirs.body?.code === 'NOT_ON_ORDER', [onTheirs.status, onTheirs.body?.code])
+  }
+  const onOther = await receive([{ orderLineId: olMine, challanLineId: cOther.lines[0].id, receivedQty: 1, warehouseId: store }])
+  check("…nor another order's challan", onOther.status === 400 && onOther.body?.code === 'NOT_ON_ORDER', [onOther.status, onOther.body?.code])
+  const spill = await receive([{ orderLineId: olMine, receivedQty: 5, warehouseId: store }])
+  check('5 back on our order of 3 is refused, not spread onto the older challans of others', spill.status === 400 && spill.body?.code === 'OVER_RETURN', [spill.status, spill.body?.code])
+  const mine = await receive([{ orderLineId: olMine, receivedQty: 3, warehouseId: store }])
+  check(
+    'oldest first: 3 back on our order settle our own challan, though the other two went first',
+    mine.status === 201 && mine.body?.data?.receipts?.length === 1 && mine.body.data.receipts[0].challanNumber === cMine.challanNumber,
+    [mine.status, mine.body?.message, mine.body?.data?.receipts],
+  )
+  check("…and the customer's 4 and the other order's 3 are still out", (await pendingOf(olTheirs))?.pending === 4 && (await pendingOf(olOther))?.pending === 3, {
+    theirs: (await pendingOf(olTheirs))?.pending,
+    other: (await pendingOf(olOther))?.pending,
+  })
+  // Tidy: the other two come back, the customer's as theirs.
+  await receive([{ orderLineId: olOther, receivedQty: 3, warehouseId: store }])
+  const theirsBack = await receive([{ orderLineId: olTheirs, receivedQty: 4, warehouseId: store }])
+  const theirsRow = okay(theirsBack) ? await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: theirsBack.body.data.receipts[0].id, inQty: { gt: 0 } }, select: { ownership: true, ownerCustomerId: true } }) : null
+  check("the customer's 4 come back as the customer's stock", theirsRow?.ownership === 'CUSTOMER_OWNED' && theirsRow?.ownerCustomerId === own.customer.id, [theirsBack.status, theirsBack.body?.message, theirsRow])
+
   // D11 on the old receive-by-challan route.
   const o5 = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 2 }] })
   const c5 = await send(o5.id, panel, 2)
