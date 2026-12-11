@@ -12,6 +12,7 @@ import { formatDate } from '@/lib/utils'
 import { AttachmentsBox, type Attachment } from '@/components/purchase/AttachmentsBox'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { SmartSelect } from '@/components/ui/SmartSelect'
+import { Section } from '@/components/purchase/Section'
 import { Field } from './SampleSpecEditor'
 import { fileCounts, fileScope, filedHere, filesFullText } from './samplingFlow'
 import type { SampleRequest } from './types'
@@ -88,119 +89,116 @@ export function SampleFiles({
     }
   }
   return (
-    <section className="glass-card space-y-4 p-5" aria-labelledby="sample-files-title">
-      <div>
-        <h3 id="sample-files-title" className="flex items-center gap-2 font-semibold">
-          <Paperclip size={16} /> Tech pack & files
-        </h3>
-        <p className="text-muted-foreground mt-1 text-sm">
+    <Section icon={Paperclip} title="Tech pack & files">
+      <div className="space-y-4">
+        <p className="text-muted-foreground text-sm">
           The buyer’s tech pack, patterns, photos and approvals, kept with this request. 50MB a
           file. Click a file name to open it.
         </p>
-      </div>
-      <div role="group" aria-label="Kind of file" className="flex flex-wrap gap-2">
-        {SAMPLE_ATTACHMENT_KINDS.map((k) => (
-          <button
-            key={k}
-            type="button"
-            aria-pressed={kind === k}
-            onClick={() => pick(k)}
-            className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm transition-colors ${kind === k ? 'border-primary/50 bg-primary/10 text-foreground font-medium' : 'border-border text-muted-foreground hover:bg-muted/40'}`}
-          >
-            {SAMPLE_ATTACHMENT_KIND_LABEL[k]}
-            <span className={counts[k] ? 'badge-info' : 'badge-neutral'}>{counts[k]}</span>
-          </button>
-        ))}
-      </div>
-      {open && (
-        <div className="grid gap-3 md:grid-cols-2">
-          <Field
-            label="File against"
-            hint="A tech pack belongs to the whole request. Photos, approvals and dispatch slips usually belong to the round they show."
-          >
-            <SmartSelect
-              className="form-input"
-              value={scope}
-              onChange={(e) => setScope(e.target.value)}
+        <div role="group" aria-label="Kind of file" className="flex flex-wrap gap-2">
+          {SAMPLE_ATTACHMENT_KINDS.map((k) => (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={kind === k}
+              onClick={() => pick(k)}
+              className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm transition-colors ${kind === k ? 'border-primary/50 bg-primary/10 text-foreground font-medium' : 'border-border text-muted-foreground hover:bg-muted/40'}`}
             >
-              <option value="">Whole request</option>
-              {request.rounds.map((r) => (
-                <option key={r.id} value={r.id}>
-                  Round {r.revision} · {r.specification.milestone || 'Milestone not named'} ·{' '}
-                  {SAMPLE_STATE_LABEL[r.state]}
-                </option>
-              ))}
-            </SmartSelect>
-          </Field>
+              {SAMPLE_ATTACHMENT_KIND_LABEL[k]}
+              <span className={counts[k] ? 'badge-info' : 'badge-neutral'}>{counts[k]}</span>
+            </button>
+          ))}
         </div>
-      )}
-      {error && (
-        <p role="alert" className="warn-text text-sm">
-          {error}
-        </p>
-      )}
-      {open && full && <p className="text-muted-foreground text-xs">{full}</p>}
-      <div>
-        <p className="form-label">{label} files</p>
-        <AttachmentsBox
-          basePath="/sampling"
-          linkBasePath="/sampling/attachments"
-          recordId={request.id}
-          files={files}
-          filter={(a) => (a as SampleAttachment).kind === kind}
-          limitFilter={(a) => filedHere(kind, scope)(a as SampleAttachment)}
-          uploadBody={{ kind, roundId: scope || null }}
-          register={async (_, file) => {
-            setError('')
-            const updated = await post('ATTACH', { ...file, kind, roundId: scope || null })
-            return updated.attachments?.find((a) => a.storagePath === file.storagePath)
-          }}
-          remove={(file: Attachment) => {
-            setError('')
-            setRemoving(file as SampleAttachment)
-          }}
-          readOnly={!open}
-          describe={(f) => {
-            const a = f as SampleAttachment
-            return `${fileScope(a, request.rounds)} · ${formatDate(a.createdAt)}${a.uploadedBy ? ` · ${a.uploadedBy.name}` : ''}`
-          }}
-          onBusyChange={onBusyChange}
-          onError={setError}
-          emptyText={
-            open
-              ? kind === 'TECH_PACK'
-                ? 'No tech pack yet. Choose the buyer’s tech pack file, or drag it here.'
-                : `No ${label.toLowerCase()} files yet.`
-              : `No ${label.toLowerCase()} files on this request.`
-          }
-        />
+        {open && (
+          <div className="grid gap-3 md:grid-cols-2">
+            <Field
+              label="File against"
+              hint="A tech pack belongs to the whole request. Photos, approvals and dispatch slips usually belong to the round they show."
+            >
+              <SmartSelect
+                className="form-input"
+                value={scope}
+                onChange={(e) => setScope(e.target.value)}
+              >
+                <option value="">Whole request</option>
+                {request.rounds.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    Round {r.revision} · {r.specification.milestone || 'Milestone not named'} ·{' '}
+                    {SAMPLE_STATE_LABEL[r.state]}
+                  </option>
+                ))}
+              </SmartSelect>
+            </Field>
+          </div>
+        )}
+        {error && (
+          <p role="alert" className="warn-text text-sm">
+            {error}
+          </p>
+        )}
+        {open && full && <p className="text-muted-foreground text-xs">{full}</p>}
+        <div>
+          <p className="form-label">{label} files</p>
+          <AttachmentsBox
+            basePath="/sampling"
+            linkBasePath="/sampling/attachments"
+            recordId={request.id}
+            files={files}
+            filter={(a) => (a as SampleAttachment).kind === kind}
+            limitFilter={(a) => filedHere(kind, scope)(a as SampleAttachment)}
+            uploadBody={{ kind, roundId: scope || null }}
+            register={async (_, file) => {
+              setError('')
+              const updated = await post('ATTACH', { ...file, kind, roundId: scope || null })
+              return updated.attachments?.find((a) => a.storagePath === file.storagePath)
+            }}
+            remove={(file: Attachment) => {
+              setError('')
+              setRemoving(file as SampleAttachment)
+            }}
+            readOnly={!open}
+            describe={(f) => {
+              const a = f as SampleAttachment
+              return `${fileScope(a, request.rounds)} · ${formatDate(a.createdAt)}${a.uploadedBy ? ` · ${a.uploadedBy.name}` : ''}`
+            }}
+            onBusyChange={onBusyChange}
+            onError={setError}
+            emptyText={
+              open
+                ? kind === 'TECH_PACK'
+                  ? 'No tech pack yet. Choose the buyer’s tech pack file, or drag it here.'
+                  : `No ${label.toLowerCase()} files yet.`
+                : `No ${label.toLowerCase()} files on this request.`
+            }
+          />
+        </div>
+        {!open && (
+          <p className="text-muted-foreground text-xs">
+            {closedReason ||
+              'You can open these files. Adding or removing them needs sampling edit permission.'}
+          </p>
+        )}
+        {open && (
+          <p className="text-muted-foreground text-xs">
+            Once a round is released, the files it was released with and the tech pack it followed
+            are kept as the record of what was made; add a newer version beside them instead. A file
+            added after the release can still be removed. Up to 5 of a kind for the whole request,
+            and 5 for each round.
+          </p>
+        )}
+        {removing && (
+          <ReasonDialog
+            title={`Remove ${removing.fileName}?`}
+            description="The file is taken off this request and deleted from storage. The removal and your reason stay in the request’s activity."
+            confirmLabel="Remove file"
+            danger
+            busy={busy}
+            placeholder="e.g. Wrong file, buyer sent a newer version"
+            onCancel={() => setRemoving(null)}
+            onConfirm={(reason) => void detach(reason)}
+          />
+        )}
       </div>
-      {!open && (
-        <p className="text-muted-foreground text-xs">
-          {closedReason ||
-            'You can open these files. Adding or removing them needs sampling edit permission.'}
-        </p>
-      )}
-      {open && (
-        <p className="text-muted-foreground text-xs">
-          Once a round is released, the files it was released with and the tech pack it followed
-          are kept as the record of what was made; add a newer version beside them instead. A file
-          added after the release can still be removed. Up to 5 of a kind for the whole request,
-          and 5 for each round.
-        </p>
-      )}
-      {removing && (
-        <ReasonDialog
-          title={`Remove ${removing.fileName}?`}
-          description="The file is taken off this request and deleted from storage. The removal and your reason stay in the request’s activity."
-          confirmLabel="Remove file"
-          danger
-          busy={busy}
-          placeholder="e.g. Wrong file, buyer sent a newer version"
-          onCancel={() => setRemoving(null)}
-          onConfirm={(reason) => void detach(reason)}
-        />
-      )}
-    </section>
+    </Section>
   )
 }

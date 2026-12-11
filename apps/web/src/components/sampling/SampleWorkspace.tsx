@@ -4,7 +4,11 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  ClipboardList,
+  FileText,
   History,
+  Layers,
+  Pencil,
   Printer,
   LockKeyhole,
   PackageOpen,
@@ -353,62 +357,207 @@ export function SampleWorkspace({
     setMessage(said)
     if (action === 'QC' || action === 'DECIDE' || action === 'DROP_COLOUR') setTab(sampleFlow(updated).section)
   }
+  const madeCount = makingSteps.filter((s) => s.done).length
+  // What the step's second line says: where it stands, in a word or two.
+  const stepNote = (step: (typeof flow.steps)[number]) =>
+    !latest && (step.status === 'Current' || step.status === 'Waiting')
+      ? 'Previous round'
+      : step.status === 'Complete'
+        ? 'Done'
+        : step.status === 'Current'
+          ? step.key === 'Making' && makingSteps.length
+            ? `You are here · ${madeCount}/${makingSteps.length}`
+            : 'You are here'
+          : step.key === 'Making' && makingSteps.length && step.status !== 'Closed'
+            ? `${madeCount}/${makingSteps.length} steps`
+            : step.status
+  const openStep = flow.steps.find((s) => s.key === tab)
+  // Left / right arrows move between the steps, as on any tab bar.
+  const onStepKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+    e.preventDefault()
+    const i = flow.steps.findIndex((s) => s.key === tab)
+    const to =
+      flow.steps[(Math.max(i, 0) + (e.key === 'ArrowRight' ? 1 : flow.steps.length - 1)) % flow.steps.length]
+    setTab(to.key)
+    e.currentTarget.querySelector<HTMLButtonElement>(`[data-step="${to.key}"]`)?.focus()
+  }
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <button
-            className="btn-ghost"
-            disabled={busy || filing}
-            onClick={() => {
-              if (!dirty || window.confirm('Discard the unsaved specification changes?')) back()
-            }}
+      <button
+        className="btn-ghost -mb-1"
+        disabled={busy || filing}
+        onClick={() => {
+          if (!dirty || window.confirm('Discard the unsaved specification changes?')) back()
+        }}
+      >
+        <ArrowLeft size={15} /> Requests
+      </button>
+      {/* The request at a glance: what it is, where it stands, and the round on screen. */}
+      <div className="border-border bg-card flex flex-wrap items-start gap-4 rounded-xl border p-4">
+        <div className="flex min-w-0 flex-1 basis-72 items-start gap-3">
+          <span className="bg-primary/10 border-primary/20 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border">
+            <Layers size={20} className="text-primary" />
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <h1 className="text-foreground text-xl font-semibold">
+                <span className="font-mono">{request.number}</span> · {request.title}
+              </h1>
+              <span className={request.cancelledAt ? 'badge-danger' : stateBadge(round.state)}>
+                {request.cancelledAt ? 'Cancelled' : SAMPLE_STATE_LABEL[round.state]}
+              </span>
+            </div>
+            <p className="text-muted-foreground mt-1 text-sm">
+              {request.customer?.name ?? 'Internal development'} · {request.brand.name} · Owner{' '}
+              {request.owner}
+              {request.requiredAt ? ` · Due ${formatDate(request.requiredAt)}` : ''}
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2 print:hidden">
+              <label className="text-muted-foreground text-xs font-medium" htmlFor="sample-round">
+                Round
+              </label>
+              <SmartSelect
+                id="sample-round"
+                className="form-input h-9 w-auto max-w-full"
+                value={selected}
+                disabled={busy || filing}
+                onChange={(e) => changeRound(e.target.value)}
+                aria-label="Sample round"
+              >
+                {request.rounds.map((r) => (
+                  <option key={r.id} value={r.id} data-sub={colourSummary(r.specification)}>
+                    Round {r.revision} · {r.specification.milestone} · {SAMPLE_STATE_LABEL[r.state]}
+                  </option>
+                ))}
+              </SmartSelect>
+              {!latest && (
+                <span className="warn-text text-xs">
+                  An earlier round: its specification and decisions are kept as they were.
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
+          {edit && !handedOver && (
+            <button
+              type="button"
+              className="btn-secondary h-9"
+              disabled={busy || filing}
+              onClick={() => {
+                setMessage('')
+                if (dirty) {
+                  setError('Save the technical draft first, then edit the request details.')
+                  return
+                }
+                setError('')
+                setEditingRequest(true)
+              }}
+            >
+              <Pencil size={14} /> Edit
+            </button>
+          )}
+          <a
+            className="btn-secondary h-9"
+            href={`/print/sample/${request.id}`}
+            target="_blank"
+            rel="noopener noreferrer"
           >
-            <ArrowLeft size={15} /> Requests
-          </button>
-          <h1 className="page-title">
-            {request.number} · {request.title}
-          </h1>
-          <p className="page-subtitle">
-            {request.customer?.name ?? 'Internal development'} · {request.brand.name} ·{' '}
-            {request.owner}
-            {request.requiredAt ? ` · Due ${formatDate(request.requiredAt)}` : ''}
+            <Printer size={14} /> Print
+          </a>
+        </div>
+      </div>
+      {/* The nine steps of a sample, left to right, each a tab. */}
+      <div className="border-border bg-card rounded-xl border p-2">
+        <div
+          role="tablist"
+          aria-label="Sampling steps"
+          onKeyDown={onStepKey}
+          className="flex gap-1.5 overflow-x-auto"
+        >
+          {flow.steps.map((step, i) => {
+            const open = tab === step.key
+            const here = step.status === 'Current' && latest
+            const done = step.status === 'Complete'
+            return (
+              <button
+                key={step.key}
+                type="button"
+                role="tab"
+                data-step={step.key}
+                aria-selected={open}
+                tabIndex={open ? 0 : -1}
+                disabled={busy || filing}
+                onClick={() => setTab(step.key)}
+                className={`flex min-w-[6.75rem] flex-1 flex-col items-center gap-1 rounded-lg border px-1.5 py-2 text-center transition-colors ${
+                  open
+                    ? 'border-primary bg-primary/5 ring-primary ring-1'
+                    : 'hover:bg-secondary/60 border-transparent'
+                }`}
+              >
+                <span
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                    done
+                      ? 'bg-primary text-primary-foreground'
+                      : here
+                        ? 'border-primary text-primary border-2'
+                        : 'bg-secondary text-muted-foreground'
+                  }`}
+                >
+                  {done ? <Check size={14} /> : i + 1}
+                </span>
+                <span
+                  className={`block w-full truncate text-[13px] font-semibold ${open ? 'text-primary' : 'text-foreground'}`}
+                >
+                  {STEP_LABEL[step.key]}
+                </span>
+                <span
+                  className={`block w-full truncate text-[11px] ${here ? 'text-primary font-medium' : 'text-muted-foreground'}`}
+                >
+                  {stepNote(step)}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+      {/* The one thing to do next, and a way straight to it. */}
+      <div className="border-primary/25 bg-primary/5 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3">
+        <div className="flex min-w-0 flex-1 basis-80 items-start gap-2.5">
+          <ArrowRight size={16} className="text-primary mt-0.5 shrink-0" />
+          <p className="text-sm leading-relaxed">
+            <b className="text-foreground">
+              {!latest
+                ? `Round ${round.revision} is an earlier round.`
+                : request.cancelledAt
+                  ? 'This request is cancelled.'
+                  : round.handover?.acceptedAt
+                    ? `Done: ${flow.title}`
+                    : `Next: ${flow.title}`}
+            </b>{' '}
+            <span className="text-muted-foreground">
+              {!latest
+                ? 'Any material still held for it can be reconciled under Materials.'
+                : flow.description}
+            </span>
           </p>
         </div>
-        <a
-          className="btn-secondary print:hidden"
-          href={`/print/sample/${request.id}`}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Printer size={15} /> Print record
-        </a>
-      </div>
-      <div className="glass-card space-y-2 p-4">
-        <p className="text-muted-foreground text-xs">Sample milestone & revision</p>
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="badge-info">
-            {request.cancelledAt ? 'Cancelled' : SAMPLE_STATE_LABEL[round.state]}
-          </span>
-          <SmartSelect
-            className="form-input w-auto"
-            value={selected}
-            disabled={busy || filing}
-            onChange={(e) => changeRound(e.target.value)}
-            aria-label="Sample round"
-          >
-            {request.rounds.map((r) => (
-              <option key={r.id} value={r.id} data-sub={colourSummary(r.specification)}>
-                Round {r.revision} · {r.specification.milestone} · {SAMPLE_STATE_LABEL[r.state]}
-              </option>
-            ))}
-          </SmartSelect>
-          {!latest && (
-            <span className="text-muted-foreground text-sm">
-              Historical round — specification and decisions are preserved.
-            </span>
+        {latest &&
+          !request.cancelledAt &&
+          (tab !== flow.section || selected !== flow.targetRoundId) && (
+            <button
+              type="button"
+              className="btn-primary h-8 shrink-0 px-3 text-xs"
+              disabled={busy || filing}
+              onClick={() => {
+                if (selected !== flow.targetRoundId) changeRound(flow.targetRoundId)
+                setTab(flow.section)
+              }}
+            >
+              Go to it <ArrowRight size={13} />
+            </button>
           )}
-        </div>
       </div>
       {error && (
         <p role="alert" className="warn-text">
@@ -425,194 +574,108 @@ export function SampleWorkspace({
           {w}
         </p>
       ))}
-      <div className="grid items-start gap-5 xl:grid-cols-[250px_minmax(0,1fr)]">
-        <aside className="glass-card p-3 xl:sticky xl:top-4">
-          <p className="text-muted-foreground px-3 pt-2 text-xs font-semibold uppercase tracking-wider">
-            Round {round.revision} workflow
-          </p>
-          <p className="px-3 pt-2 text-sm font-medium">{round.specification.milestone}</p>
-          <p className="text-muted-foreground px-3 pb-2 text-xs">
-            {colourSummary(round.specification)}
-          </p>
-          <nav aria-label="Sampling stages" className="grid gap-1 sm:grid-cols-2 xl:grid-cols-1">
-            {flow.steps.map((step, i) => (
-              <button
-                key={step.key}
-                disabled={busy || filing}
-                aria-current={tab === step.key ? 'step' : undefined}
-                onClick={() => setTab(step.key)}
-                className={`flex w-full items-start gap-3 rounded-lg border p-3 text-left transition-colors ${tab === step.key ? 'border-primary/40 bg-primary/10' : 'hover:bg-muted/60 border-transparent'}`}
-              >
-                <span
-                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${step.status === 'Complete' ? 'bg-primary/15 text-primary' : tab === step.key ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'}`}
-                >
-                  {step.status === 'Complete' ? <Check size={13} /> : i + 1}
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-sm font-medium">{step.title}</span>
-                  <span className="text-muted-foreground mt-0.5 block text-xs">
-                    {!latest && (step.status === 'Current' || step.status === 'Waiting')
-                      ? 'Previous round'
-                      : step.status}
-                    {step.key === 'Making'
-                      ? ` · ${makingSteps.filter((s) => s.done).length}/${makingSteps.length} steps`
-                      : ''}
-                  </span>
-                  {step.key === 'Making' && (
-                    <span className="border-border mt-2 block space-y-1 border-l pl-2">
-                      {makingSteps.map((stage, j) => (
-                        <span
-                          key={j}
-                          className="text-muted-foreground flex items-center gap-1.5 text-xs"
-                        >
-                          {stage.done ? (
-                            <Check size={11} className="text-primary" />
-                          ) : (
-                            <span className="h-1 w-1 rounded-full bg-current" />
-                          )}
-                          {stage.name || 'New operation'}
-                        </span>
-                      ))}
-                    </span>
-                  )}
-                </span>
-              </button>
-            ))}
-          </nav>
-          <button
-            disabled={busy || filing}
-            className={`border-border mt-3 flex w-full items-center gap-2 border-t px-3 pt-3 text-sm ${tab === 'History' ? 'text-primary' : 'text-muted-foreground'}`}
-            onClick={() => setTab('History')}
-          >
-            <History size={16} /> Activity & request actions
-          </button>
-        </aside>
+      <div>
         <div className="min-w-0 space-y-4">
-          <div className="border-primary/25 bg-primary/5 rounded-xl border p-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="max-w-2xl">
-                <p className="text-primary mb-1 text-xs font-semibold uppercase tracking-wider">
-                  {!latest
-                    ? 'Historical round'
-                    : request.cancelledAt
-                      ? 'Closed request'
-                      : round.handover?.acceptedAt
-                        ? 'Completed'
-                        : 'Next action'}
-                </p>
-                <h2 className="text-lg font-semibold">
-                  {!latest ? `Review round ${round.revision}` : flow.title}
-                </h2>
-                <p className="text-muted-foreground mt-1 text-sm leading-relaxed">
-                  {!latest
-                    ? 'Specifications and decisions are preserved. Any material still held can be reconciled in Material preparation.'
-                    : flow.description}
-                </p>
+          {tab !== 'Brief' && (
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-semibold">{openStep?.title ?? 'Activity & request actions'}</h2>
+                <p className="text-muted-foreground mt-1 text-sm">{openStep?.description}</p>
               </div>
-              {latest &&
-                !request.cancelledAt &&
-                (tab !== flow.section || selected !== flow.targetRoundId) && (
-                  <button
-                    className="btn-primary"
-                    disabled={busy || filing}
-                    onClick={() => {
-                      if (selected !== flow.targetRoundId) changeRound(flow.targetRoundId)
-                      setTab(flow.section)
-                    }}
-                  >
-                    Continue <ArrowRight size={15} />
-                  </button>
-                )}
             </div>
-          </div>
-          <div>
-            <h2 className="text-lg font-semibold">
-              {flow.steps.find((s) => s.key === tab)?.title ?? 'Activity & request actions'}
-            </h2>
-            <p className="text-muted-foreground mt-1 text-sm">
-              {flow.steps.find((s) => s.key === tab)?.description}
-            </p>
-          </div>
+          )}
           <fieldset disabled={busy || filing} className="min-w-0">
             {tab === 'Brief' && (
-              <div className="glass-card space-y-4 p-5">
-                {edit && !handedOver && (
-                  <div>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      disabled={dirty}
-                      onClick={() => {
-                        setError('')
-                        setEditingRequest(true)
-                      }}
-                    >
-                      Edit request details
-                    </button>
-                    {dirty && (
-                      <p className="text-muted-foreground mt-2 text-xs">
-                        Save your technical draft before editing request details.
-                      </p>
-                    )}
-                  </div>
-                )}
-                <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
-                  {[
-                    ['Buyer', request.customer?.name ?? 'Internal development'],
-                    ['Brand', request.brand.name],
-                    ['Sampling owner', request.owner],
-                    [
-                      'Required by',
-                      request.requiredAt ? formatDate(request.requiredAt) : 'Not set',
-                    ],
-                    ['Buyer reference', request.buyerRef || 'Not provided'],
-                    ['Buyer style reference', request.buyerStyleRef || 'Not provided'],
-                    ['Season', request.season || 'Not set'],
-                    ['Garment category', request.garmentCategory || 'Not set'],
-                  ].map(([label, value]) => (
-                    <div key={label}>
-                      <p className="text-muted-foreground text-xs">{label}</p>
-                      <p className="mt-1 font-medium">{value}</p>
-                    </div>
-                  ))}
-                </div>
-                <div className="border-border border-t pt-4">
-                  <h3 className="mb-2 text-sm font-semibold">Requirements & design references</h3>
-                  <p className="whitespace-pre-wrap text-sm leading-relaxed">{request.brief}</p>
-                </div>
-              </div>
-            )}
-            {tab === 'Brief' && (
-              <div className="mt-4 space-y-4">
-                <SampleFiles
-                  request={request}
-                  canEdit={can('sampling', 'edit')}
-                  closedReason={
-                    request.cancelledAt
-                      ? 'This request is cancelled; its files are kept with it.'
-                      : handedOver
-                        ? 'This request has a production handover; its files are kept with it.'
+              <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+                <div className="min-w-0 space-y-4">
+                  <SampleFiles
+                    request={request}
+                    canEdit={can('sampling', 'edit')}
+                    closedReason={
+                      request.cancelledAt
+                        ? 'This request is cancelled; its files are kept with it.'
+                        : handedOver
+                          ? 'This request has a production handover; its files are kept with it.'
+                          : ''
+                    }
+                    post={(action, data) => post(action, data)}
+                    onBusyChange={setFiling}
+                  />
+                  <SampleStyleCard
+                    request={request}
+                    lookups={lookups}
+                    canEdit={edit && !handedOver}
+                    held={
+                      dirty
+                        ? 'Save the technical draft first: changing the style refits the draft specification.'
                         : ''
-                  }
-                  post={(action, data) => post(action, data)}
-                  onBusyChange={setFiling}
-                />
-                <SampleStyleCard
-                  request={request}
-                  lookups={lookups}
-                  canEdit={edit && !handedOver}
-                  held={
-                    dirty
-                      ? 'Save the technical draft first: changing the style refits the draft specification.'
-                      : ''
-                  }
-                  post={(action, data) => post(action, data)}
-                  notify={(text) => {
-                    setError('')
-                    setWarnings([])
-                    setMessage(text)
-                  }}
-                />
+                    }
+                    post={(action, data) => post(action, data)}
+                    notify={(text) => {
+                      setError('')
+                      setWarnings([])
+                      setMessage(text)
+                    }}
+                  />
+                  <Section icon={ClipboardList} title="Requirements & design references">
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed">
+                      {request.brief || 'No requirements written yet.'}
+                    </p>
+                  </Section>
+                </div>
+                <div className="min-w-0 space-y-4">
+                  <Section icon={FileText} title="Request">
+                    <dl className="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
+                      <InfoRow label="Request no." value={<span className="font-mono">{request.number}</span>} />
+                      <InfoRow label="Buyer" value={request.customer?.name ?? 'Internal development'} />
+                      <InfoRow label="Brand" value={request.brand.name} />
+                      <InfoRow label="Sampling owner" value={request.owner} />
+                      <InfoRow
+                        label="Required by"
+                        value={request.requiredAt ? formatDate(request.requiredAt) : 'Not set'}
+                      />
+                      <InfoRow label="Buyer reference" value={request.buyerRef || 'Not provided'} />
+                      <InfoRow label="Buyer style ref." value={request.buyerStyleRef || 'Not provided'} />
+                      <InfoRow label="Season" value={request.season || 'Not set'} />
+                      <InfoRow label="Garment category" value={request.garmentCategory || 'Not set'} />
+                      <InfoRow label="Raised on" value={formatDate(request.createdAt)} />
+                      <InfoRow
+                        label="Rounds"
+                        value={`${request.rounds.length} · on round ${request.rounds[0].revision}`}
+                      />
+                    </dl>
+                  </Section>
+                  <Section
+                    icon={History}
+                    title="History"
+                    actions={
+                      <button
+                        type="button"
+                        className="text-primary text-xs font-medium hover:underline"
+                        onClick={() => setTab('History')}
+                      >
+                        All activity
+                      </button>
+                    }
+                  >
+                    {request.events.length ? (
+                      <ol className="space-y-2.5">
+                        {request.events.slice(0, 5).map((e) => (
+                          <li key={e.id} className="border-primary/30 border-l-2 pl-2.5 text-xs">
+                            <p className="text-foreground font-medium">
+                              {eventLabel(e.action, e.detail.data)}
+                            </p>
+                            <p className="text-muted-foreground">
+                              {e.detail.by ?? 'User'} · {formatDate(e.createdAt)}
+                            </p>
+                          </li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="text-muted-foreground text-xs">Nothing recorded yet.</p>
+                    )}
+                  </Section>
+                </div>
               </div>
             )}
             <div hidden={tab !== 'Technical'}>
@@ -1483,6 +1546,38 @@ export function SampleWorkspace({
         />
       )}
     </div>
+  )
+}
+
+/** Short names for the steps bar; the open step's full title is under it. */
+const STEP_LABEL: Record<Exclude<SampleSection, 'History'>, string> = {
+  Brief: 'Request',
+  Technical: 'Technical',
+  Sourcing: 'Sourcing',
+  Materials: 'Materials',
+  Making: 'Making',
+  Quality: 'QC',
+  'Buyer review': 'Buyer review',
+  Costing: 'Costing',
+  Handover: 'Handover',
+}
+
+/** A round's state in the colour the badges mean: green done, amber to act on, red stopped. */
+function stateBadge(state: SampleRound['state']) {
+  if (state === 'APPROVED' || state === 'QC_PASSED') return 'badge-success'
+  if (state === 'REJECTED' || state === 'QC_FAILED' || state === 'CANCELLED') return 'badge-danger'
+  if (state === 'CHANGES_REQUIRED') return 'badge-warning'
+  if (state === 'DRAFT') return 'badge-neutral'
+  return 'badge-info'
+}
+
+/** One line of the Request panel: the name beside its figure, as the order panels have it. */
+function InfoRow({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <>
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="text-foreground min-w-0 break-words font-medium">{value}</dd>
+    </>
   )
 }
 

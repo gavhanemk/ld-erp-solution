@@ -98,205 +98,206 @@ export function SampleStyleCard({
   }
   const notes = [...new Set([style ? rules.editBlocked : '', rules.fixed, held].filter(Boolean))]
   return (
-    <section className="glass-card space-y-4 p-5" aria-labelledby="sample-style-title">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="max-w-2xl">
-          <h3 id="sample-style-title" className="flex items-center gap-2 font-semibold">
-            <Shirt size={16} /> Style for this sample
-          </h3>
-          <p className="text-muted-foreground mt-1 text-sm">
-            {style
-              ? 'Every round of this request samples this style. The specification takes its colours and size run from here.'
-              : 'Usually the buyer’s style is new to us: create a development style from the tech pack. For a re-sample, use a style we already have.'}
-          </p>
-        </div>
-        {canEdit && style && (
-          <div className="flex flex-wrap gap-2">
+    <Section
+      icon={Shirt}
+      title="Style for this sample"
+      actions={
+        canEdit &&
+        style && (
+          <>
             <button
               type="button"
-              className="btn-secondary"
+              className="btn-secondary h-8 px-3 text-xs"
               disabled={!!editBlocked}
               onClick={() => open('colour')}
             >
-              <Plus size={15} /> Add colour
+              <Plus size={14} /> Add colour
             </button>
             <button
               type="button"
-              className="btn-secondary"
+              className="btn-secondary h-8 px-3 text-xs"
               disabled={!!editBlocked}
               onClick={() => open('edit')}
             >
-              <Pencil size={15} /> Edit style
+              <Pencil size={14} /> Edit style
             </button>
             <button
               type="button"
-              className="btn-ghost"
+              className="btn-ghost h-8 px-3 text-xs"
               disabled={!!changeBlocked}
               onClick={() => open('link')}
             >
-              <Link2 size={15} /> Change style
+              <Link2 size={14} /> Change style
             </button>
-          </div>
-        )}
-      </div>
-      {style ? (
-        <div className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <div className="min-w-0">
-              <p className="text-muted-foreground text-xs">Style</p>
-              <p className="mt-1 font-medium">
-                <span className="font-mono">{style.code}</span> · {style.name}
-              </p>
-              <div className="mt-1.5">
-                <StageBadge stage={style.stage} />
+          </>
+        )
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-muted-foreground text-sm">
+          {style
+            ? 'Every round of this request samples this style. The specification takes its colours and size run from here.'
+            : 'Usually the buyer’s style is new to us: create a development style from the tech pack. For a re-sample, use a style we already have.'}
+        </p>
+        {style ? (
+          <div className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="min-w-0">
+                <p className="text-muted-foreground text-xs">Style</p>
+                <p className="mt-1 font-medium">
+                  <span className="font-mono">{style.code}</span> · {style.name}
+                </p>
+                <div className="mt-1.5">
+                  <StageBadge stage={style.stage} />
+                </div>
+              </div>
+              <div className="min-w-0">
+                <p className="text-muted-foreground text-xs">Size run</p>
+                <p className="mt-1 font-medium">{runName(lookups, style.sizeGroupId)}</p>
+                <p className="text-muted-foreground mt-0.5 text-xs">
+                  {runSizes(lookups, style.sizeGroupId).join(', ')}
+                </p>
+              </div>
+              <div className="min-w-0">
+                <p className="text-muted-foreground text-xs">Garment category</p>
+                <p className="mt-1 font-medium">{style.category || 'Not set'}</p>
+              </div>
+              <div className="min-w-0">
+                <p className="text-muted-foreground text-xs">Season</p>
+                <p className="mt-1 font-medium">{style.season || 'Not set'}</p>
               </div>
             </div>
-            <div className="min-w-0">
-              <p className="text-muted-foreground text-xs">Size run</p>
-              <p className="mt-1 font-medium">{runName(lookups, style.sizeGroupId)}</p>
-              <p className="text-muted-foreground mt-0.5 text-xs">
-                {runSizes(lookups, style.sizeGroupId).join(', ')}
+            <div>
+              <p className="text-muted-foreground text-xs">Colours</p>
+              {style.colors.length ? (
+                <ul className="mt-1.5 flex flex-wrap gap-1.5">
+                  {style.colors.map((c) => (
+                    <li key={c} className="badge-neutral">
+                      {c}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1 text-sm">
+                  No colours yet. Add the colours the buyer wants sampled.
+                </p>
+              )}
+            </div>
+            {style.stage === 'DEVELOPMENT' && (
+              <p className="text-muted-foreground text-xs">
+                In sampling: kept off sales orders, BOMs and production until its sample is approved
+                and handed over.
               </p>
-            </div>
-            <div className="min-w-0">
-              <p className="text-muted-foreground text-xs">Garment category</p>
-              <p className="mt-1 font-medium">{style.category || 'Not set'}</p>
-            </div>
-            <div className="min-w-0">
-              <p className="text-muted-foreground text-xs">Season</p>
-              <p className="mt-1 font-medium">{style.season || 'Not set'}</p>
-            </div>
-          </div>
-          <div>
-            <p className="text-muted-foreground text-xs">Colours</p>
-            {style.colors.length ? (
-              <ul className="mt-1.5 flex flex-wrap gap-1.5">
-                {style.colors.map((c) => (
-                  <li key={c} className="badge-neutral">
-                    {c}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="mt-1 text-sm">
-                No colours yet. Add the colours the buyer wants sampled.
+            )}
+            {!style.isActive && (
+              <p className="warn-text text-sm">
+                This style has been switched off in Masters → Styles.
               </p>
             )}
           </div>
-          {style.stage === 'DEVELOPMENT' && (
-            <p className="text-muted-foreground text-xs">
-              In sampling: kept off sales orders, BOMs and production until its sample is approved
-              and handed over.
+        ) : (
+          <div className="border-border rounded-lg border border-dashed p-4">
+            <p className="font-medium">No style yet</p>
+            <p className="text-muted-foreground mt-1 text-sm">
+              {canEdit
+                ? 'The specification is prepared on the request’s style, so set it before the specification.'
+                : 'The style is set from the tech pack before the specification is prepared.'}
             </p>
-          )}
-          {!style.isActive && (
-            <p className="warn-text text-sm">
-              This style has been switched off in Masters → Styles.
+            {canEdit && (
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={!!changeBlocked}
+                  onClick={() => open('create')}
+                >
+                  <Plus size={15} /> Create development style
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={!!changeBlocked}
+                  onClick={() => open('link')}
+                >
+                  <Link2 size={15} /> Use an existing style
+                </button>
+              </div>
+            )}
+            {canEdit && draftStyle && !draftLinkBlocked && (
+              <p className="mt-3 text-sm">
+                {rules.releasedStyleId
+                  ? 'Earlier rounds were made in'
+                  : 'The draft specification already names'}{' '}
+                <span className="font-mono">{draftStyle.code}</span> · {draftStyle.name}.{' '}
+                <button
+                  type="button"
+                  className="text-primary font-medium hover:underline"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(
+                      'LINK_STYLE',
+                      { styleId: draftStyle.id },
+                      () => `${draftStyle.code} is now this request’s style.`
+                    )
+                  }
+                >
+                  Use {draftStyle.code} for this request
+                </button>
+              </p>
+            )}
+          </div>
+        )}
+        {canEdit &&
+          notes.map((note) => (
+            <p key={note} className="text-muted-foreground flex items-start gap-2 text-xs">
+              <LockKeyhole size={13} className="mt-0.5 shrink-0" /> {note}
             </p>
-          )}
-        </div>
-      ) : (
-        <div className="border-border rounded-lg border border-dashed p-4">
-          <p className="font-medium">No style yet</p>
-          <p className="text-muted-foreground mt-1 text-sm">
-            {canEdit
-              ? 'The specification is prepared on the request’s style, so set it before the specification.'
-              : 'The style is set from the tech pack before the specification is prepared.'}
+          ))}
+        {error && !opened && (
+          <p role="alert" className="warn-text text-sm">
+            {error}
           </p>
-          {canEdit && (
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={!!changeBlocked}
-                onClick={() => open('create')}
-              >
-                <Plus size={15} /> Create development style
-              </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={!!changeBlocked}
-                onClick={() => open('link')}
-              >
-                <Link2 size={15} /> Use an existing style
-              </button>
-            </div>
-          )}
-          {canEdit && draftStyle && !draftLinkBlocked && (
-            <p className="mt-3 text-sm">
-              {rules.releasedStyleId
-                ? 'Earlier rounds were made in'
-                : 'The draft specification already names'}{' '}
-              <span className="font-mono">{draftStyle.code}</span> · {draftStyle.name}.{' '}
-              <button
-                type="button"
-                className="text-primary font-medium hover:underline"
-                disabled={busy}
-                onClick={() =>
-                  void run(
-                    'LINK_STYLE',
-                    { styleId: draftStyle.id },
-                    () => `${draftStyle.code} is now this request’s style.`
-                  )
-                }
-              >
-                Use {draftStyle.code} for this request
-              </button>
-            </p>
-          )}
-        </div>
-      )}
-      {canEdit &&
-        notes.map((note) => (
-          <p key={note} className="text-muted-foreground flex items-start gap-2 text-xs">
-            <LockKeyhole size={13} className="mt-0.5 shrink-0" /> {note}
-          </p>
-        ))}
-      {error && !opened && (
-        <p role="alert" className="warn-text text-sm">
-          {error}
-        </p>
-      )}
-      {(opened === 'create' || opened === 'edit' || opened === 'colour') && (
-        <StyleWindow
-          mode={opened}
-          request={request}
-          lookups={lookups}
-          sampledColours={rules.sampledColours}
-          sizeRunFixed={rules.sizeRunFixed}
-          busy={busy}
-          error={error}
-          onClose={close}
-          onSave={(data) =>
-            void run(opened === 'create' ? 'CREATE_STYLE' : 'UPDATE_STYLE', data, (r) =>
-              opened === 'create'
-                ? `${r.style?.code ?? 'The style'} was created in sampling. The specification now follows it.`
-                : opened === 'colour'
-                  ? `Colours added to ${r.style?.code ?? 'the style'}.`
-                  : `${r.style?.code ?? 'The style'} was updated. The draft specification keeps what still fits.`
-            )
-          }
-        />
-      )}
-      {opened === 'link' && (
-        <LinkWindow
-          request={request}
-          lookups={lookups}
-          initialId={draftStyle?.id ?? ''}
-          busy={busy}
-          error={error}
-          onClose={close}
-          onLink={(styleId) =>
-            void run('LINK_STYLE', { styleId }, (r) =>
-              r.style
-                ? `${r.style.code} is now this request’s style. The draft specification keeps what fits it.`
-                : 'The style was taken off this request. Create or choose another before preparing the specification.'
-            )
-          }
-        />
-      )}
-    </section>
+        )}
+        {(opened === 'create' || opened === 'edit' || opened === 'colour') && (
+          <StyleWindow
+            mode={opened}
+            request={request}
+            lookups={lookups}
+            sampledColours={rules.sampledColours}
+            sizeRunFixed={rules.sizeRunFixed}
+            busy={busy}
+            error={error}
+            onClose={close}
+            onSave={(data) =>
+              void run(opened === 'create' ? 'CREATE_STYLE' : 'UPDATE_STYLE', data, (r) =>
+                opened === 'create'
+                  ? `${r.style?.code ?? 'The style'} was created in sampling. The specification now follows it.`
+                  : opened === 'colour'
+                    ? `Colours added to ${r.style?.code ?? 'the style'}.`
+                    : `${r.style?.code ?? 'The style'} was updated. The draft specification keeps what still fits.`
+              )
+            }
+          />
+        )}
+        {opened === 'link' && (
+          <LinkWindow
+            request={request}
+            lookups={lookups}
+            initialId={draftStyle?.id ?? ''}
+            busy={busy}
+            error={error}
+            onClose={close}
+            onLink={(styleId) =>
+              void run('LINK_STYLE', { styleId }, (r) =>
+                r.style
+                  ? `${r.style.code} is now this request’s style. The draft specification keeps what fits it.`
+                  : 'The style was taken off this request. Create or choose another before preparing the specification.'
+              )
+            }
+          />
+        )}
+      </div>
+    </Section>
   )
 }
 
