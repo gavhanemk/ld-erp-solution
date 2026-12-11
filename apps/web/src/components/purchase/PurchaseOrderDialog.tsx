@@ -66,7 +66,7 @@ import { Dot, VariantChips, madeValues } from './VariantChips'
 import { keepsRow, lineNumbers, newCombos, pickedFrom, regroup } from '@/lib/poGroups'
 import { cartesian, type Value } from '@/components/masters/variantCombos'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
-import { priceDocument, chargeConfigOf, chargeSnapshot, savedChargeConfig, SAMPLE_OVER_REASON_MIN, type ChargeMasterConfig, type ChargeTaxSnapshot, type ChargeGstMode, type SampleNeed } from '@ld-erp/shared'
+import { priceDocument, chargeConfigOf, chargeSnapshot, savedChargeConfig, SAMPLE_OVER_REASON_MIN, sampleNeedRate, type ChargeMasterConfig, type ChargeTaxSnapshot, type ChargeGstMode, type SampleNeed } from '@ld-erp/shared'
 import { amountInWords } from '@ld-erp/shared'
 import { type HsnOption } from '@/components/purchase/TaxBreakdown'
 import { PreviewConfirmDialog, PREVIEW_NUMBER, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
@@ -1642,7 +1642,8 @@ export function PurchaseOrderDialog({
           : { categoryId: cat.id, subcategoryId: '' }
         : {}),
       qty: qty > 0 ? String(qty) : '',
-      unitRate: masterRateOf(itemById.get(need.item.id)),
+      // The expected rate the specification gave it, else the master's.
+      unitRate: sampleNeedRate(need, masterRateOf(itemById.get(need.item.id))),
       gstRate: need.item.taxRate ? String(Number(need.item.taxRate.rate)) : '',
       // The garment the sample is of. Linked straight off the sample, not
       // matched by its code, so it reconciles against the right style.

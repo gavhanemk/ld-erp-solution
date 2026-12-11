@@ -2010,6 +2010,14 @@ check('material from our store is not "a line we buy with no expected rate"', ()
   }
   assert.deepEqual(spec2.materialCost(pair), { total: 42, unrated: 0 })
 })
+check('an order raised for a sample opens on the expected rate, else the master rate', () => {
+  assert.equal(shared.sampleNeedRate({ estRate: 180 }, ''), '180')
+  assert.equal(shared.sampleNeedRate({ estRate: 2.375 }, '3'), '2.375')
+  // No expected rate (or none above nothing): the Items master's rate, which may be none.
+  assert.equal(shared.sampleNeedRate({ estRate: null }, '175'), '175')
+  assert.equal(shared.sampleNeedRate({ estRate: 0 }, '12'), '12')
+  assert.equal(shared.sampleNeedRate({ estRate: null }, ''), '')
+})
 check('material the buyer sends is not in the estimated cost, and takes no rate', () => {
   const pair = {
     colours: sample().colours,

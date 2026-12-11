@@ -721,6 +721,16 @@ export interface SampleNeed {
   cover?: SampleLineCover | null
 }
 
+/**
+ * The rate an order line raised for a sample's need opens on (11 Dec 2026):
+ * the merchandiser's expected rate from the specification, in the item's own
+ * unit, so it is not typed twice; else the Items master's rate (or none).
+ */
+export function sampleNeedRate(need: Pick<SampleNeed, 'estRate'>, masterRate: string): string {
+  const est = Number(need.estRate)
+  return need.estRate !== null && est > 0 ? String(Math.round(est * 10000) / 10000) : masterRate
+}
+
 // ── The request's own material in the sample stores (phase 4) ─────────────────
 
 /** One item of a request in one sample store (samplePool.service). */
