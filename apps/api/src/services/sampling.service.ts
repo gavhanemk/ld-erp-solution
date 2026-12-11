@@ -195,6 +195,13 @@ export async function sampleDetail(
 ) {
   const row = await tx.sampleRequest.findUnique({ where: { id }, include: sampleInclude })
   if (!row) throw new AppError('Sample request not found', 404, 'NOT_FOUND')
+  // Binned: opened, printed or changed only once it is restored (sampleBin).
+  if (row.deletedAt)
+    throw new AppError(
+      `${row.number} is in the recycle bin. Restore it from Settings → Recycle bin to open it.`,
+      404,
+      'SAMPLE_BINNED'
+    )
   const pool = opts.pool ? await requestPool(tx, id) : null
   // Where each handed-over colour's BOM stands in Masters, for the screen
   // to say what production acceptance still waits for.
@@ -218,7 +225,7 @@ function grant(actor: Actor, module: string, action: string) {
   if (!userCan(actor, module, action))
     throw new AppError(`You need ${module} ${action} permission for this action.`, 403, 'FORBIDDEN')
 }
-async function event(
+export async function event(
   tx: Tx,
   id: string,
   version: number,

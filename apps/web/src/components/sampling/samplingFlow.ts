@@ -1297,6 +1297,8 @@ export const SAMPLE_EVENT_LABEL: Record<string, string> = {
   HANDOVER: 'Handover prepared',
   ACCEPT_HANDOVER: 'Handover accepted',
   CANCEL: 'Request cancelled',
+  BIN: 'Moved to the recycle bin',
+  RESTORE: 'Restored from the recycle bin',
   ATTACH: 'File attached',
   DETACH: 'File removed',
   CREATE_STYLE: 'Development style created',

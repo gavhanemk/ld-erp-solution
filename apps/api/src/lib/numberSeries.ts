@@ -72,6 +72,8 @@ const SERIES_TABLES: Record<string, Array<[delegate: string, field: string, wher
   JWR: [['jobWorkReturn', 'returnNumber']],
   MO: [['manufacturingOrder', 'moNumber']],
   FGR: [['finishedGoodsReceipt', 'fgrNumber']],
+  // Sample requests, binned ones included: a request in the recycle bin keeps its number.
+  SAMPLE: [['sampleRequest', 'number']],
   PV: [['voucher', 'voucherNo', { kind: 'PAYMENT' }]],
   RV: [['voucher', 'voucherNo', { kind: 'RECEIPT' }]],
   CV: [['voucher', 'voucherNo', { kind: 'CONTRA' }]],

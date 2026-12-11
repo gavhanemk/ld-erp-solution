@@ -7,6 +7,22 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 11 Dec 2026 — Sampling: recycle bin for sample requests
+
+**Migration:** `20261211100000_sample_request_recycle_bin`
+**Branch:** `feat/sample-page-layout`
+**What it changes** (additive: two empty columns and an index; no existing row
+is changed): `sample_requests.deletedAt` and `sample_requests.deletedById`
+(both nullable). A request never released can be moved to the recycle bin from
+the sample register, restored from Settings → Recycle bin, or deleted for good.
+Every existing request has a NULL `deletedAt`, meaning "not deleted".
+**Status: not yet applied to the shared database.** Apply with
+`prisma migrate deploy` from a clean copy of the branch, before merging: the
+new code reads `deletedAt` on every sample request. Tested on the local test
+database.
+
+---
+
 ## 5 Dec 2026 — Job Work In: Packed as, Transport master, lots and roll keys
 
 **Migrations:** `20261205100000_customer_grn_line_pack_unit`,

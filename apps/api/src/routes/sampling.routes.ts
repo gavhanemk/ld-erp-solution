@@ -39,6 +39,13 @@ import {
   type SampleAfterCommit,
 } from '../services/sampling.service'
 import { costSheetOf } from '../services/sampleCost.service'
+import {
+  DELETE_ONLY_DRAFTS,
+  binSample,
+  binnedSamples,
+  deleteSampleForGood,
+  restoreSample,
+} from '../services/sampleBin.service'
 import { handoverStanding, handoverWithoutMoney } from '../services/sampleHandover.service'
 import { routingsFor } from '../services/route.service'
 import { sampleNeeds } from '../services/sampleSourcing.service'
@@ -214,7 +221,12 @@ router.get('/', async (req: AuthRequest, res) => {
     Reviews: ['QC_PASSED', 'SUBMITTED'],
     Handover: ['APPROVED'],
   }
-  const where = { ...search, ...(states[q.view] ? { state: { in: states[q.view] } } : {}) }
+  // Requests in the recycle bin are shown only in the bin.
+  const where = {
+    ...search,
+    deletedAt: null,
+    ...(states[q.view] ? { state: { in: states[q.view] } } : {}),
+  }
   const [data, total] = await prisma.$transaction([
     prisma.sampleRequest.findMany({
       where,
@@ -228,8 +240,9 @@ router.get('/', async (req: AuthRequest, res) => {
         rounds: {
           orderBy: { revision: 'desc' },
           take: 1,
-          select: { id: true, revision: true, state: true, handover: true },
+          select: { id: true, revision: true, state: true, handover: true, releasedAt: true },
         },
+        charges: { where: { removedAt: null }, select: { id: true }, take: 1 },
       },
     }),
     prisma.sampleRequest.count({ where }),
@@ -238,9 +251,16 @@ router.get('/', async (req: AuthRequest, res) => {
     success: true,
     // The finalised cost sheet is for those who see costs, on the request itself;
     // of a handover the register shows only whether it is prepared and accepted.
-    data: data.map(({ costSheet, ...r }) => ({
+    data: data.map(({ costSheet, charges, ...r }) => ({
       ...r,
       rounds: r.rounds.map((x) => ({ ...x, handover: handoverStanding(x.handover) as typeof x.handover })),
+      // Why Delete is greyed on the row; the server checks it all again on delete.
+      deleteBlock:
+        r.rounds[0]?.revision !== 1 || r.rounds[0]?.state !== 'DRAFT' || r.rounds[0]?.releasedAt
+          ? DELETE_ONLY_DRAFTS
+          : charges.length
+            ? 'A charge is recorded on this request. Remove the charge first, or cancel the request instead.'
+            : null,
     })),
     pagination: { page: q.page, limit: q.limit, total, pages: Math.ceil(total / q.limit) },
   })
@@ -570,9 +590,11 @@ router.post(
     const d = sampleUploadUrlSchema.parse(req.body)
     const request = await prisma.sampleRequest.findUnique({
       where: { id: req.params.id },
-      select: { id: true, number: true, ...lockFacts },
+      select: { id: true, number: true, deletedAt: true, ...lockFacts },
     })
     if (!request) throw new AppError('Sample request not found', 404, 'NOT_FOUND')
+    if (request.deletedAt)
+      throw new AppError(`${request.number} is in the recycle bin.`, 404, 'SAMPLE_BINNED')
     if (request.cancelledAt) throw new AppError('This request is cancelled.', 409, 'SAMPLE_RULE')
     if (request.rounds.some((x) => x.handover))
       throw new AppError(
@@ -659,6 +681,50 @@ router.get('/:id/routings/:routingId/steps', async (req, res) => {
   })
   if (!request) throw new AppError('Sample request not found', 404, 'NOT_FOUND')
   res.json({ success: true, data: await routingAsRoute(prisma, req.params.routingId) })
+})
+/** Requests in the recycle bin, for Settings → Recycle bin. Before `/:id`, which would take it. */
+router.get('/recycle-bin', async (_req, res) => {
+  res.json({ success: true, data: await prisma.$transaction((tx) => binnedSamples(tx), T) })
+})
+/**
+ * Deleting, two ways, as a purchase order is: to the recycle bin (the
+ * default), or permanently (`?permanent=1`), from the register or the bin.
+ * Only a request never released; the people who may cancel one may delete it.
+ */
+router.delete('/:id', requirePermission('sampling', 'approve'), async (req: AuthRequest, res) => {
+  const permanent = req.query.permanent === '1' || req.query.permanent === 'true'
+  if (permanent) {
+    const done = await prisma.$transaction((tx) => deleteSampleForGood(tx, req.params.id), T)
+    for (const path of done.removeObjects) await removeObject(path).catch(() => {})
+    await writeAuditLog(req, {
+      module: 'sampling',
+      action: 'DELETE',
+      entityType: 'SampleRequest',
+      entityId: req.params.id,
+      after: { permanent: true },
+    })
+    return res.json({ success: true, message: done.message })
+  }
+  const message = await prisma.$transaction((tx) => binSample(tx, req.params.id, req.user!), T)
+  await writeAuditLog(req, {
+    module: 'sampling',
+    action: 'DELETE',
+    entityType: 'SampleRequest',
+    entityId: req.params.id,
+    after: { recycleBin: true },
+  })
+  res.json({ success: true, message })
+})
+router.post('/:id/restore', requirePermission('sampling', 'approve'), async (req: AuthRequest, res) => {
+  const message = await prisma.$transaction((tx) => restoreSample(tx, req.params.id, req.user!), T)
+  await writeAuditLog(req, {
+    module: 'sampling',
+    action: 'UPDATE',
+    entityType: 'SampleRequest',
+    entityId: req.params.id,
+    after: { restored: true },
+  })
+  res.json({ success: true, message })
 })
 router.get('/:id', async (req: AuthRequest, res) =>
   res.json({

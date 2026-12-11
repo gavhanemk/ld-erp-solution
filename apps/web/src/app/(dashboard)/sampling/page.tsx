@@ -14,16 +14,24 @@ import {
   Building2,
   FileText,
   UserCheck,
+  Eye,
+  Pencil,
+  Printer,
+  Ban,
+  Trash2,
 } from 'lucide-react'
 import { api, apiErrorMessage, can, type Paginated } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
+import { ReasonDialog } from '@/components/ui/ReasonDialog'
+import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { Section } from '@/components/purchase/Section'
+import { DeleteOrderDialog, type DeleteChoice } from '@/components/purchase/DeleteOrderDialog'
 import { Field } from '@/components/sampling/SampleSpecEditor'
 import { FORM_GRID_3 } from '@/components/sampling/spec/parts'
 import { SampleWorkspace } from '@/components/sampling/SampleWorkspace'
-import { TechPackFields } from '@/components/sampling/SampleRequestEditor'
+import { SampleRequestEditor, TechPackFields } from '@/components/sampling/SampleRequestEditor'
 import { mergeItems } from '@/components/sampling/specRules'
 import type { SampleRequest, Lookups } from '@/components/sampling/types'
 import { SAMPLE_STATE_LABEL, STYLE_STAGE_LABEL } from '@ld-erp/shared'
@@ -40,6 +48,13 @@ export default function SamplingPage() {
     [creating, setCreating] = useState(false)
   const [error, setError] = useState(''),
     [loading, setLoading] = useState(false)
+  // A row's actions, done from the register: what was done says so here.
+  const [message, setMessage] = useState(''),
+    [editing, setEditing] = useState<SampleRequest | null>(null),
+    [cancelling, setCancelling] = useState<SampleRequest | null>(null),
+    [deleting, setDeleting] = useState<SampleRequest | null>(null),
+    [busy, setBusy] = useState(false),
+    [windowError, setWindowError] = useState('')
   const load = useCallback(async () => {
     if (!enabled) return
     setLoading(true)
@@ -68,11 +83,100 @@ export default function SamplingPage() {
   const open = async (id: string) => {
     try {
       setError('')
+      setMessage('')
       const r = await api.get<{ data: SampleRequest }>(`/sampling/${id}`)
       setSelected(r.data)
     } catch (e) {
       setError(apiErrorMessage(e))
     }
+  }
+  /** The request whole, as the editor needs it: the register carries only its latest round. */
+  const editDetails = async (id: string) => {
+    try {
+      setError('')
+      setMessage('')
+      setWindowError('')
+      setEditing((await api.get<{ data: SampleRequest }>(`/sampling/${id}`)).data)
+    } catch (e) {
+      setError(apiErrorMessage(e))
+    }
+  }
+  /** One of the request's own actions, from its row: the latest round, at the version listed. */
+  const actOn = async (r: SampleRequest, action: string, data: unknown) =>
+    (
+      await api.post<{ data: SampleRequest }>(`/sampling/${r.id}/actions`, {
+        version: r.version,
+        roundId: r.rounds[0]?.id,
+        action,
+        data,
+      })
+    ).data
+  const remove = async (r: SampleRequest, choice: DeleteChoice) => {
+    setDeleting(null)
+    setError('')
+    setMessage('')
+    try {
+      const res = await api.delete<{ message?: string }>(
+        `/sampling/${r.id}${choice === 'permanent' ? '?permanent=1' : ''}`
+      )
+      setMessage(res.message ?? `${r.number} deleted.`)
+      void load()
+    } catch (e) {
+      setError(apiErrorMessage(e))
+    }
+  }
+  const rowActions = (r: SampleRequest): RowAction[] => {
+    const handedOver = !!r.rounds[0]?.handover
+    const items: RowAction[] = [
+      { key: 'open', label: 'Open sample', icon: <Eye size={15} />, onClick: () => void open(r.id) },
+    ]
+    if (can('sampling', 'edit') && !r.cancelledAt)
+      items.push(
+        handedOver
+          ? {
+              key: 'edit',
+              label: 'Edit details',
+              icon: <Pencil size={15} />,
+              disabled: true,
+              hint: 'Handed over to production: its details are frozen.',
+            }
+          : { key: 'edit', label: 'Edit details', icon: <Pencil size={15} />, onClick: () => void editDetails(r.id) }
+      )
+    items.push({
+      key: 'print',
+      label: 'Print record',
+      icon: <Printer size={15} />,
+      href: `/print/sample/${r.id}`,
+      newTab: true,
+    })
+    if (can('sampling', 'approve') && !r.cancelledAt)
+      items.push(
+        handedOver
+          ? {
+              key: 'cancel',
+              label: 'Cancel request',
+              icon: <Ban size={15} />,
+              disabled: true,
+              hint: 'It has a production handover, so it cannot be cancelled.',
+            }
+          : {
+              key: 'cancel',
+              label: 'Cancel request',
+              icon: <Ban size={15} />,
+              danger: true,
+              onClick: () => {
+                setWindowError('')
+                setCancelling(r)
+              },
+            }
+      )
+    if (can('sampling', 'approve'))
+      items.push(
+        r.deleteBlock
+          ? { key: 'delete', label: 'Delete', icon: <Trash2 size={15} />, disabled: true, hint: r.deleteBlock }
+          : { key: 'delete', label: 'Delete', icon: <Trash2 size={15} />, danger: true, onClick: () => setDeleting(r) }
+      )
+    return items
   }
   const exportCsv = async () => {
     setError('')
@@ -256,6 +360,11 @@ export default function SamplingPage() {
           {error}
         </p>
       )}
+      {message && (
+        <p className="text-primary text-sm" role="status">
+          {message}
+        </p>
+      )}
       <div aria-label="Sampling views" className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-4">
         {views.map(({ key: t, label, help, icon: Icon }) => (
           <button
@@ -322,7 +431,7 @@ export default function SamplingPage() {
               <th>Round</th>
               <th>Status / next action</th>
               <th>
-                <span className="sr-only">Open request</span>
+                <span className="sr-only">Actions</span>
               </th>
             </tr>
           </thead>
@@ -361,9 +470,12 @@ export default function SamplingPage() {
                   <p className="text-muted-foreground mt-1 max-w-xs text-xs">{nextAction(r)}</p>
                 </td>
                 <td>
-                  <button className="btn-secondary" data-row-open onClick={() => void open(r.id)}>
-                    Open sample
-                  </button>
+                  <div className="flex items-center justify-end gap-2">
+                    <button className="btn-secondary" data-row-open onClick={() => void open(r.id)}>
+                      Open sample
+                    </button>
+                    <ActionMenu label={`Actions for ${r.number}`} items={rowActions(r)} />
+                  </div>
                 </td>
               </tr>
             ))}
@@ -411,6 +523,67 @@ export default function SamplingPage() {
           </button>
         </div>
       </div>
+      {editing && lookups && (
+        <SampleRequestEditor
+          request={editing}
+          lookups={lookups}
+          busy={busy}
+          error={windowError}
+          close={() => setEditing(null)}
+          save={async (data) => {
+            setBusy(true)
+            setWindowError('')
+            try {
+              const updated = await actOn(editing, 'UPDATE_REQUEST', data)
+              setEditing(null)
+              setMessage(`${updated.number} details saved.`)
+              void load()
+              return updated
+            } catch (e) {
+              setWindowError(apiErrorMessage(e))
+              return null
+            } finally {
+              setBusy(false)
+            }
+          }}
+        />
+      )}
+      {cancelling && (
+        <ReasonDialog
+          title={`Cancel ${cancelling.number}?`}
+          description="The request stops here and keeps its history. Say why, and what happens to any samples already made."
+          confirmLabel="Cancel request"
+          cancelLabel="Keep it"
+          danger
+          busy={busy}
+          placeholder="e.g. Buyer dropped the style; no samples made"
+          onCancel={() => setCancelling(null)}
+          onConfirm={async (reason) => {
+            setBusy(true)
+            setError('')
+            setMessage('')
+            try {
+              await actOn(cancelling, 'CANCEL', reason)
+              setMessage(`${cancelling.number} cancelled.`)
+              setCancelling(null)
+              void load()
+            } catch (e) {
+              setCancelling(null)
+              setError(apiErrorMessage(e))
+            } finally {
+              setBusy(false)
+            }
+          }}
+        />
+      )}
+      {deleting && (
+        <DeleteOrderDialog
+          number={deleting.number}
+          kind="sample"
+          onChoose={(choice) => void remove(deleting, choice)}
+          onCancel={() => setDeleting(null)}
+        />
+      )}
       {creating && lookups && (
         <CreateRequest
           lookups={lookups}
