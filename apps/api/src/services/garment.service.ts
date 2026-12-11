@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { assertStylesInProduction } from '../lib/styleStage'
 import { writeLinks } from './sticker/traceLinks.service'
+import { linkTail } from './package.service'
 
 /*
  * Individual finished garments, each with its own QR label.
@@ -21,8 +22,8 @@ export async function nextGarmentCodes(tx: Prisma.TransactionClient, n: number):
 
 /** A scanned or typed garment code, tidied: "g 1234", a link, or the code itself. */
 export function normaliseGarmentCode(raw: string): string {
-  let s = raw.trim()
-  if (s.includes('/')) s = s.split('/').filter(Boolean).pop() ?? s
+  // Only a link is cut down to its code: a challan number keeps its slashes (package.service linkTail).
+  let s = linkTail(raw)
   s = s.toUpperCase().replace(/\s+/g, '')
   const digits = s.match(/^G-?(\d{1,10})$/)
   return digits ? `G-${digits[1].padStart(8, '0')}` : s

@@ -5,6 +5,9 @@
  *   npx tsx ../../tools/check-sticker-resolve.ts
  */
 import { resolveCode, stickerLink, stickerText } from '../apps/api/src/services/sticker/resolve'
+import { normaliseCode } from '../apps/api/src/services/package.service'
+import { normaliseGarmentCode } from '../apps/api/src/services/garment.service'
+import { cartonCodeCandidates } from '../apps/api/src/services/fgCarton.service'
 
 let pass = 0, fail = 0
 const check = (name: string, ok: boolean, extra?: unknown) => {
@@ -66,6 +69,13 @@ for (const code of ['PK-0812', 'G-00004501', 'CT-0042', 'LDC-2627-0192-B004', 'C
   check(`round trip ${code}`, resolveCode(stickerLink(ADDRESS, code)).code === code, resolveCode(stickerLink(ADDRESS, code)))
 }
 check('stickerText keeps a transfer card whole', stickerText('STI/2627-0001/03') === 'STI/2627-0001/03')
+
+// The older cleaners read a slash as a link and kept its last part: CUT/2627-0001/01 became "01", which is PK-0001.
+check('normaliseCode: a lay number is not a package', normaliseCode('CUT/2627-0001/01') === 'CUT/2627-0001/01', normaliseCode('CUT/2627-0001/01'))
+check('normaliseCode: a transfer card is not a package', !/^PK-/.test(normaliseCode('STI/2627-0001/03')), normaliseCode('STI/2627-0001/03'))
+check('normaliseCode: a phone link still reads', normaliseCode(`${ADDRESS}/s/PK-0123`) === 'PK-0123' && normaliseCode('https://old.example.test/inventory/scan/pk123') === 'PK-0123')
+check('normaliseGarmentCode: a phone link reads; a challan number is not a garment', normaliseGarmentCode(`${ADDRESS}/s/G-00001234`) === 'G-00001234' && normaliseGarmentCode('STI/2627-0001/03') === 'STI/2627-0001/03')
+check('cartonCodeCandidates: a phone link reads', cartonCodeCandidates(`${ADDRESS}/s/CT-0042`).includes('CT-0042'), cartonCodeCandidates(`${ADDRESS}/s/CT-0042`))
 
 console.log(`\n${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

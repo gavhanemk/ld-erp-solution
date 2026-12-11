@@ -26,15 +26,36 @@ export async function nextPackageCode(tx: Prisma.TransactionClient): Promise<str
 }
 
 /**
+ * The code at the end of a link a phone's camera hands over — a sticker link
+ * (`…/s/<code>`, decoded) or any other web address (its last part). Text
+ * that is not a link comes back as it was, slashes and all.
+ */
+export function linkTail(raw: string): string {
+  let s = raw.trim()
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s) && !s.startsWith('/s/')) return s
+  s = s.split(/[?#]/)[0]
+  const at = s.lastIndexOf('/s/')
+  const tail = at >= 0 ? s.slice(at + 3) : (s.split('/').filter(Boolean).pop() ?? s)
+  try {
+    return decodeURIComponent(tail).trim()
+  } catch {
+    return tail.trim()
+  }
+}
+
+/**
  * What a scanner or a person typed, as a package code.
  *
  * A handheld scanner types exactly what the sticker holds; a phone's own
  * camera app may hand over a link. Both are taken, and so is "pk 123" typed by
  * hand at the desk.
+ *
+ * Only a link is cut down to its last part (11 Dec 2026): a floor challan's
+ * number has slashes of its own (CUT/2627-0001/01), and cut down it read as
+ * "01", which is PK-0001.
  */
 export function normaliseCode(raw: string): string {
-  let s = raw.trim()
-  if (s.includes('/')) s = s.split('/').filter(Boolean).pop() ?? s
+  let s = linkTail(raw)
   s = s.toUpperCase().replace(/\s+/g, '')
   // "PK-0057", "pk57", or the bare number under the QR: "57".
   const digits = s.match(/^(?:PK-?)?(\d{1,9})$/)

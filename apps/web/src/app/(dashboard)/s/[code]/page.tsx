@@ -64,7 +64,7 @@ export default function StickerPage() {
       <div className="mx-auto max-w-3xl space-y-4">
         <div className="page-header">
           <div className="min-w-0">
-            <h1 className="page-title break-all font-mono">{code}</h1>
+            <h1 className="page-title break-words font-mono">{code}</h1>
             <p className="page-subtitle">{state === 'missing' ? 'Not on file' : state === 'forbidden' ? 'Not open to your role' : 'Could not be opened'}</p>
           </div>
           {scanAnother}
@@ -84,12 +84,12 @@ export default function StickerPage() {
     )
   }
 
-  const print = PRINT_PAGE[s.kind]
+  const print = s.printable ? PRINT_PAGE[s.kind] : undefined
   return (
     <div className="mx-auto max-w-3xl space-y-4">
       <div className="page-header">
         <div className="min-w-0">
-          <h1 className="page-title break-all font-mono">{s.code}</h1>
+          <h1 className="page-title break-words font-mono">{s.code}</h1>
           <p className="page-subtitle">
             {KIND_WORD[s.kind]} · {s.title}
           </p>

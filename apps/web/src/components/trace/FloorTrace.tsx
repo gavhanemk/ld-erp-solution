@@ -27,7 +27,7 @@ export function FloorTrace({ f, open }: { f: FloorStory; open: (t: Target) => vo
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs text-muted-foreground">{KIND_WORD[s.kind]}</p>
-            <h2 className="break-all font-mono text-lg font-semibold">{s.code}</h2>
+            <h2 className="break-words font-mono text-lg font-semibold">{s.code}</h2>
             <p className="text-sm text-muted-foreground">{s.title}</p>
           </div>
           <Link href={stickerPage(s.code)} className="btn-secondary min-h-[44px]">

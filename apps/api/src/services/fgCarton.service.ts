@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { lockedBalanceOf, balanceOf } from './stock.service'
+import { linkTail } from './package.service'
 import { dispatchChallan, loadOpenOrder, writeChallan } from '../routes/challan.routes'
 
 /*
@@ -20,9 +21,9 @@ export async function nextCartonCode(tx: Prisma.TransactionClient): Promise<stri
   return `CT-${String(Number(row.n)).padStart(4, '0')}`
 }
 
-/** "ct 12", "CT12", "CT-0012": the codes a typed or scanned carton number may be. */
+/** "ct 12", "CT12", "CT-0012", or a phone's link to it: the codes a typed or scanned carton number may be. */
 export function cartonCodeCandidates(raw: string): string[] {
-  const t = raw.trim().toUpperCase().replace(/\s+/g, '')
+  const t = linkTail(raw).toUpperCase().replace(/\s+/g, '')
   const m = t.match(/^CT-?(\d+)$/)
   if (!m) return [t]
   const n = String(Number(m[1]))

@@ -36,6 +36,8 @@ export interface Sticker {
   module: 'inventory' | 'production' | 'purchase' | 'sales'
   trace: string | null
   screen: string | null
+  /** Its own label can be printed again: the label pages print only what is still in store. */
+  printable: boolean
   cameFrom: StepView[]
   wentTo: StepView[]
 }

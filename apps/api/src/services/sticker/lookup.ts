@@ -36,6 +36,8 @@ export interface Sticker {
   trace: string | null
   /** The screen it is kept on, for a document. */
   screen: string | null
+  /** Its own label can be printed again (the label pages print only what is still in store). */
+  printable: boolean
 }
 
 /** PARTLY_BACK → "Partly back". */
@@ -101,6 +103,7 @@ async function packageOf(db: Db, r: Resolved): Promise<Sticker | null> {
     module: 'inventory',
     trace: `p=${p.id}`,
     screen: null,
+    printable: p.status === 'IN_STOCK',
   }
 }
 
@@ -138,6 +141,7 @@ async function garmentOf(db: Db, code: string): Promise<Sticker | null> {
     module: 'inventory',
     trace: `g=${g.code}`,
     screen: null,
+    printable: here,
   }
 }
 
@@ -174,6 +178,7 @@ async function cartonOf(db: Db, code: string): Promise<Sticker | null> {
     module: 'inventory',
     trace: c.so ? `so=${c.so.id}` : null,
     screen: null,
+    printable: here,
   }
 }
 
@@ -198,6 +203,7 @@ async function retailOf(db: Db, ean: string): Promise<Sticker | null> {
     module: 'inventory',
     trace: null,
     screen: null,
+    printable: false,
   }
 }
 
@@ -246,6 +252,7 @@ async function bundleOf(db: Db, code: string): Promise<Sticker | null> {
     module: 'production',
     trace: `b=${encodeURIComponent(b.code)}`,
     screen: null,
+    printable: false,
   }
 }
 
@@ -288,6 +295,7 @@ async function layOf(db: Db, code: string): Promise<Sticker | null> {
     module: 'production',
     trace: `l=${encodeURIComponent(c.cutOrderNumber)}`,
     screen: null,
+    printable: false,
   }
 }
 
@@ -316,6 +324,7 @@ async function documentOf(db: Db, code: string): Promise<Sticker | null> {
     module,
     trace: extra.order ? `${extra.order.kind}=${extra.order.id}` : null,
     screen,
+    printable: false,
   })
   const [grn, cgrn, mr, fr, dc, fgr, jwc, jwr, pt, mo, so, po, adj, ops] = await Promise.all([
     db.gRN.findFirst({ where: { grnNumber: eq }, select: { id: true, grnNumber: true, status: true, grnDate: true } }),
