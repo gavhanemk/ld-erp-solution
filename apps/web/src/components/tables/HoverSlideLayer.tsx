@@ -2,8 +2,9 @@
 
 import { useEffect } from 'react'
 
-/** How fast cut-off text slides, in pixels a second. */
+/** How fast cut-off text slides, in pixels a second; a very long list goes faster, done in LONGEST. */
 const SPEED = 70
+const LONGEST = 15000
 /** A pause before it starts, and at the end before it goes back. */
 const START_PAUSE = 350
 const END_PAUSE = 1200
@@ -54,7 +55,7 @@ export function HoverSlideLayer() {
       if (title !== null) el.removeAttribute('title')
       el.style.textOverflow = 'clip'
       const distance = el.scrollWidth - el.clientWidth
-      const travel = (distance / SPEED) * 1000
+      const travel = Math.min((distance / SPEED) * 1000, LONGEST)
       const cycle = START_PAUSE + travel + END_PAUSE
       const began = performance.now()
       const step = (now: number) => {
