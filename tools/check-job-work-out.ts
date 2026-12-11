@@ -33,6 +33,7 @@ import { eWayRule } from '../apps/api/src/services/jobWork/eway'
 import { assertStoresOffer, offeredSql, storeOffers } from '../apps/api/src/services/availability.service'
 import { settleFigures, spreadOverChallans } from '../apps/api/src/services/jobWork/figures'
 import { recordMovement } from '../apps/api/src/services/stock.service'
+import { inventoryValue } from '../apps/api/src/services/accounts/finalAccounts.service'
 // @ts-expect-error a plain .mjs shared with check-job-work.mjs; tsx runs it as is
 import { makeJobWorkMo } from './zztest-job-work-mo.mjs'
 
@@ -1063,6 +1064,35 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   check('job work cannot send it: only good stock goes, so more than the good stock is refused', viaSend.status >= 400 && (await bal(panel, store, 'Q')) - qBefore === 590, [viaSend.status, viaSend.body?.code])
   const [free] = await prisma.$queryRaw<{ n: number }[]>`select count(*)::int n from ld_erp.stock_ledger s join ld_erp.warehouses w on w.id = s."warehouseId" where s.grade = 'Q' and ${offeredSql()}`
   check('free stock (requisitions, holds, issue, the MO material plan) never counts grade Q', free.n === 0, free)
+
+  // Grade Q in the value (§8.1 decision 4): in closing stock, and "To inspect" in the Stock Summary.
+  const day = new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10)
+  const [qValue] = await prisma.$queryRaw<{ v: number }[]>`
+    select coalesce(sum((s."inQty" - s."outQty") * coalesce(s."unitRate", 0)), 0)::float8 v from ld_erp.stock_ledger s join ld_erp.items i on i.id = s."itemId"
+    where s.ownership = 'OWNED' and s.grade = 'Q' and i.type::text <> 'FIXED_ASSET'`
+  const [notQ] = await prisma.$queryRaw<{ v: number }[]>`
+    select coalesce(sum((s."inQty" - s."outQty") * coalesce(s."unitRate", 0)), 0)::float8 v from ld_erp.stock_ledger s join ld_erp.items i on i.id = s."itemId"
+    where s.ownership = 'OWNED' and s.grade <> 'Q' and i.type::text <> 'FIXED_ASSET'`
+  const books = await inventoryValue(prisma, day)
+  check(`closing stock in the books counts what waits for inspection (₹${round2(qValue.v)} of it)`, qValue.v > 0 && Math.abs(books - round2(notQ.v + qValue.v)) < 0.02, { books, withoutQ: round2(notQ.v), q: round2(qValue.v) })
+  const summary = (await call('GET', `/reports/stock-summary/run?warehouseId=${store}&parentItemId=${panel}`)).body?.data
+  const panelRow = (summary?.rows ?? []).find((r: any) => r.owner === 'Ours' && r.brand === 'Central' && r.size === '')
+  const qHere = await bal(panel, store, 'Q')
+  check(
+    `Stock Summary: the panels waiting show as "To inspect" (${qHere}), apart from rejected, and are not free`,
+    summary?.columns?.some((c: any) => c.key === 'toInspect' && c.label === 'To inspect') && panelRow?.toInspect === qHere && panelRow?.held === (await bal(panel, store, 'R')) && panelRow?.free === round3(Math.max(0, panelRow.good - (panelRow.reserved ?? 0))),
+    panelRow && { toInspect: panelRow.toInspect, held: panelRow.held, good: panelRow.good, free: panelRow.free },
+  )
+  const [rowValue] = await prisma.$queryRaw<{ all: number; q: number }[]>`
+    select coalesce(sum((s."inQty" - s."outQty") * coalesce(s."unitRate", 0)), 0)::float8 "all",
+           coalesce(sum((s."inQty" - s."outQty") * coalesce(s."unitRate", 0)) filter (where s.grade = 'Q'), 0)::float8 q
+    from ld_erp.stock_ledger s
+    where s."itemId" = ${panel} and s."warehouseId" = ${store} and s.ownership = 'OWNED' and s."sizeId" is null and s."brandId" is null`
+  check(
+    `…their value (₹${round2(rowValue.q)}) is in the row's value, and the report says so`,
+    panelRow != null && rowValue.q > 0 && Math.abs(panelRow.value - round2(rowValue.all)) < 0.01 && (summary?.analysis?.insights ?? []).some((s: string) => /waiting to be inspected \("To inspect"\): it is in the stock value/.test(s)),
+    { row: panelRow?.value, ledger: round2(rowValue.all), q: round2(rowValue.q), insights: summary?.analysis?.insights },
+  )
   for (const doc of ['MATERIAL_REQUISITION', 'STOCK_TRANSFER', 'DELIVERY_CHALLAN', 'STOCK_ADJUSTMENT', 'STOCK_COUNT', 'SAMPLING', 'CUSTOMER_RETURN', 'CUTTING']) {
     const refused = await prisma
       .$transaction(async (tx) => {

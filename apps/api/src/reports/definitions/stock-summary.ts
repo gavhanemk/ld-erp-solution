@@ -73,7 +73,7 @@ export const stockSummary: ReportDefinition = {
   module: 'inventory',
   title: 'Stock Summary',
   description:
-    'Stock on hand item by item and store by store, on any date — good, B-grade and rejected apart, what is reserved, what is free, average rate and value.',
+    'Stock on hand item by item and store by store, on any date — good, B-grade, to inspect and rejected apart, what is reserved, what is free, average rate and value.',
   filters: [asOnFilter, warehouseFilter, categoryFilter, itemKindFilter, variantsFilter, brandShareFilter, designNoFilter, colourFilter, sizeFilter, costCentreFilter, ownershipFilter, customerFilter],
   columns: [
     { key: 'category', label: 'Category', type: 'text', width: 18 },
@@ -95,6 +95,8 @@ export const stockSummary: ReportDefinition = {
     { key: 'qty', label: 'On Hand', type: 'qty', total: 'sum' },
     { key: 'good', label: 'Good', type: 'qty', total: 'sum' },
     { key: 'bGrade', label: 'B-grade', type: 'qty', total: 'sum' },
+    // Back from job work and waiting for inspection (grade Q): in the value, never free (docs/15 §3).
+    { key: 'toInspect', label: 'To inspect', type: 'qty', total: 'sum' },
     { key: 'held', label: 'Rejected / Held', type: 'qty', total: 'sum' },
     { key: 'reserved', label: 'Reserved', type: 'qty', total: 'sum' },
     { key: 'free', label: 'Free', type: 'qty', total: 'sum' },
@@ -155,7 +157,9 @@ export const stockSummary: ReportDefinition = {
         qty: number
         good: number
         bGrade: number
+        toInspect: number
         held: number
+        inspectValue: number
         storeKind: string
         storePurpose: string
         value: number
@@ -171,7 +175,9 @@ export const stockSummary: ReportDefinition = {
              SUM(s."inQty" - s."outQty")::float8 AS qty,
              COALESCE(SUM(s."inQty" - s."outQty") FILTER (WHERE s.grade = 'A'), 0)::float8 AS good,
              COALESCE(SUM(s."inQty" - s."outQty") FILTER (WHERE s.grade = 'B'), 0)::float8 AS "bGrade",
-             COALESCE(SUM(s."inQty" - s."outQty") FILTER (WHERE s.grade NOT IN ('A', 'B')), 0)::float8 AS held,
+             COALESCE(SUM(s."inQty" - s."outQty") FILTER (WHERE s.grade = 'Q'), 0)::float8 AS "toInspect",
+             COALESCE(SUM(s."inQty" - s."outQty") FILTER (WHERE s.grade NOT IN ('A', 'B', 'Q')), 0)::float8 AS held,
+             COALESCE(SUM((s."inQty" - s."outQty") * COALESCE(s."unitRate", 0)) FILTER (WHERE s.grade = 'Q'), 0)::float8 AS "inspectValue",
              CASE WHEN w."departmentId" IS NOT NULL THEN 'WIP' ELSE w.kind::text END AS "storeKind", w.purpose::text AS "storePurpose",
              SUM((s."inQty" - s."outQty") * COALESCE(s."unitRate", 0))::float8 AS value,
              MAX(s."transactionDate") AS "lastMoved"
@@ -242,12 +248,15 @@ export const stockSummary: ReportDefinition = {
         qty: Math.round(r.qty * 1000) / 1000,
         good,
         bGrade: Math.round(r.bGrade * 1000) / 1000,
+        toInspect: Math.round(r.toInspect * 1000) / 1000,
         held: Math.round(r.held * 1000) / 1000,
         reserved: today ? reserved : null,
         free: !today ? null : offers ? Math.round(Math.max(0, good - reserved) * 1000) / 1000 : 0,
         rate: r.qty > 0 ? round2(r.value / r.qty) : 0,
         value: round2(r.value),
         lastMoved: r.lastMoved,
+        // Not a column: what of the value waits for inspection, for the line below.
+        inspectValue: own ? r.inspectValue : 0,
       }
     })
 
@@ -279,6 +288,10 @@ export const stockSummary: ReportDefinition = {
     }
     if (reservedValue > 0) {
       insights.push(`${rupees(reservedValue)} of stock is reserved for customer orders and cannot be issued to anyone else.`)
+    }
+    const inspectValue = round2(ours.reduce((s, r) => s + r.inspectValue, 0))
+    if (inspectValue > 0) {
+      insights.push(`${rupees(inspectValue)} is back from job work and waiting to be inspected ("To inspect"): it is in the stock value, but not free to use until it passes.`)
     }
     const customerLines = all.length - ours.length
     if (customerLines) insights.push(`${customerLines} lines are customers' own material, kept out of the value.`)
