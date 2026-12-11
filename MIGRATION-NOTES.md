@@ -19,7 +19,9 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ### What you have to do
 - `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
-- On live: apply before the branch is merged (the code reads the column).
+- On live: apply before the branch is merged (the code reads the column), once its PR
+  is approved — and before Job Work Out's migrations, which come after it (owner's
+  order, 11 Dec 2026).
 
 ---
 
