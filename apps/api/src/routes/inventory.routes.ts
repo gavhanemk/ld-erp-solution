@@ -6801,7 +6801,7 @@ router.patch('/job-work/returns/:id/cancel', requirePermission(MODULE, 'edit'), 
         where: { id: req.params.id },
         include: {
           lines: true,
-          challan: { select: { id: true, challanNumber: true, jobWorker: { select: { name: true } } } },
+          challan: { select: { id: true, challanNumber: true, closedAt: true, jobWorker: { select: { name: true } } } },
           debitNotes: { where: { status: { notIn: ['CANCELLED', 'REJECTED'] } }, select: { noteNumber: true } },
         },
       })
@@ -6871,15 +6871,34 @@ router.patch('/job-work/returns/:id/cancel', requirePermission(MODULE, 'edit'), 
       const after = await stillOut(tx, before.challanId)
       const anyOut = after.some((o) => o.outstanding > 0)
       const anyBack = after.some((o) => o.consumed > 0)
-      await tx.jobWorkChallan.update({ where: { id: before.challanId }, data: { status: anyOut ? (anyBack ? 'PARTLY_BACK' : 'SENT') : 'CLOSED' } })
-      return { before, cancelled }
+      // Open again means no longer closed by hand: a challan that still says who closed
+      // it and why would print as written off while it waits for goods.
+      const reopened = anyOut && before.challan.closedAt != null
+      await tx.jobWorkChallan.update({
+        where: { id: before.challanId },
+        data: {
+          status: anyOut ? (anyBack ? 'PARTLY_BACK' : 'SENT') : 'CLOSED',
+          ...(reopened ? { closedAt: null, closedById: null, closeReason: null } : {}),
+        },
+      })
+      return { before, cancelled, reopened }
     },
     { timeout: 60_000 },
   )
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkReturn', entityId: result.cancelled.id, before: result.before, after: result.cancelled })
+  if (result.reopened) {
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'UPDATE',
+      entityType: 'JobWorkChallan',
+      entityId: result.before.challan.id,
+      before: { closedAt: result.before.challan.closedAt },
+      after: { closedAt: null, reopenedBy: result.before.returnNumber },
+    })
+  }
   res.json({
     success: true,
-    message: `${result.before.returnNumber} cancelled. What it brought in is out of the store again, and ${result.before.challan.challanNumber} shows it as still at ${result.before.challan.jobWorker.name}.`,
+    message: `${result.before.returnNumber} cancelled. What it brought in is out of the store again, and ${result.before.challan.challanNumber} shows it as still at ${result.before.challan.jobWorker.name}.${result.reopened ? ` ${result.before.challan.challanNumber} is no longer closed by hand.` : ''}`,
     data: result.cancelled,
   })
 })
@@ -7140,7 +7159,13 @@ router.post('/job-work/:id/approve', requirePermission(MODULE, 'approve'), async
       await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challans WHERE id = ${req.params.id} FOR UPDATE`
       const c = await tx.jobWorkChallan.findUnique({
         where: { id: req.params.id },
-        select: { id: true, challanNumber: true, status: true, sentById: true, lines: { select: { id: true, ownership: true, item: { select: { type: true } } } } },
+        select: {
+          id: true,
+          challanNumber: true,
+          status: true,
+          sentById: true,
+          lines: { select: { id: true, ownership: true, item: { select: { type: true } }, _count: { select: { sources: true } } } },
+        },
       })
       if (!c) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
       if (c.status !== 'PENDING_APPROVAL') throw new AppError(`${c.challanNumber} is not waiting for approval.`, 400, 'NOT_PENDING')
@@ -7153,7 +7178,9 @@ router.post('/job-work/:id/approve', requirePermission(MODULE, 'approve'), async
         data: { status: 'SENT', challanDate: now, valueApprovedById: req.user?.id ?? null, valueApprovedAt: now },
       })
       // Our own goods count from the day they actually leave; a customer's keep their own day.
-      for (const l of c.lines.filter((x) => x.ownership === 'OWNED')) {
+      // Goods sent on from another unit left us long ago: they keep the day their first
+      // challan gave them (section 143), set when this challan was made.
+      for (const l of c.lines.filter((x) => x.ownership === 'OWNED' && x._count.sources === 0)) {
         await tx.jobWorkChallanLine.update({
           where: { id: l.id },
           data: { gstBaseDate: now, gstReturnBy: yearsAfter(now, l.item.type === 'FIXED_ASSET' ? 3 : 1) },
