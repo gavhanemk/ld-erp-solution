@@ -410,6 +410,31 @@
     background-color: hsl(var(--secondary) / 0.55);
   }
 
+  /* The last column pinned at the right edge, for a list wider than the
+     screen whose last column is where the work is done — Goods Receipt's
+     Receive, Add bill and ⋯ (owner, 11 Dec 2026). The rest scrolls under it,
+     with a soft edge. Opaque, so nothing shows through; a shaded row keeps
+     its shade. */
+  .pin-end > thead > tr > th:last-child,
+  .pin-end > tbody > tr:not(:has(> td[colspan])) > td:last-child {
+    position: sticky;
+    right: 0;
+    z-index: 2;
+    /* Only as wide as its buttons, so it hides as little as it can. */
+    width: 1%;
+    white-space: nowrap;
+    box-shadow: -1px 0 0 hsl(var(--border)), -8px 0 10px -8px rgb(0 0 0 / 0.18);
+  }
+  .pin-end > thead > tr > th:last-child {
+    background-color: hsl(var(--secondary));
+  }
+  .pin-end > tbody > tr:not(:has(> td[colspan])) > td:last-child {
+    background-color: hsl(var(--card));
+  }
+  .pin-end > tbody > tr:nth-child(even):not(:has(> td[colspan])) > td:last-child {
+    background-image: linear-gradient(hsl(var(--secondary) / 0.55), hsl(var(--secondary) / 0.55));
+  }
+
   /* Totals at the foot of a table of figures — the books' trial balance,
      a ledger — lined up under the columns they add up. A modifier, so the
      lists that already dress their own footers are left as they are. */
