@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import { loadAppSettings } from '@/lib/appSettings'
 import { KeyboardLayer } from '@/components/keyboard/KeyboardLayer'
 import { TableScrollLayer } from '@/components/tables/TableScrollLayer'
+import { HoverSlideLayer } from '@/components/tables/HoverSlideLayer'
 import { AccessGate } from '@/components/layout/AccessGate'
 import { Breadcrumb } from '@/components/layout/Breadcrumb'
 
@@ -103,6 +104,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       </div>
       <KeyboardLayer />
       <TableScrollLayer />
+      {/* Text cut off with "…" slides left on hover (owner, 11 Dec 2026), on every screen. */}
+      <HoverSlideLayer />
     </div>
   )
 }
