@@ -862,6 +862,8 @@ model User {
   jobCardsMade         JobCard[]              @relation("JobCardCreatedBy")
   packageMoves StockPackageMove[] @relation("PackageMovesBy")
   garmentEvents GarmentEvent[] @relation("GarmentEventBy")
+  handoversSent     PackageHandover[] @relation("HandoversSent")
+  handoversReceived PackageHandover[] @relation("HandoversReceived")
 }
 
 model Role {
@@ -1231,6 +1233,11 @@ model ItemCategory {
   /// switched off: stickers pop up after every inward without anyone having
   /// to set a category up first.
   trackPackages Boolean   @default(true)
+  /// "Keep tracking after issue" (docs/16 R2): a sticker of these items stays
+  /// alive on the floor after a requisition issue — held by the cutting
+  /// department or a cutter, counted in, laid, returned under its own code —
+  /// instead of going EMPTY. Off unless switched on (a person does it).
+  trackOnFloor  Boolean   @default(false)
   /// What one package of these items usually is: a roll of fabric, a box of tape.
   packType      PackType?
   /// That package as picked from Units of Measure ("Lump"); packType follows from it.
@@ -4845,6 +4852,8 @@ model ManufacturingOrder {
   /// This order's finished garments get a QR label each, piece by piece.
   tagGarments Boolean @default(false)
   garments    Garment[] @relation("GarmentMO")
+  packagesHeldFor  StockPackage[]    @relation("PackagesHeldFor")
+  packageHandovers PackageHandover[] @relation("PackageHandoversFor")
 }
 
 model MOLine {
@@ -4926,9 +4935,15 @@ model CuttingOrder {
   bundleSize     Int?
   /// What this lay was planned to give, by size ({ sizeId: pieces }).
   plannedBreakup Json?
+  /// Metres a ply (docs/16 R9), from the job card; can be changed on the lay.
+  markerLength   Decimal?           @db.Decimal(8, 3)
+  /// The rolls laid are recorded roll by roll (docs/16 R8–R14). False for every
+  /// lay made before, whose fabric figures stay typed (R18).
+  rollsRecorded  Boolean            @default(false)
 
   bundles   ProductionBundle[]
   wipEvents WipEvent[]         @relation("CuttingEvents")
+  layRolls  CuttingLayRoll[]
   @@map("cutting_orders")
 }
 
@@ -5239,6 +5254,10 @@ model ProductionBundle {
   /// only up to there: from that step on it goes its own way.
   splitAtStepId  String?
   splitAtStep    MOStep?            @relation("BundleSplitStep", fields: [splitAtStepId], references: [id])
+  /// The plies across its lay it was cut from (docs/16 R13): one roll's, when
+  /// "Bundles keep to one roll" is on. Empty on a lay whose rolls were not recorded.
+  plyFrom        Int?
+  plyTo          Int?
   createdAt      DateTime           @default(now())
 
   wipEntries     WipEntry[]
@@ -6547,6 +6566,7 @@ model Contractor {
   moSteps      MOStep[]
   ledger       Ledger?
   sampleStages SampleStage[]
+  handoversFor PackageHandover[] @relation("HandoversReceivedFor")
 
   @@index([operationIds], type: Gin)
   @@map("contractors")
@@ -7872,6 +7892,10 @@ enum PackageStatus {
   /// Put together with other packages of the same stock into one, which has
   /// its own label; nothing left in it.
   MERGED
+  /// Issued to the floor and still tracked (docs/16 R2): a roll of a category
+  /// kept tracking after issue, with whoever holds it now. Booked out of the
+  /// stock ledger at the issue, as before.
+  ON_FLOOR
 }
 
 enum PackageMoveType {
@@ -7896,6 +7920,48 @@ enum PackageMoveType {
   MERGED_FROM
   /// Its details corrected — lot, package type or note — not its quantity.
   EDITED
+  /// Sent to another holder (docs/16 R2, R7). Moves no quantity: the package
+  /// still holds what it held until it is counted in.
+  HANDED_OVER
+  /// The receiver's count (R4): qty = counted − sent, nought when they agree.
+  COUNTED_IN
+  /// Laid on a lay (R14): −used.
+  CONSUMED
+  /// Damaged, short written off, or declared waste (R6, R14, R15).
+  LOSS
+  /// Back in a store under the same code (R15).
+  RETURNED
+}
+
+/// Who holds a package off the rack (docs/16 R1). A package in a store has
+/// none: its store is its warehouseId, as it always was.
+enum HolderKind {
+  STORE
+  DEPARTMENT
+  CONTRACTOR
+  VENDOR
+}
+
+/// Where a hand-over stands (docs/16 R4).
+enum HandoverStatus {
+  IN_TRANSIT
+  COUNTED
+  CANCELLED
+}
+
+/// Who bears a loss with this reason (docs/16 R33, R34).
+enum LossPaidBy {
+  SUPPLIER
+  CONTRACTOR
+  VENDOR
+  US
+}
+
+/// What a loss reason is offered for.
+enum LossAppliesTo {
+  FABRIC
+  PIECES
+  BOTH
 }
 
 /// One physical package of stock — a roll, a box, a carton — with the QR
@@ -7977,10 +8043,27 @@ model StockPackage {
   createdById     String?
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
+  /// Who has it off the rack (docs/16 R1): a department, a contractor or an
+  /// outside unit, once counted in. Empty while it is in a store (its store is
+  /// warehouseId) and while it is on its way (openHandoverId).
+  holderKind     HolderKind?
+  /// A department, contractor or supplier id, by holderKind. No foreign key: it points at three tables.
+  holderId       String?
+  heldSince      DateTime?
+  /// The order an ON_FLOOR package was issued for.
+  heldForMoId    String?
+  heldForMo      ManufacturingOrder? @relation("PackagesHeldFor", fields: [heldForMoId], references: [id], onDelete: Restrict)
+  /// Set while it is on its way: the hand-over waiting for its count-in.
+  openHandoverId String?            @unique
+  openHandover   PackageHandover?   @relation("PackageOpenHandover", fields: [openHandoverId], references: [id], onDelete: SetNull)
 
   moves StockPackageMove[]
   countScans StockCountScan[] @relation("PackageCountScans")
+  handovers  PackageHandover[] @relation("PackageHandovers")
+  layRolls   CuttingLayRoll[]
 
+  @@index([holderKind, holderId, status])
+  @@index([heldForMoId])
   @@index([itemId, warehouseId, status])
   @@index([sourceType, sourceId])
   @@index([parentId])
@@ -8039,6 +8122,12 @@ model StockPackageMove {
   createdById      String?
   createdBy        User?           @relation("PackageMovesBy", fields: [createdById], references: [id])
   createdAt        DateTime        @default(now())
+  /// Who held the package when this happened: "where it was found" for a difference (docs/16 R33).
+  holderKind       HolderKind?
+  holderId         String?
+  /// The reason for a LOSS, or for a short settled on a hand-over (R6, R33).
+  lossReasonId     String?
+  lossReason       LossReason?     @relation(fields: [lossReasonId], references: [id], onDelete: Restrict)
 
   @@index([packageId, createdAt])
   @@map("stock_package_moves")
@@ -8092,6 +8181,111 @@ model TraceLink {
   @@index([parentKind, parentCode])
   @@index([childKind, childCode])
   @@map("trace_links")
+}
+
+/// One package handed from one holder to another (docs/16 R2–R7, R15). The
+/// sender's count and the receiver's are kept apart, as ProcessTransferLine
+/// does for bundles, and a difference is held until settled. A settlement is a
+/// package move (LOSS, or CORRECTED for "found") pointing here.
+model PackageHandover {
+  id                      String         @id @default(cuid())
+  packageId               String
+  package                 StockPackage   @relation("PackageHandovers", fields: [packageId], references: [id], onDelete: Restrict)
+  fromKind                HolderKind
+  /// A warehouse, department, contractor or supplier id, by fromKind.
+  fromId                  String
+  toKind                  HolderKind
+  toId                    String
+  /// The order it was issued for, when there is one.
+  moId                    String?
+  mo                      ManufacturingOrder? @relation("PackageHandoversFor", fields: [moId], references: [id], onDelete: Restrict)
+  sentQty                 Decimal        @db.Decimal(10, 3)
+  receivedQty             Decimal?       @db.Decimal(10, 3)
+  shortQty                Decimal        @default(0) @db.Decimal(10, 3)
+  excessQty               Decimal        @default(0) @db.Decimal(10, 3)
+  /// How much of the short or excess has been settled (R6).
+  settledQty              Decimal        @default(0) @db.Decimal(10, 3)
+  /// Why it was short, once settled as a claim or a write-off.
+  lossReasonId            String?
+  lossReason              LossReason?    @relation(fields: [lossReasonId], references: [id], onDelete: Restrict)
+  status                  HandoverStatus @default(IN_TRANSIT)
+  /// The requisition, floor return or job-work challan it went on.
+  referenceType           String?
+  referenceId             String?
+  referenceNumber         String?
+  sentAt                  DateTime       @default(now())
+  sentById                String
+  sentBy                  User           @relation("HandoversSent", fields: [sentById], references: [id], onDelete: Restrict)
+  receivedAt              DateTime?
+  receivedById            String?
+  receivedBy              User?          @relation("HandoversReceived", fields: [receivedById], references: [id], onDelete: Restrict)
+  /// The contractor it was counted in for, when somebody counted for them (R37).
+  receivedForContractorId String?
+  receivedForContractor   Contractor?    @relation("HandoversReceivedFor", fields: [receivedForContractorId], references: [id], onDelete: Restrict)
+  scanned                 Boolean        @default(false)
+  /// The count-in's own key: a scanner's double Enter or a phone's retry counts it in once (R39).
+  clientKey               String?        @unique
+  createdAt               DateTime       @default(now())
+  updatedAt               DateTime       @updatedAt
+
+  openOn StockPackage? @relation("PackageOpenHandover")
+
+  @@index([packageId, sentAt])
+  @@index([toKind, toId, status])
+  @@index([referenceType, referenceId])
+  @@map("package_handovers")
+}
+
+/// Why something was lost, damaged, rejected or short, and who bears it
+/// (docs/16 R33, R34). Recorded only: no money moves from it in this build.
+model LossReason {
+  id        String        @id @default(cuid())
+  name      String        @unique
+  paidBy    LossPaidBy
+  appliesTo LossAppliesTo @default(BOTH)
+  sortOrder Int           @default(0)
+  isActive  Boolean       @default(true)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  packageMoves StockPackageMove[]
+  handovers    PackageHandover[]
+  layRolls     CuttingLayRoll[]
+
+  @@map("loss_reasons")
+}
+
+/// One roll laid on a rolls-recorded lay (docs/16 R8–R14). The roll must
+/// balance: receivedQty = usedQty + endBitQty + damageQty + shortQty, within the
+/// lay tolerance (a setting).
+model CuttingLayRoll {
+  id             String       @id @default(cuid())
+  cuttingOrderId String
+  cuttingOrder   CuttingOrder @relation(fields: [cuttingOrderId], references: [id], onDelete: Restrict)
+  packageId      String
+  package        StockPackage @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  /// The order it was laid in: 1, 2, 3…
+  seq            Int
+  /// Ply numbers across the lay: roll 1 plies 1–6, roll 2 plies 7–10.
+  plyFrom        Int
+  plyTo          Int
+  plies          Int
+  /// What the cutter held of it when the lay began.
+  receivedQty    Decimal      @db.Decimal(10, 3)
+  /// Worked out and stored at save: plies × marker length + plies × end allowance.
+  usedQty        Decimal      @db.Decimal(10, 3)
+  endBitQty      Decimal      @default(0) @db.Decimal(10, 3)
+  damageQty      Decimal      @default(0) @db.Decimal(10, 3)
+  damageReasonId String?
+  damageReason   LossReason?  @relation(fields: [damageReasonId], references: [id], onDelete: Restrict)
+  shortQty       Decimal      @default(0) @db.Decimal(10, 3)
+  notes          String?
+  createdAt      DateTime     @default(now())
+
+  @@unique([cuttingOrderId, packageId])
+  @@unique([cuttingOrderId, seq])
+  @@index([packageId])
+  @@map("cutting_lay_rolls")
 }
 
 /// Where one tagged garment is.
