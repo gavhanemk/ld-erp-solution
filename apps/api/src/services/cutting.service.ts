@@ -593,6 +593,8 @@ export async function correctLayFabric(tx: Db, id: string, d: z.infer<typeof lay
   await lockMo(tx, head.moId)
   const before = await tx.cuttingOrder.findUniqueOrThrow({ where: { id } })
   if (before.status === 'CANCELLED') throw new AppError(`${before.cutOrderNumber} is cancelled.`, 409, 'CANCELLED')
+  // Its fabric figures come from its rolls (docs/16 R14): undo the lay to change them.
+  if (before.rollsRecorded) throw new AppError(`${before.cutOrderNumber} was recorded roll by roll: its fabric comes from the rolls. Undo the lay to change it.`, 409, 'ROLLS_RECORDED')
   if (before.status !== 'COMPLETED') {
     throw new AppError(`${before.cutOrderNumber} has not come back cut yet: change the fabric given on its Edit.`, 409, 'NOT_RECEIVED')
   }
@@ -627,7 +629,17 @@ export async function createCutting(
   moId: string,
   data: z.infer<typeof cuttingSchema>,
   userId: string,
-  opts: { mayApprove?: boolean; /** Received back against this issue to a contractor. */ issueId?: string } = {},
+  opts: {
+    mayApprove?: boolean
+    /** Received back against this issue to a contractor. */
+    issueId?: string
+    /**
+     * A lay with its rolls recorded (docs/16 R13): its bundles by ply range,
+     * in order, in place of each size tied into bundles of bundleSize. Every
+     * size's pieces must add up to what was cut of it.
+     */
+    bundlePlan?: Array<{ sizeId: string | null; qty: number; plyFrom: number; plyTo: number }>
+  } = {},
 ) {
   await lockMo(tx, moId)
   if (data.clientKey) {
@@ -785,12 +797,30 @@ export async function createCutting(
     const cuttingStep = mo.cuttingStep
     if (!cuttingStep) throw new AppError(`${mo.moNumber}'s route has no cutting step.`, 409, 'NO_CUTTING_STEP')
     const order = line!.sizes.length ? line!.sizes.filter((z) => breakup[z.sizeId]).map((z) => ({ sizeId: z.sizeId as string | null, qty: breakup[z.sizeId] })) : [{ sizeId: null, qty: pieces }]
-    const tied = order.flatMap((part) => bundleSplit(part.qty, bundleSize).map((qty) => ({ sizeId: part.sizeId, qty })))
+    const tied: Array<{ sizeId: string | null; qty: number; plyFrom?: number; plyTo?: number }> =
+      opts.bundlePlan ?? order.flatMap((part) => bundleSplit(part.qty, bundleSize).map((qty) => ({ sizeId: part.sizeId, qty })))
+    if (opts.bundlePlan) {
+      const inPlan = new Map<string, number>()
+      for (const b of opts.bundlePlan) inPlan.set(b.sizeId ?? '', (inPlan.get(b.sizeId ?? '') ?? 0) + b.qty)
+      if (order.some((part) => (inPlan.get(part.sizeId ?? '') ?? 0) !== part.qty) || inPlan.size !== order.length) {
+        throw new AppError('The bundles do not add up to the pieces cut.', 500, 'UNBALANCED')
+      }
+    }
     if (tied.length > 2000) throw new AppError('That makes more than 2,000 bundles; tie bigger bundles.', 400, 'TOO_MANY_BUNDLES')
     await tx.productionBundle.createMany({
       data: tied.map((b, i) => {
         const no = mo.nextBundleNo + i
-        return { code: `${mo.moNumber}-B${String(no).padStart(3, '0')}`, bundleNo: no, moId, moLineId: line!.id, cuttingOrderId: created.id, sizeId: b.sizeId, qty: b.qty }
+        return {
+          code: `${mo.moNumber}-B${String(no).padStart(3, '0')}`,
+          bundleNo: no,
+          moId,
+          moLineId: line!.id,
+          cuttingOrderId: created.id,
+          sizeId: b.sizeId,
+          qty: b.qty,
+          plyFrom: b.plyFrom ?? null,
+          plyTo: b.plyTo ?? null,
+        }
       }),
     })
     const bundles = await tx.productionBundle.findMany({ where: { cuttingOrderId: created.id }, select: { id: true, code: true, qty: true } })

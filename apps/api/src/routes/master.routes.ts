@@ -71,6 +71,7 @@ import {
   createBrokerSchema,
   createTransporterSchema,
   createSalespersonSchema,
+  createLossReasonSchema,
   createChargeTypeSchema,
   createCustomerSchema,
   createDepartmentSchema,
@@ -100,6 +101,7 @@ import {
   updateBrokerSchema,
   updateTransporterSchema,
   updateSalespersonSchema,
+  updateLossReasonSchema,
   updateChargeTypeSchema,
   updateCompanySchema,
   updateCustomerSchema,
@@ -3393,6 +3395,34 @@ router.use(
     searchFields: ['name', 'code', 'phone', 'email'],
     sortableFields: ['name', 'code', 'createdAt'],
     defaultSort: { field: 'name', order: 'asc' },
+  }),
+)
+
+/*
+ * Loss reasons (docs/16 R33, R34): why a roll or pieces were lost, damaged or
+ * short, and who bears it — the supplier, a contractor, an outside unit, or us.
+ * Picked when a roll is damaged on a lay, a short is settled, or an end-bit is
+ * declared waste. Rows that name one keep it, so one in use is switched off,
+ * not deleted.
+ */
+router.use(
+  '/loss-reasons',
+  crudRouter({
+    model: 'lossReason',
+    module: MODULE,
+    entityType: 'LossReason',
+    createSchema: createLossReasonSchema,
+    updateSchema: updateLossReasonSchema,
+    uniqueFields: ['name'],
+    searchFields: ['name'],
+    sortableFields: ['sortOrder', 'name', 'createdAt'],
+    defaultSort: { field: 'sortOrder', order: 'asc' },
+    // One named on a roll's history, a hand-over or a lay stays: switch it off instead.
+    permanentDelete: {
+      packageMoves: { one: 'roll move', many: 'roll moves', then: 'refuse' },
+      handovers: { one: 'hand-over', many: 'hand-overs', then: 'refuse' },
+      layRolls: { one: 'roll on a lay', many: 'rolls on lays', then: 'refuse' },
+    },
   }),
 )
 

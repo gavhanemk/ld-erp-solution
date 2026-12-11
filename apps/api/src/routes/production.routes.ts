@@ -22,6 +22,8 @@ import { applyRouting, routingProblem, stylesOfMo } from '../services/route.serv
 import floorRoutes from './productionFloor.routes'
 import { assertNotCancelling } from '../services/orderCancel.service'
 import { moChanges, moHistory } from '../services/moHistory.service'
+import { laySchema, previewLay, saveLay, undoLay } from '../services/sticker/lay.service'
+import { assertNoRollsOnFloor } from '../services/sticker/custody.service'
 
 /**
  * Manufacturing orders: what the factory is to make — for a sales order, or,
@@ -1142,6 +1144,8 @@ export async function closeMo(tx: Prisma.TransactionClient, id: string, userId: 
   const before = await tx.manufacturingOrder.findUnique({ where: { id }, include: moInclude })
   if (!before) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
   if (before.status === 'CLOSED') throw new AppError(`${before.moNumber} is already closed`, 409, 'ALREADY_CLOSED')
+  // Rolls issued for it and still on the floor (docs/16 E32) come back, are laid or are declared waste first.
+  await assertNoRollsOnFloor(tx, { moId: before.id }, before.moNumber)
   // What is still asked of the store for it is no longer wanted: those
   // requisitions close and whatever was held for them goes back. Anything
   // already handed over stays issued.
@@ -1272,9 +1276,55 @@ router.post('/orders/:id/cutting', requirePermission(MODULE, 'create'), async (r
 
 router.post('/cutting/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const { reason } = reasonSchema.parse(req.body)
-  const after = await prisma.$transaction((tx) => cancelCutting(tx, req.params.id, reason, req.user!.id), { timeout: 60_000 })
+  const recorded = (await prisma.cuttingOrder.findUnique({ where: { id: req.params.id }, select: { rollsRecorded: true } }))?.rollsRecorded
+  const after = await prisma.$transaction((tx) => (recorded ? undoLay(tx, req.params.id, reason, req.user!.id) : cancelCutting(tx, req.params.id, reason, req.user!.id)), { timeout: 60_000 })
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'CuttingOrder', entityId: after.id, after })
   res.json({ success: true, message: `${after.cutOrderNumber} cancelled.`, data: after })
+})
+
+// ─── Lays with their rolls recorded (docs/16 Phase 2, R8–R18) ────────────────
+
+const layBodySchema = laySchema.extend({ /** Received back against this issue to a cutting contractor. */ issueId: z.string().nullish() })
+
+/** Cutting is recorded on an order with stages only (6 Nov 2026): the same rule as a typed cutting. */
+async function assertHasStages(moId: string) {
+  const mo = await prisma.manufacturingOrder.findUnique({ where: { id: moId }, select: { moNumber: true, _count: { select: { steps: true } } } })
+  if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  if (!mo._count.steps) throw new AppError(`Cutting is recorded on the cutting sheet once ${mo.moNumber}'s stages are set up.`, 409, 'NEEDS_STAGES')
+}
+
+/** POST /cutting/:moId/lays/preview — a lay worked out as it is filled in: sums, pieces, bundles, and what would stop it. */
+router.post('/cutting/:moId/lays/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = layBodySchema.parse(req.body)
+  res.json({ success: true, data: await prisma.$transaction((tx) => previewLay(tx, req.params.moId, data, { issueId: data.issueId }), { timeout: 60_000 }) })
+})
+
+/** POST /cutting/:moId/lays — a lay with its rolls recorded, saved: bundles by ply range, each roll left holding its end-bit. */
+router.post('/cutting/:moId/lays', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = layBodySchema.parse(req.body)
+  await assertHasStages(req.params.moId)
+  const saved = await prisma.$transaction(
+    (tx) => saveLay(tx, req.params.moId, data, req.user!.id, { mayApprove: userCan(req.user, MODULE, 'approve'), issueId: data.issueId }),
+    { timeout: 90_000, maxWait: 20_000 },
+  )
+  const { cut } = saved
+  if (!saved.repeat) await writeAuditLog(req, { module: MODULE, action: data.issueId ? 'UPDATE' : 'CREATE', entityType: 'CuttingOrder', entityId: cut.id, after: { ...cut, rolls: saved.check?.rolls.map((r) => r.sum) } })
+  const n = saved.bundles.length
+  res.status(saved.repeat ? 200 : 201).json({
+    success: true,
+    message: saved.repeat
+      ? `${cut.cutOrderNumber} was already saved: nothing more was recorded.`
+      : `${cut.cutOrderNumber}: ${cut.actualPieces.toLocaleString('en-IN')} pieces from ${saved.check!.rolls.length} ${saved.check!.rolls.length === 1 ? 'roll' : 'rolls'}${n ? `, tied into ${n} ${n === 1 ? 'bundle' : 'bundles'} — print the stickers` : ''}.`,
+    data: { ...cut, bundles: saved.bundles, check: saved.check, repeat: saved.repeat },
+  })
+})
+
+/** POST /cutting/lays/:id/undo — a lay recorded roll by roll taken back (R17), while nothing of it has moved. */
+router.post('/cutting/lays/:id/undo', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const { reason } = reasonSchema.parse(req.body)
+  const after = await prisma.$transaction((tx) => undoLay(tx, req.params.id, reason, req.user!.id), { timeout: 90_000, maxWait: 20_000 })
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'CuttingOrder', entityId: after.id, after })
+  res.json({ success: true, message: `${after.cutOrderNumber} undone: its bundles are cancelled and every roll holds what it held before the lay.`, data: after })
 })
 
 /**

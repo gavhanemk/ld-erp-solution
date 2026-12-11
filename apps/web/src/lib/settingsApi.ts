@@ -129,6 +129,7 @@ export interface PreferenceDefinition {
   options?: { value: string; label: string }[]
   min?: number
   max?: number
+  step?: number
   affects: string
 }
 

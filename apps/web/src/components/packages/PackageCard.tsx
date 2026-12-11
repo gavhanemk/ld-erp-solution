@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import {
   AlertTriangle,
@@ -10,6 +10,7 @@ import {
   Loader2,
   MapPin,
   MoreHorizontal,
+  PackageCheck,
   PackageMinus,
   PencilLine,
   Plus,
@@ -26,12 +27,13 @@ import { QrCode } from './QrCode'
 import { RollDetailsDialog } from '@/components/purchase/RollDetailsDialog'
 import { RackInput } from './RackInput'
 import { FifoOverride, isFifoStop } from './FifoOverride'
+import { FloorPanel } from './FloorPanel'
 import { PACK_TYPES, STATUS, openPrintTab, packLabel, printLabels, printOutward, qtyText, type OutwardRef, type PackageDetail } from './packageTypes'
 
 /** What an action prints: a label for stock that went out, and the stickers that changed. */
 type Prints = (d: PackageDetail) => { out?: OutwardRef | null; ids: string[] }
 
-type Action = 'issue' | 'move' | 'split' | 'history' | 'more'
+type Action = 'issue' | 'move' | 'split' | 'floor' | 'history' | 'more'
 
 const MOVE_LABEL: Record<string, string> = {
   CREATED: 'Labelled',
@@ -48,6 +50,12 @@ const MOVE_LABEL: Record<string, string> = {
   MERGED_INTO: 'Put together into another package',
   MERGED_FROM: 'Made by putting packages together',
   EDITED: 'Details corrected',
+  // Off the rack on the floor (docs/16 Phase 2).
+  HANDED_OVER: 'Handed over',
+  COUNTED_IN: 'Counted in',
+  CONSUMED: 'Laid on a lay',
+  LOSS: 'Lost',
+  RETURNED: 'Back in a store',
 }
 
 const day = (d: string | null) =>
@@ -73,8 +81,11 @@ export function PackageCard({
   onDone: (message: string) => void
 }) {
   const live = pkg.status === 'IN_STOCK'
+  const onFloor = pkg.status === 'ON_FLOOR'
   const held = Boolean(pkg.held)
-  const [action, setAction] = useState<Action | null>(live && !held ? 'issue' : 'history')
+  // A roll on the floor opens on what can be done with it there; one with a difference to settle too.
+  const floorWork = onFloor || (pkg.floor?.handovers ?? []).some((h) => h.status === 'COUNTED' && h.openQty > 0.0005)
+  const [action, setAction] = useState<Action | null>(floorWork ? 'floor' : live && !held ? 'issue' : 'history')
   // Roll details (10 Dec 2026), over the sticker's details.
   const [rollsOpen, setRollsOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -94,7 +105,9 @@ export function PackageCard({
     setFifo(null)
     const tab = prints ? openPrintTab() : null
     try {
-      const res = await api.post<{ message: string; data: PackageDetail }>(`/packages/${pkg.id}/${path}`, body)
+      // A hand-over's own actions (count in, settle) are addressed by the hand-over.
+      const url = path.startsWith('handovers/') ? `/packages/${path}` : `/packages/${pkg.id}/${path}`
+      const res = await api.post<{ message: string; data: PackageDetail }>(url, body)
       onChange(res.data)
       onDone(res.message)
       if (prints) {
@@ -121,6 +134,7 @@ export function PackageCard({
     { key: 'issue', label: 'Issue', icon: PackageMinus, show: live && editable && !held },
     { key: 'move', label: 'Move', icon: ArrowLeftRight, show: live && editable && !held },
     { key: 'split', label: 'Split / Repack', icon: Scissors, show: live && editable },
+    { key: 'floor', label: pkg.floor?.inTransit ? 'Count in' : 'On the floor', icon: PackageCheck, show: Boolean(pkg.floor) && floorWork },
     { key: 'history', label: 'History', icon: History, show: true },
     { key: 'more', label: 'More', icon: MoreHorizontal, show: editable && pkg.status !== 'VOID' },
   ]
@@ -162,7 +176,23 @@ export function PackageCard({
               <span className="text-2xl font-bold text-foreground">{qtyText(pkg.qty)}</span>{' '}
               <span className="text-muted-foreground">{pkg.unit}</span>
             </Fact>
-            <Fact label="Store">{pkg.warehouse.name}</Fact>
+            {onFloor && pkg.floor ? (
+              <>
+                <Fact label={pkg.floor.inTransit ? 'On its way to' : 'With'}>
+                  <span className="font-semibold">{pkg.floor.inTransit ? pkg.floor.inTransit.to : (pkg.floor.holder?.name ?? '—')}</span>
+                </Fact>
+                {pkg.floor.mo && (
+                  <Fact label="For">
+                    <Link href={`/production/orders/${pkg.floor.mo.id}`} className="font-mono text-primary hover:underline">
+                      {pkg.floor.mo.moNumber}
+                    </Link>
+                  </Fact>
+                )}
+                <Fact label="Came from">{pkg.warehouse.name}</Fact>
+              </>
+            ) : (
+              <Fact label="Store">{pkg.warehouse.name}</Fact>
+            )}
             <Fact label="Rack">
               {pkg.rack ? <span className="font-semibold">{pkg.rack}</span> : <span className="text-muted-foreground">Not on a rack</span>}
               {live && editable && rack === null && (
@@ -317,7 +347,7 @@ export function PackageCard({
             )}
           </p>
         )}
-        {!live && action !== 'history' && action !== 'more' && pkg.status !== 'SPLIT' && pkg.status !== 'MERGED' && (
+        {!live && !onFloor && action !== 'history' && action !== 'more' && action !== 'floor' && pkg.status !== 'SPLIT' && pkg.status !== 'MERGED' && (
           <p className="text-sm text-muted-foreground">This package has nothing in it, so it cannot be issued, moved or split.</p>
         )}
         {live && action === 'issue' && (
@@ -327,10 +357,12 @@ export function PackageCard({
             // A label for what goes to the floor. What stays keeps its sticker:
             // "Print label" above prints it again with the balance, if wanted.
             onIssue={(b) =>
-              run('issue', b, () => ({
-                out: { type: 'MR', id: b.mrId, q: `${b.lineId}:${b.qty}:${pkg.warehouse.id}` },
-                ids: [],
-              }))
+              run('issue', b, (d) =>
+                // A roll kept tracked on the floor keeps its sticker; part of one goes on a sticker of its own, to print.
+                pkg.keepsOnFloor
+                  ? { ids: d.newSticker ? [d.newSticker.id] : [] }
+                  : { out: { type: 'MR', id: b.mrId, q: `${b.lineId}:${b.qty}:${pkg.warehouse.id}` }, ids: [] },
+              )
             }
           />
         )}
@@ -345,6 +377,7 @@ export function PackageCard({
         {live && action === 'split' && (
           <SplitPanel pkg={pkg} busy={busy} onSplit={(b) => run('split', b, (d) => ({ ids: (d.newPackages ?? []).map((p) => p.id) }))} />
         )}
+        {action === 'floor' && <FloorPanel pkg={pkg} busy={busy} post={(path, body) => run(path, body)} />}
         {action === 'history' && <HistoryPanel pkg={pkg} />}
         {action === 'more' && (
           <MorePanel pkg={pkg} busy={busy} onCorrect={(b) => run('correct', b)} onVoid={(b) => run('void', b)} onEdit={(b) => run('edit', b)} />
@@ -411,13 +444,38 @@ function QtyBox({
   )
 }
 
-function IssuePanel({ pkg, busy, onIssue }: { pkg: PackageDetail; busy: boolean; onIssue: (b: { mrId: string; lineId: string; qty: number }) => void }) {
+type Receivers = { department: { id: string; name: string }; contractors: Array<{ id: string; label: string; onOrder: boolean }>; default: { kind: string; id: string } }
+
+function IssuePanel({
+  pkg,
+  busy,
+  onIssue,
+}: {
+  pkg: PackageDetail
+  busy: boolean
+  onIssue: (b: { mrId: string; lineId: string; qty: number; toContractorId?: string | null }) => void
+}) {
   // One requisition waiting: it is chosen, with what it still wants (or all the package has).
   const only = pkg.requisitions.length === 1 ? pkg.requisitions[0] : null
   const [lineId, setLineId] = useState(only?.lineId ?? '')
   const [qty, setQty] = useState(only ? String(Math.min(only.owed, pkg.qty)) : '')
   const line = pkg.requisitions.find((r) => r.lineId === lineId)
   const n = Number(qty) || 0
+  // "To whom" (docs/16 R2): a roll kept tracked on the floor goes to a contractor or the department.
+  const [receivers, setReceivers] = useState<Receivers | null>(null)
+  const [toWhom, setToWhom] = useState('')
+  useEffect(() => {
+    setReceivers(null)
+    if (!pkg.keepsOnFloor || !line) return
+    api
+      .get<{ data: Receivers }>(`/packages/requisitions/${line.mrId}/receivers`)
+      .then((r) => {
+        setReceivers(r.data)
+        setToWhom(r.data.default.kind === 'CONTRACTOR' ? r.data.default.id : '')
+      })
+      .catch(() => setReceivers(null))
+  }, [pkg.keepsOnFloor, line?.mrId]) // eslint-disable-line react-hooks/exhaustive-deps
+  const toName = receivers ? (receivers.contractors.find((c) => c.id === toWhom)?.label ?? receivers.department.name) : null
 
   if (!pkg.requisitions.length) {
     return (
@@ -473,14 +531,31 @@ function IssuePanel({ pkg, busy, onIssue }: { pkg: PackageDetail; busy: boolean;
               {line.mrNumber} only wants {qtyText(line.owed)} {pkg.unit} more.
             </p>
           )}
+          {pkg.keepsOnFloor && receivers && (
+            <div className="max-w-md">
+              <label className="form-label">To whom</label>
+              <SmartSelect className="form-input h-12" value={toWhom} onChange={(e) => setToWhom(e.target.value)}>
+                <option value="">{receivers.department.name} department</option>
+                {receivers.contractors.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                    {c.onOrder ? ' (on this order)' : ''}
+                  </option>
+                ))}
+              </SmartSelect>
+              <p className="mt-1 text-sm text-muted-foreground">
+                This roll stays tracked on the floor{n > 0 && n < pkg.qty - 1e-9 ? '; the part issued gets a sticker of its own, which opens for printing' : ''}. It is theirs once they count it in.
+              </p>
+            </div>
+          )}
           <button
             type="button"
             className="btn-primary h-12 w-full justify-center text-base sm:w-auto"
             disabled={busy || !(n > 0) || n > pkg.qty + 1e-9 || n > line.owed + 1e-9}
-            onClick={() => onIssue({ mrId: line.mrId, lineId: line.lineId, qty: n })}
+            onClick={() => onIssue({ mrId: line.mrId, lineId: line.lineId, qty: n, ...(pkg.keepsOnFloor ? { toContractorId: toWhom || null } : {}) })}
           >
             {busy ? <Loader2 size={18} className="animate-spin" /> : <CheckCircle2 size={18} />}
-            Issue {n > 0 ? `${qtyText(n)} ${pkg.unit}` : ''} to {line.department || line.mrNumber}
+            Issue {n > 0 ? `${qtyText(n)} ${pkg.unit}` : ''} to {toName ?? (line.department || line.mrNumber)}
           </button>
         </>
       )}

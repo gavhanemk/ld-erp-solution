@@ -881,6 +881,9 @@ export const createItemCategorySchema = z.object({
   // Stock of these items is kept as labelled packages with QR stickers, and
   // what one package usually is. A sub-category follows its main category.
   trackPackages: z.boolean().optional(),
+  // "Keep tracking after issue" (docs/16 R2): a package stays alive on the floor
+  // after a requisition issue, roll by roll, until it is laid, returned or wasted.
+  trackOnFloor: z.boolean().optional(),
   packType: z.enum(['BOX', 'ROLL', 'CARTON', 'BAG', 'BUNDLE', 'PACKET', 'OTHER']).optional().nullable(),
   // That package as picked from Units of Measure ("Lump"); packType is worked out from it on save.
   packUnit: z.preprocess((v) => (v === '' ? null : v), z.string().trim().max(50).optional().nullable()),
@@ -1123,6 +1126,20 @@ const salespersonFields = z.object({
 })
 export const createSalespersonSchema = salespersonFields
 export const updateSalespersonSchema = salespersonFields.partial()
+
+/**
+ * A loss reason (docs/16 R33, R34): why fabric or pieces were lost, damaged,
+ * rejected or short, and who bears it. Recorded only: no money moves from it.
+ */
+const lossReasonFields = z.object({
+  name,
+  paidBy: z.enum(['SUPPLIER', 'CONTRACTOR', 'VENDOR', 'US'], { errorMap: () => ({ message: 'Say who bears it' }) }),
+  appliesTo: z.enum(['FABRIC', 'PIECES', 'BOTH']).default('BOTH'),
+  sortOrder: z.number().int().min(0).max(9999).optional(),
+  isActive,
+})
+export const createLossReasonSchema = lossReasonFields
+export const updateLossReasonSchema = lossReasonFields.partial()
 
 const brokerFields = z.object({
   // Left out on a new record: the server makes one up. Still validated when

@@ -1,0 +1,423 @@
+import type { HolderKind, Prisma } from '@prisma/client'
+import { z } from 'zod'
+import { AppError } from '../../middleware/errorHandler'
+import { getNumericPreference, getPreference } from '../../lib/preferences'
+import { cancelCutting, createCutting, cuttingPrep } from '../cutting.service'
+import { lockPackage, recordPackageMove } from '../package.service'
+import { lockMo } from '../wip.service'
+import { holderNames } from './custody.service'
+import { bundlePlan, lotWarning, metres, r3, rollFigures, sizeFigures, type PlannedBundle, type RollFigures, type SizeFigures } from './layFigures'
+import { reverseLinks, writeLinks } from './traceLinks.service'
+
+/*
+ * A lay with its rolls recorded (docs/16 R8–R18). The cutter scans the rolls
+ * in the order laid and says the plies on each; the ERP works out the metres
+ * used, checks every roll balances, ties the bundles by ply range, and saves
+ * the lay through createCutting — the one path into the floor ledger — with
+ * each roll's moves, its lay row and its links in the same transaction.
+ */
+
+type Db = Prisma.TransactionClient
+
+/** The package moves and links a lay writes are found by these. */
+export const LAY_REF = 'CUTTING'
+export const LAY_UNDO_REF = 'CUTTING_CANCEL'
+/** Roll → lay (metres used), and roll → bundle (plies). */
+export const LAY_LINK = 'LAY'
+export const PLY_LINK = 'PLY'
+
+export const layRollSchema = z.object({
+  packageId: z.string().min(1, 'Scan the roll'),
+  plies: z.number().int('Plies are whole numbers').min(1, 'At least one ply').max(10_000),
+  endBit: z.number().min(0, 'Cannot be below nought').max(100_000).default(0),
+  damage: z.number().min(0, 'Cannot be below nought').max(100_000).default(0),
+  damageReasonId: z.string().nullish(),
+  short: z.number().min(0, 'Cannot be below nought').max(100_000).default(0),
+  notes: z.string().trim().max(500).nullish(),
+})
+
+export const laySchema = z.object({
+  /** The job card: one style in one colour. Taken from the issue when received against one. */
+  moLineId: z.string().nullish(),
+  cutDate: z.coerce.date().optional(),
+  /** The cutting contractor, from the Contractors master. Rolls held by the cutting department are taken too (docs/16 §5.1). */
+  contractorId: z.string().nullish(),
+  cutterName: z.string().trim().max(120).nullish(),
+  markerLength: z.number().positive('Enter the marker length').max(100),
+  ratio: z.string().trim().max(120).nullish(),
+  /** The ratio by size: how many of each the marker holds, and what was actually cut and rejected. */
+  sizes: z
+    .array(
+      z.object({
+        sizeId: z.string().nullable(),
+        perPly: z.number().int().min(0).max(100),
+        cut: z.number().int().min(0).nullish(),
+        rejected: z.number().int().min(0).nullish(),
+      }),
+    )
+    .min(1, 'Enter the ratio'),
+  bundleSize: z.number().int().min(1).max(1000).optional(),
+  rolls: z.array(layRollSchema).min(1, 'Scan at least one roll').max(100),
+  allowExcess: z.boolean().optional(),
+  notes: z.string().trim().max(1000).nullish(),
+  clientKey: z.string().trim().max(100).nullish(),
+})
+export type LayInput = z.infer<typeof laySchema>
+
+export interface LayCheck {
+  rolls: Array<RollFigures & { packageId: string; held: string; item: string; unit: string }>
+  sizes: Array<SizeFigures & { code: string }>
+  bundles: PlannedBundle[]
+  totals: { plies: number; received: number; used: number; endBit: number; damage: number; short: number; pieces: number; rejected: number }
+  /** Said, but the lay can still be saved. */
+  warnings: string[]
+  /** Each one stops the save. */
+  problems: string[]
+  oneRoll: boolean
+  bundleSize: number | null
+}
+
+type Held = Awaited<ReturnType<typeof lockPackage>>
+
+/**
+ * Everything a lay is checked against, without writing: the preview the lay
+ * entry shows as it is filled in, and the first half of a save. Packages are
+ * read under lock when `lock` is set (a save), and plainly for a preview.
+ */
+async function checkLay(tx: Db, moId: string, data: LayInput, opts: { lock: boolean; issueId?: string | null }) {
+  const problems: string[] = []
+  const warnings: string[] = []
+  const prep = await cuttingPrep(tx, moId)
+  const { mo } = prep
+  const issue = opts.issueId ? await tx.cuttingOrder.findUnique({ where: { id: opts.issueId }, select: { moId: true, moLineId: true, status: true, cutOrderNumber: true, cutterName: true } }) : null
+  if (opts.issueId && (!issue || issue.moId !== moId)) throw new AppError('That issue to a cutting contractor was not found', 404, 'NOT_FOUND')
+  const lineId = issue?.moLineId ?? data.moLineId ?? (prep.lines.length === 1 ? prep.lines[0].id : null)
+  const line = lineId ? prep.lines.find((l) => l.id === lineId) : undefined
+  if (lineId && !line) throw new AppError(`That line is not on ${mo.moNumber}`, 400, 'BAD_LINE')
+  if (!line && mo.routed) problems.push('Say which line — style and colour — was cut.')
+
+  // Who may have the rolls: the lay's cutter, or the department that cuts for
+  // this order while cutters are not in the master (docs/16 §5.1).
+  const contractor = data.contractorId ? await tx.contractor.findUnique({ where: { id: data.contractorId }, select: { id: true, code: true, name: true, isActive: true } }) : null
+  if (data.contractorId && !contractor?.isActive) problems.push('That cutting contractor is not in the Contractors master, or is no longer in use.')
+  const cuttingDept = mo.cuttingStep ? (await tx.mOStep.findUnique({ where: { id: mo.cuttingStep.id }, select: { departmentId: true } }))?.departmentId ?? null : null
+
+  // The rolls, in the order laid. Locked in id order, so two lays taking the
+  // same rolls wait for each other rather than deadlock.
+  const ids = data.rolls.map((r) => r.packageId)
+  if (new Set(ids).size !== ids.length) problems.push('A roll is on this lay twice.')
+  const pkgs = new Map<string, Held>()
+  for (const id of [...new Set(ids)].sort()) {
+    if (opts.lock) pkgs.set(id, await lockPackage(tx, id))
+    else {
+      const p = await tx.stockPackage.findUnique({
+        where: { id },
+        include: { item: { select: { name: true, code: true, type: true, uom: { select: { symbol: true } } } }, warehouse: { select: { name: true } } },
+      })
+      if (!p) throw new AppError('That package does not exist', 404, 'NOT_FOUND')
+      pkgs.set(id, p)
+    }
+  }
+  const held = await holderNames(tx, [...pkgs.values()].map((p) => ({ kind: p.holderKind, id: p.holderId })))
+  const transitTo = new Map<string, string>()
+  for (const p of pkgs.values()) {
+    if (!p.openHandoverId) continue
+    const h = await tx.packageHandover.findUnique({ where: { id: p.openHandoverId }, select: { toKind: true, toId: true } })
+    if (h) transitTo.set(p.id, (await holderNames(tx, [{ kind: h.toKind, id: h.toId }]))({ kind: h.toKind, id: h.toId }))
+  }
+  const customerOf = new Map(
+    (await tx.customer.findMany({ where: { id: { in: [...pkgs.values()].map((p) => p.ownerCustomerId).filter((x): x is string => !!x) } }, select: { id: true, name: true } })).map((c) => [c.id, c.name]),
+  )
+  const jobWorkFor = mo.isJobWork ? (mo.so?.customerId ?? mo.customerId) : null
+  const items = new Set<string>()
+  for (const p of pkgs.values()) {
+    items.add(p.itemId)
+    const where = held({ kind: p.holderKind, id: p.holderId })
+    if (p.status !== 'ON_FLOOR') {
+      problems.push(
+        p.status === 'IN_STOCK'
+          ? `${p.code} is in ${p.warehouse?.name ?? 'a store'}: issue it on ${mo.moNumber}'s requisition first.`
+          : `${p.code} is ${p.status === 'EMPTY' ? 'used up' : p.status.toLowerCase()}: nothing of it is left to lay.`,
+      )
+      continue
+    }
+    // E5: still on its way — nobody can lay it until it is counted in (R5).
+    if (p.openHandoverId) {
+      problems.push(`${p.code} is in transit to ${transitTo.get(p.id) ?? 'its receiver'}: count it in first.`)
+      continue
+    }
+    if (p.heldForMoId !== moId) {
+      const other = p.heldForMoId ? (await tx.manufacturingOrder.findUnique({ where: { id: p.heldForMoId }, select: { moNumber: true } }))?.moNumber : null
+      problems.push(`${p.code} was issued for ${other ?? 'another order'}, not ${mo.moNumber}. Return it and issue it on this order's requisition.`)
+      continue
+    }
+    // E4 (R8): held by the lay's cutter, or by the department that cuts.
+    const byCutter = p.holderKind === 'CONTRACTOR' && contractor && p.holderId === contractor.id
+    const byDept = p.holderKind === 'DEPARTMENT' && (cuttingDept ? p.holderId === cuttingDept : !mo.routed)
+    if (!byCutter && !byDept) {
+      problems.push(
+        p.holderKind === 'CONTRACTOR' && !contractor
+          ? `${p.code} is held by ${where}: pick them as this lay's cutter, or have it handed on.`
+          : `${p.code} is held by ${where}, not by ${contractor ? `${contractor.code} ${contractor.name}` : 'the cutting department'}: it cannot go on this lay until it is handed on.`,
+      )
+    }
+    // E6 (R8): whose cloth it is.
+    if (p.ownership === 'CUSTOMER_OWNED' && p.ownerCustomerId !== jobWorkFor) {
+      problems.push(`${p.code} is ${customerOf.get(p.ownerCustomerId ?? '') ?? 'a customer'}'s fabric, and ${mo.moNumber} is not their job-work order.`)
+    }
+    if (p.ownership !== 'CUSTOMER_OWNED' && jobWorkFor) problems.push(`${p.code} is our own fabric, and ${mo.moNumber} is a job-work order cut from the customer's fabric.`)
+  }
+  if (items.size > 1) problems.push(`A lay cuts one fabric: ${[...new Set([...pkgs.values()].map((p) => p.item.name))].join(' and ')} are on it.`)
+
+  // The roll figures and their balance (R10, R11).
+  const [endAllowanceCm, tolerance, oneRollPref] = await Promise.all([
+    getNumericPreference('stickerEndAllowanceCm', 0),
+    getNumericPreference('stickerLayTolerance', 0.05),
+    getPreference<boolean>('stickerBundlesOneRoll', true),
+  ])
+  const oneRoll = oneRollPref !== false
+  const laidBefore = new Set(
+    (await tx.cuttingLayRoll.findMany({ where: { packageId: { in: ids }, cuttingOrder: { status: { not: 'CANCELLED' } } }, select: { packageId: true } })).map((r) => r.packageId),
+  )
+  const figures = rollFigures(
+    data.rolls.map((r) => {
+      const p = pkgs.get(r.packageId)!
+      return { code: p.code, received: r3(Number(p.qty)), plies: r.plies, endBit: r.endBit, damage: r.damage, short: r.short, lotNo: p.lotNo, firstLay: !laidBefore.has(p.id) }
+    }),
+    data.markerLength,
+    endAllowanceCm,
+    tolerance,
+    [...pkgs.values()][0]?.item.uom?.symbol ?? 'm',
+  )
+  for (const f of figures) if (!f.balanced) problems.push(`${f.sum}.`)
+  const reasons = new Map(
+    (await tx.lossReason.findMany({ where: { id: { in: data.rolls.map((r) => r.damageReasonId).filter((x): x is string => !!x) } }, select: { id: true, isActive: true, appliesTo: true } })).map((r) => [r.id, r]),
+  )
+  for (const [i, r] of data.rolls.entries()) {
+    if (r.damage > 0 && !r.damageReasonId) problems.push(`${figures[i].code}: say why ${metres(r.damage)} was damaged — the loss reason says who bears it.`)
+    const reason = r.damageReasonId ? reasons.get(r.damageReasonId) : null
+    if (r.damageReasonId && (!reason?.isActive || reason.appliesTo === 'PIECES')) problems.push(`${figures[i].code}: that loss reason is not one for fabric.`)
+  }
+
+  // Pieces by size (R12).
+  const totalPlies = figures.length ? figures[figures.length - 1].plyTo : 0
+  const sized = line ? line.sizes.length > 0 : prep.sizes.length > 0
+  const sizeCode = new Map((line?.sizes ?? prep.sizes).map((z) => [z.sizeId, z.code]))
+  for (const z of data.sizes) {
+    if (sized && (!z.sizeId || !sizeCode.has(z.sizeId))) problems.push(`That size is not on ${line ? `${line.style.code} ${line.color}` : mo.moNumber}.`)
+    if (!sized && z.sizeId) problems.push(`${line ? `${line.style.code} ${line.color}` : mo.moNumber} has no sizes: give the pieces a ply without one.`)
+  }
+  const pieces = sizeFigures(
+    totalPlies,
+    data.sizes.filter((z) => z.perPly > 0).map((z) => ({ ...z, code: z.sizeId ? (sizeCode.get(z.sizeId) ?? '') : '' })),
+  )
+  problems.push(...pieces.errors)
+  // In the line's size order, as bundles are numbered today.
+  const order = new Map((line?.sizes ?? []).map((z, i) => [z.sizeId, i]))
+  pieces.sizes.sort((a, b) => (order.get(a.sizeId ?? '') ?? 0) - (order.get(b.sizeId ?? '') ?? 0))
+
+  const bundleSize = mo.routed ? (data.bundleSize ?? prep.defaultBundleSize) : null
+  const bundles = mo.routed && bundleSize ? bundlePlan(figures, pieces.sizes, bundleSize, oneRoll) : []
+  const lots = lotWarning(figures, oneRoll)
+  if (lots) warnings.push(lots)
+
+  const sum = (f: (r: RollFigures) => number) => r3(figures.reduce((s, r) => s + f(r), 0))
+  const check: LayCheck = {
+    rolls: figures.map((f, i) => {
+      const p = pkgs.get(data.rolls[i].packageId)!
+      return { ...f, packageId: p.id, held: held({ kind: p.holderKind, id: p.holderId }), item: p.item.name, unit: p.item.uom?.symbol ?? '' }
+    }),
+    sizes: pieces.sizes.map((z) => ({ ...z, code: z.code })),
+    bundles,
+    totals: {
+      plies: totalPlies,
+      received: sum((r) => r.received),
+      used: sum((r) => r.used),
+      endBit: sum((r) => r.endBit),
+      damage: sum((r) => r.damage),
+      short: sum((r) => r.short),
+      pieces: pieces.sizes.reduce((s, z) => s + z.good, 0),
+      rejected: pieces.sizes.reduce((s, z) => s + z.rejected, 0),
+    },
+    warnings,
+    problems,
+    oneRoll,
+    bundleSize,
+  }
+  return { check, prep, line, contractor, pkgs, issue, itemId: [...items][0] ?? null }
+}
+
+/** The preview the lay entry shows before a save: figures, sums, bundles, and what would stop it. */
+export async function previewLay(tx: Db, moId: string, data: LayInput, opts: { issueId?: string | null } = {}) {
+  return (await checkLay(tx, moId, data, { lock: false, issueId: opts.issueId })).check
+}
+
+/**
+ * Saves a lay with its rolls recorded (R14), in the caller's transaction:
+ * the cutting through createCutting with bundles by ply range; a CONSUMED
+ * move of what each roll gave, a LOSS move of what was damaged or short;
+ * each roll left holding its end-bit; the lay's roll rows; and the links
+ * roll → lay (metres) and roll → bundle (plies).
+ */
+export async function saveLay(tx: Db, moId: string, data: LayInput, userId: string, opts: { mayApprove?: boolean; issueId?: string | null } = {}) {
+  // Floor writes take the order's lock first (R40), then the packages'.
+  await lockMo(tx, moId)
+  // The same save sent twice (R39): the second finds the first's cutting, and writes nothing.
+  if (data.clientKey) {
+    const dup = await tx.wipEvent.findUnique({ where: { clientKey: data.clientKey }, select: { cuttingOrderId: true } })
+    if (dup?.cuttingOrderId) {
+      const cut = await tx.cuttingOrder.findUniqueOrThrow({ where: { id: dup.cuttingOrderId } })
+      const bundles = await tx.productionBundle.findMany({ where: { cuttingOrderId: cut.id }, orderBy: { bundleNo: 'asc' }, select: { id: true, code: true, qty: true, plyFrom: true, plyTo: true } })
+      return { cut, check: null, bundles, repeat: true }
+    }
+  }
+  const { check, line, contractor, pkgs, itemId } = await checkLay(tx, moId, data, { lock: true, issueId: opts.issueId })
+  if (check.problems.length) throw new AppError(check.problems.join(' '), 400, 'LAY_REFUSED')
+  if (!itemId) throw new AppError('Scan at least one roll', 400, 'NO_ROLLS')
+  const t = check.totals
+  const sized = check.sizes.some((z) => z.sizeId)
+  const lots = [...new Set(check.rolls.map((r) => (r.lotNo ?? '').trim()).filter(Boolean))].join(', ')
+
+  const cut = await createCutting(
+    tx,
+    moId,
+    {
+      cutDate: data.cutDate,
+      moLineId: line?.id ?? null,
+      fabricItemId: itemId,
+      // What the cutter held of the rolls, what they gave, and what was lost on the lay.
+      fabricGiven: t.received,
+      fabricUsed: t.used,
+      wastage: r3(t.damage + t.short),
+      noOfLayers: t.plies,
+      lotNo: lots ? lots.slice(0, 60) : null,
+      ratio: data.ratio ?? null,
+      cutterName: contractor?.name ?? data.cutterName ?? null,
+      bundleSize: check.bundleSize ?? undefined,
+      ...(sized ? { sizes: check.sizes.map((z) => ({ sizeId: z.sizeId!, qty: z.good })) } : { pieces: t.pieces }),
+      allowExcess: data.allowExcess,
+      notes: data.notes ?? null,
+      clientKey: data.clientKey ?? null,
+    } as Parameters<typeof createCutting>[2],
+    userId,
+    { mayApprove: opts.mayApprove, issueId: opts.issueId ?? undefined, bundlePlan: check.bundles.length ? check.bundles : undefined },
+  )
+  const rejected: Record<string, number> = {}
+  for (const z of check.sizes) if (z.rejected > 0) rejected[z.sizeId ?? ''] = z.rejected
+  await tx.cuttingOrder.update({
+    where: { id: cut.id },
+    data: { markerLength: data.markerLength, rollsRecorded: true, ...(Object.keys(rejected).length ? { rejectedBreakup: rejected } : {}) },
+  })
+
+  const bundles = await tx.productionBundle.findMany({ where: { cuttingOrderId: cut.id }, orderBy: { bundleNo: 'asc' }, select: { id: true, code: true, qty: true, plyFrom: true, plyTo: true } })
+  const links: Parameters<typeof writeLinks>[1] = []
+  for (const [i, r] of check.rolls.entries()) {
+    const input = data.rolls[i]
+    const p = pkgs.get(r.packageId)!
+    const row = await tx.cuttingLayRoll.create({
+      data: {
+        cuttingOrderId: cut.id,
+        packageId: p.id,
+        seq: r.seq,
+        plyFrom: r.plyFrom,
+        plyTo: r.plyTo,
+        plies: r.plies,
+        receivedQty: r.received,
+        usedQty: r.used,
+        endBitQty: r.endBit,
+        damageQty: r.damage,
+        damageReasonId: r.damage > 0 ? (input.damageReasonId ?? null) : null,
+        shortQty: r.short,
+        notes: input.notes ?? null,
+      },
+    })
+    // The roll's own moves: what it gave the lay, what was lost on it, and it
+    // is left holding its end-bit, with whoever had it.
+    const base = { warehouseId: p.warehouseId, referenceType: LAY_REF, referenceId: cut.id, referenceNumber: cut.cutOrderNumber, userId, holderKind: p.holderKind, holderId: p.holderId }
+    let balance = r.received
+    const step = async (type: 'CONSUMED' | 'LOSS' | 'CORRECTED', qty: number, notes: string, lossReasonId?: string | null) => {
+      if (Math.abs(qty) <= 0.0005) return
+      balance = r3(balance + qty)
+      await recordPackageMove(tx, { ...base, packageId: p.id, type, qty, balanceAfter: balance, notes, lossReasonId: lossReasonId ?? null })
+    }
+    await step('CONSUMED', -r.used, `${r.plies} plies (${r.plyFrom}–${r.plyTo}) on ${cut.cutOrderNumber}: ${metres(r.used)} ${r.unit} used`)
+    await step('LOSS', -r.damage, `${metres(r.damage)} ${r.unit} damaged on ${cut.cutOrderNumber}`, input.damageReasonId)
+    await step('LOSS', -r.short, `${metres(r.short)} ${r.unit} short on ${cut.cutOrderNumber}, against ${r.held}`)
+    // What the lay tolerance let pass, so the end-bit is what was measured.
+    await step('CORRECTED', r3(r.endBit - balance), `Within the lay tolerance on ${cut.cutOrderNumber}`)
+    const left = r3(r.endBit)
+    await tx.stockPackage.update({
+      where: { id: p.id },
+      data: left > 0.0005 ? { qty: left } : { qty: 0, status: 'EMPTY', holderKind: null, holderId: null, heldSince: null },
+    })
+    links.push({ parentKind: 'PACKAGE', parentCode: p.code, childKind: 'LAY', childCode: cut.cutOrderNumber, qty: r.used, uom: r.unit, eventType: LAY_LINK, eventId: row.id })
+  }
+  // Each bundle from its rolls, with the plies it took from each (R13).
+  for (const [i, b] of check.bundles.entries()) {
+    const made = bundles[i]
+    if (!made) break
+    for (const from of b.rolls) {
+      links.push({ parentKind: 'PACKAGE', parentCode: from.code, childKind: 'BUNDLE', childCode: made.code, qty: from.plies, uom: 'ply', eventType: PLY_LINK, eventId: made.id })
+    }
+  }
+  await writeLinks(tx, links)
+  return { cut: await tx.cuttingOrder.findUniqueOrThrow({ where: { id: cut.id } }), check: check as LayCheck | null, bundles, repeat: false }
+}
+
+/**
+ * Undoes a rolls-recorded lay (R17, R41): only while none of its bundles has
+ * moved and no roll has moved since — its end-bit not returned, laid again,
+ * handed on or declared waste. Each roll gets back what it held when the lay
+ * began, with whoever held it; the lay's links are marked reversed; the
+ * cutting is cancelled as before.
+ */
+export async function undoLay(tx: Db, cuttingOrderId: string, reason: string, userId: string) {
+  const head = await tx.cuttingOrder.findUnique({ where: { id: cuttingOrderId }, select: { moId: true } })
+  if (!head) throw new AppError('Cutting not found', 404, 'NOT_FOUND')
+  await lockMo(tx, head.moId)
+  const cut = await tx.cuttingOrder.findUniqueOrThrow({ where: { id: cuttingOrderId }, include: { layRolls: { orderBy: { seq: 'asc' } } } })
+  if (!cut.rollsRecorded) throw new AppError(`${cut.cutOrderNumber} was not recorded roll by roll: cancel it as before.`, 400, 'NOT_ROLLS_RECORDED')
+  if (cut.status === 'CANCELLED') throw new AppError(`${cut.cutOrderNumber} is already cancelled`, 409, 'ALREADY_CANCELLED')
+  const pkgs = new Map<string, Held>()
+  for (const id of [...new Set(cut.layRolls.map((r) => r.packageId))].sort()) pkgs.set(id, await lockPackage(tx, id))
+  for (const r of cut.layRolls) {
+    const p = pkgs.get(r.packageId)!
+    // A reprint or a corrected note is not a move of the cloth.
+    const last = await tx.stockPackageMove.findFirst({ where: { packageId: p.id, type: { notIn: ['PRINTED', 'EDITED'] } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+    if (!last || last.referenceType !== LAY_REF || last.referenceId !== cut.id) {
+      throw new AppError(
+        `${p.code}'s end-bit has moved since ${cut.cutOrderNumber}${last?.referenceNumber ? ` (${last.referenceNumber})` : ''}, so the lay cannot be undone. Take that back first.`,
+        409,
+        'ROLL_MOVED_ON',
+      )
+    }
+  }
+  // Its bundles first: refused if any piece has moved on (E13).
+  await cancelCutting(tx, cut.id, reason, userId)
+  const consumed = await tx.stockPackageMove.findMany({ where: { referenceType: LAY_REF, referenceId: cut.id, type: 'CONSUMED' }, select: { packageId: true, holderKind: true, holderId: true } })
+  const holderOf = new Map(consumed.map((m) => [m.packageId, { kind: m.holderKind as HolderKind | null, id: m.holderId }]))
+  for (const r of cut.layRolls) {
+    const p = pkgs.get(r.packageId)!
+    const back = r3(Number(r.receivedQty))
+    const holder = holderOf.get(p.id) ?? { kind: null, id: null }
+    await tx.stockPackage.update({ where: { id: p.id }, data: { qty: back, status: 'ON_FLOOR', holderKind: holder.kind, holderId: holder.id, heldSince: new Date() } })
+    await recordPackageMove(tx, {
+      packageId: p.id,
+      type: 'CORRECTED',
+      qty: r3(back - Number(p.qty)),
+      balanceAfter: back,
+      warehouseId: p.warehouseId,
+      referenceType: LAY_UNDO_REF,
+      referenceId: cut.id,
+      referenceNumber: cut.cutOrderNumber,
+      notes: `${cut.cutOrderNumber} undone (${reason}): ${metres(back)} back on the roll`,
+      userId,
+      holderKind: holder.kind,
+      holderId: holder.id,
+    })
+  }
+  const bundleIds = (await tx.productionBundle.findMany({ where: { cuttingOrderId: cut.id }, select: { id: true } })).map((b) => b.id)
+  await reverseLinks(tx, LAY_LINK, cut.layRolls.map((r) => r.id))
+  await reverseLinks(tx, PLY_LINK, bundleIds)
+  return tx.cuttingOrder.findUniqueOrThrow({ where: { id: cut.id } })
+}

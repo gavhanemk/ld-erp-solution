@@ -52,6 +52,8 @@ async function wipe() {
     ['packing orders', () => prisma.packingOrder.deleteMany()],
     ['production QC', () => prisma.productionQC.deleteMany()],
     ['production entries', () => prisma.productionEntry.deleteMany()],
+    ['rolls on lays', () => prisma.cuttingLayRoll.deleteMany()],
+    ['roll hand-overs', async () => (await prisma.stockPackage.updateMany({ data: { openHandoverId: null } }), prisma.packageHandover.deleteMany())],
     ['cutting orders', () => prisma.cuttingOrder.deleteMany()],
     ['MO line sizes', () => prisma.mOLineSize.deleteMany()],
     ['MO lines', () => prisma.mOLine.deleteMany()],
@@ -1224,8 +1226,27 @@ async function main() {
   })
   stockRows += 1
 
+  // Loss reasons (docs/16 Phase 2): why fabric or pieces are lost, and who
+  // bears it. Kept across a wipe: rows that name one keep it.
+  const lossReasons = [
+    ['Weaving flaw', 'SUPPLIER', 'FABRIC'],
+    ['Shade variation', 'SUPPLIER', 'BOTH'],
+    ['Cutting error', 'CONTRACTOR', 'BOTH'],
+    ['Stitching damage', 'CONTRACTOR', 'PIECES'],
+    ['Unit damage', 'VENDOR', 'BOTH'],
+    // Job Work Out's inspection (11 Dec 2026): poor work at the outside unit.
+    ['Workmanship', 'VENDOR', 'PIECES'],
+    ['Handling', 'US', 'BOTH'],
+  ] as const
+  for (const [i, [name, paidBy, appliesTo]] of lossReasons.entries()) {
+    await prisma.lossReason.upsert({ where: { name }, update: {}, create: { name, paidBy, appliesTo, sortOrder: (i + 1) * 10 } })
+  }
+  // Fabric rolls stay tracked on the floor after issue (docs/16 R2): on for fabric in the demo.
+  await prisma.itemCategory.updateMany({ where: { name: 'Fabric' }, data: { trackOnFloor: true } })
+
   // ───────────────────────────────────────────────────────────────────────
   const counts = {
+    lossReasons: await prisma.lossReason.count(),
     customers: await prisma.customer.count(),
     suppliers: await prisma.supplier.count(),
     brokers: await prisma.broker.count(),

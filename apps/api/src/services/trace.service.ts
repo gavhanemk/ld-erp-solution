@@ -184,7 +184,14 @@ async function packageHits(q: string): Promise<Hit[]> {
 const rollWords = (r: { no: number; of: number | null; inLot: number | null }) =>
   r.of ? `Roll ${r.no} of ${r.of}` : r.inLot ? `Roll ${r.no} · ${r.inLot} in lot` : `Roll ${r.no}`
 
-export const PACKAGE_STATUS: Record<string, string> = { IN_STOCK: 'In store', EMPTY: 'Used up', SPLIT: 'Cut into pieces', VOID: 'Sticker withdrawn', MERGED: 'Put into another package' }
+export const PACKAGE_STATUS: Record<string, string> = {
+  IN_STOCK: 'In store',
+  ON_FLOOR: 'On the floor',
+  EMPTY: 'Used up',
+  SPLIT: 'Cut into pieces',
+  VOID: 'Sticker withdrawn',
+  MERGED: 'Put into another package',
+}
 
 /** Each kind of package move, as a step of its story. */
 const PACKAGE_MOVE: Record<string, { phase: Phase; title: string; minor?: boolean }> = {
@@ -202,6 +209,12 @@ const PACKAGE_MOVE: Record<string, { phase: Phase; title: string; minor?: boolea
   MERGED_FROM: { phase: 'store', title: 'Made from other packages' },
   EARMARKED: { phase: 'store', title: 'Brand share changed', minor: true },
   EDITED: { phase: 'tag', title: 'Details corrected', minor: true },
+  // Off the rack on the floor (docs/16 Phase 2).
+  HANDED_OVER: { phase: 'material', title: 'Handed over' },
+  COUNTED_IN: { phase: 'material', title: 'Counted in' },
+  CONSUMED: { phase: 'cutting', title: 'Laid on a lay' },
+  LOSS: { phase: 'cutting', title: 'Lost' },
+  RETURNED: { phase: 'return', title: 'Back in a store' },
 }
 
 /**

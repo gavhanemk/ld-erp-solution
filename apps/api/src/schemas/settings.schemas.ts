@@ -186,6 +186,8 @@ export interface PreferenceDefinition {
   options?: { value: string; label: string }[]
   min?: number
   max?: number
+  /** The number box's step, for a setting kept in decimals (0.05 m). Whole numbers when left out. */
+  step?: number
   /** Where in the ERP the setting takes effect, shown beside the control. */
   affects: string
 }
@@ -281,6 +283,75 @@ export const PREFERENCES: PreferenceDefinition[] = [
     min: 2,
     max: 50,
     affects: 'Sticker page and Track & trace',
+  },
+  {
+    key: 'stickerCountInToleranceM',
+    label: 'Count-in difference accepted, in metres',
+    help: 'A roll counted in this much over or under what was sent is accepted as it is, without holding the difference to be settled. 0 holds every difference.',
+    group: 'Stickers and floor',
+    type: 'number',
+    default: 0,
+    min: 0,
+    max: 10,
+    step: 0.01,
+    affects: 'Counting in a roll',
+  },
+  {
+    key: 'stickerCountInTolerancePct',
+    label: 'Count-in difference accepted, as % of what was sent',
+    help: 'The same, as a share of what was sent. A difference within either figure is accepted.',
+    group: 'Stickers and floor',
+    type: 'number',
+    default: 0,
+    min: 0,
+    max: 10,
+    step: 0.1,
+    affects: 'Counting in a roll',
+  },
+  {
+    key: 'stickerLayTolerance',
+    label: 'A roll on a lay balances within (metres)',
+    help: 'Used + end-bit + damaged + short must come to what the cutter held of the roll, within this much. Otherwise the lay is refused, with the sum.',
+    group: 'Stickers and floor',
+    type: 'number',
+    default: 0.05,
+    min: 0,
+    max: 2,
+    step: 0.01,
+    affects: 'Lay entry with rolls',
+  },
+  {
+    key: 'stickerEndAllowanceCm',
+    label: 'End allowance per ply (cm)',
+    help: 'Cloth lost at the two ends of each ply, added to the marker length when a roll’s used metres are worked out.',
+    group: 'Stickers and floor',
+    type: 'number',
+    default: 0,
+    min: 0,
+    max: 50,
+    step: 0.5,
+    affects: 'Lay entry with rolls',
+  },
+  {
+    key: 'stickerEndBitWasteM',
+    label: 'An end-bit may be declared waste below (metres)',
+    help: 'An end-bit shorter than this can be declared waste by whoever holds it. A longer one needs somebody who approves stickers.',
+    group: 'Stickers and floor',
+    type: 'number',
+    default: 0.5,
+    min: 0,
+    max: 10,
+    step: 0.1,
+    affects: 'Declare waste on a roll',
+  },
+  {
+    key: 'stickerBundlesOneRoll',
+    label: 'Bundles keep to one roll',
+    help: 'On: a bundle never takes plies from two rolls, so every panel in it has one shade. Off: a bundle may span rolls, and is linked to each with its plies.',
+    group: 'Stickers and floor',
+    type: 'boolean',
+    default: true,
+    affects: 'Lay entry with rolls',
   },
   {
     key: 'jobWorkOverSendPct',

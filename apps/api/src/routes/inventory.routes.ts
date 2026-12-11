@@ -81,6 +81,7 @@ import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { assertAutoAllowed, assertOwnBrand, autoForIssue, ownShare, returnShares, shareFree, shareName } from '../services/brandStock.service'
 import { assertWithinPermitted } from '../services/materialExtra.service'
 import { assertNoVariantParents } from '../lib/variants'
+import { assertNoRollsOnFloor, onFloorRules, undoEndBitReturns } from '../services/sticker/custody.service'
 import { assertNoExpenseItems } from '../services/itemGroups.service'
 
 /**
@@ -2638,7 +2639,7 @@ export async function issueRequisition(
     where: { id: mrId },
     include: {
       lines: {
-        include: { item: { select: { name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } } },
+        include: { item: { select: { name: true, categoryId: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } } },
       },
       department: true,
       mo: { select: { id: true, moNumber: true, brandId: true, status: true, heldAt: true, holdReason: true } },
@@ -2757,6 +2758,9 @@ export async function issueRequisition(
   // only what is not in a package.
   const typed = (opts.stickers ?? 'window') !== 'caller'
   const scanOnly = typed && (await getPreference<boolean>('issueByScanOnly', false)) === true
+  // Rolls kept tracked after issue (docs/16 R2) are always handed over by
+  // scanning them: a typed quantity would say nothing of which roll went.
+  const keptOnFloor = typed ? await onFloorRules(tx) : null
 
   for (const line of mr.lines) {
     const parts = plan.get(line.id)
@@ -2782,6 +2786,18 @@ export async function issueRequisition(
     }
 
     for (const a of parts) {
+      if (keptOnFloor?.(line.item.categoryId)) {
+        const pos = await positionOf(tx, { itemId: line.itemId, warehouseId: a.warehouseId, ownership: line.ownership, ownerCustomerId: line.ownerCustomerId ?? null })
+        const loose = Math.max(0, pos.loose)
+        if (pos.inPackages > 0 && a.qty > loose + 1e-9) {
+          throw new AppError(
+            `${nameWithShade(line.item)} is tracked roll by roll on the floor, so it is issued by scanning each roll: Issue by scan, then pick whom it goes to. ` +
+              (loose > 0 ? `Only ${qtyText(loose)} ${unit} without a sticker can be typed.` : 'None of it in that store is without a sticker.'),
+            400,
+            'SCAN_ROLLS',
+          )
+        }
+      }
       if (scanOnly) {
         const pos = await positionOf(tx, { itemId: line.itemId, warehouseId: a.warehouseId, ownership: line.ownership, ownerCustomerId: line.ownerCustomerId ?? null })
         const loose = Math.max(0, pos.loose)
@@ -3031,6 +3047,8 @@ router.post(
           'ALREADY_ISSUED',
         )
       }
+      // Rolls issued on it and still on the floor (docs/16 E32) come back, are laid or are declared waste first.
+      await assertNoRollsOnFloor(tx, { mrId: before.id }, before.mrNumber)
 
       await tx.materialRequisition.update({
         where: { id: before.id },
@@ -6720,6 +6738,8 @@ export async function cancelFloorReturn(tx: Prisma.TransactionClient, id: string
   if (!fr) throw new AppError('That floor return does not exist', 404, 'NOT_FOUND')
   if (fr.cancelledAt) throw new AppError(`${fr.returnNumber} is already cancelled.`, 400, 'ALREADY_CANCELLED')
   await lockRow(tx, 'requisition', fr.mrId)
+  // End-bits that came back on their own sticker (docs/16 R15) go back on the floor with whoever returned them.
+  await undoEndBitReturns(tx, { id: fr.id, returnNumber: fr.returnNumber }, reason, userId)
 
   for (const l of fr.lines) {
     const qty = Number(l.qty)

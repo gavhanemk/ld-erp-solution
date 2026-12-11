@@ -12,6 +12,7 @@ import { tdsRegister } from './definitions/tds-register'
 import { SALES_REPORTS } from './definitions/sales'
 import { INVENTORY_REPORTS } from './definitions/inventory-reports'
 import { wipReconciliation } from './definitions/wip-reconciliation'
+import { rollReconciliation } from './definitions/roll-reconciliation'
 import { costCentreExpenses, expenseAllocationRegister, unallocatedEntries } from './definitions/accounts-dimensions'
 
 /**
@@ -40,6 +41,8 @@ export const REPORTS: ReportDefinition[] = [
   // two sides is one report with a tab for each (definitions/inventory-reports.ts).
   ...INVENTORY_REPORTS,
   wipReconciliation,
+  // Every roll issued to the floor, metre by metre (docs/16 Phase 2).
+  rollReconciliation,
   unallocatedEntries,
   costCentreExpenses,
   expenseAllocationRegister,
