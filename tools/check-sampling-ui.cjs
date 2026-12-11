@@ -1998,6 +1998,26 @@ check('a line or step with only a pick in it is kept, so nothing goes and the nu
   assert.equal(spec2.blankStep({ ...spec2.newStep(), departmentId: 'dept-fin' }), false)
   assert.equal(spec2.blankStep(spec2.newStep()), true)
 })
+check('material from our store is not "a line we buy with no expected rate"', () => {
+  const pair = {
+    colours: sample().colours,
+    materials: [
+      // Facing from our own stock: issued at the store's rate, never bought, so no expected rate.
+      bom({ component: 'Facing', itemId: 'fab', qtyPerPiece: 0.2, source: 'STORE', estRate: null }),
+      // 4 pieces × 7 buttons at 1.5.
+      bom({ component: 'Placket', itemId: 'btn', qtyPerPiece: 7, estRate: 1.5 }),
+    ],
+  }
+  assert.deepEqual(spec2.materialCost(pair), { total: 42, unrated: 0 })
+})
+check('an order raised for a sample opens on the expected rate, else the master rate', () => {
+  assert.equal(shared.sampleNeedRate({ estRate: 180 }, ''), '180')
+  assert.equal(shared.sampleNeedRate({ estRate: 2.375 }, '3'), '2.375')
+  // No expected rate (or none above nothing): the Items master's rate, which may be none.
+  assert.equal(shared.sampleNeedRate({ estRate: null }, '175'), '175')
+  assert.equal(shared.sampleNeedRate({ estRate: 0 }, '12'), '12')
+  assert.equal(shared.sampleNeedRate({ estRate: null }, ''), '')
+})
 check('material the buyer sends is not in the estimated cost, and takes no rate', () => {
   const pair = {
     colours: sample().colours,
@@ -2532,4 +2552,265 @@ check('a store line needs nothing bought', () => {
   assert.deepEqual([s.status, s.toBuy], ['STORE', 0])
   assert.equal(flow.SOURCING_STATUS_LABEL.STORE, 'From our store')
 })
-console.log(`${passed} Sampling UI workflow checks passed.`)
+// Sampling as a menu of sections with tabs (11 Dec 2026), as Inventory is.
+const sections = require('../apps/web/src/components/layout/samplingSections.ts')
+check('the sample requests section holds its four tabs', () => {
+  const s = sections.samplingSectionOf('/sampling/requests')
+  assert.equal(s.label, 'Sample Requests')
+  assert.deepEqual(s.tabs.map((t) => t.label), ['All', 'In Progress', 'With Buyer', 'Approved'])
+})
+check('a sample page sits under All', () => {
+  const p = '/sampling/requests/SMP-2627-0001'
+  const s = sections.samplingSectionOf(p)
+  assert.equal(s.label, 'Sample Requests')
+  assert.equal(sections.activeSamplingTab(p, s), '/sampling/requests')
+  assert.equal(sections.isSamplePage(p), true)
+  assert.equal(sections.isSamplePage('/sampling/requests'), false)
+})
+check('a filtered tab is its own tab', () => {
+  const s = sections.samplingSectionOf('/sampling/in-progress')
+  assert.equal(sections.activeSamplingTab('/sampling/in-progress', s), '/sampling/in-progress')
+})
+check('sampling hrefs are unique and under /sampling/', () => {
+  const all = sections.SAMPLING_SECTIONS.flatMap((s) => s.tabs.map((t) => t.href))
+  assert.equal(new Set(all).size, all.length)
+  assert.ok(all.every((h) => h.startsWith('/sampling/')))
+  assert.equal(sections.samplingSectionOf('/samplingx'), undefined)
+})
+check('Ctrl+K offers sampling screens only with Sampling on, and Cost Sheets only to those who see costs', () => {
+  assert.deepEqual(sections.samplingScreens(false, true), [])
+  const hrefs = (list) => list.map((t) => t.href)
+  assert.ok(!hrefs(sections.samplingScreens(true, false)).includes(sections.COST_SHEETS_HREF))
+  assert.ok(hrefs(sections.samplingScreens(true, false)).includes('/sampling/requests'))
+  assert.ok(hrefs(sections.samplingScreens(true, true)).includes(sections.COST_SHEETS_HREF))
+})
+// The page trail names the last step of an address in words, but keeps a document number as written.
+const { wordsOf } = require('../apps/web/src/components/layout/trailWords.ts')
+check('the page trail keeps a sample number as written', () => {
+  assert.equal(wordsOf('SMP-2627-0001'), 'SMP-2627-0001')
+  assert.equal(wordsOf('PO-2627-0012'), 'PO-2627-0012')
+  assert.equal(wordsOf('opening-stock'), 'Opening stock')
+  assert.equal(wordsOf('in-progress'), 'In progress')
+  assert.equal(wordsOf('cmxiju73e000613uc7kymdfix'), 'Details')
+  assert.equal(wordsOf('42'), 'Details')
+})
+check('a sample has its own address, step and round optional', () => {
+  assert.equal(flow.sampleHref('SMP-2627-0001'), '/sampling/requests/SMP-2627-0001')
+  assert.equal(flow.sampleHref('SMP-2627-0001', { step: 'Buyer review' }), '/sampling/requests/SMP-2627-0001?step=Buyer+review')
+  assert.equal(flow.sampleHref('SMP-2627-0001', { step: 'Making', round: 2 }), '/sampling/requests/SMP-2627-0001?step=Making&round=2')
+  assert.equal(flow.sampleHref('A/B 1'), '/sampling/requests/A%2FB%201')
+})
+check('the step in an address is one the sample page has', () => {
+  assert.equal(flow.parseStep('Materials'), 'Materials')
+  assert.equal(flow.parseStep('Buyer review'), 'Buyer review')
+  assert.equal(flow.parseStep('History'), 'History')
+  assert.equal(flow.parseStep('nope'), null)
+  assert.equal(flow.parseStep(null), null)
+})
+check('a round in an address opens that round, else the latest', () => {
+  const request = { rounds: [{ id: 'r2', revision: 2 }, { id: 'r1', revision: 1 }] }
+  assert.equal(flow.roundIdFor(request, 1), 'r1')
+  assert.equal(flow.roundIdFor(request, 9), 'r2')
+  assert.equal(flow.roundIdFor(request, null), 'r2')
+})
+// Final review: Back from a sample keeps the register's search, page and switch.
+check('the register keeps its search, page and switch in the address', () => {
+  assert.deepEqual(flow.registerParams('q=shirt&page=3&cancelled=hide'), { q: 'shirt', page: 3, showCancelled: false, due: '' })
+  assert.deepEqual(flow.registerParams(''), { q: '', page: 1, showCancelled: true, due: '' })
+  assert.deepEqual(flow.registerParams('page=abc'), { q: '', page: 1, showCancelled: true, due: '' })
+  assert.equal(flow.registerSearch({ q: 'shirt', page: 3, showCancelled: false, due: '' }), 'q=shirt&page=3&cancelled=hide')
+  assert.equal(flow.registerSearch({ q: '', page: 1, showCancelled: true, due: '' }), '')
+})
+// The dashboard's late and due-this-week figures open All filtered (11 Dec 2026).
+check('the register keeps a due filter in the address: late, or due this week', () => {
+  assert.equal(flow.registerParams('due=late').due, 'late')
+  assert.equal(flow.registerParams('due=week').due, 'week')
+  assert.equal(flow.registerParams('due=tomorrow').due, '')
+  assert.equal(flow.registerSearch({ q: '', page: 1, showCancelled: true, due: 'week' }), 'due=week')
+})
+check('back from a sample returns to the list it came from, never outside Sampling', () => {
+  assert.equal(flow.backTarget('/sampling/in-progress?q=navy&page=2'), '/sampling/in-progress?q=navy&page=2')
+  assert.equal(flow.backTarget(null), '/sampling/requests')
+  assert.equal(flow.backTarget('https://example.com/x'), '/sampling/requests')
+  assert.equal(flow.backTarget('//example.com/sampling/x'), '/sampling/requests')
+  assert.equal(flow.backTarget('/sampling/requests/SMP-2627-0001'), '/sampling/requests')
+  assert.equal(flow.backTarget('/purchase/orders'), '/sampling/requests')
+})
+// The register as a table, one field a column, as the purchase lists are (11 Dec 2026).
+check('a request state has one badge colour, wherever it shows', () => {
+  assert.equal(flow.stateBadge('APPROVED'), 'badge-success')
+  assert.equal(flow.stateBadge('QC_PASSED'), 'badge-success')
+  assert.equal(flow.stateBadge('DRAFT'), 'badge-neutral')
+  assert.equal(flow.stateBadge('RELEASED'), 'badge-info')
+  assert.equal(flow.stateBadge('CHANGES_REQUIRED'), 'badge-warning')
+  assert.equal(flow.stateBadge('QC_FAILED'), 'badge-danger')
+  assert.equal(flow.stateBadge('RELEASED', true), 'badge-danger')
+})
+check('a request is late once its required date has passed, until handed over or cancelled', () => {
+  const today = new Date('2026-12-11T10:00:00')
+  const row = (over) => ({ requiredAt: '2026-12-10T00:00:00.000Z', cancelledAt: null, rounds: [{ handover: null }], ...over })
+  assert.equal(flow.isLate(row({}), today), true)
+  assert.equal(flow.isLate(row({ requiredAt: '2026-12-11T00:00:00.000Z' }), today), false)
+  assert.equal(flow.isLate(row({ requiredAt: null }), today), false)
+  assert.equal(flow.isLate(row({ cancelledAt: '2026-12-01T00:00:00.000Z' }), today), false)
+  assert.equal(flow.isLate(row({ rounds: [{ handover: { acceptedAt: null } }] }), today), false)
+})
+check('the register always shows the request, its buyer and where it stands', () => {
+  const locked = flow.REGISTER_COLUMNS.filter((c) => c.locked).map((c) => c.key)
+  assert.deepEqual(locked, ['number', 'title', 'buyer', 'status'])
+  const keys = flow.REGISTER_COLUMNS.map((c) => c.key)
+  for (const k of ['brand', 'buyerRef', 'buyerStyleRef', 'style', 'owner', 'requiredAt', 'round', 'next'])
+    assert.ok(keys.includes(k), k)
+  assert.deepEqual(flow.REGISTER_HIDDEN_BY_DEFAULT, ['season', 'garment', 'createdAt'])
+})
+// Phase 2 (Materials tabs), 11 Dec 2026.
+check('an address naming a round but no step opens where that round stands', () => {
+  // Round 2 is a draft without a style; round 1 was released and is being made.
+  const older = { ...round, id: 'r1', revision: 1 }
+  const twoRounds = { ...request, styleId: null, rounds: [{ ...older, id: 'r2', revision: 2, state: 'DRAFT', stages: [] }, older] }
+  const latest = flow.sampleFlow(twoRounds).section
+  const first = flow.sampleFlow(twoRounds, older).section
+  assert.notEqual(latest, first)
+  assert.equal(flow.openingStep(twoRounds, 1, null), first)
+  assert.equal(flow.openingStep(twoRounds, null, null), latest)
+  assert.equal(flow.openingStep(twoRounds, 9, null), latest)
+  assert.equal(flow.openingStep(twoRounds, 1, 'Costing'), 'Costing')
+})
+check('a material need says what it waits for, and where to open it', () => {
+  assert.deepEqual(flow.needStatus({ remaining: 5, fromPool: 0, awaited: 0, toBuy: 5 }), { label: 'To buy', step: 'Sourcing', badge: 'badge-danger' })
+  assert.deepEqual(flow.needStatus({ remaining: 5, fromPool: 0, awaited: 5, toBuy: 0 }), { label: 'On order', step: 'Sourcing', badge: 'badge-warning' })
+  assert.deepEqual(flow.needStatus({ remaining: 5, fromPool: 5, awaited: 0, toBuy: 0 }), { label: 'To issue', step: 'Materials', badge: 'badge-info' })
+  // Short on several counts: the first thing to do is buy.
+  assert.equal(flow.needStatus({ remaining: 5, fromPool: 2, awaited: 1, toBuy: 2 }).label, 'To buy')
+  assert.equal(flow.needStatus({ remaining: 0, fromPool: 0, awaited: 0, toBuy: 0 }), null)
+  assert.equal(flow.needStatus(undefined), null)
+})
+check('leftovers are closed out once the request is settled, the page and the lists alike', () => {
+  const { closeOutSettled } = require('../packages/shared/src/sampling.ts')
+  const req = (over) => ({ cancelledAt: null, rounds: [{ state: 'SUBMITTED', handover: null }], ...over })
+  assert.equal(closeOutSettled(req({})), false)
+  assert.equal(closeOutSettled(req({ cancelledAt: '2026-12-01' })), true)
+  assert.equal(closeOutSettled(req({ rounds: [{ state: 'APPROVED', handover: null }] })), true)
+  assert.equal(closeOutSettled(req({ rounds: [{ state: 'REJECTED', handover: null }] })), true)
+  assert.equal(closeOutSettled(req({ rounds: [{ state: 'CHANGES_REQUIRED', handover: null }, { state: 'APPROVED', handover: {} }] })), true)
+  assert.equal(flow.closeOutBlocker(req({})) !== '', true)
+  assert.equal(flow.closeOutBlocker(req({ cancelledAt: '2026-12-01' })), '')
+})
+// Phase 3 (Making & QC tabs), 11 Dec 2026: where a round stands on the floor, one rule for page and lists.
+check('a round on the floor says its step, what it waits for, and who holds its pieces', () => {
+  const { floorStanding } = require('../packages/shared/src/sampleMaking.ts')
+  const stage = (id, sequence, name, over = {}) => ({
+    id, sequence, name, execution: 'IN_HOUSE', departmentId: null, wholeStep: true, doneQty: null, rejectedQty: null, completedAt: null, ...over,
+  })
+  const base = {
+    specification: { colours: [{ colour: 'White', sizes: [{ sizeId: 'm', qty: 2 }] }] },
+    stages: [stage('s1', 1, 'Cutting'), stage('s2', 2, 'Embroidery', { execution: 'OUTSOURCED' })],
+    works: [],
+    transfers: [],
+    jobWorks: [],
+    materials: [{ plannedQty: '5', issuedQty: '0', returnedQty: '0', waivedAt: null }],
+  }
+  const waiting = floorStanding(base)
+  assert.deepEqual(
+    [waiting.steps, waiting.done, waiting.current, waiting.started, waiting.complete, waiting.waitingForMaterial, waiting.pieces],
+    [2, 0, 'Cutting', false, false, true, 2]
+  )
+  // Issued in full (or waived): ready to start, no longer waiting.
+  assert.equal(floorStanding({ ...base, materials: [{ plannedQty: '5', issuedQty: '5', returnedQty: '0', waivedAt: null }] }).waitingForMaterial, false)
+  assert.equal(floorStanding({ ...base, materials: [{ plannedQty: '5', issuedQty: '0', returnedQty: '0', waivedAt: '2026-12-01' }] }).waitingForMaterial, false)
+  // Cut, and with the embroiderer.
+  const out = floorStanding({
+    ...base,
+    stages: [stage('s1', 1, 'Cutting', { doneQty: 2, rejectedQty: 0, completedAt: '2026-12-01' }), base.stages[1]],
+    jobWorks: [
+      { id: 'j1', stageId: 's2', cells: [{ colour: 'White', sizeId: 'm', qty: 2 }], cancelledAt: null, returns: [], vendor: { name: 'Example Embroidery' } },
+      { id: 'j0', stageId: 's2', cells: [{ colour: 'White', sizeId: 'm', qty: 2 }], cancelledAt: '2026-12-01', returns: [], vendor: { name: 'Cancelled Unit' } },
+    ],
+  })
+  assert.deepEqual([out.done, out.current, out.started, out.complete], [1, 'Embroidery', true, false])
+  assert.deepEqual(out.units, ['Example Embroidery'])
+  // Every step done: making is complete, nothing current.
+  const done = floorStanding({
+    ...base,
+    stages: base.stages.map((s) => ({ ...s, doneQty: 2, rejectedQty: 0, completedAt: '2026-12-01' })),
+  })
+  assert.deepEqual([done.done, done.current, done.complete, done.waitingForMaterial], [2, null, true, false])
+})
+// The sample page in four tabs, as the menu has them (owner, 11 Dec 2026).
+check('the sample page groups its nine steps in the menu’s four sections', () => {
+  assert.deepEqual(
+    flow.SAMPLE_GROUPS.map((g) => [g.label, g.steps]),
+    [
+      ['Request & Spec', ['Brief', 'Technical']],
+      ['Materials', ['Sourcing', 'Materials']],
+      ['Making & QC', ['Making', 'Quality']],
+      ['Buyer & Handover', ['Buyer review', 'Costing', 'Handover']],
+    ]
+  )
+  assert.equal(flow.groupOf('Quality').label, 'Making & QC')
+  assert.equal(flow.groupOf('History'), null)
+  assert.equal(flow.STEP_SHORT.Technical, 'Specification')
+  assert.equal(flow.STEP_SHORT.Sourcing, 'Buying')
+})
+check('a tab says in a word where the round is, and waits for release while it is a draft', () => {
+  const steps = (current, complete = []) =>
+    flow.SAMPLE_SECTIONS.map((s) => ({ key: s.key, status: s.key === current ? 'Current' : complete.includes(s.key) ? 'Complete' : 'Upcoming' }))
+  const [request, materials, making, buyer] = flow.SAMPLE_GROUPS
+  const draft = steps('Brief')
+  assert.deepEqual(flow.groupStanding(request, draft, 'DRAFT', true), { note: 'You are here', state: 'current', locked: false })
+  assert.deepEqual(flow.groupStanding(materials, draft, 'DRAFT', true), { note: 'After release', state: 'locked', locked: true })
+  const made = steps('Quality', ['Brief', 'Technical', 'Sourcing', 'Materials', 'Making'])
+  assert.deepEqual(flow.groupStanding(request, made, 'RELEASED', true), { note: 'Done', state: 'done', locked: false })
+  assert.deepEqual(flow.groupStanding(making, made, 'RELEASED', true), { note: 'You are here', state: 'current', locked: false })
+  assert.deepEqual(flow.groupStanding(buyer, made, 'RELEASED', true), { note: 'Not started yet', state: 'open', locked: false })
+  // Waiting on the buyer counts as here; an earlier round shows where it was.
+  const waiting = flow.SAMPLE_SECTIONS.map((s) => ({ key: s.key, status: s.key === 'Buyer review' ? 'Waiting' : 'Upcoming' }))
+  assert.equal(flow.groupStanding(buyer, waiting, 'SUBMITTED', true).note, 'You are here')
+  assert.equal(flow.groupStanding(making, made, 'RELEASED', false).note, 'Previous round')
+  // The tab opens on its step the round is at, else the first not done.
+  assert.equal(flow.groupEntry(making, made), 'Quality')
+  assert.equal(flow.groupEntry(buyer, made), 'Buyer review')
+  assert.equal(flow.groupEntry(request, made), 'Brief')
+})
+// The sampling lists, kept between samples (11 Dec 2026): read once while fresh, shown at once after.
+;(async () => {
+  let reads = 0
+  let fail = false
+  const cache = flow.lookupsCache(async () => {
+    reads++
+    if (fail) throw Error('offline')
+    return { items: [`read ${reads}`] }
+  }, 30_000)
+  assert.equal(cache.held(), null)
+  const [a, b] = await Promise.all([cache.get(1_000), cache.get(1_000)])
+  check('two screens asking at once share one read', () => {
+    assert.equal(reads, 1)
+    assert.equal(a, b)
+    assert.deepEqual(cache.held(), { items: ['read 1'] })
+  })
+  const soon = await cache.get(20_000)
+  check('within 30 seconds the lists are not read again', () => {
+    assert.equal(reads, 1)
+    assert.deepEqual(soon, { items: ['read 1'] })
+  })
+  cache.update((l) => ({ ...l, items: [...l.items, 'added here'] }))
+  check('a material added on one sample stays in the lists the next one opens with', () =>
+    assert.deepEqual(cache.held(), { items: ['read 1', 'added here'] })
+  )
+  fail = true
+  await assert.rejects(cache.get(40_000))
+  check('a failed read keeps what was held and is tried again next time', () => {
+    assert.deepEqual(cache.held(), { items: ['read 1', 'added here'] })
+  })
+  fail = false
+  const later = await cache.get(41_000)
+  check('after 30 seconds the lists are read fresh', () => {
+    assert.equal(reads, 3)
+    assert.deepEqual(later, { items: ['read 3'] })
+    assert.deepEqual(cache.held(), { items: ['read 3'] })
+  })
+  console.log(`${passed} Sampling UI workflow checks passed.`)
+})().catch((e) => {
+  console.error(e)
+  process.exitCode = 1
+})

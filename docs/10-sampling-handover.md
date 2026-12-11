@@ -614,7 +614,11 @@ endpoints (`/:id/attachments`, upload link, download link), `GET /:id/routings`,
 
 | File | What it does |
 |---|---|
-| `app/(dashboard)/sampling/page.tsx` | The register |
+| `components/layout/samplingSections.ts` | Sampling's menu (11 Dec 2026): five sections, each with tabs, as Inventory's; sections not built yet are `planned` (greyed). Design: `docs/superpowers/specs/2026-12-11-sampling-menu-tabs-design.md` |
+| `app/(dashboard)/sampling/layout.tsx` | The section tab bar (not drawn on a sample's own page) and the "not switched on" message |
+| `app/(dashboard)/sampling/page.tsx` | `/sampling` → `/sampling/requests` |
+| `components/sampling/SampleRegister.tsx` | The register, one Sample Requests tab per view: All (`/sampling/requests`, Show cancelled switch), In Progress, With Buyer, Approved |
+| `app/(dashboard)/sampling/requests/[ref]/page.tsx` | One sample at its own address, `/sampling/requests/<number>?step=&round=` (`sampleHref`, `parseStep`, `roundIdFor` in `samplingFlow.ts`); `GET /sampling/:id` also takes the number |
 | `components/sampling/SampleWorkspace.tsx` | The workspace: sections, material preparation, buyer review wiring |
 | `components/sampling/samplingFlow.ts` | "What to do now", section completion, history wording, material actions, issue caps, close-out and finalise blockers |
 | `components/sampling/SampleSpecEditor.tsx`, `spec/*Tab.tsx`, `specRules.ts` | The five-tab specification editor and its rules |

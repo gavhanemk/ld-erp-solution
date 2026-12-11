@@ -717,6 +717,18 @@ export interface SampleNeed {
   /** What the merchandiser expects one unit to cost. */
   estRate: number | null
   orders: SampleOrderLine[]
+  /** How the request's pool covers it (samplePool); null for a line of an earlier round. */
+  cover?: SampleLineCover | null
+}
+
+/**
+ * The rate an order line raised for a sample's need opens on (11 Dec 2026):
+ * the merchandiser's expected rate from the specification, in the item's own
+ * unit, so it is not typed twice; else the Items master's rate (or none).
+ */
+export function sampleNeedRate(need: Pick<SampleNeed, 'estRate'>, masterRate: string): string {
+  const est = Number(need.estRate)
+  return need.estRate !== null && est > 0 ? String(Math.round(est * 10000) / 10000) : masterRate
 }
 
 // ── The request's own material in the sample stores (phase 4) ─────────────────
@@ -762,6 +774,22 @@ export type SampleCloseOutKind = (typeof SAMPLE_CLOSEOUT_KINDS)[number]
 export const SAMPLE_CLOSEOUT_LABEL: Record<SampleCloseOutKind, string> = {
   USED: 'Used in this sample',
   MOVED: 'Moved to a general store',
+}
+/**
+ * Whether a request's leftover material may be closed out now: it is
+ * cancelled, its latest round is approved or rejected, or a round is handed
+ * over. Until then what it holds is kept for the next round. The sample page
+ * and the Leftovers list read this one rule (11 Dec 2026).
+ */
+export function closeOutSettled(request: {
+  cancelledAt: string | Date | null
+  rounds: Array<{ state: string; handover?: unknown }>
+}) {
+  return (
+    !!request.cancelledAt ||
+    ['APPROVED', 'REJECTED'].includes(request.rounds[0]?.state ?? '') ||
+    request.rounds.some((r) => !!r.handover)
+  )
 }
 /** The least a reason for waiving a line, or closing out leftovers, may say. */
 export const SAMPLE_REASON_MIN = 5

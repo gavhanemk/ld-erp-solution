@@ -371,5 +371,65 @@ export function jobOutstanding(job: Pick<MakingJobInput, 'cells' | 'returns'>): 
 /** Pieces in a set of cells. */
 export const piecesIn = (cells: Array<{ qty: number }>) => cells.reduce((t, c) => t + c.qty, 0)
 
+/** A material line as the floor reads it: issued in full (net of returns), or waived. */
+export interface FloorMaterialInput {
+  plannedQty: number | string | { toString(): string }
+  issuedQty: number | string | { toString(): string }
+  returnedQty: number | string | { toString(): string }
+  waivedAt?: When
+}
+/**
+ * A line still short before the first step: not issued in full, or given back
+ * since, and not waived. Making waits on it (MATERIAL_NOT_ISSUED).
+ */
+export function isMaterialShort(m: FloorMaterialInput) {
+  if (m.waivedAt) return false
+  const n = (v: unknown) => Number(v ?? 0)
+  const net = Math.round((n(m.issuedQty) - n(m.returnedQty)) * 1000) / 1000
+  return n(m.issuedQty) < n(m.plannedQty) - 1e-9 || net < n(m.plannedQty) - 1e-9
+}
+/** How many of a round's lines are still short. */
+export const materialsShort = (materials: FloorMaterialInput[]) => materials.filter(isMaterialShort).length
+
+/** Where a released round stands on the floor (11 Dec 2026), as the sample page and the On the Floor list read it. */
+export interface FloorStanding {
+  steps: number
+  /** Steps complete, in order. */
+  done: number
+  /** The first step not complete; null once making is complete. */
+  current: string | null
+  started: boolean
+  complete: boolean
+  /** Not started, and a material line is still short: the store issues first. */
+  waitingForMaterial: boolean
+  /** Pieces the round makes. */
+  pieces: number
+  /** The outside units holding its pieces now, by their open challans. */
+  units: string[]
+}
+export function floorStanding(
+  round: Omit<MakingInput, 'jobWorks'> & {
+    jobWorks?: Array<MakingJobInput & { vendor?: { name: string } | null }>
+    materials: FloorMaterialInput[]
+  }
+): FloorStanding {
+  const steps = makingLedger(round)
+  const started = makingStarted(round)
+  const done = steps.filter((s) => s.complete).length
+  const units = (round.jobWorks ?? [])
+    .filter((j) => !j.cancelledAt && jobOutstanding(j).some((c) => c.out > 0))
+    .map((j) => j.vendor?.name ?? 'Outside unit')
+  return {
+    steps: steps.length,
+    done,
+    current: steps.find((s) => !s.complete)?.name ?? null,
+    started,
+    complete: steps.length > 0 && done === steps.length,
+    waitingForMaterial: !started && materialsShort(round.materials) > 0,
+    pieces: piecesIn(gridCells(round.specification)),
+    units: [...new Set(units)],
+  }
+}
+
 /** The most a step's labour, or a unit's charge, can be (₹). */
 export const SAMPLE_MONEY_MAX = 9999999.99

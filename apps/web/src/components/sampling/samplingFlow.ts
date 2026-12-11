@@ -9,6 +9,8 @@ import {
   SAMPLE_DISPATCH_MODE_LABEL,
   type SampleDecisionResult,
   type SampleDispatchMode,
+  closeOutSettled,
+  isMaterialShort,
   colourOutcomes,
   coloursToCarry,
   colourKey,
@@ -82,6 +84,181 @@ export const SAMPLE_SECTIONS = [
   { key: 'Handover', title: 'Production handover', description: 'Approved package and acceptance' },
 ] as const
 export type SampleSection = (typeof SAMPLE_SECTIONS)[number]['key'] | 'History'
+type StepKey = Exclude<SampleSection, 'History'>
+
+/**
+ * The sample page's four tabs, named and ordered as the Sampling menu's
+ * sections (owner, 11 Dec 2026): each holds its steps, picked with small
+ * toggles, so one step's work shows at a time.
+ */
+export const SAMPLE_GROUPS: Array<{ key: string; label: string; steps: StepKey[] }> = [
+  { key: 'request', label: 'Request & Spec', steps: ['Brief', 'Technical'] },
+  { key: 'materials', label: 'Materials', steps: ['Sourcing', 'Materials'] },
+  { key: 'making', label: 'Making & QC', steps: ['Making', 'Quality'] },
+  { key: 'buyer', label: 'Buyer & Handover', steps: ['Buyer review', 'Costing', 'Handover'] },
+]
+/** A step's name on its toggle inside its tab. */
+export const STEP_SHORT: Record<StepKey, string> = {
+  Brief: 'Request',
+  Technical: 'Specification',
+  Sourcing: 'Buying',
+  Materials: 'Issue',
+  Making: 'Making',
+  Quality: 'QC',
+  'Buyer review': 'Buyer review',
+  Costing: 'Costing',
+  Handover: 'Handover',
+}
+/** The tab a step sits in; none for History, which has its own link. */
+export const groupOf = (step: SampleSection) => SAMPLE_GROUPS.find((g) => g.steps.includes(step as StepKey)) ?? null
+
+type StepStatus = { key: string; status: string }
+/**
+ * What a tab says about the round, in a word. While the round is a draft only
+ * Request & Spec can be worked on: the rest waits for its release.
+ */
+export function groupStanding(
+  group: (typeof SAMPLE_GROUPS)[number],
+  steps: StepStatus[],
+  roundState: string,
+  latest: boolean
+): { note: string; state: 'current' | 'done' | 'open' | 'locked'; locked: boolean } {
+  if (roundState === 'DRAFT' && group.key !== 'request') return { note: 'After release', state: 'locked', locked: true }
+  const own = steps.filter((s) => group.steps.includes(s.key as StepKey))
+  if (own.some((s) => s.status === 'Current' || s.status === 'Waiting'))
+    return { note: latest ? 'You are here' : 'Previous round', state: 'current', locked: false }
+  if (own.length && own.every((s) => s.status === 'Complete')) return { note: 'Done', state: 'done', locked: false }
+  if (own.some((s) => s.status === 'Closed')) return { note: 'Closed', state: 'open', locked: false }
+  return { note: 'Not started yet', state: 'open', locked: false }
+}
+/** The step a tab opens on: the one the round is at, else the first not done, else its first. */
+export function groupEntry(group: (typeof SAMPLE_GROUPS)[number], steps: StepStatus[]): StepKey {
+  const own = group.steps.map((k) => steps.find((s) => s.key === k) ?? { key: k, status: 'Upcoming' })
+  const at =
+    own.find((s) => s.status === 'Current' || s.status === 'Waiting') ?? own.find((s) => s.status !== 'Complete')
+  return (at?.key ?? group.steps[0]) as StepKey
+}
+/**
+ * A sample's own address (11 Dec 2026): its number, and optionally the step
+ * and the round to open on, as the Sampling tabs link to it.
+ */
+export function sampleHref(number: string, opts: { step?: SampleSection; round?: number } = {}) {
+  const query = new URLSearchParams()
+  if (opts.step) query.set('step', opts.step)
+  if (opts.round) query.set('round', String(opts.round))
+  const q = query.toString()
+  return `/sampling/requests/${encodeURIComponent(number)}${q ? `?${q}` : ''}`
+}
+/** The step an address names, when it is one the sample page has. */
+export function parseStep(raw: string | null | undefined): SampleSection | null {
+  if (raw === 'History') return 'History'
+  return SAMPLE_SECTIONS.find((s) => s.key === raw)?.key ?? null
+}
+/** The round an address names by its revision; the latest when it names none or one not on the request. */
+export function roundIdFor(request: Pick<SampleRequest, 'rounds'>, revision: number | null | undefined) {
+  return (request.rounds.find((r) => r.revision === revision) ?? request.rounds[0]).id
+}
+/** The step a sample opens on: the one the address names, else where the round it names stands. */
+export function openingStep(
+  request: SampleRequest,
+  revision: number | null | undefined,
+  step: SampleSection | null | undefined
+): SampleSection {
+  if (step) return step
+  return sampleFlow(request, request.rounds.find((r) => r.revision === revision) ?? request.rounds[0]).section
+}
+/**
+ * What a sample's material line still waits for, from how the request's pool
+ * covers it (samplePool), and the step that deals with it. The first thing to
+ * do comes first: buy, then wait for the order, then issue. Null: nothing left.
+ */
+export function needStatus(cover: SampleLineCover | null | undefined) {
+  if (!cover || cover.remaining <= 0) return null
+  if (cover.toBuy > 0) return { label: 'To buy', step: 'Sourcing' as const, badge: 'badge-danger' }
+  if (cover.awaited > 0) return { label: 'On order', step: 'Sourcing' as const, badge: 'badge-warning' }
+  return { label: 'To issue', step: 'Materials' as const, badge: 'badge-info' }
+}
+/** A register tab's search, page and Show cancelled switch, as its address holds them. */
+export interface RegisterState {
+  q: string
+  page: number
+  showCancelled: boolean
+  /** All only: late (past its required date), or due in the next seven days; '' for every request. */
+  due: '' | 'late' | 'week'
+}
+/** Read from the address, so Back from a sample finds the list as it was left. */
+export function registerParams(search: string | URLSearchParams): RegisterState {
+  const p = typeof search === 'string' ? new URLSearchParams(search) : search
+  const page = Number(p.get('page'))
+  const due = p.get('due')
+  return {
+    q: p.get('q') ?? '',
+    page: Number.isInteger(page) && page > 1 ? page : 1,
+    showCancelled: p.get('cancelled') !== 'hide',
+    due: due === 'late' || due === 'week' ? due : '',
+  }
+}
+/** Written to the address; the defaults are left out. */
+export function registerSearch(s: RegisterState) {
+  const p = new URLSearchParams()
+  if (s.q) p.set('q', s.q)
+  if (s.page > 1) p.set('page', String(s.page))
+  if (!s.showCancelled) p.set('cancelled', 'hide')
+  if (s.due) p.set('due', s.due)
+  return p.toString()
+}
+/**
+ * Where "Requests" goes from a sample: the Sampling list it was opened from,
+ * as remembered when it was opened, else Sample Requests. Never a page
+ * outside Sampling, and never another sample.
+ */
+export function backTarget(stored: string | null | undefined) {
+  const fallback = '/sampling/requests'
+  if (!stored || !stored.startsWith('/sampling/') || stored.startsWith('//')) return fallback
+  if (/^\/sampling\/requests\/[^/?#]+/.test(stored)) return fallback
+  return stored
+}
+/** A round's state in the colour the badges mean: green done, amber to act on, red stopped. */
+export function stateBadge(state: string | undefined, cancelled = false) {
+  if (cancelled || state === 'REJECTED' || state === 'QC_FAILED' || state === 'CANCELLED') return 'badge-danger'
+  if (state === 'APPROVED' || state === 'QC_PASSED') return 'badge-success'
+  if (state === 'CHANGES_REQUIRED') return 'badge-warning'
+  if (state === 'DRAFT') return 'badge-neutral'
+  return 'badge-info'
+}
+/** Its required date has passed (by the calendar day), and it is neither handed over nor cancelled. */
+export function isLate(
+  request: { requiredAt: string | null; cancelledAt: string | null; rounds: Array<{ handover?: unknown }> },
+  today = new Date()
+) {
+  if (!request.requiredAt || request.cancelledAt || request.rounds[0]?.handover) return false
+  const due = new Date(request.requiredAt)
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate())
+  return new Date(due.getFullYear(), due.getMonth(), due.getDate()) < start
+}
+/**
+ * The register's columns, one field each, as the purchase lists have them.
+ * Locked ones are always there; the rest come and go from the Columns button.
+ */
+export const REGISTER_COLUMNS: Array<{ key: string; label: string; locked?: boolean }> = [
+  { key: 'number', label: 'Request No', locked: true },
+  { key: 'title', label: 'Title', locked: true },
+  { key: 'buyer', label: 'Buyer', locked: true },
+  { key: 'brand', label: 'Brand' },
+  { key: 'buyerRef', label: 'Buyer Ref' },
+  { key: 'buyerStyleRef', label: 'Buyer Style' },
+  { key: 'style', label: 'Our Style' },
+  { key: 'season', label: 'Season' },
+  { key: 'garment', label: 'Garment' },
+  { key: 'owner', label: 'Owner' },
+  { key: 'createdAt', label: 'Raised On' },
+  { key: 'requiredAt', label: 'Required By' },
+  { key: 'round', label: 'Round' },
+  { key: 'next', label: 'Next Action' },
+  { key: 'status', label: 'Status', locked: true },
+]
+/** Off until turned on: kept on the request, rarely read from the list. */
+export const REGISTER_HIDDEN_BY_DEFAULT = ['season', 'garment', 'createdAt']
 const round3 = (v: number) => Math.round(v * 1000) / 1000
 export const materialHeld = (m: SampleMaterial) =>
   round3(+m.issuedQty - +m.usedQty - +m.wasteQty - +m.returnedQty)
@@ -90,13 +267,9 @@ export const materialHeld = (m: SampleMaterial) =>
  * issued, or given back to the store since. The server holds the first step
  * back on exactly these (STEP_WORK, JOB_SEND).
  */
-const shortLines = (round: Pick<SampleRound, 'materials'>) =>
-  round.materials.filter(
-    (m) =>
-      // A waived line is not needed (WAIVE_MATERIAL).
-      !m.waivedAt &&
-      (+m.issuedQty < +m.plannedQty || round3(+m.issuedQty - +m.returnedQty) < +m.plannedQty)
-  )
+// One rule with the server and the On the Floor list (isMaterialShort, @ld-erp/shared);
+// a waived line is not needed (WAIVE_MATERIAL).
+const shortLines = (round: Pick<SampleRound, 'materials'>) => round.materials.filter(isMaterialShort)
 /** Why the round cannot be made yet: '' once it can. Only the first step waits on material. */
 export function makingBlocker(round: Pick<SampleRound, 'state' | 'stages' | 'materials'>) {
   if (round.state === 'DRAFT') return 'Release the specification before making starts.'
@@ -1056,12 +1229,8 @@ export function leftoverText(request: Pick<SampleRequest, 'pool'>) {
 export function closeOutBlocker(
   request: Pick<SampleRequest, 'cancelledAt' | 'rounds'>
 ) {
-  const latest = request.rounds[0]
-  const settled =
-    !!request.cancelledAt ||
-    ['APPROVED', 'REJECTED'].includes(latest?.state ?? '') ||
-    request.rounds.some((r) => r.handover)
-  return settled
+  // One rule with the Leftovers list (closeOutSettled, @ld-erp/shared).
+  return closeOutSettled(request)
     ? ''
     : 'Leftover material is closed out once the buyer has decided, or the request is cancelled. Until then it is kept for the next round.'
 }
@@ -1297,6 +1466,8 @@ export const SAMPLE_EVENT_LABEL: Record<string, string> = {
   HANDOVER: 'Handover prepared',
   ACCEPT_HANDOVER: 'Handover accepted',
   CANCEL: 'Request cancelled',
+  BIN: 'Moved to the recycle bin',
+  RESTORE: 'Restored from the recycle bin',
   ATTACH: 'File attached',
   DETACH: 'File removed',
   CREATE_STYLE: 'Development style created',
@@ -1553,5 +1724,39 @@ export function eventNote(
         .join(' · ')
     default:
       return null
+  }
+}
+
+/**
+ * The sampling lists (brands, buyers, materials, styles, stores) kept between
+ * samples (11 Dec 2026): one read serves every screen that asks while it is
+ * fresh, and a sample opens at once on the lists held while fresh ones are read.
+ */
+export function lookupsCache<T>(read: () => Promise<T>, freshMs = 30_000) {
+  let held: T | null = null
+  let readAt = -Infinity
+  let reading: Promise<T> | null = null
+  return {
+    /** The lists held now, if any: what a page shows while it reads fresh ones. */
+    held: () => held,
+    /** The lists, read again only when older than `freshMs`; one read for every screen asking. */
+    get(now = Date.now()): Promise<T> {
+      if (held !== null && now - readAt < freshMs) return Promise.resolve(held)
+      if (!reading)
+        reading = read()
+          .then((v) => {
+            held = v
+            readAt = now
+            return v
+          })
+          .finally(() => {
+            reading = null
+          })
+      return reading
+    },
+    /** A change made on a page (a material added): kept for the next screen as well. */
+    update(change: (v: T) => T) {
+      if (held !== null) held = change(held)
+    },
   }
 }

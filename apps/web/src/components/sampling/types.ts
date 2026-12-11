@@ -363,6 +363,8 @@ export interface SampleRequest {
   version: number
   cancelledAt: string | null
   cancelReason: string | null
+  /** The register only: why Delete is greyed on its row, or null when it can go to the recycle bin. */
+  deleteBlock?: string | null
   rounds: SampleRound[]
   events: SampleEvent[]
   /**

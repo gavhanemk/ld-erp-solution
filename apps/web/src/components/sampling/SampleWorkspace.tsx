@@ -4,7 +4,11 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  ClipboardList,
+  FileText,
   History,
+  Layers,
+  Pencil,
   Printer,
   LockKeyhole,
   PackageOpen,
@@ -49,8 +53,16 @@ import {
   materialHeld,
   measureMatrix,
   MATERIAL_KIND_LABEL,
+  groupEntry,
+  groupOf,
+  groupStanding,
+  openingStep,
+  roundIdFor,
+  SAMPLE_GROUPS,
+  STEP_SHORT,
   roundItems,
   sampleFlow,
+  stateBadge,
   stepFacts,
   storeNote,
   withRequestStyle,
@@ -86,16 +98,21 @@ export function SampleWorkspace({
   lookups: loaded,
   back,
   onItemsFound,
+  initialStep,
+  initialRound,
 }: {
   initial: SampleRequest
   lookups: Lookups
   back: () => void
   /** Materials found or added from the sample BOM, for the page's lists to keep. */
   onItemsFound: (items: SampleItemOption[]) => void
+  /** The step and round the address names (`?step=`, `&round=`); else where the flow says. */
+  initialStep?: SampleSection | null
+  initialRound?: number | null
 }) {
   const [request, setRequest] = useState(initial),
-    [selected, setSelected] = useState(initial.rounds[0].id),
-    [tab, setTab] = useState<SampleSection>(() => sampleFlow(initial).section)
+    [selected, setSelected] = useState(() => roundIdFor(initial, initialRound)),
+    [tab, setTab] = useState<SampleSection>(() => openingStep(initial, initialRound, initialStep))
   const [dirty, setDirty] = useState(false)
   const [editingRequest, setEditingRequest] = useState(false)
   // Files being sent: the rest of the request waits, as it does for a save.
@@ -353,62 +370,244 @@ export function SampleWorkspace({
     setMessage(said)
     if (action === 'QC' || action === 'DECIDE' || action === 'DROP_COLOUR') setTab(sampleFlow(updated).section)
   }
+  const madeCount = makingSteps.filter((s) => s.done).length
+  // The four tabs, as the Sampling menu's sections (owner, 11 Dec 2026).
+  const openGroup = groupOf(tab)
+  const standing = (g: (typeof SAMPLE_GROUPS)[number]) => groupStanding(g, flow.steps, round.state, latest)
+  const goToGroup = (g: (typeof SAMPLE_GROUPS)[number]) => setTab(groupEntry(g, flow.steps))
+  // Left / right arrows move between the tabs that can be opened, as on any tab bar.
+  const onGroupKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+    e.preventDefault()
+    const open = SAMPLE_GROUPS.filter((g) => !standing(g).locked)
+    const i = open.findIndex((g) => g.key === openGroup?.key)
+    const to = open[(Math.max(i, 0) + (e.key === 'ArrowRight' ? 1 : open.length - 1)) % open.length]
+    goToGroup(to)
+    e.currentTarget.querySelector<HTMLButtonElement>(`[data-group="${to.key}"]`)?.focus()
+  }
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <button
+        className="btn-ghost -mb-1"
+        disabled={busy || filing}
+        onClick={() => {
+          if (!dirty || window.confirm('Discard the unsaved specification changes?')) back()
+        }}
+      >
+        <ArrowLeft size={15} /> Requests
+      </button>
+      {/* The request at a glance: what it is, where it stands, and the round on screen. */}
+      <div className="border-border bg-card flex flex-wrap items-start gap-4 rounded-xl border p-4">
+        <div className="flex min-w-0 flex-1 basis-72 items-start gap-3">
+          <span className="bg-primary/10 border-primary/20 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border">
+            <Layers size={20} className="text-primary" />
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <h1 className="text-foreground text-xl font-semibold">
+                <span className="font-mono">{request.number}</span> · {request.title}
+              </h1>
+              <span className={stateBadge(round.state, !!request.cancelledAt)}>
+                {request.cancelledAt ? 'Cancelled' : SAMPLE_STATE_LABEL[round.state]}
+              </span>
+            </div>
+            <p className="text-muted-foreground mt-1 text-sm">
+              {request.customer?.name ?? 'Internal development'} · {request.brand.name} · Owner{' '}
+              {request.owner}
+              {request.requiredAt ? ` · Due ${formatDate(request.requiredAt)}` : ''}
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2 print:hidden">
+              <label className="text-muted-foreground text-xs font-medium" htmlFor="sample-round">
+                Round
+              </label>
+              <SmartSelect
+                id="sample-round"
+                className="form-input h-9 w-auto max-w-full"
+                value={selected}
+                disabled={busy || filing}
+                onChange={(e) => changeRound(e.target.value)}
+                aria-label="Sample round"
+              >
+                {request.rounds.map((r) => (
+                  <option key={r.id} value={r.id} data-sub={colourSummary(r.specification)}>
+                    Round {r.revision} · {r.specification.milestone} · {SAMPLE_STATE_LABEL[r.state]}
+                  </option>
+                ))}
+              </SmartSelect>
+              {!latest && (
+                <span className="warn-text text-xs">
+                  An earlier round: its specification and decisions are kept as they were.
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
+          {edit && !handedOver && (
+            <button
+              type="button"
+              className="btn-secondary h-9"
+              disabled={busy || filing}
+              onClick={() => {
+                setMessage('')
+                if (dirty) {
+                  setError('Save the technical draft first, then edit the request details.')
+                  return
+                }
+                setError('')
+                setEditingRequest(true)
+              }}
+            >
+              <Pencil size={14} /> Edit
+            </button>
+          )}
           <button
-            className="btn-ghost"
+            type="button"
+            className={`btn-secondary h-9 ${tab === 'History' ? 'text-primary' : ''}`}
             disabled={busy || filing}
-            onClick={() => {
-              if (!dirty || window.confirm('Discard the unsaved specification changes?')) back()
-            }}
+            aria-pressed={tab === 'History'}
+            onClick={() => setTab('History')}
           >
-            <ArrowLeft size={15} /> Requests
+            <History size={14} /> Activity
           </button>
-          <h1 className="page-title">
-            {request.number} · {request.title}
-          </h1>
-          <p className="page-subtitle">
-            {request.customer?.name ?? 'Internal development'} · {request.brand.name} ·{' '}
-            {request.owner}
-            {request.requiredAt ? ` · Due ${formatDate(request.requiredAt)}` : ''}
+          <a
+            className="btn-secondary h-9"
+            href={`/print/sample/${request.id}`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <Printer size={14} /> Print
+          </a>
+        </div>
+      </div>
+      {/* Four tabs, as the Sampling menu's sections; each holds its steps. */}
+      <div className="border-border bg-card rounded-xl border p-1.5">
+        <div
+          role="tablist"
+          aria-label="Sample sections"
+          onKeyDown={onGroupKey}
+          className="grid grid-cols-2 gap-1.5 lg:grid-cols-4"
+        >
+          {SAMPLE_GROUPS.map((g, i) => {
+            const st = standing(g)
+            const open = openGroup?.key === g.key
+            return (
+              <button
+                key={g.key}
+                type="button"
+                role="tab"
+                data-group={g.key}
+                aria-selected={open}
+                tabIndex={open ? 0 : -1}
+                // A later tab opens once the specification is released; one a link opened stays reachable.
+                disabled={busy || filing || (st.locked && !open)}
+                title={st.locked ? 'Opens once the specification is released.' : undefined}
+                onClick={() => goToGroup(g)}
+                className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors ${
+                  open
+                    ? 'border-primary bg-primary/5 ring-primary ring-1'
+                    : st.locked
+                      ? 'cursor-not-allowed border-transparent opacity-60'
+                      : 'hover:bg-secondary/60 border-transparent'
+                }`}
+              >
+                <span
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                    st.state === 'done'
+                      ? 'bg-primary text-primary-foreground'
+                      : st.state === 'current'
+                        ? 'border-primary text-primary border-2'
+                        : 'bg-secondary text-muted-foreground'
+                  }`}
+                >
+                  {st.state === 'done' ? <Check size={14} /> : st.locked ? <LockKeyhole size={13} /> : i + 1}
+                </span>
+                <span className="min-w-0">
+                  <span className={`block truncate text-sm font-semibold ${open ? 'text-primary' : 'text-foreground'}`}>
+                    {g.label}
+                  </span>
+                  <span
+                    className={`block truncate text-[11px] ${
+                      st.state === 'current' ? 'text-primary font-medium' : 'text-muted-foreground'
+                    }`}
+                  >
+                    {st.note}
+                  </span>
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+      {/* The open tab's steps, as small toggles: one step's work shows at a time. */}
+      {openGroup && openGroup.steps.length > 1 && (
+        <div role="group" aria-label={`${openGroup.label} steps`} className="flex flex-wrap items-center gap-1.5">
+          {openGroup.steps.map((k) => {
+            const s = flow.steps.find((x) => x.key === k)
+            const on = tab === k
+            const done = s?.status === 'Complete'
+            const here = latest && (s?.status === 'Current' || s?.status === 'Waiting')
+            return (
+              <button
+                key={k}
+                type="button"
+                aria-pressed={on}
+                disabled={busy || filing}
+                onClick={() => setTab(k)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                  on
+                    ? 'border-primary/50 bg-primary/10 text-primary'
+                    : 'border-border text-muted-foreground hover:bg-secondary/60'
+                }`}
+              >
+                {done ? (
+                  <Check size={12} className="text-primary" />
+                ) : here ? (
+                  <span className="bg-primary h-1.5 w-1.5 rounded-full" />
+                ) : null}
+                {STEP_SHORT[k]}
+                {k === 'Making' && makingSteps.length ? ` · ${madeCount}/${makingSteps.length}` : ''}
+              </button>
+            )
+          })}
+        </div>
+      )}
+      {/* The one thing to do next, and a way straight to it. */}
+      <div className="border-primary/25 bg-primary/5 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3">
+        <div className="flex min-w-0 flex-1 basis-80 items-start gap-2.5">
+          <ArrowRight size={16} className="text-primary mt-0.5 shrink-0" />
+          <p className="text-sm leading-relaxed">
+            <b className="text-foreground">
+              {!latest
+                ? `Round ${round.revision} is an earlier round.`
+                : request.cancelledAt
+                  ? 'This request is cancelled.'
+                  : round.handover?.acceptedAt
+                    ? `Done: ${flow.title}`
+                    : `Next: ${flow.title}`}
+            </b>{' '}
+            <span className="text-muted-foreground">
+              {!latest
+                ? 'Any material still held for it can be reconciled under Materials.'
+                : flow.description}
+            </span>
           </p>
         </div>
-        <a
-          className="btn-secondary print:hidden"
-          href={`/print/sample/${request.id}`}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Printer size={15} /> Print record
-        </a>
-      </div>
-      <div className="glass-card space-y-2 p-4">
-        <p className="text-muted-foreground text-xs">Sample milestone & revision</p>
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="badge-info">
-            {request.cancelledAt ? 'Cancelled' : SAMPLE_STATE_LABEL[round.state]}
-          </span>
-          <SmartSelect
-            className="form-input w-auto"
-            value={selected}
-            disabled={busy || filing}
-            onChange={(e) => changeRound(e.target.value)}
-            aria-label="Sample round"
-          >
-            {request.rounds.map((r) => (
-              <option key={r.id} value={r.id} data-sub={colourSummary(r.specification)}>
-                Round {r.revision} · {r.specification.milestone} · {SAMPLE_STATE_LABEL[r.state]}
-              </option>
-            ))}
-          </SmartSelect>
-          {!latest && (
-            <span className="text-muted-foreground text-sm">
-              Historical round — specification and decisions are preserved.
-            </span>
+        {latest &&
+          !request.cancelledAt &&
+          (tab !== flow.section || selected !== flow.targetRoundId) && (
+            <button
+              type="button"
+              className="btn-primary h-8 shrink-0 px-3 text-xs"
+              disabled={busy || filing}
+              onClick={() => {
+                if (selected !== flow.targetRoundId) changeRound(flow.targetRoundId)
+                setTab(flow.section)
+              }}
+            >
+              Go to it <ArrowRight size={13} />
+            </button>
           )}
-        </div>
       </div>
       {error && (
         <p role="alert" className="warn-text">
@@ -425,194 +624,107 @@ export function SampleWorkspace({
           {w}
         </p>
       ))}
-      <div className="grid items-start gap-5 xl:grid-cols-[250px_minmax(0,1fr)]">
-        <aside className="glass-card p-3 xl:sticky xl:top-4">
-          <p className="text-muted-foreground px-3 pt-2 text-xs font-semibold uppercase tracking-wider">
-            Round {round.revision} workflow
-          </p>
-          <p className="px-3 pt-2 text-sm font-medium">{round.specification.milestone}</p>
-          <p className="text-muted-foreground px-3 pb-2 text-xs">
-            {colourSummary(round.specification)}
-          </p>
-          <nav aria-label="Sampling stages" className="grid gap-1 sm:grid-cols-2 xl:grid-cols-1">
-            {flow.steps.map((step, i) => (
-              <button
-                key={step.key}
-                disabled={busy || filing}
-                aria-current={tab === step.key ? 'step' : undefined}
-                onClick={() => setTab(step.key)}
-                className={`flex w-full items-start gap-3 rounded-lg border p-3 text-left transition-colors ${tab === step.key ? 'border-primary/40 bg-primary/10' : 'hover:bg-muted/60 border-transparent'}`}
-              >
-                <span
-                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${step.status === 'Complete' ? 'bg-primary/15 text-primary' : tab === step.key ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'}`}
-                >
-                  {step.status === 'Complete' ? <Check size={13} /> : i + 1}
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-sm font-medium">{step.title}</span>
-                  <span className="text-muted-foreground mt-0.5 block text-xs">
-                    {!latest && (step.status === 'Current' || step.status === 'Waiting')
-                      ? 'Previous round'
-                      : step.status}
-                    {step.key === 'Making'
-                      ? ` · ${makingSteps.filter((s) => s.done).length}/${makingSteps.length} steps`
-                      : ''}
-                  </span>
-                  {step.key === 'Making' && (
-                    <span className="border-border mt-2 block space-y-1 border-l pl-2">
-                      {makingSteps.map((stage, j) => (
-                        <span
-                          key={j}
-                          className="text-muted-foreground flex items-center gap-1.5 text-xs"
-                        >
-                          {stage.done ? (
-                            <Check size={11} className="text-primary" />
-                          ) : (
-                            <span className="h-1 w-1 rounded-full bg-current" />
-                          )}
-                          {stage.name || 'New operation'}
-                        </span>
-                      ))}
-                    </span>
-                  )}
-                </span>
-              </button>
-            ))}
-          </nav>
-          <button
-            disabled={busy || filing}
-            className={`border-border mt-3 flex w-full items-center gap-2 border-t px-3 pt-3 text-sm ${tab === 'History' ? 'text-primary' : 'text-muted-foreground'}`}
-            onClick={() => setTab('History')}
-          >
-            <History size={16} /> Activity & request actions
-          </button>
-        </aside>
+      <div>
         <div className="min-w-0 space-y-4">
-          <div className="border-primary/25 bg-primary/5 rounded-xl border p-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="max-w-2xl">
-                <p className="text-primary mb-1 text-xs font-semibold uppercase tracking-wider">
-                  {!latest
-                    ? 'Historical round'
-                    : request.cancelledAt
-                      ? 'Closed request'
-                      : round.handover?.acceptedAt
-                        ? 'Completed'
-                        : 'Next action'}
-                </p>
-                <h2 className="text-lg font-semibold">
-                  {!latest ? `Review round ${round.revision}` : flow.title}
-                </h2>
-                <p className="text-muted-foreground mt-1 text-sm leading-relaxed">
-                  {!latest
-                    ? 'Specifications and decisions are preserved. Any material still held can be reconciled in Material preparation.'
-                    : flow.description}
-                </p>
-              </div>
-              {latest &&
-                !request.cancelledAt &&
-                (tab !== flow.section || selected !== flow.targetRoundId) && (
-                  <button
-                    className="btn-primary"
-                    disabled={busy || filing}
-                    onClick={() => {
-                      if (selected !== flow.targetRoundId) changeRound(flow.targetRoundId)
-                      setTab(flow.section)
-                    }}
-                  >
-                    Continue <ArrowRight size={15} />
-                  </button>
-                )}
+          {/* A step is named by its tab and toggle; Activity, reached from the top bar, by its heading. */}
+          {tab === 'History' && (
+            <div>
+              <h2 className="text-lg font-semibold">Activity & request actions</h2>
+              <p className="text-muted-foreground mt-1 text-sm">Everything recorded on this request, newest first.</p>
             </div>
-          </div>
-          <div>
-            <h2 className="text-lg font-semibold">
-              {flow.steps.find((s) => s.key === tab)?.title ?? 'Activity & request actions'}
-            </h2>
-            <p className="text-muted-foreground mt-1 text-sm">
-              {flow.steps.find((s) => s.key === tab)?.description}
-            </p>
-          </div>
+          )}
           <fieldset disabled={busy || filing} className="min-w-0">
             {tab === 'Brief' && (
-              <div className="glass-card space-y-4 p-5">
-                {edit && !handedOver && (
-                  <div>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      disabled={dirty}
-                      onClick={() => {
-                        setError('')
-                        setEditingRequest(true)
-                      }}
-                    >
-                      Edit request details
-                    </button>
-                    {dirty && (
-                      <p className="text-muted-foreground mt-2 text-xs">
-                        Save your technical draft before editing request details.
-                      </p>
-                    )}
-                  </div>
-                )}
-                <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
-                  {[
-                    ['Buyer', request.customer?.name ?? 'Internal development'],
-                    ['Brand', request.brand.name],
-                    ['Sampling owner', request.owner],
-                    [
-                      'Required by',
-                      request.requiredAt ? formatDate(request.requiredAt) : 'Not set',
-                    ],
-                    ['Buyer reference', request.buyerRef || 'Not provided'],
-                    ['Buyer style reference', request.buyerStyleRef || 'Not provided'],
-                    ['Season', request.season || 'Not set'],
-                    ['Garment category', request.garmentCategory || 'Not set'],
-                  ].map(([label, value]) => (
-                    <div key={label}>
-                      <p className="text-muted-foreground text-xs">{label}</p>
-                      <p className="mt-1 font-medium">{value}</p>
-                    </div>
-                  ))}
-                </div>
-                <div className="border-border border-t pt-4">
-                  <h3 className="mb-2 text-sm font-semibold">Requirements & design references</h3>
-                  <p className="whitespace-pre-wrap text-sm leading-relaxed">{request.brief}</p>
-                </div>
-              </div>
-            )}
-            {tab === 'Brief' && (
-              <div className="mt-4 space-y-4">
-                <SampleFiles
-                  request={request}
-                  canEdit={can('sampling', 'edit')}
-                  closedReason={
-                    request.cancelledAt
-                      ? 'This request is cancelled; its files are kept with it.'
-                      : handedOver
-                        ? 'This request has a production handover; its files are kept with it.'
+              <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+                <div className="min-w-0 space-y-4">
+                  <SampleFiles
+                    request={request}
+                    canEdit={can('sampling', 'edit')}
+                    closedReason={
+                      request.cancelledAt
+                        ? 'This request is cancelled; its files are kept with it.'
+                        : handedOver
+                          ? 'This request has a production handover; its files are kept with it.'
+                          : ''
+                    }
+                    post={(action, data) => post(action, data)}
+                    onBusyChange={setFiling}
+                  />
+                  <SampleStyleCard
+                    request={request}
+                    lookups={lookups}
+                    canEdit={edit && !handedOver}
+                    held={
+                      dirty
+                        ? 'Save the technical draft first: changing the style refits the draft specification.'
                         : ''
-                  }
-                  post={(action, data) => post(action, data)}
-                  onBusyChange={setFiling}
-                />
-                <SampleStyleCard
-                  request={request}
-                  lookups={lookups}
-                  canEdit={edit && !handedOver}
-                  held={
-                    dirty
-                      ? 'Save the technical draft first: changing the style refits the draft specification.'
-                      : ''
-                  }
-                  post={(action, data) => post(action, data)}
-                  notify={(text) => {
-                    setError('')
-                    setWarnings([])
-                    setMessage(text)
-                  }}
-                />
+                    }
+                    post={(action, data) => post(action, data)}
+                    notify={(text) => {
+                      setError('')
+                      setWarnings([])
+                      setMessage(text)
+                    }}
+                  />
+                  <Section icon={ClipboardList} title="Requirements & design references">
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed">
+                      {request.brief || 'No requirements written yet.'}
+                    </p>
+                  </Section>
+                </div>
+                <div className="min-w-0 space-y-4">
+                  <Section icon={FileText} title="Request">
+                    <dl className="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
+                      <InfoRow label="Request no." value={<span className="font-mono">{request.number}</span>} />
+                      <InfoRow label="Buyer" value={request.customer?.name ?? 'Internal development'} />
+                      <InfoRow label="Brand" value={request.brand.name} />
+                      <InfoRow label="Sampling owner" value={request.owner} />
+                      <InfoRow
+                        label="Required by"
+                        value={request.requiredAt ? formatDate(request.requiredAt) : 'Not set'}
+                      />
+                      <InfoRow label="Buyer reference" value={request.buyerRef || 'Not provided'} />
+                      <InfoRow label="Buyer style ref." value={request.buyerStyleRef || 'Not provided'} />
+                      <InfoRow label="Season" value={request.season || 'Not set'} />
+                      <InfoRow label="Garment category" value={request.garmentCategory || 'Not set'} />
+                      <InfoRow label="Raised on" value={formatDate(request.createdAt)} />
+                      <InfoRow
+                        label="Rounds"
+                        value={`${request.rounds.length} · on round ${request.rounds[0].revision}`}
+                      />
+                    </dl>
+                  </Section>
+                  <Section
+                    icon={History}
+                    title="History"
+                    actions={
+                      <button
+                        type="button"
+                        className="text-primary text-xs font-medium hover:underline"
+                        onClick={() => setTab('History')}
+                      >
+                        All activity
+                      </button>
+                    }
+                  >
+                    {request.events.length ? (
+                      <ol className="space-y-2.5">
+                        {request.events.slice(0, 5).map((e) => (
+                          <li key={e.id} className="border-primary/30 border-l-2 pl-2.5 text-xs">
+                            <p className="text-foreground font-medium">
+                              {eventLabel(e.action, e.detail.data)}
+                            </p>
+                            <p className="text-muted-foreground">
+                              {e.detail.by ?? 'User'} · {formatDate(e.createdAt)}
+                            </p>
+                          </li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="text-muted-foreground text-xs">Nothing recorded yet.</p>
+                    )}
+                  </Section>
+                </div>
               </div>
             )}
             <div hidden={tab !== 'Technical'}>
@@ -1483,6 +1595,16 @@ export function SampleWorkspace({
         />
       )}
     </div>
+  )
+}
+
+/** One line of the Request panel: the name beside its figure, as the order panels have it. */
+function InfoRow({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <>
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="text-foreground min-w-0 break-words font-medium">{value}</dd>
+    </>
   )
 }
 

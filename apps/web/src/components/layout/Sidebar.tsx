@@ -17,6 +17,7 @@ import { signOut as endSession } from '@/lib/session'
 import { useAppSettings } from '@/lib/appSettings'
 import { canDo, canOpen, useAccess } from '@/lib/access'
 import { INVENTORY_SECTIONS } from './inventorySections'
+import { SAMPLING_SECTIONS } from './samplingSections'
 
 /**
  * "Mahesh Gavhane" -> "MG"; a single name gives its first two letters.
@@ -161,7 +162,18 @@ export const navItems: NavItem[] = [
     ],
   },
   {
-    label: 'Sampling', href: '/sampling', icon: Layers,
+    label: 'Sampling', icon: Layers,
+    children: [
+      /* One entry a section; each section's screens are tabs across its top
+         (samplingSections.ts), as Inventory's are (11 Dec 2026). Sections
+         not built yet show greyed until their phase lands. */
+      ...SAMPLING_SECTIONS.map((s) => ({
+        label: s.label,
+        href: s.tabs[0].href,
+        also: s.tabs.slice(1).map((t) => t.href),
+        planned: s.planned,
+      })),
+    ],
   },
   {
     label: 'Accounts', icon: BookOpen,
@@ -250,7 +262,7 @@ export function Sidebar({ collapsed, onCollapse, mobileOpen, onMobileClose }: Si
   // at a menu item it never uses. Settings → Preferences controls this.
   const access = useAccess()
   const items = useMemo(() => {
-    const enabledItems = navItems.filter(i => i.href !== '/sampling' || process.env.NEXT_PUBLIC_SAMPLING_ENABLED === 'true')
+    const enabledItems = navItems.filter(i => i.label !== 'Sampling' || process.env.NEXT_PUBLIC_SAMPLING_ENABLED === 'true')
     const shown = qcInDailyProduction
       ? enabledItems
       : enabledItems.map((item) =>

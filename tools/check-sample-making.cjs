@@ -226,6 +226,23 @@ async function main() {
   const work = (stage, cells, extra = {}) => ({ stageId: stage.id, cells, doneBy: 'Ramesh', notes: '', ...extra })
   const notIssued = await act('STEP_WORK', work(cut, [{ colour: 'White', sizeId: M, done: 2, rejected: 0 }]), 409)
   check('making starts once the material is issued', () => assert.equal(notIssued.body.code, 'MATERIAL_NOT_ISSUED'))
+  // The Making & QC tabs (11 Dec 2026), across all samples, by the same ledger as the page.
+  const floorRow = async (qc = false) =>
+    (await call('GET', `/sampling/floor?q=${encodeURIComponent(doc.number)}${qc ? '&qc=true' : ''}`)).body.data.find(
+      (r) => r.requestId === doc.id
+    )
+  const jobRow = async (id) =>
+    (await call('GET', `/sampling/job-work?q=${encodeURIComponent(doc.number)}`)).body.data.find((j) => j.id === id)
+  const waitingRow = await floorRow()
+  const notQcYet = await floorRow(true)
+  check('On the Floor shows a released round waiting for material, not yet due for QC', () => {
+    assert.equal(waitingRow.number, doc.number)
+    assert.equal(waitingRow.revision, 1)
+    assert.equal(waitingRow.standing.waitingForMaterial, true)
+    assert.equal(waitingRow.standing.started, false)
+    assert.equal(waitingRow.standing.steps, 4)
+    assert.equal(notQcYet, undefined)
+  })
   await buyAndIssue(doc.rounds[0].materials[0], 10)
   const nothingThere = await act('STEP_WORK', work(sti, [{ colour: 'White', sizeId: M, done: 1, rejected: 0 }]), 409)
   const outside = await act('STEP_WORK', work(emb, [{ colour: 'White', sizeId: M, done: 1, rejected: 0 }]), 409)
@@ -321,6 +338,19 @@ async function main() {
     assert.equal(firstJob.vendor.name, 'Example Embroidery Unit')
     assert.deepEqual([cellOf(0, 'White', M).ready, cellOf(1, 'White', M).atUnit], [0, 2])
     assert.equal(doc.events[0].detail.data.number, firstJob.number)
+  })
+  const outRow = await floorRow()
+  const challanRow = await jobRow(firstJob.id)
+  check('On the Floor names the unit holding pieces; Job Work Challans lists the challan as open', () => {
+    assert.equal(outRow.standing.waitingForMaterial, false)
+    assert.equal(outRow.standing.started, true)
+    assert.deepEqual(outRow.standing.units, ['Example Embroidery Unit'])
+    assert.equal(challanRow.number, firstJob.number)
+    assert.equal(challanRow.requestNumber, doc.number)
+    assert.equal(challanRow.revision, 1)
+    assert.equal(challanRow.unit, 'Example Embroidery Unit')
+    assert.deepEqual([challanRow.sent, challanRow.back, challanRow.out], [2, 0, 2])
+    assert.equal(challanRow.status, 'OPEN')
   })
   const cancelOut = await act('CANCEL', 'Dropped while pieces are out', 409)
   check('a request with pieces still at a unit is not cancelled', () => {
@@ -434,6 +464,12 @@ async function main() {
   })
   const early = await act('QC', bothM('Too early'), 409)
   await act('STEP_WORK', work(press, [{ colour: 'White', sizeId: M, done: 1, rejected: 0 }, { colour: 'Blue', sizeId: M, done: 1, rejected: 0 }]))
+  const qcRow = await floorRow(true)
+  check('once the route is done, the round is due for QC', () => {
+    assert.equal(qcRow.standing.complete, true)
+    assert.equal(qcRow.standing.current, null)
+    assert.equal(qcRow.state, 'RELEASED')
+  })
   check('the route is done when the last step has worked every piece that reached it', () => {
     assert.match(early.body.message, /Complete the making route/)
     assert.ok(stages().every((s) => s.completedAt))

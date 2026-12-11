@@ -111,6 +111,17 @@ async function seed() {
     update: {},
     create: { id: 'sample-brand', companyId: company.id, name: 'Example Studio', type: 'CUSTOM' },
   })
+  // A style's garment type and fit come from Masters → Dropdown Lists since
+  // #107; the checks make a Shirt style and edit one to this fit.
+  for (const [list, label, behavesAs] of [
+    ['GARMENT_TYPE', 'Shirt', 'SH'],
+    ['FIT', 'Relaxed', null],
+  ])
+    await db.dropdownValue.upsert({
+      where: { list_label: { list, label } },
+      update: {},
+      create: { list, label, behavesAs },
+    })
   // One of our own brands, as LD Cotton Mills is on live: orders and quotations
   // are made under an own brand, never a customer's (Masters → In House Brands).
   await db.brand.upsert({

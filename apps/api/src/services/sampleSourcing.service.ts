@@ -341,7 +341,8 @@ export async function sampleNeeds(
       itemId: { not: null },
       round: {
         state: 'RELEASED',
-        request: { cancelledAt: null, ...(f.requestId ? { id: f.requestId } : {}) },
+        // Open requests only: not cancelled, not in the recycle bin.
+        request: { cancelledAt: null, deletedAt: null, ...(f.requestId ? { id: f.requestId } : {}) },
       },
       ...(q
         ? {
@@ -429,6 +430,8 @@ export async function sampleNeeds(
         toBuy: pools.get(request.id)?.lines[m.id]?.toBuy ?? 0,
         estRate: m.estRate === null ? null : Number(m.estRate),
         orders,
+        // All of how the pool covers it, for Sampling's Material Needs tab.
+        cover: pools.get(request.id)?.lines[m.id] ?? null,
       }
     })
     .filter((n) => f.includeDone || n.toBuy > 0)

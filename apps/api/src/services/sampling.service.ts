@@ -183,6 +183,19 @@ export const sampleInclude = {
     include: { uploadedBy: { select: { id: true, name: true } } },
   },
 } satisfies Prisma.SampleRequestInclude
+/**
+ * A request named by its id or its number (SMP-2627-0001): a sample's own
+ * address carries its number, which people read and share (11 Dec 2026).
+ */
+export async function sampleIdOf(tx: Tx, ref: string): Promise<string> {
+  const row = await tx.sampleRequest.findFirst({
+    // A number opens however it is typed: smp-2627-0001 is SMP-2627-0001.
+    where: { OR: [{ id: ref }, { number: { equals: ref, mode: 'insensitive' } }] },
+    select: { id: true },
+  })
+  if (!row) throw new AppError('Sample request not found', 404, 'NOT_FOUND')
+  return row.id
+}
 export async function sampleDetail(
   tx: Tx,
   id: string,
@@ -195,6 +208,13 @@ export async function sampleDetail(
 ) {
   const row = await tx.sampleRequest.findUnique({ where: { id }, include: sampleInclude })
   if (!row) throw new AppError('Sample request not found', 404, 'NOT_FOUND')
+  // Binned: opened, printed or changed only once it is restored (sampleBin).
+  if (row.deletedAt)
+    throw new AppError(
+      `${row.number} is in the recycle bin. Restore it from Settings → Recycle bin to open it.`,
+      404,
+      'SAMPLE_BINNED'
+    )
   const pool = opts.pool ? await requestPool(tx, id) : null
   // Where each handed-over colour's BOM stands in Masters, for the screen
   // to say what production acceptance still waits for.
@@ -218,7 +238,7 @@ function grant(actor: Actor, module: string, action: string) {
   if (!userCan(actor, module, action))
     throw new AppError(`You need ${module} ${action} permission for this action.`, 403, 'FORBIDDEN')
 }
-async function event(
+export async function event(
   tx: Tx,
   id: string,
   version: number,
