@@ -731,7 +731,7 @@ No new module. Two new screen keys, both in `accessCatalog.ts`.
 
 Kept in `app_settings` and read through `getPreferences()`, like the other preferences. They are shown under Settings → Preferences → Stickers and floor.
 
-- **Sticker link address**, under Settings → Company: the company's own domain (§11, answer 1). **No fallback to `FRONTEND_URL`.** That departs from R28: the first entry there is the hosting address, and a sticker lasts for years. Until the address is set, new QR codes carry the bare code, as today, and Settings shows that it is missing.
+- **Sticker link address**, under Settings → Company: the company's own domain, `https://cotton.linkdprints.com` (§11, answer 1). It is entered there, not in code or a seed. **No fallback to `FRONTEND_URL`.** That departs from R28: the first entry there is the hosting address, and a sticker lasts for years. Until the address is set, new QR codes carry the bare code, as today, and Settings shows that it is missing.
 - **Default country code**, under Settings → Company, for sign-in phones (§5.2). No default in code.
 - **Count-in tolerance**, in metres and %.
 - **Lay balance tolerance.**
@@ -776,7 +776,7 @@ The numbers stay as they were asked, so references to them hold.
 
 1. **The sticker link address: the company's own domain**, `https://<domain>`, not `ld-erp.vercel.app`.
    - The `/s/<code>` path is fixed for good: the sticker page route never moves or changes name. Phase 1 adds a check that `/s/<code>` opens the sticker page.
-   - The domain itself is not named yet. Until it is set in Settings → Company, new QR codes carry the bare code, as today (§9).
+   - The address is **`https://cotton.linkdprints.com`** (named 11 Dec 2026). It is never written into code. An administrator enters it in Settings → Company once Phase 1 is live; until then, new QR codes carry the bare code, as today (§9).
 2. **Garment → carton: no, for now.** The chain ends at the garment (F4).
 3. **Fabric issued by quantity only, for a tracked category: refused.** The issue asks for the rolls to be scanned or picked. Categories not tracked on the floor issue as today (E33).
 7. **`users.email` becomes optional** (§5.2).
