@@ -2,38 +2,72 @@
 
 import { useRouter } from 'next/navigation'
 import { Bar, BarChart, CartesianGrid, LabelList, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { ChartTip, TONE, inr, markLabel } from '@/components/dashboard/DashKit'
+import { ChartTip, TONE, inr } from '@/components/dashboard/DashKit'
 import { NoData, Takeaway } from '@/components/home/HomeBars'
 
-/** ₹ for an axis, short enough for one line: ₹38 L, ₹1.2 Cr, ₹45 K. */
-const axisInr = (v: number) => {
-  const a = Math.abs(v)
-  const short = (n: number) => (n >= 10 ? String(Math.round(n)) : String(+n.toFixed(1)))
-  if (a >= 1e7) return `₹${short(a / 1e7)} Cr`
-  if (a >= 1e5) return `₹${short(a / 1e5)} L`
-  if (a >= 1e3) return `₹${short(a / 1e3)} K`
-  return `₹${Math.round(a)}`
-}
 const axis = { fontSize: 11, fill: 'hsl(var(--muted-foreground))' }
+/** At most this many periods: past it, neighbouring days or weeks are put together. */
+const MOST = 12
+
+type Point = { key: string; label: string; ordered: number; received: number; orders: number }
+
+/**
+ * The trend as at most twelve periods: thirty days become five weeks, ninety
+ * days stay weeks (two at a time past twelve), a year stays months. Periods
+ * before the first purchase are left off, so the chart starts where the
+ * buying does.
+ */
+function periodsOf(data: Point[], bucket: 'day' | 'week' | 'month'): Point[] {
+  const first = data.findIndex((d) => d.ordered || d.received)
+  const live = first < 0 ? [] : data.slice(first)
+  if (live.length <= MOST) return live
+  // Days a week at a time; weeks or months just enough of them together to stay within twelve.
+  const size = bucket === 'day' ? 7 : Math.ceil(live.length / MOST)
+  const out: Point[] = []
+  for (let i = 0; i < live.length; i += size) {
+    const part = live.slice(i, i + size)
+    const a = part[0].label
+    const b = part[part.length - 1].label
+    out.push({
+      key: part[0].key,
+      label: a === b ? a : `${a} – ${b}`,
+      ordered: part.reduce((t, p) => t + p.ordered, 0),
+      received: part.reduce((t, p) => t + p.received, 0),
+      orders: part.reduce((t, p) => t + p.orders, 0),
+    })
+  }
+  return out
+}
+
+/** A value at the end of its bar, on the bar's own line: never on top of another. */
+const endLabel = (colour: string) =>
+  function EndLabel(props: any) {
+    const { x, y, width = 0, height = 0, value } = props
+    const v = Number(value)
+    if (!v || x === undefined || y === undefined) return null
+    return (
+      <text x={Number(x) + Number(width) + 6} y={Number(y) + Number(height) / 2} dominantBaseline="central" fontSize={11} fontWeight={600} fill={colour}>
+        {inr(v)}
+      </text>
+    )
+  }
 
 /**
  * Buying over time, numbers first (owner, 11 Dec 2026): value ordered against
- * value received, as bars with the value written on them, in one unit (₹).
- * The sentence above says the point; a bar opens the orders. Replaces the
- * area chart that set rupees against an order count on two scales.
+ * value received, one row a period, each value at the end of its own bar so
+ * none can sit on another, in one unit (₹). The sentence above says the
+ * point; a bar opens the orders or the receipts. Replaces the area chart on
+ * two scales, then thirty slivers of columns whose figures ran into each
+ * other ("not readable").
  */
-export function BuyingBars({
-  data,
-  bucket,
-}: {
-  data: Array<{ key: string; label: string; ordered: number; received: number; orders: number }>
-  bucket: 'day' | 'week' | 'month'
-}) {
+export function BuyingBars({ data, bucket }: { data: Point[]; bucket: 'day' | 'week' | 'month' }) {
   const router = useRouter()
   const ordered = data.reduce((t, d) => t + d.ordered, 0)
   const received = data.reduce((t, d) => t + d.received, 0)
   const orders = data.reduce((t, d) => t + d.orders, 0)
   if (!ordered && !received) return <NoData text="Nothing was ordered or received in this period." href="/purchase/orders" action="Open Purchase Orders" />
+  const rows = periodsOf(data, bucket)
+  const grouped = rows.length < data.length && rows.some((r) => r.label.includes('–'))
   const share = ordered > 0 ? Math.round((received / ordered) * 100) : 0
   return (
     <>
@@ -41,23 +75,23 @@ export function BuyingBars({
         Ordered {inr(ordered)} on {orders} {orders === 1 ? 'order' : 'orders'}, received {inr(received)}
         {ordered > 0 ? ` — ${share}% of what was ordered has come in.` : '.'}
       </Takeaway>
-      <ResponsiveContainer width="100%" height={250}>
-        <BarChart data={data} margin={{ top: 18, right: 4, left: 0, bottom: 0 }} barGap={2}>
-          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-          <XAxis dataKey="label" tick={axis} tickLine={false} axisLine={false} interval="preserveStartEnd" />
-          <YAxis tick={axis} tickLine={false} axisLine={false} width={60} tickFormatter={(v) => axisInr(Number(v))} />
+      <ResponsiveContainer width="100%" height={rows.length * 46 + 44}>
+        <BarChart data={rows} layout="vertical" margin={{ top: 4, right: 88, left: 0, bottom: 0 }} barGap={3} barCategoryGap={10}>
+          <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="hsl(var(--border))" />
+          <XAxis type="number" hide />
+          <YAxis type="category" dataKey="label" tick={axis} tickLine={false} axisLine={false} width={grouped ? 118 : 74} />
           <Tooltip content={<ChartTip />} cursor={{ fill: 'hsl(var(--secondary))', opacity: 0.5 }} />
           <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11 }} />
-          <Bar name="Ordered" dataKey="ordered" fill={TONE.blue} radius={[3, 3, 0, 0]} isAnimationActive={false} cursor="pointer" onClick={() => router.push('/purchase/orders')}>
-            <LabelList dataKey="ordered" content={markLabel(TONE.blue, inr)} />
+          <Bar name="Ordered" dataKey="ordered" fill={TONE.blue} barSize={14} minPointSize={2} radius={[0, 3, 3, 0]} isAnimationActive={false} cursor="pointer" onClick={() => router.push('/purchase/orders')}>
+            <LabelList dataKey="ordered" content={endLabel(TONE.blue)} />
           </Bar>
-          <Bar name="Received" dataKey="received" fill={TONE.teal} radius={[3, 3, 0, 0]} isAnimationActive={false} cursor="pointer" onClick={() => router.push('/purchase/grn')}>
-            <LabelList dataKey="received" content={markLabel(TONE.teal, inr)} />
+          <Bar name="Received" dataKey="received" fill={TONE.teal} barSize={14} minPointSize={2} radius={[0, 3, 3, 0]} isAnimationActive={false} cursor="pointer" onClick={() => router.push('/purchase/grn')}>
+            <LabelList dataKey="received" content={endLabel(TONE.teal)} />
           </Bar>
         </BarChart>
       </ResponsiveContainer>
       <p className="mt-1 text-[11px] text-muted-foreground">
-        Each bar a {bucket} · before GST · click a bar for the orders or the receipts
+        One row a {grouped ? (bucket === 'day' ? 'week' : 'fortnight') : bucket} · before GST · click a bar for the orders or the receipts
       </p>
     </>
   )

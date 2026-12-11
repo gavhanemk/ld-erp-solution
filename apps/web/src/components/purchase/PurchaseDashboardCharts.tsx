@@ -266,28 +266,29 @@ export function SupplierBars({
   onPick: (id: string) => void
 }) {
   if (!data.length) return <EmptyChart h={240} text="Nothing was ordered in this period." />
+  // Names whole up to 26 letters, and the count said in words (owner, 11 Dec 2026: "not readable").
   const rows = data.slice(0, 8).map((d) => ({
     ...d,
-    short: d.name.length > 16 ? `${d.name.slice(0, 15)}…` : d.name,
-    tag: `${inr(d.value)} · ${d.orders}×`,
+    short: d.name.length > 26 ? `${d.name.slice(0, 25)}…` : d.name,
+    tag: `${inr(d.value)} · ${d.orders.toLocaleString('en-IN')} ${d.orders === 1 ? 'order' : 'orders'}`,
   }))
   return (
     <div className="text-muted-foreground">
       <ChartKeys label="Value ordered by supplier, biggest first" items={rows.filter((d) => d.id).map((d) => ({ name: d.name, value: d.tag, pick: () => onPick(d.id) }))}>
-        <ResponsiveContainer width="100%" height={Math.max(160, rows.length * 34 + 20)}>
-          <BarChart data={rows} layout="vertical" margin={{ top: 0, right: 92, left: 0, bottom: 0 }}>
+        <ResponsiveContainer width="100%" height={Math.max(160, rows.length * 40 + 24)}>
+          <BarChart data={rows} layout="vertical" margin={{ top: 0, right: 150, left: 0, bottom: 0 }}>
             <CartesianGrid {...GRID} horizontal={false} />
-            <XAxis type="number" tick={axis} tickLine={false} axisLine={false} tickFormatter={inrAxis} />
-            <YAxis type="category" dataKey="short" tick={{ ...axis, fontSize: 10 }} tickLine={false} axisLine={false} width={104} />
+            <XAxis type="number" hide />
+            <YAxis type="category" dataKey="short" tick={{ ...axis, fontSize: 11 }} tickLine={false} axisLine={false} width={178} />
             <Tooltip content={<ChartTip labelOf={(p: any) => `${p.name} · ${p.orders} ${p.orders === 1 ? 'order' : 'orders'}`} />} cursor={{ fill: 'currentColor', fillOpacity: 0.04 }} />
-            <Bar dataKey="value" name="Value ordered" radius={[0, 4, 4, 0]} barSize={14} cursor="pointer" isAnimationActive={false} onClick={(d: any) => d?.id && onPick(d.id)}>
+            <Bar dataKey="value" name="Value ordered" radius={[0, 4, 4, 0]} barSize={18} minPointSize={3} cursor="pointer" isAnimationActive={false} onClick={(d: any) => d?.id && onPick(d.id)}>
               {rows.map((d) => (
                 <Cell key={d.id} fill={PALETTE[0]} fillOpacity={active && active !== d.id ? 0.3 : 1} />
               ))}
               <LabelList
                 dataKey="tag"
                 content={(props: any) => (
-                  <text x={Number(props.x) + Number(props.width) + 6} y={Number(props.y) + Number(props.height) / 2} dominantBaseline="central" fontSize={10} fontWeight={600} fill="currentColor">
+                  <text x={Number(props.x) + Number(props.width) + 6} y={Number(props.y) + Number(props.height) / 2} dominantBaseline="central" fontSize={11} fontWeight={600} fill="currentColor">
                     {props.value}
                   </text>
                 )}

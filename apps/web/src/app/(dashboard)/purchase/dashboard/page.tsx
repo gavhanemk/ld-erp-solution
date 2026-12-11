@@ -415,6 +415,15 @@ export default function PurchaseDashboardPage() {
             </DashCard>
           </div>
 
+          {/* ── Suppliers and items first (owner, 11 Dec 2026), then the lists to act on ── */}
+          <DashCard icon={Users} title="Supplier scorecard" hint="What was ordered in the period, how they delivered, and what is outstanding with each today — sort by any column" href="/masters/suppliers" hrefLabel="Suppliers">
+            <SupplierScorecard rows={a.scorecard} active={supplier} onPick={pickSupplier} />
+          </DashCard>
+
+          <DashCard icon={Package} title="Most-ordered items" hint="Quantity in its own unit, and the value behind it">
+            <TopItemsTable rows={a.topItems} total={k.value} />
+          </DashCard>
+
           {/* ── The lists to act on ── */}
           <div className="grid gap-5 xl:grid-cols-3">
             <div id="orders-to-chase" className="scroll-mt-4 xl:col-span-2">
@@ -432,14 +441,6 @@ export default function PurchaseDashboardPage() {
               <PriceWatchList rows={a.priceWatch} />
             </DashCard>
           </div>
-
-          <DashCard icon={Users} title="Supplier scorecard" hint="What was ordered in the period, how they delivered, and what is outstanding with each today — sort by any column" href="/masters/suppliers" hrefLabel="Suppliers">
-            <SupplierScorecard rows={a.scorecard} active={supplier} onPick={pickSupplier} />
-          </DashCard>
-
-          <DashCard icon={Package} title="Most-ordered items" hint="Quantity in its own unit, and the value behind it">
-            <TopItemsTable rows={a.topItems} total={k.value} />
-          </DashCard>
         </div>
       )}
     </div>
