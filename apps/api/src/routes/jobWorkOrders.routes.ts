@@ -240,7 +240,7 @@ router.get('/:id', requirePermission(MODULE, 'view'), async (req: AuthRequest, r
       theirChallanNo: true,
       cancelledAt: true,
       challan: { select: { challanNumber: true } },
-      lines: { where: { orderLine: { orderId: o.id } }, select: { receivedQty: true, wastedQty: true, damagedQty: true, unworkedQty: true, theirQty: true, inspectionStatus: true, item: { select: { name: true, uom: { select: { symbol: true } } } } } },
+      lines: { where: { orderLine: { orderId: o.id } }, select: { receivedQty: true, wastedQty: true, excessLossQty: true, damagedQty: true, unworkedQty: true, theirQty: true, inspectionStatus: true, item: { select: { name: true, uom: { select: { symbol: true } } } } } },
       inspections: {
         orderBy: { inspectionDate: 'desc' },
         select: {
@@ -271,6 +271,7 @@ router.get('/:id', requirePermission(MODULE, 'view'), async (req: AuthRequest, r
           received: Number(l.receivedQty),
           theirQty: l.theirQty == null ? null : Number(l.theirQty),
           processLoss: Number(l.wastedQty),
+          excessLoss: Number(l.excessLossQty),
           damagedNotReturned: Number(l.damagedQty),
           unworked: Number(l.unworkedQty),
           inspectionStatus: l.inspectionStatus,

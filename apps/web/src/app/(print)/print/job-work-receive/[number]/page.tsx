@@ -25,6 +25,7 @@ interface Line {
   theirs: number | null
   unworked: number
   processLoss: number
+  excessLoss: number
   damaged: number
   inspectionStatus: 'TO_INSPECT' | 'INSPECTED' | 'NOT_REQUIRED'
 }
@@ -140,7 +141,12 @@ export default function PrintJobWorkReceive() {
           ),
           received: <span style={NUM}>{cell(l.received)}</span>,
           theirs: <span style={NUM}>{l.theirs == null ? <Dash /> : `${qty(l.theirs)}`}</span>,
-          loss: <span style={NUM}>{cell(l.processLoss)}</span>,
+          loss: (
+            <span style={NUM}>
+              {cell(l.processLoss)}
+              {l.excessLoss > 0 && <div style={{ fontSize: '8.5px' }}>{qty(l.excessLoss)} excess</div>}
+            </span>
+          ),
           damaged: <span style={NUM}>{cell(l.damaged)}</span>,
           unworked: <span style={NUM}>{cell(l.unworked)}</span>,
           state: INSPECTION[l.inspectionStatus],

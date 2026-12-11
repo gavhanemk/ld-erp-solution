@@ -6387,8 +6387,13 @@ async function parentChallansOf(tx: Prisma.TransactionClient, challanId: string)
   return [...new Set(rows.map((r) => r.parentLine.challanId))]
 }
 
+/** A receipt as the route's body says it, and what Receive back adds that no body may: each line's excess loss. */
+type JobWorkReturnIn = Omit<z.infer<typeof createJobWorkReturnSchema>, 'lines'> & {
+  lines: Array<z.infer<typeof createJobWorkReturnSchema>['lines'][number] & { excessLossQty?: number }>
+}
+
 /** The database half of the route below, so it can run inside any transaction (and a rolled-back test). */
-export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.infer<typeof createJobWorkReturnSchema>, userId: string | null) {
+export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: JobWorkReturnIn, userId: string | null) {
   const when = data.returnDate ?? new Date()
 
   // One return against a challan at a time: two saved together would each see
@@ -6480,6 +6485,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
           itemId: l.itemId,
           receivedQty: l.receivedQty,
           wastedQty: l.wastedQty ?? 0,
+          excessLossQty: l.excessLossQty ?? 0,
           damagedQty: l.damagedQty ?? 0,
           rejectedQty: l.rejectedQty ?? 0,
           warehouseId: l.warehouseId,

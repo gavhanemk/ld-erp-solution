@@ -31,9 +31,10 @@ import type { Prisma } from '@prisma/client'
 import { prisma } from '../packages/database/src/index'
 import { eWayRule } from '../apps/api/src/services/jobWork/eway'
 import { assertStoresOffer, offeredSql, storeOffers } from '../apps/api/src/services/availability.service'
-import { settleFigures, spreadOverChallans } from '../apps/api/src/services/jobWork/figures'
+import { lossAgainstNorm, settleFigures, spreadOverChallans } from '../apps/api/src/services/jobWork/figures'
 import { recordMovement } from '../apps/api/src/services/stock.service'
 import { inventoryValue } from '../apps/api/src/services/accounts/finalAccounts.service'
+import { itc04Received } from '../apps/api/src/reports/definitions/itc04-received'
 // @ts-expect-error a plain .mjs shared with check-job-work.mjs; tsx runs it as is
 import { makeJobWorkMo } from './zztest-job-work-mo.mjs'
 
@@ -1020,6 +1021,12 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   check('same item: 590 received + 10 loss settle 600', same.problem === null && same.settled === 600, same)
   const parts = spreadOverChallans([{ id: 'c1', out: 5 }, { id: 'c2', out: 5 }], { inputUsed: 7, unworked: 0, processLoss: 0, damagedInput: 0, received: 7, damagedNotReturned: 0 }, true)
   check('E1: 7 back on two challans of 5 settle the oldest first: 5, then 2', parts.length === 2 && parts[0].settled === 5 && parts[1].settled === 2 && parts[1].received === 2, parts)
+  const s3Loss = lossAgainstNorm({ processLoss: 6, processed: 982, normPct: 1, places: 3 })
+  check('loss allowed: S3 lost 6 m of 982 m worked, 1% allows 9.82 m — all within, no excess', s3Loss.allowed === 9.82 && s3Loss.excess === 0 && s3Loss.within === 6, s3Loss)
+  const pcsLoss = lossAgainstNorm({ processLoss: 5, processed: 100, normPct: 1, places: 0 })
+  check('5 pieces lost of 100 worked, 1% allows 1: 4 pieces are excess loss', pcsLoss.allowed === 1 && pcsLoss.excess === 4 && pcsLoss.within === 1, pcsLoss)
+  const roundDown = lossAgainstNorm({ processLoss: 2, processed: 150, normPct: 1, places: 0 })
+  check('…in whole pieces: 1% of 150 allows 1 piece, not 1.5', roundDown.allowed === 1 && roundDown.excess === 1, roundDown)
 
   // ── S1: embroidery, same item, inspected ──
   console.log('\nS1 — embroidery on front panels, inspected (receive, inspect, rework)')
@@ -1282,6 +1289,21 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const theirsBack = await receive([{ orderLineId: olTheirs, receivedQty: 4, warehouseId: store }])
   const theirsRow = okay(theirsBack) ? await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: theirsBack.body.data.receipts[0].id, inQty: { gt: 0 } }, select: { ownership: true, ownerCustomerId: true } }) : null
   check("the customer's 4 come back as the customer's stock", theirsRow?.ownership === 'CUSTOMER_OWNED' && theirsRow?.ownerCustomerId === own.customer.id, [theirsBack.status, theirsBack.body?.message, theirsRow])
+
+  // ── Excess loss: above the order's allowed loss % (the process's own), in what went out ──
+  console.log('\nExcess loss: above the allowed process loss, for Phase 4; within it, ITC-04 loss')
+  const o8 = await order({ operationId: wash.id, lossNormPct: 1, lines: [{ inputItemId: panel, plannedQty: 100 }] })
+  await send(o8.id, panel, 100)
+  const r8 = await receive([{ orderLineId: o8.lines[0].id, receivedQty: 95, processLossQty: 5, warehouseId: store }])
+  const line8 = okay(r8) ? await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: r8.body.data.receipts[0].id } }) : null
+  check(
+    '95 back and 5 lost of 100 at 1% allowed: 1 within, 4 marked excess loss, and the receipt says so',
+    line8 != null && Number(line8.wastedQty) === 5 && Number(line8.excessLossQty) === 4 && /Excess loss on ZZTEST Front Panel .*: 4 above the 1% allowed \(1\)/.test(r8.body?.message ?? ''),
+    [r8.status, r8.body?.message, line8 && { wasted: line8.wastedQty, excess: line8.excessLossQty }],
+  )
+  const itc = await prisma.$transaction((tx) => itc04Received.run({ prisma, tx, params: {}, rowCap: 1_000_000 }), { timeout: 120_000 })
+  const itcRow = (itc.rows as any[]).find((r) => r.ourReceipt === r8.body?.data?.receipts?.[0]?.returnNumber)
+  check('ITC-04 Table 5A shows only the 1 within the allowance as loss, and names the 4 excess to check', itcRow?.lossQty === 1 && /Excess loss 4 pcs/.test(itcRow?.check ?? ''), itcRow && { loss: itcRow.lossQty, check: itcRow.check })
 
   // ── One Receive back, one receive number: one print, one look-up, cancelled together ──
   console.log('\nOne Receive back, one receive number (one print, one look-up, cancelled together)')

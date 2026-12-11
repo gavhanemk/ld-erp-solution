@@ -99,6 +99,22 @@ export function settleFigures(i: SettleInput): SettleFigures {
   return { inputUsed, damagedInput, settled, betterYield, problem: null }
 }
 
+/**
+ * Process loss against the allowance (Phase 3 review): the order's allowed loss
+ * % (the process's own) of the input this line worked on — used, lost, and
+ * spoiled there; input back unworked had no work done to it. Counted in the
+ * input's own unit, metres or pieces, and rounded down to the places that unit
+ * is counted in (whole pieces for pieces). What is above it is "excess loss",
+ * marked for the job worker's bill (Phase 4); only the loss within it is
+ * ITC-04's loss.
+ */
+export function lossAgainstNorm(i: { processLoss: number; processed: number; normPct: number; places: number }) {
+  const scale = 10 ** Math.min(3, Math.max(0, i.places))
+  const allowed = Math.floor(round3((Math.max(0, i.normPct) / 100) * Math.max(0, i.processed)) * scale + 1e-9) / scale
+  const excess = round3(Math.max(0, i.processLoss - allowed))
+  return { allowed, within: round3(i.processLoss - excess), excess }
+}
+
 /** A total split by weights, each part whole (or to 3 places), adding up exactly (largest remainder). */
 export function splitByWeight(total: number, weights: number[], whole: boolean): number[] {
   const sum = weights.reduce((t, w) => t + w, 0)

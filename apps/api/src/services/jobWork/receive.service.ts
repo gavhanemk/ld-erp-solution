@@ -4,7 +4,8 @@ import { AppError } from '../../middleware/errorHandler'
 import { nextDocumentNumber } from '../../lib/docNumber'
 import { getNumericPreference } from '../../lib/preferences'
 import { createJobWorkReturn, stillOut } from '../../routes/inventory.routes'
-import { settleFigures, spreadOverChallans } from './figures'
+import { placesOfItems } from '../unitQuantity.service'
+import { lossAgainstNorm, settleFigures, splitByWeight, spreadOverChallans } from './figures'
 
 /**
  * Receive back, by job worker (docs/15 Phase 3, R20–R26).
@@ -152,7 +153,7 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
         outputItemId: true,
         inputItem: { select: { name: true } },
         outputItem: { select: { name: true } },
-        order: { select: { id: true, orderNumber: true, vendorId: true, source: true, status: true, mode: true, vendor: { select: { name: true } } } },
+        order: { select: { id: true, orderNumber: true, vendorId: true, source: true, status: true, mode: true, lossNormPct: true, vendor: { select: { name: true } } } },
       },
     })
     if (!ol) throw new AppError('That order line does not exist', 404, 'NOT_FOUND')
@@ -182,6 +183,8 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
   for (const id of [...new Set(read.flatMap((r) => r.challanLines.map((c) => c.challanId)))]) for (const o of await stillOut(tx, id)) out.set(o.line.id, o.outstanding)
 
   const challanOf = new Map(read.flatMap((r) => r.challanLines.map((c) => [c.id, c.challanId] as const)))
+  // The places each input is counted in: the loss allowance is rounded down to them (whole pieces).
+  const places = await placesOfItems(tx, [...new Set(read.map((r) => r.ol.inputItemId))])
   const taken = new Map<string, number>()
   const byChallan = new Map<string, Array<Parameters<typeof createJobWorkReturn>[1]['lines'][number]>>()
   const flags: string[] = []
@@ -212,8 +215,15 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
     if (l.theirQty != null && Math.abs(l.theirQty - received) > 0.0005) {
       flags.push(`${l.theirQty > received ? 'Short' : 'Excess'} in transit: their challan says ${round3(l.theirQty)} ${name}, ${round3(received)} counted`)
     }
+    // Loss above the order's allowance, in what went out: marked "excess loss" for the bill (Phase 4).
+    const inPlaces = places.get(ol.inputItemId)?.places ?? 3
+    const loss = lossAgainstNorm({ processLoss, processed: f.inputUsed + processLoss + f.damagedInput, normPct: Number(ol.order.lossNormPct), places: inPlaces })
+    if (loss.excess > 0) {
+      flags.push(`Excess loss on ${ol.inputItem.name} (${ol.order.orderNumber}): ${loss.excess} above the ${Number(ol.order.lossNormPct)}% allowed (${loss.allowed}), marked for the job worker's bill`)
+    }
     const whole = Number.isInteger(received) && Number.isInteger(damagedNotReturned)
     const parts = spreadOverChallans(rooms, { inputUsed: f.inputUsed, unworked, processLoss, damagedInput: f.damagedInput, received, damagedNotReturned }, whole)
+    const excessOf = splitByWeight(loss.excess, parts.map((p) => p.processLoss), inPlaces === 0)
     parts.forEach((p, k) => {
       taken.set(p.id, round3((taken.get(p.id) ?? 0) + p.settled))
       const challanId = challanOf.get(p.id)!
@@ -225,6 +235,7 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
         itemId: cameBack,
         receivedQty: p.received,
         wastedQty: p.processLoss,
+        excessLossQty: excessOf[k],
         damagedQty: p.damagedNotReturned,
         rejectedQty: 0,
         unworkedQty: p.unworked,
@@ -313,6 +324,7 @@ export async function receiveOf(db: Tx, number: string) {
           consumedQty: true,
           unworkedQty: true,
           wastedQty: true,
+          excessLossQty: true,
           damagedQty: true,
           inspectionStatus: true,
           item: { select: { code: true, name: true, hsnCode: true, uom: { select: { symbol: true } } } },
@@ -351,6 +363,7 @@ export async function receiveOf(db: Tx, number: string) {
         settled: Number(l.consumedQty),
         unworked: Number(l.unworkedQty),
         processLoss: Number(l.wastedQty),
+        excessLoss: Number(l.excessLossQty),
         damaged: Number(l.damagedQty),
         inspectionStatus: l.inspectionStatus,
       })),

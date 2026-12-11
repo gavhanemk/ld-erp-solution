@@ -128,7 +128,7 @@ the floor joins (Phase 5), after that deploy.
 ## 11 Dec 2026 — Job Work Out, Phase 3: receive back, inspection, rework
 
 **Migrations:** `20261212120000_job_work_receipts`, then the review's own:
-`20261212130000_job_work_receive_number` (below)
+`20261212130000_job_work_receive_number` and `20261212140000_job_work_excess_loss` (below)
 **Branch:** `feat/jwo-3-receive-inspect` (on top of `feat/jwo-2-send-out`; design: `docs/15-job-work-out.md`)
 **What it changes** (all additive; no existing row is changed except one fill):
 - New enums `InspectionStatus` (`TO_INSPECT`, `INSPECTED`, `NOT_REQUIRED`) and
@@ -146,6 +146,9 @@ the floor joins (Phase 5), after that deploy.
   (empty on receipts from before) with an index, and a `JWB` number series for every company
   that has none. The receipts one Receive back makes share it: one print, one look-up,
   cancelled together.
+- `20261212140000_job_work_excess_loss` (Phase 3 review, item 2): `job_work_return_lines.excessLossQty`
+  (default 0): of a receipt line's process loss, what is above the order's allowed loss %, for
+  the job worker's bill in Phase 4. ITC-04's losses count only the loss within the allowance.
 
 ### What you have to do
 - `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.

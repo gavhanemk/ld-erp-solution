@@ -4760,6 +4760,10 @@ model JobWorkReturnLine {
   /// Recorded rather than quietly absorbed, because a unit losing five per cent
   /// every time is a conversation somebody needs to have.
   wastedQty     Decimal            @default(0) @db.Decimal(10, 3)
+  /// Of that process loss, what is above the order's allowed % (the process's own,
+  /// in its unit — metres, pieces): "excess loss", for the job worker's bill in
+  /// Phase 4. Only the loss within the allowance is ITC-04's loss. Frozen at receipt.
+  excessLossQty Decimal            @default(0) @db.Decimal(10, 3)
   /// Which of our stores it landed in.
   warehouseId   String
   warehouse     Warehouse          @relation("JobWorkReturnLines", fields: [warehouseId], references: [id])

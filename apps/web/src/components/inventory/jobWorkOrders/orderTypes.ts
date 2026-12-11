@@ -102,6 +102,8 @@ export interface OrderReceipt {
     received: number
     theirQty: number | null
     processLoss: number
+    /** Of it, above the order's allowed loss %: for the job worker's bill (Phase 4). */
+    excessLoss: number
     damagedNotReturned: number
     unworked: number
     inspectionStatus: InspectionStatus
