@@ -91,6 +91,15 @@ export const errorHandler = (
   // Prisma errors
   if (err.name === 'PrismaClientKnownRequestError') {
     const prismaErr = err as any
+    // A transaction that ran out of time is rolled back whole: say so plainly
+    // (Book Payment, 10 Dec 2026), rather than "Internal server error".
+    if (prismaErr.code === 'P2028') {
+      return res.status(503).json({
+        success: false,
+        message: 'That took too long and nothing was saved. Try again — with fewer at a time if it was a big batch.',
+        code: 'TIMEOUT',
+      })
+    }
     if (prismaErr.code === 'P2002') {
       return res.status(409).json({
         success: false,

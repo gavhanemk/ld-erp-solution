@@ -1,13 +1,13 @@
 'use client'
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import {
   Plus, Search, RefreshCw, AlertCircle, Ban, X, Download, Loader2, FileSpreadsheet, CalendarDays,
   List, LayoutDashboard, FileText, Boxes, AlertTriangle, Users, Warehouse as WarehouseIcon, PackageCheck,
   LineChart, Target, PieChart as PieIcon, Undo2, Printer, Ruler, Table2, Hourglass, XCircle, CheckCircle2,
-  Pencil, Send, BadgeCheck, CornerUpLeft, RotateCcw, ShieldCheck, ClipboardCheck, Trash2,
+  Pencil, Send, BadgeCheck, CornerUpLeft, RotateCcw, ShieldCheck, ClipboardCheck, Trash2, ChevronDown, ChevronRight,
 } from 'lucide-react'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { api, ApiError, can, currentUser } from '@/lib/api'
@@ -22,6 +22,7 @@ import { Sparkline } from '@/components/inventory/InventoryDashboardCharts'
 import { Pagination } from '@/components/tables/Pagination'
 import { ScrollableTable } from '@/components/tables/ScrollableTable'
 import { ActionMenu } from '@/components/tables/ActionMenu'
+import { RowPanel } from '@/components/tables/RowPanel'
 import {
   AgeBars, CheckSteps, HeldDonut, HeldUnitTiles, MaterialBreakdown, MaterialFlow, RankBars, StoreBars, unitLine,
   type MaterialBreakRow, type UnitQty,
@@ -106,6 +107,9 @@ interface LineRow extends ShadeFields {
   receiptLotNo?: string | null
   /** This material's lot under it, JWLOT-2627-00001-02. */
   lotNumber?: string | null
+  /** How many packages it came in, and what: "5 Rolls". */
+  packageCount?: number
+  packUnit?: string | null
 }
 
 interface HeldRow extends ShadeFields {
@@ -585,6 +589,101 @@ function CustomerMaterialScreen() {
     return items
   }
 
+  /** Which receipt's items are open under it. */
+  const [openReceipt, setOpenReceipt] = useState<string | null>(null)
+
+  /** A receipt's quantities added up, one figure per unit — never mixed. */
+  const byUnit = (lines: LineRow[]) => {
+    const m = new Map<string, { uom: string; challan: number; received: number; rejected: number }>()
+    for (const l of lines) {
+      const t = m.get(l.uom) ?? { uom: l.uom, challan: 0, received: 0, rejected: 0 }
+      t.challan += l.challanQty
+      t.received += l.receivedQty
+      t.rejected += l.rejectedQty ?? 0
+      m.set(l.uom, t)
+    }
+    return [...m.values()]
+  }
+
+  /** Where the receipt stands, as one badge; what lies behind it on hover. */
+  const statusCell = (r: LineRow): ReactNode => {
+    if (r.cancelledAt || r.status === 'CANCELLED') return <span className="badge-neutral" title={r.cancelReason ?? 'Cancelled'}>Cancelled</span>
+    if (r.status === 'DRAFT') return <span className="badge-neutral" title="Not handed over: not on the books yet">Draft</span>
+    if (r.status === 'SUBMITTED') {
+      // Handed over and not checked yet: pressed, it opens the check, for whoever may do it.
+      return mayQc && (mayApprove || r.receivedById !== me) ? (
+        <button
+          type="button"
+          className="badge-warning cursor-pointer hover:opacity-80"
+          title={`No QC on ${r.grnNumber} yet — press to check it now. On hold, not in stock.`}
+          onClick={(ev) => {
+            ev.stopPropagation()
+            setQcFor(r.receiptId)
+          }}
+        >
+          QC pending
+        </button>
+      ) : (
+        <span className="badge-warning" title="Waiting for QC: on hold, not in stock">
+          QC pending
+        </span>
+      )
+    }
+    if (r.status === 'INSPECTED')
+      return (
+        <span className="badge-warning" title={`${fromSheet(r) ? 'From a sheet, no QC' : `QC by ${r.inspectedByName ?? '—'}`}; not in stock yet`}>
+          Waiting for approval
+        </span>
+      )
+    return (
+      <span
+        className="badge-success"
+        title={[r.inspectedByName ? `QC by ${r.inspectedByName}` : 'No QC on record', r.postedByName ? `approved by ${r.postedByName}` : '', r.correctionOfId ? 'corrected copy' : '']
+          .filter(Boolean)
+          .join(' · ')}
+      >
+        Approved
+      </span>
+    )
+  }
+
+  /** The receipt's own menu: what acts on the whole receipt. An item's own actions are on its row below. */
+  const receiptMenu = (r: LineRow) =>
+    receiptActions(r)
+      .filter((a) => a.key !== 'release' && a.key !== 'return')
+      .map((a) =>
+        a.key === 'delete'
+          ? {
+              ...a,
+              label: r.lineCount > 1 ? 'Delete the receipt for good…' : a.label,
+              onClick: () => {
+                setDeleteWhole(true)
+                setDeleting(r)
+              },
+            }
+          : a,
+      )
+
+  /** An item's own actions on its row in What arrived: its held rejects, or deleting just it. */
+  const lineMenu = (l: LineRow) => [
+    ...receiptActions(l).filter((a) => a.key === 'release' || a.key === 'return'),
+    ...(mayDelete && neverInStock(l) && l.lineCount > 1
+      ? [
+          {
+            key: 'delete-line',
+            label: 'Delete this item for good…',
+            icon: <Trash2 size={14} />,
+            onClick: () => {
+              setDeleteWhole(false)
+              setDeleting(l)
+            },
+            danger: true,
+            disabled: busy === l.receiptId,
+          },
+        ]
+      : []),
+  ]
+
   /** Runs one action on a receipt and reloads; the server's message is shown either way. */
   const act = async (r: LineRow, run: () => Promise<{ message?: string }>, fallback: string) => {
     setBusy(r.receiptId)
@@ -840,8 +939,23 @@ function CustomerMaterialScreen() {
   })()
 
 
-  const pages = Math.ceil(shown.length / PAGE) || 1
-  const pageRows = shown.slice((page - 1) * PAGE, page * PAGE)
+  /*
+   * A row per receipt, its items in the panel under it (10 Dec 2026, the
+   * owner: "like purchase — the first row basic details, expanded each item
+   * and lot"): the lines that pass the filters, grouped by their receipt in
+   * the order they came.
+   */
+  const receiptsShown = useMemo(() => {
+    const m = new Map<string, LineRow[]>()
+    for (const r of shown) {
+      const g = m.get(r.receiptId)
+      if (g) g.push(r)
+      else m.set(r.receiptId, [r])
+    }
+    return [...m.values()]
+  }, [shown])
+  const pages = Math.ceil(receiptsShown.length / PAGE) || 1
+  const pageReceipts = receiptsShown.slice((page - 1) * PAGE, page * PAGE)
   const returnPages = Math.ceil(shownReturns.length / PAGE) || 1
   const returnPageRows = shownReturns.slice((page - 1) * PAGE, page * PAGE)
   const liveReturns = shownReturns.filter((r) => !r.cancelledAt)
@@ -1189,8 +1303,9 @@ function CustomerMaterialScreen() {
 
       {view === 'receipts' && (
         <>
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <KpiTile
+              compact
               icon={FileText}
               tone={TONE.teal}
               label="Receipts"
@@ -1199,8 +1314,9 @@ function CustomerMaterialScreen() {
               onClick={clearAll}
               title="Clear every filter"
             />
-            <KpiTile icon={Boxes} tone={TONE.blue} label="Items received" value={String(figures.items)} sub="one row each below" />
+            <KpiTile compact icon={Boxes} tone={TONE.blue} label="Items received" value={String(figures.items)} sub="in the receipts below" />
             <KpiTile
+              compact
               icon={AlertTriangle}
               tone={TONE.amber}
               label="Not as per challan"
@@ -1211,6 +1327,7 @@ function CustomerMaterialScreen() {
               active={isSet('arrival', ['short', 'excess'])}
             />
             <KpiTile
+              compact
               icon={Ban}
               tone={TONE.rose}
               label="Cancelled"
@@ -1223,7 +1340,7 @@ function CustomerMaterialScreen() {
 
           {/* Receipts not in stock yet: QC's to check, an approver's to approve, a draft its writer's to finish. */}
           {(figures.forQc > 0 || figures.forApproval > 0 || figures.drafts > 0) && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-foreground">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-sm text-foreground">
               <Hourglass size={15} className="shrink-0 text-amber-600" />
               {figures.forQc > 0 && (
                 <button type="button" className="font-medium hover:underline" onClick={() => toggleTo('status', ['qc'])}>
@@ -1260,162 +1377,224 @@ function CustomerMaterialScreen() {
               </div>
             ) : (
               <div className={`transition-opacity ${loading ? 'opacity-60' : ''}`}>
-                <ScrollableTable>
+                {/* A size container, so "What arrived" can be exactly as wide as the list on screen (100cqw). */}
+                <ScrollableTable className="[container-type:inline-size]">
                 <table className="data-table table-compact min-w-full">
                   <thead>
                     <tr className="bg-secondary">
-                      <th className="whitespace-nowrap">Receipt</th>
-                      <th className="whitespace-nowrap">Customer</th>
-                      <th className="whitespace-nowrap">Their challan</th>
-                      <th className="whitespace-nowrap">Store</th>
-                      <th className="whitespace-nowrap">Code</th>
-                      <th className="whitespace-nowrap">Item</th>
-                      <th className="whitespace-nowrap">Lot</th>
-                      <th className="whitespace-nowrap">Category</th>
-                      <th className="whitespace-nowrap">Sub-cat.</th>
-                      <th className="whitespace-nowrap">Dept.</th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Challan</th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Arrived</th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Short / extra</th>
+                      <th style={{ width: 30 }} />
+                      <th className="whitespace-nowrap">Receipt No</th>
+                      <th className="whitespace-nowrap">Received Date</th>
+                      <th className="whitespace-nowrap">Customer Name</th>
+                      <th className="whitespace-nowrap">Their Challan</th>
+                      <th className="whitespace-nowrap">Location</th>
+                      <th className="whitespace-nowrap">Lot No</th>
+                      <th className="whitespace-nowrap">Items</th>
+                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Challan Qty</th>
+                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Received Qty</th>
+                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Short / Extra</th>
                       <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Rejected</th>
                       <th className="whitespace-nowrap">Status</th>
-                      <th className="whitespace-nowrap">Markings</th>
-                      <th />
+                      <th className="border-border bg-secondary sticky right-0 z-10 border-l" style={{ textAlign: 'right' }}>
+                        Actions
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
-                    {pageRows.map((r, i) => {
-                      const diff = r.receivedQty - r.challanQty
+                    {pageReceipts.map((lines, i) => {
+                      const r = lines[0]
+                      const expanded = openReceipt === r.receiptId
+                      const toggle = () => setOpenReceipt(expanded ? null : r.receiptId)
+                      const totals = byUnit(lines)
+                      const stack = (cell: (t: (typeof totals)[number]) => ReactNode) => (
+                        <div className="space-y-0.5">
+                          {totals.map((t) => (
+                            <div key={t.uom} className="whitespace-nowrap">
+                              {cell(t)}
+                            </div>
+                          ))}
+                        </div>
+                      )
+                      const rejected = totals.filter((t) => t.rejected > 0)
                       return (
-                        <tr key={r.id} className={r.cancelledAt ? 'opacity-60' : undefined} data-row tabIndex={i === 0 ? 0 : -1}>
-                          <td className="whitespace-nowrap">
-                            <div className="font-mono text-xs font-semibold text-teal-400">{r.grnNumber}</div>
-                            <div className="text-[10px] text-muted-foreground" title={r.receivedByName ? `Received by ${r.receivedByName}` : undefined}>
+                        <Fragment key={r.receiptId}>
+                          <tr className={r.cancelledAt ? 'opacity-60' : undefined} data-row tabIndex={i === 0 ? 0 : -1}>
+                            <td>
+                              <button
+                                type="button"
+                                className="btn-ghost p-1"
+                                onClick={toggle}
+                                aria-label={`${expanded ? 'Hide' : 'Show'} the items on ${r.grnNumber}`}
+                                aria-expanded={expanded}
+                                data-row-open
+                              >
+                                {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                              </button>
+                            </td>
+                            <td className="whitespace-nowrap font-mono text-xs font-semibold text-teal-400">{r.grnNumber}</td>
+                            <td className="whitespace-nowrap text-xs" title={r.receivedByName ? `Received by ${r.receivedByName}` : undefined}>
                               {formatDate(r.receiptDate)}
-                            </div>
-                          </td>
-                          <td className="min-w-[120px] text-sm">
-                            {r.customerName}
-                            {r.soNumber && <div className="text-[10px] text-sky-400">for {r.soNumber}</div>}
-                          </td>
-                          <td className="whitespace-nowrap text-xs">
-                            {r.challanNumber ?? <span className="text-muted-foreground">—</span>}
-                            {r.challanDate && <div className="text-[10px] text-muted-foreground">{formatDate(r.challanDate)}</div>}
-                          </td>
-                          <td className="min-w-[90px] text-xs">{r.warehouseName}</td>
-                          <td className="whitespace-nowrap font-mono text-xs text-teal-500">{r.itemCode}</td>
-                          <td className="min-w-[150px]">
-                            <Link href={`/inventory/stock/${r.itemId}`} className="text-sm font-medium text-foreground hover:text-teal-400">
-                              {r.itemName}
-                            </Link>
-                            {itemShade(r) && <div className="text-xs text-muted-foreground">{itemShade(r)}</div>}
-                          </td>
-                          <td className="whitespace-nowrap font-mono text-[11px]">{r.lotNumber ?? <span className="text-muted-foreground">—</span>}</td>
-                          <td className="text-xs">{r.mainCategoryName}</td>
-                          <td className="text-xs">{r.subCategoryName ?? <span className="text-muted-foreground">—</span>}</td>
-                          <td className="text-xs">{r.departmentName ?? <span className="text-muted-foreground">—</span>}</td>
-                          <td className="whitespace-nowrap text-right tabular-nums text-muted-foreground">
-                            {qtyFmt(r.challanQty)} <span className="text-xs">{r.uom}</span>
-                          </td>
-                          <td className="whitespace-nowrap text-right font-semibold tabular-nums">
-                            {qtyFmt(r.receivedQty)} <span className="text-xs font-normal text-muted-foreground">{r.uom}</span>
-                          </td>
-                          <td className="whitespace-nowrap text-right text-sm tabular-nums">
-                            {diff === 0 ? (
-                              <span className="badge-success">matches</span>
-                            ) : (
-                              <span className={diff > 0 ? 'text-amber-400' : 'text-red-400'}>
-                                {diff > 0 ? '+' : '−'}
-                                {qtyFmt(Math.abs(diff))} {r.uom}
-                              </span>
-                            )}
-                          </td>
-                          {/* Rejected at the gate: still in their stock, to go back on a return challan. */}
-                          <td
-                            className="whitespace-nowrap text-right text-sm tabular-nums"
-                            title={r.rejectedQty ? `Accepted ${qtyFmt(r.receivedQty - r.rejectedQty)} ${r.uom}. The rejected part is held: never issued until an approver releases it or it goes back on a return.` : undefined}
-                          >
-                            {r.rejectedQty ? (
-                              <>
-                                <span className="text-red-500">
-                                  {qtyFmt(r.rejectedQty)} {r.uom}
-                                </span>
-                                {r.rejectReason && <div className="max-w-[140px] truncate text-[10px] text-muted-foreground">{r.rejectReason}</div>}
-                                {r.status === 'POSTED' && (
-                                  <div className="text-[10px] text-muted-foreground">
-                                    {(r.heldQty ?? 0) > 0 ? <span className="text-amber-600">{qtyFmt(r.heldQty ?? 0)} held</span> : 'none held'}
-                                    {(r.releasedQty ?? 0) > 0 ? ` · ${qtyFmt(r.releasedQty ?? 0)} released` : ''}
-                                  </div>
-                                )}
-                              </>
-                            ) : (
-                              <span className="text-muted-foreground">—</span>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap">
-                            {r.cancelledAt || r.status === 'CANCELLED' ? (
-                              <>
-                                <span className="badge-neutral">Cancelled</span>
-                                {r.cancelReason && (
-                                  <div className="max-w-[160px] truncate text-[10px] text-muted-foreground" title={r.cancelReason}>
-                                    {r.cancelReason}
-                                  </div>
-                                )}
-                              </>
-                            ) : r.status === 'DRAFT' ? (
-                              <>
-                                <span className="badge-neutral">Draft</span>
-                                <div className="text-[10px] text-muted-foreground">not on the books</div>
-                              </>
-                            ) : r.status === 'SUBMITTED' ? (
-                              <>
-                                {/* Handed over and not checked yet ("QC later"): pressed, it opens the check, for whoever may do it. */}
-                                {mayQc && (mayApprove || r.receivedById !== me) ? (
-                                  <button
-                                    type="button"
-                                    className="badge-warning cursor-pointer hover:opacity-80"
-                                    title={`No QC on ${r.grnNumber} yet — press to check it now`}
-                                    onClick={(ev) => {
-                                      ev.stopPropagation()
-                                      setQcFor(r.receiptId)
-                                    }}
-                                  >
-                                    QC pending
-                                  </button>
-                                ) : (
-                                  <span className="badge-warning" title="Waiting for QC">
-                                    QC pending
-                                  </span>
-                                )}
-                                <div className="text-[10px] text-muted-foreground">on hold, not in stock</div>
-                              </>
-                            ) : r.status === 'INSPECTED' ? (
-                              <>
-                                <span className="badge-warning">Waiting for approval</span>
-                                <div className="text-[10px] text-muted-foreground">{fromSheet(r) ? 'from a sheet, no QC' : `QC by ${r.inspectedByName ?? '—'}`}; not in stock yet</div>
-                              </>
-                            ) : (
-                              <>
-                                <span className="badge-success">Approved</span>
-                                <div className="text-[10px] text-muted-foreground" title={r.postedByName ? `Approved by ${r.postedByName}` : undefined}>
-                                  {r.inspectedByName ? `QC by ${r.inspectedByName}` : 'no QC on record'}
+                            </td>
+                            <td className="whitespace-nowrap text-sm" title={r.soNumber ? `For ${r.soNumber}` : undefined}>
+                              {r.customerName}
+                              {r.soNumber && <span className="text-[11px] text-sky-400"> · {r.soNumber}</span>}
+                            </td>
+                            <td className="whitespace-nowrap text-xs">
+                              {r.challanNumber ?? <span className="text-muted-foreground">—</span>}
+                              {r.challanDate && <span className="text-muted-foreground"> · {formatDate(r.challanDate)}</span>}
+                            </td>
+                            <td className="whitespace-nowrap text-xs">{r.warehouseName}</td>
+                            <td className="whitespace-nowrap font-mono text-[11px]">{r.receiptLotNo ?? <span className="text-muted-foreground">—</span>}</td>
+                            <td className="min-w-[180px]">
+                              <button type="button" className="block w-full text-left hover:text-teal-400" onClick={toggle} title={lines.map((l) => named(l)).join('\n')}>
+                                <div className="max-w-[220px] truncate text-sm font-medium">{lines.map((l) => named(l)).join(', ')}</div>
+                                <div className="text-[11px] text-muted-foreground">
+                                  {lines.length} {lines.length === 1 ? 'item' : 'items'}
+                                  {lines.length < r.lineCount && ` of ${r.lineCount}`}
                                 </div>
-                                {r.correctionOfId && <div className="text-[10px] text-muted-foreground">corrected copy</div>}
-                              </>
-                            )}
-                          </td>
-                          <td className="max-w-[160px] truncate text-xs text-muted-foreground" title={r.markings ?? undefined}>
-                            {r.markings ?? '—'}
-                          </td>
-                          <td className="whitespace-nowrap text-right">
-                            <div className="flex justify-end gap-1.5">
-                              <ActionMenu
-                                label={`Actions for ${r.grnNumber}`}
-                                items={receiptActions(r)}
-                              />
-                            </div>
-                          </td>
-                        </tr>
+                              </button>
+                            </td>
+                            <td className="text-right tabular-nums text-muted-foreground">
+                              {stack((t) => (
+                                <>
+                                  {qtyFmt(t.challan)} <span className="text-xs">{t.uom}</span>
+                                </>
+                              ))}
+                            </td>
+                            <td className="text-right font-semibold tabular-nums">
+                              {stack((t) => (
+                                <>
+                                  {qtyFmt(t.received)} <span className="text-xs font-normal text-muted-foreground">{t.uom}</span>
+                                </>
+                              ))}
+                            </td>
+                            <td className="text-right text-sm tabular-nums">
+                              {totals.every((t) => t.received === t.challan) ? (
+                                <span className="badge-success">matches</span>
+                              ) : (
+                                stack((t) => {
+                                  const d = t.received - t.challan
+                                  return d === 0 ? (
+                                    <span className="text-muted-foreground">—</span>
+                                  ) : (
+                                    <span className={d > 0 ? 'text-amber-400' : 'text-red-400'}>
+                                      {d > 0 ? '+' : '−'}
+                                      {qtyFmt(Math.abs(d))} {t.uom}
+                                    </span>
+                                  )
+                                })
+                              )}
+                            </td>
+                            <td className="text-right text-sm tabular-nums">
+                              {rejected.length ? (
+                                <div className="space-y-0.5">
+                                  {rejected.map((t) => (
+                                    <div key={t.uom} className="whitespace-nowrap text-red-500">
+                                      {qtyFmt(t.rejected)} {t.uom}
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="text-muted-foreground">—</span>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap">{statusCell(r)}</td>
+                            <td className="border-border bg-card sticky right-0 z-10 whitespace-nowrap border-l text-right">
+                              <ActionMenu label={`Actions for ${r.grnNumber}`} items={receiptMenu(r)} />
+                            </td>
+                          </tr>
+
+                          {expanded && (
+                            <tr>
+                              <td colSpan={14} className="bg-secondary/40 !p-0">
+                                <div className="sticky left-0 px-2 pb-2" style={{ width: '100cqw' }}>
+                                  <RowPanel
+                                    icon={FileText}
+                                    title="What arrived"
+                                    note={`${lines.length} ${lines.length === 1 ? 'item' : 'items'} on ${r.grnNumber}${r.receiptLotNo ? ` · receipt lot ${r.receiptLotNo}` : ''}`}
+                                  >
+                                    <table className="subtable subtable-grid w-full">
+                                      <thead className="sticky top-0 z-10">
+                                        <tr>
+                                          <th className="text-right">#</th>
+                                          <th>Code</th>
+                                          <th>Item</th>
+                                          <th>Lot No.</th>
+                                          <th>Category</th>
+                                          <th>Sub-category</th>
+                                          <th>Dept.</th>
+                                          <th>Packages</th>
+                                          <th className="text-right">Challan</th>
+                                          <th className="text-right">Arrived</th>
+                                          <th>Unit</th>
+                                          <th className="text-right">Short / extra</th>
+                                          <th className="text-right">Rejected</th>
+                                          <th>Markings</th>
+                                          <th />
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {lines.map((l, k) => {
+                                          const d = l.receivedQty - l.challanQty
+                                          const more = lineMenu(l)
+                                          return (
+                                            <tr key={l.id}>
+                                              <td className="text-right tabular-nums text-muted-foreground">{k + 1}</td>
+                                              <td className="whitespace-nowrap font-mono text-xs text-teal-500">{l.itemCode}</td>
+                                              <td className="min-w-[160px]">
+                                                <Link href={`/inventory/stock/${l.itemId}`} className="font-medium text-foreground hover:text-teal-400">
+                                                  {l.itemName}
+                                                </Link>
+                                                {itemShade(l) && <span className="text-muted-foreground"> · {itemShade(l)}</span>}
+                                              </td>
+                                              <td className="whitespace-nowrap font-mono text-[11px]">{l.lotNumber ?? <span className="text-muted-foreground">—</span>}</td>
+                                              <td className="whitespace-nowrap">{l.mainCategoryName}</td>
+                                              <td className="whitespace-nowrap">{l.subCategoryName ?? <span className="text-muted-foreground">—</span>}</td>
+                                              <td className="whitespace-nowrap">{l.departmentName ?? <span className="text-muted-foreground">—</span>}</td>
+                                              <td className="whitespace-nowrap">
+                                                {l.packageCount ? (
+                                                  `${l.packageCount} ${(l.packUnit ?? 'package').toLowerCase()}${l.packageCount === 1 ? '' : /(s|x|z|ch|sh)$/i.test(l.packUnit ?? '') ? 'es' : 's'}`
+                                                ) : (
+                                                  <span className="text-muted-foreground">—</span>
+                                                )}
+                                              </td>
+                                              <td className="text-right tabular-nums text-muted-foreground">{qtyFmt(l.challanQty)}</td>
+                                              <td className="text-right font-semibold tabular-nums">{qtyFmt(l.receivedQty)}</td>
+                                              <td className="text-muted-foreground">{l.uom}</td>
+                                              <td className="whitespace-nowrap text-right tabular-nums">
+                                                {d === 0 ? (
+                                                  <span className="text-emerald-600 dark:text-emerald-400">matches</span>
+                                                ) : (
+                                                  <span className={d > 0 ? 'text-amber-500' : 'text-red-500'}>
+                                                    {d > 0 ? '+' : '−'}
+                                                    {qtyFmt(Math.abs(d))}
+                                                  </span>
+                                                )}
+                                              </td>
+                                              <td
+                                                className="whitespace-nowrap text-right tabular-nums"
+                                                title={l.rejectReason ?? undefined}
+                                              >
+                                                {l.rejectedQty ? <span className="text-red-500">{qtyFmt(l.rejectedQty)}</span> : <span className="text-muted-foreground">—</span>}
+                                                {l.status === 'POSTED' && (l.heldQty ?? 0) > 0 && <span className="ml-1 text-[10px] text-amber-600">({qtyFmt(l.heldQty ?? 0)} held)</span>}
+                                              </td>
+                                              <td className="max-w-[180px] truncate text-muted-foreground" title={l.markings ?? undefined}>
+                                                {l.markings ?? '—'}
+                                              </td>
+                                              <td className="whitespace-nowrap text-right">
+                                                {more.length > 0 && <ActionMenu label={`Actions for ${l.itemCode} on ${r.grnNumber}`} items={more} />}
+                                              </td>
+                                            </tr>
+                                          )
+                                        })}
+                                      </tbody>
+                                    </table>
+                                  </RowPanel>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
                       )
                     })}
                   </tbody>
@@ -1430,8 +1609,9 @@ function CustomerMaterialScreen() {
 
       {view === 'returns' && (
         <>
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <KpiTile
+              compact
               icon={Undo2}
               tone={TONE.teal}
               label="Returns"
@@ -1440,8 +1620,9 @@ function CustomerMaterialScreen() {
               onClick={clearAll}
               title="Clear every filter"
             />
-            <KpiTile icon={Boxes} tone={TONE.blue} label="Items returned" value={String(liveReturns.length)} sub="one row each below" />
+            <KpiTile compact icon={Boxes} tone={TONE.blue} label="Items returned" value={String(liveReturns.length)} sub="one row each below" />
             <KpiTile
+              compact
               icon={PackageCheck}
               tone={TONE.sky}
               label="Still with us"
@@ -1449,6 +1630,7 @@ function CustomerMaterialScreen() {
               sub="item and store together · see the dashboard"
             />
             <KpiTile
+              compact
               icon={Ban}
               tone={TONE.rose}
               label="Cancelled"

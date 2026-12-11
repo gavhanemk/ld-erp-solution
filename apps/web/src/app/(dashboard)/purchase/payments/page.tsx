@@ -12,9 +12,11 @@ import {
   Search,
   Trash2,
   Undo2,
+  Printer,
 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { RecordPaymentDialog, type PayableBill } from '@/components/purchase/RecordPaymentDialog'
+import { BookPaymentDialog } from '@/components/purchase/BookPaymentDialog'
 import { BillFilesDialog, billFiles } from '@/components/purchase/BillDetail'
 import { FilesCell } from '@/components/tables/FilesCell'
 import { RowPanel } from '@/components/tables/RowPanel'
@@ -24,6 +26,9 @@ import { asDate, asNumber, downloadRows, type ExportColumn, type ExportFormat } 
 import { formatDate } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { PurchaseDeleteDialog, useCanDeletePurchase, type DeleteTarget } from '@/components/purchase/PurchaseDeleteDialog'
+import { ColumnsButton } from '@/components/tables/ColumnsButton'
+import { ScrollableTable } from '@/components/tables/ScrollableTable'
+import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 
 /** A file hanging off an order or a receipt — a bill and a payment hold none of their own. */
 interface BillFile {
@@ -47,7 +52,14 @@ interface BillTrail {
     id: string
     grnLine?: {
       id: string
-      grn: { id: string; grnNumber: string; grnDate: string; attachments?: BillFile[] }
+      grn: {
+        id: string
+        grnNumber: string
+        grnDate: string
+        attachments?: BillFile[]
+        /** The order the receipt was against: a bill made from receipts reaches its PO through them. */
+        po?: { id: string; poNumber: string } | null
+      }
     } | null
   }>
 }
@@ -86,7 +98,7 @@ interface Payment {
   reversedAt?: string | null
   reversalReason?: string | null
   reversedBy?: { id: string; name: string } | null
-  invoice?: ({ id: string; billNumber: string } & BillTrail) | null
+  invoice?: ({ id: string; billNumber: string; supplierInvoiceNo?: string | null } & BillTrail) | null
   createdBy?: { id: string; name: string } | null
 }
 
@@ -156,6 +168,89 @@ function grnsOn(trail: BillTrail) {
   }
   return [...seen.values()]
 }
+
+/**
+ * The order(s) a bill is for: its own when it was raised from one, else the
+ * ones its receipts were against (owner, 10 Dec 2026 — "why is the PO number
+ * not shown"). A bill made from receipts carries no order of its own.
+ */
+function ordersOn(trail: BillTrail): Array<{ id: string; poNumber: string }> {
+  if (trail.po) return [{ id: trail.po.id, poNumber: trail.po.poNumber }]
+  const seen = new Map<string, string>()
+  for (const l of trail.lines ?? []) {
+    const po = l.grnLine?.grn?.po
+    if (po) seen.set(po.id, po.poNumber)
+  }
+  return [...seen].map(([id, poNumber]) => ({ id, poNumber }))
+}
+
+/** PO numbers as links that open the order to print, or a dash. */
+function PoLinks({ trail }: { trail: BillTrail | null | undefined }) {
+  const orders = trail ? ordersOn(trail) : []
+  if (!orders.length) return <span className="text-muted-foreground">—</span>
+  return (
+    <>
+      {orders.map((o, i) => (
+        <Fragment key={o.id}>
+          {i > 0 && ', '}
+          <a
+            href={`/print/purchase-order/${o.id}`}
+            target="_blank"
+            rel="noreferrer"
+            className="font-mono teal-ink hover:underline"
+            title="Open this order to print or save"
+          >
+            {o.poNumber}
+          </a>
+        </Fragment>
+      ))}
+    </>
+  )
+}
+
+/*
+ * Payments made: one fact per column (owner, 10 Dec 2026), the owner's
+ * headings, and a Columns button to hide what is not wanted — as on Purchase
+ * Orders, Goods Receipt and Purchase Enquiries. Status and Actions stay pinned
+ * at the right while the table scrolls sideways.
+ */
+interface PaymentColumn {
+  key: string
+  label: string
+  locked?: boolean
+  numeric?: boolean
+  cellClass?: string
+}
+const PAYMENT_COLUMNS: PaymentColumn[] = [
+  { key: 'number', label: 'Payment No', locked: true, cellClass: 'whitespace-nowrap' },
+  { key: 'date', label: 'Payment Date', cellClass: 'whitespace-nowrap text-xs' },
+  { key: 'supplier', label: 'Supplier Name', locked: true },
+  { key: 'bill', label: 'Against Bill', cellClass: 'whitespace-nowrap text-xs' },
+  { key: 'supplierBill', label: 'Supplier Bill No', cellClass: 'whitespace-nowrap font-mono text-xs' },
+  { key: 'po', label: 'PO No', cellClass: 'whitespace-nowrap text-xs' },
+  { key: 'grn', label: 'Receipt No', cellClass: 'whitespace-nowrap font-mono text-xs' },
+  { key: 'mode', label: 'Payment Mode', cellClass: 'whitespace-nowrap text-xs' },
+  { key: 'reference', label: 'Reference', cellClass: 'whitespace-nowrap font-mono text-xs' },
+  { key: 'chequeNo', label: 'Cheque No', cellClass: 'whitespace-nowrap font-mono text-xs' },
+  { key: 'chequeDate', label: 'Cheque Date', cellClass: 'whitespace-nowrap text-xs' },
+  { key: 'paidThrough', label: 'Paid Through', cellClass: 'whitespace-nowrap text-xs' },
+  { key: 'location', label: 'Location', cellClass: 'whitespace-nowrap text-xs' },
+  { key: 'amount', label: 'Amount', locked: true, numeric: true, cellClass: 'whitespace-nowrap font-medium tabular-nums' },
+  { key: 'tds', label: 'TDS', numeric: true, cellClass: 'whitespace-nowrap text-xs tabular-nums' },
+  { key: 'notes', label: 'Notes', cellClass: 'max-w-[12rem] truncate text-xs' },
+  { key: 'recordedBy', label: 'Recorded By', cellClass: 'whitespace-nowrap text-xs' },
+  { key: 'files', label: 'Files', cellClass: 'whitespace-nowrap' },
+  { key: 'status', label: 'Status', locked: true, cellClass: 'whitespace-nowrap' },
+]
+const PAYMENT_TOGGLEABLE = PAYMENT_COLUMNS.filter((c) => !c.locked)
+/** Every detail on until turned off: the owner asked for all of them. */
+const PAYMENT_DEFAULT_COLS = PAYMENT_TOGGLEABLE.map((c) => c.key)
+const PAYMENT_COLUMNS_STORAGE_KEY = 'payment-list-columns-v1'
+/** Actions is a fixed width, so Status can be pinned just left of it. */
+const ACTIONS_WIDTH = 120
+const PINNED_STATUS = 'border-border sticky z-10 border-l'
+/** The sideways bar, easy to find and grab, as on Goods Receipt. */
+const EASY_SIDEWAYS_BAR = '[&::-webkit-scrollbar]:h-3 [&::-webkit-scrollbar-track]:bg-secondary [&::-webkit-scrollbar-track]:rounded-full'
 
 /** The link is signed and short-lived, so it is fetched at the moment it is wanted. */
 async function openFile(id: string, kind: 'order' | 'receipt') {
@@ -282,8 +377,48 @@ export default function SupplierPaymentsPage() {
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [paying, setPaying] = useState<OutstandingBill | null>(null)
+  const [booking, setBooking] = useState(false)
   const [busy, setBusy] = useState(false)
   const canDelete = useCanDeletePurchase()
+
+  /*
+   * The optional Payments made columns this browser shows, remembered across
+   * visits. Starts at the default so the server's page and the first paint
+   * agree; a saved choice is applied straight after.
+   */
+  const [visibleCols, setVisibleCols] = useState<Set<string>>(new Set(PAYMENT_DEFAULT_COLS))
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(PAYMENT_COLUMNS_STORAGE_KEY)
+      if (!saved) return
+      const known = new Set(PAYMENT_TOGGLEABLE.map((c) => c.key))
+      setVisibleCols(new Set((JSON.parse(saved) as string[]).filter((k) => known.has(k))))
+    } catch {
+      // A corrupt or blocked store keeps the default columns.
+    }
+  }, [])
+  const toggleColumn = (key: string) => {
+    setVisibleCols((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      try {
+        window.localStorage.setItem(PAYMENT_COLUMNS_STORAGE_KEY, JSON.stringify([...next]))
+      } catch {
+        // The choice still holds for the rest of this visit.
+      }
+      return next
+    })
+  }
+  const resetColumns = () => {
+    setVisibleCols(new Set(PAYMENT_DEFAULT_COLS))
+    try {
+      window.localStorage.removeItem(PAYMENT_COLUMNS_STORAGE_KEY)
+    } catch {
+      // Same as above.
+    }
+  }
+  const shownCols = PAYMENT_COLUMNS.filter((c) => c.locked || visibleCols.has(c.key))
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null)
 
   /**
@@ -323,6 +458,31 @@ export default function SupplierPaymentsPage() {
       setBusy(false)
     }
   }
+  /** The Actions menu of a payment: View / Print its voucher, Reverse, Delete. */
+  const paymentActions = (p: Payment): RowAction[] => [
+    {
+      key: 'print',
+      label: 'View / Print',
+      icon: <Printer size={14} />,
+      href: `/print/supplier-payment/${p.id}`,
+      newTab: true,
+    },
+    ...(p.status !== 'REVERSED'
+      ? [{ key: 'reverse', label: 'Reverse', icon: <Undo2 size={14} />, onClick: () => void reverse(p) }]
+      : []),
+    ...(canDelete
+      ? [
+          {
+            key: 'delete',
+            label: 'Delete',
+            icon: <Trash2 size={14} />,
+            danger: true,
+            onClick: () => setDeleting({ kind: 'payment', id: p.id, number: p.paymentNumber }),
+          },
+        ]
+      : []),
+  ]
+
   /** Which row's receipts and files are showing. One at a time, on whichever tab is open. */
   const [expanded, setExpanded] = useState<string | null>(null)
 
@@ -571,6 +731,11 @@ export default function SupplierPaymentsPage() {
             onReport={tab === 'outstanding' ? exportReport : undefined}
             disabled={loading}
           />
+          {/* Several bills of one supplier at once (owner, 10 Dec 2026). */}
+          <button className="btn-primary" onClick={() => setBooking(true)} data-hotkey="new">
+            <IndianRupee size={15} />
+            Book Payment
+          </button>
         </div>
       </div>
 
@@ -763,6 +928,14 @@ export default function SupplierPaymentsPage() {
                 ? `${visibleBills.length} ${visibleBills.length === 1 ? 'bill' : 'bills'}`
                 : `${visiblePayments.length} ${visiblePayments.length === 1 ? 'payment' : 'payments'}`}
             </span>
+            {tab === 'history' && (
+              <ColumnsButton
+                columns={PAYMENT_TOGGLEABLE}
+                visible={visibleCols}
+                onToggle={toggleColumn}
+                onReset={resetColumns}
+              />
+            )}
           </div>
         </div>
 
@@ -823,24 +996,7 @@ export default function SupplierPaymentsPage() {
                       <dl className="mt-2.5 grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
                         <dt className="text-muted-foreground">PO</dt>
                         <dd className="text-foreground min-w-0">
-                          {b.po ? (
-                            <a
-                              href={`/print/purchase-order/${b.po.id}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="font-mono teal-ink underline-offset-2 hover:underline"
-                              title="Open this order to print or save"
-                            >
-                              {b.po.poNumber}
-                            </a>
-                          ) : (
-                            <span
-                              className="text-muted-foreground"
-                              title="Typed by hand, or it gathers receipts from more than one order"
-                            >
-                              Not one order
-                            </span>
-                          )}
+                          <PoLinks trail={b} />
                         </dd>
                         <dt className="text-muted-foreground">Due</dt>
                         <dd className="text-foreground min-w-0">
@@ -961,24 +1117,7 @@ export default function SupplierPaymentsPage() {
                               )}
                             </td>
                             <td className="col-full whitespace-nowrap text-xs">
-                              {b.po ? (
-                                <a
-                                  href={`/print/purchase-order/${b.po.id}`}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="font-mono teal-ink hover:underline"
-                                  title="Open this order to print or save"
-                                >
-                                  {b.po.poNumber}
-                                </a>
-                              ) : (
-                                <span
-                                  className="text-muted-foreground"
-                                  title="Typed by hand, or it gathers receipts from more than one order"
-                                >
-                                  Not one order
-                                </span>
-                              )}
+                              <PoLinks trail={b} />
                             </td>
                             <td className="col-roomy text-xs">
                               {b.dueDate ? (
@@ -1074,9 +1213,9 @@ export default function SupplierPaymentsPage() {
                     </div>
 
                     <dl className="mt-2.5 grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
-                      <dt className="text-muted-foreground">Date</dt>
+                      <dt className="text-muted-foreground">Payment Date</dt>
                       <dd className="text-foreground min-w-0">{formatDate(p.paymentDate)}</dd>
-                      <dt className="text-muted-foreground">Against</dt>
+                      <dt className="text-muted-foreground">Against Bill</dt>
                       <dd className="text-foreground min-w-0">
                         {p.invoice ? (
                           <a
@@ -1092,25 +1231,11 @@ export default function SupplierPaymentsPage() {
                           '—'
                         )}
                       </dd>
-                      <dt className="text-muted-foreground">PO</dt>
+                      <dt className="text-muted-foreground">PO No</dt>
                       <dd className="text-foreground min-w-0">
-                        {p.invoice?.po ? (
-                          <a
-                            href={`/print/purchase-order/${p.invoice.po.id}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-mono teal-ink underline-offset-2 hover:underline"
-                            title="Open this order to print or save"
-                          >
-                            {p.invoice.po.poNumber}
-                          </a>
-                        ) : (
-                          <span className="text-muted-foreground">
-                            {p.invoice ? 'Not one order' : '—'}
-                          </span>
-                        )}
+                        <PoLinks trail={p.invoice} />
                       </dd>
-                      <dt className="text-muted-foreground">How</dt>
+                      <dt className="text-muted-foreground">Payment Mode</dt>
                       <dd className="text-foreground min-w-0">
                         {MODE_LABEL[p.mode] ?? p.mode}
                         {(p.chequeNo || p.referenceNo) && (
@@ -1120,7 +1245,7 @@ export default function SupplierPaymentsPage() {
                           </span>
                         )}
                       </dd>
-                      <dt className="text-muted-foreground">Paid from</dt>
+                      <dt className="text-muted-foreground">Paid Through</dt>
                       <dd className="text-foreground min-w-0">
                         {p.bankAccount ? (
                           p.bankAccount.accountName
@@ -1138,7 +1263,7 @@ export default function SupplierPaymentsPage() {
                           </dd>
                         </>
                       )}
-                      <dt className="text-muted-foreground">Recorded by</dt>
+                      <dt className="text-muted-foreground">Recorded By</dt>
                       <dd className="text-foreground min-w-0">{p.createdBy?.name ?? '—'}</dd>
                       {p.status === 'REVERSED' && (
                         <>
@@ -1150,6 +1275,14 @@ export default function SupplierPaymentsPage() {
                       )}
                     </dl>
 
+                    <a
+                      href={`/print/supplier-payment/${p.id}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn-ghost mt-2 h-7 px-2 text-xs"
+                    >
+                      <Printer size={13} /> View / Print
+                    </a>
                     {p.status !== 'REVERSED' && (
                       <button
                         className="btn-ghost mt-2 h-7 px-2 text-xs"
@@ -1196,56 +1329,52 @@ export default function SupplierPaymentsPage() {
             </div>
 
             <div className="list-rows w-full">
-              <table className="data-table w-full">
-                <thead>
-                  <tr className="bg-secondary">
-                    <th style={{ width: 30 }} />
-                    <th>Payment</th>
-                    <th>Date</th>
-                    <th>Supplier</th>
-                    <th className="col-roomy">Against</th>
-                    <th className="col-full">PO</th>
-                    <th className="col-wide">How</th>
-                    <th style={{ textAlign: 'right' }}>Amount</th>
-                    <th className="col-full">Recorded by</th>
-                    <th style={{ width: '7rem' }} />
-                    <th className="col-roomy">Files</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visiblePayments.map((p, i) => {
-                    const grns = p.invoice ? grnsOn(p.invoice) : []
-                    const canExpand = grns.length > 0 || Boolean(p.invoice?.po?.attachments?.length)
-                    const pOpen = expanded === p.id
-                    return (
-                      <Fragment key={p.id}>
-                        <tr data-row tabIndex={i === 0 ? 0 : -1}>
-                          <td>
-                            <button
-                              className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
-                                !canExpand
-                                  ? 'text-muted-foreground cursor-not-allowed opacity-50'
-                                  : 'bg-primary/10 text-primary hover:bg-primary/20'
-                              }`}
-                              onClick={() => setExpanded(pOpen ? null : p.id)}
-                              disabled={!canExpand}
-                              title={pOpen ? 'Hide receipts' : 'Show receipts and files'}
-                              aria-label={`${pOpen ? 'Hide' : 'Show'} receipts on ${p.paymentNumber}`}
-                              aria-expanded={pOpen}
-                              data-row-open
-                            >
-                              {pOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                            </button>
-                          </td>
-                          <td className="font-mono text-xs teal-ink">{p.paymentNumber}</td>
-                          <td className="text-xs">{formatDate(p.paymentDate)}</td>
-                          <td>
-                            <div className="text-foreground max-w-[14rem] truncate">
-                              {p.supplier.name}
-                            </div>
-                          </td>
-                          <td className="col-roomy text-xs">
-                            {p.invoice ? (
+              {/* One fact per column, from PAYMENT_COLUMNS (owner, 10 Dec 2026); Status and Actions
+                pinned at the right while the rest scrolls sideways. */}
+              <ScrollableTable fitScreen={72} className={EASY_SIDEWAYS_BAR}>
+                <table className="data-table w-full">
+                  <thead>
+                    <tr className="bg-secondary">
+                      <th style={{ width: 30 }} />
+                      {shownCols.map((c) => (
+                        <th
+                          key={c.key}
+                          className={`whitespace-nowrap ${c.key === 'status' ? `${PINNED_STATUS} bg-secondary` : ''}`}
+                          style={{
+                            ...(c.numeric ? { textAlign: 'right' as const } : {}),
+                            ...(c.key === 'status' ? { right: ACTIONS_WIDTH } : {}),
+                          }}
+                        >
+                          {c.label}
+                        </th>
+                      ))}
+                      <th
+                        className="border-border bg-secondary sticky right-0 z-10 border-l"
+                        style={{ width: ACTIONS_WIDTH, minWidth: ACTIONS_WIDTH, maxWidth: ACTIONS_WIDTH }}
+                      />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visiblePayments.map((p, i) => {
+                      const grns = p.invoice ? grnsOn(p.invoice) : []
+                      const canExpand = grns.length > 0 || Boolean(p.invoice?.po?.attachments?.length)
+                      const pOpen = expanded === p.id
+                      const isCheque = p.mode === 'CHEQUE' || p.mode === 'PDC'
+                      const dash = <span className="text-muted-foreground">—</span>
+                      const cell = (key: string) => {
+                        switch (key) {
+                          case 'number':
+                            return <span className="font-mono text-xs teal-ink">{p.paymentNumber}</span>
+                          case 'date':
+                            return formatDate(p.paymentDate)
+                          case 'supplier':
+                            return (
+                              <div className="text-foreground max-w-[14rem] truncate" title={p.supplier.name}>
+                                {p.supplier.name}
+                              </div>
+                            )
+                          case 'bill':
+                            return p.invoice ? (
                               <a
                                 href={`/print/purchase-bill/${p.invoice.id}`}
                                 target="_blank"
@@ -1256,109 +1385,125 @@ export default function SupplierPaymentsPage() {
                                 {p.invoice.billNumber}
                               </a>
                             ) : (
-                              <span className="text-muted-foreground">—</span>
-                            )}
-                          </td>
-                          <td className="col-full whitespace-nowrap text-xs">
-                            {p.invoice?.po ? (
-                              <a
-                                href={`/print/purchase-order/${p.invoice.po.id}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="font-mono teal-ink hover:underline"
-                                title="Open this order to print or save"
-                              >
-                                {p.invoice.po.poNumber}
-                              </a>
+                              <span className="text-muted-foreground">On account</span>
+                            )
+                          case 'supplierBill':
+                            return p.invoice?.supplierInvoiceNo || dash
+                          case 'po':
+                            return <PoLinks trail={p.invoice} />
+                          case 'grn':
+                            return grns.length ? grns.map((g) => g.grnNumber).join(', ') : dash
+                          case 'mode':
+                            return MODE_LABEL[p.mode] ?? p.mode
+                          case 'reference':
+                            return p.referenceNo || dash
+                          case 'chequeNo':
+                            return isCheque && p.chequeNo ? p.chequeNo : dash
+                          case 'chequeDate':
+                            return isCheque && p.chequeDate ? formatDate(p.chequeDate) : dash
+                          case 'paidThrough':
+                            return p.bankAccount ? (
+                              <span title={p.bankAccount.bankName}>{p.bankAccount.accountName}</span>
+                            ) : p.mode === 'CASH' ? (
+                              'Cash in hand'
                             ) : (
-                              <span className="text-muted-foreground">
-                                {p.invoice ? 'Not one order' : '—'}
-                              </span>
-                            )}
-                          </td>
-                          <td className="col-wide">
-                            <span className="text-foreground text-xs">
-                              {MODE_LABEL[p.mode] ?? p.mode}
-                            </span>
-                            {/* One line, not three: the reference and the
-                              account are what a query about a payment starts
-                              from, and a third line would set this row taller
-                              than every other on the list. */}
-                            {(p.chequeNo || p.referenceNo || p.bankAccount) && (
-                              <div className="text-muted-foreground text-[10px]">
-                                {[p.chequeNo || p.referenceNo, p.bankAccount?.accountName]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </div>
-                            )}
-                          </td>
-                          <td className="text-foreground text-right font-medium tabular-nums">
-                            ₹{money(p.amount)}
-                            {Number(p.tdsAmount ?? 0) > 0 && (
-                              <div className="text-muted-foreground text-[10px] font-normal">
-                                +₹{money(p.tdsAmount ?? 0)} tax
-                              </div>
-                            )}
-                          </td>
-                          <td className="col-full text-xs">{p.createdBy?.name ?? '—'}</td>
-                          <td className="whitespace-nowrap">
-                            {p.status === 'REVERSED' ? (
-                              <span className="badge-neutral" title={p.reversalReason ?? undefined}>
+                              dash
+                            )
+                          case 'location':
+                            return p.warehouse?.name ?? 'Head office'
+                          case 'amount':
+                            return `₹${money(p.amount)}`
+                          case 'tds':
+                            return Number(p.tdsAmount ?? 0) > 0 ? `₹${money(p.tdsAmount ?? 0)}` : dash
+                          case 'notes':
+                            return p.notes ? <span title={p.notes}>{p.notes}</span> : dash
+                          case 'recordedBy':
+                            return p.createdBy?.name ?? '—'
+                          case 'files':
+                            /* The payment's own papers count here too, with its bill's order and receipts. */
+                            return (
+                              <FilesCell
+                                count={billFiles(paymentTrail(p)).length}
+                                onOpen={() =>
+                                  setFilesFor({
+                                    trail: paymentTrail(p),
+                                    label: p.invoice?.billNumber ?? p.paymentNumber,
+                                  })
+                                }
+                                what="on this payment, and on its bill's order and receipts"
+                              />
+                            )
+                          case 'status':
+                            return p.status === 'REVERSED' ? (
+                              <span
+                                className="badge-neutral"
+                                title={p.reversalReason ? `Reversed: ${p.reversalReason}` : 'Reversed'}
+                              >
                                 Reversed
                               </span>
                             ) : (
+                              <span className="badge-success">Posted</span>
+                            )
+                          default:
+                            return null
+                        }
+                      }
+                      return (
+                        <Fragment key={p.id}>
+                          <tr data-row tabIndex={i === 0 ? 0 : -1}>
+                            <td>
                               <button
-                                className="btn-ghost h-7 px-2 text-xs"
-                                onClick={() => void reverse(p)}
-                                disabled={busy}
+                                className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+                                  !canExpand
+                                    ? 'text-muted-foreground cursor-not-allowed opacity-50'
+                                    : 'bg-primary/10 text-primary hover:bg-primary/20'
+                                }`}
+                                onClick={() => setExpanded(pOpen ? null : p.id)}
+                                disabled={!canExpand}
+                                title={pOpen ? 'Hide receipts' : 'Show receipts and files'}
+                                aria-label={`${pOpen ? 'Hide' : 'Show'} receipts on ${p.paymentNumber}`}
+                                aria-expanded={pOpen}
+                                data-row-open
                               >
-                                <Undo2 size={13} /> Reverse
+                                {pOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                               </button>
-                            )}
-                            {canDelete && (
-                              <button
-                                className="btn-ghost ml-1 h-7 px-2 text-xs text-red-400"
-                                onClick={() => setDeleting({ kind: 'payment', id: p.id, number: p.paymentNumber })}
-                                disabled={busy}
+                            </td>
+                            {shownCols.map((c) => (
+                              <td
+                                key={c.key}
+                                className={`${c.cellClass ?? ''} ${c.key === 'status' ? `${PINNED_STATUS} bg-card` : ''}`}
+                                style={{
+                                  ...(c.numeric ? { textAlign: 'right' as const } : {}),
+                                  ...(c.key === 'status' ? { right: ACTIONS_WIDTH } : {}),
+                                }}
                               >
-                                <Trash2 size={13} /> Delete
-                              </button>
-                            )}
-                          </td>
-                          <td className="col-roomy whitespace-nowrap">
-                            {/* The payment's own papers count here too —
-                              the advice and the counterfoil were attached to
-                              this payment, and a file button that ignored
-                              them would say a payment with three scans on it
-                              had none. */}
-                            <FilesCell
-                              count={billFiles(paymentTrail(p)).length}
-                              onOpen={() =>
-                                setFilesFor({
-                                  trail: paymentTrail(p),
-                                  label: p.invoice?.billNumber ?? p.paymentNumber,
-                                })
-                              }
-                              what="on this payment, and on its bill's order and receipts"
-                            />
-                          </td>
-                        </tr>
-                        {pOpen && canExpand && p.invoice && (
-                          <tr>
-                            <td colSpan={11} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
-                              <BillTrailPanel
-                                billNumber={p.invoice.billNumber}
-                                po={p.invoice.po}
-                                lines={p.invoice.lines}
-                              />
+                                {cell(c.key)}
+                              </td>
+                            ))}
+                            <td
+                              className="border-border bg-card sticky right-0 z-10 border-l"
+                              style={{ width: ACTIONS_WIDTH, minWidth: ACTIONS_WIDTH, maxWidth: ACTIONS_WIDTH }}
+                            >
+                              <ActionMenu label={`Actions for ${p.paymentNumber}`} items={paymentActions(p)} />
                             </td>
                           </tr>
-                        )}
-                      </Fragment>
-                    )
-                  })}
-                </tbody>
-              </table>
+                          {pOpen && canExpand && p.invoice && (
+                            <tr>
+                              <td colSpan={shownCols.length + 2} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                                <BillTrailPanel
+                                  billNumber={p.invoice.billNumber}
+                                  po={p.invoice.po}
+                                  lines={p.invoice.lines}
+                                />
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </ScrollableTable>
             </div>
           </div>
         )}
@@ -1369,6 +1514,18 @@ export default function SupplierPaymentsPage() {
           trail={filesFor.trail}
           label={filesFor.label}
           onClose={() => setFilesFor(null)}
+        />
+      )}
+
+      {booking && (
+        <BookPaymentDialog
+          onClose={() => setBooking(false)}
+          onSaved={(msg) => {
+            setBooking(false)
+            setError(null)
+            setMessage(msg)
+            void load()
+          }}
         />
       )}
 

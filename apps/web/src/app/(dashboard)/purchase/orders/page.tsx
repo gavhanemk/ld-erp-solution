@@ -38,6 +38,8 @@ import { GoodsReceiptHistoryDialog } from '@/components/purchase/GoodsReceiptHis
 import { DeleteOrderDialog, type DeleteChoice } from '@/components/purchase/DeleteOrderDialog'
 import { Pagination } from '@/components/tables/Pagination'
 import { ExportButton } from '@/components/tables/ExportButton'
+import { ColumnsButton } from '@/components/tables/ColumnsButton'
+import { ScrollableTable } from '@/components/tables/ScrollableTable'
 import { describeReport, downloadReport } from '@/lib/reportDownload'
 import {
   asDate,
@@ -139,6 +141,53 @@ const STATUS: Record<string, { label: string; cls: string }> = {
   CANCELLED: { label: 'Cancelled', cls: 'badge-danger' },
 }
 
+/**
+ * Every column the order list can draw, in the order they sit (10 Dec 2026,
+ * the owner). One list read by the header and by each row, so the two can
+ * never fall a cell apart — the same arrangement as the Goods receipts table.
+ *
+ * `locked` columns say which order a row is and what it is worth, and are
+ * always shown; the rest come and go from the Columns button, a choice kept
+ * in this browser. Reference waits to be asked for: it is somebody else's
+ * paperwork and empty on most orders. The table scrolls sideways when the
+ * screen is narrow rather than dropping columns by itself, so a column turned
+ * on stays on.
+ */
+interface OrderColumn {
+  key: string
+  label: string
+  locked?: boolean
+  headClass?: string
+  cellClass?: string
+}
+
+const ORDER_COLUMNS: OrderColumn[] = [
+  { key: 'number', label: 'PO No', locked: true, cellClass: 'whitespace-nowrap' },
+  { key: 'supplier', label: 'Supplier Name', locked: true },
+  { key: 'date', label: 'PO Date', cellClass: 'whitespace-nowrap tabular-nums' },
+  { key: 'reference', label: 'Reference' },
+  // Takes the width the others leave, its item names cut to fit (whole on hover):
+  // a laptop sees every column without scrolling, a wide screen more of the names.
+  { key: 'items', label: 'Items', headClass: 'w-full', cellClass: 'w-full max-w-0' },
+  { key: 'totalQty', label: 'Total Qty', headClass: 'text-right', cellClass: 'whitespace-nowrap text-right tabular-nums' },
+  { key: 'total', label: 'Total Amount', locked: true, headClass: 'text-right', cellClass: 'whitespace-nowrap text-right font-semibold tabular-nums' },
+  { key: 'status', label: 'Status', locked: true, cellClass: 'whitespace-nowrap' },
+  { key: 'files', label: 'Files', cellClass: 'whitespace-nowrap' },
+]
+
+/** The picker only offers what can be turned off. */
+const ORDER_TOGGLEABLE = ORDER_COLUMNS.filter((c) => !c.locked)
+/** On until turned off — all but Reference. */
+const ORDER_DEFAULT_COLS = ORDER_TOGGLEABLE.filter((c) => c.key !== 'reference').map((c) => c.key)
+const ORDER_COLUMNS_STORAGE_KEY = 'po-list-columns-v1'
+/**
+ * Status and Actions stay at the right edge however far the table scrolls
+ * (as on Goods Receipt), so a laptop sees what an order is and can act on it.
+ * Actions is a fixed width, so Status is pinned just left of it.
+ */
+const ACTIONS_WIDTH = 120
+const PINNED_STATUS = 'border-border sticky z-10 border-l'
+
 export default function PurchaseOrdersPage() {
   const { rowsPerPage } = useAppSettings()
 
@@ -181,6 +230,46 @@ export default function PurchaseOrdersPage() {
   const [filesFor, setFilesFor] = useState<PurchaseOrder | null>(null)
   const [historyFor, setHistoryFor] = useState<PurchaseOrder | null>(null)
   const [deleting, setDeleting] = useState<PurchaseOrder | null>(null)
+
+  /*
+   * The optional columns this browser shows, remembered across visits. Starts
+   * at the default so the server's page and the first paint agree; a saved
+   * choice is applied straight after (reading storage during render is what
+   * hydration cannot forgive).
+   */
+  const [visibleCols, setVisibleCols] = useState<Set<string>>(new Set(ORDER_DEFAULT_COLS))
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(ORDER_COLUMNS_STORAGE_KEY)
+      if (!saved) return
+      const known = new Set(ORDER_TOGGLEABLE.map((c) => c.key))
+      setVisibleCols(new Set((JSON.parse(saved) as string[]).filter((k) => known.has(k))))
+    } catch {
+      // A corrupt or blocked store keeps the default columns.
+    }
+  }, [])
+  const toggleColumn = (key: string) => {
+    setVisibleCols((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      try {
+        window.localStorage.setItem(ORDER_COLUMNS_STORAGE_KEY, JSON.stringify([...next]))
+      } catch {
+        // The choice still holds for the rest of this visit.
+      }
+      return next
+    })
+  }
+  const resetColumns = () => {
+    setVisibleCols(new Set(ORDER_DEFAULT_COLS))
+    try {
+      window.localStorage.removeItem(ORDER_COLUMNS_STORAGE_KEY)
+    } catch {
+      // Same as above.
+    }
+  }
+  const shownCols = ORDER_COLUMNS.filter((c) => c.locked || visibleCols.has(c.key))
 
   /*
    * Arriving from an enquiry's Order button.
@@ -692,6 +781,7 @@ export default function PurchaseOrdersPage() {
           <Link href="/purchase/dashboard" className="btn-secondary" aria-label="Dashboard">
             <LayoutDashboard size={15} /> <span className="hidden md:inline">Dashboard</span>
           </Link>
+          <ColumnsButton columns={ORDER_TOGGLEABLE} visible={visibleCols} onToggle={toggleColumn} onReset={resetColumns} />
           <ExportButton onExport={exportList} onReport={exportReport} disabled={loading} />
           <button
             className="btn-primary"
@@ -873,7 +963,7 @@ export default function PurchaseOrdersPage() {
                 const lines = po.lines ?? []
                 const expanded = open === po.id
                 const facts: { label: string; value: React.ReactNode }[] = [
-                  { label: 'Date', value: formatDate(po.poDate) },
+                  { label: 'PO Date', value: formatDate(po.poDate) },
                   ...(po.enquiryNo
                     ? [
                         {
@@ -1082,55 +1172,29 @@ export default function PurchaseOrdersPage() {
               })}
             </div>
             <div className="list-rows w-full">
-              {/* What goes when the list narrows, in the order it goes:
-
-                  under "full"   the reference and the item summary — somebody
-                                 else's paperwork, and a list of names that is
-                                 one press away under the expand arrow
-                  under "wide"   the total quantity
-                  under "roomy"  the order date
-
-                  Never dropped: the order number, the supplier, the total,
-                  the status and the actions.
-
-                  Sized by content. This table used to carry a set of
-                  percentages tuned so that all ten columns fit a 1058px
-                  laptop — which worked, at the cost of every column being
-                  exactly as wide as the tuning said rather than as wide as it
-                  needed, and of falling apart the moment a column was hidden:
-                  percentages only add to 100% when they are all showing, and
-                  the leftover goes wherever the browser likes. */}
-              <table className="data-table w-full">
+              {/* Columns from ORDER_COLUMNS: the ones always there, and the ones
+                  this browser chose (Columns button). Sized by their content,
+                  long names and item lists cut short with the whole of them on
+                  hover, so the spare width is shared out evenly rather than all
+                  landing beside the items. Narrower than the columns need, the
+                  table scrolls sideways instead of hiding any. */}
+              <ScrollableTable>
+              <table className="data-table table-compact min-w-full">
                 <thead>
-                  {/* Filled, not just underlined. Ten columns of small grey
-                  capitals over white read as another row of data; a tint says
-                  where the list starts. */}
+                  {/* Filled, not just underlined: a tint says where the list starts. */}
                   <tr className="bg-secondary">
-                    <th style={{ width: 30 }} />
-                    <th>Order</th>
-                    <th>Supplier</th>
-                    <th className="col-roomy">Date</th>
-                    {/* Reference and enquiry are both somebody else's paperwork
-                    this order answers to, so they read as one column — the
-                    enquiry underneath, the way an item's HSN sits under its
-                    name. Two columns that are each empty as often as not read
-                    as gaps in the table; one column that is sometimes short
-                    and sometimes two lines reads as an ordinary column. */}
-                    <th className="col-full">Reference</th>
-                    <th className="col-full">Items</th>
-                    {/* The quantity, not just the count — grouped by unit,
-                    because metres of fabric and pieces of button cannot be
-                    added into one figure. Where "Location" sat before: a
-                    warehouse or customer name is on the printed order and the
-                    item table below, and was empty on every order that had
-                    nothing filled in for it, which is most of them. */}
-                    <th className="col-wide" style={{ textAlign: 'right' }}>
-                      Total qty
-                    </th>
-                    <th style={{ textAlign: 'right' }}>Total</th>
-                    <th>Status</th>
-                    <th className="col-roomy">Files</th>
-                    <th />
+                    <th style={{ width: 44 }} />
+                    {shownCols.map((c) => (
+                      <th
+                        key={c.key}
+                        className={`whitespace-nowrap ${c.headClass ?? ''} ${c.key === 'status' ? PINNED_STATUS : ''} ${c.key === 'status' ? 'bg-secondary' : ''}`}
+                        style={c.key === 'status' ? { right: ACTIONS_WIDTH } : undefined}
+                      >
+                        {c.label}
+                      </th>
+                    ))}
+                    {/* Pinned to the right edge, as on Goods Receipt: a row can be acted on however far the table is scrolled. */}
+                    <th className="border-border bg-secondary sticky right-0 z-10 border-l" style={{ width: ACTIONS_WIDTH }} />
                   </tr>
                 </thead>
                 <tbody>
@@ -1162,108 +1226,113 @@ export default function PurchaseOrdersPage() {
                               {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                             </button>
                           </td>
-                          <td>
-                            <a
-                              href={`/print/purchase-order/${po.id}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="font-mono text-xs teal-ink hover:underline"
-                              title={`Open the printed sheet for ${po.poNumber}`}
-                            >
-                              {po.poNumber}
-                            </a>
-                          </td>
-                          <td>
-                            {/* Capped, because nothing else caps it. Under
-                              content sizing this column grows to the longest
-                              name on the page, and one long trading name
-                              would push the figures off the right-hand
-                              edge. */}
-                            <div className="text-foreground max-w-[15rem] truncate font-medium">
-                              {po.supplier?.name}
-                            </div>
-                            {po.supplier?.gstin && (
-                              <div className="text-muted-foreground font-mono text-[10px] leading-tight">
-                                {po.supplier.gstin}
-                              </div>
-                            )}
-                          </td>
-                          <td className="col-roomy whitespace-nowrap text-xs">
-                            <span className="flex items-center gap-1.5">
-                              <CalendarDays size={13} className="text-muted-foreground shrink-0" />
-                              {formatDate(po.poDate)}
-                            </span>
-                          </td>
-                          <td className="col-full text-xs">
-                            {po.reference || po.enquiryNo ? (
-                              <>
-                                <div className="text-foreground max-w-[11rem] truncate">
-                                  {po.reference || (
-                                    <span className="font-mono">{po.enquiryNo}</span>
-                                  )}
-                                </div>
-                                {po.reference && po.enquiryNo && (
-                                  <div className="text-muted-foreground max-w-[11rem] truncate font-mono text-[10px] leading-tight">
-                                    Enq: {po.enquiryNo}
-                                  </div>
-                                )}
-                              </>
-                            ) : (
-                              <span className="text-muted-foreground">—</span>
-                            )}
-                          </td>
-                          <td className="col-full whitespace-nowrap text-xs">
-                            {lines.length === 0 ? (
-                              <span className="text-muted-foreground">—</span>
-                            ) : (
-                              <>
-                                <div className="text-foreground">
-                                  {lines.length} {lines.length === 1 ? 'item' : 'items'}
-                                </div>
-                                {(() => {
+                          {shownCols.map((c) => {
+                            let cell: React.ReactNode
+                            switch (c.key) {
+                              case 'number':
+                                cell = (
+                                  <a
+                                    href={`/print/purchase-order/${po.id}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="teal-ink font-mono text-[12.5px] font-semibold hover:underline"
+                                    title={`Open the printed sheet for ${po.poNumber}`}
+                                  >
+                                    {po.poNumber}
+                                  </a>
+                                )
+                                break
+                              case 'supplier':
+                                cell = (
+                                  <>
+                                    {/* Capped: one long trading name must not push the figures off the edge. */}
+                                    <div className="text-foreground max-w-[16rem] truncate text-[13px] font-medium" title={po.supplier?.name}>
+                                      {po.supplier?.name}
+                                    </div>
+                                    {po.supplier?.gstin && (
+                                      <div className="text-muted-foreground font-mono text-[10.5px] leading-tight">{po.supplier.gstin}</div>
+                                    )}
+                                  </>
+                                )
+                                break
+                              case 'date':
+                                cell = <span className="text-[13px]">{formatDate(po.poDate)}</span>
+                                break
+                              case 'reference':
+                                // Reference and enquiry are both somebody else's paperwork: one column, the enquiry under it.
+                                cell =
+                                  po.reference || po.enquiryNo ? (
+                                    <>
+                                      <div className="text-foreground max-w-[12rem] truncate text-[13px]" title={po.reference ?? undefined}>
+                                        {po.reference || <span className="font-mono">{po.enquiryNo}</span>}
+                                      </div>
+                                      {po.reference && po.enquiryNo && (
+                                        <div className="text-muted-foreground max-w-[12rem] truncate font-mono text-[10.5px] leading-tight">
+                                          Enq: {po.enquiryNo}
+                                        </div>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <span className="text-muted-foreground">—</span>
+                                  )
+                                break
+                              case 'items':
+                                if (lines.length === 0) cell = <span className="text-muted-foreground">—</span>
+                                else {
                                   const p = itemsPreview(lines.map((l) => nameWithShade(l.item)))
-                                  return (
-                                    <div
-                                      className="text-muted-foreground truncate text-[10px] leading-tight"
-                                      title={p.full}
-                                    >
+                                  cell = (
+                                    <>
+                                      <div className="text-foreground truncate text-[13px]">
+                                        {lines.length} {lines.length === 1 ? 'item' : 'items'}
+                                      </div>
+                                      <div className="text-muted-foreground truncate text-[10.5px] leading-tight" title={p.full}>
+                                        {p.shown}
+                                        {p.extra}
+                                      </div>
+                                    </>
+                                  )
+                                }
+                                break
+                              case 'totalQty':
+                                if (lines.length === 0) cell = <span className="text-muted-foreground">—</span>
+                                else {
+                                  // Grouped by unit: metres of fabric and pieces of button do not add up.
+                                  const p = totalQtyByUnit(lines)
+                                  cell = (
+                                    <span className="text-[13px]" title={p.full}>
                                       {p.shown}
                                       {p.extra}
-                                    </div>
+                                    </span>
                                   )
-                                })()}
-                              </>
-                            )}
-                          </td>
-                          <td className="col-wide whitespace-nowrap text-right text-xs tabular-nums">
-                            {lines.length === 0 ? (
-                              <span className="text-muted-foreground">—</span>
-                            ) : (
-                              (() => {
-                                const p = totalQtyByUnit(lines)
-                                return (
-                                  <span title={p.full}>
-                                    {p.shown}
-                                    {p.extra}
-                                  </span>
+                                }
+                                break
+                              case 'total':
+                                cell = <span className="text-[13.5px]">₹{money(po.totalAmount)}</span>
+                                break
+                              case 'status':
+                                cell = <span className={s.cls}>{s.label}</span>
+                                break
+                              case 'files':
+                                cell = (
+                                  <FilesCell
+                                    count={po._count?.attachments ?? 0}
+                                    onOpen={() => setFilesFor(po)}
+                                    what={`attached to ${po.poNumber}`}
+                                  />
                                 )
-                              })()
-                            )}
-                          </td>
-                          <td className="text-right font-semibold tabular-nums">
-                            ₹{money(po.totalAmount)}
-                          </td>
-                          <td>
-                            <span className={s.cls}>{s.label}</span>
-                          </td>
-                          <td className="col-roomy whitespace-nowrap">
-                            <FilesCell
-                              count={po._count?.attachments ?? 0}
-                              onOpen={() => setFilesFor(po)}
-                              what={`attached to ${po.poNumber}`}
-                            />
-                          </td>
-                          <td className="whitespace-nowrap text-right">
+                                break
+                            }
+                            return (
+                              <td
+                                key={c.key}
+                                className={`align-middle ${c.cellClass ?? ''} ${c.key === 'status' ? `${PINNED_STATUS} bg-card` : ''}`}
+                                style={c.key === 'status' ? { right: ACTIONS_WIDTH } : undefined}
+                              >
+                                {cell}
+                              </td>
+                            )
+                          })}
+                          <td className="border-border bg-card sticky right-0 z-10 whitespace-nowrap border-l text-right">
                             <div className="flex justify-end">
                               <ActionMenu
                                 label={`Actions for ${po.poNumber}`}
@@ -1280,7 +1349,7 @@ export default function PurchaseOrdersPage() {
                             inset the inner table's first row sat flush
                             against the order above it and read as a tenth
                             column of that row. */}
-                            <td colSpan={11} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                            <td colSpan={shownCols.length + 2} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
                               <RowPanel
                                 icon={FileText}
                                 title="Item Details"
@@ -1506,6 +1575,7 @@ export default function PurchaseOrdersPage() {
                   })}
                 </tbody>
               </table>
+              </ScrollableTable>
             </div>
           </div>
         )}

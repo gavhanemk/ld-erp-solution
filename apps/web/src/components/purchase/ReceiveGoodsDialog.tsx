@@ -66,6 +66,7 @@ import {
   type SampleMaterialRef,
 } from '@/components/purchase/sampleLines'
 import { itemShade, type ShadeFields } from '@/lib/items'
+import { SupplierVehicleInput } from '@/components/purchase/SupplierVehicleInput'
 
 /** An item named in a heading: its name, then its design and colour when it has them. */
 const nameWithShade = (it: { name: string } & ShadeFields) => [it.name, itemShade(it)].filter(Boolean).join(' · ')
@@ -2560,10 +2561,13 @@ export function ReceiveGoodsDialog({
               <div className="mt-2.5 grid grid-cols-[repeat(auto-fit,minmax(105px,1fr))] gap-2.5 sm:mt-0 sm:contents">
                 <label className="block">
                   <span className="form-label">Vehicle number</span>
-                  <input
+                  {/* This supplier's vehicles from before, or a new one typed (owner, 10 Dec 2026). */}
+                  <SupplierVehicleInput
                     className="form-input h-9"
+                    supplierId={order?.supplier?.id}
+                    supplierName={order?.supplier?.name}
                     value={vehicleNo}
-                    onChange={(e) => setVehicleNo(e.target.value)}
+                    onChange={setVehicleNo}
                   />
                 </label>
                 <label className="block">

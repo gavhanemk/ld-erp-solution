@@ -1844,6 +1844,8 @@ model Supplier {
   ledger           Ledger?
   sampleStages     SampleStage[]     @relation("SampleStageVendor")
   sampleJobWorks   SampleJobWork[]   @relation("SampleJobWorkVendor")
+  /// The vehicles this supplier's goods have come in on (Receive goods).
+  vehicles         SupplierVehicle[]
 }
 
 model Warehouse {
@@ -8360,4 +8362,26 @@ model ItemParameterValue {
   @@id([itemId, parameterId])
   @@index([valueId])
   @@map("item_parameter_values")
+}
+
+/// A vehicle a supplier's goods have come in on (owner, 10 Dec 2026), kept for
+/// good and offered again on Receive goods for that supplier. One row per
+/// vehicle per supplier: "MH 04 AB 1234" and "mh04ab1234" are the same vehicle
+/// (vehicleKey), shown as it was last written.
+model SupplierVehicle {
+  id          String   @id @default(cuid())
+  supplierId  String
+  supplier    Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  vehicleNo   String
+  /// Its letters and digits only, in capitals: what makes two spellings one vehicle.
+  vehicleKey  String
+  /// How many receipts it has come in on, and when it last did.
+  useCount    Int      @default(1)
+  lastUsedAt  DateTime @default(now())
+  createdAt   DateTime @default(now())
+  createdById String?
+
+  @@unique([supplierId, vehicleKey])
+  @@index([supplierId, lastUsedAt])
+  @@map("supplier_vehicles")
 }

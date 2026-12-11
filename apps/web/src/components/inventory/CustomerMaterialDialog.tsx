@@ -17,6 +17,7 @@ import { transporterFormFields } from '@/components/masters/transporterFormField
 import { subCategoryFormFields } from '@/components/masters/categoryFormFields'
 import { itemFormFields } from '@/components/masters/itemFormFields'
 import { withVariantPicker } from '@/components/masters/variantField'
+import { ValuePicker } from '@/components/masters/VariantMatrix'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import { HandOverQcPrompt } from './HandOverQcPrompt'
 import { LotLineCard, emptyLot, lotFromSaved, lotProblem, packWord, packsOf, resizeRolls, unkeyed, type LotDraft } from './CustomerLotConfig'
@@ -565,7 +566,7 @@ export function CustomerMaterialDialog({
   /** A colour row taken off; the last one leaves an empty row to pick a colour on. */
   const removeRow = (e: number, j: number) =>
     setEntries((prev) =>
-      prev.map((x, i) => (i === e ? { ...x, lines: x.lines.length === 1 ? [emptyLine()] : x.lines.filter((_, k) => k !== j) } : x)),
+      prev.map((x, i) => (i === e ? { ...x, lines: x.lines.length === 1 && !x.group ? [emptyLine()] : x.lines.filter((_, k) => k !== j) } : x)),
     )
 
   /** Each parent's variants, in their values' order. */
@@ -712,8 +713,12 @@ export function CustomerMaterialDialog({
         // An item just added brings its own list: this one may not have it yet.
         const vs = variants ?? (itemId ? variantsOf(itemId) : [])
         if (vs.length) {
-          // Every colour row starts empty: nothing typed is moved onto a colour (3 Dec 2026).
-          return { ...x, ...at, ...unit, itemId, group: true, lines: vs.map((v) => emptyLine(v.id)) }
+          /*
+           * No colour rows yet (10 Dec 2026, the owner: "all colours get selected
+           * by default"): the colours that came are ticked in the item's Colours
+           * box, a row each. Nothing typed is moved onto a colour.
+           */
+          return { ...x, ...at, ...unit, itemId, group: true, lines: [] }
         }
         // Its packages stay; a lot and keys given to another item do not come with them.
         return { ...x, ...at, ...unit, itemId, group: false, lines: [{ ...kept, itemId, lot: kept.itemId === itemId ? kept.lot : unkeyed(kept.lot) }] }
@@ -1629,7 +1634,20 @@ export function CustomerMaterialDialog({
                     )
                     // The colours on its rows: each offered once, and "Add" only while one is left.
                     const used = new Set(x.lines.map((l) => l.itemId).filter(Boolean))
-                    const free = vs.some((v) => !used.has(v.id)) && !x.lines.some((l) => !l.itemId)
+                    const order = (id: string) => vs.findIndex((v) => v.id === id)
+                    const toggleColour = (id: string) => {
+                      const at = x.lines.findIndex((l) => l.itemId === id)
+                      if (at < 0) {
+                        setEntry(e, { lines: [...x.lines, emptyLine(id)].sort((a, b) => order(a.itemId) - order(b.itemId)) })
+                        return
+                      }
+                      const l = x.lines[at]
+                      const typed = num(l.challanQty) > 0 || num(l.receivedQty) > 0 || l.lot.rolls.length > 0
+                      const name = variantLabel(vs[order(id)] ?? ({} as ItemOption))
+                      if (typed && !confirm(`Take ${name} off this receipt? What is typed on its row goes with it.`)) return
+                      setEntry(e, { lines: x.lines.filter((_, k) => k !== at) })
+                    }
+                    const colourWord = rowWord === 'colour / size' ? 'Colour / size' : rowWord === 'size' ? 'Size' : 'Colour'
                     /** The thin line down the left of an item's colour rows, tying them to it. */
                     const guide = <span aria-hidden className="border-primary/30 pointer-events-none absolute bottom-0 left-5 top-0 border-l" />
                     return (
@@ -1655,11 +1673,30 @@ export function CustomerMaterialDialog({
                           {actions(String(n), () => removeEntry(e))}
                         </tr>
                         {unitStrip()}
+                        {/* Which colours came: a row each, below. */}
+                        <tr className="bg-secondary/40" style={x.lines.length ? joined : undefined}>
+                          <td />
+                          <td colSpan={8} className="relative !py-2">
+                            {guide}
+                            <div className="max-w-xl pl-5">
+                              <ValuePicker
+                                parameter={{ id: `colours-${x.key}`, code: 'COLOUR', name: colourWord, values: [] }}
+                                values={vs.map((v) => ({ id: v.id, name: variantLabel(v), code: v.code ?? '' }))}
+                                isTicked={(id) => used.has(id)}
+                                isMade={() => false}
+                                onToggle={toggleColour}
+                                readOnly={false}
+                                mayAdd={false}
+                                onAdded={() => undefined}
+                              />
+                            </div>
+                          </td>
+                        </tr>
                         {x.lines.map((l, j) => {
                           const v = items.find((it) => it.id === l.itemId)
                           const uom = rowUnit(x, l.itemId)
                           const no = `${n}.${j + 1}`
-                          const lastRow = j === x.lines.length - 1 && !free
+                          const lastRow = j === x.lines.length - 1
                           return (
                             <Fragment key={l.key}>
                               <tr data-grid-row className="bg-secondary/40 align-top" style={lastRow ? undefined : joined}>
@@ -1702,22 +1739,6 @@ export function CustomerMaterialDialog({
                             </Fragment>
                           )
                         })}
-                        {free && (
-                          <tr className="bg-secondary/40">
-                            <td />
-                            <td colSpan={8} className="relative pt-0">
-                              {guide}
-                              <button
-                                type="button"
-                                className="text-primary ml-5 inline-flex items-center gap-1.5 text-xs font-medium hover:underline"
-                                onClick={() => setEntry(e, { lines: [...x.lines, emptyLine()] })}
-                                title={`Another row under ${item?.code ?? 'this item'}, for a ${rowWord} not on a row yet`}
-                              >
-                                <Plus size={13} /> Add a {rowWord}
-                              </button>
-                            </td>
-                          </tr>
-                        )}
                       </Fragment>
                     )
                   })}

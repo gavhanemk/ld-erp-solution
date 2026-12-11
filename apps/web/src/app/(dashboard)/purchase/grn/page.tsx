@@ -127,6 +127,11 @@ interface Receipt {
     result: 'PASS' | 'CONDITIONAL_PASS' | 'FAIL'
     inspectionDate: string
     rejectedQty: number
+    /** Of the rejected: taken into use after all, sent back, still held (10 Dec 2026). */
+    usedQty?: number
+    returnedQty?: number
+    heldQty?: number
+    lines?: Array<{ grnLineId: string; rejectedQty: number; usedQty: number; returnedQty: number; heldQty: number }>
   } | null
 }
 
@@ -315,10 +320,10 @@ interface ReceiptColumn {
 
 const RECEIPT_COLUMNS: ReceiptColumn[] = [
   { key: 'number', label: 'GRN No.', locked: true, cellClass: 'whitespace-nowrap' },
-  { key: 'against', label: 'PO no.', cellClass: 'whitespace-nowrap' },
+  { key: 'against', label: 'PO No', cellClass: 'whitespace-nowrap' },
   // Each row of the receipt is a lot of its own (P001-G004-L004-26-27).
   { key: 'lot', label: 'Lot No.', cellClass: 'whitespace-nowrap' },
-  { key: 'supplier', label: 'Supplier', locked: true },
+  { key: 'supplier', label: 'Supplier Name', locked: true },
   { key: 'challanNo', label: 'Challan no.', cellClass: 'text-xs whitespace-nowrap' },
   { key: 'challanDate', label: 'Challan date', cellClass: 'text-xs whitespace-nowrap' },
   { key: 'gate', label: 'Gate entry', cellClass: 'text-xs whitespace-nowrap' },
@@ -355,7 +360,40 @@ const RECEIPT_COLUMNS: ReceiptColumn[] = [
  * scrolled sideways: what a receipt's state is, and what is left to do on it.
  * They are the last columns, so they stay together.
  */
-const RECEIPT_FROZEN = new Set(['status', 'billing', 'files'])
+// Billing and Files scroll with the rest (owner, 10 Dec 2026); Status stays beside Actions.
+const RECEIPT_FROZEN = new Set(['status'])
+
+/**
+ * The Waiting for goods table's columns, in the order they sit (10 Dec 2026,
+ * the owner): one list for the header and every row, and a Columns button as
+ * on the order list. PO No, Supplier Name, Pending qty and Status say which
+ * order it is and what is still due, and always show. Reference waits to be
+ * asked for: it is empty on most orders.
+ */
+const WAIT_TABLE_COLUMNS: Array<{ key: string; label: string; locked?: boolean; numeric?: boolean; cellClass?: string }> = [
+  { key: 'number', label: 'PO No', locked: true, cellClass: 'whitespace-nowrap' },
+  { key: 'supplier', label: 'Supplier Name', locked: true },
+  { key: 'date', label: 'PO Date', cellClass: 'whitespace-nowrap text-xs' },
+  { key: 'reference', label: 'Reference', cellClass: 'text-xs' },
+  { key: 'items', label: 'Item Name', cellClass: 'text-xs' },
+  { key: 'totalQty', label: 'Total qty', numeric: true, cellClass: 'whitespace-nowrap text-right text-xs tabular-nums' },
+  { key: 'receivedQty', label: 'Received qty', numeric: true, cellClass: 'whitespace-nowrap text-right text-xs tabular-nums' },
+  { key: 'pendingQty', label: 'Pending qty', locked: true, numeric: true, cellClass: 'whitespace-nowrap text-right text-xs tabular-nums' },
+  { key: 'status', label: 'Status', locked: true },
+  { key: 'files', label: 'Files', cellClass: 'whitespace-nowrap' },
+]
+const WAIT_TOGGLEABLE = WAIT_TABLE_COLUMNS.filter((c) => !c.locked)
+const WAIT_DEFAULT_COLS = WAIT_TOGGLEABLE.filter((c) => c.key !== 'reference').map((c) => c.key)
+const WAIT_COLUMNS_STORAGE_KEY = 'grn-waiting-columns-v1'
+
+/**
+ * Both tables' sideways bar, easy to find and to grab (owner, 10 Dec 2026): a
+ * little taller than the app's own, on a track you can see. With `fitScreen`
+ * on the box it sits in view without scrolling the page first.
+ */
+const EASY_SIDEWAYS_BAR = '[&::-webkit-scrollbar]:h-3 [&::-webkit-scrollbar-track]:bg-secondary [&::-webkit-scrollbar-track]:rounded-full'
+/** Room kept under the table for the page numbers. */
+const TABLE_FOOT_ROOM = 72
 
 /** The picker only offers what can actually be turned off. */
 const RECEIPT_TOGGLEABLE = RECEIPT_COLUMNS.filter((c) => !c.locked)
@@ -499,8 +537,43 @@ export default function GoodsReceiptPage() {
 
   const shownReceiptCols = RECEIPT_COLUMNS.filter((c) => c.locked || visibleCols.has(c.key))
 
+  /** The same for the Waiting for goods table: Reference off until asked for. */
+  const [waitCols, setWaitCols] = useState<Set<string>>(new Set(WAIT_DEFAULT_COLS))
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(WAIT_COLUMNS_STORAGE_KEY)
+      if (!saved) return
+      const known = new Set(WAIT_TOGGLEABLE.map((c) => c.key))
+      setWaitCols(new Set((JSON.parse(saved) as string[]).filter((k) => known.has(k))))
+    } catch {
+      // A corrupt or blocked store keeps the default columns.
+    }
+  }, [])
+  const toggleWaitColumn = (key: string) => {
+    setWaitCols((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      try {
+        window.localStorage.setItem(WAIT_COLUMNS_STORAGE_KEY, JSON.stringify([...next]))
+      } catch {
+        // The choice still holds for the rest of this visit.
+      }
+      return next
+    })
+  }
+  const resetWaitColumns = () => {
+    setWaitCols(new Set(WAIT_DEFAULT_COLS))
+    try {
+      window.localStorage.removeItem(WAIT_COLUMNS_STORAGE_KEY)
+    } catch {
+      // Same as above.
+    }
+  }
+  const shownWaitCols = WAIT_TABLE_COLUMNS.filter((c) => c.locked || waitCols.has(c.key))
+
   /*
-   * Status, Billing and Files pinned beside Actions (RECEIPT_FROZEN).
+   * Status pinned beside Actions (RECEIPT_FROZEN).
    *
    * Each one's `right` is the width of everything pinned to its right,
    * measured off the header row, not guessed: a receipt whose status reads
@@ -1296,9 +1369,12 @@ export default function GoodsReceiptPage() {
           <span className="text-muted-foreground">—</span>
         )
       case 'status':
-        // On one line: two badges stacked made every row twice as tall.
+        // The QC badge under the receipt's own (owner, 10 Dec 2026): side by side
+        // they made the pinned Status column twice as wide, taking room from
+        // every other column. The rows are two lines tall already (Billing's
+        // bill number), so stacking costs no height.
         return (
-          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+          <span className="inline-flex flex-col items-start gap-1 whitespace-nowrap">
             <span className={`${s.cls} whitespace-nowrap`}>{s.label}</span>
             <QcBadge grn={grn} onCheck={setQcGrnId} />
           </span>
@@ -1356,13 +1432,15 @@ export default function GoodsReceiptPage() {
           >
             <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </button>
-          {tab === 'receipts' && (
+          {tab === 'receipts' ? (
             <ColumnsButton
               columns={RECEIPT_TOGGLEABLE}
               visible={visibleCols}
               onToggle={toggleReceiptColumn}
               onReset={resetReceiptColumns}
             />
+          ) : (
+            <ColumnsButton columns={WAIT_TOGGLEABLE} visible={waitCols} onToggle={toggleWaitColumn} onReset={resetWaitColumns} />
           )}
           <ExportButton onExport={exportList} onReport={exportReport} disabled={loading} />
           <button className="btn-primary" onClick={() => setDialog('')} aria-label="Receive goods" data-hotkey="new" aria-keyshortcuts="Alt+N">
@@ -1835,34 +1913,21 @@ export default function GoodsReceiptPage() {
                 </div>
 
                 <div className="list-rows w-full">
-                  {/* Every column shows regardless of window width — the
-                    table scrolls sideways instead, with a second scrollbar
-                    above the header so reaching it never means scrolling
-                    past every order first. Never dropped: the order
-                    number, the supplier, what is still due, the status,
-                    and Receive — still-due is the figure this whole tab
-                    exists to show. */}
-                  <ScrollableTable>
+                  {/* The columns from WAIT_TABLE_COLUMNS: the ones always there
+                    and the ones this browser chose (Columns button). The table
+                    scrolls sideways rather than dropping any; the box fits the
+                    screen under it, so its sideways bar is in view from the
+                    start. */}
+                  <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={EASY_SIDEWAYS_BAR}>
                     <table className="data-table table-compact min-w-full">
                       <thead>
                         <tr className="bg-secondary">
                           <th style={{ width: 30 }} />
-                          <th className="whitespace-nowrap">Order</th>
-                          <th className="whitespace-nowrap">Supplier</th>
-                          <th className="whitespace-nowrap">Date</th>
-                          <th className="whitespace-nowrap">Reference</th>
-                          <th className="whitespace-nowrap">Items</th>
-                          <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>
-                            Total qty
-                          </th>
-                          <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>
-                            Received qty
-                          </th>
-                          <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>
-                            Pending qty
-                          </th>
-                          <th className="whitespace-nowrap">Status</th>
-                          <th className="whitespace-nowrap">Files</th>
+                          {shownWaitCols.map((c) => (
+                            <th key={c.key} className="whitespace-nowrap" style={c.numeric ? { textAlign: 'right' } : undefined}>
+                              {c.label}
+                            </th>
+                          ))}
                           <th />
                         </tr>
                       </thead>
@@ -1897,114 +1962,102 @@ export default function GoodsReceiptPage() {
                                     )}
                                   </button>
                                 </td>
-                                <td className="whitespace-nowrap">
-                                  <a
-                                    href={`/print/purchase-order/${po.id}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="font-mono text-xs teal-ink hover:underline"
-                                    title="Open this order's PDF"
-                                  >
-                                    {po.poNumber}
-                                  </a>
-                                </td>
-                                <td>
-                                  <div className="max-w-[15rem] truncate text-sm">
-                                    {po.supplier?.name ?? '—'}
-                                  </div>
-                                </td>
-                                <td className="whitespace-nowrap text-xs">
-                                  {formatDate(po.poDate)}
-                                </td>
-                                <td className="text-xs">
-                                  {po.reference || <span className="text-muted-foreground">—</span>}
-                                </td>
-                                <td className="text-xs">
-                                  {lines.length === 0 ? (
-                                    <span className="text-muted-foreground">—</span>
-                                  ) : (
-                                    <>
-                                      <div className="text-foreground whitespace-nowrap">
-                                        {lines.length} {lines.length === 1 ? 'item' : 'items'}
-                                      </div>
-                                      {(() => {
+                                {shownWaitCols.map((c) => {
+                                  let cell: React.ReactNode
+                                  // Three qty columns, not one net figure: a mixed-unit order cannot be
+                                  // netted into one "still due" without adding metres to pieces. Grouped by
+                                  // unit and cut short like the item list, with every group on hover.
+                                  const qtyCell = (field: 'ordered' | 'received' | 'pending', cls?: string) => {
+                                    const p = qtyPreview(groups, field)
+                                    return (
+                                      <span className={cls} title={p.full}>
+                                        {p.shown}
+                                        {p.extra}
+                                      </span>
+                                    )
+                                  }
+                                  switch (c.key) {
+                                    case 'number':
+                                      cell = (
+                                        <a
+                                          href={`/print/purchase-order/${po.id}`}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="font-mono text-xs teal-ink hover:underline"
+                                          title="Open this order's PDF"
+                                        >
+                                          {po.poNumber}
+                                        </a>
+                                      )
+                                      break
+                                    case 'supplier':
+                                      cell = (
+                                        <div className="max-w-[15rem] truncate text-sm" title={po.supplier?.name}>
+                                          {po.supplier?.name ?? '—'}
+                                        </div>
+                                      )
+                                      break
+                                    case 'date':
+                                      cell = formatDate(po.poDate)
+                                      break
+                                    case 'reference':
+                                      cell = po.reference || <span className="text-muted-foreground">—</span>
+                                      break
+                                    case 'items':
+                                      // The item's name first, its quantity under it (owner, 10 Dec 2026).
+                                      if (lines.length === 0) cell = <span className="text-muted-foreground">—</span>
+                                      else {
                                         const p = itemsPreview(lines.map((l) => nameWithShade(l.item)))
-                                        return (
-                                          <div
-                                            className="text-muted-foreground truncate text-[10px] leading-tight"
-                                            title={p.full}
-                                          >
-                                            {p.shown}
-                                            {p.extra}
-                                          </div>
+                                        const q = qtyPreview(groups, 'ordered')
+                                        cell = (
+                                          <>
+                                            <div className="text-foreground max-w-[18rem] truncate" title={p.full}>
+                                              {p.shown}
+                                              {p.extra}
+                                            </div>
+                                            <div className="text-muted-foreground whitespace-nowrap text-[10.5px] leading-tight tabular-nums" title={q.full}>
+                                              {q.shown}
+                                              {q.extra}
+                                              {lines.length > 1 ? ` · ${lines.length} items` : ''}
+                                            </div>
+                                          </>
                                         )
-                                      })()}
-                                    </>
-                                  )}
-                                </td>
-                                {/* Three columns, not one net figure — a mixed-unit
-                            order cannot be netted into a single "still due"
-                            without pretending metres and pieces are the same
-                            thing. Grouped by unit and truncated the same way
-                            the item list above is, with every group on hover. */}
-                                <td className="whitespace-nowrap text-right text-xs tabular-nums">
-                                  {(() => {
-                                    const p = qtyPreview(groups, 'ordered')
-                                    return (
-                                      <span title={p.full}>
-                                        {p.shown}
-                                        {p.extra}
-                                      </span>
-                                    )
-                                  })()}
-                                </td>
-                                <td className="whitespace-nowrap text-right text-xs tabular-nums">
-                                  {(() => {
-                                    const p = qtyPreview(groups, 'received')
-                                    return (
-                                      <span title={p.full}>
-                                        {p.shown}
-                                        {p.extra}
-                                      </span>
-                                    )
-                                  })()}
-                                </td>
-                                <td className="whitespace-nowrap text-right text-xs tabular-nums">
-                                  {(() => {
-                                    const p = qtyPreview(groups, 'pending')
-                                    return (
-                                      <span
-                                        className={
-                                          anyPending
-                                            ? 'font-medium text-amber-500'
-                                            : 'text-muted-foreground'
-                                        }
-                                        title={p.full}
-                                      >
-                                        {p.shown}
-                                        {p.extra}
-                                      </span>
-                                    )
-                                  })()}
-                                </td>
-                                <td>
-                                  <span className={part ? 'badge-warning' : 'badge-info'}>
-                                    {part ? 'Part received' : 'Sent'}
-                                  </span>
-                                </td>
-                                <td className="whitespace-nowrap">
-                                  <FilesCell
-                                    count={po._count?.attachments ?? 0}
-                                    onOpen={() =>
-                                      setFilesFor({
-                                        id: po.id,
-                                        number: po.poNumber,
-                                        kind: 'order',
-                                      })
-                                    }
-                                    what={`attached to ${po.poNumber}`}
-                                  />
-                                </td>
+                                      }
+                                      break
+                                    case 'totalQty':
+                                      cell = qtyCell('ordered')
+                                      break
+                                    case 'receivedQty':
+                                      cell = qtyCell('received')
+                                      break
+                                    case 'pendingQty':
+                                      cell = qtyCell('pending', anyPending ? 'font-medium text-amber-500' : 'text-muted-foreground')
+                                      break
+                                    case 'status':
+                                      cell = <span className={part ? 'badge-warning' : 'badge-info'}>{part ? 'Part received' : 'Sent'}</span>
+                                      break
+                                    case 'files':
+                                      cell = (
+                                        <FilesCell
+                                          count={po._count?.attachments ?? 0}
+                                          onOpen={() =>
+                                            setFilesFor({
+                                              id: po.id,
+                                              number: po.poNumber,
+                                              kind: 'order',
+                                            })
+                                          }
+                                          what={`attached to ${po.poNumber}`}
+                                        />
+                                      )
+                                      break
+                                  }
+                                  return (
+                                    <td key={c.key} className={c.cellClass}>
+                                      {cell}
+                                    </td>
+                                  )
+                                })}
                                 <td className="whitespace-nowrap text-right">
                                   <div className="flex justify-end gap-1.5">
                                     <button
@@ -2030,7 +2083,7 @@ export default function GoodsReceiptPage() {
 
                               {expanded && lines.length > 0 && (
                                 <tr>
-                                  <td colSpan={12} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                                  <td colSpan={shownWaitCols.length + 2} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
                                     {/* Sized to the *visible* row, not the cell.
                                     This `td` spans a table that now scrolls sideways —
                                     its own box is however wide the table's columns add
@@ -2419,7 +2472,7 @@ export default function GoodsReceiptPage() {
                     job, not the window's. */}
                   {/* A size container, so "What arrived" can be exactly as
                     wide as the list on screen (100cqw). */}
-                  <ScrollableTable className="[container-type:inline-size]">
+                  <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={`[container-type:inline-size] ${EASY_SIDEWAYS_BAR}`}>
                     <table className="data-table min-w-full">
                       <thead>
                         <tr className="bg-secondary" ref={receiptHeadRow}>
@@ -2450,6 +2503,8 @@ export default function GoodsReceiptPage() {
                           const s = stage(grn.status)
                           const expanded = open === grn.id
                           const t = receiptTotals(grn)
+                          /** A check rejected something on it: "What arrived" shows what became of it. */
+                          const qcRejects = (grn.qc?.rejectedQty ?? 0) > 0
 
                           return (
                             <Fragment key={grn.id}>
@@ -2560,7 +2615,19 @@ export default function GoodsReceiptPage() {
                                               <th>Unit</th>
                                               <th className="text-right">Ordered</th>
                                               <th className="text-right">Received</th>
-                                              <th className="text-right">Rejected</th>
+                                              {/* Rejected at the gate, against rejected on the
+                                              check afterwards and what became of those since
+                                              (owner, 10 Dec 2026) — only on a receipt a check
+                                              rejected something on. */}
+                                              <th className="text-right">{qcRejects ? 'Rejected at gate' : 'Rejected'}</th>
+                                              {qcRejects && (
+                                                <>
+                                                  <th className="text-right">QC rejected</th>
+                                                  <th className="text-right">Used</th>
+                                                  <th className="text-right">Returned</th>
+                                                  <th className="text-right">Still held</th>
+                                                </>
+                                              )}
                                               <th className="text-right">Into stock</th>
                                               <th className="text-right">Rate</th>
                                               <th className="text-right">Amount</th>
@@ -2607,6 +2674,20 @@ export default function GoodsReceiptPage() {
                                                       none
                                                     )}
                                                   </td>
+                                                  {qcRejects &&
+                                                    (() => {
+                                                      const q = grn.qc?.lines?.find((x) => x.grnLineId === l.id)
+                                                      const fig = (v: number | undefined, cls = '') =>
+                                                        v && v > 0 ? <span className={cls}>{qty(v)}</span> : none
+                                                      return (
+                                                        <>
+                                                          <td className="text-right tabular-nums">{fig(q?.rejectedQty, 'text-red-500')}</td>
+                                                          <td className="text-right tabular-nums">{fig(q?.usedQty)}</td>
+                                                          <td className="text-right tabular-nums">{fig(q?.returnedQty)}</td>
+                                                          <td className="text-right tabular-nums">{fig(q?.heldQty, 'font-medium text-amber-600')}</td>
+                                                        </>
+                                                      )
+                                                    })()}
                                                   <td className="text-foreground text-right font-medium tabular-nums">
                                                     {qty(l.acceptedQty)}
                                                   </td>
@@ -2819,13 +2900,44 @@ function QcBadge({ grn, onCheck }: { grn: Receipt; onCheck: (grnId: string) => v
       </button>
     )
   }
+  /*
+   * Where the rejects are now, not only what the check said on the day (owner,
+   * 10 Dec 2026): "QC part rejected" while rejected goods are still held; once
+   * none is, what became of them. The numbers are on hover.
+   */
   const r = QC_RESULT[qc.result]
+  const used = qc.usedQty ?? 0
+  const returned = qc.returnedQty ?? 0
+  const held = qc.heldQty ?? qc.rejectedQty
+  let label = r?.label ?? 'QC done'
+  let cls = r?.cls ?? 'badge-neutral'
+  if (qc.rejectedQty > 0 && held <= 0) {
+    if (used > 0 && returned <= 0) {
+      // Not "passed": the check rejected them and a person used them anyway (owner, 10 Dec 2026).
+      label = 'QC rejects used'
+      cls = 'badge-neutral'
+    } else if (returned > 0 && used <= 0) {
+      label = 'QC rejects returned'
+      cls = 'badge-neutral'
+    } else {
+      label = 'QC rejects used & returned'
+      cls = 'badge-neutral'
+    }
+  }
+  const title =
+    qc.rejectedQty > 0
+      ? [
+          `${qty(qc.rejectedQty)} rejected on QC`,
+          used > 0 ? `${qty(used)} used after all` : '',
+          returned > 0 ? `${qty(returned)} returned to the supplier` : '',
+          held > 0 ? `${qty(held)} still held` : 'none still held',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : 'Everything passed QC'
   return (
-    <span
-      className={`${r?.cls ?? 'badge-neutral'} whitespace-nowrap`}
-      title={qc.rejectedQty > 0 ? `${qc.rejectedQty} rejected on QC` : 'Everything passed QC'}
-    >
-      {r?.label ?? 'QC done'}
+    <span className={`${cls} whitespace-nowrap`} title={title}>
+      {label}
     </span>
   )
 }

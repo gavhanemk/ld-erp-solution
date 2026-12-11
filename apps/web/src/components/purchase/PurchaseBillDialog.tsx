@@ -41,6 +41,7 @@ import { ExpenseHeadDialog } from '@/components/purchase/ExpenseHeadDialog'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { SuggestInput } from '@/components/ui/SuggestInput'
 import { StepInput } from '@/components/ui/StepInput'
+import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
 import { ExpenseTdsPanel, type TdsChoice } from '@/components/purchase/ExpenseTdsPanel'
 import { type HsnOption } from '@/components/purchase/TaxBreakdown'
@@ -300,6 +301,8 @@ interface Option extends Partial<ChargeMasterConfig>, ShadeFields {
   isMsme?: boolean
   /** The terms agreed with this supplier — what the due date is counted in. */
   creditDays?: number | null
+  /** The supplier's Payment Terms in Supplier Master ("30 days from bill") — what the bill starts on. */
+  paymentTerms?: string | null
   /** An item's category, nested as the master sends it — what marks an expense head. */
   category?: { id: string; name: string; parentId: string | null } | null
   /** A supplier's PAN — without one, the no-PAN TDS rate applies. */
@@ -433,11 +436,18 @@ const inr = (v: number) =>
   v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 /**
- * The payment terms a bill starts on: 45 days from the date on the supplier's
- * bill. The mill's own rule, for every supplier — the Terms box beside the
- * due date changes it for one bill.
+ * The days in a supplier's Payment Terms, for the due date (owner, 11 Dec
+ * 2026 — no fixed 45 any more; the terms come from Supplier Master). A number
+ * followed by "day(s)", or a term that is only a number: "30 days from bill"
+ * and "30" read 30, "50% advance, balance 30 days" reads 30 (never the 50),
+ * and "Advance" has no days — '' — so the due date is left for the clerk.
  */
-const DEFAULT_TERM_DAYS = 45
+export function daysInTerms(term: string): string {
+  const t = term.trim()
+  if (/^\d{1,3}$/.test(t)) return String(Number(t))
+  const m = /(\d{1,3})\s*-?\s*days?\b/i.exec(t)
+  return m ? String(Number(m[1])) : ''
+}
 
 /**
  * Today on this computer's calendar, as `yyyy-mm-dd`. Not `toISOString`,
@@ -557,7 +567,15 @@ export function PurchaseBillDialog({
   const [billDate, setBillDate] = useState(() => todayLocal())
   const [dueDate, setDueDate] = useState('')
   /** Payment terms in days, counted from the date on the supplier's bill. */
-  const [termDays, setTermDays] = useState(String(DEFAULT_TERM_DAYS))
+  /** The gap, in days, from their bill date to the due date — from the terms, or a due date typed by hand. */
+  const [termDays, setTermDays] = useState('')
+  /** The Payment Terms shown on the bill: the supplier's, from Supplier Master. */
+  const [paymentTerm, setPaymentTerm] = useState('')
+  /** The supplier whose terms were last put on this bill — so they are put on once, not on every render. */
+  const termsFor = useRef<string | null>(null)
+  /** "+ Add new terms": what was typed, while the small window is open. */
+  const [addingTerms, setAddingTerms] = useState<string | null>(null)
+  const [savingTerms, setSavingTerms] = useState(false)
   const [discountAmount, setDiscountAmount] = useState('')
   const [isReverseCharge, setIsReverseCharge] = useState(false)
   /*
@@ -628,7 +646,6 @@ export function PurchaseBillDialog({
    * clerk had just cleared.
    */
   const [filterPo, setFilterPo] = useState('')
-  const [filterChallan, setFilterChallan] = useState('')
   const [filterBill, setFilterBill] = useState('')
   const [filterGrn, setFilterGrn] = useState('')
   /*
@@ -672,8 +689,12 @@ export function PurchaseBillDialog({
         record?.supplierInvoiceDate?.slice(0, 10) ?? '',
         record?.dueDate?.slice(0, 10) ?? ''
       )
-      setTermDays(String(saved !== null && saved >= 0 ? saved : DEFAULT_TERM_DAYS))
+      setTermDays(saved !== null && saved >= 0 ? String(saved) : '')
     }
+    // A saved bill keeps its own due date: its supplier's terms are shown, not put on it again.
+    setPaymentTerm('')
+    termsFor.current = record?.supplierId ?? null
+    setAddingTerms(null)
     setDiscountAmount(num(record?.discountAmount) > 0 ? String(record?.discountAmount) : '')
     setIsReverseCharge(record?.isReverseCharge ?? false)
     setTdsSection(record?.tdsSection ?? '')
@@ -691,7 +712,6 @@ export function PurchaseBillDialog({
     setPayNow(Boolean(cash) && !record)
     setRateVarianceReason('')
     setFilterPo('')
-    setFilterChallan('')
     setFilterBill('')
     setFilterGrn('')
     setShowAllReceipts(false)
@@ -777,11 +797,8 @@ export function PurchaseBillDialog({
     if (!grns.length) return
 
     autoPulled.current = key
-    // One after another rather than all at once: each receipt has to be
-    // checked against the bill the one before it built.
-    void (async () => {
-      for (const id of initialGrnIds) await pullFromGrn(id)
-    })()
+    // Read together, then checked and added in order in one pass (pullReceipts).
+    void pullReceipts(initialGrnIds)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, record, initialGrnIds, grns])
 
@@ -1008,7 +1025,9 @@ export function PurchaseBillDialog({
     setLoadingReceipts(true)
     api
       .get<Paginated<GrnOption>>(
-        `/purchase/grn?limit=100${supplierId ? `&supplierId=${supplierId}` : ''}`
+        // unbilled=1: the server keeps only receipts with something left to bill,
+        // so older unbilled deliveries are not pushed out by billed ones.
+        `/purchase/grn?limit=100&unbilled=1${supplierId ? `&supplierId=${supplierId}` : ''}`
       )
       .then((r) => {
         if (cancelled) return
@@ -1040,14 +1059,11 @@ export function PurchaseBillDialog({
    */
   useEffect(() => {
     if (filterPo && !grns.some((g) => g.po?.id === filterPo)) setFilterPo('')
-    if (filterChallan && !grns.some((g) => (g.challanNo ?? '') === filterChallan)) {
-      setFilterChallan('')
-    }
     if (filterBill && !grns.some((g) => (g.supplierInvoiceNo ?? '') === filterBill)) {
       setFilterBill('')
     }
     if (filterGrn && !grns.some((g) => g.id === filterGrn)) setFilterGrn('')
-  }, [grns, filterPo, filterChallan, filterBill, filterGrn])
+  }, [grns, filterPo, filterBill, filterGrn])
 
   // Escape closes this window only — not the ones behind it.
   useEscape(onClose, open)
@@ -1144,10 +1160,11 @@ export function PurchaseBillDialog({
     : suppliers
 
   /*
-   * The payment due date: the date on the supplier's bill plus the terms
-   * (45 days unless changed). Only ever from their bill date — never from
-   * "ERP entry date", which is our date, not theirs. With no bill date there is no
-   * due date to work out, and the box is left for the clerk.
+   * The payment due date: the date on the supplier's bill plus the days in
+   * their Payment Terms (from Supplier Master; no fixed 45 since 11 Dec 2026).
+   * Only ever from their bill date — never from the day the bill is entered
+   * (billDate), which is our date, not theirs. With no bill date, or terms
+   * without days ("Advance"), the box is left for the clerk.
    *
    * Worked out when the bill date or the terms change, not on every render, so
    * a saved bill reopens on the due date it was saved with.
@@ -1155,23 +1172,70 @@ export function PurchaseBillDialog({
   const dueFor = (invoiceDate: string, days: string) =>
     invoiceDate && days.trim() !== '' ? addDays(invoiceDate, num(days)) : ''
 
-  /** Their bill date changed: the due date follows it, at the same terms. */
+  /** Their bill date changed: the due date follows it, at the same gap — or stays as typed when there is none. */
   const changeInvoiceDate = (date: string) => {
     setSupplierInvoiceDate(date)
-    setDueDate(dueFor(date, termDays))
+    if (termDays.trim() !== '') setDueDate(dueFor(date, termDays))
   }
 
-  /** The terms changed: the due date moves with them. */
-  const changeTermDays = (days: string) => {
+  /** The Payment Terms changed: the due date follows their days, or is cleared for the clerk when they have none. */
+  const changeTerm = (term: string) => {
+    setPaymentTerm(term)
+    const days = daysInTerms(term)
     setTermDays(days)
     if (supplierInvoiceDate) setDueDate(dueFor(supplierInvoiceDate, days))
   }
 
   /*
-   * A due date typed by hand — an extension agreed on the phone, say. The
-   * terms box follows it (19 Dec on a 4 Nov bill reads 45 days), so a later
-   * change to the bill date keeps the same agreed gap rather than dropping
-   * back to 45.
+   * The supplier's Payment Terms, put on the bill when the supplier is set —
+   * by its box, a ticked delivery, an order or a job-work receipt alike. Once
+   * per supplier: a saved bill opening keeps its own due date (only the terms
+   * are shown), and a supplier set again does not undo a due date typed since.
+   */
+  useEffect(() => {
+    if (!open) return
+    const s = suppliers.find((x) => x.id === supplierId)
+    if (!supplierId || !s) {
+      setPaymentTerm('')
+      if (!supplierId) termsFor.current = null
+      return
+    }
+    const term = s.paymentTerms?.trim() ?? ''
+    if (termsFor.current === supplierId) {
+      setPaymentTerm(term)
+      return
+    }
+    termsFor.current = supplierId
+    changeTerm(term)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, supplierId, suppliers])
+
+  /** "+ Add new terms": saved as the supplier's Payment Terms in Supplier Master, then put on this bill. */
+  const saveTerms = async (term: string) => {
+    if (!supplierId) return
+    setSavingTerms(true)
+    try {
+      const res = await api.patch<{ data: { paymentTerms: string } }>(
+        `/purchase/bills/supplier-terms/${supplierId}`,
+        { paymentTerms: term }
+      )
+      const saved = res.data.paymentTerms
+      setSuppliers((prev) => prev.map((x) => (x.id === supplierId ? { ...x, paymentTerms: saved } : x)))
+      changeTerm(saved)
+      setAddingTerms(null)
+    } catch (err) {
+      setAddingTerms(null)
+      setError(err instanceof ApiError ? err.message : 'Could not save the payment terms.')
+    } finally {
+      setSavingTerms(false)
+    }
+  }
+
+  /*
+   * A due date typed by hand — an extension agreed on the phone, say. The gap
+   * follows it (19 Dec on a 4 Nov bill is 45 days), so a later change to the
+   * bill date keeps the same agreed gap. The Payment Terms shown stay the
+   * supplier's.
    */
   const changeDueDate = (date: string) => {
     setDueDate(date)
@@ -1418,59 +1482,43 @@ export function PurchaseBillDialog({
    * empty the list.
    */
   const matchesPo = (g: GrnOption) => !filterPo || g.po?.id === filterPo
-  const matchesChallan = (g: GrnOption) => !filterChallan || (g.challanNo ?? '') === filterChallan
   const matchesBill = (g: GrnOption) => !filterBill || (g.supplierInvoiceNo ?? '') === filterBill
   const matchesGrn = (g: GrnOption) => !filterGrn || g.id === filterGrn
 
   const poChoices = useMemo(() => {
     const seen = new Map<string, string>()
     for (const g of receiptChoices) {
-      if (!g.po || !matchesChallan(g) || !matchesBill(g) || !matchesGrn(g)) continue
+      if (!g.po || !matchesBill(g) || !matchesGrn(g)) continue
       seen.set(g.po.id, g.po.poNumber)
     }
     return [...seen]
       .map(([id, poNumber]) => ({ id, poNumber }))
       .sort((a, b) => a.poNumber.localeCompare(b.poNumber))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [receiptChoices, filterChallan, filterBill, filterGrn])
-
-  const challanChoices = useMemo(() => {
-    const seen = new Set<string>()
-    for (const g of receiptChoices) {
-      // A receipt with no challan recorded has nothing to offer this box. It
-      // is still in the table below, wearing a dash, so it can be reached.
-      if (!g.challanNo || !matchesPo(g) || !matchesBill(g) || !matchesGrn(g)) continue
-      seen.add(g.challanNo)
-    }
-    return [...seen].sort((a, b) => a.localeCompare(b))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [receiptChoices, filterPo, filterBill, filterGrn])
+  }, [receiptChoices, filterBill, filterGrn])
 
   /** The supplier invoice numbers the gate caught, narrowed like the rest. */
   const billChoices = useMemo(() => {
     const seen = new Set<string>()
     for (const g of receiptChoices) {
-      if (!g.supplierInvoiceNo || !matchesPo(g) || !matchesChallan(g) || !matchesGrn(g)) continue
+      if (!g.supplierInvoiceNo || !matchesPo(g) || !matchesGrn(g)) continue
       seen.add(g.supplierInvoiceNo)
     }
     return [...seen].sort((a, b) => a.localeCompare(b))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [receiptChoices, filterPo, filterChallan, filterGrn])
+  }, [receiptChoices, filterPo, filterGrn])
 
   const grnChoices = useMemo(
-    () => receiptChoices.filter((g) => matchesPo(g) && matchesChallan(g) && matchesBill(g)),
+    () => receiptChoices.filter((g) => matchesPo(g) && matchesBill(g)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [receiptChoices, filterPo, filterChallan, filterBill]
+    [receiptChoices, filterPo, filterBill]
   )
 
   /** The rows the table actually shows — everything all four boxes allow. */
   const visibleReceipts = useMemo(
-    () =>
-      receiptChoices.filter(
-        (g) => matchesPo(g) && matchesChallan(g) && matchesBill(g) && matchesGrn(g)
-      ),
+    () => receiptChoices.filter((g) => matchesPo(g) && matchesBill(g) && matchesGrn(g)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [receiptChoices, filterPo, filterChallan, filterBill, filterGrn]
+    [receiptChoices, filterPo, filterBill, filterGrn]
   )
 
   /*
@@ -1540,82 +1588,85 @@ export function PurchaseBillDialog({
    * bill — that last one matters most: clearing a filter after ticking
    * something must not take what is on the bill off the screen.
    */
-  const anyReceiptFilter = Boolean(
-    supplierId || filterPo || filterChallan || filterBill || filterGrn
-  )
+  const anyReceiptFilter = Boolean(supplierId || filterPo || filterBill || filterGrn)
   const receiptsOpen = anyReceiptFilter || showAllReceipts || billedReceipts.length > 0
 
   /**
-   * Gathers several receipts one after the other, never at once.
-   *
-   * `pullFromGrn` reads and rewrites the same `linesRef`, so two of them in
-   * flight together would each build their new line list from the same stale
-   * one and the second would overwrite the first. The loop is the point.
+   * Gathers several receipts in one call to pullReceipts — read together,
+   * added in one pass. Those already on the bill are skipped, read from the
+   * ref rather than this render's `billedSet`, so none is asked for twice.
    */
   const pullMany = async (rows: GrnOption[]) => {
-    for (const g of rows) {
-      // Read fresh each turn, from the ref rather than the render's own
-      // `billedSet` — the receipt pulled a moment ago is on the bill but not
-      // yet in this render, and asking for it twice is refused as a
-      // duplicate with a message the clerk did nothing to deserve.
-      const on = new Set(linesRef.current.map((l) => l.grnNumber).filter(Boolean))
-      if (on.has(g.grnNumber)) continue
-      await pullFromGrn(g.id)
-    }
+    const on = new Set(linesRef.current.map((l) => l.grnNumber).filter(Boolean))
+    await pullReceipts(rows.filter((g) => !on.has(g.grnNumber)).map((g) => g.id))
   }
 
-  /**
-   * Picking a challan.
-   *
-   * The challan is the one number on the supplier's invoice that names a
-   * delivery, so choosing one is as close to "this is the delivery I am
-   * billing" as the clerk can get — and the receipts under it are ticked for
-   * them rather than left as a second step they can forget. The order narrows
-   * with it when the challan only ever came against one, which is the normal
-   * case.
-   */
-  const chooseChallan = (no: string) => {
-    setFilterChallan(no)
-    setFilterGrn('')
-    if (!no) return
-    const under = receiptChoices.filter((g) => (g.challanNo ?? '') === no)
-    const orders = new Set(under.map((g) => g.po?.id).filter(Boolean) as string[])
-    if (orders.size === 1) setFilterPo([...orders][0])
-    void pullMany(under)
+  /** Takes several deliveries off the bill in one update. */
+  const dropMany = (grnNumbers: string[]) => {
+    const gone = new Set(grnNumbers)
+    setLines((prev) => {
+      const kept = prev.filter((l) => !l.grnNumber || !gone.has(l.grnNumber))
+      const next = kept.length ? kept : [emptyLine()]
+      linesRef.current = next
+      return next
+    })
   }
 
-  /**
-   * Picking the supplier's own invoice number.
-   *
-   * The same move as the challan, from the other number printed on the same
-   * sheet. Whichever of the two the clerk reads first, they end up on the
-   * same deliveries.
+  /*
+   * Supplier Bill No and Receipt no. only filter (owner, 10 Dec 2026). They
+   * used to tick the receipts under them and fill PO No and the old challan
+   * box behind themselves, so "All receipts" took the receipt away but left
+   * those filters on, and receipts were ticked nobody had chosen. Now each box
+   * sets itself and nothing else, and only the checkboxes put a delivery on
+   * the bill. Each box's list is still narrowed by the others.
    */
+  // Choosing "All …" shows the whole list at once; it never folds it away again.
   const chooseBill = (no: string) => {
     setFilterBill(no)
-    setFilterGrn('')
-    if (!no) return
-    const under = receiptChoices.filter((g) => (g.supplierInvoiceNo ?? '') === no)
-    const orders = new Set(under.map((g) => g.po?.id).filter(Boolean) as string[])
-    if (orders.size === 1) setFilterPo([...orders][0])
-    const challans = new Set(under.map((g) => g.challanNo).filter(Boolean) as string[])
-    if (challans.size === 1) setFilterChallan([...challans][0])
-    void pullMany(under)
+    if (!no) setShowAllReceipts(true)
+  }
+  const chooseGrn = (id: string) => {
+    setFilterGrn(id)
+    if (!id) setShowAllReceipts(true)
   }
 
   /**
-   * Picking a receipt number, for whoever is working from our side of the
-   * paperwork. Its challan and its order fill themselves in behind it.
+   * Clear filters: PO No, Receipt no. and Supplier Bill No back to all, and
+   * the supplier too while nothing is ticked, then the whole list shown. With
+   * deliveries ticked the supplier stays — it is the bill's own supplier and
+   * the ticked deliveries are theirs (chooseSupplier refuses to change it).
    */
-  const chooseGrn = (id: string) => {
-    setFilterGrn(id)
-    if (!id) return
-    const g = receiptChoices.find((r) => r.id === id)
-    if (!g) return
-    if (g.po?.id) setFilterPo(g.po.id)
-    if (g.challanNo) setFilterChallan(g.challanNo)
-    if (g.supplierInvoiceNo) setFilterBill(g.supplierInvoiceNo)
-    void pullMany([g])
+  const clearFilters = () => {
+    setFilterPo('')
+    setFilterBill('')
+    setFilterGrn('')
+    if (billedReceipts.length === 0 && supplierId) chooseSupplier('')
+    setShowAllReceipts(true)
+  }
+
+  /*
+   * Select all, in the table's heading: ticks every delivery the filters
+   * leave on screen, or unticks them all when they are all ticked. Only a
+   * click does it — no filter ever ticks anything. One bill is one supplier's,
+   * so with deliveries of several suppliers on screen it says so instead.
+   */
+  const visibleOn = visibleReceipts.filter((g) => billedSet.has(g.grnNumber)).length
+  const allVisibleOn = visibleReceipts.length > 0 && visibleOn === visibleReceipts.length
+  const selectAll = () => {
+    if (pulling || visibleReceipts.length === 0) return
+    if (allVisibleOn) {
+      dropMany(visibleReceipts.map((g) => g.grnNumber))
+      return
+    }
+    const owners = new Set(visibleReceipts.map((g) => g.po?.supplier?.id).filter(Boolean))
+    if (owners.size > 1) {
+      setError(
+        `These ${visibleReceipts.length} deliveries are from ${owners.size} suppliers, and one bill is one supplier's. Pick the Supplier Name first, then Select all.`
+      )
+      return
+    }
+    setError(null)
+    void pullMany(visibleReceipts)
   }
 
   /**
@@ -1651,10 +1702,10 @@ export function PurchaseBillDialog({
     setSupplierId(id)
     // Everything below it was picked out of the other supplier's paperwork.
     setFilterPo('')
-    setFilterChallan('')
     setFilterBill('')
     setFilterGrn('')
-    setShowAllReceipts(false)
+    // "All suppliers" shows every waiting delivery rather than folding the list.
+    setShowAllReceipts(!id)
   }
 
   /**
@@ -1665,12 +1716,8 @@ export function PurchaseBillDialog({
    */
   const choosePo = (id: string) => {
     setFilterPo(id)
-    // Whatever was chosen below it may not belong to this order any more.
-    setFilterChallan((prev) =>
-      prev && receiptChoices.some((g) => g.po?.id === id && (g.challanNo ?? '') === prev)
-        ? prev
-        : ''
-    )
+    if (!id) setShowAllReceipts(true)
+    // Whatever was chosen beside it may not belong to this order any more.
     setFilterBill((prev) =>
       prev && receiptChoices.some((g) => g.po?.id === id && (g.supplierInvoiceNo ?? '') === prev)
         ? prev
@@ -1905,80 +1952,149 @@ export function PurchaseBillDialog({
    * bill is somebody's demand for money and it comes from one of them. And a
    * receipt already on this bill, which would double the quantity.
    */
-  const pullFromGrn = async (grnId: string) => {
-    if (!grnId) return
+  const pullFromGrn = (grnId: string) => pullReceipts([grnId])
+
+  /*
+   * Several receipts in one go (Select all, owner 10 Dec 2026). They used to
+   * be read one after another, each waiting for the last and redrawing the
+   * whole bill — 22 deliveries took the best part of a minute. Now every
+   * receipt is asked for at once, then all of them are checked and added in
+   * one pass, in the order given, against one running copy of the lines — so
+   * a receipt is still never added twice, nor one from another supplier.
+   */
+  const pullReceipts = async (grnIds: string[]) => {
+    const ids = grnIds.filter(Boolean)
+    if (!ids.length) return
     setPulling(true)
     setError(null)
+    const problems: string[] = []
     try {
-      const res = await api.get<{
-        success: boolean
-        data: {
-          grn: { grnNumber: string }
-          po: { id: string; poNumber: string; supplier: { id: string } }
-          lines: Array<{
-            grnLineId: string
-            item: { id: string; name: string }
-            receivedQty: number
-            acceptedQty: number
-            rejectedQty: number
-            rejectedNotedQty: number
-            billedQty: number
-            pendingQty: number
-            orderedRate: number
-            gstRate: number
-            pack: BillPack | null
-          }>
+      const results = await Promise.all(
+        ids.map((id) =>
+          api
+            .get<{
+              success: boolean
+              data: {
+                grn: { grnNumber: string }
+                po: { id: string; poNumber: string; supplier: { id: string } }
+                lines: Array<{
+                  grnLineId: string
+                  item: { id: string; name: string }
+                  receivedQty: number
+                  acceptedQty: number
+                  rejectedQty: number
+                  rejectedNotedQty: number
+                  billedQty: number
+                  pendingQty: number
+                  orderedRate: number
+                  gstRate: number
+                  pack: BillPack | null
+                }>
+              }
+            }>(`/purchase/bills/match/${id}`)
+            .then((res) => res.data)
+            .catch((err) => {
+              problems.push(err instanceof ApiError ? err.message : 'Could not read that goods receipt.')
+              return null
+            })
+        )
+      )
+
+      const lineSoFar = linesRef.current
+      let supplierSoFar = supplierIdRef.current
+      const pulledAll: BillLine[] = []
+      const orders: string[] = []
+
+      for (const d of results) {
+        if (!d) continue
+        const open = d.lines.filter((l) => l.pendingQty > 0)
+
+        if (!open.length) {
+          problems.push(
+            `Everything on ${d.grn.grnNumber} has already been billed. Pick another receipt, or add the lines by hand.`
+          )
+          continue
         }
-      }>(`/purchase/bills/match/${grnId}`)
 
-      const d = res.data
-      const open = d.lines.filter((l) => l.pendingQty > 0)
+        const existing = [...lineSoFar, ...pulledAll].filter((l) => l.grnLineId)
 
-      if (!open.length) {
-        setError(
-          `Everything on ${d.grn.grnNumber} has already been billed. Pick another receipt, or add the lines by hand.`
+        if (existing.length && supplierSoFar && supplierSoFar !== d.po.supplier.id) {
+          problems.push(
+            `${d.grn.grnNumber} is from a different supplier. One bill is one supplier's demand for money — start a separate bill for it.`
+          )
+          continue
+        }
+
+        const already = new Set(existing.map((l) => l.grnLineId))
+        const fresh = open.filter((l) => !already.has(l.grnLineId))
+
+        if (!fresh.length) {
+          problems.push(`${d.grn.grnNumber} is already on this bill.`)
+          continue
+        }
+
+        supplierSoFar = d.po.supplier.id
+        poNumbers.current.set(d.po.id, d.po.poNumber)
+        orders.push(d.po.id)
+        pulledAll.push(...pulledLinesOf(d, fresh))
+      }
+
+      if (pulledAll.length) {
+        supplierIdRef.current = supplierSoFar
+        setSupplierId(supplierSoFar)
+
+        /*
+         * The order link only survives while the bill is about one order.
+         *
+         * Once receipts from two orders are on it the header cannot honestly
+         * name one, and naming the first would make the bill look like it
+         * settles an order it only half touches. The lines still carry their
+         * receipt, and the receipt still carries its order, so nothing is lost
+         * — it is only the shortcut at the top that goes.
+         */
+        setPoId((prev) =>
+          orders.reduce((p, id) => (!p || p === id ? id : ''), prev as string)
         )
-        return
+
+        /*
+         * Blank rows typed before the first pull are dropped, and only then.
+         * A new bill opens with one empty line and keeping it would leave a row
+         * with no item on a bill somebody is about to save.
+         */
+        setLines((prev) => {
+          const keep = prev.filter((l) => l.grnLineId || l.itemId)
+          const next = [...keep, ...pulledAll]
+          linesRef.current = next
+          return next
+        })
       }
+      if (problems.length) setError(problems.join(' '))
+    } finally {
+      setPulling(false)
+    }
+  }
 
-      const existing = linesRef.current.filter((l) => l.grnLineId)
-
-      if (existing.length && supplierIdRef.current && supplierIdRef.current !== d.po.supplier.id) {
-        setError(
-          `${d.grn.grnNumber} is from a different supplier. One bill is one supplier's demand for money — start a separate bill for it.`
-        )
-        return
-      }
-
-      const already = new Set(existing.map((l) => l.grnLineId))
-      const fresh = open.filter((l) => !already.has(l.grnLineId))
-
-      if (!fresh.length) {
-        setError(`${d.grn.grnNumber} is already on this bill.`)
-        return
-      }
-
-      supplierIdRef.current = d.po.supplier.id
-      setSupplierId(d.po.supplier.id)
-
-      /*
-       * The order link only survives while the bill is about one order.
-       *
-       * Once receipts from two orders are on it the header cannot honestly
-       * name one, and naming the first would make the bill look like it
-       * settles an order it only half touches. The lines still carry their
-       * receipt, and the receipt still carries its order, so nothing is lost
-       * — it is only the shortcut at the top that goes.
-       */
-      poNumbers.current.set(d.po.id, d.po.poNumber)
-      setPoId((prev) => (!prev || prev === d.po.id ? d.po.id : ''))
-
-      const pulled = fresh.map((l) => {
-        // Received in boxes of 20: billed in boxes when what is left divides
-        // (40 pcs: 2 boxes at ₹99), else in pieces at the piece rate (₹4.95).
-        const f = l.pack?.factor ?? 1
-        const whole = !!l.pack && Math.abs(l.pendingQty / f - Math.round(l.pendingQty / f)) < 1e-9
-        return {
+  /** A receipt's unbilled lines as bill lines. */
+  const pulledLinesOf = (
+    d: { grn: { grnNumber: string } },
+    fresh: Array<{
+      grnLineId: string
+      item: { id: string; name: string }
+      acceptedQty: number
+      rejectedQty: number
+      rejectedNotedQty: number
+      pendingQty: number
+      orderedRate: number
+      gstRate: number
+      pack: BillPack | null
+    }>
+  ): BillLine[] =>
+    fresh.map((l) => {
+      // Received in boxes of 20: billed in boxes when what is left divides
+      // (40 pcs: 2 boxes at ₹99), else in pieces at the piece rate (₹4.95).
+      const f = l.pack?.factor ?? 1
+      const whole = !!l.pack && Math.abs(l.pendingQty / f - Math.round(l.pendingQty / f)) < 1e-9
+      return {
         itemId: l.item.id,
         grnLineId: l.grnLineId,
         description: '',
@@ -1997,25 +2113,7 @@ export function PurchaseBillDialog({
         orderedRate: l.orderedRate,
         grnNumber: d.grn.grnNumber,
       }
-      })
-
-      /*
-       * Blank rows typed before the first pull are dropped, and only then.
-       * A new bill opens with one empty line and keeping it would leave a row
-       * with no item on a bill somebody is about to save.
-       */
-      setLines((prev) => {
-        const keep = prev.filter((l) => l.grnLineId || l.itemId)
-        const next = [...keep, ...pulled]
-        linesRef.current = next
-        return next
-      })
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not read that goods receipt.')
-    } finally {
-      setPulling(false)
-    }
-  }
+    })
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -2453,6 +2551,31 @@ export function PurchaseBillDialog({
           />
         )}
 
+        {/* "+ Add new terms" (owner, 11 Dec 2026): over the bill, which stays open behind it. */}
+        {addingTerms !== null && (
+          <ReasonDialog
+            title="Add Payment Terms"
+            description={
+              <>
+                Saved as <span className="text-foreground font-medium">{supplier?.name ?? 'this supplier'}</span>
+                &apos;s Payment Terms in Supplier Master and used on this bill.
+                {supplier?.paymentTerms?.trim() ? (
+                  <span className="mt-1 block">
+                    Replaces “{supplier.paymentTerms.trim()}”.
+                  </span>
+                ) : null}
+              </>
+            }
+            confirmLabel="Save terms"
+            placeholder="e.g. 30 days from bill"
+            minLength={1}
+            initialReason={addingTerms}
+            busy={savingTerms}
+            onConfirm={(term) => void saveTerms(term)}
+            onCancel={() => setAddingTerms(null)}
+          />
+        )}
+
         {/* The bill as it will print, before anything is saved. An expense
             bill and a cash expense print on the purchase bill's own sheet. */}
         <PreviewConfirmDialog
@@ -2563,10 +2686,28 @@ export function PurchaseBillDialog({
                   </p>
                 ) : (
                   <>
-                    <p className="text-muted-foreground mb-2 text-[11px] leading-snug">
-                      One bill can settle several deliveries — tick every one it covers. Each box
-                      below narrows the others.
-                    </p>
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                      <p className="text-muted-foreground text-[11px] leading-snug">
+                        One bill can settle several deliveries — tick every one it covers. The
+                        boxes below only filter the list; they never tick anything.
+                      </p>
+                      {/* Clear filters (owner, 10 Dec 2026): all four boxes back to all — the
+                        supplier only while nothing is ticked — and the full list shown. */}
+                      <button
+                        type="button"
+                        className="btn-secondary h-7 shrink-0 gap-1 px-2.5 text-xs"
+                        onClick={clearFilters}
+                        disabled={pulling}
+                        title={
+                          billedReceipts.length > 0 && supplierId
+                            ? 'Clears PO No, Receipt no. and Supplier Bill No. The supplier stays while deliveries are ticked.'
+                            : 'Clears Supplier Name, PO No, Receipt no. and Supplier Bill No, and shows every delivery waiting to be billed.'
+                        }
+                      >
+                        <X size={13} aria-hidden />
+                        Clear filters
+                      </button>
+                    </div>
 
                     {/* ── The ways in ──────────────────────────────────────
                       The clerk is holding the supplier's invoice. It carries
@@ -2580,10 +2721,10 @@ export function PurchaseBillDialog({
                       only a filter: it is the bill's own supplier, the same
                       field as the one in Bill Details below, and answering it
                       here is answering it there. */}
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
                       <label className="block">
                         <span className="form-label">
-                          Supplier<span className="ml-0.5 text-red-400">*</span>
+                          Supplier Name<span className="ml-0.5 text-red-400">*</span>
                         </span>
                         <SmartSelect
                           className="form-input h-8 text-xs"
@@ -2600,7 +2741,7 @@ export function PurchaseBillDialog({
                         </SmartSelect>
                       </label>
                       <label className="block">
-                        <span className="form-label">PO no.</span>
+                        <span className="form-label">PO No</span>
                         <SmartSelect
                           className="form-input h-8 text-xs"
                           value={filterPo}
@@ -2615,24 +2756,27 @@ export function PurchaseBillDialog({
                           ))}
                         </SmartSelect>
                       </label>
+                      {/* Receipt no. beside PO No, the challan box gone (owner, 10 Dec 2026): the
+                        receipt list shows each delivery's challan number anyway. */}
                       <label className="block">
-                        <span className="form-label">Challan no. (theirs)</span>
+                        <span className="form-label">Receipt no. (ours)</span>
                         <SmartSelect
                           className="form-input h-8 text-xs"
-                          value={filterChallan}
-                          onChange={(e) => chooseChallan(e.target.value)}
+                          value={filterGrn}
+                          onChange={(e) => chooseGrn(e.target.value)}
                           disabled={pulling}
                         >
-                          <option value="">All challans</option>
-                          {challanChoices.map((c) => (
-                            <option key={c} value={c}>
-                              {c}
+                          <option value="">All receipts</option>
+                          {grnChoices.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {g.grnNumber}
+                              {g.challanNo ? ` · ${g.challanNo}` : ''}
                             </option>
                           ))}
                         </SmartSelect>
                       </label>
                       <label className="block">
-                        <span className="form-label">Supplier bill no.</span>
+                        <span className="form-label">Supplier Bill No</span>
                         <SmartSelect
                           className="form-input h-8 text-xs"
                           value={filterBill}
@@ -2654,23 +2798,6 @@ export function PurchaseBillDialog({
                           ))}
                         </SmartSelect>
                       </label>
-                      <label className="block">
-                        <span className="form-label">Receipt no. (ours)</span>
-                        <SmartSelect
-                          className="form-input h-8 text-xs"
-                          value={filterGrn}
-                          onChange={(e) => chooseGrn(e.target.value)}
-                          disabled={pulling}
-                        >
-                          <option value="">All receipts</option>
-                          {grnChoices.map((g) => (
-                            <option key={g.id} value={g.id}>
-                              {g.grnNumber}
-                              {g.challanNo ? ` · ${g.challanNo}` : ''}
-                            </option>
-                          ))}
-                        </SmartSelect>
-                      </label>
                     </div>
 
                     {/* Folded until one of the boxes above is answered.
@@ -2688,7 +2815,7 @@ export function PurchaseBillDialog({
                           {receiptChoices.length === 1
                             ? '1 delivery is waiting to be billed.'
                             : `${receiptChoices.length} deliveries are waiting to be billed.`}{' '}
-                          Name the supplier above, or the challan on the invoice in your hand.
+                          Pick the supplier, PO No or receipt above to find the one on the invoice in your hand.
                         </span>
                         <button
                           type="button"
@@ -2712,13 +2839,53 @@ export function PurchaseBillDialog({
                           with a heading over it. The money is named an
                           estimate because that is what it is: the supplier's
                           own invoice is what gets booked. */}
-                        <div className="border-border bg-card mt-2 max-h-60 overflow-auto rounded-lg border">
+                        {/* The counts, so the list can be trusted: what the filters show, and
+                          what is ticked — including any ticked delivery a filter now hides. */}
+                        <p className="text-muted-foreground mt-2 text-[11px] tabular-nums">
+                          Showing {visibleReceipts.length} of {receiptChoices.length}{' '}
+                          {receiptChoices.length === 1 ? 'delivery' : 'deliveries'} ·{' '}
+                          <span className={billedReceipts.length ? 'text-foreground font-medium' : ''}>
+                            {billedReceipts.length} ticked
+                          </span>
+                          {billedReceipts.length > visibleOn && (
+                            <span className="warn-text font-medium">
+                              {' '}
+                              ({billedReceipts.length - visibleOn} hidden by the filters — still on
+                              the bill)
+                            </span>
+                          )}
+                        </p>
+                        <div className="border-border bg-card mt-1 max-h-60 overflow-auto rounded-lg border">
                           <table className="w-full min-w-[760px] border-collapse text-xs">
                             <thead className="sticky top-0 z-10">
                               <tr className="bg-secondary">
+                                {/* Select all, before PO No (owner, 10 Dec 2026): ticks
+                                  every delivery on screen, or unticks them all. */}
+                                <th className="bg-secondary border-border text-muted-foreground w-14 border-b px-2 py-1.5 text-left text-[10px] font-semibold uppercase tracking-wider">
+                                  <label
+                                    className="flex cursor-pointer items-center gap-1"
+                                    title={
+                                      allVisibleOn
+                                        ? 'Untick every delivery shown'
+                                        : 'Tick every delivery shown'
+                                    }
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      className="accent-primary size-3.5"
+                                      checked={allVisibleOn}
+                                      ref={(el) => {
+                                        if (el) el.indeterminate = visibleOn > 0 && !allVisibleOn
+                                      }}
+                                      disabled={pulling || visibleReceipts.length === 0}
+                                      onChange={selectAll}
+                                      aria-label="Select all deliveries shown"
+                                    />
+                                    All
+                                  </label>
+                                </th>
                                 {[
-                                  ['', 'w-8', 'left'],
-                                  ['PO no.', 'w-24', 'left'],
+                                  ['PO No', 'w-24', 'left'],
                                   ['Challan', 'w-28', 'left'],
                                   ['Receipt', 'w-24', 'left'],
                                   ['Supplier bill', 'w-28', 'left'],
@@ -2744,7 +2911,7 @@ export function PurchaseBillDialog({
                                     colSpan={8}
                                     className="text-muted-foreground px-2 py-6 text-center text-xs"
                                   >
-                                    Nothing matches those filters. Clear one to widen the list.
+                                    Nothing matches those filters. Change one, or press Clear filters.
                                   </td>
                                 </tr>
                               ) : (
@@ -2836,7 +3003,7 @@ export function PurchaseBillDialog({
                                           qualifies, rather than in a column of
                                           its own that is empty on most rows. */}
                                         {part && (
-                                          <span className="block text-[10px] text-amber-500">
+                                          <span className="block text-[10px] warn-text">
                                             part billed
                                           </span>
                                         )}
@@ -2865,8 +3032,8 @@ export function PurchaseBillDialog({
                           billedReceipts.length > 0 && (
                             <>
                               <Info size={11} className="shrink-0 opacity-70" />
-                              Quantities and rates came from the gate — change them only where their
-                              invoice differs.
+                              Quantities come from the receipt and are locked; change a rate only where
+                              their invoice differs.
                             </>
                           )
                         )}
@@ -2876,9 +3043,10 @@ export function PurchaseBillDialog({
                         a subset of what is owed is how a delivery goes unbilled
                         for a quarter. */}
                       {receiptTotal > grns.length && (
-                        <p className="flex items-start gap-1.5 text-amber-500">
-                          <TriangleAlert size={11} className="mt-px shrink-0" />
-                          Showing the {grns.length} most recent receipts of {receiptTotal}
+                        // warn-text: a darker amber on the light theme, readable on white (owner, 10 Dec 2026).
+                        <p className="warn-text flex items-start gap-1.5 font-medium">
+                          <TriangleAlert size={12} className="mt-px shrink-0" />
+                          Showing the {grns.length} most recent unbilled receipts of {receiptTotal}
                           {supplierId ? ' for this supplier' : ''}. Pick the supplier first, or
                           start the bill from the delivery on the goods receipt screen.
                         </p>
@@ -2905,12 +3073,12 @@ export function PurchaseBillDialog({
                   // Six on an expense bill, whose form is held narrower: eight
                   // left the date boxes too tight for their own calendar icon.
                   // Location and reverse charge then share the second row.
-                  expenseMode ? 'xl:grid-cols-6' : 'xl:grid-cols-8'
+                  expenseMode ? 'xl:grid-cols-6' : 'xl:grid-cols-7'
                 }`}
               >
                 <div className="col-span-full md:col-span-2">
                   <label className="form-label" htmlFor="bill-supplier">
-                    Supplier<span className="ml-0.5 text-red-400">*</span>
+                    Supplier Name<span className="ml-0.5 text-red-400">*</span>
                   </label>
                   <SmartSelect
                     id="bill-supplier"
@@ -2926,7 +3094,7 @@ export function PurchaseBillDialog({
                     ))}
                   </SmartSelect>
                   {expenseMode && suppliers.length > 0 && supplierChoices.length === 0 && (
-                    <p className="mt-1 text-xs text-amber-500">
+                    <p className="mt-1 text-xs warn-text">
                       No service suppliers yet. Add one in Masters → Suppliers with category
                       Service, Transport or Other.
                     </p>
@@ -2956,8 +3124,7 @@ export function PurchaseBillDialog({
                 columns wide on a big screen: bill numbers like
                 "BPF/INV/2210" were cut off once the Terms box joined the row. */}
                   <label className="form-label" htmlFor="bill-supplier-no">
-                    Bill no.<span className="ml-0.5 text-red-400">*</span>{' '}
-                    <span className="text-muted-foreground">(theirs)</span>
+                    Supplier Bill No<span className="ml-0.5 text-red-400">*</span>
                   </label>
                   <SuggestInput
                     id="bill-supplier-no"
@@ -2995,41 +3162,37 @@ export function PurchaseBillDialog({
                   )}
                 </div>
 
-                {/* Our date: the day the bill is entered in the ERP, today
-                  unless changed. Was "Booked on", which people mixed up with
-                  the supplier's own bill date beside it. */}
-                <div>
-                  <label className="form-label" htmlFor="bill-date">
-                    ERP entry date
-                  </label>
-                  <input
-                    id="bill-date"
-                    type="date"
-                    className="form-input"
-                    title="The day this bill is entered in the ERP — not the date on the supplier's bill"
-                    value={billDate}
-                    onChange={(e) => setBillDate(e.target.value)}
-                  />
-                </div>
-
-                {/* The payment terms, in days from their bill date — 45 to
-                  start with. Changing it moves the due date beside it. */}
+                {/* No "ERP entry date" box (owner, 10 Dec 2026): the day the bill is
+                  entered is taken by itself — today for a new bill, the day it
+                  was first booked for one being corrected (billDate). */}
+                {/* Payment Terms (owner, 11 Dec 2026): the supplier's own, from Supplier Master —
+                  one term per supplier — and "+ Add new terms" saves a new one back there
+                  without leaving the bill. Their days set the due date beside it. */}
                 <div>
                   <label className="form-label" htmlFor="bill-terms">
-                    Terms (days)
+                    Payment Terms
                   </label>
-                  <StepInput
+                  <SmartSelect
                     id="bill-terms"
-                    className="form-input text-right"
-                    placeholder={String(DEFAULT_TERM_DAYS)}
-                    value={termDays}
-                    onValueChange={changeTermDays}
-                  />
+                    className="form-input"
+                    value={paymentTerm}
+                    onChange={(e) => changeTerm(e.target.value)}
+                    onCreate={supplierId ? (typed) => setAddingTerms(typed) : undefined}
+                    createNoun="payment terms"
+                    disabled={!supplierId}
+                  >
+                    <option value="">
+                      {!supplierId ? 'Pick the supplier first' : supplier?.paymentTerms?.trim() ? 'None' : 'No terms saved'}
+                    </option>
+                    {supplier?.paymentTerms?.trim() && (
+                      <option value={supplier.paymentTerms.trim()}>{supplier.paymentTerms.trim()}</option>
+                    )}
+                  </SmartSelect>
                 </div>
 
                 <div>
                   <label className="form-label" htmlFor="bill-due">
-                    Payment due
+                    Due date
                   </label>
                   <input
                     id="bill-due"
@@ -3123,8 +3286,8 @@ export function PurchaseBillDialog({
             {rateDrift.length > 0 && (
               <div className="space-y-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
                 <div className="flex items-start gap-2">
-                  <TriangleAlert size={15} className="mt-0.5 shrink-0 text-amber-400" />
-                  <p className="text-sm text-amber-300">
+                  <TriangleAlert size={15} className="mt-0.5 shrink-0 warn-text" />
+                  <p className="text-sm warn-text">
                     {rateDrift.length === 1
                       ? 'One line is billed at a different rate than the order agreed.'
                       : `${rateDrift.length} lines are billed at a different rate than the order agreed.`}{' '}
@@ -3153,7 +3316,7 @@ export function PurchaseBillDialog({
                       )}
                       <p className="text-muted-foreground mt-0.5 text-xs">
                         Order ₹{inr(ordered)} · billed ₹{inr(billed)} ·{' '}
-                        <span className={higher ? 'text-amber-400' : 'text-emerald-400'}>
+                        <span className={higher ? 'warn-text' : 'text-emerald-400'}>
                           {higher ? '+' : ''}
                           {inr(diff)} each, {higher ? '+' : ''}
                           {inr(totalDiff)} on this line
@@ -3166,7 +3329,7 @@ export function PurchaseBillDialog({
                           onClick={() => setLine(index, { rateAction: 'ACCEPT' })}
                           className={`rounded-md border px-2.5 py-1.5 text-xs transition ${
                             l.rateAction === 'ACCEPT'
-                              ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                              ? 'border-amber-500/60 bg-amber-500/15 warn-text'
                               : 'border-border text-muted-foreground hover:text-foreground'
                           }`}
                         >
@@ -3335,7 +3498,7 @@ export function PurchaseBillDialog({
                                   it, rather than left for whoever reconciles
                                   the payment to notice on their own. */}
                                 {Boolean(line.rejectedQty) && (
-                                  <p className="mt-0.5 text-[10px] text-amber-500">
+                                  <p className="mt-0.5 text-[10px] warn-text">
                                     {line.rejectedQty} rejected — raise a debit note for it
                                   </p>
                                 )}
@@ -3349,6 +3512,16 @@ export function PurchaseBillDialog({
                            Not 0.001, which moved it by a thousandth of a piece; and not 1,
                            which would refuse 1500.5 metres of fabric outright. It steps
                            by one while still accepting a decimal that is typed. */}
+                            {line.grnLineId ? (
+                              // Locked (owner, 10 Dec 2026): billed as it arrived on the receipt.
+                              <input
+                                disabled
+                                className="form-input bg-secondary/60 text-muted-foreground h-8 cursor-not-allowed text-right tabular-nums"
+                                value={String(line.qty)}
+                                aria-label={`Line ${i + 1} quantity`}
+                                title="From the receipt — the quantity cannot be changed here"
+                              />
+                            ) : (
                             <StepInput
                               decimals
                               className="form-input h-8 text-right"
@@ -3357,6 +3530,7 @@ export function PurchaseBillDialog({
                               aria-label={`Line ${i + 1} quantity`}
                               aria-invalid={!!lineQtyProblem(line)}
                             />
+                            )}
                             {unitPicker(line, i)}
                             <QtyProblem className="text-right" text={lineQtyProblem(line)} />
                           </td>
@@ -3512,7 +3686,7 @@ export function PurchaseBillDialog({
                               </p>
                             )}
                             {Boolean(line.rejectedQty) && (
-                              <p className="mt-0.5 text-[10px] text-amber-500">
+                              <p className="mt-0.5 text-[10px] warn-text">
                                 {line.rejectedQty} rejected — raise a debit note for it
                               </p>
                             )}
@@ -3525,6 +3699,16 @@ export function PurchaseBillDialog({
                       <div className="mt-2 grid grid-cols-2 gap-2">
                         <div className="space-y-1">
                           <label className={fieldLabel}>Qty</label>
+                          {line.grnLineId ? (
+                            // Locked (owner, 10 Dec 2026): billed as it arrived on the receipt.
+                            <input
+                              disabled
+                              className="form-input bg-secondary/60 text-muted-foreground h-9 w-full cursor-not-allowed text-right tabular-nums"
+                              value={String(line.qty)}
+                              aria-label={`Line ${i + 1} quantity`}
+                              title="From the receipt — the quantity cannot be changed here"
+                            />
+                          ) : (
                           <StepInput
                             decimals
                             className="form-input h-9 w-full text-right"
@@ -3533,6 +3717,7 @@ export function PurchaseBillDialog({
                             aria-label={`Line ${i + 1} quantity`}
                             aria-invalid={!!lineQtyProblem(line)}
                           />
+                          )}
                           {unitPicker(line, i)}
                           <QtyProblem className="text-right" text={lineQtyProblem(line)} />
                         </div>
@@ -3781,7 +3966,7 @@ export function PurchaseBillDialog({
                     extra={
                       <>
                         {isReverseCharge && totals.tax > 0 && (
-                          <p className="text-xs text-amber-400">
+                          <p className="text-xs warn-text">
                             Reverse charge: the ₹{inr(totals.tax)} of GST is ours to pay, not part of what
                             the supplier is paid.
                           </p>

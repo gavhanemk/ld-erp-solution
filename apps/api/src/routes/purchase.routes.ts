@@ -10,6 +10,7 @@ import { prisma } from '@ld-erp/database'
 import { fitsPlaces, placesMessage, priceDocument, qtyPlaces, type ChargeGstMode, type GstSplit, type TaxByRate } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
 import { billedByPoLine, receivedByPoLine, syncOrderFromReceipts } from '../services/purchaseOrderSync.service'
+import { rememberVehicle, vehicleKeyOf } from '../services/supplierVehicles.service'
 import { purchaseOrderHistory } from '../services/purchaseHistory.service'
 import {
   cancelOwnShortageNote,
@@ -85,7 +86,7 @@ import {
   type BillChargeInput,
   type BillLineInput,
 } from '../schemas/bill.schemas'
-import { createPaymentSchema } from '../schemas/payment.schemas'
+import { bulkPaymentSchema, createPaymentSchema } from '../schemas/payment.schemas'
 import { autoStickers, packDefaults, repackGrnStickers, stickersNote, trimGrnStickers, withdrawStickers } from '../services/stickers.service'
 import {
   assertRollsUnused,
@@ -3513,9 +3514,46 @@ router.get('/grn', requirePermission(MODULE, 'view'), async (req, res) => {
     ]
   }
 
+  /*
+   * `unbilled=1`: only receipts with something still to bill — the list Book
+   * a Supplier Bill picks from (owner, 10 Dec 2026). Paging all receipts and
+   * dropping the billed ones on the screen lost every older unbilled delivery
+   * past the hundredth. "Still to bill" is a sum over bill lines, which a
+   * where clause cannot say, so a light first read picks the ids with
+   * billingStateOf — the same sum each row shows — and the page is read in full.
+   */
+  const unbilled = req.query.unbilled === '1' || req.query.unbilled === 'true'
+  if (unbilled && !status) where.status = { not: 'CANCELLED' }
+  const orderBy: Prisma.GRNOrderByWithRelationInput[] = [{ grnDate: 'desc' }, { createdAt: 'desc' }]
+  let pageWhere: Prisma.GRNWhereInput = where
+  let skip = (page - 1) * limit
+  let unbilledTotal: number | null = null
+  if (unbilled) {
+    const light = await prisma.gRN.findMany({
+      where,
+      select: {
+        id: true,
+        lines: {
+          select: {
+            acceptedQty: true,
+            receivedQty: true,
+            unitRate: true,
+            uomFactor: true,
+            billLines: grnInclude.lines.include.billLines,
+          },
+        },
+      },
+      orderBy,
+    })
+    const ids = light.filter((g) => billingStateOf(g).pendingQty > 0).map((g) => g.id)
+    unbilledTotal = ids.length
+    pageWhere = { id: { in: ids.slice(skip, skip + limit) } }
+    skip = 0
+  }
+
   const [rows, total] = await Promise.all([
     prisma.gRN.findMany({
-      where,
+      where: pageWhere,
       include: {
         ...grnInclude,
         // For the QC badge and action on each row — the list only needs to
@@ -3524,11 +3562,11 @@ router.get('/grn', requirePermission(MODULE, 'view'), async (req, res) => {
           select: { id: true, result: true, inspectionDate: true, checklistData: true },
         },
       },
-      orderBy: [{ grnDate: 'desc' }, { createdAt: 'desc' }],
-      skip: (page - 1) * limit,
+      orderBy,
+      skip,
       take: limit,
     }),
-    prisma.gRN.count({ where }),
+    unbilledTotal ?? prisma.gRN.count({ where }),
   ])
 
   res.json({
@@ -3980,6 +4018,9 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
       0
     )
     prepared.forEach((p, i) => (p.batchNumber = lots[i]))
+
+    // The vehicle it came on, kept for this supplier and offered next time (owner, 10 Dec 2026).
+    await rememberVehicle(tx, po.supplierId, data.vehicleNo, req.user?.id ?? null)
 
     /*
      * The address this delivery's own paperwork is checked against.
@@ -4462,6 +4503,11 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       if ((old.batchNumber ?? null) !== p.batchNumber) {
         await tx.stockPackage.updateMany({ where: { grnLineId: old.id, status: { not: 'VOID' } }, data: { lotNo: p.batchNumber } })
       }
+    }
+
+    // A vehicle number corrected to another vehicle: that one is kept for the supplier too.
+    if (data.vehicleNo && vehicleKeyOf(data.vehicleNo) !== vehicleKeyOf(before.vehicleNo ?? '')) {
+      await rememberVehicle(tx, po.supplierId, data.vehicleNo, req.user?.id ?? null)
     }
 
     await tx.gRN.update({
@@ -6861,6 +6907,57 @@ router.get('/bills/:id/print', requirePermission(MODULE, 'view'), async (req, re
   })
 })
 
+/**
+ * "+ Add new terms" on Book a Supplier Bill (owner, 11 Dec 2026): the term
+ * typed on the bill becomes that supplier's Payment Terms in Supplier Master,
+ * for this bill and the next. Under the Purchase Bills screen's permission —
+ * whoever books bills may set the terms they are billed on — and it changes
+ * only that one field (Credit Days and the rest of the supplier stay as they
+ * are). One term per supplier: a new one replaces the old.
+ */
+router.patch(
+  '/bills/supplier-terms/:supplierId',
+  requirePermission(MODULE, 'create'),
+  async (req: AuthRequest, res) => {
+    const { paymentTerms } = z
+      .object({
+        paymentTerms: z
+          .string({ required_error: 'Type the payment terms' })
+          .trim()
+          .min(1, 'Type the payment terms')
+          .max(200, 'Keep the terms to 200 characters'),
+      })
+      .parse(req.body)
+
+    const before = await prisma.supplier.findUnique({
+      where: { id: req.params.supplierId },
+      select: { id: true, name: true, paymentTerms: true },
+    })
+    if (!before) throw new AppError('Supplier not found', 404, 'NOT_FOUND')
+
+    const after = await prisma.supplier.update({
+      where: { id: before.id },
+      data: { paymentTerms },
+      select: { id: true, name: true, paymentTerms: true },
+    })
+
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'UPDATE',
+      entityType: 'Supplier',
+      entityId: after.id,
+      before,
+      after,
+    })
+
+    res.json({
+      success: true,
+      data: after,
+      message: `${after.name}'s payment terms are now “${paymentTerms}”.`,
+    })
+  }
+)
+
 // ── Supplier payments ───────────────────────────────────────────────────────
 //
 // What finally settles a bill. Until this existed a bill could be raised and
@@ -6893,6 +6990,9 @@ const billTrailSelect = {
               id: true,
               grnNumber: true,
               grnDate: true,
+              // The order a receipt was against: a bill made from receipts
+              // reaches its PO through them (Book Payment's PO No filter).
+              po: { select: { id: true, poNumber: true } },
               attachments: {
                 select: {
                   id: true,
@@ -7002,10 +7102,11 @@ async function syncBillFromPayments(tx: Prisma.TransactionClient, billId: string
           ? 'PARTIAL'
           : 'UNPAID'
 
+  // No `include`: every caller only needs the figures written, and re-reading
+  // the whole bill per payment made a Book Payment batch of many bills slow.
   return tx.purchaseInvoice.update({
     where: { id: billId },
     data: { paidAmount, balanceAmount, status },
-    include: billInclude,
   })
 }
 
@@ -7119,6 +7220,73 @@ router.get('/payments/:id', requirePermission(MODULE, 'view'), async (req, res) 
 })
 
 /**
+ * The payment voucher of a saved payment, to view and print from Payments made
+ * (owner, 10 Dec 2026) — the payload SupplierPaymentDocument was drawn for: the
+ * letterhead and template, the payment with the supplier's address, the bill,
+ * and what was owed on it just before this payment (the bill's settleable
+ * amount less the payments recorded before this one).
+ */
+router.get('/payments/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
+  const payment = await prisma.supplierPayment.findUnique({
+    where: { id: req.params.id },
+    include: {
+      supplier: {
+        select: { name: true, code: true, address: true, city: true, state: true, pincode: true, gstin: true, phone: true },
+      },
+      warehouse: { select: { name: true } },
+      bankAccount: { select: { accountName: true, bankName: true, accountNumber: true } },
+      reversedBy: { select: { name: true } },
+      createdBy: { select: { name: true } },
+      invoice: {
+        select: {
+          id: true,
+          billNumber: true,
+          supplierInvoiceNo: true,
+          supplierInvoiceDate: true,
+          billDate: true,
+          totalAmount: true,
+          tdsAmount: true,
+          noteAdjustment: true,
+        },
+      },
+    },
+  })
+  if (!payment) throw new AppError('Payment not found', 404, 'NOT_FOUND')
+
+  let invoice = null
+  if (payment.invoice) {
+    const earlier = await prisma.supplierPayment.aggregate({
+      where: {
+        invoiceId: payment.invoice.id,
+        status: 'POSTED',
+        id: { not: payment.id },
+        createdAt: { lt: payment.createdAt },
+      },
+      _sum: { amount: true, tdsAmount: true },
+    })
+    const settleable =
+      Number(payment.invoice.totalAmount) - Number(payment.invoice.tdsAmount) - Number(payment.invoice.noteAdjustment)
+    const { noteAdjustment: _n, id: _id, ...facts } = payment.invoice
+    invoice = {
+      ...facts,
+      balanceBefore: round2(
+        Math.max(0, settleable - Number(earlier._sum.amount ?? 0) - Number(earlier._sum.tdsAmount ?? 0))
+      ),
+    }
+  }
+
+  const header = await getPrintHeader('SPAY')
+  res.json({
+    success: true,
+    data: {
+      ...header,
+      amountInWords: amountInWords(Number(payment.amount)),
+      payment: { ...payment, invoice },
+    },
+  })
+})
+
+/**
  * Records one payment against a bill, inside the caller's transaction. Shared
  * by the payment screen and the cash expense, which pays as it books.
  */
@@ -7127,6 +7295,10 @@ async function recordPayment(
   data: z.infer<typeof createPaymentSchema>,
   userId: string
 ) {
+  // Held before anything is read: a second payment of the same bill — a Pay
+  // while a Book Payment batch holding it is still saving — waits here and
+  // then sees the first, instead of both passing the "what is owed" check.
+  await lockRow(tx, 'purchaseBill', data.billId)
   const bill = await tx.purchaseInvoice.findUnique({
     where: { id: data.billId },
     select: {
@@ -7296,6 +7468,74 @@ router.post('/payments', requirePermission(MODULE, 'create'), async (req: AuthRe
     success: true,
     data: payment,
     message: `${payment.paymentNumber} recorded against ${payment.invoice?.billNumber}.`,
+  })
+})
+
+/**
+ * Book Payment (owner, 10 Dec 2026): several bills of one supplier paid in
+ * one go, with the payment details given once.
+ *
+ * Each bill still gets a payment of its own, through the same recordPayment
+ * as the Pay button — so every bill's balance, history, reversal and accounts
+ * entry work exactly as before. All of them are saved in one transaction: if
+ * one bill is refused (paid elsewhere a moment ago, more than is owed), none
+ * is saved and the message names that bill.
+ */
+router.post('/payments/bulk', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const { bills, ...details } = bulkPaymentSchema.parse(req.body)
+  // One moment for the whole run, so every payment in it carries the same date.
+  const shared = { ...details, paymentDate: details.paymentDate ?? new Date() }
+
+  const payments = await prisma.$transaction(
+    async (tx) => {
+      // Every bill held up front, always in the same order, so two batches
+      // sharing bills queue instead of locking each other out.
+      for (const id of [...new Set(bills.map((b) => b.billId))].sort()) {
+        await lockRow(tx, 'purchaseBill', id)
+      }
+      const owners = await tx.purchaseInvoice.findMany({
+        where: { id: { in: bills.map((b) => b.billId) } },
+        select: { supplierId: true },
+        distinct: ['supplierId'],
+      })
+      if (owners.length > 1) {
+        throw new AppError(
+          `These bills are from ${owners.length} suppliers. One payment run is one supplier's — pay them separately.`,
+          400,
+          'MIXED_SUPPLIERS'
+        )
+      }
+      // One at a time, in the order sent: each takes the next number and
+      // posts its own accounts entry.
+      const made = []
+      for (const b of bills) {
+        made.push(
+          await recordPayment(tx, { ...shared, billId: b.billId, amount: b.amount, tdsAmount: 0 }, req.user!.id)
+        )
+      }
+      return made
+    },
+    { timeout: 60_000, maxWait: 10_000 }
+  )
+
+  for (const payment of payments) {
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'CREATE',
+      entityType: 'SupplierPayment',
+      entityId: payment.id,
+      after: payment,
+    })
+  }
+
+  const total = payments.reduce((s, p) => s + Number(p.amount), 0)
+  res.status(201).json({
+    success: true,
+    data: payments,
+    message:
+      payments.length === 1
+        ? `${payments[0].paymentNumber} recorded against ${payments[0].invoice?.billNumber}.`
+        : `${payments.length} payments recorded: ${payments.map((p) => p.paymentNumber).join(', ')} — ₹${total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`,
   })
 })
 
@@ -7479,6 +7719,91 @@ router.post(
     })
 
     res.status(201).json({ success: true, data: attachment })
+  }
+)
+
+/**
+ * Book Payment's proof (owner, 10 Dec 2026): one bank advice for a run that
+ * paid several bills. The file goes up once, onto the run's first payment, and
+ * this copies every file of that payment onto the others — a copy each, as a
+ * supplier's PI is carried onto its order, so removing it from one payment
+ * never pulls it from another. After the payments, never inside their save: a
+ * storage hiccup must not undo money already recorded, so whatever did not
+ * copy is named in the reply for the form to say.
+ */
+router.post(
+  '/payments/:id/attachments/copy',
+  requirePermission(MODULE, 'create'),
+  async (req: AuthRequest, res) => {
+    const { paymentIds } = z
+      .object({ paymentIds: z.array(z.string().min(1)).min(1).max(100) })
+      .parse(req.body)
+
+    const source = await prisma.supplierPayment.findUnique({
+      where: { id: req.params.id },
+      select: {
+        id: true,
+        supplierId: true,
+        attachments: { orderBy: { createdAt: 'asc' }, take: MAX_FILES_PER_DOCUMENT },
+      },
+    })
+    if (!source) throw new AppError('Payment not found', 404, 'NOT_FOUND')
+    const ids = [...new Set(paymentIds)]
+    if (ids.includes(source.id)) {
+      throw new AppError('A payment already has its own files', 400, 'SAME_PAYMENT')
+    }
+    const targets = await prisma.supplierPayment.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, paymentNumber: true, supplierId: true, _count: { select: { attachments: true } } },
+    })
+    if (targets.length !== ids.length) throw new AppError('Payment not found', 404, 'NOT_FOUND')
+    if (targets.some((t) => t.supplierId !== source.supplierId)) {
+      throw new AppError('Those payments are to another supplier', 400, 'MIXED_SUPPLIERS')
+    }
+
+    let copied = 0
+    const fileFailures: Array<{ payment: string; name: string; why: string }> = []
+    for (const t of targets) {
+      let room = MAX_FILES_PER_DOCUMENT - t._count.attachments
+      for (const f of source.attachments) {
+        if (room <= 0) {
+          fileFailures.push({ payment: t.paymentNumber, name: f.fileName, why: `already has ${MAX_FILES_PER_DOCUMENT} files` })
+          continue
+        }
+        try {
+          const path = storagePathFor('supplier-payments', t.id, f.fileName)
+          await copyObject(f.storagePath, path)
+          const attachment = await prisma.supplierPaymentAttachment.create({
+            data: {
+              paymentId: t.id,
+              fileName: f.fileName,
+              storagePath: path,
+              mimeType: f.mimeType,
+              sizeBytes: f.sizeBytes,
+              uploadedById: req.user!.id,
+            },
+            include: attachmentInclude,
+          })
+          await writeAuditLog(req, {
+            module: MODULE,
+            action: 'CREATE',
+            entityType: 'SupplierPaymentAttachment',
+            entityId: attachment.id,
+            after: attachment,
+          })
+          copied++
+          room--
+        } catch (err) {
+          fileFailures.push({
+            payment: t.paymentNumber,
+            name: f.fileName,
+            why: err instanceof Error ? err.message : 'no reason given',
+          })
+        }
+      }
+    }
+
+    res.json({ success: true, data: { copied }, fileFailures })
   }
 )
 

@@ -223,18 +223,38 @@ export async function qcByGrnLine(
   return out
 }
 
-/** The short form the receipt list carries: enough for a badge and an action. */
+/**
+ * The short form the receipt list carries: enough for a badge and an action.
+ *
+ * With what became of the rejected goods since (owner, 10 Dec 2026): how
+ * much was taken into use after all, sent back, and is still held, on the
+ * whole and line by line. The check's own result is what it was on the day;
+ * these say where the rejects are now, so the list does not keep calling a
+ * receipt "part rejected" once every reject has been used.
+ */
 export function qcSummaryOf(
   rows: Array<{ id: string; result: string; inspectionDate: Date; checklistData: unknown }>
 ) {
   const live = rows.find((r) => isLiveQc(r.checklistData))
   if (!live) return null
   const d = readQc(live.checklistData)!
+  const lines = d.lines.map((l) => ({
+    grnLineId: l.grnLineId,
+    rejectedQty: r3(l.rejectedQty),
+    usedQty: r3(l.usedQty ?? 0),
+    returnedQty: r3(l.returnedQty ?? 0),
+    heldQty: Math.max(0, heldOf(l)),
+  }))
+  const sum = (k: 'rejectedQty' | 'usedQty' | 'returnedQty' | 'heldQty') => r3(lines.reduce((s, l) => s + l[k], 0))
   return {
     id: live.id,
     result: live.result,
     inspectionDate: live.inspectionDate,
-    rejectedQty: d.lines.reduce((s, l) => s + l.rejectedQty, 0),
+    rejectedQty: sum('rejectedQty'),
+    usedQty: sum('usedQty'),
+    returnedQty: sum('returnedQty'),
+    heldQty: sum('heldQty'),
+    lines,
   }
 }
 
