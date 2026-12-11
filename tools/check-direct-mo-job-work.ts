@@ -92,26 +92,31 @@ async function main() {
     })
     return Number(_sum.inQty ?? 0) - Number(_sum.outQty ?? 0)
   }
+  // Every run stands on its own: the same checks, whatever earlier runs left.
+  // Ours: counted up by an approved adjustment only when short — one check either way.
   const ownBefore = await onHand(ours.id, 'OWNED', null)
   if (ownBefore < 10) {
     const count = await call('POST', '/inventory/adjustments', { warehouseId: fabricStore.id, reason: 'ZZTEST stock for the direct MO checks', lines: [{ itemId: ours.id, countedQty: ownBefore + 50, unitRate: 100 }] })
     if (count.body?.data?.id) await call('POST', `/inventory/adjustments/${count.body.data.id}/approve`, {})
   }
-  // Their fabric: received from C the way the screen does it — packed, QC'd, approved.
+  const ownNow = await onHand(ours.id, 'OWNED', null)
+  check(`our ${ours.name} is in the store for the issues below (${ownNow} on hand)`, ownNow >= 10, { ownBefore, ownNow })
+  // Theirs: this run's own receipt from C, the way the screen does it — packed, QC'd,
+  // approved — so the issue below never leans on an earlier run's stock.
   const roll = (await prisma.uOM.findFirst({ where: { name: { startsWith: 'Roll' } }, select: { id: true } })) ?? (await prisma.uOM.findFirstOrThrow({ select: { id: true } }))
-  if ((await onHand(theirs.id, 'CUSTOMER_OWNED', C.id)) < 10) {
-    const grn = await call('POST', '/inventory/customer-grn', {
-      customerId: C.id,
-      warehouseId: fabricStore.id,
-      challanNumber: `ZZ-DMO-${stamp}`,
-      action: 'SUBMIT',
-      lines: [{ itemId: theirs.id, challanQty: 20, receivedQty: 20, packUomId: roll.id, rolls: [{ meters: 10 }, { meters: 10 }] }],
-    })
-    const qc = grn.body?.data?.id
-      ? await call('POST', `/inventory/customer-grn/${grn.body.data.id}/inspect`, { lines: grn.body.data.lines.map((l: any) => ({ lineId: l.id, rejectedQty: 0 })), inspectionNotes: 'ZZTEST', approve: true })
-      : grn
-    check(`${C.name}'s fabric received into stock (customer material in)`, okay(qc) && qc.body?.data?.status === 'POSTED', [qc.status, qc.body?.message])
-  }
+  const theirsBefore = await onHand(theirs.id, 'CUSTOMER_OWNED', C.id)
+  const grn = await call('POST', '/inventory/customer-grn', {
+    customerId: C.id,
+    warehouseId: fabricStore.id,
+    challanNumber: `ZZ-DMO-${stamp}`,
+    action: 'SUBMIT',
+    lines: [{ itemId: theirs.id, challanQty: 4, receivedQty: 4, packUomId: roll.id, rolls: [{ meters: 2 }, { meters: 2 }] }],
+  })
+  const qc = grn.body?.data?.id
+    ? await call('POST', `/inventory/customer-grn/${grn.body.data.id}/inspect`, { lines: grn.body.data.lines.map((l: any) => ({ lineId: l.id, rejectedQty: 0 })), inspectionNotes: 'ZZTEST', approve: true })
+    : grn
+  const theirsNow = await onHand(theirs.id, 'CUSTOMER_OWNED', C.id)
+  check(`4 of ${C.name}'s fabric received into stock this run (customer material in)`, okay(qc) && qc.body?.data?.status === 'POSTED' && theirsNow === theirsBefore + 4, [qc.status, qc.body?.message, theirsBefore, theirsNow])
 
   const requisition = (moId: string, itemId: string, owner: string | null) =>
     call('POST', '/inventory/requisitions', {
