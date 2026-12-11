@@ -22,6 +22,11 @@
  *
  * Exit codes: 0 every migration applied; 1 one or more missing (each named);
  * 2 the check could not be made (no DATABASE_URL, no connection, no table).
+ *
+ * Emergency override: MIGRATION_CHECK=off on the service skips the check with
+ * a loud warning and exits 0 — for a database outage during an urgent fix
+ * only, and removed right after that deploy (docs/05). Any other value, or
+ * none, checks.
  */
 import { existsSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -48,7 +53,28 @@ function schemaOf(url: string): string {
   return schema
 }
 
+/** Said when MIGRATION_CHECK=off: the one way past the check, and why it is dangerous. */
+const SKIPPED = [
+  '',
+  '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!',
+  '!!  MIGRATION CHECK SKIPPED: MIGRATION_CHECK=off is set on this service.',
+  '!!',
+  '!!  This build was NOT checked against the database. If this code needs a',
+  "!!  migration the live database does not have, every screen that uses it",
+  '!!  fails as soon as it deploys, as on 11 Dec 2026.',
+  '!!',
+  '!!  For a database outage during an urgent fix ONLY. Remove MIGRATION_CHECK',
+  '!!  from the Render environment right after this deploy.',
+  '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!',
+  '',
+].join('\n')
+
 async function main(): Promise<number> {
+  // Before anything touches the database: the override is for when it cannot be reached.
+  if ((process.env.MIGRATION_CHECK ?? '').trim() === 'off') {
+    console.error(SKIPPED)
+    return 0
+  }
   const url = process.env.DATABASE_URL
   if (!url) {
     console.error('Migration check: DATABASE_URL is not set, so it cannot be checked. Stopping the build.')

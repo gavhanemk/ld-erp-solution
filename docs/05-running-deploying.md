@@ -204,6 +204,10 @@ only: Vercel still deploys the web app from the same merge. Render applies a
 `render.yaml` change on push only while the Blueprint's **Auto Sync** is on
 (its default).
 
+**Emergency override: the Render environment variable `MIGRATION_CHECK=off`
+skips the check (with a loud warning in the build log). It is for a database
+outage during an urgent fix only, and must be removed right after that deploy.**
+
 After it is live, point the website at it:
 
 ```bash

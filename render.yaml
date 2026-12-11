@@ -49,6 +49,10 @@ services:
     # is never deployed: Render keeps the version that is running. Apply the
     # migration (with APPROVED FOR LIVE), then redeploy. It only reads, and
     # prints migration names, never the database address.
+    # Emergency override: MIGRATION_CHECK=off, set in the dashboard, skips it
+    # with a loud warning — for a database outage during an urgent fix only,
+    # removed right after that deploy (docs/05). It is deliberately not listed
+    # under envVars below: normally it is not set at all.
     buildCommand: >-
       NODE_ENV=development npx --yes pnpm@9 install --no-frozen-lockfile &&
       npx --yes pnpm@9 --filter @ld-erp/database generate &&
