@@ -254,6 +254,11 @@ const supplierFields = z.object({
   pincode,
   isMsme: z.boolean().optional(),
   msmeNumber: z.string().max(30).optional().nullable(),
+  /** Micro or small decides the MSME payment cap (15 days, or 45 with a written agreement). */
+  msmeCategory: z.enum(['MICRO', 'SMALL', 'MEDIUM']).optional().nullable(),
+  msmeWrittenAgreement: z.boolean().optional(),
+  /** An outside unit we pay for a process: offered on job work orders and challans. */
+  isJobWorker: z.boolean().optional(),
   isGroupCompany: z.boolean().optional(),
   // The section their bills are usually deducted under. Null clears it.
   tdsSectionId: z.string().min(1).optional().nullable(),
@@ -614,6 +619,10 @@ export const createWarehouseSchema = z.object({
       })
       .optional()
   ),
+  /** The job worker a JOB_WORK store stands for: goods sent to them go here, and only here. */
+  jobWorkerId: z.string().min(1).optional().nullable(),
+  /** From our factory, for the e-way bill exemption. Blank counts as more than 50 km. */
+  distanceKm: z.number().min(0, 'A distance cannot be negative').max(5000, 'That distance looks like a typo').optional().nullable(),
 })
 export const updateWarehouseSchema = createWarehouseSchema.partial()
 
@@ -669,8 +678,52 @@ export const createOperationSchema = z.object({
   defaultExecution: z.enum(['IN_HOUSE', 'OUTSOURCED']).default('IN_HOUSE'),
   instructions: optionalText,
   isActive,
+  // ── Job work defaults: what a new job work order for this process starts with ──
+  /** The same item back one step on, or something else made from it by a yield. */
+  jobWorkMode: z.enum(['SAME_ITEM', 'CONVERTS']).optional(),
+  defaultRateBasis: z.enum(['PER_PIECE', 'PER_DOZEN', 'PER_METRE', 'PER_KG', 'LUMP_SUM']).optional(),
+  /** Blank: the "Default process loss norm %" setting. */
+  defaultLossNormPct: z.number().min(0, 'A loss norm cannot be below 0%').max(100, 'A loss norm cannot be above 100%').optional().nullable(),
+  inspectionRequired: z.boolean().optional(),
+  /** What the inspector checks, one short line each. */
+  inspectionChecks: z.array(z.string().trim().min(1).max(60)).max(20, 'Keep the checklist to 20 checks').optional(),
+  /** SAC on the job worker's bill; blank means 9988. */
+  jobWorkSac: z.string().trim().regex(/^\d{4,8}$/, 'A SAC code is 4 to 8 digits').optional().nullable(),
+  /** The expense head this process's job worker bills go to; blank means "Job Work Charges". */
+  jobWorkExpenseItemId: z.string().min(1).optional().nullable(),
 })
 export const updateOperationSchema = createOperationSchema.partial()
+
+/**
+ * A line of the job work rate card (docs/15): what a process pays, for any
+ * job worker or one, for any goods or one style or category, from a date.
+ * A new order takes the most specific line in force (services/jobWork/rates.ts).
+ */
+const jobWorkRateFields = z.object({
+  operationId: z.string().min(1, 'Pick the process'),
+  /** Blank: any job worker. */
+  jobWorkerId: z.string().min(1).optional().nullable(),
+  styleId: z.string().min(1).optional().nullable(),
+  itemCategoryId: z.string().min(1).optional().nullable(),
+  basis: z.enum(['PER_PIECE', 'PER_DOZEN', 'PER_METRE', 'PER_KG', 'LUMP_SUM'], { errorMap: () => ({ message: 'Say how the rate is counted' }) }),
+  rate: z.number({ invalid_type_error: 'The rate has to be a number' }).positive('A rate is more than zero').max(999_999, 'That rate looks like a typo'),
+  lossNormPct: z.number().min(0, 'A loss norm cannot be below 0%').max(100, 'A loss norm cannot be above 100%').optional().nullable(),
+  turnaroundDays: z.number().int().min(0).max(365, 'Turnaround is at most 365 days').optional().nullable(),
+  effectiveFrom: z.coerce.date({ errorMap: () => ({ message: 'Say from when the rate applies' }) }),
+  effectiveTo: z.coerce.date().optional().nullable(),
+  isActive,
+})
+type RateLine = Partial<z.infer<typeof jobWorkRateFields>>
+const checkRateLine = (l: RateLine, ctx: z.RefinementCtx) => {
+  if (l.styleId && l.itemCategoryId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['itemCategoryId'], message: 'A rate is for one style or one category, not both. Leave one blank.' })
+  }
+  if (l.effectiveFrom && l.effectiveTo && l.effectiveTo < l.effectiveFrom) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['effectiveTo'], message: 'It cannot end before it starts.' })
+  }
+}
+export const createJobWorkRateSchema = jobWorkRateFields.superRefine(checkRateLine)
+export const updateJobWorkRateSchema = jobWorkRateFields.partial().superRefine(checkRateLine)
 
 export const createMachineSchema = z.object({
   machineNo: code,
