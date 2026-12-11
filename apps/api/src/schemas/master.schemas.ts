@@ -1203,8 +1203,12 @@ export const createChargeTypeSchema = z.object({
    * How a purchase order or bill starts this charge's GST, unless the row is
    * changed there: an HSN / SAC code, a rate typed by hand, or not
    * applicable — see PurchaseOrderCharge.gstMode, which every row starts at.
+   *
+   * The form hides it unless the charge is used on purchases, and a hidden box
+   * is sent as null: that starts it at "a % I set" (and drops any usual SAC)
+   * rather than refusing the save (11 Dec 2026). Blank while shown is refused.
    */
-  defaultGstMode: z.enum(['HSN', 'MANUAL', 'NONE', 'INHERIT']).default('MANUAL'),
+  defaultGstMode: z.preprocess((v) => (v === null ? undefined : v), z.enum(['HSN', 'MANUAL', 'NONE', 'INHERIT']).default('MANUAL')),
   /*
    * The HSN / SAC code a purchase row starts with when defaultGstMode is HSN.
    * Checked against the master in the route's beforeSave, where the two
