@@ -343,7 +343,7 @@
   }
 
   .data-table > thead > tr > th {
-    @apply text-left text-xs font-semibold text-muted-foreground uppercase tracking-wider py-3 px-4;
+    @apply text-left text-xs font-semibold text-muted-foreground uppercase tracking-wider py-3 px-3;
   }
 
   /* A heading that asks to sit right, or in the middle, does — over its figures.
@@ -369,8 +369,45 @@
     background: var(--hover-overlay);
   }
 
+  /* 12px a side, not 16: in the ledger grid the lines do the separating, and
+     the commonest lists (Goods Receipt's) fit a laptop instead of hiding
+     their last column (11 Dec 2026). */
   .data-table > tbody > tr > td {
-    @apply py-3 px-4 text-foreground;
+    @apply py-3 px-3 text-foreground;
+  }
+
+  /* ── Ledger grid (owner, 11 Dec 2026: "structured, elegant, like a
+     professional ERP" — chosen as SAB-like over plain row lines) ──────────
+
+     Every list in the ERP: a line between every column and under every row,
+     alternate rows lightly shaded so the eye keeps its row across a wide
+     list, and figures in even-width digits so a column of amounts lines up.
+     The sticky header band is below, with the scroll boxes.
+
+     Lines sit on the cells, not on the row, so they hold in either border
+     model. `:where()` keeps all of it at nought specificity: a cell or row
+     that dresses itself (a highlighted row, a deliberate border) still
+     wins, and the row under the pointer still lights up over the shading. */
+  :where(.data-table) > thead > tr > th,
+  :where(.data-table) > tbody > tr > td,
+  :where(.data-table) > tfoot > tr > td {
+    border-right: 1px solid hsl(var(--border) / 0.75);
+    font-variant-numeric: tabular-nums;
+  }
+
+  :where(.data-table) > tbody > tr > td {
+    border-bottom: 1px solid hsl(var(--border) / 0.6);
+  }
+
+  :where(.data-table) > thead > tr > th:last-child,
+  :where(.data-table) > tbody > tr > td:last-child,
+  :where(.data-table) > tfoot > tr > td:last-child {
+    border-right: 0;
+  }
+
+  /* A row that opens to detail is not counted as a stripe of its own. */
+  :where(.data-table > tbody > tr:nth-child(even):not(:has(> td[colspan]))) {
+    background-color: hsl(var(--secondary) / 0.55);
   }
 
   /* Totals at the foot of a table of figures — the books' trial balance,
