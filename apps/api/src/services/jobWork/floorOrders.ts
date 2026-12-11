@@ -4,7 +4,11 @@ import type { Prisma } from '@prisma/client'
  * The Production Floor's own job work orders: one MO step at one outside
  * unit, made when pieces first go to it. Job Work Out's orders (made from a
  * store, docs/15) share the table but have no step, and sometimes no MO, so
- * every floor screen and report that lists orders asks for these only.
+ * the floor's screens and functions ask for these only.
+ *
+ * Reports do not: ITC-04 and the Job Work Material report list store job work
+ * (from its challans) and the floor's (from its transfers and returns) side by
+ * side; their floor part just skips an order with no MO step (hasMoAndStep).
  */
 export const FLOOR_ORDERS = { source: 'FLOOR' } as const satisfies Prisma.JobWorkOrderWhereInput
 

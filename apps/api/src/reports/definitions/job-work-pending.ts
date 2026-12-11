@@ -3,7 +3,7 @@ import type { Panel, ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
 import { dateRangeFilters, istDayEnd, istDayStart, periodLabel, round2, shadeColumns, shadeOf } from './shared'
 import { daysBetween, pctOf, rupees } from './inventory-shared'
-import { FLOOR_ORDERS, hasMoAndStep, stepIdsOf } from '../../services/jobWork/floorOrders'
+import { hasMoAndStep, stepIdsOf } from '../../services/jobWork/floorOrders'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -183,9 +183,11 @@ export const jobWorkPending: ReportDefinition = {
     })
 
     // ── Production's outside stages, read as Production Floor's By stage tab reads them ──
+    // Store job work is listed from its challans above. These rows are the MO
+    // stages at outside units: an order with no MO step has none and is skipped.
     const orders = (
       await tx.jobWorkOrder.findMany({
-      where: { ...FLOOR_ORDERS, ...(params.jobWorkerId ? { vendorId: params.jobWorkerId } : {}) },
+      where: params.jobWorkerId ? { vendorId: params.jobWorkerId } : {},
       select: {
         stepId: true,
         vendorId: true,

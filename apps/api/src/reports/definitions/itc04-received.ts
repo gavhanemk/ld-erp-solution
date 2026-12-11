@@ -2,7 +2,7 @@ import type { ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
 import { itemLabel } from './shared'
 import { party, periodFilter, periodOf, uqcOf } from './itc04-shared'
-import { FLOOR_ORDERS, hasMoAndStep } from '../../services/jobWork/floorOrders'
+import { hasMoAndStep } from '../../services/jobWork/floorOrders'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -123,9 +123,11 @@ export const itc04Received: ReportDefinition = {
       select: { jobWorkOrderId: true },
       distinct: ['jobWorkOrderId'],
     })
+    // The orders whose pieces came back on the floor. Store job work is read from
+    // its challans above; an order with no MO step has no floor returns to read.
     const orders = (touched.length
       ? await tx.jobWorkOrder.findMany({
-          where: { ...FLOOR_ORDERS, id: { in: touched.map((t) => t.jobWorkOrderId!) } },
+          where: { id: { in: touched.map((t) => t.jobWorkOrderId!) } },
           select: {
             step: { select: { name: true } },
             vendor: { select: { name: true, gstin: true, state: true, stateCode: true } },
