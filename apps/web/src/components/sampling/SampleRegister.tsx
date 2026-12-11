@@ -41,6 +41,7 @@ import {
   stateBadge,
 } from './samplingFlow'
 import type { SampleRequest, Lookups } from './types'
+import { sampleLookups } from './sampleLookups'
 import { SAMPLE_STATE_LABEL, STYLE_STAGE_LABEL } from '@ld-erp/shared'
 
 /** The register's views, by the names the API takes: one per Sample Requests tab. */
@@ -118,7 +119,7 @@ function Register({ view }: { view: RegisterView }) {
   // finds the list as it was left.
   const [initial] = useState(() => registerParams(params.toString()))
   const [data, setData] = useState<Paginated<SampleRequest> | null>(null),
-    [lookups, setLookups] = useState<Lookups | null>(null)
+    [lookups, setLookups] = useState<Lookups | null>(() => sampleLookups.held())
   const [q, setQ] = useState(initial.q),
     [search, setSearch] = useState(initial.q),
     [page, setPage] = useState(initial.page),
@@ -201,11 +202,11 @@ function Register({ view }: { view: RegisterView }) {
   useEffect(() => {
     void load()
   }, [load])
-  // For the New sample request and Edit details windows.
+  // For the New sample request and Edit details windows; the same lists a sample opens with.
   useEffect(() => {
-    api
-      .get<{ data: Lookups }>('/sampling/lookups')
-      .then((r) => setLookups(r.data))
+    sampleLookups
+      .get()
+      .then(setLookups)
       .catch((e) => setError(apiErrorMessage(e)))
   }, [])
   const open = (r: SampleRequest) => {

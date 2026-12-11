@@ -9,6 +9,7 @@ import { SampleWorkspace } from '@/components/sampling/SampleWorkspace'
 import { SAMPLE_RETURN_KEY } from '@/components/sampling/SampleRegister'
 import { backTarget, parseStep } from '@/components/sampling/samplingFlow'
 import { mergeItems } from '@/components/sampling/specRules'
+import { sampleLookups } from '@/components/sampling/sampleLookups'
 import type { Lookups, SampleRequest } from '@/components/sampling/types'
 
 /**
@@ -32,21 +33,21 @@ function SamplePage() {
   const search = useSearchParams()
   const number = decodeURIComponent(ref)
   const [request, setRequest] = useState<SampleRequest | null>(null),
-    [lookups, setLookups] = useState<Lookups | null>(null),
+    // The lists already held open the sample at once; fresh ones follow when these are old.
+    [lookups, setLookups] = useState<Lookups | null>(() => sampleLookups.held()),
     [error, setError] = useState('')
   useEffect(() => {
     let live = true
     setError('')
-    Promise.all([
-      api.get<{ data: SampleRequest }>(`/sampling/${encodeURIComponent(number)}`),
-      api.get<{ data: Lookups }>('/sampling/lookups'),
-    ])
-      .then(([r, l]) => {
-        if (!live) return
-        setRequest(r.data)
-        setLookups(l.data)
-      })
+    api
+      .get<{ data: SampleRequest }>(`/sampling/${encodeURIComponent(number)}`)
+      .then((r) => live && setRequest(r.data))
       .catch((e) => live && setError(apiErrorMessage(e, `Could not open ${number}.`)))
+    sampleLookups
+      .get()
+      .then((l) => live && setLookups(l))
+      // Lists held from before are still good to work with; with none, the page cannot open.
+      .catch((e) => live && !sampleLookups.held() && setError(apiErrorMessage(e, `Could not open ${number}.`)))
     return () => {
       live = false
     }
@@ -77,7 +78,11 @@ function SamplePage() {
       back={() => router.push(backTarget(storedReturn()))}
       // Kept with the page's lists, so a material found or added from one
       // line stays offered after another round or a style change.
-      onItemsFound={(found) => setLookups((l) => (l ? { ...l, items: mergeItems(l.items, found) } : l))}
+      onItemsFound={(found) => {
+        const add = (l: Lookups) => ({ ...l, items: mergeItems(l.items, found) })
+        sampleLookups.update(add)
+        setLookups((l) => (l ? add(l) : l))
+      }}
     />
   )
 }

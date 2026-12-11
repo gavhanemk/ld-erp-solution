@@ -2772,4 +2772,45 @@ check('a tab says in a word where the round is, and waits for release while it i
   assert.equal(flow.groupEntry(buyer, made), 'Buyer review')
   assert.equal(flow.groupEntry(request, made), 'Brief')
 })
-console.log(`${passed} Sampling UI workflow checks passed.`)
+// The sampling lists, kept between samples (11 Dec 2026): read once while fresh, shown at once after.
+;(async () => {
+  let reads = 0
+  let fail = false
+  const cache = flow.lookupsCache(async () => {
+    reads++
+    if (fail) throw Error('offline')
+    return { items: [`read ${reads}`] }
+  }, 30_000)
+  assert.equal(cache.held(), null)
+  const [a, b] = await Promise.all([cache.get(1_000), cache.get(1_000)])
+  check('two screens asking at once share one read', () => {
+    assert.equal(reads, 1)
+    assert.equal(a, b)
+    assert.deepEqual(cache.held(), { items: ['read 1'] })
+  })
+  const soon = await cache.get(20_000)
+  check('within 30 seconds the lists are not read again', () => {
+    assert.equal(reads, 1)
+    assert.deepEqual(soon, { items: ['read 1'] })
+  })
+  cache.update((l) => ({ ...l, items: [...l.items, 'added here'] }))
+  check('a material added on one sample stays in the lists the next one opens with', () =>
+    assert.deepEqual(cache.held(), { items: ['read 1', 'added here'] })
+  )
+  fail = true
+  await assert.rejects(cache.get(40_000))
+  check('a failed read keeps what was held and is tried again next time', () => {
+    assert.deepEqual(cache.held(), { items: ['read 1', 'added here'] })
+  })
+  fail = false
+  const later = await cache.get(41_000)
+  check('after 30 seconds the lists are read fresh', () => {
+    assert.equal(reads, 3)
+    assert.deepEqual(later, { items: ['read 3'] })
+    assert.deepEqual(cache.held(), { items: ['read 3'] })
+  })
+  console.log(`${passed} Sampling UI workflow checks passed.`)
+})().catch((e) => {
+  console.error(e)
+  process.exitCode = 1
+})

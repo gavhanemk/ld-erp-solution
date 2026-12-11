@@ -1726,3 +1726,37 @@ export function eventNote(
       return null
   }
 }
+
+/**
+ * The sampling lists (brands, buyers, materials, styles, stores) kept between
+ * samples (11 Dec 2026): one read serves every screen that asks while it is
+ * fresh, and a sample opens at once on the lists held while fresh ones are read.
+ */
+export function lookupsCache<T>(read: () => Promise<T>, freshMs = 30_000) {
+  let held: T | null = null
+  let readAt = -Infinity
+  let reading: Promise<T> | null = null
+  return {
+    /** The lists held now, if any: what a page shows while it reads fresh ones. */
+    held: () => held,
+    /** The lists, read again only when older than `freshMs`; one read for every screen asking. */
+    get(now = Date.now()): Promise<T> {
+      if (held !== null && now - readAt < freshMs) return Promise.resolve(held)
+      if (!reading)
+        reading = read()
+          .then((v) => {
+            held = v
+            readAt = now
+            return v
+          })
+          .finally(() => {
+            reading = null
+          })
+      return reading
+    },
+    /** A change made on a page (a material added): kept for the next screen as well. */
+    update(change: (v: T) => T) {
+      if (held !== null) held = change(held)
+    },
+  }
+}
