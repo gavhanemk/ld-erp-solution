@@ -19,6 +19,9 @@ existing row is changed):
 - `company.stickerLinkAddress` (nullable): where new QR links point. Empty =
   QR codes carry the bare code, as before.
 
+**On live:** the migration was applied 11 Dec 2026, after #149 was merged (docs/15
+§5.1). Whether the backfill below has run on live is not recorded here.
+
 **What you have to do:** after `migrate deploy`, fill the table once from what
 is on file. Dry run first; it prints the counts and writes nothing:
 
@@ -50,9 +53,8 @@ ones already on live. Nothing to do about it.
 
 ### What you have to do
 - `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
-- On live: apply before the branch is merged (the code reads the column), once its PR
-  is approved — and before Job Work Out's migrations, which come after it (owner's
-  order, 11 Dec 2026).
+- On live: **applied 11 Dec 2026, after the branch was merged (#148)** — see docs/15 §5.1.
+  This entry can go once everybody has pulled.
 
 ---
 
@@ -88,8 +90,8 @@ the floor joins (Phase 5), after that deploy.
 
 ### What you have to do
 - `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
-- On live: re-count live job work right before applying (docs/15 §5.1), and apply
-  before the branch is merged.
+- On live: **applied 11 Dec 2026, after the branch was merged (#148)** — see docs/15 §5.1.
+  This entry can go once everybody has pulled.
 
 ---
 
@@ -109,9 +111,10 @@ the floor joins (Phase 5), after that deploy.
 
 ### What you have to do
 - `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
-- On live: one window for the direct-MO, Phase 1 and Phase 2 migrations together, in
-  that order, after all three PRs are approved, with a single re-count of live job work
-  right before (owner, 11 Dec 2026).
+- On live: before the branch is merged (docs/05 §5), once its PR is approved, with a
+  re-count of live job work right before. The direct-MO and Phase 1 migrations are
+  already on live (applied 11 Dec 2026, after #148 was merged), so this is the only one
+  left for Job Work Out.
 - At the deploy: run data step 2 (`tools/job-work-backfill.ts`, read-only first, then
   `--apply --confirm-db=<live db>` with the owner's OK). It gives every open challan
   from before a Legacy order. Free-text processes that match no process in Masters →
