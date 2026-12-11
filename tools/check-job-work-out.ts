@@ -454,7 +454,8 @@ async function phaseOne(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
   check('R5: typed — 100 in at 0.625 is 62.5 expected back', typed.status === 201 && typed.body?.data?.mode === 'CONVERTS' && typed.body?.data?.lines?.[0]?.expectedOutputQty === 62.5 && typed.body?.data?.lines?.[0]?.outputItem?.id === other.id, [typed.status, typed.body?.message])
   if (typed.body?.data?.id) await call('POST', `${ORD}/${typed.body.data.id}/cancel`, { reason: 'ZZTEST tidy' })
 
-  // For the check's own ZZTEST customer's job-work MO: the yield from its BOM, their fabric only.
+  // For the check's own ZZTEST customer's direct job-work MO (no sales order):
+  // the yield from its BOM, their fabric only.
   const own = await makeJobWorkMo(call)
   // The fabric its BOM uses: the MO line's own BOM, else the style's approved one — as the order reads it.
   const bomLines = { lines: { where: { componentItem: { type: 'RAW_MATERIAL', uom: { symbol: { in: ['mtr', 'm', 'MTR', 'Mtr'] } } }, effectiveQty: { gt: 0 } }, orderBy: { effectiveQty: 'desc' }, select: { componentItemId: true, effectiveQty: true } } } as const
@@ -471,10 +472,24 @@ async function phaseOne(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
     })
     const yieldWanted = Math.round((1 / perPiece) * 1e6) / 1e6
     check(
-      `R5: for ${own.mo.moNumber}, the yield comes from its BOM (${perPiece} a piece → ${yieldWanted} pieces a unit)`,
-      fromBom.status === 201 && fromBom.body?.data?.lines?.[0]?.yieldPerInput === yieldWanted && fromBom.body?.data?.lines?.[0]?.expectedOutputQty === Math.round(32 * yieldWanted * 1000) / 1000 && fromBom.body?.data?.so?.soNumber,
+      `R5: for the direct job-work MO ${own.mo.moNumber}, the customer's fabric goes out and the yield comes from its BOM (${perPiece} a piece → ${yieldWanted} pieces a unit)`,
+      fromBom.status === 201 && fromBom.body?.data?.lines?.[0]?.yieldPerInput === yieldWanted && fromBom.body?.data?.lines?.[0]?.expectedOutputQty === Math.round(32 * yieldWanted * 1000) / 1000 && fromBom.body?.data?.mo?.moNumber === own.mo.moNumber && fromBom.body?.data?.so === null,
       [fromBom.status, fromBom.body?.message, fromBom.body?.data?.lines?.[0]],
     )
+    // The sales-order path still works: a job-work sales order and the MO raised from it.
+    const viaSo = await makeJobWorkMo(call, { via: 'SALES_ORDER' })
+    const soOrder = await call('POST', ORD, {
+      jobWorkerId: A.supplier.id,
+      operationId: cut.id,
+      moId: viaSo.mo.id,
+      lines: [{ inputItemId: fabCot.id, ownership: 'CUSTOMER_OWNED', ownerCustomerId: viaSo.customer.id, plannedQty: 32, outputItemId: other.id, yieldPerInput: 0.5 }],
+    })
+    check(
+      `…and through a job-work sales order (${viaSo.mo.so?.soNumber} → ${viaSo.mo.moNumber}) the same way, the order naming both`,
+      soOrder.status === 201 && soOrder.body?.data?.so?.soNumber === viaSo.mo.so?.soNumber && soOrder.body?.data?.mo?.moNumber === viaSo.mo.moNumber,
+      [soOrder.status, soOrder.body?.message],
+    )
+    if (soOrder.body?.data?.id) await call('POST', `${ORD}/${soOrder.body.data.id}/cancel`, { reason: 'ZZTEST tidy' })
     const stranger = await prisma.customer.findFirst({ where: { id: { not: own.customer.id }, name: { startsWith: 'ZZTEST' } }, select: { id: true } })
     if (stranger) {
       const wrongOwner = await call('POST', ORD, {

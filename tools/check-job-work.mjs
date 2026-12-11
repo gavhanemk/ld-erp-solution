@@ -84,18 +84,18 @@ const [suppliers, items, warehouses, uoms] = await Promise.all([
 ])
 
 const notVhagar = (x) => !/vhagar/i.test(`${x?.name ?? ''} ${x?.code ?? ''}`)
-// A customer's material is asked for through a job-work order of theirs and its
-// MO: the check's own ZZTEST customer, job-work sales order and released MO.
+// A customer's material is asked for through a job-work MO of theirs: the
+// check's own ZZTEST customer and a direct, released job-work MO (no sales order).
 const own = await makeJobWorkMo(call).catch((e) => {
-  check('the ZZTEST customer, job-work sales order and MO are made', false, e.message)
+  check('the ZZTEST customer and their direct job-work MO are made', false, e.message)
   process.exit(1)
 })
 const jobWorkMo = own.mo
 const customer = own.customer
 check(
-  `the ZZTEST customer's job-work MO ${jobWorkMo.moNumber} is ${own.made ? 'made and released' : 'there, released, from an earlier run'}`,
-  jobWorkMo.status === 'RELEASED' && jobWorkMo.so?.isJobWork === true && jobWorkMo.so?.customer?.id === customer.id,
-  { status: jobWorkMo.status, isJobWork: jobWorkMo.so?.isJobWork }
+  `the ZZTEST customer's direct job-work MO ${jobWorkMo.moNumber} is ${own.made ? 'made and released' : 'there, released, from an earlier run'}`,
+  jobWorkMo.status === 'RELEASED' && jobWorkMo.isJobWork === true && !jobWorkMo.soId && jobWorkMo.customer?.id === customer.id,
+  { status: jobWorkMo.status, isJobWork: jobWorkMo.isJobWork, soId: jobWorkMo.soId }
 )
 const worker = (suppliers.json?.data ?? []).find(notVhagar)
 // Plain items only: a variant parent holds no stock of its own.
