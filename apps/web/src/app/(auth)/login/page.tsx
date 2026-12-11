@@ -4,6 +4,17 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Eye, EyeOff, Loader2, Cpu, Zap } from 'lucide-react'
 
+/**
+ * Where to go once signed in: the page that sent the person here (?next=), so
+ * a sticker's link opened on a phone lands on that sticker — but only a page
+ * of this app, never another site. Otherwise the dashboard.
+ */
+function afterSignIn(): string {
+  const next = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('next')
+  if (!next || !next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\') || next.startsWith('/login')) return '/dashboard'
+  return next
+}
+
 export default function LoginPage() {
   const router = useRouter()
   const [email, setEmail] = useState('')
@@ -36,7 +47,7 @@ export default function LoginPage() {
       localStorage.setItem('refresh_token', data.refreshToken)
       localStorage.setItem('user', JSON.stringify(data.user))
 
-      router.push('/dashboard')
+      router.push(afterSignIn())
     } catch {
       setError('Network error. Please try again.')
     } finally {

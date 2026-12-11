@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { PrintToolbar } from '@/components/print/PrintSheet'
 import { QrCode } from '@/components/packages/QrCode'
+import { stickerLink } from '@/lib/stickerLink'
 import { Code128 } from '@/components/packages/Code128'
 import { packLabel, qtyText } from '@/components/packages/packageTypes'
 import { itemShade, type ShadeFields } from '@/lib/items'
@@ -61,6 +62,8 @@ interface Template {
 interface Payload {
   company: string
   logo?: string | null
+  /** Where the QR points: <address>/s/<code>. Empty: the bare code. */
+  linkAddress?: string | null
   templates?: Record<string, Template>
   packages: Label[]
 }
@@ -192,6 +195,7 @@ function Sticker({
   template: t,
   logo,
   custom,
+  linkAddress,
 }: {
   p: Label
   company: string
@@ -200,6 +204,7 @@ function Sticker({
   template: Template | null
   logo: string | null
   custom: { w: number; h: number }
+  linkAddress: string | null
 }) {
   const base = layout === 'custom' ? nearest(custom.w, custom.h) : layout
   const d = scaled(DIM[base], FONT[t?.font ?? 'M'])
@@ -362,7 +367,7 @@ function Sticker({
         {codes !== 'bar' && (
           // A customer's sticker has its band above: the QR fits the height left rather than being cut.
           <div className="pk-qr" style={p.owner ? { height: '100%', maxHeight: qrSize, aspectRatio: '1 / 1' } : { width: qrSize }}>
-            <QrCode text={p.code} size={p.owner ? '100%' : qrSize} />
+            <QrCode text={stickerLink(linkAddress, p.code)} size={p.owner ? '100%' : qrSize} />
           </div>
         )}
         <div className="pk-info">
@@ -613,7 +618,7 @@ function Stickers() {
     o ? (
       <OutSticker key={key} o={o} company={data.company} layout={layout} codes={codes} custom={custom} />
     ) : (
-      <Sticker key={key} p={p!} company={data.company} layout={layout} codes={codes} template={templateOf(data.templates, p!.packType)} logo={data.logo ?? null} custom={custom} />
+      <Sticker key={key} p={p!} company={data.company} layout={layout} codes={codes} template={templateOf(data.templates, p!.packType)} logo={data.logo ?? null} custom={custom} linkAddress={data.linkAddress ?? null} />
     )
   const sheets: Array<typeof all> = []
   for (let i = 0; i < all.length; i += 24) sheets.push(all.slice(i, i + 24))

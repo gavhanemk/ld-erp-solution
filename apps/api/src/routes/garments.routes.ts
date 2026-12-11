@@ -500,7 +500,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
   const standard = req.query.standard === '1'
   const [company, rows] = await Promise.all([
     prisma.company.findFirst({
-      select: { name: true, legalName: true, address: true, city: true, state: true, pincode: true, phone: true, email: true, website: true, customerCare: true, countryOfOrigin: true, logoUrl: true },
+      select: { name: true, legalName: true, address: true, city: true, state: true, pincode: true, phone: true, email: true, website: true, customerCare: true, countryOfOrigin: true, logoUrl: true, stickerLinkAddress: true },
     }),
     prisma.garment.findMany({
       where,
@@ -575,6 +575,8 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
     success: true,
     data: {
       company: company?.name ?? '',
+      // Where the QR points (docs/16 §9): <address>/s/<code>; empty, the bare code.
+      linkAddress: company?.stickerLinkAddress ?? null,
       // Who made and sells it, for the retail label's legal lines.
       maker: retail || detail || standard
         ? {

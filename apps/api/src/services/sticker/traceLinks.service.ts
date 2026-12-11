@@ -123,11 +123,13 @@ export async function lineage(db: Db, start: { kind: TraceKind; code: string }, 
 }
 
 /** The links one step up and one step down: what the sticker page shows before anything is opened. */
-export async function neighbours(db: Db, kind: TraceKind, code: string) {
+export async function neighbours(db: Db, kind: TraceKind, code: string): Promise<{ up: LineageStep[]; down: LineageStep[] }> {
   const [from, to] = await Promise.all([
     db.traceLink.findMany({ where: { childKind: kind, childCode: code, reversedAt: null }, orderBy: { createdAt: 'asc' } }),
     db.traceLink.findMany({ where: { parentKind: kind, parentCode: code, reversedAt: null }, orderBy: [{ createdAt: 'asc' }, { childCode: 'asc' }] }),
   ])
-  const shape = (l: (typeof from)[number]) => ({ kind: l.parentKind, code: l.parentCode, childKind: l.childKind, childCode: l.childCode, qty: Number(l.qty), uom: l.uom, eventType: l.eventType, at: l.createdAt })
-  return { cameFrom: from.map(shape), wentTo: to.map(shape) }
+  const shape = (l: (typeof from)[number]): LineageStep => ({
+    parentKind: l.parentKind, parentCode: l.parentCode, childKind: l.childKind, childCode: l.childCode, qty: Number(l.qty), uom: l.uom, eventType: l.eventType, depth: 1,
+  })
+  return { up: from.map(shape), down: to.map(shape) }
 }

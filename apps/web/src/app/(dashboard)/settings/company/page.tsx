@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Plus, Pencil, X, Check, Ban, Building2, Hash, Percent, Receipt, Landmark, MapPin, Tag, CalendarDays } from 'lucide-react'
+import { Plus, Pencil, X, Check, Ban, Building2, Hash, Percent, Receipt, Landmark, MapPin, Tag, CalendarDays, QrCode } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { loadAppSettings } from '@/lib/appSettings'
 import { cn } from '@/lib/utils'
@@ -237,7 +237,7 @@ function CompanyProfile() {
       'name', 'legalName', 'manufacturerOf', 'gstin', 'stateCode', 'pan', 'tan', 'msmeNumber',
       'phone', 'email', 'website',
       'address', 'address2', 'city', 'state', 'pincode', 'currentFY',
-      'gs1Prefix', 'countryOfOrigin', 'customerCare',
+      'gs1Prefix', 'countryOfOrigin', 'customerCare', 'stickerLinkAddress',
     ]
     for (const key of editable) {
       const raw = (values[key] ?? '').trim()
@@ -245,6 +245,21 @@ function CompanyProfile() {
     }
     payload.name = (values.name ?? '').trim()
     payload.fyStartMonth = Number(values.fyStartMonth) || 4
+
+    // Every QR printed since carries the old address: changing or clearing it is said out loud first.
+    const oldLink = company.stickerLinkAddress ?? null
+    const newLink = (payload.stickerLinkAddress as string | null) ?? null
+    const sameLink = (a: string | null, b: string | null) => (a ?? '').replace(/\/+$/, '').toLowerCase() === (b ?? '').replace(/\/+$/, '').toLowerCase()
+    if (oldLink && !sameLink(oldLink, newLink)) {
+      const ok = confirm(
+        `Stickers already printed will open the old address on phone cameras.\n\nThey point to ${oldLink}. The ERP's own scanner still reads them, but a phone camera will open the old address.\n\n${newLink ? `Change it to ${newLink}?` : 'Clear it? New QR codes will carry the bare code.'}`,
+      )
+      if (!ok) {
+        setSaving(false)
+        return
+      }
+      payload.confirmStickerLinkChange = true
+    }
 
     try {
       const res = await settingsApi.company.update(payload as Partial<Company>)
@@ -448,6 +463,25 @@ function CompanyProfile() {
           </FieldGrid>
           <StoreBarcodes gs1Prefix={company?.gs1Prefix} />
         </div>
+      </SettingsCard>
+
+      {/* Where a sticker's QR points (docs/16 §9). */}
+      <SettingsCard
+        icon={QrCode}
+        title="Sticker links"
+        description="New QR codes carry this address followed by /s/ and the sticker's code, so a phone camera opens the sticker's page. Empty: QR codes carry the bare code, as before, and only the ERP's own scanner reads them."
+      >
+        <FieldGrid>
+          <Field
+            label="Sticker link address"
+            htmlFor="stickerLinkAddress"
+            error={errors.stickerLinkAddress}
+            span={2}
+            help="An https web address with nothing after it. Set it once: stickers keep the address they were printed with"
+          >
+            {text('stickerLinkAddress', { mono: true, placeholder: 'https://stickers.yourcompany.com', type: 'url' })}
+          </Field>
+        </FieldGrid>
       </SettingsCard>
 
       <SettingsCard

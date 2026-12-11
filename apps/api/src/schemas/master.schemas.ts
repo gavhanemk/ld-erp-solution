@@ -907,6 +907,25 @@ export const updateCompanySchema = z.object({
     .nullable(),
   countryOfOrigin: z.string().trim().max(60).optional().nullable(),
   customerCare: z.string().trim().max(200).optional().nullable(),
+  // Where new QR codes point: <address>/s/<code> (docs/16 §9). An https web
+  // address and nothing after it, kept as its origin ("https://host").
+  stickerLinkAddress: z
+    .string()
+    .trim()
+    .max(200)
+    .refine((v) => {
+      try {
+        const u = new URL(v)
+        return u.protocol === 'https:' && (u.pathname === '/' || u.pathname === '') && !u.search && !u.hash && !u.username && !u.password
+      } catch {
+        return false
+      }
+    }, 'Enter the web address only, starting https:// — for example https://stickers.yourcompany.com, with nothing after it')
+    .transform((v) => new URL(v).origin)
+    .optional()
+    .nullable(),
+  /** Sent with a changed sticker link address once the person has seen the warning. Not stored. */
+  confirmStickerLinkChange: z.boolean().optional(),
   currentFY: z
     .string()
     .regex(/^\d{4}$/, 'Financial year token looks like 2425')
