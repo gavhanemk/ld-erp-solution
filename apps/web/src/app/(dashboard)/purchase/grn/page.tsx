@@ -894,15 +894,16 @@ export default function GoodsReceiptPage() {
         api.get<Paginated<WaitingOrder>>('/purchase/orders?status=PARTIALLY_RECEIVED&limit=100'),
       ])
       /*
-       * One list in PO date order, latest first; on the same day the higher PO
-       * number first (owner, 11 Dec 2026). Fetched as two lists, sent and part
+       * One list, the latest created PO on top with the latest PO number
+       * (owner, 11 Dec 2026) — whatever its PO date, so a PO entered today but
+       * dated last week is still first. Fetched as two lists, sent and part
        * received, they used to sit one after the other, so a part-received PO
-       * from today showed under every sent one however old.
+       * showed under every sent one however old.
        */
-      const runningOf = (n: string) => Number(n.match(/(\d+)\D*$/)?.[1] ?? 0)
+      const createdOf = (o: WaitingOrder) => String((o as { createdAt?: string }).createdAt ?? '')
       setWaiting(
         [...sent.data, ...partly.data].sort(
-          (x, y) => String(y.poDate).slice(0, 10).localeCompare(String(x.poDate).slice(0, 10)) || runningOf(y.poNumber) - runningOf(x.poNumber),
+          (x, y) => createdOf(y).localeCompare(createdOf(x)) || y.poNumber.localeCompare(x.poNumber, 'en', { numeric: true }),
         ),
       )
     } catch {
