@@ -2532,4 +2532,29 @@ check('a store line needs nothing bought', () => {
   assert.deepEqual([s.status, s.toBuy], ['STORE', 0])
   assert.equal(flow.SOURCING_STATUS_LABEL.STORE, 'From our store')
 })
+// Sampling as a menu of sections with tabs (11 Dec 2026), as Inventory is.
+const sections = require('../apps/web/src/components/layout/samplingSections.ts')
+check('the sample requests section holds its four tabs', () => {
+  const s = sections.samplingSectionOf('/sampling/requests')
+  assert.equal(s.label, 'Sample Requests')
+  assert.deepEqual(s.tabs.map((t) => t.label), ['All', 'In Progress', 'With Buyer', 'Approved'])
+})
+check('a sample page sits under All', () => {
+  const p = '/sampling/requests/SMP-2627-0001'
+  const s = sections.samplingSectionOf(p)
+  assert.equal(s.label, 'Sample Requests')
+  assert.equal(sections.activeSamplingTab(p, s), '/sampling/requests')
+  assert.equal(sections.isSamplePage(p), true)
+  assert.equal(sections.isSamplePage('/sampling/requests'), false)
+})
+check('a filtered tab is its own tab', () => {
+  const s = sections.samplingSectionOf('/sampling/in-progress')
+  assert.equal(sections.activeSamplingTab('/sampling/in-progress', s), '/sampling/in-progress')
+})
+check('sampling hrefs are unique and under /sampling/', () => {
+  const all = sections.SAMPLING_SECTIONS.flatMap((s) => s.tabs.map((t) => t.href))
+  assert.equal(new Set(all).size, all.length)
+  assert.ok(all.every((h) => h.startsWith('/sampling/')))
+  assert.equal(sections.samplingSectionOf('/samplingx'), undefined)
+})
 console.log(`${passed} Sampling UI workflow checks passed.`)
