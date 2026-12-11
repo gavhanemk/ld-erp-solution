@@ -5478,6 +5478,8 @@ model JobWorkOrder {
   rateCard           JobWorkRate?  @relation(fields: [rateCardId], references: [id], onDelete: Restrict)
   /// Where the rate came from, in words, frozen with the order.
   rateSource         String?
+  /// Set by hand (an approved change), not looked up: an edited draft keeps it.
+  rateByHand         Boolean       @default(false)
   lossNormPct        Decimal       @default(0) @db.Decimal(5, 2)
   inspectionRequired Boolean       @default(false)
   /// Made for goods already out when Job Work Out went live (docs/15 §5.3).

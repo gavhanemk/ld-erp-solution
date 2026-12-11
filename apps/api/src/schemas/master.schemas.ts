@@ -712,6 +712,12 @@ const jobWorkRateFields = z.object({
   effectiveFrom: z.coerce.date({ errorMap: () => ({ message: 'Say from when the rate applies' }) }),
   effectiveTo: z.coerce.date().optional().nullable(),
   isActive,
+  /**
+   * Another line for the same process, job worker and goods is in force on
+   * these days: end it the day before this one starts, and save this one.
+   * Not stored.
+   */
+  endPrevious: z.boolean().optional(),
 })
 type RateLine = Partial<z.infer<typeof jobWorkRateFields>>
 const checkRateLine = (l: RateLine, ctx: z.RefinementCtx) => {

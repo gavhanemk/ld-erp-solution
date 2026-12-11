@@ -27,7 +27,7 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ## 11 Dec 2026 — Job Work Out, Phase 1: the job work order, its lines, the rate card
 
-**Migrations:** `20261211130000_job_work_enums`, `20261211130100_job_work_orders`
+**Migrations:** `20261211130000_job_work_enums`, `20261211130100_job_work_orders`, `20261211140000_job_work_order_rules`
 **Branch:** `feat/jwo-1-masters-order` (design: `docs/15-job-work-out.md`)
 **What they change** (all additive; no existing row is changed):
 - New enums `JobWorkMode`, `RateBasis`, `JobWorkSource`, `MsmeCategory`, and five
@@ -48,6 +48,9 @@ Delete an entry once its branch is merged and everybody has pulled.
 - `warehouses`: `jobWorkerId` (the job worker a JOB_WORK store stands for) and
   `distanceKm`.
 - A `JWO` number series for every company that has none (prefix JWO, padding 4).
+- `20261211140000_job_work_order_rules`: CHECK constraints — a FLOOR order has its MO and
+  step, a STORE order its process (every existing row already obeys both) — and
+  `rateByHand` (default false; true where the rate words say "Changed by").
 
 Existing floor orders keep status `OPEN`. They move to `IN_PROGRESS` only when
 the floor joins (Phase 5), after that deploy.

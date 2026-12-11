@@ -155,6 +155,7 @@ A customer's job-work garment goes in at ₹0. The rate is written on the receip
 - **New enum values go in a migration of their own.** Postgres refuses to use a value added in the same transaction. So "add the value" and "use the value" (defaults, data updates) are separate folders.
 - Each phase's migration goes on a fresh copy of live first and then, with your OK, on live **before** its PR is merged, as we do now. Each gets an entry in `MIGRATION-NOTES.md`.
 - **Right before each migration, re-count live job work** (orders, challans, receipts, close-by-hand receipts, unit stores), read-only, and report the counts.
+- **Order on live (owner, 11 Dec 2026):** first `20261211120000_mo_is_job_work` (branch `feat/direct-mo-job-work`, once its PR is approved); then Job Work Out's migrations below, with a re-count of live job work right before them.
 - **The old code must keep working between the migration and the merge.** Every change below passes that test: new columns are nullable or have defaults, and the columns that drop `NOT NULL` are always filled by the old code.
 
 ### 5.2 Migrations by phase
@@ -163,6 +164,7 @@ A customer's job-work garment goes in at ₹0. The rate is written on the receip
 |---|---|---|
 | 1 | `20261211130000_job_work_enums` | Adds the enums Phase 1 uses (`JobWorkMode`, `RateBasis`, `JobWorkSource`, `MsmeCategory`); adds `DRAFT`, `RELEASED`, `IN_PROGRESS`, `COMPLETED`, `SHORT_CLOSED` to `JobWorkOrderStatus`. Nothing uses them yet. Each later phase adds its own enums. **Applied on demo, 11 Dec.** |
 | 1 | `20261211130100_job_work_orders` | `JobWorkOrder`: `moId`, `stepId`, `rate` drop `NOT NULL` (the MO and step links stay ON DELETE RESTRICT); the new columns, with `source` defaulting to `FLOOR`. New tables `job_work_order_lines` and `job_work_rates`. New columns on `operations` (job work defaults, including the optional expense head), `suppliers`, `warehouses`. Inserts the `JWO` series for every company that lacks it (the JWLOT pattern). **Applied on demo, 11 Dec.** |
+| 1 | `20261211140000_job_work_order_rules` | CHECK constraints on `job_work_orders`: a FLOOR order has its MO and step; a STORE order has its process. `rateByHand` (a rate set by an approved change, kept when a draft is edited). Every existing row already obeys both rules (checked on demo first). **Applied on demo, 11 Dec.** |
 | 2 | `…_job_work_challan_orders` | `job_work_challans`: `orderId`, `purpose`, `reworkOfReturnId`, `eWayRequired`, `eWayReason`. `job_work_challan_lines`: `orderLineId`, `reworkRound`. `items.isToolOrDie` (R11 uses it). |
 | 3 | `…_job_work_receipts` | `job_work_returns`: `challanId` drops `NOT NULL`; adds `jobWorkerId`, `noDocumentReason`. `job_work_return_lines`: the new quantity columns, `valuePerUnit`, `inspectionStatus` (default `NOT_REQUIRED`). New tables `job_work_inspections` and `job_work_inspection_lines`. The `JWQ` series, with its table. |
 | 4 | `…_job_work_note_reasons` | Adds `LOST_AT_JOB_WORKER`, `EXCESS_PROCESS_LOSS`, `REJECTED_WORKMANSHIP` to `PurchaseNoteReason`. |
@@ -181,6 +183,7 @@ Each is a script under `tools/`, run on a copy of live first. Each prints what i
 2. **Open store challans with no order** (status SENT, PARTLY_BACK or PENDING_APPROVAL).
    - One order per challan, marked **Legacy**: status from the challan, one order line per challan line, rate empty (the screen says "Set rate before billing").
    - Legacy orders have `inspectionRequired = false`, so goods already out come back exactly as they would have today.
+   - A store order must name its process (the database refuses one without, since `20261211140000`). An old challan's process is free text, so the script maps each to a process in Masters → Processes by name, and lists the ones it cannot match for a person to pick before it writes.
    - Runs at the Phase 2 deploy. On the 8 Dec copy: 0 challans.
 3. **Closed and cancelled challans** stay without an order and read-only. Their receipts keep `challanId`.
 4. **Receipts:** existing return lines get `inspectionStatus = NOT_REQUIRED` from the column default. `jobWorkerId` is filled from each receipt's challan. Phase 3.
@@ -864,7 +867,7 @@ You then test on localhost. I push and give you the compare link when you say so
 | 2 | `feat/jwo-2-send-out` | E16–E18 and E24 pass; a challan can't reach another unit's store. D6, D7 and D12 are fixed; roll picking for our own stock, oldest first. |
 | 3 | `feat/jwo-3-receive-inspect` | S1 and S3 (up to inspection), E1–E7, E23 and E25–E27 pass. D11 (receipts) is fixed. Grade `Q` is refused or left out on every way stock can leave, each with a test. |
 | 4 | `feat/jwo-4-settle-bill-value` | S1, S3 and S6 end to end; E8–E12 and E19–E22. D1, D2, D4, D8 and D11 (notes) are fixed. |
-| 5 | `feat/jwo-5-floor` | S9 passes and the floor check still passes; the MO cost sheet shows BOM against actual by heading. Data step 1 runs after the deploy. |
+| 5 | `feat/jwo-5-floor` | S9 passes and the floor check still passes; the MO cost sheet shows BOM against actual by heading. Data step 1 runs after the deploy. The floor check gains a case that cuts a customer's fabric on a direct job-work MO (stages set up, sizes issued to a cutter): cut there, and refused on a direct MO that is not job work. |
 | 6 | `feat/jwo-6-reports` | S2 shows the receipt in 5B; every report reconciles to `figures.ts`. D3 and D13 are fixed (ITC-04 after the CA confirms). |
 | 7 | optional | Table 5C and scrap sale at the unit. |
 
@@ -910,7 +913,7 @@ All under `/api`, guarded, every write in the audit log.
 | `POST /inventory/job-work/orders/:id/release` | inventory:edit | Draft → released |
 | `POST /inventory/job-work/orders/:id/amend` | inventory:edit (+ purchase:approve for the rate) | Quantities, due date, rate; loss norm and inspection on a draft only |
 | `POST /inventory/job-work/orders/:id/cancel` | inventory:edit | With a reason; while nothing has gone out |
-| `CRUD /masters/job-work-rates` | masters:* | The rate card |
+| `CRUD /masters/job-work-rates` | masters:* | The rate card. An active line overlapping another for the same process, job worker, style and category is refused (`RATE_OVERLAP`, with `data.endOn`, the day before it starts); sent again with `endPrevious: true`, the older line ends that day (`CANNOT_END_PREVIOUS` when the older one starts the same day or later) |
 | `POST /masters/suppliers/:id/job-work-store` | masters:create | Create store for a job worker |
 | `PATCH /masters/suppliers/:id` | masters:edit | Now also `isJobWorker`, `msmeCategory`, `msmeWrittenAgreement` |
 | `PATCH /masters/operations/:id` | masters:edit | Now also the job work defaults and the optional expense head |
@@ -937,7 +940,7 @@ A floor order is refused by every action here (`NOT_STORE_ORDER`), and the floor
 | Rule | Enforced where | Checks (`check-job-work-out.ts`) |
 |---|---|---|
 | R1 order before challan; Quick order | `createOrder` with `release: true` makes and releases in one transaction. The challan side is Phase 2 | Save and release; a double click saves once |
-| R2 rate from the card, frozen | `rateFor` + `resolveRate` at creation; copied with its source words; a draft re-resolves only when the job worker, process or MO changes | Unit A's line; any-worker line; card edited later, order unchanged; no rate → flagged; `check-job-work-rates.ts` (27) |
+| R2 rate from the card, frozen | `rateFor` + `resolveRate` at creation; copied with its source words; an edited draft looks it up again when the job worker, process, MO or any line's item changes, unless it was set by hand (`rateByHand`) | Unit A's line; any-worker line; card edited later, order unchanged; no rate → flagged; a draft's item moved to another category follows the card, back again, a hand-set rate stays; `check-job-work-rates.ts` (27) |
 | R3 amend | `amendOrder`: quantity not below sent; due date; rate only by purchase:approve, not the maker, with a reason | Up, down, due date; clerk refused; maker refused; no reason refused; approver changes it, words name who and why |
 | R4 loss norm and inspection copied, draft-only | `prepare` copies them; `amendOrder` refuses them after release | From card and process; refused when released; changed on a draft |
 | R5 expected output | `shapeLines`: same item = input; converting = typed yield, else the MO's BOM | 100 for 100; no MO → yield needed; typed 0.625; from the MO's BOM |

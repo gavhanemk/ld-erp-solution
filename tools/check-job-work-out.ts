@@ -21,6 +21,7 @@
  *   Cancelling any receipt on a challan closed by hand takes the approve right
  *   (the reason goes in the audit log); on an open challan, the edit right does.
  */
+import type { Prisma } from '@prisma/client'
 import { prisma } from '../packages/database/src/index'
 // @ts-expect-error a plain .mjs shared with check-job-work.mjs; tsx runs it as is
 import { makeJobWorkMo } from './zztest-job-work-mo.mjs'
@@ -444,6 +445,87 @@ async function phaseOne(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
   const repeat = await call('POST', ORD, quickBody)
   check('a double click saves it once: the same order back', repeat.status === 200 && repeat.body?.repeat === true && repeat.body?.data?.id === quick.body?.data?.id, [repeat.status, repeat.body?.repeat])
   await call('POST', `${ORD}/${quick.body?.data?.id}/cancel`, { reason: 'ZZTEST tidy' })
+
+  // ── A draft looks its rate up again when what it was looked up by changes ──
+  // Its own process (ZZTEST Printing), so these card lines touch no other check.
+  console.log('\nA draft looks its rate up again when what it was looked up by changes')
+  const RATES = '/masters/job-work-rates'
+  const prt = await process('ZZJWPRT', { name: 'ZZTEST Printing', jobWorkRate: null, defaultRateBasis: 'PER_PIECE', jobWorkMode: 'SAME_ITEM', inspectionRequired: false, isActive: true })
+  for (const old of await prisma.jobWorkRate.findMany({ where: { operationId: prt.id, isActive: true }, select: { id: true } })) await call('DELETE', `${RATES}/${old.id}`)
+  const fabricCat = await prisma.item.findUniqueOrThrow({ where: { id: fabric.itemId }, select: { categoryId: true, category: { select: { name: true } } } })
+  const otherCatItem = await prisma.item.findFirst({
+    where: { name: { startsWith: 'ZZTEST' }, isActive: true, variants: { none: {} }, categoryId: { not: fabricCat.categoryId }, category: { parentId: { not: fabricCat.categoryId } } },
+    select: { id: true, name: true },
+  })
+  if (!otherCatItem) throw new Error('A ZZTEST item in another category is needed')
+  const catLine = await call('POST', RATES, { operationId: prt.id, itemCategoryId: fabricCat.categoryId, basis: 'PER_PIECE', rate: 7.25, effectiveFrom: from })
+  const anyPrt = await call('POST', RATES, { operationId: prt.id, basis: 'PER_PIECE', rate: 7, effectiveFrom: from })
+  check(`card for printing: ${fabricCat.category.name} ₹7.25, any goods ₹7.00`, catLine.status === 201 && anyPrt.status === 201, [catLine.status, catLine.body?.message, anyPrt.status, anyPrt.body?.message])
+  const draftBody = (itemId: string, over: Record<string, unknown> = {}) => ({ jobWorkerId: B.supplier.id, operationId: prt.id, lines: [{ inputItemId: itemId, plannedQty: 100 }], ...over })
+  const pd = await call('POST', ORD, draftBody(fabric.itemId))
+  const pdId: string = pd.body?.data?.id
+  check(`a draft for the fabric takes its category's line (₹7.25)`, pd.status === 201 && pd.body?.data?.rate === 7.25 && pd.body?.data?.rateSource === `Rate card: ZZTEST Printing · ${fabricCat.category.name} · ₹7.25 a piece`, [pd.status, pd.body?.data?.rateSource])
+  await call('PATCH', `${RATES}/${catLine.body?.data?.id}`, { rate: 7.5 })
+  const notesOnly = await call('PATCH', `${ORD}/${pdId}`, draftBody(fabric.itemId, { notes: 'ZZTEST notes only' }))
+  check('R2: edited without touching what its rate was looked up by, it keeps ₹7.25 though the card now says ₹7.50', okay(notesOnly) && notesOnly.body?.data?.rate === 7.25, [notesOnly.status, notesOnly.body?.data?.rate])
+  const toOther = await call('PATCH', `${ORD}/${pdId}`, draftBody(otherCatItem.id))
+  check(
+    `its item changed to ${otherCatItem.name} (another category): the rate follows the card — the line for any goods, ₹7.00`,
+    okay(toOther) && toOther.body?.data?.rate === 7 && toOther.body?.data?.rateSource === 'Rate card: ZZTEST Printing · ₹7.00 a piece' && toOther.body?.data?.rateByHand === false,
+    [toOther.status, toOther.body?.message, toOther.body?.data?.rateSource],
+  )
+  const backToFabric = await call('PATCH', `${ORD}/${pdId}`, draftBody(fabric.itemId))
+  check('…and back to the fabric: its category line again, at what the card says now (₹7.50)', okay(backToFabric) && backToFabric.body?.data?.rate === 7.5, [backToFabric.status, backToFabric.body?.data?.rate])
+  const byHand = await approverCall('POST', `${ORD}/${pdId}/amend`, { rate: 9, rateReason: 'ZZTEST agreed by hand' })
+  const handKept = await call('PATCH', `${ORD}/${pdId}`, draftBody(otherCatItem.id))
+  check('a rate set by hand stays when the item changes', okay(byHand) && okay(handKept) && handKept.body?.data?.rate === 9 && handKept.body?.data?.rateByHand === true, [byHand.status, handKept.status, handKept.body?.data?.rate])
+  const handOtherWorker = await call('PATCH', `${ORD}/${pdId}`, { ...draftBody(otherCatItem.id), jobWorkerId: A.supplier.id })
+  check('…and when the job worker changes', okay(handOtherWorker) && handOtherWorker.body?.data?.rate === 9, [handOtherWorker.status, handOtherWorker.body?.data?.rate])
+  await call('POST', `${ORD}/${pdId}/cancel`, { reason: 'ZZTEST tidy' })
+
+  // ── The rate card: one line in force at a time ──
+  console.log('\nThe rate card: one line in force at a time, for the same process, job worker, style and category')
+  const dayKey = (d: Date | string | null | undefined) => (d ? new Date(d).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) : null)
+  const aRate = (over: Record<string, unknown>) => call('POST', RATES, { operationId: prt.id, jobWorkerId: A.supplier.id, basis: 'PER_PIECE', ...over })
+  const a1 = await aRate({ rate: 8, effectiveFrom: '2026-04-01' })
+  const clash = await aRate({ rate: 8.5, effectiveFrom: '2026-07-01' })
+  check(
+    "a second Unit A line in force on the same days is refused, offering to end the older one on 30 Jun 2026",
+    a1.status === 201 && clash.status === 409 && clash.body?.code === 'RATE_OVERLAP' && dayKey(clash.body?.data?.endOn) === '2026-06-30' && clash.body?.data?.clashIds?.includes(a1.body?.data?.id) && /End it on 30 Jun 2026/.test(clash.body?.message ?? ''),
+    [a1.status, clash.status, clash.body?.message, clash.body?.data],
+  )
+  const ended = await aRate({ rate: 8.5, effectiveFrom: '2026-07-01', endPrevious: true })
+  const a1After = await prisma.jobWorkRate.findUnique({ where: { id: a1.body?.data?.id }, select: { effectiveTo: true, isActive: true } })
+  check('asked to, it ends the older line on 30 Jun 2026 and saves the new one', ended.status === 201 && dayKey(a1After?.effectiveTo) === '2026-06-30' && a1After?.isActive === true, [ended.status, ended.body?.message, a1After])
+  const sameDay = await aRate({ rate: 9, effectiveFrom: '2026-07-01', endPrevious: true })
+  check('a line starting the same day cannot be ended the day before: refused', sameDay.status === 409 && sameDay.body?.code === 'CANNOT_END_PREVIOUS', [sameDay.status, sameDay.body?.code])
+  const before31 = await aRate({ rate: 9, effectiveFrom: '2026-05-01', effectiveTo: '2026-06-15' })
+  check('a line inside an older one is refused too', before31.status === 409 && before31.body?.code === 'RATE_OVERLAP', [before31.status, before31.body?.code])
+  await call('DELETE', `${RATES}/${a1.body?.data?.id}`)
+  const reopen = await call('PATCH', `${RATES}/${a1.body?.data?.id}`, { isActive: true, effectiveTo: null })
+  check('an old line switched back on over a newer one is refused', reopen.status === 409 && reopen.body?.code === 'RATE_OVERLAP', [reopen.status, reopen.body?.code])
+  const b1 = await call('POST', RATES, { operationId: prt.id, jobWorkerId: B.supplier.id, basis: 'PER_PIECE', rate: 6, effectiveFrom: '2026-04-01', effectiveTo: '2026-05-31' })
+  const b2 = await call('POST', RATES, { operationId: prt.id, jobWorkerId: B.supplier.id, basis: 'PER_PIECE', rate: 6.5, effectiveFrom: '2026-06-01' })
+  check('a line starting the day after another ends is fine', b1.status === 201 && b2.status === 201, [b1.status, b2.status, b2.body?.message])
+  const moved = await call('PATCH', `${RATES}/${b2.body?.data?.id}`, { effectiveFrom: '2026-05-15' })
+  check("…but moving its start into the other's days is refused", moved.status === 409 && moved.body?.code === 'RATE_OVERLAP', [moved.status, moved.body?.code])
+
+  // ── The database keeps the order rules itself ──
+  console.log('\nThe database keeps the order rules itself')
+  const me = await prisma.user.findFirstOrThrow({ where: { email: globalThis.process.env.E2E_EMAIL }, select: { id: true } })
+  const refusedBy = async (data: Prisma.JobWorkOrderUncheckedCreateInput) => {
+    try {
+      const made = await prisma.jobWorkOrder.create({ data, select: { id: true } })
+      await prisma.jobWorkOrder.delete({ where: { id: made.id } })
+      return null
+    } catch (e: any) {
+      return String(e?.message ?? e)
+    }
+  }
+  const noProcess = await refusedBy({ orderNumber: `ZZCHK-S-${stamp}`, source: 'STORE', vendorId: A.supplier.id, createdById: me.id })
+  check('a store order with no process is refused by the database', /job_work_orders_store_has_process/.test(noProcess ?? ''), noProcess?.slice(0, 200))
+  const noMoStep = await refusedBy({ orderNumber: `ZZCHK-F-${stamp}`, source: 'FLOOR', vendorId: A.supplier.id, createdById: me.id, operationId: emb.id })
+  check('a floor order with no MO or step is refused by the database', /job_work_orders_floor_has_mo_and_step/.test(noMoStep ?? ''), noMoStep?.slice(0, 200))
 
   // ── Converting: fabric in, something else back ──
   const other = await prisma.item.findFirst({ where: { name: { startsWith: 'ZZTEST Pack Fabric' }, isActive: true, id: { not: fabric.itemId }, variants: { none: {} } }, select: { id: true } })

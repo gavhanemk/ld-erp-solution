@@ -145,6 +145,8 @@ export function shapeOrder(o: LoadedOrder, seesMoney: boolean) {
     rateSource: seesMoney ? o.rateSource : null,
     /** No rate found: billing waits until one is set (§8.1, decision 5). */
     needsRate: o.rate == null,
+    /** Set by hand (an approved change), not from the card or the process. */
+    rateByHand: o.rateByHand,
     lossNormPct: Number(o.lossNormPct),
     inspectionRequired: o.inspectionRequired,
     expectedBy: o.expectedBy,
@@ -439,21 +441,46 @@ export async function createOrder(tx: Tx, data: z.infer<typeof createJobWorkOrde
   return loadOrder(tx, order.id)
 }
 
-/** A draft changed: header and lines as sent. Its rate is found again only when the job worker, process or order changes. */
+/** A draft changed: header and lines as sent. Its rate is looked up again when what it was looked up by changes. */
 export async function editDraft(tx: Tx, orderId: string, data: z.infer<typeof editJobWorkOrderSchema>) {
   const o = await storeOrder(tx, orderId)
   if (o.status !== 'DRAFT') {
     throw new AppError(`${o.orderNumber} is ${STATUS_WORDS[o.status]}: only a draft is edited. Amend its quantities or due date instead.`, 409, 'NOT_DRAFT')
   }
-  const before = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: orderId }, select: { vendorId: true, operationId: true, moId: true, rate: true, rateBasis: true, rateCardId: true, rateSource: true } })
+  const before = await tx.jobWorkOrder.findUniqueOrThrow({
+    where: { id: orderId },
+    select: {
+      vendorId: true,
+      operationId: true,
+      moId: true,
+      rate: true,
+      rateBasis: true,
+      rateCardId: true,
+      rateSource: true,
+      rateByHand: true,
+      lines: { select: { inputItemId: true } },
+    },
+  })
   const { header, lines } = await prepare(tx, data)
-  const sameRate = before.vendorId === header.vendorId && before.operationId === header.operationId && before.moId === header.moId
+  // The rate is looked up again when anything it was looked up by changes — job
+  // worker, process, MO (its style), or any line's item (its category). Nothing
+  // changed: the one it was given stays, whatever the card says now (R2). A rate
+  // set by hand stays either way.
+  const items = (ids: string[]) => [...new Set(ids)].sort().join('|')
+  const sameInputs =
+    before.vendorId === header.vendorId &&
+    before.operationId === header.operationId &&
+    before.moId === header.moId &&
+    items(before.lines.map((l) => l.inputItemId)) === items(lines.map((l) => l.inputItemId))
+  const keepRate = before.rateByHand || sameInputs
   await tx.jobWorkOrderLine.deleteMany({ where: { orderId } })
   await tx.jobWorkOrder.update({
     where: { id: orderId },
     data: {
       ...header,
-      ...(sameRate ? { rate: before.rate, rateBasis: before.rateBasis, rateCardId: before.rateCardId, rateSource: before.rateSource } : {}),
+      ...(keepRate
+        ? { rate: before.rate, rateBasis: before.rateBasis, rateCardId: before.rateCardId, rateSource: before.rateSource, rateByHand: before.rateByHand }
+        : { rateByHand: false }),
       lines: { create: lines },
     },
   })
@@ -507,6 +534,7 @@ export async function amendOrder(
     const was = o.rate == null ? 'no rate' : rateWords(Number(o.rate), o.rateBasis)
     const day = new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })
     update.rate = data.rate
+    update.rateByHand = true
     update.rateCard = { disconnect: true }
     update.rateSource = `Changed by ${user.name} on ${day}: ${rateWords(data.rate, o.rateBasis)} (was ${was}). ${data.rateReason.trim()}`
   }

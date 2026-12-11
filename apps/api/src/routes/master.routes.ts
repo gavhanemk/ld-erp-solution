@@ -2093,16 +2093,20 @@ router.use(
     },
     permanentDelete: { orders: { one: 'job work order', many: 'job work orders', then: 'refuse' } },
     beforeSave: async (data, before) => {
+      // Asked for, not stored: end the older line the day before this one starts.
+      const endPrevious = data.endPrevious === true
+      delete data.endPrevious
       const line = { ...(before ?? {}), ...data } as Record<string, unknown>
       const operation = await prisma.operation.findUnique({ where: { id: String(line.operationId) }, select: { name: true, isActive: true } })
       if (!operation) throw new AppError('That process does not exist', 404, 'NOT_FOUND')
       if (!operation.isActive) throw new AppError(`${operation.name} is switched off. Reactivate it in Masters → Processes first.`, 400, 'INACTIVE')
       if (line.jobWorkerId) await assertJobWorkerFor(String(line.jobWorkerId), 'A rate for a job worker')
       if (line.isActive === false) return { data }
-      // In force on any of the same days, for exactly the same process, job worker and goods.
+      // Active lines in force on any of the same days, for exactly the same
+      // process, job worker, style and category: an order would have two rates.
       const from = new Date(String(line.effectiveFrom))
       const to = line.effectiveTo ? new Date(String(line.effectiveTo)) : null
-      const clash = await prisma.jobWorkRate.findFirst({
+      const clashes = await prisma.jobWorkRate.findMany({
         where: {
           isActive: true,
           ...(before?.id ? { id: { not: String(before.id) } } : {}),
@@ -2113,17 +2117,34 @@ router.use(
           ...(to ? { effectiveFrom: { lte: to } } : {}),
           OR: [{ effectiveTo: null }, { effectiveTo: { gte: from } }],
         },
+        orderBy: { effectiveFrom: 'asc' },
         include: { jobWorker: { select: { name: true } }, style: { select: { name: true } }, itemCategory: { select: { name: true } } },
       })
-      if (clash) {
-        const who = [clash.jobWorker?.name ?? 'any job worker', clash.style?.name ?? clash.itemCategory?.name].filter(Boolean).join(' · ')
-        const day = (d: Date) => d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })
+      if (!clashes.length) return { data }
+      const day = (d: Date) => d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })
+      const dayKey = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+      const dayBefore = new Date(from.getTime() - 86_400_000)
+      // An older line can be ended the day before this one starts only when it started before it.
+      const endable = clashes.every((c) => dayKey(c.effectiveFrom) < dayKey(from))
+      const first = clashes[0]
+      const who = [first.jobWorker?.name ?? 'any job worker', first.style?.name ?? first.itemCategory?.name].filter(Boolean).join(' · ')
+      if (!endPrevious) {
         throw new AppError(
-          `${operation.name} · ${who} already has a rate from ${day(clash.effectiveFrom)}${clash.effectiveTo ? ` to ${day(clash.effectiveTo)}` : ' with no end date'}. Give that one an end date first, or change it instead.`,
+          `${operation.name} · ${who} already has a rate from ${day(first.effectiveFrom)}${first.effectiveTo ? ` to ${day(first.effectiveTo)}` : ' with no end date'}. ` +
+            (endable ? `End it on ${day(dayBefore)}, the day before this one starts, and save this one?` : 'Change its dates first, or change it instead.'),
           409,
           'RATE_OVERLAP',
+          { clashIds: clashes.map((c) => c.id), endOn: endable ? dayBefore : null },
         )
       }
+      if (!endable) {
+        throw new AppError(
+          `${operation.name} · ${who}'s rate starts on ${day(first.effectiveFrom)}, not before this one, so it cannot be ended the day before this one starts. Change its dates instead.`,
+          409,
+          'CANNOT_END_PREVIOUS',
+        )
+      }
+      for (const c of clashes) await prisma.jobWorkRate.update({ where: { id: c.id }, data: { effectiveTo: dayBefore } })
       return { data }
     },
   }),
