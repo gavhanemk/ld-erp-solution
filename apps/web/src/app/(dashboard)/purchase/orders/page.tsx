@@ -453,14 +453,14 @@ export default function PurchaseOrdersPage() {
    * total are exactly the ones the row had no width for.
    */
   const EXPORT_COLUMNS: ExportColumn<PurchaseOrder>[] = [
-    { header: 'Order No.', value: (po) => po.poNumber },
-    { header: 'Order Date', value: (po) => asDate(po.poDate) },
+    { header: 'PO No', value: (po) => po.poNumber },
+    { header: 'PO Date', value: (po) => asDate(po.poDate) },
     { header: 'Status', value: (po) => STATUS[po.status]?.label ?? po.status },
-    { header: 'Supplier', value: (po) => po.supplier?.name ?? '' },
+    { header: 'Supplier Name', value: (po) => po.supplier?.name ?? '' },
     { header: 'Supplier Code', value: (po) => po.supplier?.code ?? '' },
     { header: 'GSTIN', value: (po) => po.supplier?.gstin ?? '' },
     { header: 'Reference', value: (po) => po.reference ?? '' },
-    { header: 'Enquiry No.', value: (po) => po.enquiryNo ?? '' },
+    { header: 'Purchase Enquiry No', value: (po) => po.enquiryNo ?? '' },
     { header: 'Delivery Date', value: (po) => asDate(po.deliveryDate) },
     { header: 'Items', value: (po) => (po.lines ?? []).length },
     { header: 'Subtotal', value: (po) => asNumber(po.subtotal) },
@@ -470,7 +470,7 @@ export default function PurchaseOrdersPage() {
     { header: 'SGST', value: (po) => asNumber(po.sgst) },
     { header: 'IGST', value: (po) => asNumber(po.igst) },
     { header: 'Other Charges', value: (po) => asNumber(po.otherCharges) },
-    { header: 'Total', value: (po) => asNumber(po.totalAmount) },
+    { header: 'Total Amount', value: (po) => asNumber(po.totalAmount) },
     { header: 'Files', value: (po) => po._count?.attachments ?? 0 },
     { header: 'Remark', value: (po) => po.remark ?? '' },
   ]

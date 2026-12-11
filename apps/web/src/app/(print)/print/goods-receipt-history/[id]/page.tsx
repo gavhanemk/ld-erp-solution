@@ -132,7 +132,7 @@ export default function GoodsReceiptHistoryPrint() {
     { key: 'no', head: '#', width: '3%', align: 'center' },
     { key: 'item', head: 'Item', width: '14%' },
     { key: 'lot', head: 'Lot No', width: '16%' },
-    { key: 'store', head: 'Store', width: '7%' },
+    { key: 'store', head: 'Location', width: '7%' },
     { key: 'received', head: 'Received', width: '8%', align: 'right' },
     { key: 'stock', head: 'Into stock', width: '6%', align: 'right' },
     { key: 'by', head: 'Booked by', width: '13%' },
