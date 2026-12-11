@@ -32,6 +32,7 @@ import purchaseDashboardRoutes from './routes/purchase-dashboard.routes'
 import purchaseTdsRoutes from './routes/purchase-tds.routes'
 import reportsRoutes from './routes/reports.routes'
 import inventoryRoutes from './routes/inventory.routes'
+import jobWorkOrderRoutes from './routes/jobWorkOrders.routes'
 import brandStockRoutes from './routes/brandStock.routes'
 import statementRoutes from './routes/statements.routes'
 import packageRoutes from './routes/packages.routes'
@@ -325,6 +326,8 @@ app.use('/api/reports', authMiddleware, reportsRoutes)
 // Statements for a customer or a job worker, ahead of the inventory router.
 app.use('/api/inventory/statements', authMiddleware, statementRoutes)
 app.use('/api/inventory/reallocations', authMiddleware, brandStockRoutes)
+// Job work orders (docs/15), ahead of the inventory router so "orders" is never read as a challan id.
+app.use('/api/inventory/job-work/orders', authMiddleware, jobWorkOrderRoutes)
 app.use('/api/inventory', authMiddleware, inventoryRoutes)
 // Labelled packages of stock with QR stickers: scan, issue, move, split.
 app.use('/api/packages', authMiddleware, packageRoutes)

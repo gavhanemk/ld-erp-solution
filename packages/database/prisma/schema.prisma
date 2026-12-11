@@ -820,6 +820,9 @@ model User {
   @@index([roleId])
   stockReservations   StockReservation[] @relation("ReservationBy")
   releasedReservations StockReservation[] @relation("ReservationReleasedBy")
+  jobWorkOrdersReleased  JobWorkOrder[]   @relation("JobWorkOrderReleasedBy")
+  jobWorkOrdersClosed    JobWorkOrder[]   @relation("JobWorkOrderClosedBy")
+  jobWorkOrdersCancelled JobWorkOrder[]   @relation("JobWorkOrderCancelledBy")
   @@map("users")
   customerGrnReceived  CustomerGRN[]    @relation("CustomerGRNReceivedBy")
   customerGrnCancelled CustomerGRN[]    @relation("CustomerGRNCancelledBy")
@@ -1233,6 +1236,8 @@ model ItemCategory {
   /// main category's.
   parameters ItemCategoryParameter[]
 
+  jobWorkRates JobWorkRate[] @relation("JobWorkRates")
+
   @@index([departmentId])
   @@map("item_categories")
 }
@@ -1398,6 +1403,10 @@ model Item {
   @@index([type])
   @@index([departmentId])
   reservations StockReservation[] @relation("ItemReservations")
+  jobWorkOrderInputs  JobWorkOrderLine[] @relation("JobWorkOrderLineInput")
+  jobWorkOrderOutputs JobWorkOrderLine[] @relation("JobWorkOrderLineOutput")
+  /// Processes whose job worker bills go to this expense head.
+  jobWorkExpenseFor   Operation[]        @relation("ProcessJobWorkExpenseHead")
   @@map("items")
   customerGrnLines    CustomerGRNLine[]    @relation("CustomerGRNLines")
   lots                Lot[]
@@ -1504,6 +1513,7 @@ model Style {
   @@index([fabricItemId])
   @@index([assignedRoutingId])
   mrLines MaterialRequisitionLine[] @relation("MRLineStyle")
+  jobWorkRates JobWorkRate[] @relation("JobWorkRates")
   @@map("styles")
 }
 
@@ -1738,6 +1748,7 @@ model Customer {
   openingLinesOwned    OpeningStockLine[]    @relation("OpeningLineOwner")
   @@index([code])
   stockReservations StockReservation[] @relation("ReservedForCustomer")
+  jobWorkOrderLines JobWorkOrderLine[] @relation("JobWorkOrderLineOwner")
   @@map("customers")
   deliveryChallans  DeliveryChallan[]  @relation("DCCustomer")
   quotations        SalesQuotation[]   @relation("QuoteCustomer")
@@ -1810,6 +1821,11 @@ model Supplier {
   /// Registered under MSME/Udyam — payment falls due within 45 days by law.
   isMsme         Boolean          @default(false)
   msmeNumber     String?
+  /// Micro or small: a written agreement allows up to 45 days, else 15.
+  msmeCategory         MsmeCategory?
+  msmeWrittenAgreement Boolean       @default(false)
+  /// An outside unit we pay for a process: offered on job work orders and challans.
+  isJobWorker          Boolean       @default(false)
   /// Another company under the same owners, trading at arm's length under its
   /// own GSTIN. LD Silk Mills supplies fabric to LD Cotton Mills this way, so
   /// the purchase is real and carries GST, but group figures must exclude it.
@@ -1841,6 +1857,9 @@ model Supplier {
   wipEvents        WipEvent[]        @relation("WipEventVendor")
   processTransfers ProcessTransfer[] @relation("TransferVendor")
   jobWorkOrders    JobWorkOrder[]    @relation("JobWorkOrderVendor")
+  /// The store standing for this job worker's floor (normally one).
+  jobWorkStores    Warehouse[]       @relation("JobWorkerStores")
+  jobWorkRates     JobWorkRate[]     @relation("JobWorkRates")
   ledger           Ledger?
   sampleStages     SampleStage[]     @relation("SampleStageVendor")
   sampleJobWorks   SampleJobWork[]   @relation("SampleJobWorkVendor")
@@ -1872,6 +1891,12 @@ model Warehouse {
   /// or an outside unit. One floor per process.
   departmentId String?     @unique
   department   Department? @relation("ProcessFloor", fields: [departmentId], references: [id])
+  /// A JOB_WORK store stands for this job worker's floor: goods sent to them
+  /// go here, and only here (docs/15, D5).
+  jobWorkerId  String?
+  jobWorker    Supplier?   @relation("JobWorkerStores", fields: [jobWorkerId], references: [id], onDelete: Restrict)
+  /// From our factory, for the e-way bill exemption. Blank counts as more than 50 km.
+  distanceKm   Decimal?    @db.Decimal(7, 1)
 
   stockLedger       StockLedger[]
   openingStockLines OpeningStockLine[] @relation("OpeningStockLocation")
@@ -1895,6 +1920,7 @@ model Warehouse {
   cuttingPanels CuttingOrder[] @relation("CuttingPanelStore")
   /// Brands whose finished goods come into this store by default.
   defaultForBrands Brand[] @relation("BrandDefaultStore")
+  @@index([jobWorkerId])
   @@map("warehouses")
   customerMaterialReceipts CustomerGRN[]    @relation("CustomerMaterialReceipts")
   customerMaterialReturns CustomerMaterialReturn[] @relation("CustomerMaterialReturns")
@@ -1970,12 +1996,28 @@ model Operation {
   /// Standing instructions for the floor, copied onto each routing step.
   instructions     String?
 
+  // ── Job work defaults: what a new job work order for this process starts with ──
+  jobWorkMode          JobWorkMode @default(SAME_ITEM)
+  defaultRateBasis     RateBasis   @default(PER_PIECE)
+  /// Blank: the "Default process loss norm %" setting.
+  defaultLossNormPct   Decimal?    @db.Decimal(5, 2)
+  inspectionRequired   Boolean     @default(true)
+  /// What the inspector checks, e.g. "Position", "Colour", "Thread trimming".
+  inspectionChecks     String[]    @default([])
+  /// SAC on the job worker's bill. Blank: 9988.
+  jobWorkSac           String?
+  /// The expense head this process's job worker bills go to. Blank: "Job Work Charges".
+  jobWorkExpenseItemId String?
+  jobWorkExpenseItem   Item?       @relation("ProcessJobWorkExpenseHead", fields: [jobWorkExpenseItemId], references: [id], onDelete: Restrict)
+
   routingSteps      RoutingStep[]
   productionEntries ProductionEntry[]
   moSteps           MOStep[]
   styleStepRuns     StyleStepRun[]
   workstations      Workstation[]
   sampleStages      SampleStage[]
+  jobWorkOrders     JobWorkOrder[] @relation("JobWorkOrderProcess")
+  jobWorkRates      JobWorkRate[]  @relation("JobWorkRates")
 
   @@map("operations")
 }
@@ -2125,6 +2167,7 @@ model SalesOrder {
   @@index([status])
   materialRequisitions MaterialRequisition[] @relation("MRSalesOrder")
   stockReservations    StockReservation[]    @relation("ReservationSalesOrder")
+  jobWorkOrders        JobWorkOrder[]        @relation("JobWorkOrderSO")
   @@map("sales_orders")
   customerMaterial CustomerGRN[] @relation("SalesOrderCustomerMaterial")
   fgReceipts       FinishedGoodsReceipt[] @relation("FGRSalesOrder")
@@ -4698,6 +4741,12 @@ model ManufacturingOrder {
   /// A direct order made for a customer with no sales order: who it is for.
   customerId       String?
   customer         Customer?   @relation("MOCustomer", fields: [customerId], references: [id])
+  /// Made from the customer's own material: what it makes is the customer's,
+  /// never our stock. Copied from the sales order when raised from one; on a
+  /// direct order, only for a customer (purpose CUSTOMER). The one flag every
+  /// MO-side rule reads: requisitions, cutting, extra material, finished
+  /// goods in, garment tags, the material plan, ITC-04.
+  isJobWork        Boolean     @default(false)
   plannedStartDate DateTime?
   plannedEndDate   DateTime?
   actualStartDate  DateTime?
@@ -5029,10 +5078,51 @@ enum TransferStatus {
   CANCELLED
 }
 
+/// A job work order's life (docs/15): DRAFT → RELEASED → IN_PROGRESS (first
+/// challan) → COMPLETED (goods settled) → CLOSED (money settled too), or
+/// SHORT_CLOSED when what is pending is written off as lost. OPEN is what the
+/// floor's orders used before; kept because Postgres cannot drop a value, and
+/// read as IN_PROGRESS until the floor joins (Phase 5).
 enum JobWorkOrderStatus {
   OPEN
   CLOSED
   CANCELLED
+  DRAFT
+  RELEASED
+  IN_PROGRESS
+  COMPLETED
+  SHORT_CLOSED
+}
+
+/// What comes back from the job worker: the same item one step on, or
+/// something else made from it by a yield (fabric in, cut sets out).
+enum JobWorkMode {
+  SAME_ITEM
+  CONVERTS
+}
+
+/// How a job worker's charge is counted.
+enum RateBasis {
+  PER_PIECE
+  PER_DOZEN
+  PER_METRE
+  PER_KG
+  LUMP_SUM
+}
+
+/// Which path made a job work order: Job Work Out (from a store) or the
+/// Production Floor (an outside stage of an MO).
+enum JobWorkSource {
+  STORE
+  FLOOR
+}
+
+/// Under the MSME Act, micro and small enterprises are paid within 15 days,
+/// or 45 with a written agreement.
+enum MsmeCategory {
+  MICRO
+  SMALL
+  MEDIUM
 }
 
 /// One step of an order's own route, copied from its routing when the order
@@ -5340,41 +5430,146 @@ model ProcessTransferLine {
   @@map("process_transfer_lines")
 }
 
-/// Work on one step of one order given to an outside unit: what it is, at
-/// what rate, and by when. The bundles go out on its challans
-/// (ProcessTransfer) and come back on its returns (WipEvent VENDOR_RETURN); what
-/// the unit still holds is worked out from those, never typed.
+/// Work given to an outside unit: who, which process, at what rate, by when.
+///
+/// Two paths make one. The Production Floor (source FLOOR) makes one per step
+/// of an MO and unit; its bundles go out on its challans (ProcessTransfer) and
+/// come back on its returns (WipEvent VENDOR_RETURN). Job Work Out (source
+/// STORE) makes one from a store, with lines saying what goes and what comes
+/// back (docs/15). What the unit still holds is worked out, never typed.
 model JobWorkOrder {
-  id            String             @id @default(cuid())
-  /// MO-2627-0001-JW1.
-  orderNumber   String             @unique
-  moId          String
-  mo            ManufacturingOrder @relation(fields: [moId], references: [id])
-  stepId        String
-  step          MOStep             @relation(fields: [stepId], references: [id])
+  id            String              @id @default(cuid())
+  /// JWO-2627-0001 from a store; MO-2627-0001-JW1 from the floor.
+  orderNumber   String              @unique
+  /// Both required for a floor order; a store order may serve an MO, an SO or stock.
+  moId          String?
+  mo            ManufacturingOrder? @relation(fields: [moId], references: [id], onDelete: Restrict)
+  stepId        String?
+  step          MOStep?             @relation(fields: [stepId], references: [id], onDelete: Restrict)
   vendorId      String
-  vendor        Supplier           @relation("JobWorkOrderVendor", fields: [vendorId], references: [id])
+  vendor        Supplier            @relation("JobWorkOrderVendor", fields: [vendorId], references: [id])
   workstationId String?
-  workstation   Workstation?       @relation("JobWorkOrderUnit", fields: [workstationId], references: [id])
-  /// Agreed per piece for the work.
-  rate          Decimal            @db.Decimal(10, 2)
+  workstation   Workstation?        @relation("JobWorkOrderUnit", fields: [workstationId], references: [id])
+  /// Agreed per unit of rateBasis. Empty only on an order with no rate found
+  /// ("Set rate before billing"): billing is blocked until it is set.
+  rate          Decimal?            @db.Decimal(10, 2)
   /// Pieces given to this unit, when agreed up front.
   plannedQty    Int?
+  /// "Due back".
   expectedBy    DateTime?
-  status        JobWorkOrderStatus @default(OPEN)
+  status        JobWorkOrderStatus  @default(OPEN)
   notes         String?
   createdById   String
-  createdBy     User               @relation("JobWorkOrderCreatedBy", fields: [createdById], references: [id])
+  createdBy     User                @relation("JobWorkOrderCreatedBy", fields: [createdById], references: [id])
   closedAt      DateTime?
-  createdAt     DateTime           @default(now())
-  updatedAt     DateTime           @updatedAt
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+
+  source             JobWorkSource @default(FLOOR)
+  /// The process, from Masters → Processes. Required for every new order.
+  operationId        String?
+  operation          Operation?    @relation("JobWorkOrderProcess", fields: [operationId], references: [id], onDelete: Restrict)
+  mode               JobWorkMode   @default(SAME_ITEM)
+  soId               String?
+  so                 SalesOrder?   @relation("JobWorkOrderSO", fields: [soId], references: [id], onDelete: Restrict)
+  rateBasis          RateBasis     @default(PER_PIECE)
+  /// The rate-card line the rate came from, when one matched.
+  rateCardId         String?
+  rateCard           JobWorkRate?  @relation(fields: [rateCardId], references: [id], onDelete: Restrict)
+  /// Where the rate came from, in words, frozen with the order.
+  rateSource         String?
+  /// Set by hand (an approved change), not looked up: an edited draft keeps it.
+  rateByHand         Boolean       @default(false)
+  lossNormPct        Decimal       @default(0) @db.Decimal(5, 2)
+  inspectionRequired Boolean       @default(false)
+  /// Made for goods already out when Job Work Out went live (docs/15 §5.3).
+  isLegacy           Boolean       @default(false)
+  releasedAt         DateTime?
+  releasedById       String?
+  releasedBy         User?         @relation("JobWorkOrderReleasedBy", fields: [releasedById], references: [id])
+  completedAt        DateTime?
+  closedById         String?
+  closedBy           User?         @relation("JobWorkOrderClosedBy", fields: [closedById], references: [id])
+  closeReason        String?
+  cancelledAt        DateTime?
+  cancelledById      String?
+  cancelledBy        User?         @relation("JobWorkOrderCancelledBy", fields: [cancelledById], references: [id])
+  cancelReason       String?
 
   transfers     ProcessTransfer[]
   wipEvents     WipEvent[]
+  lines         JobWorkOrderLine[]
 
+  @@index([source, status])
   @@index([vendorId, status])
   @@index([moId])
   @@map("job_work_orders")
+}
+
+/// One line of a job work order: what goes out, and what is expected back.
+/// What has been sent, received and settled is worked out from the challans
+/// and receipts against it (services/jobWork/figures.ts), never stored here.
+model JobWorkOrderLine {
+  id                String         @id @default(cuid())
+  orderId           String
+  order             JobWorkOrder   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  lineNo            Int
+  inputItemId       String
+  inputItem         Item           @relation("JobWorkOrderLineInput", fields: [inputItemId], references: [id], onDelete: Restrict)
+  inputSizeId       String?
+  inputSize         Size?          @relation("JobWorkOrderLineInputSize", fields: [inputSizeId], references: [id], onDelete: Restrict)
+  ownership         StockOwnership @default(OWNED)
+  ownerCustomerId   String?
+  ownerCustomer     Customer?      @relation("JobWorkOrderLineOwner", fields: [ownerCustomerId], references: [id], onDelete: Restrict)
+  /// In the input item's unit.
+  plannedQty        Decimal        @db.Decimal(12, 3)
+  /// The same as the input when the order's mode is SAME_ITEM.
+  outputItemId      String
+  outputItem        Item           @relation("JobWorkOrderLineOutput", fields: [outputItemId], references: [id], onDelete: Restrict)
+  outputSizeId      String?
+  outputSize        Size?          @relation("JobWorkOrderLineOutputSize", fields: [outputSizeId], references: [id], onDelete: Restrict)
+  /// Output per one unit of input: 1 on SAME_ITEM.
+  yieldPerInput     Decimal        @default(1) @db.Decimal(12, 6)
+  /// planned × yield, kept with the line.
+  expectedOutputQty Decimal        @db.Decimal(12, 3)
+  rateOverride      Decimal?       @db.Decimal(10, 2)
+  notes             String?
+
+  @@unique([orderId, lineNo])
+  @@index([inputItemId])
+  @@map("job_work_order_lines")
+}
+
+/// The rate card: what a process pays, optionally for one job worker, style
+/// or category. A new order takes the first active line that matches on its
+/// date (services/jobWork/rates.ts), and keeps it: editing the card never
+/// changes an order already made.
+model JobWorkRate {
+  id             String        @id @default(cuid())
+  operationId    String
+  operation      Operation     @relation("JobWorkRates", fields: [operationId], references: [id], onDelete: Restrict)
+  /// Blank: any job worker.
+  jobWorkerId    String?
+  jobWorker      Supplier?     @relation("JobWorkRates", fields: [jobWorkerId], references: [id], onDelete: Restrict)
+  styleId        String?
+  style          Style?        @relation("JobWorkRates", fields: [styleId], references: [id], onDelete: Restrict)
+  itemCategoryId String?
+  itemCategory   ItemCategory? @relation("JobWorkRates", fields: [itemCategoryId], references: [id], onDelete: Restrict)
+  basis          RateBasis
+  rate           Decimal       @db.Decimal(10, 2)
+  lossNormPct    Decimal?      @db.Decimal(5, 2)
+  turnaroundDays Int?
+  effectiveFrom  DateTime
+  effectiveTo    DateTime?
+  isActive       Boolean       @default(true)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  orders JobWorkOrder[]
+
+  @@index([operationId, isActive])
+  @@index([jobWorkerId])
+  @@map("job_work_rates")
 }
 
 /// One line of a manufacturing order — a style in one colour or design — as
@@ -6401,6 +6596,8 @@ model Size {
   bundles         ProductionBundle[]    @relation("BundleSize")
   sizeChangesFrom SizeChange[]          @relation("SizeChangeFromSize")
   sizeChangesTo   SizeChange[]          @relation("SizeChangeToSize")
+  jobWorkOrderInputs  JobWorkOrderLine[] @relation("JobWorkOrderLineInputSize")
+  jobWorkOrderOutputs JobWorkOrderLine[] @relation("JobWorkOrderLineOutputSize")
   @@unique([sizeGroupId, code])
   @@map("sizes")
   garments Garment[] @relation("GarmentSize")

@@ -40,6 +40,29 @@ export const warehouseFormFields: FormField[] = [
     showIf: (v) => !v.departmentId && v.purpose !== 'SAMPLING',
     help: 'What its stock counts as in the stock reports: rejected and scrap stock is never offered as available. The store stays one place for every brand.',
   },
+  // A job work store stands for one job worker's floor: the server refuses one without its job worker.
+  {
+    name: 'jobWorkerId',
+    label: 'Job worker',
+    type: 'select',
+    mustFill: true,
+    // Suppliers marked "Job worker" only.
+    optionsFrom: { resource: 'suppliers', params: { isJobWorker: 'true' }, filter: (row) => row.isJobWorker === true },
+    emptyLabel: 'No job workers yet: tick "Job worker" on a supplier',
+    showIf: (v) => v.kind === 'JOB_WORK',
+    nullWhenEmpty: true,
+    help: 'Goods sent to this job worker go here, and only here',
+  },
+  {
+    name: 'distanceKm',
+    label: 'Distance from our factory (km)',
+    type: 'number',
+    placeholder: '18',
+    max: 5000,
+    showIf: (v) => v.kind === 'JOB_WORK',
+    nullWhenEmpty: true,
+    help: 'Used for the e-way bill. Blank counts as more than 50 km',
+  },
   ...(samplingOn
     ? [
         {

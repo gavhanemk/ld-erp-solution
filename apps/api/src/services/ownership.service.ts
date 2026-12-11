@@ -17,6 +17,9 @@ import { AppError } from '../middleware/errorHandler'
  *     finished goods and dispatch keep the result the customer's;
  *   - it must be the material owner's own order, and not cancelled;
  *   - a manufacturing order and a sales order named together must agree.
+ *
+ * The order is a sales order, or a manufacturing order made with none (a
+ * direct MO): then the MO says itself whether it is job work and whose.
  */
 
 export interface OwnedLine {
@@ -26,23 +29,32 @@ export interface OwnedLine {
 }
 
 export interface OrderFor {
-  id: string
-  soNumber: string
-  customerId: string
-  customerName: string
+  /** The sales order's id; null for a direct MO, which has none. */
+  id: string | null
+  /** What messages call it: the sales order's number, or the direct MO's. */
+  number: string
+  /** Null for a direct MO made for stock or samples. */
+  customerId: string | null
+  customerName: string | null
   isJobWork: boolean
   status: string
 }
 
 /**
- * The sales order a document is for: the one it names, or its manufacturing
- * order's. Refuses an MO and an SO that point at different orders.
+ * The order a document is for: the sales order it names, or its manufacturing
+ * order's — or, for a direct MO with no sales order, the MO itself. Refuses an
+ * MO and an SO that point at different orders.
  */
 export async function orderOf(tx: Prisma.TransactionClient, ctx: { soId?: string | null; moId?: string | null }): Promise<OrderFor | null> {
   const select = { id: true, soNumber: true, customerId: true, isJobWork: true, status: true, customer: { select: { name: true } } } as const
   const [so, mo] = await Promise.all([
     ctx.soId ? tx.salesOrder.findUnique({ where: { id: ctx.soId }, select }) : null,
-    ctx.moId ? tx.manufacturingOrder.findUnique({ where: { id: ctx.moId }, select: { moNumber: true, soId: true, so: { select } } }) : null,
+    ctx.moId
+      ? tx.manufacturingOrder.findUnique({
+          where: { id: ctx.moId },
+          select: { moNumber: true, soId: true, status: true, isJobWork: true, customerId: true, customer: { select: { name: true } }, so: { select } },
+        })
+      : null,
   ])
   if (ctx.soId && !so) throw new AppError('That sales order does not exist', 404, 'NOT_FOUND')
   if (ctx.moId && !mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
@@ -50,7 +62,10 @@ export async function orderOf(tx: Prisma.TransactionClient, ctx: { soId?: string
     throw new AppError(`${mo.moNumber} is for ${mo.so.soNumber}, not ${so.soNumber}. Pick the order it is really for.`, 400, 'WRONG_ORDER')
   }
   const o = so ?? mo?.so ?? null
-  return o ? { id: o.id, soNumber: o.soNumber, customerId: o.customerId, customerName: o.customer.name, isJobWork: o.isJobWork, status: o.status } : null
+  if (o) return { id: o.id, number: o.soNumber, customerId: o.customerId, customerName: o.customer.name, isJobWork: o.isJobWork, status: o.status }
+  // A direct MO: its own customer (none for stock or samples) and its own job-work flag.
+  if (mo) return { id: null, number: mo.moNumber, customerId: mo.customerId, customerName: mo.customer?.name ?? null, isJobWork: mo.isJobWork, status: mo.status }
+  return null
 }
 
 /**
@@ -93,7 +108,7 @@ export async function assertOwnersFitOrder(
   if (wrong) {
     const d = await describe(wrong)
     throw new AppError(
-      `${d.item} is ${d.owner}'s material, but ${order.soNumber} is ${order.customerName}'s order. A customer's material is used only for that customer's work.`,
+      `${d.item} is ${d.owner}'s material, but ${order.number} is ${order.customerName ? `${order.customerName}'s order` : 'made for no customer'}. A customer's material is used only for that customer's work.`,
       400,
       'WRONG_OWNER',
     )
@@ -101,13 +116,13 @@ export async function assertOwnersFitOrder(
   if (!order.isJobWork) {
     const d = await describe(theirs[0])
     throw new AppError(
-      `${order.soNumber} is not a job-work order, so ${d.owner}'s material cannot be used on it: what is made from it would be booked as ours.`,
+      `${order.number} is not a job-work order, so ${d.owner}'s material cannot be used on it: what is made from it would be booked as ours.`,
       400,
       'NOT_JOB_WORK',
     )
   }
   if (order.status === 'CANCELLED') {
-    throw new AppError(`${order.soNumber} was cancelled, so ${order.customerName}'s material cannot go to it.`, 400, 'ORDER_CANCELLED')
+    throw new AppError(`${order.number} was cancelled, so ${order.customerName}'s material cannot go to it.`, 400, 'ORDER_CANCELLED')
   }
   return order
 }

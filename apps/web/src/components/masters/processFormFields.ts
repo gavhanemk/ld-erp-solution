@@ -14,6 +14,24 @@ export const PROCESS_KINDS: Array<{ value: 'CUTTING' | 'STITCHING' | 'FINISHING'
   { value: 'OTHER', label: 'Other process', help: 'Fusing, embroidery, washing, printing, kaj button…' },
 ]
 
+/** What a job worker sends back for this process. */
+export const JOB_WORK_MODES: Array<{ value: 'SAME_ITEM' | 'CONVERTS'; label: string }> = [
+  { value: 'SAME_ITEM', label: 'The same item, one step on' },
+  { value: 'CONVERTS', label: 'Something else made from it (e.g. fabric → cut sets)' },
+]
+
+/**
+ * How a job worker is paid, shared by the process form and the job work rate
+ * card. `each` is how a rate reads in a list: ₹12.00 a piece.
+ */
+export const RATE_BASES: Array<{ value: 'PER_PIECE' | 'PER_DOZEN' | 'PER_METRE' | 'PER_KG' | 'LUMP_SUM'; label: string; each: string }> = [
+  { value: 'PER_PIECE', label: 'Per piece', each: 'a piece' },
+  { value: 'PER_DOZEN', label: 'Per dozen', each: 'a dozen' },
+  { value: 'PER_METRE', label: 'Per metre', each: 'a metre' },
+  { value: 'PER_KG', label: 'Per kg', each: 'a kg' },
+  { value: 'LUMP_SUM', label: 'Lump sum', each: 'lump sum' },
+]
+
 export const processFormFields: FormField[] = [
   { name: 'code', label: 'Code', required: true, placeholder: 'OP-WSH', section: 'Process' },
   { name: 'name', label: 'Name', required: true, placeholder: 'Washing', section: 'Process', span: 2 },
@@ -50,6 +68,79 @@ export const processFormFields: FormField[] = [
   { name: 'smv', label: 'Standard minutes (SMV)', type: 'number', section: 'How it is recorded', placeholder: '12.5', min: 0, max: 999 },
   { name: 'jobWorkRate', label: 'Outside rate per piece (₹)', type: 'number', section: 'How it is recorded', placeholder: '6', min: 0, help: 'What a unit is usually paid; a job work order can agree another' },
   { name: 'sortOrder', label: 'Step order', type: 'number', section: 'How it is recorded', placeholder: '10', min: 0, max: 999, help: 'Where it comes in a routing: lower comes first (Cutting before Stitching). Lists and the routing Excel follow it' },
+  /*
+   * What a job work order for this process starts with when it goes to an
+   * outside unit. Shown for every process, not only those usually sent out: a
+   * routing step can send out one that is usually done on our floor.
+   */
+  {
+    name: 'jobWorkMode',
+    label: 'What comes back',
+    type: 'select',
+    section: 'Job work',
+    span: 2,
+    options: JOB_WORK_MODES,
+    valueForNew: 'SAME_ITEM',
+    help: 'When it goes to an outside unit: the goods sent, or what they make from them',
+  },
+  {
+    name: 'defaultRateBasis',
+    label: 'How it is paid',
+    type: 'select',
+    section: 'Job work',
+    options: RATE_BASES.map((b) => ({ value: b.value, label: b.label })),
+    valueForNew: 'PER_PIECE',
+    help: 'A rate line or the order can say otherwise',
+  },
+  {
+    name: 'defaultLossNormPct',
+    label: 'Process loss allowed (%)',
+    type: 'number',
+    section: 'Job work',
+    placeholder: '1',
+    min: 0,
+    max: 100,
+    nullWhenEmpty: true,
+    help: 'End bits, shrinkage. Blank: the default in Settings → Preferences',
+  },
+  {
+    name: 'jobWorkSac',
+    label: "SAC on the job worker's bill",
+    section: 'Job work',
+    placeholder: '9988',
+    nullWhenEmpty: true,
+    help: 'Blank: 9988, job work on goods of others',
+  },
+  {
+    name: 'jobWorkExpenseItemId',
+    label: 'Expense head for their bills',
+    type: 'select',
+    section: 'Job work',
+    // The expense heads: items filed under Expenses, as Masters → Expense Heads lists them.
+    optionsFrom: { resource: 'items', params: { group: 'EXPENSES' } },
+    noneLabel: 'Job Work Charges (the usual head)',
+    nullWhenEmpty: true,
+  },
+  {
+    name: 'inspectionRequired',
+    label: 'Inspection',
+    type: 'checkbox',
+    placeholder: 'Inspect what comes back',
+    section: 'Job work',
+    checkedForNew: true,
+  },
+  {
+    name: 'inspectionChecks',
+    label: 'What the inspector checks',
+    type: 'tags',
+    section: 'Job work',
+    span: 2,
+    placeholder: 'Position, Colour, Thread trimming',
+    // Kept while inspection is off, so ticking it again brings the list back.
+    showIf: (v) => Boolean(v.inspectionRequired),
+    sendWhenHidden: () => true,
+    help: 'Separate each with a comma; up to 20',
+  },
   { name: 'instructions', label: 'Standing instructions', type: 'textarea', section: 'Instructions', rows: 2, placeholder: 'Check shade against the approved swatch before washing' },
   { name: 'isActive', label: 'Active', type: 'checkbox', placeholder: 'Offered on routings', section: 'Instructions' },
 ]

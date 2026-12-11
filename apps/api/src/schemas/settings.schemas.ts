@@ -260,6 +260,17 @@ export const PREFERENCES: PreferenceDefinition[] = [
     max: 30,
     affects: 'Dashboard pending approvals',
   },
+  {
+    key: 'jobWorkLossNormPct',
+    label: 'Default process loss norm %',
+    help: 'What a job work order allows the job worker to lose in the process (end bits, shrinkage) when neither the rate card nor the process says. Loss above it is recovered by debit note.',
+    group: 'Job work',
+    type: 'number',
+    default: 1,
+    min: 0,
+    max: 100,
+    affects: 'New job work orders',
+  },
 ]
 
 const byKey = new Map(PREFERENCES.map((p) => [p.key, p]))

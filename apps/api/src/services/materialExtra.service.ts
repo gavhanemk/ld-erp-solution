@@ -66,7 +66,7 @@ export interface RaiseExtra {
 export async function raiseExtra(tx: Tx, moId: string, input: RaiseExtra, userId: string) {
   const mo = await tx.manufacturingOrder.findUnique({
     where: { id: moId },
-    select: { id: true, moNumber: true, status: true, so: { select: { isJobWork: true, customerId: true } } },
+    select: { id: true, moNumber: true, status: true, isJobWork: true, customerId: true, so: { select: { customerId: true } } },
   })
   if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
   if (!OPEN_MO.includes(mo.status)) {
@@ -80,7 +80,9 @@ export async function raiseExtra(tx: Tx, moId: string, input: RaiseExtra, userId
   await assertNoVariantParents(tx, [input.itemId])
   await assertQtyFitsUnits(tx, [{ itemId: input.itemId, qty: input.qty, what: 'Extra' }])
   const ownership = input.ownership ?? 'OWNED'
-  if (ownership === 'CUSTOMER_OWNED' && !mo.so?.isJobWork) throw new AppError("A customer's material is asked for only on their job-work order.", 400, 'WRONG_OWNER')
+  // Job work from its sales order or the MO itself: the customer is the order's, or the direct MO's.
+  const jobWorkFor = mo.isJobWork ? (mo.so?.customerId ?? mo.customerId) : null
+  if (ownership === 'CUSTOMER_OWNED' && !jobWorkFor) throw new AppError("A customer's material is asked for only on their job-work order.", 400, 'WRONG_OWNER')
   const now = new Date()
   return tx.materialExtra.create({
     data: {
@@ -88,7 +90,7 @@ export async function raiseExtra(tx: Tx, moId: string, input: RaiseExtra, userId
       moId,
       itemId: input.itemId,
       ownership,
-      ownerCustomerId: ownership === 'CUSTOMER_OWNED' ? (mo.so?.customerId ?? null) : null,
+      ownerCustomerId: ownership === 'CUSTOMER_OWNED' ? jobWorkFor : null,
       qty: round3(input.qty),
       reason: input.reason.trim(),
       requestedById: userId,

@@ -1,4 +1,6 @@
+import { createElement } from 'react'
 import type { FormField } from '@/components/masters/MasterFormDialog'
+import { JobWorkerStore } from '@/components/masters/JobWorkerStore'
 
 /*
  * The supplier form, shared by Masters → Suppliers and by "Add new supplier"
@@ -46,6 +48,14 @@ export const supplierFormFields: FormField[] = [
     options: Object.entries(SUPPLIER_CATEGORY_LABEL).map(([value, label]) => ({ value, label })),
   },
   {
+    name: 'isJobWorker',
+    label: 'Job Worker',
+    type: 'checkbox',
+    placeholder: 'Does job work for us',
+    section: 'Identity & Contact',
+    help: 'An outside unit we pay for a process — offered on job work orders',
+  },
+  {
     name: 'gstin',
     label: 'GSTIN',
     section: 'Identity & Contact',
@@ -91,6 +101,32 @@ export const supplierFormFields: FormField[] = [
     placeholder: 'UDYAM-MH-00-0000000',
     uppercase: true,
   },
+  // Micro or small decides how soon they must be paid.
+  {
+    name: 'msmeCategory',
+    label: 'MSME Category',
+    type: 'select',
+    section: 'Bank, MSME & Notes',
+    options: [
+      { value: 'MICRO', label: 'Micro' },
+      { value: 'SMALL', label: 'Small' },
+      { value: 'MEDIUM', label: 'Medium' },
+    ],
+    noneLabel: 'Not known',
+    nullWhenEmpty: true,
+    showIf: (v) => Boolean(v.isMsme),
+  },
+  {
+    name: 'msmeWrittenAgreement',
+    label: 'Written Payment Agreement',
+    type: 'checkbox',
+    placeholder: 'Signed with them',
+    section: 'Bank, MSME & Notes',
+    showIf: (v) => Boolean(v.isMsme),
+    // The server takes a tick or no tick, never nothing: kept as it is while MSME is off.
+    sendWhenHidden: () => true,
+    help: 'Micro or small are paid within 15 days, or 45 with a written agreement',
+  },
   /*
    * The TDS section their bills usually fall under — a contractor, a
    * consultant. Fills the expense bill's TDS box; the bill can still pick
@@ -113,4 +149,15 @@ export const supplierFormFields: FormField[] = [
     section: 'Bank, MSME & Notes',
   },
   { name: 'isActive', label: 'Active', type: 'checkbox', placeholder: 'Available for new orders', section: 'Bank, MSME & Notes' },
+  // A job worker's store, made from here once they are saved (see JobWorkerStore).
+  {
+    name: 'jobWorkStore',
+    label: 'Their Store',
+    type: 'custom',
+    section: 'Job Work',
+    showIf: (v) => Boolean(v.isJobWorker),
+    // Nothing of its own to save, shown or not.
+    sendWhenHidden: () => true,
+    render: ({ record }) => createElement(JobWorkerStore, { record }),
+  },
 ]

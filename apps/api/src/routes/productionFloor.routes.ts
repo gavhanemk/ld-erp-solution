@@ -47,6 +47,7 @@ import { balancesOf } from '../services/wip.service'
 import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cuttingSchema, cutterIssueSchema, issueToCutter, layFabricSchema } from '../services/cutting.service'
 import { boardCards, ensureJobCards, fillJobCardBlanks, jobCardDetail, jobCardSchema, listJobCards, stageSheets, stageTabs, STAGES, updateJobCard, type Stage } from '../services/jobCard.service'
 import { orderBrand } from '../lib/orderBrand'
+import { FLOOR_ORDERS, stepIdsOf } from '../services/jobWork/floorOrders'
 
 /**
  * The floor: an order's stages, its job cards and their department sheets
@@ -655,7 +656,8 @@ const jwoInclude = {
 router.get('/job-work-orders', requirePermission(MODULE, 'view'), async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1)
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 25))
-  const and: Prisma.JobWorkOrderWhereInput[] = []
+  // The floor's own orders; Job Work Out's are listed under Inventory.
+  const and: Prisma.JobWorkOrderWhereInput[] = [FLOOR_ORDERS]
   const status = text(req.query.status)
   if (status) and.push({ status: status as Prisma.EnumJobWorkOrderStatusFilter['equals'] })
   const vendorId = text(req.query.vendorId)
@@ -682,7 +684,7 @@ router.get('/job-work-orders', requirePermission(MODULE, 'view'), async (req, re
   const held = rows.length
     ? await prisma.wipEntry.groupBy({
         by: ['stepId', 'vendorId'],
-        where: { stepId: { in: rows.map((r) => r.stepId) }, vendorId: { in: rows.map((r) => r.vendorId) } },
+        where: { stepId: { in: stepIdsOf(rows) }, vendorId: { in: rows.map((r) => r.vendorId) } },
         _sum: { qty: true },
       })
     : []
