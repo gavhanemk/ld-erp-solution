@@ -77,7 +77,7 @@ function List<T>({
     [loading, setLoading] = useState(false),
     [error, setError] = useState('')
   const here = (() => {
-    const qs = registerSearch({ q: search, page, showCancelled: true })
+    const qs = registerSearch({ q: search, page, showCancelled: true, due: '' })
     return qs ? `${pathname}?${qs}` : pathname
   })()
   const current = params.toString() ? `${pathname}?${params.toString()}` : pathname

@@ -44,6 +44,8 @@ import {
   costSheetList,
   decisionList,
   dispatchList,
+  dueWhere,
+  sampleDashboard,
   floorRounds,
   handoverList,
   jobWorkList,
@@ -201,6 +203,8 @@ router.get('/', async (req: AuthRequest, res) => {
       limit: z.coerce.number().int().min(1).max(100).default(25),
       // "Show cancelled" switched off on the All tab.
       cancelled: z.enum(['hide']).optional(),
+      // Late, or due this week: the dashboard's figures open All filtered (dueWhere).
+      due: z.enum(['late', 'week']).optional(),
     })
     .parse(req.query)
   const search = q.q
@@ -239,6 +243,7 @@ router.get('/', async (req: AuthRequest, res) => {
     ...search,
     deletedAt: null,
     ...(q.cancelled === 'hide' ? { cancelledAt: null } : {}),
+    ...(q.due ? dueWhere(q.due) : {}),
     ...(states[q.view] ? { state: { in: states[q.view] } } : {}),
   }
   const [data, total] = await prisma.$transaction([
@@ -716,6 +721,10 @@ router.get('/job-work', async (req, res) => {
   res.json({ success: true, data: await prisma.$transaction((tx) => jobWorkList(tx, q), T) })
 })
 // The Buyer & Handover tabs: Delivery Challans, Buyer Decisions, Cost Sheets, Handover.
+// The Sampling dashboard: each figure counted by the list it opens.
+router.get('/dashboard', async (_req, res) => {
+  res.json({ success: true, data: await prisma.$transaction((tx) => sampleDashboard(tx), T) })
+})
 router.get('/dispatches', async (req, res) => {
   const { q } = listQuery.parse(req.query)
   res.json({ success: true, data: await prisma.$transaction((tx) => dispatchList(tx, q), T) })

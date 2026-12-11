@@ -629,3 +629,61 @@ export async function costSheetList(tx: Tx, q = ''): Promise<CostSheetRow[]> {
     }
   })
 }
+
+// ── Dashboard ─────────────────────────────────────────────────────────────────
+
+/** Today's start in India, whatever the server's own clock zone. */
+function istToday(now: Date) {
+  const ymd = new Date(now.getTime() + 330 * 60_000).toISOString().slice(0, 10)
+  return new Date(`${ymd}T00:00:00+05:30`)
+}
+/**
+ * Open requests (not cancelled, not handed over) past their required date,
+ * or due in the next seven days, by the day in India. The register's
+ * ?due= filter and the dashboard's figures read this one rule.
+ */
+export function dueWhere(due: 'late' | 'week', now = new Date()): Prisma.SampleRequestWhereInput {
+  const start = istToday(now)
+  const weekEnd = new Date(start.getTime() + 7 * 86_400_000)
+  return {
+    cancelledAt: null,
+    rounds: { none: { handover: { not: Prisma.AnyNull } } },
+    requiredAt: due === 'late' ? { lt: start } : { gte: start, lt: weekEnd },
+  }
+}
+
+/** The Sampling dashboard's figures, each counted by the list it opens. */
+export async function sampleDashboard(tx: Tx, now = new Date()) {
+  const [late, dueThisWeek, byState, floor, qcDue, handovers, needs, leftovers] = await Promise.all([
+    tx.sampleRequest.count({ where: { deletedAt: null, ...dueWhere('late', now) } }),
+    tx.sampleRequest.count({ where: { deletedAt: null, ...dueWhere('week', now) } }),
+    tx.sampleRequest.groupBy({ by: ['state'], where: { deletedAt: null, cancelledAt: null }, _count: { _all: true } }),
+    floorRounds(tx, {}),
+    floorRounds(tx, { qc: true }),
+    handoverList(tx, ''),
+    materialNeeds(tx, ''),
+    sampleHoldings(tx, { leftovers: true }),
+  ])
+  const count = (...states: string[]) =>
+    byState.filter((s) => states.includes(s.state)).reduce((t, s) => t + s._count._all, 0)
+  return {
+    late,
+    dueThisWeek,
+    draft: count('DRAFT'),
+    onFloor: floor.length,
+    qcDue: qcDue.length,
+    withBuyer: count('QC_PASSED', 'SUBMITTED'),
+    toHandOver: handovers.filter((h) => h.status !== 'ACCEPTED').length,
+    toBuy: needs.filter((n) => (n.cover?.toBuy ?? 0) > 0).length,
+    leftovers: leftovers.length,
+    /** Open requests by where their latest round stands, for the one chart. */
+    stages: [
+      { key: 'draft', label: 'Draft', count: count('DRAFT') },
+      { key: 'making', label: 'Being made', count: count('RELEASED', 'QC_FAILED') },
+      { key: 'buyer', label: 'With buyer', count: count('QC_PASSED', 'SUBMITTED') },
+      { key: 'changes', label: 'Changes asked', count: count('CHANGES_REQUIRED') },
+      { key: 'approved', label: 'Approved', count: count('APPROVED') },
+      { key: 'rejected', label: 'Rejected', count: count('REJECTED') },
+    ],
+  }
+}

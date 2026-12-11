@@ -2578,11 +2578,18 @@ check('a round in an address opens that round, else the latest', () => {
 })
 // Final review: Back from a sample keeps the register's search, page and switch.
 check('the register keeps its search, page and switch in the address', () => {
-  assert.deepEqual(flow.registerParams('q=shirt&page=3&cancelled=hide'), { q: 'shirt', page: 3, showCancelled: false })
-  assert.deepEqual(flow.registerParams(''), { q: '', page: 1, showCancelled: true })
-  assert.deepEqual(flow.registerParams('page=abc'), { q: '', page: 1, showCancelled: true })
-  assert.equal(flow.registerSearch({ q: 'shirt', page: 3, showCancelled: false }), 'q=shirt&page=3&cancelled=hide')
-  assert.equal(flow.registerSearch({ q: '', page: 1, showCancelled: true }), '')
+  assert.deepEqual(flow.registerParams('q=shirt&page=3&cancelled=hide'), { q: 'shirt', page: 3, showCancelled: false, due: '' })
+  assert.deepEqual(flow.registerParams(''), { q: '', page: 1, showCancelled: true, due: '' })
+  assert.deepEqual(flow.registerParams('page=abc'), { q: '', page: 1, showCancelled: true, due: '' })
+  assert.equal(flow.registerSearch({ q: 'shirt', page: 3, showCancelled: false, due: '' }), 'q=shirt&page=3&cancelled=hide')
+  assert.equal(flow.registerSearch({ q: '', page: 1, showCancelled: true, due: '' }), '')
+})
+// The dashboard's late and due-this-week figures open All filtered (11 Dec 2026).
+check('the register keeps a due filter in the address: late, or due this week', () => {
+  assert.equal(flow.registerParams('due=late').due, 'late')
+  assert.equal(flow.registerParams('due=week').due, 'week')
+  assert.equal(flow.registerParams('due=tomorrow').due, '')
+  assert.equal(flow.registerSearch({ q: '', page: 1, showCancelled: true, due: 'week' }), 'due=week')
 })
 check('back from a sample returns to the list it came from, never outside Sampling', () => {
   assert.equal(flow.backTarget('/sampling/in-progress?q=navy&page=2'), '/sampling/in-progress?q=navy&page=2')

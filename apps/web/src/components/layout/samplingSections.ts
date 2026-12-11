@@ -17,7 +17,7 @@ export interface SamplingSection {
 }
 
 export const SAMPLING_SECTIONS: SamplingSection[] = [
-  { label: 'Dashboard', planned: true, tabs: [{ label: 'Dashboard', href: '/sampling/dashboard' }] },
+  { label: 'Dashboard', tabs: [{ label: 'Dashboard', href: '/sampling/dashboard' }] },
   {
     label: 'Sample Requests',
     tabs: [

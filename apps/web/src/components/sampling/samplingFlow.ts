@@ -183,15 +183,19 @@ export interface RegisterState {
   q: string
   page: number
   showCancelled: boolean
+  /** All only: late (past its required date), or due in the next seven days; '' for every request. */
+  due: '' | 'late' | 'week'
 }
 /** Read from the address, so Back from a sample finds the list as it was left. */
 export function registerParams(search: string | URLSearchParams): RegisterState {
   const p = typeof search === 'string' ? new URLSearchParams(search) : search
   const page = Number(p.get('page'))
+  const due = p.get('due')
   return {
     q: p.get('q') ?? '',
     page: Number.isInteger(page) && page > 1 ? page : 1,
     showCancelled: p.get('cancelled') !== 'hide',
+    due: due === 'late' || due === 'week' ? due : '',
   }
 }
 /** Written to the address; the defaults are left out. */
@@ -200,6 +204,7 @@ export function registerSearch(s: RegisterState) {
   if (s.q) p.set('q', s.q)
   if (s.page > 1) p.set('page', String(s.page))
   if (!s.showCancelled) p.set('cancelled', 'hide')
+  if (s.due) p.set('due', s.due)
   return p.toString()
 }
 /**

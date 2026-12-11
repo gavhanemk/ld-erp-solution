@@ -124,9 +124,11 @@ function Register({ view }: { view: RegisterView }) {
     [page, setPage] = useState(initial.page),
     // All only: cancelled requests shown unless switched off.
     [showCancelled, setShowCancelled] = useState(initial.showCancelled),
+    // All only: late, or due this week, as the dashboard's figures open it.
+    [due, setDue] = useState(view === 'Requests' ? initial.due : ''),
     [creating, setCreating] = useState(false)
   const here = (() => {
-    const qs = registerSearch({ q: search, page, showCancelled: view === 'Requests' ? showCancelled : true })
+    const qs = registerSearch({ q: search, page, showCancelled: view === 'Requests' ? showCancelled : true, due })
     return qs ? `${pathname}?${qs}` : pathname
   })()
   const current = params.toString() ? `${pathname}?${params.toString()}` : pathname
@@ -184,7 +186,7 @@ function Register({ view }: { view: RegisterView }) {
     [busy, setBusy] = useState(false),
     [windowError, setWindowError] = useState('')
   const hideCancelled = view === 'Requests' && !showCancelled
-  const query = `view=${encodeURIComponent(view)}&q=${encodeURIComponent(search)}${hideCancelled ? '&cancelled=hide' : ''}`
+  const query = `view=${encodeURIComponent(view)}&q=${encodeURIComponent(search)}${hideCancelled ? '&cancelled=hide' : ''}${due ? `&due=${due}` : ''}`
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
@@ -534,18 +536,33 @@ function Register({ view }: { view: RegisterView }) {
           </button>
         )}
         {view === 'Requests' && (
-          <label className="text-muted-foreground ml-auto inline-flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              className="accent-primary h-4 w-4"
-              checked={showCancelled}
+          <div className="ml-auto flex flex-wrap items-center gap-3">
+            <SmartSelect
+              className="form-input h-9 w-auto"
+              aria-label="Due"
+              value={due}
               onChange={(e) => {
-                setShowCancelled(e.target.checked)
+                setDue(e.target.value as typeof due)
                 setPage(1)
               }}
-            />
-            Show cancelled
-          </label>
+            >
+              <option value="">Any required date</option>
+              <option value="late">Late</option>
+              <option value="week">Due this week</option>
+            </SmartSelect>
+            <label className="text-muted-foreground inline-flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="accent-primary h-4 w-4"
+                checked={showCancelled}
+                onChange={(e) => {
+                  setShowCancelled(e.target.checked)
+                  setPage(1)
+                }}
+              />
+              Show cancelled
+            </label>
+          </div>
         )}
       </form>
       <div className="glass-card overflow-hidden p-0">

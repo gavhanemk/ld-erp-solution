@@ -52,7 +52,7 @@ async function main() {
     return { status: r.status, body: await r.json() }
   }
   const stamp = Date.now()
-  const create = async (title) => {
+  const create = async (title, requiredAt = null) => {
     const r = await call('POST', '/sampling', {
       clientKey: crypto.randomUUID(),
       title: `${title} ${stamp}`,
@@ -61,7 +61,7 @@ async function main() {
       owner: 'List check',
       buyerRef: '',
       brief: 'Sample list check',
-      requiredAt: null,
+      requiredAt,
     })
     assert.equal(r.status, 201, JSON.stringify(r.body))
     return r.body.data
@@ -102,6 +102,30 @@ async function main() {
     assert.equal(unknown.body.code, 'NOT_FOUND')
     assert.equal(binnedByNumber.status, 404)
     assert.equal(binnedByNumber.body.code, 'SAMPLE_BINNED')
+  })
+
+  // The Sampling dashboard (11 Dec 2026): late and due this week, by the day in India.
+  const istDay = (offset) => new Date(Date.now() + 330 * 60_000 + offset * 86_400_000).toISOString().slice(0, 10)
+  const late = await create('Late', istDay(-1))
+  const dueSoon = await create('Due soon', istDay(3))
+  const later = await create('Due later', istDay(20))
+  const ids = async (due) =>
+    (await call('GET', `/sampling?view=Requests&limit=100&q=${stamp}&due=${due}`)).body.data.map((r) => r.id)
+  const [lateIds, weekIds] = [await ids('late'), await ids('week')]
+  const board = (await call('GET', '/sampling/dashboard')).body.data
+  const allLate = (await call('GET', '/sampling?view=Requests&limit=1&due=late')).body.pagination.total
+  const allWeek = (await call('GET', '/sampling?view=Requests&limit=1&due=week')).body.pagination.total
+  check('a request past its required date is late; one due in the next seven days is due this week', () => {
+    assert.deepEqual(lateIds, [late.id])
+    assert.deepEqual(weekIds, [dueSoon.id])
+    assert.ok(!lateIds.includes(later.id) && !weekIds.includes(later.id))
+  })
+  check('the dashboard counts what its lists show', () => {
+    assert.equal(board.late, allLate)
+    assert.equal(board.dueThisWeek, allWeek)
+    for (const k of ['draft', 'onFloor', 'qcDue', 'withBuyer', 'toHandOver', 'toBuy', 'leftovers'])
+      assert.equal(typeof board[k], 'number', k)
+    assert.ok(board.draft >= 3)
   })
 
   console.log(`\n${passed} sample list checks passed on local lderp_sampling. Shared database never accessed.`)
