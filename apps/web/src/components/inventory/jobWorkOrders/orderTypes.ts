@@ -90,6 +90,8 @@ export type InspectionStatus = 'TO_INSPECT' | 'INSPECTED' | 'NOT_REQUIRED'
 export interface OrderReceipt {
   id: string
   returnNumber: string
+  /** The Receive back it was saved in, with the other receipts it made (one print, cancelled together). */
+  receiveNumber: string | null
   returnDate: string
   theirChallanNo: string | null
   challanNumber: string

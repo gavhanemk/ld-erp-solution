@@ -235,6 +235,7 @@ router.get('/:id', requirePermission(MODULE, 'view'), async (req: AuthRequest, r
     select: {
       id: true,
       returnNumber: true,
+      receiveNumber: true,
       returnDate: true,
       theirChallanNo: true,
       cancelledAt: true,
@@ -259,6 +260,7 @@ router.get('/:id', requirePermission(MODULE, 'view'), async (req: AuthRequest, r
       receipts: receipts.map((r) => ({
         id: r.id,
         returnNumber: r.returnNumber,
+        receiveNumber: r.receiveNumber,
         returnDate: r.returnDate,
         theirChallanNo: r.theirChallanNo,
         challanNumber: r.challan.challanNumber,

@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { AppError } from '../../middleware/errorHandler'
+import { nextDocumentNumber } from '../../lib/docNumber'
 import { getNumericPreference } from '../../lib/preferences'
 import { createJobWorkReturn, stillOut } from '../../routes/inventory.routes'
 import { settleFigures, spreadOverChallans } from './figures'
@@ -15,8 +16,10 @@ import { settleFigures, spreadOverChallans } from './figures'
  * up or settles more than is out, and spread over the challans it went out on,
  * oldest first unless one is picked. It is saved as one receipt per challan
  * (each with its own JWR number and the same "their challan"), so every
- * receipt still settles one challan, as reports and ITC-04 read them. What
- * comes back on an order that is inspected waits as grade Q, "To inspect".
+ * receipt still settles one challan, as reports and ITC-04 read them. The
+ * receipts of one Receive back share a receive number (JWB): one print, one
+ * look-up, cancelled together. What comes back on an order that is inspected
+ * waits as grade Q, "To inspect".
  */
 
 type Tx = Prisma.TransactionClient
@@ -255,6 +258,102 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
     )
     receipts.push({ id: r.returnId, returnNumber: r.returnNumber, challanNumber: r.challan.challanNumber, challanStatus: r.challan.status })
   }
+  // One receive number for all of them, in the series of the year it is dated.
+  const receiveNumber = await nextDocumentNumber(tx, 'JWB', data.returnDate ?? new Date())
+  await tx.jobWorkReturn.updateMany({ where: { id: { in: receipts.map((r) => r.id) } }, data: { receiveNumber } })
   const toInspect = await tx.jobWorkReturnLine.count({ where: { returnId: { in: receipts.map((r) => r.id) }, inspectionStatus: 'TO_INSPECT' } })
-  return { jobWorker: worker.name, receipts, flags, toInspect }
+  return { jobWorker: worker.name, receiveNumber, receipts, flags, toInspect }
+}
+
+/**
+ * One Receive back, by its receive number or the number of any receipt it made
+ * (one look-up): who it came from, their paper, and every receipt with its
+ * challan and lines — what the print and the look-up show. A receipt from
+ * before receive numbers stands alone.
+ */
+export async function receiveOf(db: Tx, number: string) {
+  const n = number.trim().toUpperCase()
+  const one = await db.jobWorkReturn.findFirst({ where: { OR: [{ receiveNumber: n }, { returnNumber: n }] }, select: { id: true, receiveNumber: true } })
+  if (!one) throw new AppError(`No receive or receipt is numbered ${number.trim()}.`, 404, 'NOT_FOUND')
+  const receipts = await db.jobWorkReturn.findMany({
+    where: one.receiveNumber ? { receiveNumber: one.receiveNumber } : { id: one.id },
+    orderBy: { returnNumber: 'asc' },
+    select: {
+      id: true,
+      returnNumber: true,
+      receiveNumber: true,
+      returnDate: true,
+      theirChallanNo: true,
+      theirChallanDate: true,
+      noDocumentReason: true,
+      vehicleNo: true,
+      lrNumber: true,
+      eWayBillNo: true,
+      notes: true,
+      cancelledAt: true,
+      cancelReason: true,
+      receivedBy: { select: { name: true } },
+      jobWorker: { select: { id: true, name: true, gstin: true, phone: true, address: true, city: true, state: true, stateCode: true, pincode: true } },
+      challan: {
+        select: {
+          id: true,
+          challanNumber: true,
+          challanDate: true,
+          purpose: true,
+          jobWorker: { select: { id: true, name: true, gstin: true, phone: true, address: true, city: true, state: true, stateCode: true, pincode: true } },
+          order: { select: { id: true, orderNumber: true, operation: { select: { name: true } } } },
+        },
+      },
+      lines: {
+        orderBy: { id: 'asc' },
+        select: {
+          id: true,
+          receivedQty: true,
+          theirQty: true,
+          consumedQty: true,
+          unworkedQty: true,
+          wastedQty: true,
+          damagedQty: true,
+          inspectionStatus: true,
+          item: { select: { code: true, name: true, hsnCode: true, uom: { select: { symbol: true } } } },
+          warehouse: { select: { name: true } },
+        },
+      },
+    },
+  })
+  const head = receipts[0]
+  return {
+    receiveNumber: head.receiveNumber,
+    returnDate: head.returnDate,
+    // An older receipt has no job worker of its own: its challan's.
+    jobWorker: head.jobWorker ?? head.challan.jobWorker,
+    theirChallanNo: head.theirChallanNo,
+    theirChallanDate: head.theirChallanDate,
+    noDocumentReason: head.noDocumentReason,
+    vehicleNo: head.vehicleNo,
+    lrNumber: head.lrNumber,
+    eWayBillNo: head.eWayBillNo,
+    receivedBy: head.receivedBy?.name ?? null,
+    cancelled: receipts.every((r) => r.cancelledAt),
+    receipts: receipts.map((r) => ({
+      id: r.id,
+      returnNumber: r.returnNumber,
+      notes: r.notes,
+      cancelledAt: r.cancelledAt,
+      cancelReason: r.cancelReason,
+      challan: { id: r.challan.id, challanNumber: r.challan.challanNumber, challanDate: r.challan.challanDate, purpose: r.challan.purpose, order: r.challan.order },
+      lines: r.lines.map((l) => ({
+        id: l.id,
+        item: l.item,
+        store: l.warehouse.name,
+        received: Number(l.receivedQty),
+        theirs: l.theirQty == null ? null : Number(l.theirQty),
+        settled: Number(l.consumedQty),
+        unworked: Number(l.unworkedQty),
+        processLoss: Number(l.wastedQty),
+        damaged: Number(l.damagedQty),
+        inspectionStatus: l.inspectionStatus,
+      })),
+    })),
+  }
 }

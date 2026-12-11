@@ -127,7 +127,8 @@ the floor joins (Phase 5), after that deploy.
 
 ## 11 Dec 2026 — Job Work Out, Phase 3: receive back, inspection, rework
 
-**Migration:** `20261212120000_job_work_receipts`
+**Migrations:** `20261212120000_job_work_receipts`, then the review's own:
+`20261212130000_job_work_receive_number` (below)
 **Branch:** `feat/jwo-3-receive-inspect` (on top of `feat/jwo-2-send-out`; design: `docs/15-job-work-out.md`)
 **What it changes** (all additive; no existing row is changed except one fill):
 - New enums `InspectionStatus` (`TO_INSPECT`, `INSPECTED`, `NOT_REQUIRED`) and
@@ -141,11 +142,15 @@ the floor joins (Phase 5), after that deploy.
 - New tables `job_work_inspections` and `job_work_inspection_lines`.
 - A `JWQ` number series for every company that has none (prefix JWQ, padding 4).
 - Stock grade `Q` ("To inspect") needs no migration: the grade is text.
+- `20261212130000_job_work_receive_number` (Phase 3 review, item 5): `job_work_returns.receiveNumber`
+  (empty on receipts from before) with an index, and a `JWB` number series for every company
+  that has none. The receipts one Receive back makes share it: one print, one look-up,
+  cancelled together.
 
 ### What you have to do
 - `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
 - On live: before the branch is merged (docs/05 §5), after Phase 2's, with a re-count
-  of live job work right before.
+  of live job work right before. Both migrations above go in the same window.
 
 ---
 

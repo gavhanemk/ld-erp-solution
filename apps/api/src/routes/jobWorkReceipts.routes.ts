@@ -5,8 +5,9 @@ import { prisma } from '@ld-erp/database'
 import { requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { onceFor, requestIdOf } from '../lib/onceFor'
+import { getPrintHeader } from '../lib/printData'
 import { autoStickers } from '../services/stickers.service'
-import { pendingFor, receiveBack, receiveBackSchema } from '../services/jobWork/receive.service'
+import { pendingFor, receiveBack, receiveBackSchema, receiveOf } from '../services/jobWork/receive.service'
 import { cancelInspection, cancelInspectionSchema, inspect, inspectSchema, reworkHeld, reworkSchema, sendForRework, toInspect } from '../services/jobWork/inspect.service'
 
 /**
@@ -33,7 +34,19 @@ router.get('/to-inspect', requirePermission(MODULE, 'view'), async (req, res) =>
   res.json({ success: true, data: { lines, rework } })
 })
 
-/** POST / — Receive back: one receipt per challan settled. */
+/** GET /receive/:number — one Receive back, by its receive number or any of its receipts' (one look-up). */
+router.get('/receive/:number', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await run((tx) => receiveOf(tx, req.params.number)) })
+})
+
+/** GET /receive/:number/print — the receipts of one Receive back on one sheet. */
+router.get('/receive/:number/print', requirePermission(MODULE, 'view'), async (req, res) => {
+  const receive = await run((tx) => receiveOf(tx, req.params.number))
+  const header = await getPrintHeader('JWB')
+  res.json({ success: true, data: { ...header, receive } })
+})
+
+/** POST / — Receive back: one receipt per challan settled, all under one receive number. */
 router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = receiveBackSchema.parse(req.body)
   const userId = req.user?.id ?? null
@@ -46,7 +59,7 @@ router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, r
   const r = result as unknown as Awaited<ReturnType<typeof receiveBack>>
   if (!repeat) {
     for (const x of r.receipts) {
-      await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'JobWorkReturn', entityId: x.id, after: { ...x, jobWorkerId: data.jobWorkerId, flags: r.flags } })
+      await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'JobWorkReturn', entityId: x.id, after: { ...x, receiveNumber: r.receiveNumber, jobWorkerId: data.jobWorkerId, flags: r.flags } })
       await autoStickers({ sourceType: 'JOB_WORK_RETURN', sourceId: x.id }, userId)
     }
   }
@@ -54,7 +67,7 @@ router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, r
   res.status(repeat ? 200 : 201).json({
     success: true,
     message:
-      `${numbers} saved: what came back from ${r.jobWorker} is in.` +
+      `${r.receiveNumber} saved (${r.receipts.length === 1 ? `receipt ${numbers}` : `receipts ${numbers}, one for each challan`}): what came back from ${r.jobWorker} is in.` +
       (r.toInspect ? ' It waits to be inspected ("To inspect") before it can be used.' : '') +
       (r.flags.length ? ` ${r.flags.join('. ')}.` : '') +
       (repeat ? ' (That was the same request again: nothing more was saved.)' : ''),

@@ -100,7 +100,7 @@ interface LineRow extends ShadeFields {
   bills: Array<{ id: string; billNumber: string; totalAmount: number }>
   returnNumbers: string[]
   /** The receipts against this line, still standing. */
-  returns?: Array<{ id: string; returnNumber: string }>
+  returns?: Array<{ id: string; returnNumber: string; receiveNumber?: string | null }>
   lastReturnAt: string | null
   settledBy: Array<{ at: string; qty: number }>
 }
@@ -364,7 +364,7 @@ function JobWorkScreen() {
   const matchesSearch = useCallback(
     (r: LineRow) => {
       if (!words.length) return true
-      const hay = `${r.challanNumber} ${r.jobWorkerName} ${r.process} ${r.itemCode} ${r.itemName} ${itemShade(r)} ${r.hsnCode ?? ''} ${r.vehicleNo ?? ''} ${r.lrNumber ?? ''} ${r.returnNumbers.join(' ')}`.toLowerCase()
+      const hay = `${r.challanNumber} ${r.jobWorkerName} ${r.process} ${r.itemCode} ${r.itemName} ${itemShade(r)} ${r.hsnCode ?? ''} ${r.vehicleNo ?? ''} ${r.lrNumber ?? ''} ${r.returnNumbers.join(' ')} ${(r.returns ?? []).map((x) => x.receiveNumber ?? '').join(' ')}`.toLowerCase()
       return words.every((w) => hay.includes(w))
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -540,8 +540,19 @@ function JobWorkScreen() {
 
   /** A receipt entered by mistake: what it brought in goes out again, and the challan is open again. */
   const cancelReceipt = async (r: LineRow, ret: { id: string; returnNumber: string }) => {
+    // Saved in one Receive back with others: they are cancelled together, so say which.
+    const receive = await api
+      .get<{ data: { receiveNumber: string | null; receipts: Array<{ returnNumber: string; cancelledAt: string | null; challan: { challanNumber: string } }> } }>(
+        `/inventory/job-work/receipts/receive/${encodeURIComponent(ret.returnNumber)}`,
+        { fresh: true },
+      )
+      .then((res) => res.data)
+      .catch(() => null)
+    const others = (receive?.receipts ?? []).filter((x) => !x.cancelledAt && x.returnNumber !== ret.returnNumber)
     const reason = prompt(
-      `Why is ${ret.returnNumber} being cancelled?\n\nWhat it brought into the store goes out again, and ${r.challanNumber} shows it as still at ${r.jobWorkerName}.`,
+      others.length
+        ? `Why is ${receive?.receiveNumber} being cancelled?\n\n${ret.returnNumber} was saved in one receive with ${others.map((x) => `${x.returnNumber} (on ${x.challan.challanNumber})`).join(', ')}, so they are cancelled together. What they brought into the store goes out again, and their challans show it as still at ${r.jobWorkerName}.`
+        : `Why is ${ret.returnNumber} being cancelled?\n\nWhat it brought into the store goes out again, and ${r.challanNumber} shows it as still at ${r.jobWorkerName}.`,
     )
     if (!reason || reason.trim().length < 5) return
     setBusy(ret.id)

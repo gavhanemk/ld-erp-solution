@@ -503,6 +503,11 @@ function Receipt({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
           <span className="font-mono font-semibold text-teal-400">{r.returnNumber}</span>
+          {r.receiveNumber && (
+            <Link href={`/print/job-work-receive/${r.receiveNumber}`} target="_blank" className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1" title="Print the receive: every receipt it made, on one sheet">
+              in <span className="font-mono">{r.receiveNumber}</span> <Printer size={11} />
+            </Link>
+          )}
           <span className="text-muted-foreground">{formatDate(r.returnDate)}</span>
           <span className="text-foreground">their challan {r.theirChallanNo ?? 'none'}</span>
           <span className="text-muted-foreground">· on {r.challanNumber}</span>

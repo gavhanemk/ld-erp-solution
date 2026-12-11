@@ -4651,6 +4651,9 @@ model JobWorkChallanLine {
 model JobWorkReturn {
   id             String         @id @default(cuid())
   returnNumber   String         @unique
+  /// One Receive back makes one receipt per challan it settles; they share this number
+  /// (JWB-…): one print, one look-up, cancelled together. Empty on receipts made before.
+  receiveNumber  String?
   challanId      String
   challan        JobWorkChallan @relation("JobWorkChallanReturns", fields: [challanId], references: [id])
   /// Rework challans that sent this receipt's goods out again (R11).
@@ -4685,6 +4688,7 @@ model JobWorkReturn {
   debitNotes PurchaseNote[]
   @@index([challanId])
   @@index([jobWorkerId])
+  @@index([receiveNumber])
   @@map("job_work_returns")
 }
 

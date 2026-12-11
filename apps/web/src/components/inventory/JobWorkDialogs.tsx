@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { newRequestId } from '@/lib/utils'
-import { Loader2, Plus, Trash2, Copy, Send, Undo2, Factory, Truck, Boxes, FileText, ScanLine, ChevronDown, ChevronUp, ClipboardCheck } from 'lucide-react'
+import { Loader2, Plus, Trash2, Copy, Send, Undo2, Factory, Truck, Boxes, FileText, ScanLine, ChevronDown, ChevronUp, ClipboardCheck, Printer } from 'lucide-react'
 import { api, ApiError, apiErrorMessage, can, currentUser, masterResource } from '@/lib/api'
 import { everyItem, isExpenseItem, itemShade, type ShadeFields } from '@/lib/items'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -1557,6 +1557,8 @@ const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() +
 /** What Receive back saved: the receipts (one per challan settled), and how much waits for inspection. */
 interface Received {
   message: string
+  /** One number for every receipt it made: one print, cancelled together. */
+  receiveNumber: string
   receipts: Array<{ id: string; returnNumber: string; challanNumber: string; challanStatus: string }>
   toInspect: number
   stickers?: InwardRef
@@ -1752,7 +1754,7 @@ export function ReceiveJobWorkDialog({
 
     setSaving(true)
     try {
-      const res = await api.post<{ message: string; data: { jobWorker: string; receipts: Received['receipts']; flags: string[]; toInspect: number } }>('/inventory/job-work/receipts', {
+      const res = await api.post<{ message: string; data: { jobWorker: string; receiveNumber: string; receipts: Received['receipts']; flags: string[]; toInspect: number } }>('/inventory/job-work/receipts', {
         jobWorkerId,
         returnDate: returnDate || undefined,
         theirChallanNo: noDocument ? null : theirChallanNo.trim(),
@@ -1783,7 +1785,7 @@ export function ReceiveJobWorkDialog({
       // Each receipt has its stickers made; the window opens on the first, the rest wait in Ready to print.
       const first = res.data.receipts[0]
       const stickers: InwardRef | undefined = first ? { type: 'JOB_WORK_RETURN', id: first.id } : undefined
-      if (res.data.toInspect > 0) setDone({ message: res.message, receipts: res.data.receipts, toInspect: res.data.toInspect, stickers })
+      if (res.data.toInspect > 0) setDone({ message: res.message, receiveNumber: res.data.receiveNumber, receipts: res.data.receipts, toInspect: res.data.toInspect, stickers })
       else onSaved(res.message, stickers)
     } catch (err) {
       setError(apiErrorMessage(err))
@@ -1819,9 +1821,14 @@ export function ReceiveJobWorkDialog({
           </button>
         }
         footer={
-          <button type="button" className="btn-secondary" onClick={later}>
-            Later
-          </button>
+          <>
+            <a className="btn-secondary" href={`/print/job-work-receive/${done.receiveNumber}`} target="_blank" rel="noreferrer">
+              <Printer size={15} /> Print {done.receiveNumber}
+            </a>
+            <button type="button" className="btn-secondary" onClick={later}>
+              Later
+            </button>
+          </>
         }
         onClose={later}
       >

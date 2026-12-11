@@ -6161,7 +6161,7 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
             where: { jobWorkReturn: { cancelledAt: null } },
             include: {
               item: { select: { id: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
-              jobWorkReturn: { select: { id: true, returnNumber: true, returnDate: true, _count: { select: { debitNotes: { where: { status: { notIn: ['CANCELLED', 'REJECTED'] as Array<'CANCELLED' | 'REJECTED'> } } } } } } },
+              jobWorkReturn: { select: { id: true, returnNumber: true, receiveNumber: true, returnDate: true, _count: { select: { debitNotes: { where: { status: { notIn: ['CANCELLED', 'REJECTED'] as Array<'CANCELLED' | 'REJECTED'> } } } } } } },
             },
           },
         },
@@ -6251,7 +6251,7 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
         stillOutQty: c.status === 'CANCELLED' || c.status === 'PENDING_APPROVAL' ? 0 : Math.max(0, r3(sent - settled)),
         returnNumbers: [...new Set(l.returnLines.map((r) => r.jobWorkReturn.returnNumber))],
         // Each receipt once, for cancelling one entered by mistake.
-        returns: [...new Map(l.returnLines.map((r) => [r.jobWorkReturn.id, { id: r.jobWorkReturn.id, returnNumber: r.jobWorkReturn.returnNumber }])).values()],
+        returns: [...new Map(l.returnLines.map((r) => [r.jobWorkReturn.id, { id: r.jobWorkReturn.id, returnNumber: r.jobWorkReturn.returnNumber, receiveNumber: r.jobWorkReturn.receiveNumber }])).values()],
         lastReturnAt: dates.length ? new Date(Math.max(...dates)) : null,
         // Each return on its own day, for charting what came back when.
         settledBy: l.returnLines.map((r) => ({ at: r.jobWorkReturn.returnDate, qty: Number(r.consumedQty) })),
@@ -6943,133 +6943,157 @@ router.get('/requisitions/:id/floor-returns', requirePermission(MODULE, 'view'),
  * manager's close, so it takes the same right that closed it. Ordinary cancels
  * on an open challan stay with whoever may edit.
  */
+export async function cancelJobWorkReturn(tx: Prisma.TransactionClient, id: string, reason: string, user: { id: string | null; canApprove: boolean }) {
+  await lockRow(tx, 'jobWorkReturn', id)
+  const before = await tx.jobWorkReturn.findUnique({
+    where: { id },
+    include: {
+      lines: true,
+      challan: {
+        select: { id: true, challanNumber: true, closedAt: true, closedBy: { select: { name: true } }, jobWorker: { select: { name: true } } },
+      },
+      debitNotes: { where: { status: { notIn: ['CANCELLED', 'REJECTED'] } }, select: { noteNumber: true } },
+    },
+  })
+  if (!before) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
+  if (before.cancelledAt) throw new AppError(`${before.returnNumber} is already cancelled.`, 400, 'ALREADY_CANCELLED')
+  const closedByHand = before.challan.closedAt
+  if (closedByHand && !user.canApprove) {
+    const day = closedByHand.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })
+    throw new AppError(
+      `${before.challan.challanNumber} was closed by hand on ${day}${before.challan.closedBy ? ` by ${before.challan.closedBy.name}` : ''}. ` +
+        `Cancelling ${before.returnNumber} would open it again, so it needs someone who may approve job work, as closing it did.`,
+      403,
+      'CLOSED_BY_HAND',
+    )
+  }
+  if (before.debitNotes.length) {
+    throw new AppError(
+      `${before.debitNotes.map((d) => d.noteNumber).join(', ')} charges ${before.challan.jobWorker.name} for damage on ${before.returnNumber}. Cancel the debit note first.`,
+      409,
+      'CHARGED',
+    )
+  }
+  // Inspected, it is no longer just a receipt (R26, E23): the inspection comes off first.
+  const inspected = await tx.jobWorkInspection.findFirst({ where: { returnId: before.id, cancelledAt: null }, select: { inspectionNumber: true } })
+  if (inspected) {
+    throw new AppError(`${before.returnNumber} has been inspected (${inspected.inspectionNumber}), so it cannot be cancelled. Cancel the inspection first.`, 409, 'INSPECTED')
+  }
+  const rework = await tx.jobWorkChallan.findFirst({ where: { reworkOfReturnId: before.id, status: { not: 'CANCELLED' } }, select: { challanNumber: true } })
+  if (rework) throw new AppError(`Rework from ${before.returnNumber} went back on ${rework.challanNumber}. Cancel that challan first.`, 409, 'REWORK_SENT')
+  // The challan's status is worked out again below: held while that happens.
+  await lockRow(tx, 'jobWorkChallan', before.challanId)
+  await assertStockUnused(tx, {
+    referenceId: before.id,
+    label: before.returnNumber,
+    suggestion: 'Send what is left back on a new challan, or correct the stock with a stock adjustment.',
+  })
+  const why = `${before.returnNumber} cancelled: ${reason}`
+  // Its stickers come off first, so taking the goods out does not take another receipt's down instead.
+  await withdrawStickers(tx, { type: 'JOB_WORK_RETURN', id: before.id, ref: before.returnNumber }, why, user.id)
+  const rows = await tx.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: before.id }, orderBy: { createdAt: 'asc' } })
+  // What came into our store goes out first; then what it settled is back on the unit's floor.
+  for (const r of rows.filter((x) => Number(x.inQty) > 0)) {
+    await recordMovement(tx, {
+      brandId: r.brandId,
+      itemId: r.itemId,
+      warehouseId: r.warehouseId,
+      sizeId: r.sizeId,
+      grade: r.grade,
+      ownership: r.ownership,
+      ownerCustomerId: r.ownerCustomerId,
+      transactionType: 'PRODUCTION',
+      direction: 'OUT',
+      qty: Number(r.inQty),
+      referenceType: 'JOB_WORK_RETURN_CANCELLED',
+      referenceId: before.id,
+      notes: why,
+      earlierDate: 'move-up',
+    })
+  }
+  for (const r of rows.filter((x) => Number(x.outQty) > 0)) {
+    await recordMovement(tx, {
+      brandId: r.brandId,
+      itemId: r.itemId,
+      warehouseId: r.warehouseId,
+      sizeId: r.sizeId,
+      grade: r.grade,
+      ownership: r.ownership,
+      ownerCustomerId: r.ownerCustomerId,
+      transactionType: 'PRODUCTION',
+      direction: 'IN',
+      qty: Number(r.outQty),
+      unitRate: Number(r.unitRate ?? 0),
+      referenceType: 'JOB_WORK_RETURN_CANCELLED',
+      referenceId: before.id,
+      notes: why,
+      earlierDate: 'move-up',
+    })
+  }
+  const cancelled = await tx.jobWorkReturn.update({
+    where: { id: before.id },
+    data: { cancelledAt: new Date(), cancelledById: user.id, cancelReason: reason },
+  })
+  // Counted again without this receipt: the challan may be open again.
+  const after = await stillOut(tx, before.challanId)
+  const anyOut = after.some((o) => o.outstanding > 0)
+  const anyBack = after.some((o) => o.consumed > 0)
+  // Open again means no longer closed by hand: a challan that still says who closed
+  // it and why would print as written off while it waits for goods.
+  const reopened = anyOut && before.challan.closedAt != null
+  await tx.jobWorkChallan.update({
+    where: { id: before.challanId },
+    data: {
+      status: anyOut ? (anyBack ? 'PARTLY_BACK' : 'SENT') : 'CLOSED',
+      ...(reopened ? { closedAt: null, closedById: null, closeReason: null } : {}),
+    },
+  })
+  return { before, cancelled, reopened }
+}
+
 router.patch('/job-work/returns/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const { reason } = cancelJobWorkChallanSchema.parse(req.body ?? {})
+  const user = { id: req.user?.id ?? null, canApprove: userCan(req.user, MODULE, 'approve') }
   const result = await prisma.$transaction(
     async (tx) => {
-      await lockRow(tx, 'jobWorkReturn', req.params.id)
-      const before = await tx.jobWorkReturn.findUnique({
-        where: { id: req.params.id },
-        include: {
-          lines: true,
-          challan: {
-            select: { id: true, challanNumber: true, closedAt: true, closedBy: { select: { name: true } }, jobWorker: { select: { name: true } } },
-          },
-          debitNotes: { where: { status: { notIn: ['CANCELLED', 'REJECTED'] } }, select: { noteNumber: true } },
-        },
-      })
-      if (!before) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
-      if (before.cancelledAt) throw new AppError(`${before.returnNumber} is already cancelled.`, 400, 'ALREADY_CANCELLED')
-      const closedByHand = before.challan.closedAt
-      if (closedByHand && !userCan(req.user, MODULE, 'approve')) {
-        const day = closedByHand.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })
-        throw new AppError(
-          `${before.challan.challanNumber} was closed by hand on ${day}${before.challan.closedBy ? ` by ${before.challan.closedBy.name}` : ''}. ` +
-            `Cancelling ${before.returnNumber} would open it again, so it needs someone who may approve job work, as closing it did.`,
-          403,
-          'CLOSED_BY_HAND',
-        )
-      }
-      if (before.debitNotes.length) {
-        throw new AppError(
-          `${before.debitNotes.map((d) => d.noteNumber).join(', ')} charges ${before.challan.jobWorker.name} for damage on ${before.returnNumber}. Cancel the debit note first.`,
-          409,
-          'CHARGED',
-        )
-      }
-      // Inspected, it is no longer just a receipt (R26, E23): the inspection comes off first.
-      const inspected = await tx.jobWorkInspection.findFirst({ where: { returnId: before.id, cancelledAt: null }, select: { inspectionNumber: true } })
-      if (inspected) {
-        throw new AppError(`${before.returnNumber} has been inspected (${inspected.inspectionNumber}), so it cannot be cancelled. Cancel the inspection first.`, 409, 'INSPECTED')
-      }
-      const rework = await tx.jobWorkChallan.findFirst({ where: { reworkOfReturnId: before.id, status: { not: 'CANCELLED' } }, select: { challanNumber: true } })
-      if (rework) throw new AppError(`Rework from ${before.returnNumber} went back on ${rework.challanNumber}. Cancel that challan first.`, 409, 'REWORK_SENT')
-      // The challan's status is worked out again below: held while that happens.
-      await lockRow(tx, 'jobWorkChallan', before.challanId)
-      await assertStockUnused(tx, {
-        referenceId: before.id,
-        label: before.returnNumber,
-        suggestion: 'Send what is left back on a new challan, or correct the stock with a stock adjustment.',
-      })
-      const why = `${before.returnNumber} cancelled: ${reason}`
-      // Its stickers come off first, so taking the goods out does not take another receipt's down instead.
-      await withdrawStickers(tx, { type: 'JOB_WORK_RETURN', id: before.id, ref: before.returnNumber }, why, req.user?.id ?? null)
-      const rows = await tx.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: before.id }, orderBy: { createdAt: 'asc' } })
-      // What came into our store goes out first; then what it settled is back on the unit's floor.
-      for (const r of rows.filter((x) => Number(x.inQty) > 0)) {
-        await recordMovement(tx, {
-          brandId: r.brandId,
-          itemId: r.itemId,
-          warehouseId: r.warehouseId,
-          sizeId: r.sizeId,
-          grade: r.grade,
-          ownership: r.ownership,
-          ownerCustomerId: r.ownerCustomerId,
-          transactionType: 'PRODUCTION',
-          direction: 'OUT',
-          qty: Number(r.inQty),
-          referenceType: 'JOB_WORK_RETURN_CANCELLED',
-          referenceId: before.id,
-          notes: why,
-          earlierDate: 'move-up',
-        })
-      }
-      for (const r of rows.filter((x) => Number(x.outQty) > 0)) {
-        await recordMovement(tx, {
-          brandId: r.brandId,
-          itemId: r.itemId,
-          warehouseId: r.warehouseId,
-          sizeId: r.sizeId,
-          grade: r.grade,
-          ownership: r.ownership,
-          ownerCustomerId: r.ownerCustomerId,
-          transactionType: 'PRODUCTION',
-          direction: 'IN',
-          qty: Number(r.outQty),
-          unitRate: Number(r.unitRate ?? 0),
-          referenceType: 'JOB_WORK_RETURN_CANCELLED',
-          referenceId: before.id,
-          notes: why,
-          earlierDate: 'move-up',
-        })
-      }
-      const cancelled = await tx.jobWorkReturn.update({
-        where: { id: before.id },
-        data: { cancelledAt: new Date(), cancelledById: req.user?.id ?? null, cancelReason: reason },
-      })
-      // Counted again without this receipt: the challan may be open again.
-      const after = await stillOut(tx, before.challanId)
-      const anyOut = after.some((o) => o.outstanding > 0)
-      const anyBack = after.some((o) => o.consumed > 0)
-      // Open again means no longer closed by hand: a challan that still says who closed
-      // it and why would print as written off while it waits for goods.
-      const reopened = anyOut && before.challan.closedAt != null
-      await tx.jobWorkChallan.update({
-        where: { id: before.challanId },
-        data: {
-          status: anyOut ? (anyBack ? 'PARTLY_BACK' : 'SENT') : 'CLOSED',
-          ...(reopened ? { closedAt: null, closedById: null, closeReason: null } : {}),
-        },
-      })
-      return { before, cancelled, reopened }
+      // The receipts one Receive back made share a receive number and are cancelled together,
+      // in id order: all of them, or none when one cannot be.
+      const one = await tx.jobWorkReturn.findUnique({ where: { id: req.params.id }, select: { id: true, receiveNumber: true, cancelledAt: true } })
+      if (!one) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
+      const together =
+        one.receiveNumber && !one.cancelledAt
+          ? (await tx.jobWorkReturn.findMany({ where: { receiveNumber: one.receiveNumber, cancelledAt: null }, orderBy: { id: 'asc' }, select: { id: true } })).map((r) => r.id)
+          : [one.id]
+      const done = []
+      for (const id of together) done.push(await cancelJobWorkReturn(tx, id, reason, user))
+      return { receiveNumber: one.receiveNumber, done }
     },
     { timeout: 60_000 },
   )
-  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkReturn', entityId: result.cancelled.id, before: result.before, after: result.cancelled })
-  if (result.reopened) {
-    await writeAuditLog(req, {
-      module: MODULE,
-      action: 'UPDATE',
-      entityType: 'JobWorkChallan',
-      entityId: result.before.challan.id,
-      before: { closedAt: result.before.challan.closedAt, closedBy: result.before.challan.closedBy?.name ?? null },
-      after: { closedAt: null, reopenedBy: result.before.returnNumber, reason },
-    })
+  for (const r of result.done) {
+    await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkReturn', entityId: r.cancelled.id, before: r.before, after: { ...r.cancelled, cancelledWith: result.receiveNumber } })
+    if (r.reopened) {
+      await writeAuditLog(req, {
+        module: MODULE,
+        action: 'UPDATE',
+        entityType: 'JobWorkChallan',
+        entityId: r.before.challan.id,
+        before: { closedAt: r.before.challan.closedAt, closedBy: r.before.challan.closedBy?.name ?? null },
+        after: { closedAt: null, reopenedBy: r.before.returnNumber, reason },
+      })
+    }
   }
+  const first = result.done[0]
+  const challans = [...new Set(result.done.map((r) => r.before.challan.challanNumber))]
+  const reopened = result.done.filter((r) => r.reopened).map((r) => r.before.challan.challanNumber)
   res.json({
     success: true,
-    message: `${result.before.returnNumber} cancelled. What it brought in is out of the store again, and ${result.before.challan.challanNumber} shows it as still at ${result.before.challan.jobWorker.name}.${result.reopened ? ` ${result.before.challan.challanNumber} is no longer closed by hand.` : ''}`,
-    data: result.cancelled,
+    message:
+      (result.done.length > 1
+        ? `${result.receiveNumber} cancelled: ${result.done.map((r) => r.before.returnNumber).join(', ')}, saved together, are cancelled together. What they brought in is out of the store again, and ${challans.join(', ')} show it as still at ${first.before.challan.jobWorker.name}.`
+        : `${first.before.returnNumber} cancelled. What it brought in is out of the store again, and ${first.before.challan.challanNumber} shows it as still at ${first.before.challan.jobWorker.name}.`) +
+      (reopened.length ? ` ${reopened.join(', ')} ${reopened.length === 1 ? 'is' : 'are'} no longer closed by hand.` : ''),
+    data: { ...first.cancelled, together: result.done.map((r) => r.before.returnNumber) },
   })
 })
 

@@ -1283,6 +1283,50 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const theirsRow = okay(theirsBack) ? await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: theirsBack.body.data.receipts[0].id, inQty: { gt: 0 } }, select: { ownership: true, ownerCustomerId: true } }) : null
   check("the customer's 4 come back as the customer's stock", theirsRow?.ownership === 'CUSTOMER_OWNED' && theirsRow?.ownerCustomerId === own.customer.id, [theirsBack.status, theirsBack.body?.message, theirsRow])
 
+  // ── One Receive back, one receive number: one print, one look-up, cancelled together ──
+  console.log('\nOne Receive back, one receive number (one print, one look-up, cancelled together)')
+  const n4 = r4.body?.data?.receiveNumber as string | undefined
+  check(`E1's two receipts share one receive number (${n4})`, /^JWB-/.test(n4 ?? '') && (await prisma.jobWorkReturn.count({ where: { receiveNumber: n4 } })) === 2 && (r4.body?.message ?? '').startsWith(`${n4} saved`), [n4, r4.body?.message])
+  const o6 = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 4 }] })
+  await send(o6.id, panel, 2)
+  await send(o6.id, panel, 2)
+  const ol6 = o6.lines[0].id
+  const r6 = await receive([{ orderLineId: ol6, receivedQty: 3, warehouseId: store }])
+  const n6 = r6.body?.data?.receiveNumber as string
+  const [a6, b6] = (r6.body?.data?.receipts ?? []) as Array<{ id: string; returnNumber: string }>
+  const byNumber = (await call('GET', `${RCV}/receive/${n6}`)).body?.data
+  const byReceipt = b6 ? (await call('GET', `${RCV}/receive/${b6.returnNumber}`)).body?.data : null
+  check(
+    `look-up: ${n6}, or either receipt's number, finds both receipts`,
+    byNumber?.receipts?.length === 2 && byReceipt?.receiveNumber === n6 && byReceipt?.receipts?.map((x: any) => x.returnNumber).join() === [a6?.returnNumber, b6?.returnNumber].sort().join(),
+    [byNumber?.receipts?.length, byReceipt?.receiveNumber],
+  )
+  const printed = (await call('GET', `${RCV}/receive/${n6}/print`)).body?.data
+  check('one print: both receipts on one sheet, "JOB WORK GOODS RECEIVED"', printed?.template?.title === 'JOB WORK GOODS RECEIVED' && printed?.receive?.receipts?.length === 2, [printed?.template?.title, printed?.receive?.receipts?.length])
+  const cancel6 = b6 ? await call('PATCH', `${JW}/returns/${b6.id}/cancel`, { reason: 'ZZTEST counted on the wrong order' }) : null
+  const left6 = await prisma.jobWorkReturn.count({ where: { receiveNumber: n6, cancelledAt: null } })
+  check(
+    `cancelling one receipt cancels the whole receive: ${a6?.returnNumber} and ${b6?.returnNumber} both, and all 4 are out again`,
+    cancel6 != null && okay(cancel6) && left6 === 0 && (await pendingOf(ol6))?.pending === 4 && (cancel6.body?.message ?? '').startsWith(`${n6} cancelled`),
+    [cancel6?.status, cancel6?.body?.message, left6, (await pendingOf(ol6))?.pending],
+  )
+  // All or nothing: one receipt of the receive inspected, so neither is cancelled.
+  const o7 = await order({ operationId: emb.id, lines: [{ inputItemId: panel, plannedQty: 4 }] })
+  await send(o7.id, panel, 2)
+  await send(o7.id, panel, 2)
+  const r7 = await receive([{ orderLineId: o7.lines[0].id, receivedQty: 4, warehouseId: store }])
+  const [a7, b7] = (r7.body?.data?.receipts ?? []) as Array<{ id: string; returnNumber: string }>
+  if (a7 && b7) {
+    const lineA7 = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: a7.id } })
+    await call('POST', `${RCV}/inspections`, { returnId: a7.id, requestId: rid(), lines: [{ returnLineId: lineA7.id, inspectedQty: 2, passedQty: 2, checks: checksOk }] })
+    const refused = await call('PATCH', `${JW}/returns/${b7.id}/cancel`, { reason: 'ZZTEST should be refused' })
+    const stillB = await prisma.jobWorkReturn.findUniqueOrThrow({ where: { id: b7.id }, select: { cancelledAt: true } })
+    check(`…all or nothing: ${a7.returnNumber} is inspected, so cancelling ${b7.returnNumber} is refused and neither is cancelled`, refused.status === 409 && refused.body?.code === 'INSPECTED' && stillB.cancelledAt === null, [refused.status, refused.body?.code, stillB])
+    // Tidy: the other receipt passes too.
+    const lineB7 = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: b7.id } })
+    await call('POST', `${RCV}/inspections`, { returnId: b7.id, requestId: rid(), lines: [{ returnLineId: lineB7.id, inspectedQty: 2, passedQty: 2, checks: checksOk }] })
+  } else check('a receive across two challans of an inspected order makes two receipts', false, [r7.status, r7.body?.message])
+
   // D11 on the old receive-by-challan route.
   const o5 = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 2 }] })
   const c5 = await send(o5.id, panel, 2)
