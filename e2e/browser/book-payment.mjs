@@ -118,6 +118,8 @@ await payNow(B0.billNumber).fill(String(Number(B0.balanceAmount) - 1)); await pa
 check('less than outstanding: Partly paid · ₹1.00 left', (await after(B0.billNumber)) === 'Partly paid · ₹1.00 left', await after(B0.billNumber))
 await payNow(B0.billNumber).fill(String(Number(B0.balanceAmount) + 5)); await page.waitForTimeout(200)
 check('more than outstanding: More than is owed', (await after(B0.billNumber)) === 'More than is owed', await after(B0.billNumber))
+await payNow(B0.billNumber).fill('0.004'); await page.waitForTimeout(200)
+check('three decimals (0.004): "At most 2 decimals", not a ₹0.00 payment', (await after(B0.billNumber)) === 'At most 2 decimals', await after(B0.billNumber))
 await rowOf(B0.billNumber).locator('input[type="checkbox"]').click(); await page.waitForTimeout(200)
 check('untick: Pay now cleared and shut', (await payNow(B0.billNumber).inputValue()) === '' && (await payNow(B0.billNumber).isDisabled()))
 

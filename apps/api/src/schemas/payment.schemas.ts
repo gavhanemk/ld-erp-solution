@@ -16,6 +16,19 @@ const money = z
   .number({ invalid_type_error: 'That has to be an amount' })
   .positive('A payment has to be more than zero')
   .max(99_999_999, 'That amount looks like a typo')
+  // To the paisa (11 Dec 2026): 0.004 passed "more than zero" and saved a ₹0.00
+  // payment with its own number. The tolerance keeps 0.1 + 0.2 from tripping it.
+  .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, 'Amounts go to the paisa — at most 2 decimals')
+
+/**
+ * Whether a payment's date is after today in India (11 Dec 2026). The live
+ * server runs in UTC, so a plain `date > now` refused today's date from
+ * midnight to 5:30 in the morning, India time — the form's own default.
+ */
+export function afterTodayInIndia(date: Date, now: Date = new Date()): boolean {
+  const today = new Date(now.getTime() + 5.5 * 3_600_000).toISOString().slice(0, 10)
+  return date.getTime() > new Date(`${today}T23:59:59.999+05:30`).getTime()
+}
 
 const id = (what: string) =>
   z
@@ -89,7 +102,7 @@ function checkPaymentDetails(
 ) {
   // A payment dated in the future has not happened. Somebody has usually typed
   // next year by accident, and it would sit in the wrong GST period.
-  if (data.paymentDate && data.paymentDate > new Date()) {
+  if (data.paymentDate && afterTodayInIndia(data.paymentDate)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['paymentDate'],

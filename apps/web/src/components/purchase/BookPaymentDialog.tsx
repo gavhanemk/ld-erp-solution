@@ -241,6 +241,8 @@ export function BookPaymentDialog({
     if (!b || typed === undefined) return null
     const amount = Number(typed)
     if (!typed.trim() || !(amount > 0)) return 'Put the amount'
+    // To the paisa, as the server checks (11 Dec 2026): 0.004 would have saved a ₹0.00 payment.
+    if (Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-6) return 'At most 2 decimals'
     if (amount > Number(b.balanceAmount) && !near(amount, Number(b.balanceAmount))) return 'More than is owed'
     return null
   }
