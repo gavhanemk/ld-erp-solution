@@ -193,15 +193,18 @@ export function CategoryTreemap({
 export function ScheduleBars({
   data,
   onPick,
+  what = { one: 'open order', many: 'open orders' },
 }: {
   data: Array<{ key: string; label: string; hint?: string; tone: string; orders: number; value: number }>
   onPick: (key: string) => void
+  /** What the orders are called: the Purchase dashboard says "open PO" (owner, 11 Dec 2026); Sales keeps "open order". */
+  what?: { one: string; many: string }
 }) {
-  if (!data.some((d) => d.value)) return <EmptyChart h={260} text="No open order is waiting on goods." />
+  if (!data.some((d) => d.value)) return <EmptyChart h={260} text={`No ${what.one} is waiting on goods.`} />
   return (
     <div className="text-muted-foreground">
       <ChartKeys
-        label="Value on open orders, by when it is due"
+        label={`Value on ${what.many}, by when it is due`}
         items={data
           .filter((d) => d.key)
           .map((d) => ({ name: d.label, value: `${inr(d.value)} · ${d.orders} ${d.orders === 1 ? 'order' : 'orders'}`, pick: () => onPick(d.key) }))}

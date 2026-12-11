@@ -150,7 +150,7 @@ export default function PurchaseDashboardPage() {
     if (n.indentLines) todo.push({ text: `${n.indentLines} indent ${n.indentLines === 1 ? 'line' : 'lines'} to order`, tone: 'amber', href: '/reports/indent-against-po' })
     if (n.drafts) todo.push({ text: `${n.drafts} ${n.drafts === 1 ? 'order' : 'orders'} not sent`, tone: 'amber', onClick: () => chase('drafts') })
     if (n.dueThisWeek) todo.push({ text: `${n.dueThisWeek} due this week · ${inr(n.dueThisWeekValue)}`, tone: 'amber', onClick: () => chase('dueSoon') })
-    if (n.noDate) todo.push({ text: `${n.noDate} open ${n.noDate === 1 ? 'order has' : 'orders have'} no wanted-by date`, tone: 'amber', href: '/purchase/orders' })
+    if (n.noDate) todo.push({ text: `${n.noDate} open ${n.noDate === 1 ? 'PO has' : 'POs have'} no wanted-by date`, tone: 'amber', href: '/purchase/orders' })
   }
 
   return (
@@ -160,7 +160,7 @@ export default function PurchaseDashboardPage() {
         <div>
           <h1 className="page-title">Purchase Dashboard</h1>
           <p className="mt-0.5 text-sm text-muted-foreground">
-            Open orders as of now · buying over {periodWords}
+            Open POs as of now · buying over {periodWords}
             {scope ? ` · ${scope}` : ''}
           </p>
         </div>
@@ -301,7 +301,7 @@ export default function PurchaseDashboardPage() {
             <Figure
               icon={PackageOpen}
               tone={TONE.violet}
-              label="Open orders"
+              label="Open PO"
               value={String(n.openOrders)}
               sub={`${inr(n.openValue)} still to arrive`}
               foot={n.dueThisWeek ? `${n.dueThisWeek} due this week · ${inr(n.dueThisWeekValue)}` : 'Nothing due this week'}
@@ -376,13 +376,14 @@ export default function PurchaseDashboardPage() {
             <DashCard className="xl:col-span-2" icon={BarChart3} title="Buying over time" hint={`Value ordered and received each ${data.period.bucket}`} href="/purchase/orders" hrefLabel="Orders">
               <BuyingBars data={a.trend} bucket={data.period.bucket} />
             </DashCard>
-            <DashCard icon={CalendarClock} title="When the goods are due" hint="Value still to arrive on open orders — pick a bar for its orders">
+            <DashCard icon={CalendarClock} title="When the goods are due" hint="Value still to arrive on open POs — pick a bar for its orders">
               <Takeaway tone={n.overdueOrders ? 'text-rose-500' : 'text-foreground'}>
                 {n.openOrders
-                  ? `${inr(n.openValue)} still to arrive on ${n.openOrders} open ${n.openOrders === 1 ? 'order' : 'orders'}${n.overdueOrders ? ` — ${inr(n.overdueValue)} of it is late.` : ', none of it late.'}`
-                  : 'No open order is waiting on goods.'}
+                  ? `${inr(n.openValue)} still to arrive on ${n.openOrders} open ${n.openOrders === 1 ? 'PO' : 'POs'}${n.overdueOrders ? ` — ${inr(n.overdueValue)} of it is late.` : ', none of it late.'}`
+                  : 'No open PO is waiting on goods.'}
               </Takeaway>
               <ScheduleBars
+                what={{ one: 'open PO', many: 'open POs' }}
                 data={data.now.schedule}
                 onPick={(key) => {
                   if (key === 'overdue') chase('overdue')
