@@ -2247,15 +2247,10 @@ export function PurchaseOrderDialog({
       setLine(index, { parentItemId: undefined, picked: undefined })
     }
 
-    // The same item twice makes the order hard to check against the bill that
-    // follows, and is nearly always a slip.
-    if (lines.some((l, i) => i !== index && l.itemId === itemId)) {
-      const clash = itemById.get(itemId)
-      setError(
-        `${clash ? nameInWords(clash) : 'That item'} is already on another row. Change the quantity there instead of adding it twice.`
-      )
-      return
-    }
+    // The same item may go on more than one row — Job Charges for two jobs,
+    // one thread at two rates (owner, 11 Dec 2026). Each row is its own order
+    // line: received, billed and closed on its own. Only a fabric made in
+    // colours stays once per order (above).
 
     const item = itemById.get(itemId)
     const cat = categories.find((c) => c.id === item?.categoryId)
@@ -3467,12 +3462,11 @@ export function PurchaseOrderDialog({
   /**
    * Drops the lines picked off the indent list onto the order.
    *
-   * One row per request, even where two requests are for the same item. The
-   * form stops a *buyer* putting the same item on twice, because that is
-   * almost always a slip; two indents asking for the same thread for two
-   * different jobs is not a slip, and merging them would throw away the link
-   * from one of them — which is the whole reason for taking the line off an
-   * indent rather than typing it.
+   * One row per request, even where two requests are for the same item: two
+   * indents asking for the same thread for two different jobs stay two rows,
+   * because merging them would throw away the link from one of them — which
+   * is the whole reason for taking the line off an indent rather than typing
+   * it.
    *
    * The rate starts at the item master's, in the pack the row is in, as it
    * does for a typed line (the owner, 10 Dec 2026).
@@ -3607,16 +3601,17 @@ export function PurchaseOrderDialog({
     setLines((prev) => {
       const src = prev[index]
       if (!src) return prev
-      // Everything but the item: the form refuses the same item on two rows,
-      // and a copy must not slip past that. Category, quantity, rate, discount
-      // and tax come across; the item is picked again. A rate the item master
-      // filled in is that item's, so the next item brings its own instead.
+      // A plain row's copy keeps its item and rate: the same item may go on
+      // two rows (owner, 11 Dec 2026). A row of a fabric made in colours is
+      // copied without its item, as a fabric goes on an order once; there a
+      // rate the item master filled in is that item's, so the next item
+      // brings its own instead.
+      const grouped = Boolean(src.parentItemId || src.groupOf)
       const copy: PoLine = {
         ...src,
-        itemId: '',
-        codeText: '',
-        ...(rateIsUntouched(src) ? { unitRate: '' } : {}),
-        item: undefined,
+        ...(grouped
+          ? { itemId: '', codeText: '', item: undefined, ...(rateIsUntouched(src) ? { unitRate: '' } : {}) }
+          : {}),
         id: undefined,
         amount: undefined,
         parentItemId: undefined,
