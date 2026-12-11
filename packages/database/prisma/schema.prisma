@@ -4698,6 +4698,12 @@ model ManufacturingOrder {
   /// A direct order made for a customer with no sales order: who it is for.
   customerId       String?
   customer         Customer?   @relation("MOCustomer", fields: [customerId], references: [id])
+  /// Made from the customer's own material: what it makes is the customer's,
+  /// never our stock. Copied from the sales order when raised from one; on a
+  /// direct order, only for a customer (purpose CUSTOMER). The one flag every
+  /// MO-side rule reads: requisitions, cutting, extra material, finished
+  /// goods in, garment tags, the material plan, ITC-04.
+  isJobWork        Boolean     @default(false)
   plannedStartDate DateTime?
   plannedEndDate   DateTime?
   actualStartDate  DateTime?

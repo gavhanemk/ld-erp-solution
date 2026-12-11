@@ -52,9 +52,19 @@ export async function generateGarments(
   await lockOrder(tx, moId)
   const mo = await tx.manufacturingOrder.findUnique({
     where: { id: moId },
-    select: { moNumber: true, tagGarments: true, lines: { select: { id: true, styleId: true, color: true } } },
+    select: {
+      moNumber: true,
+      tagGarments: true,
+      isJobWork: true,
+      customerId: true,
+      so: { select: { customerId: true } },
+      lines: { select: { id: true, styleId: true, color: true } },
+    },
   })
   if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
+  // Made on a job-work MO — job work from its sales order or the MO itself — a
+  // garment is the customer's: the order's customer, or the direct MO's.
+  const jobWorkFor = mo.isJobWork ? (mo.so?.customerId ?? mo.customerId) : null
   if (!mo.tagGarments) {
     throw new AppError(`${mo.moNumber} is not set for garment tags. Switch "Tag garments" on for it first.`, 400, 'NOT_TAGGED_ORDER')
   }
@@ -109,7 +119,7 @@ export async function generateGarments(
 
   const toCreate: Array<Prisma.GarmentCreateManyInput> = []
   for (const r of receipts) {
-    const ownership = r.so?.isJobWork ? ('CUSTOMER_OWNED' as const) : ('OWNED' as const)
+    const ownership = jobWorkFor || r.so?.isJobWork ? ('CUSTOMER_OWNED' as const) : ('OWNED' as const)
     for (const l of r.lines) {
       const left = Math.round(Number(l.qty)) - (taggedOf.get(l.id) ?? 0)
       if (left <= 0) continue
@@ -172,7 +182,7 @@ export async function generateGarments(
       grade: l.grade,
       warehouseId: r.warehouseId,
       ownership,
-      ownerCustomerId: ownership === 'CUSTOMER_OWNED' ? (r.so?.customerId ?? null) : null,
+      ownerCustomerId: ownership === 'CUSTOMER_OWNED' ? (jobWorkFor ?? r.so?.customerId ?? null) : null,
       // On the share its receipt brought the pieces in on (multi-brand phase 5).
       brandId: ownership === 'OWNED' ? (r.brandId ?? null) : null,
       soId: r.soId,

@@ -7,6 +7,22 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 11 Dec 2026 — A manufacturing order says whether it is job work
+
+**Migration:** `20261211120000_mo_is_job_work`
+**Branch:** `feat/direct-mo-job-work`
+**What it changes:**
+- `manufacturing_orders.isJobWork` (boolean, default false): made from the customer's
+  own material. A direct MO for a customer can now be job work, with no sales order.
+- Every MO raised from a job-work sales order is set to true from it (one UPDATE), so
+  every existing MO reads exactly as before.
+
+### What you have to do
+- `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
+- On live: apply before the branch is merged (the code reads the column).
+
+---
+
 ## 5 Dec 2026 — Job Work In: Packed as, Transport master, lots and roll keys
 
 **Migrations:** `20261205100000_customer_grn_line_pack_unit`,

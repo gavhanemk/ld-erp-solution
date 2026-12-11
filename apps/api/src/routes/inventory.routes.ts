@@ -2031,6 +2031,17 @@ export async function createRequisition(
       'NEEDS_MO',
     )
   }
+  // Material goes to an MO the floor has: released, with or without a sales order.
+  if (data.moId) {
+    const mo = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: data.moId }, select: { moNumber: true, status: true } })
+    if (!LIVE_MO.includes(mo.status)) {
+      throw new AppError(
+        mo.status === 'DRAFT' ? `${mo.moNumber} is not released yet. Release it first.` : `${mo.moNumber} is finished, so no more material goes to it.`,
+        400,
+        'MO_NOT_LIVE',
+      )
+    }
+  }
   await assertNotCancelling(tx, data.soId ?? (await soOfMo(tx, data.moId)), 'no requisition is raised for it')
 
   // A style number that is exactly a style's code is linked to it; anything else is kept as typed.

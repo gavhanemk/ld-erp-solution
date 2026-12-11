@@ -193,7 +193,9 @@ export const jobWorkPending: ReportDefinition = {
         mo: {
           select: {
             moNumber: true,
-            so: { select: { isJobWork: true, customer: { select: { name: true } } } },
+            isJobWork: true,
+            customer: { select: { name: true } },
+            so: { select: { customer: { select: { name: true } } } },
             lines: { select: { style: { select: { code: true, name: true } } } },
           },
         },
@@ -234,7 +236,7 @@ export const jobWorkPending: ReportDefinition = {
           challanDate: first.dispatchDate,
           jobWorker: o.vendor.name,
           process: o.step.name,
-          owner: o.mo.so?.isJobWork ? o.mo.so.customer.name : 'Ours',
+          owner: o.mo.isJobWork ? (o.mo.so?.customer.name ?? o.mo.customer?.name ?? 'Customer') : 'Ours',
           itemCode: styles.map((s) => s.code).join(', '),
           item: `${styles.map((s) => s.name).join(', ') || 'Pieces'} — ${o.mo.moNumber}`,
           // Garment pieces: the colour is the style's own.

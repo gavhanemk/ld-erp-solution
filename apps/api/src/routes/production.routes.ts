@@ -93,8 +93,17 @@ const moBodySchema = z
     purpose: directPurpose.optional(),
     /** A direct order for a customer: who it is for. */
     customerId: z.string().min(1).optional().nullable(),
+    /** A direct order for a customer, made from the customer's own material. */
+    isJobWork: z.boolean().optional(),
   })
   .superRefine(checkMo)
+
+/** Only an order made for a customer can be made from the customer's material. */
+function checkJobWork(d: { soId?: string | null; purpose?: string; isJobWork?: boolean }, ctx: z.RefinementCtx) {
+  if (!d.soId && d.isJobWork && d.purpose !== 'CUSTOMER') {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['isJobWork'], message: "Only an order made for a customer can be made from the customer's material" })
+  }
+}
 
 export const createMoSchema = z
   .object({
@@ -106,10 +115,16 @@ export const createMoSchema = z
     purpose: directPurpose.optional(),
     /** A direct order for a customer: who it is for. */
     customerId: z.string().min(1).optional().nullable(),
+    /**
+     * A direct order for a customer, made from the customer's own material.
+     * Raised from a sales order, it is the order's and this is ignored.
+     */
+    isJobWork: z.boolean().optional(),
     /** Release to the floor on saving, rather than keep it as a draft. */
     release: z.boolean().optional(),
   })
   .superRefine(checkMo)
+  .superRefine(checkJobWork)
   .superRefine((d, ctx) => {
     if (d.soId) {
       if (d.lines.some((l) => !l.soLineId)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines'], message: 'Say which order line each line makes' })
@@ -538,6 +553,8 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
   if (own) await assertOneBrand(tx, own, data.lines.map((l, i) => ({ styleId: l.styleId, label: `Line ${i + 1}` })), 'production order')
   const purpose = so ? 'ORDER' : (data.purpose ?? 'STOCK')
   const customerId = purpose === 'CUSTOMER' ? (await directCustomer(tx, data.customerId!)).id : null
+  // Job work: the sales order's, or on a direct order for a customer, as picked.
+  const isJobWork = so ? so.isJobWork : purpose === 'CUSTOMER' && data.isJobWork === true
   // Every check first: a refused order takes no number.
   // The brand's prefix on the one MO count (lib/brandNumber).
   const moNumber = await nextBrandDocumentNumber(tx, 'MO', brandId, new Date())
@@ -548,6 +565,7 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
       brandId,
       purpose,
       customerId,
+      isJobWork,
       plannedStartDate: data.plannedStartDate ?? null,
       plannedEndDate: data.plannedEndDate ?? so?.deliveryDate ?? null,
       totalPlannedQty: total,
@@ -656,6 +674,28 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
                 : null,
           }
         : {}
+      if (!before.soId) {
+        if (data.isJobWork && purpose !== 'CUSTOMER') {
+          throw new AppError("Only an order made for a customer can be made from the customer's material.", 400, 'JOB_WORK_NEEDS_CUSTOMER')
+        }
+        const isJobWork = purpose === 'CUSTOMER' && (data.isJobWork ?? before.isJobWork)
+        // The customer's material already asked for on it stays theirs: it may not
+        // be left on an order that is no longer their job work.
+        if (before.isJobWork && (!isJobWork || ('customerId' in direct ? direct.customerId : null) !== before.customerId)) {
+          const asked = await tx.materialRequisition.findFirst({
+            where: { moId: before.id, status: { not: 'REJECTED' }, closedAt: null, lines: { some: { ownership: 'CUSTOMER_OWNED' } } },
+            select: { mrNumber: true },
+          })
+          if (asked) {
+            throw new AppError(
+              `${asked.mrNumber} asks for ${before.customer?.name ?? 'the customer'}'s material for ${before.moNumber}, so it stays their job work. Close or reject that requisition first.`,
+              409,
+              'CUSTOMER_MATERIAL_ASKED',
+            )
+          }
+        }
+        Object.assign(direct, { isJobWork })
+      }
       await tx.mOLine.deleteMany({ where: { moId: before.id } })
       await tx.manufacturingOrder.update({
         where: { id: before.id },
@@ -961,6 +1001,7 @@ router.post('/orders/:id/link', requirePermission(MODULE, 'edit'), async (req: A
           soId: true,
           brandId: true,
           customerId: true,
+          isJobWork: true,
           customer: { select: { name: true } },
           lines: { select: { id: true, styleId: true, color: true, totalQty: true, style: { select: { code: true } } } },
         },
@@ -973,7 +1014,16 @@ router.post('/orders/:id/link', requirePermission(MODULE, 'edit'), async (req: A
       if (!(PLANNABLE_ORDER_STATUSES as readonly string[]).includes(so.status)) {
         throw new AppError(so.status === 'DRAFT' ? `${so.soNumber} is still a draft. Confirm it first.` : `${so.soNumber} is ${so.status.toLowerCase().replace(/_/g, ' ')}, so nothing more is made for it.`, 409, 'ORDER_NOT_OPEN')
       }
-      if (so.isJobWork) throw new AppError(`${so.soNumber} is job work, made from the customer's fabric: a run from our own cannot become it.`, 400, 'JOB_WORK')
+      // Job work on both or on neither: what the MO makes is the customer's, or ours, either way.
+      if (so.isJobWork !== mo.isJobWork) {
+        throw new AppError(
+          so.isJobWork
+            ? `${so.soNumber} is job work, made from the customer's own material: ${mo.moNumber} is made from ours, so it cannot become it.`
+            : `${mo.moNumber} is made from ${mo.customer?.name ?? 'the customer'}'s own material; ${so.soNumber} is not a job-work order, so it cannot be made for it.`,
+          400,
+          'JOB_WORK',
+        )
+      }
       if (mo.customerId && so.customerId !== mo.customerId) {
         throw new AppError(`${mo.moNumber} is made for ${mo.customer?.name}; ${so.soNumber} is ${so.customer.name}'s.`, 400, 'OTHER_CUSTOMER')
       }
@@ -1010,10 +1060,11 @@ router.post('/orders/:id/link', requirePermission(MODULE, 'edit'), async (req: A
 
 /**
  * GET /orders/:id/linkable — the sales orders a direct order can be made
- * for: open, not job work, with every style and colour it makes on a line.
+ * for: open, job work exactly when the order is, with every style and colour
+ * it makes on a line.
  */
 router.get('/orders/:id/linkable', requirePermission(MODULE, 'view'), async (req, res) => {
-  const mo = await prisma.manufacturingOrder.findUnique({ where: { id: req.params.id }, select: { soId: true, customerId: true, lines: { select: { styleId: true, color: true } } } })
+  const mo = await prisma.manufacturingOrder.findUnique({ where: { id: req.params.id }, select: { soId: true, customerId: true, isJobWork: true, lines: { select: { styleId: true, color: true } } } })
   if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
   if (mo.soId) {
     res.json({ success: true, data: [] })
@@ -1023,7 +1074,7 @@ router.get('/orders/:id/linkable', requirePermission(MODULE, 'view'), async (req
   const orders = await prisma.salesOrder.findMany({
     where: {
       status: { in: [...PLANNABLE_ORDER_STATUSES] },
-      isJobWork: false,
+      isJobWork: mo.isJobWork,
       cancelRequestedAt: null,
       // Made for a customer: only their orders.
       ...(mo.customerId ? { customerId: mo.customerId } : {}),

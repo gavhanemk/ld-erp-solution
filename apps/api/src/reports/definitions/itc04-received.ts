@@ -128,7 +128,7 @@ export const itc04Received: ReportDefinition = {
           select: {
             step: { select: { name: true } },
             vendor: { select: { name: true, gstin: true, state: true, stateCode: true } },
-            mo: { select: { moNumber: true, so: { select: { isJobWork: true } }, lines: { select: { style: { select: { name: true } } } } } },
+            mo: { select: { moNumber: true, isJobWork: true, lines: { select: { style: { select: { name: true } } } } } },
             transfers: {
               where: { cancelledAt: null },
               orderBy: { dispatchDate: 'asc' },
@@ -142,9 +142,9 @@ export const itc04Received: ReportDefinition = {
           },
         })
       : []
-    const theirOrders = orders.filter((o) => o.mo.so?.isJobWork).length
+    const theirOrders = orders.filter((o) => o.mo.isJobWork).length
     const fromFloor = orders
-      .filter((o) => !o.mo.so?.isJobWork)
+      .filter((o) => !o.mo.isJobWork)
       .flatMap((o) => {
         const p = party(o.vendor)
         const styles = [...new Set(o.mo.lines.map((l) => l.style.name))].join(', ')
