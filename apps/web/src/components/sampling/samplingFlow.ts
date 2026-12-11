@@ -82,6 +82,17 @@ export const SAMPLE_SECTIONS = [
   { key: 'Handover', title: 'Production handover', description: 'Approved package and acceptance' },
 ] as const
 export type SampleSection = (typeof SAMPLE_SECTIONS)[number]['key'] | 'History'
+/**
+ * A sample's own address (11 Dec 2026): its number, and optionally the step
+ * and the round to open on, as the Sampling tabs link to it.
+ */
+export function sampleHref(number: string, opts: { step?: SampleSection; round?: number } = {}) {
+  const query = new URLSearchParams()
+  if (opts.step) query.set('step', opts.step)
+  if (opts.round) query.set('round', String(opts.round))
+  const q = query.toString()
+  return `/sampling/requests/${encodeURIComponent(number)}${q ? `?${q}` : ''}`
+}
 const round3 = (v: number) => Math.round(v * 1000) / 1000
 export const materialHeld = (m: SampleMaterial) =>
   round3(+m.issuedQty - +m.usedQty - +m.wasteQty - +m.returnedQty)

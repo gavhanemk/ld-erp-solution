@@ -2557,4 +2557,10 @@ check('sampling hrefs are unique and under /sampling/', () => {
   assert.ok(all.every((h) => h.startsWith('/sampling/')))
   assert.equal(sections.samplingSectionOf('/samplingx'), undefined)
 })
+check('a sample has its own address, step and round optional', () => {
+  assert.equal(flow.sampleHref('SMP-2627-0001'), '/sampling/requests/SMP-2627-0001')
+  assert.equal(flow.sampleHref('SMP-2627-0001', { step: 'Buyer review' }), '/sampling/requests/SMP-2627-0001?step=Buyer+review')
+  assert.equal(flow.sampleHref('SMP-2627-0001', { step: 'Making', round: 2 }), '/sampling/requests/SMP-2627-0001?step=Making&round=2')
+  assert.equal(flow.sampleHref('A/B 1'), '/sampling/requests/A%2FB%201')
+})
 console.log(`${passed} Sampling UI workflow checks passed.`)

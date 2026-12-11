@@ -188,6 +188,8 @@ router.get('/', async (req: AuthRequest, res) => {
       page: z.coerce.number().int().min(1).default(1),
       export: z.enum(['true']).optional(),
       limit: z.coerce.number().int().min(1).max(100).default(25),
+      // "Show cancelled" switched off on the All tab.
+      cancelled: z.enum(['hide']).optional(),
     })
     .parse(req.query)
   const search = q.q
@@ -225,6 +227,7 @@ router.get('/', async (req: AuthRequest, res) => {
   const where = {
     ...search,
     deletedAt: null,
+    ...(q.cancelled === 'hide' ? { cancelledAt: null } : {}),
     ...(states[q.view] ? { state: { in: states[q.view] } } : {}),
   }
   const [data, total] = await prisma.$transaction([

@@ -444,7 +444,7 @@ export function SampleNeedsDialog({
                 <p className="text-muted-foreground mx-auto mt-2 max-w-md text-xs">
                   A sample&apos;s material appears here once its specification is{' '}
                   <span className="text-foreground">released</span> in{' '}
-                  <Link href="/sampling" className="text-primary hover:underline">
+                  <Link href="/sampling/requests" className="text-primary hover:underline">
                     Sampling
                   </Link>
                   . Only material we buy is listed — not what the buyer sends in.
