@@ -53,6 +53,7 @@ import {
   materialHeld,
   measureMatrix,
   MATERIAL_KIND_LABEL,
+  roundIdFor,
   roundItems,
   sampleFlow,
   stepFacts,
@@ -90,16 +91,21 @@ export function SampleWorkspace({
   lookups: loaded,
   back,
   onItemsFound,
+  initialStep,
+  initialRound,
 }: {
   initial: SampleRequest
   lookups: Lookups
   back: () => void
   /** Materials found or added from the sample BOM, for the page's lists to keep. */
   onItemsFound: (items: SampleItemOption[]) => void
+  /** The step and round the address names (`?step=`, `&round=`); else where the flow says. */
+  initialStep?: SampleSection | null
+  initialRound?: number | null
 }) {
   const [request, setRequest] = useState(initial),
-    [selected, setSelected] = useState(initial.rounds[0].id),
-    [tab, setTab] = useState<SampleSection>(() => sampleFlow(initial).section)
+    [selected, setSelected] = useState(() => roundIdFor(initial, initialRound)),
+    [tab, setTab] = useState<SampleSection>(() => initialStep ?? sampleFlow(initial).section)
   const [dirty, setDirty] = useState(false)
   const [editingRequest, setEditingRequest] = useState(false)
   // Files being sent: the rest of the request waits, as it does for a save.

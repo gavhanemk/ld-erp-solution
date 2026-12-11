@@ -183,6 +183,18 @@ export const sampleInclude = {
     include: { uploadedBy: { select: { id: true, name: true } } },
   },
 } satisfies Prisma.SampleRequestInclude
+/**
+ * A request named by its id or its number (SMP-2627-0001): a sample's own
+ * address carries its number, which people read and share (11 Dec 2026).
+ */
+export async function sampleIdOf(tx: Tx, ref: string): Promise<string> {
+  const row = await tx.sampleRequest.findFirst({
+    where: { OR: [{ id: ref }, { number: ref }] },
+    select: { id: true },
+  })
+  if (!row) throw new AppError('Sample request not found', 404, 'NOT_FOUND')
+  return row.id
+}
 export async function sampleDetail(
   tx: Tx,
   id: string,

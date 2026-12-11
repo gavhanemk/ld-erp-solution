@@ -2563,4 +2563,17 @@ check('a sample has its own address, step and round optional', () => {
   assert.equal(flow.sampleHref('SMP-2627-0001', { step: 'Making', round: 2 }), '/sampling/requests/SMP-2627-0001?step=Making&round=2')
   assert.equal(flow.sampleHref('A/B 1'), '/sampling/requests/A%2FB%201')
 })
+check('the step in an address is one the sample page has', () => {
+  assert.equal(flow.parseStep('Materials'), 'Materials')
+  assert.equal(flow.parseStep('Buyer review'), 'Buyer review')
+  assert.equal(flow.parseStep('History'), 'History')
+  assert.equal(flow.parseStep('nope'), null)
+  assert.equal(flow.parseStep(null), null)
+})
+check('a round in an address opens that round, else the latest', () => {
+  const request = { rounds: [{ id: 'r2', revision: 2 }, { id: 'r1', revision: 1 }] }
+  assert.equal(flow.roundIdFor(request, 1), 'r1')
+  assert.equal(flow.roundIdFor(request, 9), 'r2')
+  assert.equal(flow.roundIdFor(request, null), 'r2')
+})
 console.log(`${passed} Sampling UI workflow checks passed.`)

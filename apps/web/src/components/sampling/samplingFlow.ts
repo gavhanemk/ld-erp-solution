@@ -93,6 +93,15 @@ export function sampleHref(number: string, opts: { step?: SampleSection; round?:
   const q = query.toString()
   return `/sampling/requests/${encodeURIComponent(number)}${q ? `?${q}` : ''}`
 }
+/** The step an address names, when it is one the sample page has. */
+export function parseStep(raw: string | null | undefined): SampleSection | null {
+  if (raw === 'History') return 'History'
+  return SAMPLE_SECTIONS.find((s) => s.key === raw)?.key ?? null
+}
+/** The round an address names by its revision; the latest when it names none or one not on the request. */
+export function roundIdFor(request: Pick<SampleRequest, 'rounds'>, revision: number | null | undefined) {
+  return (request.rounds.find((r) => r.revision === revision) ?? request.rounds[0]).id
+}
 const round3 = (v: number) => Math.round(v * 1000) / 1000
 export const materialHeld = (m: SampleMaterial) =>
   round3(+m.issuedQty - +m.usedQty - +m.wasteQty - +m.returnedQty)

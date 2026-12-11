@@ -91,6 +91,19 @@ async function main() {
     assert.ok(![...all, ...hidden].some((r) => r.id === binned.id))
   })
 
+  // A sample's own address names it by its number.
+  const byNumber = await call('GET', `/sampling/${encodeURIComponent(live.number)}`)
+  const unknown = await call('GET', '/sampling/SMP-9999-9999')
+  const binnedByNumber = await call('GET', `/sampling/${encodeURIComponent(binned.number)}`)
+  check('a sample opens by its number as well as its id', () => {
+    assert.equal(byNumber.status, 200)
+    assert.equal(byNumber.body.data.id, live.id)
+    assert.equal(unknown.status, 404)
+    assert.equal(unknown.body.code, 'NOT_FOUND')
+    assert.equal(binnedByNumber.status, 404)
+    assert.equal(binnedByNumber.body.code, 'SAMPLE_BINNED')
+  })
+
   console.log(`\n${passed} sample list checks passed on local lderp_sampling. Shared database never accessed.`)
 }
 main()

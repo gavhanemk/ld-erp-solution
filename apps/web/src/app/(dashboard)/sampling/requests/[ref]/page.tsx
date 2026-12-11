@@ -1,0 +1,80 @@
+'use client'
+
+import { Suspense, useEffect, useState } from 'react'
+import Link from 'next/link'
+import { useParams, useRouter, useSearchParams } from 'next/navigation'
+import { ArrowLeft } from 'lucide-react'
+import { api, apiErrorMessage } from '@/lib/api'
+import { SampleWorkspace } from '@/components/sampling/SampleWorkspace'
+import { parseStep } from '@/components/sampling/samplingFlow'
+import { mergeItems } from '@/components/sampling/specRules'
+import type { Lookups, SampleRequest } from '@/components/sampling/types'
+
+/**
+ * One sample at its own address (11 Dec 2026): /sampling/requests/SMP-2627-0001,
+ * with `?step=` and `&round=` to open it where a list row points. The page
+ * loads the request and the sampling lists itself, so a link from anywhere
+ * (another tab, another module, a bookmark) opens it.
+ */
+function SamplePage() {
+  const router = useRouter()
+  const { ref } = useParams<{ ref: string }>()
+  const search = useSearchParams()
+  const number = decodeURIComponent(ref)
+  const [request, setRequest] = useState<SampleRequest | null>(null),
+    [lookups, setLookups] = useState<Lookups | null>(null),
+    [error, setError] = useState('')
+  useEffect(() => {
+    let live = true
+    setError('')
+    Promise.all([
+      api.get<{ data: SampleRequest }>(`/sampling/${encodeURIComponent(number)}`),
+      api.get<{ data: Lookups }>('/sampling/lookups'),
+    ])
+      .then(([r, l]) => {
+        if (!live) return
+        setRequest(r.data)
+        setLookups(l.data)
+      })
+      .catch((e) => live && setError(apiErrorMessage(e, `Could not open ${number}.`)))
+    return () => {
+      live = false
+    }
+  }, [number])
+
+  if (error)
+    return (
+      <div className="glass-card space-y-3 p-5">
+        <p role="alert" className="warn-text">
+          {error}
+        </p>
+        <Link href="/sampling/requests" className="btn-secondary w-fit">
+          <ArrowLeft size={15} /> Back to Sample Requests
+        </Link>
+      </div>
+    )
+  if (!request || !lookups)
+    return <p className="text-muted-foreground p-5 text-sm">Loading {number}…</p>
+  return (
+    <SampleWorkspace
+      key={request.id}
+      initial={request}
+      lookups={lookups}
+      initialStep={parseStep(search.get('step'))}
+      initialRound={Number(search.get('round')) || null}
+      // Back to the list it was opened from; to the register when opened by a link.
+      back={() => (window.history.length > 1 ? router.back() : router.push('/sampling/requests'))}
+      // Kept with the page's lists, so a material found or added from one
+      // line stays offered after another round or a style change.
+      onItemsFound={(found) => setLookups((l) => (l ? { ...l, items: mergeItems(l.items, found) } : l))}
+    />
+  )
+}
+
+export default function Page() {
+  return (
+    <Suspense fallback={null}>
+      <SamplePage />
+    </Suspense>
+  )
+}

@@ -32,6 +32,7 @@ import {
   routeTemplate,
   routingAsRoute,
   sampleDetail,
+  sampleIdOf,
   sampleItemOption,
   sampleLookups,
   searchSampleItems,
@@ -733,7 +734,11 @@ router.get('/:id', async (req: AuthRequest, res) =>
   res.json({
     success: true,
     data: visible(
-      await prisma.$transaction((tx) => sampleDetail(tx, req.params.id, { pool: true }), T),
+      // By id or by number: a sample's own address carries its number.
+      await prisma.$transaction(
+        async (tx) => sampleDetail(tx, await sampleIdOf(tx, req.params.id), { pool: true }),
+        T
+      ),
       req
     ),
   })
