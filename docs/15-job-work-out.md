@@ -881,6 +881,7 @@ Every phase is done only when all of these hold. The spec's §17 list still appl
 | `tools/check-job-work.mjs` | Customer material in (Lot Configuration, QC, approval), held apart from our stock and out of its value; a requisition for it through the customer's job-work MO; our fabric out to a job worker and back, partly and fully, with the refusals. 30 checks. | `E2E_API=http://localhost:5114/api node ../../tools/check-job-work.mjs --write-test-data` |
 | `tools/check-job-work-out.ts` | Job Work Out as it is built, phase by phase. Refuses any database but `lderp_demo`. Phase 1 so far: D9, D10, and who may cancel a receipt on a challan closed by hand (approve right; edit on an open challan). 30 checks. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=http://localhost:5114/api npx tsx ../../tools/check-job-work-out.ts` |
 | `tools/check-production-floor.ts` | The production floor end to end, including outside stages on job work orders. Rolled back, so nothing is kept. | `DATABASE_URL=<demo> npx tsx ../../tools/check-production-floor.ts` |
+| `tools/check-job-work-rates.ts` | Which rate a new order takes from the rate card (every level, dates, ties, no rate). No database. 27 checks. | `npx tsx ../../tools/check-job-work-rates.ts` |
 
 **And:**
 
