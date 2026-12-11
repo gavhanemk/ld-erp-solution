@@ -199,7 +199,7 @@ const COLUMNS: DocColumn[] = [
   { key: 'sn', head: 'S.N', weight: 3.8, align: 'center' },
   { key: 'code', head: 'Item Code', weight: 10.9 },
   { key: 'desc', head: 'Description', weight: 16.6 },
-  { key: 'store', head: 'Store', weight: 8.9 },
+  { key: 'store', head: 'Location', weight: 8.9 },
   { key: 'uom', head: 'UOM', weight: 4.6, align: 'center' },
   { key: 'ord', head: 'Ordered', weight: 9.1, align: 'right' },
   { key: 'rec', head: 'Arrived', weight: 9.1, align: 'right' },

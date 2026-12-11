@@ -795,7 +795,7 @@ export default function GoodsReceiptPage() {
     { header: 'Received', value: ({ l }) => asNumber(l?.receivedQty) },
     { header: 'Rejected', value: ({ l }) => asNumber(l?.rejectedQty) },
     { header: 'Into Stock', value: ({ l }) => asNumber(l?.acceptedQty) },
-    { header: 'Store', value: ({ l }) => l?.warehouse.name ?? '' },
+    { header: 'Location', value: ({ l }) => l?.warehouse.name ?? '' },
     { header: 'Batch', value: ({ l }) => l?.batchNumber ?? '' },
     { header: 'Billing', value: ({ g }) => billStage(g)?.label ?? '' },
     { header: 'Billed On', value: ({ g }) => (g.bills ?? []).map((b) => b.billNumber).join(', ') },
@@ -2611,7 +2611,7 @@ export default function GoodsReceiptPage() {
                                               <th>Item code</th>
                                               <th>Lot No.</th>
                                               <th>HSN</th>
-                                              <th>Store</th>
+                                              <th>Location</th>
                                               <th>Unit</th>
                                               <th className="text-right">Ordered</th>
                                               <th className="text-right">Received</th>

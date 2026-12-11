@@ -1894,7 +1894,7 @@ export function ReceiveGoodsDialog({
       const store = allStores.find((w) => w.id === misplaced.alloc.warehouseId)
       return setError(
         misplaced.line.sampleMaterialId
-          ? `${nameInWords(misplaced.line.item)} is bought for a sample and goes into a sample store only. Pick one in its Store box.`
+          ? `${nameInWords(misplaced.line.item)} is bought for a sample and goes into a sample store only. Pick one in its Location box.`
           : `${nameInWords(misplaced.line.item)} cannot go into ${store?.name ?? 'that store'} — it is a sample store, kept for samples' material. Pick another store.`
       )
     }
