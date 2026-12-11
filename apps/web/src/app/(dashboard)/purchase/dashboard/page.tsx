@@ -11,8 +11,8 @@ import { api, ApiError } from '@/lib/api'
 import { DashCard, TONE, inr, qtyFmt } from '@/components/dashboard/DashKit'
 import { ActionTag, ChangeTag, Figure, MiniTable } from '@/components/dashboard/DashFigures'
 import { Takeaway } from '@/components/home/HomeBars'
-import { BreakdownTable, ScheduleBars, SupplierBars } from '@/components/purchase/PurchaseDashboardCharts'
-import { BuyingBars } from '@/components/purchase/PurchaseDashboardBars'
+import { BreakdownTable, ScheduleBars } from '@/components/purchase/PurchaseDashboardCharts'
+import { BuyingBars, SupplierRanking } from '@/components/purchase/PurchaseDashboardBars'
 import {
   ChaseList, ChaseTabs, PriceWatchList, SupplierScorecard, TopItemsTable,
   type ChaseTab, type PurchaseDashboard,
@@ -399,7 +399,7 @@ export default function PurchaseDashboardPage() {
                   ? `${a.suppliers[0].name} takes ${pctOf(a.suppliers[0].value, k.value)}% of the period's ordering (${inr(a.suppliers[0].value)}).`
                   : 'No supplier has an order in this period.'}
               </Takeaway>
-              <SupplierBars data={a.suppliers} active={supplier} onPick={pickSupplier} />
+              <SupplierRanking data={a.suppliers} total={k.value} active={supplier} onPick={pickSupplier} />
             </DashCard>
             <DashCard icon={Timer} title="How long goods take" hint="Orders by days from the order to its first delivery">
               <MiniTable
