@@ -1311,6 +1311,9 @@ model Item {
   departmentId String?
   department   Department?  @relation(fields: [departmentId], references: [id], onDelete: SetNull)
   hsnCode      String?
+  /// A mould, die, printing screen or embroidery frame: sent to a job worker,
+  /// it has no section 143 return-by date (R11).
+  isToolOrDie  Boolean      @default(false)
   reorderLevel Decimal?     @db.Decimal(10, 3)
   minStock     Decimal?     @db.Decimal(10, 3)
   maxStock     Decimal?     @db.Decimal(10, 3)
@@ -4542,7 +4545,20 @@ model JobWorkChallan {
   updatedAt       DateTime      @updatedAt
 
   lines   JobWorkChallanLine[]
-  returns JobWorkReturn[]
+  returns JobWorkReturn[] @relation("JobWorkChallanReturns")
+
+  /// The job work order it goes out on (docs/15, Phase 2). Every new challan
+  /// has one; challans from before keep none.
+  orderId          String?
+  order            JobWorkOrder?         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  purpose          JobWorkChallanPurpose @default(FRESH)
+  /// A rework challan names the receipt whose goods it sends again (R11).
+  reworkOfReturnId String?
+  reworkOfReturn   JobWorkReturn?        @relation("JobWorkReworkOf", fields: [reworkOfReturnId], references: [id], onDelete: Restrict)
+  /// The e-way bill check, worked out and frozen when it is saved (R12): needed
+  /// or not, and why ("Not needed: within the state, value ₹62,400, below ₹1,00,000").
+  eWayRequired     Boolean?
+  eWayReason       String?
 
 
   /// The order this outside work is for, when there is one.
@@ -4552,6 +4568,7 @@ model JobWorkChallan {
   mo   ManufacturingOrder? @relation("JobWorkChallanMO", fields: [moId], references: [id])
   @@index([jobWorkerId])
   @@index([status])
+  @@index([orderId])
   @@map("job_work_challans")
 }
 
@@ -4599,6 +4616,12 @@ model JobWorkChallanLine {
   /// A finished garment's size; empty for anything without one.
   sizeId          String?
   size            Size?          @relation("JobWorkLineSize", fields: [sizeId], references: [id])
+  /// The order line it sends (docs/15, Phase 2); empty on challans from before.
+  orderLineId String?
+  orderLine   JobWorkOrderLine? @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  /// 0 for fresh goods; 1, 2 … for each time they go back for rework (R33).
+  reworkRound Int               @default(0)
+  @@index([orderLineId])
   @@map("job_work_challan_lines")
 }
 
@@ -4613,7 +4636,9 @@ model JobWorkReturn {
   id             String         @id @default(cuid())
   returnNumber   String         @unique
   challanId      String
-  challan        JobWorkChallan @relation(fields: [challanId], references: [id])
+  challan        JobWorkChallan @relation("JobWorkChallanReturns", fields: [challanId], references: [id])
+  /// Rework challans that sent this receipt's goods out again (R11).
+  reworkSentOn   JobWorkChallan[] @relation("JobWorkReworkOf")
   returnDate     DateTime       @default(now())
   vehicleNo      String?
   lrNumber       String?
@@ -5121,6 +5146,12 @@ enum JobWorkSource {
   FLOOR
 }
 
+/// Why a challan went out: fresh goods, or goods that came back and go again for rework (R33).
+enum JobWorkChallanPurpose {
+  FRESH
+  REWORK
+}
+
 /// Under the MSME Act, micro and small enterprises are paid within 15 days,
 /// or 45 with a written agreement.
 enum MsmeCategory {
@@ -5503,6 +5534,8 @@ model JobWorkOrder {
   transfers     ProcessTransfer[]
   wipEvents     WipEvent[]
   lines         JobWorkOrderLine[]
+  /// The challans that went out on it (docs/15, Phase 2).
+  challans      JobWorkChallan[]
 
   @@index([source, status])
   @@index([vendorId, status])
@@ -5538,6 +5571,9 @@ model JobWorkOrderLine {
   expectedOutputQty Decimal        @db.Decimal(12, 3)
   rateOverride      Decimal?       @db.Decimal(10, 2)
   notes             String?
+
+  /// What went out on this line, challan by challan.
+  challanLines      JobWorkChallanLine[]
 
   @@unique([orderId, lineNo])
   @@index([inputItemId])

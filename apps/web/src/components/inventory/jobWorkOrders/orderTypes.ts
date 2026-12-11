@@ -23,6 +23,9 @@ export interface OrderLine {
   ownership: 'OWNED' | 'CUSTOMER_OWNED'
   ownerCustomer: { id: string; name: string } | null
   plannedQty: number
+  /** On challans not cancelled (R17 "Sent"), and what is still to go out. */
+  sentQty: number
+  toSendQty: number
   outputItem: OrderItem
   outputSize: { id: string; code: string } | null
   yieldPerInput: number
@@ -61,6 +64,26 @@ export interface JobWorkOrder {
   cancelReason: string | null
   closedAt: string | null
   lines: OrderLine[]
+  /** On the order page only: the challans that went out on it, newest first. */
+  challans?: OrderChallan[]
+}
+
+export interface OrderChallan {
+  id: string
+  challanNumber: string
+  challanDate: string
+  status: 'PENDING_APPROVAL' | 'SENT' | 'PARTLY_BACK' | 'CLOSED' | 'CANCELLED'
+  from: string
+  eWayRequired: boolean | null
+  eWayBillNo: string | null
+  lines: Array<{ item: string; qty: number; unit: string }>
+}
+
+/** What Send out reads once a job worker is picked (GET /inventory/job-work/orders/sending). */
+export interface Sending {
+  stores: Array<{ id: string; name: string; distanceKm: number | null }>
+  orders: JobWorkOrder[]
+  pending: { perUnit: Array<{ unit: string; qty: number }>; oldestDays: number | null }
 }
 
 /** The status badges of docs/15 §4. */

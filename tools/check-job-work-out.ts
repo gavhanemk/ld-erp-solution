@@ -20,9 +20,17 @@
  *         opens the challan again properly: no longer marked closed.
  *   Cancelling any receipt on a challan closed by hand takes the approve right
  *   (the reason goes in the audit log); on an open challan, the edit right does.
+ *
+ * Phase 2 (phaseTwo): challans go out on orders — only to the job worker's own
+ * store, on an order or a Quick order, over-send approval, the order following
+ * its challans, E24, the e-way bill check E16–E18, D12, our rolls oldest first,
+ * tools and dies with no deadline, and the challan print. The settings it flips
+ * (over-send %, stop within the state) are put back at once.
  */
 import type { Prisma } from '@prisma/client'
 import { prisma } from '../packages/database/src/index'
+import { eWayRule } from '../apps/api/src/services/jobWork/eway'
+import { assertStoresOffer, offeredSql, storeOffers } from '../apps/api/src/services/availability.service'
 // @ts-expect-error a plain .mjs shared with check-job-work.mjs; tsx runs it as is
 import { makeJobWorkMo } from './zztest-job-work-mo.mjs'
 
@@ -54,17 +62,26 @@ const caller = (token: string) => async (method: string, path: string, body?: un
   return { status: r.status, body: j }
 }
 
-/** A ZZTEST job worker and the store standing for its floor, made once. */
-async function unit(companyId: string, letter: 'A' | 'B') {
+/**
+ * A ZZTEST job worker and the store standing for its floor, made once. Since
+ * Phase 2 goods go only to a job worker's own store, so the unit is switched on
+ * as a job worker and its store tied to it here, through the API.
+ */
+async function unit(companyId: string, letter: 'A' | 'B', call: Call) {
   const name = `ZZTEST JW Unit ${letter}`
   const supplier =
     (await prisma.supplier.findFirst({ where: { name } })) ??
     (await prisma.supplier.create({ data: { code: `ZZJW-${letter}`, name, category: 'SERVICE', state: 'Maharashtra', stateCode: '27' } }))
+  if (!supplier.isJobWorker) await call('PATCH', `/masters/suppliers/${supplier.id}`, { isJobWorker: true })
+  const own = await prisma.warehouse.findFirst({ where: { jobWorkerId: supplier.id, kind: 'JOB_WORK', isActive: true }, orderBy: { code: 'asc' } })
+  if (own) return { supplier, store: own }
   const storeName = `ZZTEST JW Unit ${letter} floor`
   const store =
     (await prisma.warehouse.findFirst({ where: { name: storeName } })) ??
     (await prisma.warehouse.create({ data: { companyId, code: `ZZJW${letter}`, name: storeName, kind: 'JOB_WORK' } }))
-  return { supplier, store }
+  const tied = await call('PATCH', `/masters/warehouses/${store.id}`, { jobWorkerId: supplier.id })
+  if (!okay(tied)) throw new Error(`Could not tie ${storeName} to ${name}: ${tied.status} ${tied.body?.message}`)
+  return { supplier, store: await prisma.warehouse.findUniqueOrThrow({ where: { id: store.id } }) }
 }
 
 async function main() {
@@ -144,12 +161,18 @@ async function main() {
   check('ZZTEST fabric with at least 60 in stock and a rate', fabric.qty >= 60 && fabric.rate > 0, fabric)
   if (!(fabric.qty >= 60 && fabric.rate > 0)) return
   const company = await prisma.company.findFirstOrThrow()
-  const A = await unit(company.id, 'A')
-  const B = await unit(company.id, 'B')
+  const A = await unit(company.id, 'A', call)
+  const B = await unit(company.id, 'B', call)
   const rate = Math.round(fabric.rate * 100) / 100
+  // The process the D9/D10 challans go out for (a Quick order each): from Masters → Processes.
+  if (!(await prisma.operation.findUnique({ where: { code: 'ZZJWEMB' } }))) {
+    const dept = await prisma.department.findFirstOrThrow()
+    const made = await call('POST', '/masters/operations', { code: 'ZZJWEMB', name: 'ZZTEST Embroidery', departmentId: dept.id, jobWorkRate: 3, defaultExecution: 'OUTSOURCED', jobWorkMode: 'SAME_ITEM', isActive: true })
+    if (!okay(made)) throw new Error(`Could not set up ZZTEST Embroidery: ${made.status} ${made.body?.message}`)
+  }
 
   const send = (body: Record<string, unknown>) =>
-    call('POST', '/inventory/job-work', { process: 'ZZTEST embroidery', ...body })
+    call('POST', '/inventory/job-work', { process: 'ZZTEST Embroidery', ...body })
   const lineOf = (challanId: string) => prisma.jobWorkChallanLine.findFirstOrThrow({ where: { challanId } })
   const challanOf = (id: string) => prisma.jobWorkChallan.findUniqueOrThrow({ where: { id } })
   const receive = (challanId: string, lineId: string, qty: number) =>
@@ -293,6 +316,7 @@ async function main() {
   })
 
   await phaseOne({ call, approverCall, clerkCall, A, B, fabric, firstChallan: c1.body.data.challanNumber as string })
+  await phaseTwo({ call, approverCall, A, B, fabric })
 }
 
 type Call = ReturnType<typeof caller>
@@ -623,6 +647,231 @@ async function phaseOne(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
   const jwm = await report('job-work-pending', 'all=true', 'Store')
   check(`the Job Work Material report lists store challans (${jwm.store}) and floor job work (${jwm.floor})`, jwm.ok && jwm.store > 0 && jwm.floor > 0, { store: jwm.store, floor: jwm.floor })
   check(`…including this run's own challan ${ctx.firstChallan}`, jwm.rows.some((x) => x.challanNumber === ctx.firstChallan), ctx.firstChallan)
+}
+
+/**
+ * Phase 2: challans go out on orders (docs/15 §10). A challan reaches only its
+ * job worker's own store (R8); it goes on an order, or a Quick order made with
+ * it (R1); more than planned waits for approval (R9); the order follows its
+ * challans (R6, R7, E24); the e-way bill check (R12, E16–E18); a job worker's
+ * store is never free stock (D12); our own rolls are listed oldest first; a
+ * tool or die has no GST deadline (R11); the challan print names its order and
+ * the e-way bill line (R49).
+ */
+async function phaseTwo(ctx: { call: Call; approverCall: Call; A: Unit; B: Unit; fabric: { itemId: string; warehouseId: string } }) {
+  const { call, approverCall, A, B, fabric } = ctx
+  const ORD = '/inventory/job-work/orders'
+  const JW = '/inventory/job-work'
+  const company = await prisma.company.findFirstOrThrow()
+  const setPref = (body: Record<string, unknown>) => call('PATCH', '/settings/preferences', body)
+
+  // ── Setup: enough of our fabric, the units' distances, a unit with no store, one in Gujarat ──
+  const stockNow = async () =>
+    Number(
+      (
+        await prisma.$queryRaw<{ qty: number }[]>`
+          select coalesce(sum("inQty" - "outQty"), 0)::float qty from ld_erp.stock_ledger
+          where "itemId" = ${fabric.itemId} and "warehouseId" = ${fabric.warehouseId} and ownership = 'OWNED' and grade = 'A' and "sizeId" is null and "brandId" is null`
+      )[0].qty,
+    )
+  const have = await stockNow()
+  if (have < 60) {
+    const count = await call('POST', '/inventory/adjustments', { warehouseId: fabric.warehouseId, reason: 'ZZTEST stock for the Phase 2 checks', lines: [{ itemId: fabric.itemId, countedQty: have + 100, unitRate: 100 }] })
+    if (count.body?.data?.id) await approverCall('POST', `/inventory/adjustments/${count.body.data.id}/approve`, {})
+  }
+  await call('PATCH', `/masters/warehouses/${A.store.id}`, { distanceKm: 80 })
+  await call('PATCH', `/masters/warehouses/${B.store.id}`, { distanceKm: 12 })
+  const jobWorker = async (letter: string, state: string, stateCode: string) => {
+    const name = `ZZTEST JW Unit ${letter}`
+    const s = (await prisma.supplier.findFirst({ where: { name } })) ?? (await prisma.supplier.create({ data: { code: `ZZJW-${letter}`, name, category: 'SERVICE', state, stateCode } }))
+    if (!s.isJobWorker) await call('PATCH', `/masters/suppliers/${s.id}`, { isJobWorker: true })
+    return s
+  }
+  const C = await jobWorker('C', 'Maharashtra', '27')
+  const D = await jobWorker('D', 'Gujarat', '24')
+  if (!(await prisma.warehouse.count({ where: { jobWorkerId: D.id, isActive: true } }))) await call('POST', `/masters/suppliers/${D.id}/job-work-store`, { distanceKm: 300 })
+  const emb = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWEMB' } })
+  const cut = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWCUT' } })
+  const other = await prisma.item.findFirst({ where: { name: { startsWith: 'ZZTEST Pack Fabric' }, isActive: true, id: { not: fabric.itemId }, variants: { none: {} } }, select: { id: true } })
+  const plainStore = await prisma.warehouse.findFirst({ where: { kind: 'GENERAL', isActive: true, id: { not: fabric.warehouseId }, purpose: 'GENERAL' }, select: { id: true } })
+  const out = (body: Record<string, unknown>) => call('POST', JW, { fromWarehouseId: fabric.warehouseId, ...body })
+  const line = (qty: number, extra: Record<string, unknown> = {}) => [{ itemId: fabric.itemId, qty, ...extra }]
+  const cancelChallan = (id: string) => call('PATCH', `${JW}/${id}/cancel`, { reason: 'ZZTEST tidy after the check' })
+
+  // ── R8: only to the job worker's own store ──
+  console.log("\nPhase 2 — a challan reaches only its job worker's own store (R8)")
+  const toB = await out({ jobWorkerId: A.supplier.id, operationId: emb.id, toWarehouseId: B.store.id, lines: line(1) })
+  check("goods for Unit A cannot go to Unit B's store", toB.status === 400 && toB.body?.code === 'WRONG_UNIT_STORE', [toB.status, toB.body?.code, toB.body?.message])
+  check("…and the refusal names Unit A's own store", (toB.body?.message ?? '').includes(A.store.name), toB.body?.message)
+  if (plainStore) {
+    const toPlain = await out({ jobWorkerId: A.supplier.id, operationId: emb.id, toWarehouseId: plainStore.id, lines: line(1) })
+    check('nor to an ordinary store of ours', toPlain.status === 400 && toPlain.body?.code === 'WRONG_UNIT_STORE', [toPlain.status, toPlain.body?.code])
+  }
+  const noStore = await out({ jobWorkerId: C.id, operationId: emb.id, lines: line(1) })
+  check('a job worker with no store yet: refused, saying to create it', noStore.status === 400 && noStore.body?.code === 'NO_UNIT_STORE', [noStore.status, noStore.body?.code])
+
+  // ── R1: a Quick order made with the challan ──
+  console.log('\nQuick order (R1)')
+  const quick = await out({ jobWorkerId: A.supplier.id, process: 'ZZTEST Embroidery', lines: line(5) })
+  check('sent with no order: it goes, on a Quick order made with it', quick.status === 201 && quick.body?.data?.status === 'SENT' && !!quick.body?.data?.order?.orderNumber, [quick.status, quick.body?.message])
+  if (!okay(quick)) return
+  const qRow = await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: quick.body.data.id }, include: { lines: true, order: { include: { lines: true } } } })
+  check("…to Unit A's own store, picked for it", qRow.toWarehouseId === A.store.id, { to: qRow.toWarehouseId, store: A.store.id })
+  check('…the Quick order is a store order for that process, planned at what went, now in progress', !!qRow.order && qRow.order.source === 'STORE' && qRow.order.operationId === emb.id && qRow.order.status === 'IN_PROGRESS' && Number(qRow.order.lines[0]?.plannedQty) === 5 && /Quick order/.test(qRow.order.notes ?? ''), qRow.order && { status: qRow.order.status, planned: qRow.order.lines[0]?.plannedQty })
+  check('…and the challan line names its order line', qRow.lines[0]?.orderLineId === qRow.order?.lines[0]?.id, qRow.lines[0]?.orderLineId)
+  check("…the challan's process is the order's", qRow.process === 'ZZTEST Embroidery', qRow.process)
+  check('the message names the order', (quick.body?.message ?? '').includes(qRow.order?.orderNumber ?? '~'), quick.body?.message)
+  const quickCut = await out({ jobWorkerId: A.supplier.id, operationId: cut.id, lines: line(1) })
+  check('no Quick order for a process that makes something else: its order comes first', quickCut.status === 400 && quickCut.body?.code === 'QUICK_NEEDS_ORDER', [quickCut.status, quickCut.body?.code])
+  const quickTypo = await out({ jobWorkerId: A.supplier.id, process: 'ZZTEST no such work', lines: line(1) })
+  check('a process that is not in Masters → Processes is refused', quickTypo.status === 400 && quickTypo.body?.code === 'PICK_A_PROCESS', [quickTypo.status, quickTypo.body?.code])
+
+  // ── On an order: what is still to send, more than planned, and the order following its challans ──
+  console.log('\nOn an order (R6, R7, R9, E24)')
+  const draft = await call('POST', ORD, { jobWorkerId: A.supplier.id, operationId: emb.id, lines: [{ inputItemId: fabric.itemId, plannedQty: 20 }] })
+  const o1: string = draft.body?.data?.id
+  const onDraft = await out({ jobWorkerId: A.supplier.id, orderId: o1, lines: line(2) })
+  check('nothing goes out on a draft order', onDraft.status === 409 && onDraft.body?.code === 'ORDER_NOT_RELEASED', [onDraft.status, onDraft.body?.code])
+  await call('POST', `${ORD}/${o1}/release`, {})
+  const s1 = await out({ jobWorkerId: A.supplier.id, orderId: o1, lines: line(8) })
+  check('8 of 20 go out on the released order', s1.status === 201 && s1.body?.data?.status === 'SENT' && s1.body?.data?.order?.id === o1, [s1.status, s1.body?.message])
+  if (!okay(s1)) return
+  let o1Now = (await call('GET', `${ORD}/${o1}`)).body?.data
+  check('the order is in progress, with 8 sent and 12 still to send', o1Now?.status === 'IN_PROGRESS' && o1Now?.lines?.[0]?.sentQty === 8 && o1Now?.lines?.[0]?.toSendQty === 12, { status: o1Now?.status, line: o1Now?.lines?.[0] && { sent: o1Now.lines[0].sentQty, toSend: o1Now.lines[0].toSendQty } })
+  check("the order's page lists the challan", (o1Now?.challans ?? []).some((c: any) => c.id === s1.body.data.id), o1Now?.challans?.length)
+  const wrongWorker = await out({ jobWorkerId: B.supplier.id, orderId: o1, lines: line(1) })
+  check("a challan goes to the job worker its order names, not another", wrongWorker.status === 400 && wrongWorker.body?.code === 'WRONG_JOB_WORKER', [wrongWorker.status, wrongWorker.body?.code])
+  if (other) {
+    const notOn = await out({ jobWorkerId: A.supplier.id, orderId: o1, lines: [{ itemId: other.id, qty: 1 }] })
+    check('an item that is not on the order is refused', notOn.status === 400 && notOn.body?.code === 'NOT_ON_ORDER', [notOn.status, notOn.body?.code])
+  }
+  const over = await out({ jobWorkerId: A.supplier.id, orderId: o1, lines: line(15) })
+  check('15 more (23 against 20 planned) waits for a manager', over.status === 201 && over.body?.data?.status === 'PENDING_APPROVAL', [over.status, over.body?.message])
+  check('…and says it is more than the order plans', /more than the order plans/.test(over.body?.message ?? '') && /^Over the order/.test(over.body?.data?.notes ?? ''), [over.body?.message, over.body?.data?.notes])
+  if (okay(over)) await cancelChallan(over.body.data.id)
+  await setPref({ jobWorkOverSendPct: 10 })
+  const within = await out({ jobWorkerId: A.supplier.id, orderId: o1, lines: line(14) })
+  check('with a 10% allowance, 22 against 20 goes without approval', within.status === 201 && within.body?.data?.status === 'SENT', [within.status, within.body?.message])
+  await setPref({ jobWorkOverSendPct: 0 })
+  const cutBelow = await call('POST', `${ORD}/${o1}/amend`, { lines: [{ id: o1Now.lines[0].id, plannedQty: 5 }] })
+  check('the order cannot be cut below what has gone out (R3)', cutBelow.status === 400 && cutBelow.body?.code === 'BELOW_SENT', [cutBelow.status, cutBelow.body?.code])
+  const cancelO1 = await call('POST', `${ORD}/${o1}/cancel`, { reason: 'ZZTEST should be refused' })
+  check('an order with goods out cannot be cancelled (R7)', cancelO1.status === 409 && cancelO1.body?.code === 'GOODS_SENT', [cancelO1.status, cancelO1.body?.code])
+  const s1Line = await prisma.jobWorkChallanLine.findFirstOrThrow({ where: { challanId: s1.body.data.id } })
+  await call('POST', `${JW}/${s1.body.data.id}/returns`, {
+    theirChallanNo: `ZZ-${Date.now().toString().slice(-6)}`,
+    lines: [{ challanLineId: s1Line.id, consumedQty: 3, itemId: fabric.itemId, receivedQty: 3, wastedQty: 0, damagedQty: 0, rejectedQty: 0, warehouseId: fabric.warehouseId }],
+  })
+  const e24 = await cancelChallan(s1.body.data.id)
+  check('E24: a challan with anything back cannot be cancelled', e24.status === 400 && e24.body?.code === 'ALREADY_PARTLY_BACK', [e24.status, e24.body?.code])
+
+  const o2 = (await call('POST', ORD, { jobWorkerId: A.supplier.id, operationId: emb.id, release: true, lines: [{ inputItemId: fabric.itemId, plannedQty: 4 }] })).body?.data?.id
+  const s2 = await out({ jobWorkerId: A.supplier.id, orderId: o2, lines: line(4) })
+  const o2Sent = (await call('GET', `${ORD}/${o2}`)).body?.data?.status
+  const undo2 = okay(s2) ? await cancelChallan(s2.body.data.id) : s2
+  const o2After = (await call('GET', `${ORD}/${o2}`)).body?.data?.status
+  check('an order goes in progress with its first challan, and back to released when that is cancelled', o2Sent === 'IN_PROGRESS' && okay(undo2) && o2After === 'RELEASED', { sent: o2Sent, after: o2After })
+  const cancelO2 = await call('POST', `${ORD}/${o2}/cancel`, { reason: 'ZZTEST nothing went out after all' })
+  check('…and with nothing out on it, it can be cancelled', okay(cancelO2) && cancelO2.body?.data?.status === 'CANCELLED', [cancelO2.status, cancelO2.body?.message])
+
+  const sending = (await call('GET', `${ORD}/sending?jobWorkerId=${A.supplier.id}`)).body?.data
+  check("Send out's list for Unit A: its store, its open orders, and what it already holds", sending?.stores?.some((s: any) => s.id === A.store.id) && sending?.orders?.some((o: any) => o.id === o1) && (sending?.pending?.perUnit ?? []).length > 0, sending && { stores: sending.stores?.length, orders: sending.orders?.length, pending: sending.pending })
+
+  // ── R12: the e-way bill check ──
+  console.log('\nE-way bill (R12, E16–E18)')
+  const base = { ourState: '27', theirState: '27', distanceKm: null as number | null, allTextile: true, limit: 100000, exemptKm: 50, blockWithinState: false }
+  const e16 = eWayRule({ ...base, theirState: '24', value: 20000 })
+  check('E16: to another state, ₹20,000 — needed, and Send out stops without it', e16.required && e16.blocks, e16)
+  const e17 = eWayRule({ ...base, value: 250000, distanceKm: 12 })
+  check('E17: within the state, 12 km, ₹2,50,000 of fabric — not needed (exemption)', !e17.required && /within 50 km/.test(e17.reason), e17)
+  const e18 = eWayRule({ ...base, value: 120000, distanceKm: 80 })
+  check('E18: within the state, 80 km, ₹1,20,000 — needed, a warning until the CA confirms', e18.required && !e18.blocks, e18)
+  check('E18 with "stop within the state" on — Send out stops', eWayRule({ ...base, value: 120000, distanceKm: 80, blockWithinState: true }).blocks)
+  const small = eWayRule({ ...base, value: 62400 })
+  check('within the state at ₹62,400 — not needed, and says why', !small.required && small.reason === 'Not needed: within the state, value ₹62,400, not above ₹1,00,000', small.reason)
+  check('a unit with no distance counts as beyond 50 km', eWayRule({ ...base, value: 250000 }).required)
+  check('trims (not yarn, fabric or garments) get no exemption', eWayRule({ ...base, value: 250000, distanceKm: 12, allTextile: false }).required)
+  check("the job worker's state unknown — counted as needed, never exempt", eWayRule({ ...base, theirState: null, value: 1000, distanceKm: 5 }).required)
+
+  const preview = (await call('GET', `${JW}/e-way-check?jobWorkerId=${B.supplier.id}&toWarehouseId=${B.store.id}&value=250000&itemIds=${fabric.itemId}`)).body?.data
+  const fabricCat = await prisma.item.findUniqueOrThrow({ where: { id: fabric.itemId }, select: { category: { select: { name: true, parent: { select: { name: true } } } } } })
+  check(`the Send out box for Unit B (12 km), ₹2,50,000 of ${fabricCat.category?.name ?? 'fabric'}: not needed`, preview && preview.required === false, preview)
+
+  const dStore = await prisma.warehouse.findFirstOrThrow({ where: { jobWorkerId: D.id, kind: 'JOB_WORK', isActive: true } })
+  const toD = await out({ jobWorkerId: D.id, operationId: emb.id, lines: line(2) })
+  check('E16 at save: to a unit in Gujarat with no e-way bill — refused, saying why', toD.status === 400 && toD.body?.code === 'EWAY_REQUIRED' && /another state/.test(toD.body?.message ?? ''), [toD.status, toD.body?.code, toD.body?.message])
+  const badNo = await out({ jobWorkerId: D.id, operationId: emb.id, eWayBillNo: '12345', lines: line(2) })
+  check('an e-way bill number that is not 12 digits is refused', badNo.status === 400 && badNo.body?.code === 'EWAY_NO_BAD', [badNo.status, badNo.body?.code])
+  const withNo = await out({ jobWorkerId: D.id, operationId: emb.id, eWayBillNo: '1234 5678 9012', lines: line(2) })
+  check('with its number it goes, and the check is kept on the challan', withNo.status === 201 && withNo.body?.data?.eWayRequired === true && withNo.body?.data?.eWayBillNo === '123456789012' && withNo.body?.data?.toWarehouse?.id === dStore.id, [withNo.status, withNo.body?.message, withNo.body?.data?.eWayBillNo])
+  if (okay(withNo)) await cancelChallan(withNo.body.data.id)
+
+  const toB17 = await out({ jobWorkerId: B.supplier.id, operationId: emb.id, lines: line(10, { declaredUnitValue: 25000 }) })
+  check('E17 at save: ₹2,50,000 of fabric to Unit B, 12 km — no e-way bill needed, and the challan says why', toB17.status === 201 && toB17.body?.data?.eWayRequired === false && /within 50 km/.test(toB17.body?.data?.eWayReason ?? ''), [toB17.status, toB17.body?.data?.eWayReason, toB17.body?.message])
+  if (okay(toB17)) await cancelChallan(toB17.body.data.id)
+  const toA18 = await out({ jobWorkerId: A.supplier.id, operationId: emb.id, lines: line(10, { declaredUnitValue: 12000 }) })
+  check('E18 at save: ₹1,20,000 to Unit A, 80 km — saved with the e-way bill marked needed, and a warning', toA18.status === 201 && toA18.body?.data?.eWayRequired === true && /E-way bill needed/.test(toA18.body?.message ?? ''), [toA18.status, toA18.body?.message])
+  if (okay(toA18)) await cancelChallan(toA18.body.data.id)
+  await setPref({ jobWorkEWayBlockWithinState: true })
+  try {
+    const blocked = await out({ jobWorkerId: A.supplier.id, operationId: emb.id, lines: line(10, { declaredUnitValue: 12000 }) })
+    check('E18 with "stop within the state" on: refused without the number', blocked.status === 400 && blocked.body?.code === 'EWAY_REQUIRED', [blocked.status, blocked.body?.code])
+  } finally {
+    await setPref({ jobWorkEWayBlockWithinState: false })
+  }
+
+  // ── D12: a job worker's store is never free stock ──
+  console.log("\nD12 — a job worker's store is counted, never offered")
+  check('a store of kind Job work does not offer its stock', !storeOffers({ kind: 'JOB_WORK', purpose: 'GENERAL' }) && storeOffers({ kind: 'GENERAL', purpose: 'GENERAL' }))
+  const refusedHold = await prisma
+    .$transaction((tx) => assertStoresOffer(tx, [A.store.id], 'Issue from a main store.'))
+    .then(() => null, (e: any) => e)
+  check("nothing is issued or held from Unit A's store", refusedHold?.code === 'STORE_NOT_OFFERED' && /job worker's store/.test(refusedHold?.message ?? ''), refusedHold?.message)
+  const [free] = await prisma.$queryRaw<{ at: number }[]>`
+    select count(*)::int at from ld_erp.stock_ledger s join ld_erp.warehouses w on w.id = s."warehouseId"
+    where s."warehouseId" = ${A.store.id} and ${offeredSql()}`
+  check("free stock leaves Unit A's store out entirely", free.at === 0, free)
+
+  // ── Our own rolls, oldest first ──
+  const rollsAt = await prisma.$queryRaw<{ itemId: string; warehouseId: string }[]>`
+    select p."itemId", p."warehouseId" from ld_erp.stock_packages p join ld_erp.items i on i.id = p."itemId"
+    join ld_erp.warehouses w on w.id = p."warehouseId"
+    where p.ownership = 'OWNED' and p.status::text = 'IN_STOCK' and p.grade <> 'R' and i.name not ilike '%vhagar%'
+      and w.kind::text in ('GENERAL', 'RAW_MATERIAL')
+    group by 1, 2 having count(*) >= 2 limit 1`
+  if (rollsAt[0]) {
+    const r = (await call('GET', `${JW}/rolls?warehouseId=${rollsAt[0].warehouseId}&itemId=${rollsAt[0].itemId}&ownership=OWNED`)).body?.data?.rolls ?? []
+    const times = r.map((x: any) => new Date(x.receivedOn).getTime())
+    check(`our own stickered rolls are offered for picking, oldest first (${r.length})`, r.length >= 2 && times.every((t: number, i: number) => i === 0 || times[i - 1] <= t), r.slice(0, 3))
+  } else {
+    console.log('SKIP  no stickered stock of ours on the demo to list (not counted)')
+  }
+
+  // ── R11: a tool or die has no deadline ──
+  console.log('\nR11 — tools and dies')
+  const rawCat = await prisma.itemCategory.findFirst({ where: { isActive: true, itemGroup: 'RAW_MATERIALS', name: { not: { contains: 'Fabric' } } }, select: { id: true } })
+  const pcs = await prisma.uOM.findFirst({ where: { symbol: { in: ['pcs', 'PCS', 'Pcs'] } }, select: { id: true } })
+  let screen = await prisma.item.findFirst({ where: { name: 'ZZTEST Printing Screen' }, select: { id: true, isToolOrDie: true } })
+  if (!screen && rawCat && pcs) {
+    const made = await call('POST', '/masters/items', { name: 'ZZTEST Printing Screen', categoryId: rawCat.id, uomId: pcs.id, isToolOrDie: true })
+    screen = made.body?.data ? { id: made.body.data.id, isToolOrDie: made.body.data.isToolOrDie } : null
+  }
+  check('an item can be marked a tool, mould or die', screen?.isToolOrDie === true, screen)
+  if (screen) {
+    const held = Number((await prisma.$queryRaw<{ qty: number }[]>`select coalesce(sum("inQty" - "outQty"), 0)::float qty from ld_erp.stock_ledger where "itemId" = ${screen.id} and "warehouseId" = ${fabric.warehouseId} and ownership = 'OWNED' and grade = 'A'`)[0].qty)
+    if (held < 1) {
+      const count = await call('POST', '/inventory/adjustments', { warehouseId: fabric.warehouseId, reason: 'ZZTEST screens for the Phase 2 checks', lines: [{ itemId: screen.id, countedQty: held + 3, unitRate: 500 }] })
+      if (count.body?.data?.id) await approverCall('POST', `/inventory/adjustments/${count.body.data.id}/approve`, {})
+    }
+    const tool = await out({ jobWorkerId: A.supplier.id, operationId: emb.id, lines: [{ itemId: screen.id, qty: 1 }] })
+    const toolLine = okay(tool) ? await prisma.jobWorkChallanLine.findFirst({ where: { challanId: tool.body.data.id } }) : null
+    check('a printing screen sent out has a start date and no return-by date', okay(tool) && !!toolLine?.gstBaseDate && toolLine?.gstReturnBy == null, [tool.status, tool.body?.message, toolLine?.gstReturnBy])
+    if (okay(tool)) await cancelChallan(tool.body.data.id)
+  }
+
+  // ── R49: the print ──
+  const printed = (await call('GET', `${JW}/${quick.body.data.id}/print`)).body?.data?.challan
+  check('the challan print carries its order, process, due back and the e-way bill line', printed?.order?.orderNumber === qRow.order?.orderNumber && printed?.order?.operation?.name === 'ZZTEST Embroidery' && typeof printed?.eWayReason === 'string', printed && { order: printed.order, eWay: printed.eWayReason })
 }
 
 main()

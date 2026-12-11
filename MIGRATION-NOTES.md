@@ -93,6 +93,32 @@ the floor joins (Phase 5), after that deploy.
 
 ---
 
+## 11 Dec 2026 — Job Work Out, Phase 2: challans go out on orders
+
+**Migration:** `20261212100000_job_work_challan_orders`
+**Branch:** `feat/jwo-2-send-out` (on top of `feat/jwo-1-masters-order`; design: `docs/15-job-work-out.md`)
+**What it changes** (all additive; no existing row is changed):
+- New enum `JobWorkChallanPurpose` (`FRESH`, `REWORK`).
+- `job_work_challans`: `orderId` (the order it goes out on; empty on challans from
+  before), `purpose` (default FRESH), `reworkOfReturnId` (Phase 3), `eWayRequired`
+  and `eWayReason` (the e-way bill check, frozen when it is saved).
+- `job_work_challan_lines`: `orderLineId`, `reworkRound` (default 0).
+- `items.isToolOrDie` (default false): moulds, dies, screens and frames have no
+  section 143 return-by date.
+- Foreign keys ON DELETE RESTRICT; indexes on `orderId` and `orderLineId`.
+
+### What you have to do
+- `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
+- On live: after Phase 1's migrations, re-count live job work right before applying,
+  and apply before the branch is merged.
+- At the deploy: run data step 2 (`tools/job-work-backfill.ts`, read-only first, then
+  `--apply --confirm-db=<live db>` with the owner's OK). It gives every open challan
+  from before a Legacy order. Free-text processes that match no process in Masters →
+  Processes are listed first and mapped with `--map="<text>=<code>"`. On the 8 Dec
+  copy of live there were no challans at all.
+
+---
+
 ## 5 Dec 2026 — Job Work In: Packed as, Transport master, lots and roll keys
 
 **Migrations:** `20261205100000_customer_grn_line_pack_unit`,

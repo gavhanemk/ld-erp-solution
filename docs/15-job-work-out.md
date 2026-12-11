@@ -165,7 +165,7 @@ A customer's job-work garment goes in at ₹0. The rate is written on the receip
 | 1 | `20261211130000_job_work_enums` | Adds the enums Phase 1 uses (`JobWorkMode`, `RateBasis`, `JobWorkSource`, `MsmeCategory`); adds `DRAFT`, `RELEASED`, `IN_PROGRESS`, `COMPLETED`, `SHORT_CLOSED` to `JobWorkOrderStatus`. Nothing uses them yet. Each later phase adds its own enums. **Applied on demo, 11 Dec.** |
 | 1 | `20261211130100_job_work_orders` | `JobWorkOrder`: `moId`, `stepId`, `rate` drop `NOT NULL` (the MO and step links stay ON DELETE RESTRICT); the new columns, with `source` defaulting to `FLOOR`. New tables `job_work_order_lines` and `job_work_rates`. New columns on `operations` (job work defaults, including the optional expense head), `suppliers`, `warehouses`. Inserts the `JWO` series for every company that lacks it (the JWLOT pattern). **Applied on demo, 11 Dec.** |
 | 1 | `20261211140000_job_work_order_rules` | CHECK constraints on `job_work_orders`: a FLOOR order has its MO and step; a STORE order has its process. `rateByHand` (a rate set by an approved change, kept when a draft is edited). Every existing row already obeys both rules (checked on demo first). **Applied on demo, 11 Dec.** |
-| 2 | `…_job_work_challan_orders` | `job_work_challans`: `orderId`, `purpose`, `reworkOfReturnId`, `eWayRequired`, `eWayReason`. `job_work_challan_lines`: `orderLineId`, `reworkRound`. `items.isToolOrDie` (R11 uses it). |
+| 2 | `20261212100000_job_work_challan_orders` | `job_work_challans`: `orderId`, `purpose`, `reworkOfReturnId`, `eWayRequired`, `eWayReason`. `job_work_challan_lines`: `orderLineId`, `reworkRound`. `items.isToolOrDie` (R11 uses it). The enum `JobWorkChallanPurpose`. **Applied on demo, 11 Dec.** |
 | 3 | `…_job_work_receipts` | `job_work_returns`: `challanId` drops `NOT NULL`; adds `jobWorkerId`, `noDocumentReason`. `job_work_return_lines`: the new quantity columns, `valuePerUnit`, `inspectionStatus` (default `NOT_REQUIRED`). New tables `job_work_inspections` and `job_work_inspection_lines`. The `JWQ` series, with its table. |
 | 4 | `…_job_work_note_reasons` | Adds `LOST_AT_JOB_WORKER`, `EXCESS_PROCESS_LOSS`, `REJECTED_WORKMANSHIP` to `PurchaseNoteReason`. |
 | 4 | `…_job_work_charges` | New tables `job_work_charges`, `job_work_charge_billings`, `job_work_proposals`. `purchase_notes.jobWorkOrderId`. |
@@ -882,10 +882,11 @@ Every phase is done only when all of these hold. The spec's §17 list still appl
 | Tool | What it checks | How to run it (from `apps/api`, with a demo-only API running) |
 |---|---|---|
 | `tools/check-job-work.mjs` | Customer material in (Lot Configuration, QC, approval), held apart from our stock and out of its value; a requisition for it through the check's own ZZTEST customer's direct job-work MO (tools/zztest-job-work-mo.mjs; no sales order); our fabric out to a job worker and back, partly and fully, with the refusals. 31 checks. | `E2E_API=http://localhost:5114/api node ../../tools/check-job-work.mjs --write-test-data` |
-| `tools/check-job-work-out.ts` | Job Work Out as it is built, phase by phase. Refuses any database but `lderp_demo`. Phase 1: D9, D10, who may cancel a receipt on a challan closed by hand, job workers and their stores (D5), process defaults, the rate card, the order from draft to cancelled (R1–R7), floor orders kept apart, and ITC-04 / Job Work Material listing store and floor job work; a direct job-work MO and one through a sales order. 87 checks. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=http://localhost:5114/api npx tsx ../../tools/check-job-work-out.ts` |
+| `tools/check-job-work-out.ts` | Job Work Out as it is built, phase by phase. Refuses any database but `lderp_demo`. Phase 1: D9, D10, who may cancel a receipt on a challan closed by hand, job workers and their stores (D5), process defaults, the rate card, the order from draft to cancelled (R1–R7), floor orders kept apart, and ITC-04 / Job Work Material listing store and floor job work; a direct job-work MO and one through a sales order. Phase 2: only the job worker's own store (R8), Quick order, sending on an order, over-send approval, the order following its challans, E24, E16–E18, D12, our rolls oldest first, tools with no deadline, the challan print. 152 checks. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=http://localhost:5114/api npx tsx ../../tools/check-job-work-out.ts` |
 | `tools/check-production-floor.ts` | The production floor end to end, including outside stages on job work orders. Rolled back, so nothing is kept. | `DATABASE_URL=<demo> npx tsx ../../tools/check-production-floor.ts` |
 | `tools/check-job-work-rates.ts` | Which rate a new order takes from the rate card (every level, dates, ties, no rate). No database. 27 checks. | `npx tsx ../../tools/check-job-work-rates.ts` |
-| `tools/check-direct-mo-job-work.ts` | A direct MO: ours issued to it; a customer's only on a released job-work MO of theirs; what it makes is theirs; linking to a sales order; edits. Demo only. 31 checks. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=… npx tsx ../../tools/check-direct-mo-job-work.ts` |
+| `tools/check-direct-mo-job-work.ts` | A direct MO: ours issued to it; a customer's only on a released job-work MO of theirs; what it makes is theirs; linking to a sales order; edits. Demo only. 32 checks. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=… npx tsx ../../tools/check-direct-mo-job-work.ts` |
+| `tools/check-hidden-required.ts` | Every master form box that is hidden by other choices and required when shown: the server refuses the save without it, and the form's own "hidden" payload still saves. Demo only. 18 checks. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=… npx tsx ../../tools/check-hidden-required.ts` |
 
 **And:**
 
@@ -932,8 +933,9 @@ The rate and the words naming it are `null` for anyone without `purchase:view`.
 | new → RELEASED | Save and release | As above |
 | DRAFT → RELEASED | Release | Not a draft (`NOT_DRAFT`), no lines (`NO_LINES`), job worker or process no longer usable |
 | DRAFT → CANCELLED | Cancel, with a reason | Already cancelled (`ALREADY_CANCELLED`) |
-| RELEASED → CANCELLED | Cancel, with a reason | Goods out on it (`GOODS_SENT`; live from Phase 2) |
-| RELEASED → IN_PROGRESS | First challan | Phase 2 |
+| RELEASED → CANCELLED | Cancel, with a reason | Anything on its challans, even one waiting for approval (`GOODS_SENT`) |
+| RELEASED → IN_PROGRESS | The first goods leave on it (a challan sent, or approved) | — |
+| IN_PROGRESS → RELEASED | Its only challans out are cancelled | — |
 | → COMPLETED, SHORT_CLOSED, CLOSED | Receipts, inspection, settlement | Phases 3–4 |
 
 A floor order is refused by every action here (`NOT_STORE_ORDER`), and the floor's own actions refuse a store order (`NOT_FLOOR`).
@@ -963,3 +965,45 @@ A floor order is refused by every action here (`NOT_STORE_ORDER`), and the floor
 | Masters → Suppliers | **Job Worker** tick, MSME category and written agreement, and **Their Store**: shows the job worker's store or makes it in one step. A purple "Job worker" badge in the list |
 | Masters → Warehouses | A job work store asks for its job worker and the distance from our factory |
 
+## 13. Phase 2 as built (send out on orders)
+
+Branch `feat/jwo-2-send-out`, on top of Phase 1. Migration `20261212100000_job_work_challan_orders`.
+
+### 13.1 What a challan now does
+
+- **It goes out on an order.** `POST /inventory/job-work` takes `orderId` (and, per line, `orderLineId`). Left out, a **Quick order** is made with it, released, for the process picked (`operationId`) or named exactly as in Masters → Processes (`process`); its lines are what goes now. A process that makes something else (`CONVERTS`) has no Quick order: its order comes first, saying what comes back (`QUICK_NEEDS_ORDER`).
+- **On an order:** released or in progress, a store order, the same job worker (`WRONG_JOB_WORKER`) and the same MO or sales order (`WRONG_ORDER`). Each line matches an order line by item, size and owner (`NOT_ON_ORDER`, `LINE_MISMATCH`). A draft is refused (`ORDER_NOT_RELEASED`); a finished or cancelled order too (`ORDER_NOT_OPEN`).
+- **More than planned (R9):** within the allowance (setting, default 0%) it goes; beyond it the challan waits for a manager, its note saying by how much. Sent = every challan line on the order not cancelled, waiting ones included.
+- **Only to the job worker's own store (R8):** a store of kind Job work tied to them. Another unit's store or an ordinary one is refused (`WRONG_UNIT_STORE`, naming theirs); with no store, `NO_UNIT_STORE` says to create it. Left out, theirs is used.
+- **The e-way bill check (R12, D6)** is worked out at save and frozen on the challan (`eWayRequired`, `eWayReason`). To another state: needed at any value, Send out refused without the number (`EWAY_REQUIRED`). Within the state: needed above the limit (₹1,00,000), unless every item is yarn, fabric or garments and the unit is within 50 km; a unit with no distance counts as further; a job worker with no state set counts as needed. Missing within the state is a warning in the save message, unless "Stop Send out within the state" is on. A number is 12 digits (`EWAY_NO_BAD`).
+- **The order follows its challans:** released → in progress when the first goods leave; back to released when its only challans out are cancelled. An order cannot be cut below what is on its challans (`BELOW_SENT`), nor cancelled while anything is (`GOODS_SENT`).
+- **A tool, mould or die** (`items.isToolOrDie`, a tick on the item form) has a GST start date and no return-by date; the print says so.
+- **D12:** a job worker's store (kind Job work) is never free stock: not offered to requisitions, holds, issue, the MO material plan or reorder. Still counted and valued.
+- **D7:** the MO comes with the order (or the Quick order's "For"), so a challan can go for a job-work MO as well as a sales order.
+
+### 13.2 Endpoints added or changed
+
+| Method and path | What it does |
+|---|---|
+| `POST /inventory/job-work` | As above: `orderId` / Quick order, `orderLineId`, `toWarehouseId` optional, e-way check |
+| `GET /inventory/job-work/orders/sending?jobWorkerId=` | For Send out: the job worker's store, their open orders with each line's sent and still to send, and what they hold now (per unit) with the oldest challan's age |
+| `GET /inventory/job-work/e-way-check?jobWorkerId&toWarehouseId&value&itemIds` | The e-way box before saving: needed or not, why, and whether Send out stops |
+| `GET /inventory/job-work/orders/:id` | Now with `sentQty` / `toSendQty` per line and the order's challans |
+| `GET /inventory/job-work/:id/print` | Now with the order (number, process, due back) and the e-way reason |
+| `GET /masters/suppliers?isJobWorker=true` | Job workers only, for the pickers |
+
+### 13.3 Settings added (Settings → Preferences → Job work)
+
+Over-send allowed on an order % (0) · E-way bill limit within our state (₹1,00,000) · E-way exemption for hank, yarn, fabric and garments within (50 km) · Stop Send out within the state without an e-way bill (off, until the CA confirms).
+
+### 13.4 Screens
+
+- **Send out** (reworked): job worker; then their open order, or **Quick order** (process, For, due back) — an open order for the same job worker, process and MO/SO is offered first; Leaves from; Goes to is their store (or **Create store**). On an order, its lines with what is still to send; our own stickered rolls can be picked, oldest first; a customer's still must be. The e-way box says needed or not and why. The footer says what the job worker already holds and how long the oldest has been out.
+- **Order page:** Send out on a released order; Sent and Still to send on each line; its challans with their e-way state.
+- **Orders list:** Sent / planned; Send out from the row menu.
+- **Challan print:** the order number, For (MO / SO), process, due back (the order's when the challan has none), the e-way bill or why it is not needed, and "No limit" for tools and dies.
+- **Items:** a "Tool, mould or die" tick.
+
+### 13.5 Data step 2
+
+`tools/job-work-backfill.ts` now gives every open challan with no order (SENT, PARTLY_BACK, waiting for approval) a Legacy order of its own. On the demo it made 56; run again it finds none. On the 8 Dec copy of live there are no challans.

@@ -68,6 +68,8 @@ import * as transit from '../services/transitTransfer.service'
 import { moveTags, tagPosition, tagsForTransferLine, transferTagsIn, type TagKey } from '../services/garmentTransfer.service'
 import { autoStickers, stickersNote, withdrawStickers } from '../services/stickers.service'
 import { assertOwnersFitOrder } from '../services/ownership.service'
+import { markOrderSent, markOrderUnsent, orderForChallan, unitStoreFor } from '../services/jobWork/sendOut'
+import { cleanEWayNo, eWayFor } from '../services/jobWork/eway'
 import { createOnce, onceFor, requestIdOf } from '../lib/onceFor'
 import { assertStoresOffer, offeredSql } from '../services/availability.service'
 import { CGRN_STATUS_LABEL, HELD, heldByLine, lotsByItem, postGrnStock, releaseHeld, reverseGrnStock, takeHeldPackages } from '../services/customerGrn.service'
@@ -3600,6 +3602,7 @@ const jobWorkInclude = {
   cancelledBy: { select: { id: true, name: true } },
   so: { select: { id: true, soNumber: true } },
   mo: { select: { id: true, moNumber: true } },
+  order: { select: { id: true, orderNumber: true, expectedBy: true, operation: { select: { name: true } } } },
   lines: {
     include: {
       item: itemLineSelect,
@@ -5531,6 +5534,8 @@ async function dispatchJobWorkChallan(
   }
   // Sent on from another job worker: their challans count it as settled now.
   for (const parent of await parentChallansOf(tx, c.id)) await settleStatus(tx, parent)
+  // The first goods have left on its order: released → in progress.
+  if (c.orderId) await markOrderSent(tx, c.orderId)
 }
 
 /** The database half of the route below, so it can run inside any transaction (and a rolled-back test). */
@@ -5542,19 +5547,19 @@ export async function createJobWorkChallan(
 ) {
   const when = data.challanDate ?? new Date()
 
-  const [worker, from, to] = await Promise.all([
-    tx.supplier.findUnique({
-      where: { id: data.jobWorkerId },
-      select: { id: true, name: true, isActive: true },
-    }),
+  const worker = await tx.supplier.findUnique({ where: { id: data.jobWorkerId }, select: { id: true, name: true, isActive: true } })
+  if (!worker) throw new AppError('That job worker does not exist', 404, 'NOT_FOUND')
+  if (!worker.isActive) throw new AppError(`${worker.name} is no longer active, so nothing can be sent to them.`, 400, 'SUPPLIER_INACTIVE')
+  // Only to the job worker's own store, never another unit's (R8).
+  const toWarehouseId = await unitStoreFor(tx, data.jobWorkerId, data.toWarehouseId)
+  if (toWarehouseId === data.fromWarehouseId) throw new AppError('The two stores are the same, so nothing would move.', 400, 'SAME_STORE')
+  const [from, to] = await Promise.all([
     tx.warehouse.findUnique({ where: { id: data.fromWarehouseId }, select: { id: true, name: true } }),
     tx.warehouse.findUnique({
-      where: { id: data.toWarehouseId },
+      where: { id: toWarehouseId },
       select: { id: true, name: true, isActive: true },
     }),
   ])
-  if (!worker) throw new AppError('That job worker does not exist', 404, 'NOT_FOUND')
-  if (!worker.isActive) throw new AppError(`${worker.name} is no longer active, so nothing can be sent to them.`, 400, 'SUPPLIER_INACTIVE')
   if (!from || !to) throw new AppError('One of those stores does not exist', 404, 'NOT_FOUND')
   if (!to.isActive) {
     throw new AppError(`${to.name} is no longer in use.`, 400, 'WAREHOUSE_INACTIVE')
@@ -5574,11 +5579,30 @@ export async function createJobWorkChallan(
     throw new AppError(`It is already with ${fromWorker.name}: pick the other unit it goes on to.`, 400, 'SAME_JOB_WORKER')
   }
 
+  // The job work order it goes out on: the one picked, or a Quick order made
+  // now from these lines (docs/15, Phase 2). Its MO or sales order is the challan's.
+  const jwo = await orderForChallan(
+    tx,
+    {
+      orderId: data.orderId,
+      operationId: data.operationId,
+      process: data.process,
+      jobWorkerId: data.jobWorkerId,
+      moId: data.moId,
+      soId: data.soId,
+      expectedBackOn: data.expectedBackOn,
+      challanDate: data.challanDate,
+      lines: data.lines,
+    },
+    whose.map((w) => ({ ownership: w.ownership, ownerCustomerId: w.ownerCustomerId ?? null, sizeId: w.sizeId ?? null })),
+    userId,
+  )
+
   // The order it is for: a customer's material goes out only for one of
   // their own job-work orders, which has to be named — never against none.
   const order = await assertOwnersFitOrder(
     tx,
-    { soId: data.soId, moId: data.moId, doc: 'job-work challan' },
+    { soId: jwo.soId, moId: jwo.moId, doc: 'job-work challan' },
     whose.map((w, i) => ({ ...w, itemId: data.lines[i].itemId })),
   )
 
@@ -5589,7 +5613,7 @@ export async function createJobWorkChallan(
   // already sent out says.
   const items = await tx.item.findMany({
     where: { id: { in: data.lines.map((l) => l.itemId) } },
-    select: { id: true, name: true, hsnCode: true, type: true },
+    select: { id: true, name: true, hsnCode: true, type: true, isToolOrDie: true },
   })
   if (items.length !== new Set(data.lines.map((l) => l.itemId)).size) {
     throw new AppError('One of those items does not exist', 404, 'NOT_FOUND')
@@ -5606,7 +5630,7 @@ export async function createJobWorkChallan(
     source: string
     asks: boolean
     base: Date
-    returnBy: Date
+    returnBy: Date | null
     rolls: Prisma.JobWorkChallanRollCreateWithoutLineInput[]
     sources: Array<{ parentLineId: string; qty: number }>
   }> = []
@@ -5778,12 +5802,23 @@ export async function createJobWorkChallan(
       source,
       asks,
       base,
-      returnBy: yearsAfter(base, it.type === 'FIXED_ASSET' ? 3 : 1),
+      // Moulds, dies, screens and frames have no deadline (R11).
+      returnBy: it.isToolOrDie ? null : yearsAfter(base, it.type === 'FIXED_ASSET' ? 3 : 1),
       rolls,
       sources: sources.map((x) => ({ parentLineId: x.parentLineId, qty: x.qty })),
     })
   }
-  const waits = planned.some((p) => p.asks)
+  // More than the order plans, beyond the allowance: a manager approves first.
+  const waits = planned.some((p) => p.asks) || jwo.overSend.length > 0
+
+  // The e-way bill check (R12), on the consignment's value, frozen on the challan.
+  const consignment = Math.round(planned.reduce((t, p, i) => t + p.value * data.lines[i].qty, 0) * 100) / 100
+  const eWay = await eWayFor(tx, { jobWorkerId: data.jobWorkerId, toWarehouseId, value: consignment, itemIds: data.lines.map((l) => l.itemId) })
+  const eWayNo = cleanEWayNo(data.eWayBillNo)
+  if (eWayNo && !/^\d{12}$/.test(eWayNo)) throw new AppError(`${eWayNo} is not an e-way bill number: it is 12 digits.`, 400, 'EWAY_NO_BAD')
+  if (eWay.required && eWay.blocks && !eWayNo) {
+    throw new AppError(`${eWay.reason}. Type the e-way bill number to send it out.`, 400, 'EWAY_REQUIRED')
+  }
 
   // Waiting for approval moves nothing yet, so check now that it is there.
   if (waits) {
@@ -5799,27 +5834,32 @@ export async function createJobWorkChallan(
     data: {
       challanNumber,
       jobWorkerId: data.jobWorkerId,
-      process: data.process,
+      process: jwo.processName || data.process || '',
+      orderId: jwo.orderId,
+      eWayRequired: eWay.required,
+      eWayReason: eWay.reason,
       fromWarehouseId: data.fromWarehouseId,
-      toWarehouseId: data.toWarehouseId,
+      toWarehouseId,
       challanDate: when,
-      expectedBackOn: data.expectedBackOn ?? null,
+      expectedBackOn: data.expectedBackOn ?? jwo.expectedBy ?? null,
       vehicleNo: data.vehicleNo ?? null,
       transporter: data.transporter ?? null,
       lrNumber: data.lrNumber ?? null,
       lrDate: data.lrDate ?? null,
-      eWayBillNo: data.eWayBillNo?.trim() || null,
+      eWayBillNo: eWayNo,
       eWayBillDate: data.eWayBillDate ?? null,
-      notes: data.notes ?? null,
+      // Over the order: said on the challan, for the manager approving it.
+      notes: [jwo.overSend.length ? `Over the order: ${jwo.overSend.join('; ')}` : null, data.notes].filter(Boolean).join(' · ') || null,
       status: waits ? 'PENDING_APPROVAL' : 'SENT',
       fromJobWorkerId: fromWorker?.id ?? null,
-      soId: order?.id ?? null,
-      moId: data.moId || null,
+      soId: order?.id ?? jwo.soId ?? null,
+      moId: jwo.moId,
       sentById: userId,
       lines: {
         create: data.lines.map((l, i) => ({
           itemId: l.itemId,
           qty: l.qty,
+          orderLineId: jwo.lineIds[i],
           hsnCode: hsnOf.get(l.itemId) ?? null,
           ...whose[i],
           declaredUnitValue: planned[i].value,
@@ -5879,12 +5919,18 @@ router.post('/job-work', requirePermission(MODULE, 'create'), async (req: AuthRe
     })
   }
 
+  const onOrder = challan.order ? ` On ${challan.order.orderNumber}.` : ''
+  const overOrder = challan.status === 'PENDING_APPROVAL' && (challan.notes ?? '').startsWith('Over the order')
+  const eWayMissing = challan.eWayRequired && !challan.eWayBillNo ? ` E-way bill needed — ${challan.eWayReason?.replace(/^Needed: /, '')}. Add its number before the goods leave.` : ''
   res.status(repeat ? 200 : 201).json({
     success: true,
     message:
-      challan.status === 'PENDING_APPROVAL'
-        ? `${challan.challanNumber} saved and waiting for a manager to approve its value. Nothing has left yet — the goods go when it is approved.${repeat ? ' (That was the same request again: nothing more was saved.)' : ''}`
-        : `${challan.challanNumber} saved. ${challan.lines.length} ${challan.lines.length === 1 ? 'item is' : 'items are'} now at ${challan.jobWorker.name}, still ${challan.lines.some((l) => l.ownership === 'CUSTOMER_OWNED') ? "the customer's" : 'ours'}.${repeat ? ' (That was the same request again: nothing more was saved.)' : ''}`,
+      (challan.status === 'PENDING_APPROVAL'
+        ? `${challan.challanNumber} saved and waiting for a manager to approve ${overOrder ? 'sending more than the order plans' : 'its value'}. Nothing has left yet — the goods go when it is approved.`
+        : `${challan.challanNumber} saved. ${challan.lines.length} ${challan.lines.length === 1 ? 'item is' : 'items are'} now at ${challan.jobWorker.name}, still ${challan.lines.some((l) => l.ownership === 'CUSTOMER_OWNED') ? "the customer's" : 'ours'}.`) +
+      onOrder +
+      eWayMissing +
+      (repeat ? ' (That was the same request again: nothing more was saved.)' : ''),
     data: challan,
     repeat,
   })
@@ -5941,6 +5987,27 @@ router.get('/job-work/at-store', requirePermission(MODULE, 'view'), async (req, 
     workers.set(w.id, w)
   }
   res.json({ success: true, data: [...workers.values()].sort((a, b) => a.name.localeCompare(b.name)) })
+})
+
+/*
+ * Whether a consignment to this job worker needs an e-way bill (R12), for the
+ * Send out box before it is saved: needed or not, why, and whether Send out
+ * stops without the number. The challan works it out again when it is saved.
+ * Ahead of /job-work/:id.
+ */
+router.get('/job-work/e-way-check', requirePermission(MODULE, 'view'), async (req, res) => {
+  const q = zod
+    .object({
+      jobWorkerId: zod.string().min(1),
+      toWarehouseId: zod.string().optional().nullable(),
+      value: zod.coerce.number().min(0).max(1e12),
+      itemIds: zod.string().default(''),
+    })
+    .parse(req.query)
+  const check = await prisma.$transaction((tx) =>
+    eWayFor(tx, { jobWorkerId: q.jobWorkerId, toWarehouseId: q.toWarehouseId || null, value: q.value, itemIds: q.itemIds.split(',').filter(Boolean) }),
+  )
+  res.json({ success: true, data: check })
 })
 
 /*
@@ -6205,6 +6272,8 @@ router.get('/job-work/:id/print', requirePermission(MODULE, 'view'), async (req,
       },
       so: { select: { id: true, soNumber: true, customerPORef: true } },
       mo: { select: { id: true, moNumber: true } },
+      // The job work order it went out on (R49): its number, process and due back.
+      order: { select: { orderNumber: true, expectedBy: true, operation: { select: { name: true } } } },
       lines: {
         include: {
           item: itemLineSelect,
@@ -7143,6 +7212,8 @@ router.patch(
       })
       // Sent on from another job worker: it is back at that unit, out on their challans again.
       for (const parent of await parentChallansOf(tx, before.id)) await settleStatus(tx, parent)
+      // Nothing else out on its order: back to released.
+      if (before.orderId) await markOrderUnsent(tx, before.orderId)
       return { ...updated, neverLeft: before.status === 'PENDING_APPROVAL' }
     })
 
@@ -7181,7 +7252,7 @@ router.post('/job-work/:id/approve', requirePermission(MODULE, 'approve'), async
           challanNumber: true,
           status: true,
           sentById: true,
-          lines: { select: { id: true, ownership: true, item: { select: { type: true } }, _count: { select: { sources: true } } } },
+          lines: { select: { id: true, ownership: true, item: { select: { type: true, isToolOrDie: true } }, _count: { select: { sources: true } } } },
         },
       })
       if (!c) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
@@ -7200,7 +7271,7 @@ router.post('/job-work/:id/approve', requirePermission(MODULE, 'approve'), async
       for (const l of c.lines.filter((x) => x.ownership === 'OWNED' && x._count.sources === 0)) {
         await tx.jobWorkChallanLine.update({
           where: { id: l.id },
-          data: { gstBaseDate: now, gstReturnBy: yearsAfter(now, l.item.type === 'FIXED_ASSET' ? 3 : 1) },
+          data: { gstBaseDate: now, gstReturnBy: l.item.isToolOrDie ? null : yearsAfter(now, l.item.type === 'FIXED_ASSET' ? 3 : 1) },
         })
       }
       await dispatchJobWorkChallan(tx, c.id, now, { user: req.user, fifoReason })

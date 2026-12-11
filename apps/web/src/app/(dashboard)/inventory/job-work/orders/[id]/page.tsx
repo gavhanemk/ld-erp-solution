@@ -2,22 +2,32 @@
 
 import { use, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { AlertCircle, ArrowLeft, Ban, CheckCircle2, Loader2, Pencil, PencilLine, Printer, RefreshCw, X } from 'lucide-react'
+import { AlertCircle, ArrowLeft, Ban, CheckCircle2, Loader2, Pencil, PencilLine, Printer, RefreshCw, Send, X } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { JobWorkOrderDialog } from '@/components/inventory/jobWorkOrders/JobWorkOrderDialog'
 import { AmendOrderDialog, CancelOrderDialog } from '@/components/inventory/jobWorkOrders/OrderDialogs'
-import { ORDER_STATUS, itemLabel, qty, rateText, type JobWorkOrder } from '@/components/inventory/jobWorkOrders/orderTypes'
+import { SendJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
+import { ORDER_STATUS, itemLabel, qty, rateText, type JobWorkOrder, type OrderChallan } from '@/components/inventory/jobWorkOrders/orderTypes'
 
 /*
  * One job work order (docs/15 §8.3): who does what, at what rate, by when, and
  * what goes out on it. What can be done depends on where it stands: a draft is
- * changed and released; a released order is amended or cancelled while nothing
- * has gone out on it. Its challans, receipts, inspections and bills join this
- * page as those are tied to orders.
+ * changed and released; a released order is sent out on, amended, or cancelled
+ * while nothing has gone out on it. Its challans are listed with it; receipts,
+ * inspections and bills join this page as those are tied to orders.
  */
 
 type History = { id: string; at: string; by: string | null; what: string }
+
+/** A challan's status, in the words of the challans list. */
+const CHALLAN_STATUS: Record<OrderChallan['status'], { label: string; cls: string }> = {
+  PENDING_APPROVAL: { label: 'Waiting for approval', cls: 'badge-warning' },
+  SENT: { label: 'At job worker', cls: 'badge-purple' },
+  PARTLY_BACK: { label: 'Part back', cls: 'badge-info' },
+  CLOSED: { label: 'Closed', cls: 'badge-success' },
+  CANCELLED: { label: 'Cancelled', cls: 'badge-neutral' },
+}
 
 export default function JobWorkOrderPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params)
@@ -26,9 +36,10 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
-  const [dialog, setDialog] = useState<null | 'edit' | 'amend' | 'cancel'>(null)
+  const [dialog, setDialog] = useState<null | 'edit' | 'amend' | 'cancel' | 'send'>(null)
   const [releasing, setReleasing] = useState(false)
   const mayEdit = can('inventory', 'edit')
+  const maySend = can('inventory', 'create')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -122,10 +133,15 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                   <Ban size={15} /> Cancel
                 </button>
               )}
-              <button className="btn-primary" onClick={() => setDialog('amend')}>
+              <button className="btn-secondary" onClick={() => setDialog('amend')}>
                 <PencilLine size={15} /> Amend
               </button>
             </>
+          )}
+          {open && maySend && (
+            <button className="btn-primary" onClick={() => setDialog('send')}>
+              <Send size={15} /> Send out
+            </button>
           )}
         </div>
       </div>
@@ -214,6 +230,8 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                   <th>Goes out</th>
                   <th>Whose</th>
                   <th style={{ textAlign: 'right' }}>Planned</th>
+                  <th style={{ textAlign: 'right' }}>Sent</th>
+                  <th style={{ textAlign: 'right' }}>Still to send</th>
                   {order.mode === 'CONVERTS' && (
                     <>
                       <th>Comes back as</th>
@@ -236,6 +254,8 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                     <td className="whitespace-nowrap text-right text-sm tabular-nums">
                       {qty(l.plannedQty)} {l.inputItem.uom?.symbol}
                     </td>
+                    <td className="whitespace-nowrap text-right text-sm tabular-nums">{qty(l.sentQty)}</td>
+                    <td className={`whitespace-nowrap text-right text-sm tabular-nums ${l.toSendQty > 0 ? 'font-semibold' : 'text-muted-foreground'}`}>{qty(l.toSendQty)}</td>
                     {order.mode === 'CONVERTS' && (
                       <>
                         <td className="text-sm">{itemLabel(l.outputItem)}</td>
@@ -250,6 +270,47 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                 ))}
               </tbody>
             </table>
+          </div>
+
+          <div className="glass-card overflow-x-auto">
+            <h2 className="px-4 pt-4 text-sm font-semibold">Challans</h2>
+            {(order.challans ?? []).length === 0 ? (
+              <p className="text-muted-foreground px-4 pb-4 pt-2 text-sm">Nothing has gone out on it yet.{open && maySend ? ' Send out sends the goods on this order.' : ''}</p>
+            ) : (
+              <table className="data-table mt-2">
+                <thead>
+                  <tr>
+                    <th>Challan No</th>
+                    <th>Date</th>
+                    <th>From</th>
+                    <th>What went</th>
+                    <th>E-way bill</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(order.challans ?? []).map((c) => {
+                    const st = CHALLAN_STATUS[c.status]
+                    return (
+                      <tr key={c.id}>
+                        <td className="whitespace-nowrap font-mono text-xs font-semibold text-teal-400">
+                          <Link href={`/print/job-work/${c.id}`} target="_blank" title="Print the challan">
+                            {c.challanNumber}
+                          </Link>
+                        </td>
+                        <td className="whitespace-nowrap text-xs">{formatDate(c.challanDate)}</td>
+                        <td className="whitespace-nowrap text-sm">{c.from}</td>
+                        <td className="text-sm">{c.lines.map((l) => `${qty(l.qty)} ${l.unit} ${l.item}`.trim()).join(' · ')}</td>
+                        <td className="whitespace-nowrap text-xs">{c.eWayBillNo ?? (c.eWayRequired ? <span className="badge-warning">Needed</span> : <span className="text-muted-foreground">Not needed</span>)}</td>
+                        <td className="whitespace-nowrap">
+                          <span className={st.cls}>{st.label}</span>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
 
           <div className="glass-card p-4">
@@ -274,6 +335,17 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
       {order && dialog === 'edit' && <JobWorkOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
       {order && dialog === 'amend' && <AmendOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
       {order && dialog === 'cancel' && <CancelOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
+      {order && dialog === 'send' && (
+        <SendJobWorkDialog
+          orderId={order.id}
+          onClose={() => setDialog(null)}
+          onSaved={(msg) => {
+            setDialog(null)
+            setMessage(msg)
+            void load()
+          }}
+        />
+      )}
     </div>
   )
 }

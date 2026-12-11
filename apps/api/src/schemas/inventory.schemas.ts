@@ -707,12 +707,22 @@ export const cancelCustomerReturnSchema = z.object({
 export const createJobWorkChallanSchema = z
   .object({
     jobWorkerId: id('the unit doing the work'),
+    /**
+     * The job work order it goes out on (docs/15, Phase 2). Left out: a Quick
+     * order is made with the challan, for the process picked (operationId) or
+     * named as it is in Masters → Processes (process).
+     */
+    orderId: z.string().min(1).optional().nullable(),
+    operationId: z.string().min(1).optional().nullable(),
     process: z
       .string()
       .min(2, 'Say what the work is — cutting, stitching, dyeing')
-      .max(200),
+      .max(200)
+      .optional()
+      .nullable(),
     fromWarehouseId: id('the store it leaves'),
-    toWarehouseId: id("the store standing for the unit's floor"),
+    /** The job worker's own store (R8). Left out: theirs. */
+    toWarehouseId: z.string().min(1).optional().nullable(),
     /** Sent on straight from this job worker's floor to another (section 143(1)(a)). */
     fromJobWorkerId: z.string().optional().nullable(),
     /** The store manager's reason when newer rolls are picked before older ones still on the rack. */
@@ -737,6 +747,8 @@ export const createJobWorkChallanSchema = z
             itemId: id('an item'),
             qty,
             ...stockOwnerFields,
+            /** The order line it sends. Left out: the order's line for that item, size and owner. */
+            orderLineId: z.string().min(1).optional().nullable(),
             /**
              * The material's value per unit, typed by the sender: only when none
              * is known, or to change the one that is — either way the challan
@@ -780,7 +792,7 @@ export const createJobWorkChallanSchema = z
         message: 'It cannot be due back before it goes out.',
       })
     }
-    if (data.fromWarehouseId === data.toWarehouseId) {
+    if (data.toWarehouseId && data.fromWarehouseId === data.toWarehouseId) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['toWarehouseId'],

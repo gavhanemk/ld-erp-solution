@@ -20,8 +20,10 @@ import {
   orderInclude,
   rateFor,
   releaseOrder,
+  sentByLine,
   shapeOrder,
   STATUS_WORDS,
+  type LoadedOrder,
 } from '../services/jobWork/order.service'
 
 /**
@@ -35,6 +37,9 @@ const seesMoney = (req: AuthRequest) => userCan(req.user, 'purchase', 'view')
 const run = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) => prisma.$transaction(fn, { timeout: 60_000, maxWait: 20_000 })
 
 const STATUSES: JobWorkOrderStatus[] = ['DRAFT', 'RELEASED', 'IN_PROGRESS', 'COMPLETED', 'SHORT_CLOSED', 'CLOSED', 'CANCELLED', 'OPEN']
+
+/** An order as the screens get it, with what has gone out on each line. */
+const shaped = async (o: LoadedOrder, req: AuthRequest) => shapeOrder(o, seesMoney(req), await sentByLine(prisma, [o.id]))
 
 /** GET / — the orders, newest first. ?source=STORE (default) | FLOOR | ALL; status, jobWorkerId, operationId, q. */
 router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
@@ -75,9 +80,10 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
     prisma.jobWorkOrder.count({ where }),
   ])
   const money = seesMoney(req as AuthRequest)
+  const sent = await sentByLine(prisma, rows.map((o) => o.id))
   res.json({
     success: true,
-    data: rows.map((o) => shapeOrder(o, money)),
+    data: rows.map((o) => shapeOrder(o, money, sent)),
     pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
   })
 })
@@ -125,6 +131,43 @@ router.get('/rate-preview', requirePermission(MODULE, 'view'), async (req: AuthR
   })
 })
 
+/**
+ * GET /sending?jobWorkerId= — what Send out needs once a job worker is picked:
+ * their store (where their goods go, R8), their open orders with what each
+ * line still has to send, and what they already hold — by unit, never one
+ * mixed total — with how long the oldest has been out.
+ */
+router.get('/sending', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const jobWorkerId = z.string().min(1, 'Pick the job worker').parse(req.query.jobWorkerId)
+  const [stores, open, held, oldest] = await Promise.all([
+    prisma.warehouse.findMany({ where: { jobWorkerId, kind: 'JOB_WORK', isActive: true }, orderBy: { code: 'asc' }, select: { id: true, name: true, distanceKm: true } }),
+    prisma.jobWorkOrder.findMany({ where: { vendorId: jobWorkerId, source: 'STORE', status: { in: ['RELEASED', 'IN_PROGRESS'] } }, include: orderInclude, orderBy: { createdAt: 'desc' }, take: 100 }),
+    prisma.$queryRaw<Array<{ unit: string | null; qty: number }>>`
+      SELECT u.symbol AS unit, SUM(s."inQty" - s."outQty")::float8 AS qty
+      FROM ld_erp.stock_ledger s
+      JOIN ld_erp.warehouses w ON w.id = s."warehouseId"
+      JOIN ld_erp.items i ON i.id = s."itemId"
+      LEFT JOIN ld_erp.uom u ON u.id = i."uomId"
+      WHERE w."jobWorkerId" = ${jobWorkerId} AND w.kind::text = 'JOB_WORK'
+      GROUP BY u.symbol
+      HAVING SUM(s."inQty" - s."outQty") > 0.0005`,
+    prisma.jobWorkChallan.findFirst({ where: { jobWorkerId, status: { in: ['SENT', 'PARTLY_BACK'] } }, orderBy: { challanDate: 'asc' }, select: { challanDate: true } }),
+  ])
+  const sent = await sentByLine(prisma, open.map((o) => o.id))
+  const money = seesMoney(req)
+  res.json({
+    success: true,
+    data: {
+      stores: stores.map((s) => ({ ...s, distanceKm: s.distanceKm == null ? null : Number(s.distanceKm) })),
+      orders: open.map((o) => shapeOrder(o, money, sent)),
+      pending: {
+        perUnit: held.map((h) => ({ unit: h.unit ?? '', qty: Math.round(h.qty * 1000) / 1000 })),
+        oldestDays: oldest ? Math.floor((Date.now() - oldest.challanDate.getTime()) / 86_400_000) : null,
+      },
+    },
+  })
+})
+
 /** GET /:id/print — the order for the job worker, on the letterhead. */
 router.get('/:id/print', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const o = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, include: orderInclude })
@@ -134,7 +177,7 @@ router.get('/:id/print', requirePermission(MODULE, 'view'), async (req: AuthRequ
     select: { name: true, code: true, gstin: true, phone: true, address: true, city: true, state: true, stateCode: true, pincode: true },
   })
   const header = await getPrintHeader('JWO')
-  res.json({ success: true, data: { ...header, order: shapeOrder(o, seesMoney(req)), jobWorker } })
+  res.json({ success: true, data: { ...header, order: await shaped(o, req), jobWorker } })
 })
 
 /**
@@ -166,11 +209,40 @@ router.get('/:id/history', requirePermission(MODULE, 'view'), async (req: AuthRe
   res.json({ success: true, data: logs.map((l) => ({ id: l.id, at: l.createdAt, by: l.user?.name ?? null, what: said(l.action, l.before, l.after) })) })
 })
 
-/** GET /:id — one order with its lines. */
+/** GET /:id — one order with its lines, and the challans that went out on it. */
 router.get('/:id', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const o = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, include: orderInclude })
   if (!o) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
-  res.json({ success: true, data: shapeOrder(o, seesMoney(req)) })
+  const challans = await prisma.jobWorkChallan.findMany({
+    where: { orderId: o.id },
+    orderBy: { challanDate: 'desc' },
+    select: {
+      id: true,
+      challanNumber: true,
+      challanDate: true,
+      status: true,
+      eWayRequired: true,
+      eWayBillNo: true,
+      fromWarehouse: { select: { name: true } },
+      lines: { select: { qty: true, item: { select: { name: true, uom: { select: { symbol: true } } } } } },
+    },
+  })
+  res.json({
+    success: true,
+    data: {
+      ...(await shaped(o, req)),
+      challans: challans.map((c) => ({
+        id: c.id,
+        challanNumber: c.challanNumber,
+        challanDate: c.challanDate,
+        status: c.status,
+        from: c.fromWarehouse.name,
+        eWayRequired: c.eWayRequired,
+        eWayBillNo: c.eWayBillNo,
+        lines: c.lines.map((l) => ({ item: l.item.name, qty: Number(l.qty), unit: l.item.uom?.symbol ?? '' })),
+      })),
+    },
+  })
 })
 
 /** POST / — Save draft, or Save and release ({ release: true }). A double click saves it once. */
@@ -206,14 +278,14 @@ router.patch('/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest,
   if (!before) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
   const after = await run((tx) => editDraft(tx, req.params.id, data))
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkOrder', entityId: after.id, before, after })
-  res.json({ success: true, message: `${after.orderNumber} saved.`, data: shapeOrder(after, seesMoney(req)) })
+  res.json({ success: true, message: `${after.orderNumber} saved.`, data: await shaped(after, req) })
 })
 
 /** POST /:id/release */
 router.post('/:id/release', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const after = await run((tx) => releaseOrder(tx, req.params.id, req.user!.id))
   await writeAuditLog(req, { module: MODULE, action: 'APPROVE', entityType: 'JobWorkOrder', entityId: after.id, after: { status: after.status, releasedAt: after.releasedAt } })
-  const order = shapeOrder(after, seesMoney(req))
+  const order = await shaped(after, req)
   res.json({
     success: true,
     message: `${after.orderNumber} released: goods can go out on it.${order.needsRate ? ' It still has no rate: set one before billing.' : ''}`,
@@ -229,7 +301,7 @@ router.post('/:id/amend', requirePermission(MODULE, 'edit'), async (req: AuthReq
   const me = await prisma.user.findUniqueOrThrow({ where: { id: req.user!.id }, select: { id: true, name: true } })
   const after = await run((tx) => amendOrder(tx, req.params.id, data, { ...me, mayApproveRates: userCan(req.user, 'purchase', 'approve') }))
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkOrder', entityId: after.id, before, after })
-  res.json({ success: true, message: `${after.orderNumber} amended.`, data: shapeOrder(after, seesMoney(req)) })
+  res.json({ success: true, message: `${after.orderNumber} amended.`, data: await shaped(after, req) })
 })
 
 /** POST /:id/cancel — with a reason. */
@@ -238,7 +310,7 @@ router.post('/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRe
   const before = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, select: { status: true } })
   const after = await run((tx) => cancelOrder(tx, req.params.id, reason, req.user!.id))
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkOrder', entityId: after.id, before: { status: before?.status }, after: { status: after.status, cancelReason: reason } })
-  res.json({ success: true, message: `${after.orderNumber} cancelled (it was ${before ? STATUS_WORDS[before.status] : 'open'}).`, data: shapeOrder(after, seesMoney(req)) })
+  res.json({ success: true, message: `${after.orderNumber} cancelled (it was ${before ? STATUS_WORDS[before.status] : 'open'}).`, data: await shaped(after, req) })
 })
 
 export default router

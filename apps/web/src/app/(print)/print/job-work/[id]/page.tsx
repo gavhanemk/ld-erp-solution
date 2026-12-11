@@ -65,6 +65,11 @@ interface Payload {
     lrDate: string | null
     eWayBillNo: string | null
     eWayBillDate: string | null
+    /** Worked out and frozen when it was saved (R12): needed or not, and why. Empty on challans from before. */
+    eWayRequired: boolean | null
+    eWayReason: string | null
+    /** The job work order it went out on (docs/15, Phase 2). */
+    order: { orderNumber: string; expectedBy: string | null; operation: { name: string } | null } | null
     notes: string | null
     cancelledAt: string | null
     cancelReason: string | null
@@ -215,8 +220,11 @@ export default function PrintJobWorkChallan() {
   const ours = challan.lines.some((l) => l.ownership !== 'CUSTOMER_OWNED')
 
   // Section 143: the earliest any line must be back by, and the day it counts from.
+  // A mould, die, screen or frame has a start date and no return-by (R11).
+  const noDeadline = (l: Payload['challan']['lines'][number]) => !l.gstReturnBy && Boolean(l.gstBaseDate)
   const dueOf = (l: Payload['challan']['lines'][number]) => l.gstReturnBy ?? yearOn(challan.challanDate)
-  const firstDue = challan.lines.map(dueOf).sort()[0]
+  const firstDue = challan.lines.filter((l) => !noDeadline(l)).map(dueOf).sort()[0] ?? null
+  const tools = challan.lines.some(noDeadline)
   const capital = challan.lines.some((l) => l.item.type === 'FIXED_ASSET')
 
   // The principal's own challans the material came in on, each once.
@@ -308,7 +316,10 @@ export default function PrintJobWorkChallan() {
         ? `${ours ? 'Part of the goods are' : 'The goods are'} the property of ${theirs}, the principal, received by ${company.name} for job work${inward.length ? ` on their challan ${inward.map((r) => `${r.partyChallanNo ?? r.receiptNumber}${r.partyChallanDate ? ` of ${shortDate(r.partyChallanDate)}` : ''}`).join(', ')}` : ''} and sent on for processing as section 143(1)(a) allows; they remain the principal's. The time allowed runs from the principal's own challan${theirBase ? ` (${shortDate(theirBase)})` : ''} and is not extended by this challan.`
         : '',
       ours ? `${owners.length ? 'The rest are' : 'The goods are'} the property of ${company.name}, the principal.` : '',
-      `They are to be returned, as processed goods or as they are, by ${due}${capital ? ' (capital goods: three years)' : ' — one year from when the principal sent them'}.`,
+      firstDue
+        ? `They are to be returned, as processed goods or as they are, by ${due}${capital ? ' (capital goods: three years)' : ' — one year from when the principal sent them'}.`
+        : '',
+      tools ? 'Moulds, dies, screens and frames sent with them have no time limit for return (section 143(1), proviso).' : '',
     ]
       .filter(Boolean)
       .join(' ')
@@ -322,6 +333,10 @@ export default function PrintJobWorkChallan() {
         : null
 
   const order = [challan.so?.soNumber, challan.mo?.moNumber].filter(Boolean).join(' · ')
+  // The e-way bill: its number; without one, whether it is needed and why (R12).
+  const eWay = challan.eWayBillNo
+    ? `${challan.eWayBillNo}${challan.eWayBillDate ? ` · ${shortDate(challan.eWayBillDate)}` : ''}`
+    : (challan.eWayReason ?? (interState ? 'Needed (inter-state)' : null))
 
   return (
     <StoreSheet
@@ -362,22 +377,15 @@ export default function PrintJobWorkChallan() {
         meta: [
           ['Challan No', challan.challanNumber, true],
           ['Challan Date', shortDate(challan.challanDate), true],
-          ['Job work order', order || null, true],
-          ['Process', challan.process],
+          ['Job work order', challan.order?.orderNumber ?? null, true],
+          ['For order', order || null, true],
+          ['Process', challan.order?.operation?.name ?? challan.process],
           // Operational, agreed with the job worker; apart from the GST date below.
-          ['Expected back', shortDate(challan.expectedBackOn), true],
+          ['Expected back', shortDate(challan.expectedBackOn ?? challan.order?.expectedBy ?? null), true],
           // Section 143, from the principal's own challan: never moved by a later one.
-          ['Return by (GST)', shortDate(firstDue), true],
-          // Rule 138: any job work to another state needs one, whatever its value.
-          [
-            'E-way bill',
-            challan.eWayBillNo
-              ? `${challan.eWayBillNo}${challan.eWayBillDate ? ` · ${shortDate(challan.eWayBillDate)}` : ''}`
-              : interState
-                ? 'Needed (inter-state)'
-                : null,
-            Boolean(challan.eWayBillNo),
-          ],
+          ['Return by (GST)', firstDue ? shortDate(firstDue) : 'No limit (tools, dies)', Boolean(firstDue)],
+          // Rule 138: needed or not, and why, as worked out when it was saved.
+          ['E-way bill', eWay, Boolean(challan.eWayBillNo)],
           ['Vehicle No', challan.vehicleNo, true],
           ['Transporter', challan.transporter],
           ['LR No', challan.lrNumber ? `${challan.lrNumber}${challan.lrDate ? ` · ${shortDate(challan.lrDate)}` : ''}` : null, true],
