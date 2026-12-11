@@ -193,6 +193,8 @@ export default function PurchaseOrdersPage() {
 
   const [rows, setRows] = useState<PurchaseOrder[]>([])
   const [total, setTotal] = useState(0)
+  // The totals line under the list: every order the search and filters match (owner, 11 Dec 2026).
+  const [summary, setSummary] = useState<{ orders: number; cancelled: number; amount: number } | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
@@ -390,6 +392,7 @@ export default function PurchaseOrdersPage() {
       if (ticket !== latestLoad.current) return
       setRows(res.data)
       setTotal(res.pagination.total)
+      setSummary((res as { summary?: { orders: number; cancelled: number; amount: number } }).summary ?? null)
     } catch (err) {
       if (ticket !== latestLoad.current) return
       setError(
@@ -1574,6 +1577,25 @@ export default function PurchaseOrdersPage() {
                     )
                   })}
                 </tbody>
+                {/* The totals line (owner, 11 Dec 2026, the ledger grid): the value of every order
+                    the search and filters match — not only this page — under its own column. */}
+                {summary && shownCols.some((c) => c.key === 'total') && (() => {
+                  const at = shownCols.findIndex((c) => c.key === 'total')
+                  return (
+                    <tfoot>
+                      <tr className="bg-secondary/70 text-foreground font-semibold">
+                        <td colSpan={1 + at} className="whitespace-nowrap px-3 py-2.5">
+                          Total · {summary.orders.toLocaleString('en-IN')} {summary.orders === 1 ? 'order' : 'orders'}
+                          {summary.cancelled ? <span className="text-muted-foreground font-normal"> · {summary.cancelled} cancelled left out</span> : null}
+                        </td>
+                        <td data-total="amount" className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                          ₹{money(summary.amount)}
+                        </td>
+                        <td colSpan={shownCols.length - at} />
+                      </tr>
+                    </tfoot>
+                  )
+                })()}
               </table>
               </ScrollableTable>
             </div>
