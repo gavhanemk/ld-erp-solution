@@ -1,20 +1,22 @@
 # 16 — Sticker tracking: Phase 0 design note
 
-**Status:** Phase 0, waiting for review. This note changes no schema, migration, seed or app code.
-**Spec:** `docs/Sticker Tracking Master Build Prompt.md`, version 1, written against `3f8e091`. Where this note departs from it, it says so and why.
+**Status:** Phase 0 **approved on 11 Dec 2026** (#146), with the review's changes made in this revision: loss reasons per floor entry (§2.7, §4.4), custody before contractors are in the master (§5.1), sign-in phones in E.164 (§5.2), and the answers in §11. Phase 1 is built on `feat/sticker-tracking-phase-1` (§13); it is not on live. This note itself changes no schema, migration, seed or app code.
+**Spec:** [`docs/16a-sticker-tracking-prompt.md`](16a-sticker-tracking-prompt.md), the master build prompt, version 1, written against `3f8e091` and kept beside this note. Where this note departs from it, it says so and why.
 **Checked against:** `main` at `3f8e091` (#145, 11 Dec 2026). Main has not moved since the prompt was written.
 **Data:** a copy of live taken 11 Dec 2026 at 12:57 IST, restored into a local scratch database (§3.1). Nothing was run on live.
 **Written:** 11 Dec 2026.
 
-The build adds one identity chain (roll → lay → bundle → wash lot → garment → carton) on top of the stickers and the floor ledger that exist. It keeps the stock ledger and the floor ledger exactly as they post today. The first phase is small on live: live has no production yet, so the backfill writes 532 links and 532 holders and nothing else.
+The build adds one identity chain (roll → lay → bundle → wash lot → garment) on top of the stickers and the floor ledger that exist. It keeps the stock ledger and the floor ledger exactly as they post today. The backfill is small on live: live has no production yet, so it writes 532 links (Phase 1) and 532 holders (Phase 2) and nothing else.
 
-Five points depart from the prompt, each explained below:
+Seven points depart from the prompt, each explained below:
 
 1. The scan resolver looks codes up in their tables instead of matching prefixes, because bundle and document numbers carry brand prefixes (§1.2, F1–F3).
 2. `REGROUP` happens only when a wash lot is closed, not when it is started (§4).
-3. Floor events and package moves get a loss-reason link, which R33 needs and §6 of the prompt leaves out (F8).
-4. There is no garment → carton link to backfill: cartons hold counts, not garments (F4).
-5. Contractors sign in with phone + PIN, which needs `users.email` to be optional (§5).
+3. Each damaged, rejected or short row of the floor ledger, and each package loss, names its loss reason, which R33 needs and §6 of the prompt leaves out (F8). The reason is per row, not per event, because one save can carry pieces with different reasons.
+4. There is no garment → carton link: cartons hold counts, not garments. The chain ends at the garment (F4).
+5. Contractors sign in with phone + PIN, the phone kept in E.164, and `users.email` becomes optional (§5.2).
+6. Until a cutter is in the Contractors master, rolls issued to cutting are held by the Cutting department, and a lay accepts them (§5.1).
+7. The sticker link has no fallback to `FRONTEND_URL`. Until the company's own domain is set, new QR codes carry the bare code (§9).
 
 ---
 
@@ -33,7 +35,7 @@ Every file, model, function and route named in section 1 exists on `main` at `3f
 | Floor dialogs: `NewTransferDialog`, `CountInDialog`, `WorkDialog`, … | The bundle rows of most dialogs come from one shared component, `BundleQtyTable.tsx`. There are also `SendOnDialog`, `SendBackDialog`, `ReworkDoneDialog`, `SettleDialog` and `SizeChangeDialog` | The bundle scan box goes into `BundleQtyTable` once (Barcode plan gap 4), so every dialog gets it |
 | Permissions `inventory:create`, `production:approve` (§10) | Per screen since #79. `requirePermission(module, action)` checks the screen that owns the address in `accessCatalog.ts` | Mapped to screen keys in §8 |
 | "Choose the camera library in Phase 0" (§8.1) | `Scanner.tsx` already reads codes by camera with `@zxing/browser`, imported only when the camera opens | §6 |
-| Contractor login with "rate limits and a lockout" (R35) | `POST /auth/login` allows 10 failed tries per account and 100 per address in 15 minutes (`express-rate-limit`). No lockout counter is stored | PIN login adds a stored lockout (§5) |
+| Contractor login with "rate limits and a lockout" (R35) | `POST /auth/login` allows 10 failed tries per account and 100 per address in 15 minutes (`express-rate-limit`). No lockout counter is stored | PIN login adds a stored lockout (§5.2) |
 | Project docs "Barcode Integration", "Job Work Module", "BOM Explosion" | Not in the repo. The Barcode Integration Plan (Claude Doc) was read for gaps 1 and 4. The Job Work Out design is `docs/15-job-work-out.md` on branch `docs/job-work-out-phase0` | §7 |
 
 ### 1.2 Facts that change the design
@@ -41,13 +43,13 @@ Every file, model, function and route named in section 1 exists on `main` at `3f
 - **F1. Bundle codes do not all start with `MO-`.** A bundle's code is its MO number plus `-B001` (`cutting.service.ts`), and MO numbers carry the brand prefix since brand-wise numbering: `LDC-2627-0192-B001`. On the demo, 26 of 64 bundles do not match the prompt's `MO-\d{4}-\d{4}-B\d+`.
 - **F2. Lay numbers** come from `nextChallanNo` and read `CUT/2627-0001/01`, not `CUT/0001/01`.
 - **F3. Document number prefixes are editable** (Settings → Numbering) and brand-wise. So the resolver uses fixed patterns only for the code counters that never change form: `PK-` (`stock_package_code_seq`), `G-` (`garment_code_seq`) and `CT-` (`fg_carton_code_seq`). Every other code (bundle, lay, wash lot, document) is found by an exact lookup in its table, in a fixed order. Old 6-digit package codes, bare digits, supplier barcodes and job-work roll keys keep working through `scanWhere`.
-- **F4. There is no garment → carton link.** `FgCartonLine` holds item × size × grade × quantity, not garments, and `Garment` has no carton field. The backfill step "garment → carton (`FgCartonLine`)" has nothing to read, and S6's "… → CT-0042" needs packers to scan garment tags into cartons. Question 2 in §11.
+- **F4. There is no garment → carton link.** `FgCartonLine` holds item × size × grade × quantity, not garments, and `Garment` has no carton field. The backfill step "garment → carton (`FgCartonLine`)" has nothing to read. **Decided 11 Dec 2026:** packers do not scan tags into cartons for now, so the chain ends at the garment. S6 stops at `G-…`, and a carton is linked to its challan and order only.
 - **F5. Rolls → packages.** `StockPackage.grnRollId` exists only since #143 (merged this morning); live's 393 GRN packages have none. `CustomerGRNRoll` has no package link at all; its packages match by roll key or barcode (139 of 139 on live). The backfill links the document to the package (by `sourceRef`), and the roll's lot stays on the package.
-- **F6. The Contractors master is empty**, on live (0) and on the demo (0). Floor events and lays carry contractor names as free text. On the demo, 9 distinct names are typed on 84 of its 98 floor events and on its 31 lays; none matches the master.
+- **F6. The Contractors master is empty**, on live (0) and on the demo (0). Floor events and lays carry contractor names as free text. On the demo, 9 distinct names are typed on 84 of its 98 floor events and on its 31 lays; none matches the master. A lay needs its rolls held by the cutter, so until cutters are in the master, rolls issued to cutting are held by the Cutting department (§5.1).
 - **F7. Live has no production yet:** 0 MOs, 0 lays, 0 bundles, 0 floor events, 0 garments, 0 cartons, 0 delivery challans. If Phase 2 is live before the first live cutting, no live lay will ever be "rolls not recorded" (R18 only applies to the demo).
-- **F8. No loss reason on floor events or package moves.** `WipEvent.reason` is free text, and `StockPackageMove` has none. R33 needs every difference to name a reason and who pays, so both get `lossReasonId`. The prompt's §6.8 does not list it.
+- **F8. No loss reason in the floor ledger or on package moves.** `WipEvent.reason` is one free-text line for the whole save, and `StockPackageMove` has none. R33 needs every difference to name a reason and who pays. One save can carry damaged and rejected pieces with different reasons, so the reason goes on each row: `WipEntry.lossReasonId` on the `DAMAGED`, `REJECTED` and `SHORT` rows (§2.7, §4.4), and `StockPackageMove.lossReasonId` on package losses. The prompt's §6.8 lists neither.
 - **F9. `TraceLink.eventId` must be required.** With `eventId String?`, the unique key `(eventType, eventId, parentCode, childCode)` lets duplicates in, because Postgres treats two NULLs as different. Every link has a source row (the backfill uses the source row's id), so `eventId` is required.
-- **F10. `users.email` is required and unique.** Contractors rarely have one (§5).
+- **F10. `users.email` is required and unique.** Contractors rarely have one. **Decided 11 Dec 2026:** it becomes optional (§5.2).
 
 ---
 
@@ -280,7 +282,7 @@ model LossReason {
   packageMoves StockPackageMove[]
   handovers    PackageHandover[]
   layRolls     CuttingLayRoll[]
-  wipEvents    WipEvent[]
+  wipEntries   WipEntry[]
 
   @@map("loss_reasons")
 }
@@ -360,9 +362,6 @@ model WipEvent {
   scanned      Boolean     @default(false)                     // + new (Phase 3)
   /// The phone's clock when it was recorded; createdAt is the server's.
   capturedAt   DateTime?                                       // + new (Phase 3)
-  /// Damaged, rejected or short pieces: why, and so who bears it (F8, R33).
-  lossReasonId String?                                         // + new (Phase 3)
-  lossReason   LossReason? @relation(fields: [lossReasonId], references: [id], onDelete: Restrict) // + new (Phase 3)
   /// The process's own fields, each saved with the label and unit it had: [{ key, label, unit, value }] (R31).
   data         Json?                                           // + new (Phase 4)
   washLotId    String?                                         // + new (Phase 5)
@@ -370,6 +369,16 @@ model WipEvent {
 
   @@index([contractorId, eventDate])                           // + new (Phase 3)
   @@index([washLotId])                                         // + new (Phase 5)
+}
+
+model WipEntry {
+  // … every existing field unchanged …
+  /// Why these pieces are damaged, rejected or short, and so who bears them (F8, R33).
+  /// Only on DAMAGED, REJECTED and SHORT rows: postEvent refuses it on any other bucket (§4.4).
+  lossReasonId String?                                         // + new (Phase 3)
+  lossReason   LossReason? @relation(fields: [lossReasonId], references: [id], onDelete: Restrict) // + new (Phase 3)
+
+  @@index([lossReasonId])                                      // + new (Phase 3)
 }
 
 model Operation {
@@ -380,12 +389,15 @@ model Operation {
 
 model User {
   // … every existing field unchanged …
-  /// Was String @unique. Optional so a contractor's login needs no email address (§5). Office users still sign in by email.
-  email          String?     @unique                           // changed (Phase 3), only if question 7 is yes
+  /// Was String @unique. Optional so a contractor's login needs no email address (§5.2, approved 11 Dec 2026). Office users still sign in by email.
+  email          String?     @unique                           // changed (Phase 3)
   /// A contractor's own login: the user sees only that contractor's work (R35, R36).
   contractorId   String?     @unique                           // + new (Phase 3)
   contractor     Contractor? @relation("ContractorLogin", fields: [contractorId], references: [id], onDelete: Restrict) // + new (Phase 3)
-  /// Phone + PIN sign-in (§5). Hashed like passwords.
+  /// The sign-in phone in E.164 (+919876543210), set with the PIN; empty for everyone else (§5.2).
+  /// `phone` stays as typed, for showing and printing.
+  pinPhone       String?     @unique                           // + new (Phase 3)
+  /// Phone + PIN sign-in (§5.2). Hashed like passwords.
   pinHash        String?                                       // + new (Phase 3)
   pinFailedCount Int         @default(0)                       // + new (Phase 3)
   pinLockedUntil DateTime?                                     // + new (Phase 3)
@@ -463,11 +475,8 @@ model WashLot {
 
 ### 2.9 Outside the Prisma file
 
-These go into the migration SQL only:
+These go into the migration SQL only. (The PIN phone needs no raw SQL: `pinPhone` holds the normalised value, and its ordinary unique index is in the Prisma file. Postgres lets many rows leave it empty.)
 
-- **PIN phones are unique** among PIN users (Phase 3). Prisma cannot model this partial index:
-  `CREATE UNIQUE INDEX users_pin_phone_key ON ld_erp.users (regexp_replace(phone, '\D', '', 'g')) WHERE "pinHash" IS NOT NULL;`
-  It is noted in `MIGRATION-NOTES.md` so nobody mistakes it for drift.
 - **The `WL` number series** (Phase 5): in `seed-core.ts` beside the other series, plus a migration that inserts it for every company that lacks it (the JWLOT pattern). Live has one company and no `WL` row.
 - **The Contractor role** (Phase 3): in `seed-core.ts` (any install needs it), plus a migration that inserts it with `production.floor` view and create. `sticker/scope.ts` narrows that to the contractor's own work (R36).
 
@@ -490,7 +499,7 @@ The backfill script itself is written in Phase 1 (`tools/backfill-trace-links.ts
 Rules, the same as Job Work Out's (`docs/15` §5.1):
 
 - Hand-written SQL in `packages/database/prisma/migrations/<timestamp>_<name>/`, applied with `prisma migrate deploy` only. Never `migrate dev`, `db push`, reset or `prisma format`.
-- Additive. The one relaxation is `users.email` dropping `NOT NULL` (question 7). Old code always fills it, so old code keeps working between the migration and the merge.
+- Additive. The one relaxation is `users.email` dropping `NOT NULL` (approved 11 Dec 2026). Old code always fills it, so old code keeps working between the migration and the merge.
 - New enum values go in a migration of their own: Postgres refuses a value used in the same transaction that adds it.
 - Each phase's migration runs on a fresh copy of live first. Then, with "APPROVED FOR LIVE", it runs on live **before** its PR is merged, with a backup first. Each gets an entry in `MIGRATION-NOTES.md`.
 
@@ -500,7 +509,7 @@ Rules, the same as Job Work Out's (`docs/15` §5.1):
 | 1 | `…_sticker_trace_links` | The `trace_links` table and its indexes |
 | 2 | `…_sticker_custody_enums` | `ON_FLOOR`; the five new package move types; `HolderKind`, `HandoverStatus`, `LossPaidBy`, `LossAppliesTo` |
 | 2 | `…_sticker_custody` | `stock_packages` holder fields; `stock_package_moves` holder and loss reason; `item_categories.trackOnFloor`; `cutting_orders.markerLength`, `rollsRecorded`; `production_bundles.plyFrom`, `plyTo`; tables `package_handovers`, `cutting_lay_rolls`, `loss_reasons` |
-| 3 | `…_sticker_contractors` | `users.contractorId`, `pinHash`, `pinFailedCount`, `pinLockedUntil` (and `email` optional, if approved); the PIN phone index; `wip_events.contractorId`, `scanned`, `capturedAt`, `lossReasonId`; `production_bundles.printCount`, `lastPrintedAt`; the Contractor role |
+| 3 | `…_sticker_contractors` | `users.email` optional; `users.contractorId`, `pinPhone` (unique), `pinHash`, `pinFailedCount`, `pinLockedUntil`; `wip_events.contractorId`, `scanned`, `capturedAt`; `wip_entries.lossReasonId`; `production_bundles.printCount`, `lastPrintedAt`; the Contractor role |
 | 4 | `…_sticker_process_fields` | `operations.captureFields`, `wip_events.data` |
 | 5 | `…_sticker_regroup_enums` | `REGROUP`; `WashLotStatus` |
 | 5 | `…_sticker_wash_lots` | The `wash_lots` table; `production_bundles.washLotId`; `wip_events.washLotId`; the `WL` series for every company |
@@ -533,7 +542,7 @@ The prompt's §14 step 1 puts every enum and column in one migration. They are s
 
 **On live the Phase 1 backfill writes 532 links: 393 GRN and 139 CGRN.** Phase 2 then writes 532 holders. Phases 3–5 find nothing to backfill on live today.
 
-`trackOnFloor` on live is not switched on by a migration. The column defaults to off. The Phase 2 data script lists the 9 fabric categories (a category or its parent named "fabric", as `lib/fabric.ts` decides), and the store switches them on in Item Categories (question 6 in §11).
+`trackOnFloor` on live is not switched on by a migration. The column defaults to off. The Phase 2 data script lists the 9 fabric categories (a category or its parent named "fabric", as `lib/fabric.ts` decides), and the store switches them on in Item Categories (question 5 in §11).
 
 ---
 
@@ -571,11 +580,62 @@ This departs from R25's wording, "the pieces move into the wash step under the l
   3. Before anything is written, size by size: in = out + damaged + rejected + short (R26).
 - **Short in-house.** `recordWork` has no short today. R26 and R32 need one, so Phase 4 adds `short` to `recordWork` as `WIP → SHORT` at the step, settled as a transfer short is. Phase 5 uses it.
 
-**S4 under this design.** `REGROUP`: B004 −11 L, B005 −11 L, B013 +22 L, so size L nets to zero. Then on B013: 21 done, 1 rejected (Shade variation, paid by the supplier). B013's sticker prints 21, the pieces that travel on, and its ledger shows 21 done and 1 rejected waiting for a decision. Question 9 asks whether rejects should instead get a bundle of their own.
+**S4 under this design.** `REGROUP`: B004 −11 L, B005 −11 L, B013 +22 L, so size L nets to zero. Then on B013: 21 done, 1 rejected (Shade variation, paid by the supplier). B013's sticker prints 21, the pieces that travel on, and its ledger shows 21 done and 1 rejected waiting for a decision. Agreed on 11 Dec 2026: rejects stay on the new bundle of their size, and an in-house wash short is a short at the step.
+
+### 4.4 Loss reasons per row
+
+One save can carry pieces with different reasons. On one Record work, a bundle might have 2 damaged (Stitching damage) and 1 rejected (Shade variation). So the reason lives on each floor ledger row, `WipEntry.lossReasonId`, not on the event.
+
+**Floor ledger (`wip.service.ts`):**
+
+- `Move` gains `lossReasonId?`. `postEvent` copies it onto the entries it writes.
+- It is allowed only on moves into or out of `DAMAGED`, `REJECTED` or `SHORT`. On any other bucket, `postEvent` refuses it.
+- `merge()` keys moves by place, size **and reason**, so two lots of one bundle's pieces with different reasons stay two rows. Balances are still kept by place only; the reason never splits a balance.
+- `reverseEvent` copies each entry's reason onto its opposite, so an undo nets the same rows.
+
+**Record work (`recordWork`).** Each line gains `damagedReasonId` and `rejectedReasonId`, and `shortReasonId` once Phase 4 adds `short` (§4.3).
+
+- A line with damaged, rejected or short pieces must name the reason for each, from the active loss reasons for pieces. Refused otherwise: "B004: say why the 2 damaged pieces are damaged."
+- The same bundle may appear on two lines with different reasons. `byBundle` combines lines only when the bundle and all its reasons match.
+- The `+DAMAGED`, `+REJECTED` and `+SHORT` moves carry their line's reason. The event's free-text `reason` stays, as an optional note.
+
+**Decide (`decide`).** Each line gains `lossReasonId`.
+
+- It is required when pieces are found faulty after all (`DONE` → `DAMAGED` or `REJECTED`) and goes on the `+DAMAGED` or `+REJECTED` move.
+- Deciding what happens to damaged or rejected pieces (rework, B-grade, write-off, pass) needs no new reason. The pieces keep the reason of the row that put them there.
+
+**Transfer shorts.**
+
+- At count-in (`receive`), each line may name a reason for its short; it is often unknown then.
+- When a short is settled as lost (`settleShort`, outcome `LOST`), the reason is required, and it goes on the settle's `−SHORT` row.
+
+**Outside units.** `vendorReturn` takes a reason per line for failed and damaged pieces in the same way. It is added after Job Work Out's changes to `vendorReturn` are on `main` (§7, rule 4).
+
+**Difference log (R33).** One row per `+DAMAGED`, `+REJECTED` and `+SHORT` entry of an event that was not undone, with:
+
+- the reason, and who pays (from the reason);
+- where it was found (the step, and the unit when `vendorId` is set);
+- who held the pieces (the event's contractor);
+- its status: waiting, reworked, B-grade, written off or found.
+
+A transfer short with no reason at count-in takes its reason from the write-off that settled it. Rows saved before Phase 3 show their free-text reason and "Reason not recorded".
 
 ---
 
-## 5. Contractor login (R35)
+## 5. Contractors: custody and login
+
+### 5.1 Custody until cutters are in the master (Phase 2)
+
+A lay needs its rolls held by its cutter (R8), but the Contractors master is empty on live (F6). Until a cutter is in the master, the Cutting department holds the rolls:
+
+- **Issue.** A roll issued for cutting goes to a contractor only when the order's cutting step names one from the master (`MOStep.contractorId`), or one is picked under "To whom". Otherwise it goes to the **Cutting department**: `holderKind DEPARTMENT`, `holderId` = the cutting step's department (`MOStep.departmentId`). The hand-over and count-in are the same either way.
+- **Lay.** A lay accepts rolls held by its cutter **or by that department**. A roll held by another contractor is still refused (E4), and so is a roll still in transit (E5).
+- **Who answers for a difference.** A short or damage found within a lay is put against the holder: the department, while it holds the roll (R16, R33). The lay still keeps the cutter's name as typed (`cutterName`), so the reports can show it beside the department.
+- **When the cutter is added.** Rolls already with the department stay there until they are laid, returned or handed on with the usual two scans. No custody is rewritten.
+
+This needs no schema of its own: `HolderKind` already has `DEPARTMENT`. Question 6 (who fills the master) is now a Phase 2 question, but Phase 2 does not wait for it.
+
+### 5.2 Login (R35)
 
 **Decision: phone + PIN for contractor users. Office users keep email and password.**
 
@@ -591,7 +651,9 @@ Why:
 What it needs:
 
 - A route, `POST /api/auth/pin-login { phone, pin }`, that returns the same tokens as `/login`.
-- Phones unique among PIN users (the partial index in §2.9).
+- **Phones in E.164.** When a PIN is set, the phone typed (filled in from the contractor's master record) is normalised to E.164 (`+919876543210`) and stored in `users.pinPhone`, which is unique. Sign-in normalises what is typed the same way and looks up `pinPhone`. `users.phone` stays as typed.
+  - **The normaliser** is one pure function, `toE164(raw, defaultCode)` in `apps/api/src/lib/phone.ts`, unit-tested. It keeps the digits. A leading `+` or `00` means the number already carries its country code. Otherwise it drops one leading trunk `0` and puts the default country code in front. The result must be `+` and 8 to 15 digits (E.164's limit), or it is refused: "That phone number is not complete."
+  - **The default country code** is a company setting (Settings → Company), with no default in code. Until it is set, setting a PIN is refused with a message that says where to set it. For live it is set to `+91` as part of the Phase 3 release.
 - `users.email` optional. A handful of places read a user's email (sign-in, Settings → People, the account menu); Phase 3 makes each one handle a blank one, and the type check finds them all. The alternative, a made-up address on each contractor's login, was rejected: a fake address in a real field ends up on a print or an email one day.
 
 The supervisor mode of Q1 needs none of this and comes first. Live has 0 contractors in the master and 3 of its 11 users have a phone. So contractors, with their phones, must be entered before anyone can sign in this way.
@@ -638,7 +700,7 @@ It also adds fields to `Operation`, `Supplier`, `Warehouse` and `Item`, and new 
 1. **One shared fragment.** `services/sticker/floorCapture.ts` exports a zod object (`contractorId`, `scanned`, `capturedAt`) and `captureOf(d)`. Each floor schema spreads the fragment, and each `postEvent` call spreads `captureOf(d)`: two lines per function, nothing else.
 2. **No moving, renaming or reformatting** in `floor.service.ts`, and no formatter run over it.
 3. **Scanning and scope live outside the service.** A route resolves the scanned bundle and step and checks `sticker/scope.ts` (R36) first. Then it calls the existing floor function, which posts the entries. The scan never posts entries itself.
-4. **Job Work Out owns the outside-unit logic.** This build adds only the capture fields to `vendorReturn` and `sendBack`, after Job Work Out's changes to them are on `main`.
+4. **Job Work Out owns the outside-unit logic.** This build adds only the capture fields and the per-line loss reasons (§4.4) to `vendorReturn` and `sendBack`, after Job Work Out's changes to them are on `main`.
 5. **Order.** Sticker Phase 3 branches from a `main` that has Job Work Out's Phases 2 and 3, or rebases onto them. Whichever PR merges second rebases, keeps both sides, and re-runs `tools/check-production-floor.ts` and `tools/check-job-work.mjs` before asking for review.
 6. **Schema.** Both builds add different fields to `Operation`, and back-relations to `WipEvent` and `Supplier`. Each migration touches only its own columns, with its own timestamp. A text conflict in `schema.prisma` is resolved by keeping both blocks.
 7. **Reuse, not duplicate.**
@@ -669,7 +731,8 @@ No new module. Two new screen keys, both in `accessCatalog.ts`.
 
 Kept in `app_settings` and read through `getPreferences()`, like the other preferences. They are shown under Settings → Preferences → Stickers and floor.
 
-- **Sticker link address**, under Settings → Company. Falls back to the first entry of `FRONTEND_URL`.
+- **Sticker link address**, under Settings → Company: the company's own domain, `https://cotton.linkdprints.com` (§11, answer 1). It is entered there, not in code or a seed. **No fallback to `FRONTEND_URL`.** That departs from R28: the first entry there is the hosting address, and a sticker lasts for years. Until the address is set, new QR codes carry the bare code, as today, and Settings shows that it is missing.
+- **Default country code**, under Settings → Company, for sign-in phones (§5.2). No default in code.
 - **Count-in tolerance**, in metres and %.
 - **Lay balance tolerance.**
 - **End allowance per ply.**
@@ -691,7 +754,7 @@ None has been answered by the business yet. The default holds until it is, and t
 
 | # | Question | Answer or default | Note |
 |---|---|---|---|
-| Q1 | Contractor's own phone, or supervisor scans for them? | **Both: supervisor mode first**, contractor logins as phones are ready | Live has 0 contractors in the master, so supervisor mode is the only possible start |
+| Q1 | Contractor's own phone, or supervisor scans for them? | **Both: supervisor mode first**, contractor logins as phones are ready | Live has 0 contractors in the master, so supervisor mode is the only possible start, and rolls are held by the Cutting department meanwhile (§5.1) |
 | Q2 | Does a roll stay ours, in the cutter's custody, until laid? | **Yes; accounts unchanged** | The stock ledger still books the roll out at the store issue |
 | Q3 | Bundle by ply range from one roll? | **Yes** ("Bundles keep to one roll" on) | |
 | Q4 | Washing: re-bundle, or a washable QR per garment? | **Re-bundle (wash lots)** | §4 |
@@ -701,32 +764,31 @@ None has been answered by the business yet. The default holds until it is, and t
 | Q8 | Scanners or phones, by stage | **Phones everywhere; 2D scanners at the store and cutting** | The Barcode plan says buy 2D imagers (a 1D laser cannot read QR) |
 | Q9 | Phone language | **English, plain words**; screen labels for contractors kept in one file | |
 | Q10 | Label stock for bundle tickets going out and to the wash | **Synthetic (PP or Tyvek) with a resin ribbon** | Written in the print settings' notes, not in code |
-| Q11 | Contractor login | **Phone + PIN** | §5 |
+| Q11 | Contractor login | **Phone + PIN**, phones in E.164 | §5.2 |
 
 ---
 
-## 11. Questions for you
+## 11. Questions, and the answers of 11 Dec 2026
 
-**Before Phase 1:**
+The numbers stay as they were asked, so references to them hold.
 
-1. **The sticker link address.** Every new QR will carry `<address>/s/<code>`, and printed stickers last for years. Default: the live web address, `https://ld-erp.vercel.app`, set in Settings → Company. If a custom domain is coming, set it before the first QR link is printed. Old links still scan in the ERP's own scanner, but a phone camera would open the old address.
-2. **Garment → carton (F4).** Will packers scan each garment tag into its carton? Default: no. The chain then ends at the garment, and the carton is linked to its challan and order only. If yes, a `Garment.cartonId` comes with a packing change, after Phase 6.
+**Answered on 11 Dec 2026:**
 
-**Before Phase 2:**
+1. **The sticker link address: the company's own domain**, `https://<domain>`, not `ld-erp.vercel.app`.
+   - The `/s/<code>` path is fixed for good: the sticker page route never moves or changes name. Phase 1 adds a check that `/s/<code>` opens the sticker page.
+   - The address is **`https://cotton.linkdprints.com`** (named 11 Dec 2026). It is never written into code. An administrator enters it in Settings → Company once Phase 1 is live; until then, new QR codes carry the bare code, as today (§9).
+2. **Garment → carton: no, for now.** The chain ends at the garment (F4).
+3. **Fabric issued by quantity only, for a tracked category: refused.** The issue asks for the rolls to be scanned or picked. Categories not tracked on the floor issue as today (E33).
+7. **`users.email` becomes optional** (§5.2).
+8. **Wash short in-house: agreed.** A short at the step, settled like a transfer short (§4.3).
+9. **Wash rejects stay on the new bundle of their size: agreed** (§4.3).
 
-3. **Fabric issued by quantity only.** Today a requisition can issue metres without naming rolls, and the oldest stickers are taken down automatically. For a tracked category that would put a guessed roll on the floor. Default: refuse, and ask for the rolls to be scanned or picked.
-4. **When will cutting start on live?** If Phase 2 is live before then, no live lay is ever "rolls not recorded" (F7).
-5. **The 9 fabric categories on live.** Switch all 9 to "Keep tracking after issue", or only some? (Q7)
+**Still open with the business.** The defaults hold until they are answered.
 
-**Before Phase 3:**
-
-6. **The Contractors master is empty on live.** Who enters the contractors and their phones?
-7. **May `users.email` become optional**, for contractor logins only in practice (§5)?
-
-**Before Phase 5:**
-
-8. **Wash short in-house.** Recorded as a short at the step and settled like a transfer short (§4.3). Agreed?
-9. **Wash rejects.** Do they stay on the new bundle of their size (default, §4.3), or get a rejects bundle of their own with its own sticker?
+- **Before Phase 2:**
+  4. **When will cutting start on live?** If Phase 2 is live before then, no live lay is ever "rolls not recorded" (F7). Default: none; Phase 2 is built as planned.
+  5. **The 9 fabric categories on live.** Switch all 9 to "Keep tracking after issue", or only some? (Q7) Default: all 9, switched on by the store in Item Categories after Phase 2 is live.
+  6. **The Contractors master is empty on live.** Who enters the contractors and their phones? Default: rolls issued to cutting are held by the Cutting department until a cutter is in the master (§5.1), so Phase 2 does not wait for this.
 
 **Money:** "who pays" on a loss reason is only recorded in this build (R34); no debit, credit or GST entry comes from it. Job Work Out's debit notes may read it later.
 
@@ -741,3 +803,92 @@ One branch and one PR per phase, `feat/sticker-tracking-phase-1` onwards, each f
 - both apps type-check.
 
 Each phase's migration goes on a fresh copy of live first, then on live with "APPROVED FOR LIVE", before its merge. Then work stops for review before the next phase.
+
+---
+
+## 13. Phase 1 as built (11 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-1`. Not on live: the migration, the backfill and the address setting wait for "APPROVED FOR LIVE" (§13.5).
+
+### 13.1 What is built
+
+- **The chain.** Table `trace_links` (§2.2), written by `services/sticker/traceLinks.service.ts` only. Links are written where children are made:
+
+  | Link | Where it is written | Undone when |
+  |---|---|---|
+  | Inward document → sticker | `createPackages` (GRN, CGRN, stock in, opening, job-work return, floor return) | — (a withdrawn sticker keeps its link and shows as withdrawn) |
+  | Sticker → piece cut from it | `createPackages` with a parent | — |
+  | Sticker → sticker it was merged into | `mergePackages` | — |
+  | Sticker → document it was issued on | `recordPackageMove`, every ISSUED move with a document number | — |
+  | Lay → bundle | `createCutting` | the cutting is cancelled |
+  | Bundle → garment | `generateGarments` | — |
+  | Garment, carton → delivery challan | the challan's dispatch | the challan is cancelled (garments only: cartons stay on it, as before) |
+
+- **One scan.** `services/sticker/resolve.ts` (pure) and `lookup.ts`. Routes under `/api/scan`:
+  - `GET /api/scan/:code`: what the code is, with one step back and one step on.
+  - `GET /api/scan/:code/lineage?dir=up|down`: every step, as deep as the preference "How far back and forward a sticker's history reaches" (default 12).
+  - `GET /api/scan/:code/story`: a bundle's or a lay's history from the floor ledger.
+- **The sticker page** `/s/[code]`: what it is, how much is left, where it is and since when, its order, where it came from and where it went, and its history. A signed-out person goes to sign-in and comes back to the same page.
+- **The scan page** opens any sticker. A store sticker keeps its card with its actions; anything else opens its sticker page.
+- **Track & trace** opens bundles (`?b=`) and lays (`?l=`), and its search finds them.
+- **QR links.** Package, carton and garment tracking stickers carry `<address>/s/<code>` once Settings → Company → Sticker link address is set.
+- **Scanner mode** in `Scanner.tsx` (Barcode plan gap 1), for every scan box.
+
+### 13.2 How each kind is guarded
+
+Every `/api/scan` request is signed in. What the code turns out to be decides the module needed (`view`), as the older scans do:
+
+| Kind | Module |
+|---|---|
+| Store sticker, garment, carton, shop barcode; Job Work In receipt, requisition, floor return, finished goods in, job-work challan or return, stock adjustment, opening stock | Inventory |
+| Bundle, lay, transfer card, manufacturing order | Production |
+| Goods receipt, purchase order | Purchase |
+| Delivery challan, sales order | Sales |
+
+In a history, an end the person may not open shows its kind and code only: no item, supplier, customer or quantity (`services/sticker/view.ts`). No answer carries money. A document's module comes from the link it is on.
+
+### 13.3 Where it departs from this note or the prompt
+
+1. **One migration, not two** (`20261211120000_sticker_trace_links`). Creating a new enum and using it in the same migration is allowed; only adding a value to an existing enum is not.
+2. **The sticker link address is a company column** (`company.stickerLinkAddress`), shown under Settings → Company → Sticker links. Preferences hold only yes/no, choices and numbers.
+   - It must be an https address with nothing after it; it is kept as its origin.
+   - Changing or clearing a saved one asks first (the server refuses with `CONFIRM_STICKER_LINK` until confirmed) and writes its own audit entry, `StickerLinkAddress`.
+   - Empty, QR codes carry the bare code. There is no fallback to `FRONTEND_URL` (R28).
+3. **History routes sit under `/api/scan`**, not `/api/trace/lineage`. The Track & trace routes all need Inventory, and a production user must be able to follow a bundle.
+4. **Retail and detail tags keep their short QR code.** They go to shops and shoppers, and a link would open the ERP's sign-in page; this matches the retail label decision. Bundle stickers get their QR in Phase 3 (§8.8). Outward document labels are unchanged.
+5. **A sticker → document link for every issue on a document** (§3.3, "added"). A sticker's story now carries on past the issue (G7).
+6. **A bug fixed in the older code cleaners.** `normaliseCode`, `normaliseGarmentCode` and `cartonCodeCandidates` cut any text with a slash down to its last part. So a lay number, `CUT/2627-0001/01`, read as `01` and opened PK-0001 in the store scan. Now only a link is cut down (`linkTail`), and carton codes read from a phone link too.
+7. **The roll → lay link** is written by `tools/check-sticker-tracking.ts` in its own rolled-back chain, to prove the walk. Phase 2's lays write it for real.
+8. **Scanner mode's timing** (keys under 60 ms apart, at least 3 characters) is in `Scanner.tsx`. It tells a scanner from a person; it is not a business threshold.
+
+### 13.4 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-sticker-resolve.ts` | 43 passed |
+| `tools/check-sticker-tracking.ts`, demo (chain made and rolled back) | 44 passed, 0 skipped |
+| `tools/check-sticker-tracking.ts`, copy of live | 40 passed, 0 skipped |
+| `e2e/api/sticker-scan-test.mjs`: who opens what, locked history ends, address rules | 36 passed |
+| `e2e/browser/sticker-pages.mjs`: dark and light, 360 px and desktop, the four states, scan box, scanner mode, Track & trace, address field, sign-in back to the sticker | 26 passed |
+| `check-production-floor`, `check-packet-fifo`, `check-fg-cartons`, `check-garment-tag-transfers` | all pass |
+| Both apps type-check | yes |
+
+On the shared demo database, other sessions' APIs run code from before this build. The stickers they make have no links until the backfill runs again: 16 stickers, 17 links on 11 Dec. `check-sticker-tracking` reports those as "not written". That is the check doing its job. Re-running the backfill, which only fills gaps, put them right. On live, every path that makes a sticker is this build's.
+
+The prompt's Phase 1 acceptance:
+
+- **S6:** a garment's history walks up through its bundle and lay to the roll and its receipt, and the roll's walks down to every garment.
+- **S9:** old six-digit codes, bare numbers, typed codes, phone links, supplier barcodes and roll keys all open the same sticker.
+- **Every existing sticker kind opens from one scan box:** store sticker, garment, carton, bundle, lay, shop barcode, document.
+- **The backfill:** no link disagrees with a typed field.
+
+### 13.5 On live, after "APPROVED FOR LIVE"
+
+1. Back up live with `tools/backup-db.ts`.
+2. Run `prisma migrate status`: one migration is pending, `20261211120000_sticker_trace_links`.
+3. Run `prisma migrate deploy`.
+4. Run `tools/backfill-trace-links.ts` as a dry run. Expect about 532 links (393 GRN, 139 CGRN) plus whatever has come in since.
+5. Run it again with `--apply`.
+6. Run `tools/check-sticker-tracking.ts`. On live, its rolled-back chain refuses to run (live is not on this machine); the on-file checks run read-only.
+7. Merge the PR.
+8. An administrator enters `https://cotton.linkdprints.com` under Settings → Company → Sticker links. New stickers printed after that carry the link; the domain must be serving the ERP by then.

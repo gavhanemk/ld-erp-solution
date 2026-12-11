@@ -7,6 +7,7 @@ import { ownShare } from './brandStock.service'
 import { lockMo, postEvent, reverseEvent } from './wip.service'
 import { nextChallanNo } from './challanNo'
 import { syncProgress } from './floor.service'
+import { reverseLinks, writeLinks } from './sticker/traceLinks.service'
 
 /**
  * Cutting, recorded against a manufacturing order — the cutting document.
@@ -792,7 +793,12 @@ export async function createCutting(
         return { code: `${mo.moNumber}-B${String(no).padStart(3, '0')}`, bundleNo: no, moId, moLineId: line!.id, cuttingOrderId: created.id, sizeId: b.sizeId, qty: b.qty }
       }),
     })
-    const bundles = await tx.productionBundle.findMany({ where: { cuttingOrderId: created.id }, select: { id: true, qty: true } })
+    const bundles = await tx.productionBundle.findMany({ where: { cuttingOrderId: created.id }, select: { id: true, code: true, qty: true } })
+    // Each bundle was made on this lay (docs/16 §2.2): the first link of a bundle's story.
+    await writeLinks(
+      tx,
+      bundles.map((b) => ({ parentKind: 'LAY' as const, parentCode: created.cutOrderNumber, childKind: 'BUNDLE' as const, childCode: b.code, qty: b.qty, uom: 'pcs', eventType: 'BUNDLE', eventId: b.id })),
+    )
     await postEvent(tx, {
       moId,
       type: 'CUT',
@@ -886,6 +892,9 @@ export async function cancelCutting(tx: Db, id: string, reason: string, userId: 
     })
   }
   await tx.manufacturingOrder.update({ where: { id: before.moId }, data: { totalCutQty: { decrement: before.actualPieces } } })
+  // Its bundles hold nothing now: their links to the lay are kept, marked undone (R41).
+  const bundleIds = (await tx.productionBundle.findMany({ where: { cuttingOrderId: id }, select: { id: true } })).map((b) => b.id)
+  await reverseLinks(tx, 'BUNDLE', bundleIds)
   const after = await tx.cuttingOrder.update({
     where: { id },
     data: { status: 'CANCELLED', notes: [before.notes, `Cancelled: ${reason}`].filter(Boolean).join(' · ') },

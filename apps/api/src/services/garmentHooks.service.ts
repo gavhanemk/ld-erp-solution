@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client'
+import { reverseLinks, writeLinks } from './sticker/traceLinks.service'
 
 /*
  * What keeps tagged garments right when a document moves their stock from
@@ -30,11 +31,16 @@ export async function event(
 
 /** A challan dispatched, from here or from the Sales screen: its scanned pieces are gone. */
 export async function afterChallanDispatched(tx: Prisma.TransactionClient, dcId: string, userId: string | null) {
-  const held = await tx.garment.findMany({ where: { dcId, status: 'IN_STOCK' }, select: { id: true } })
+  const held = await tx.garment.findMany({ where: { dcId, status: 'IN_STOCK' }, select: { id: true, code: true } })
   if (!held.length) return
   const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId }, select: { dcNumber: true } })
   await tx.garment.updateMany({ where: { id: { in: held.map((g) => g.id) } }, data: { status: 'DISPATCHED' } })
   await event(tx, held.map((g) => g.id), 'DISPATCHED', { type: 'DELIVERY_CHALLAN', id: dcId, number: dc.dcNumber }, userId)
+  // Where each piece went (docs/16 §2.2): the challan it left on.
+  await writeLinks(
+    tx,
+    held.map((g) => ({ parentKind: 'GARMENT' as const, parentCode: g.code, childKind: 'DOCUMENT' as const, childCode: dc.dcNumber, qty: 1, uom: 'pcs', eventType: 'DISPATCH', eventId: dcId })),
+  )
 }
 
 /** A challan cancelled: its pieces are back in the store and free for another. */
@@ -44,6 +50,8 @@ export async function afterChallanCancelled(tx: Prisma.TransactionClient, dcId: 
   const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId }, select: { dcNumber: true } })
   await tx.garment.updateMany({ where: { id: { in: on.map((g) => g.id) } }, data: { status: 'IN_STOCK', dcId: null } })
   await event(tx, on.map((g) => g.id), on.some((g) => g.status === 'DISPATCHED') ? 'RETURNED' : 'OFF_CHALLAN', { type: 'DELIVERY_CHALLAN', id: dcId, number: dc.dcNumber, notes: 'Challan cancelled' }, userId)
+  // The pieces are back: their links to the challan are kept, marked undone. Cartons stay on it, as before.
+  await reverseLinks(tx, 'DISPATCH', [dcId], { parentKind: 'GARMENT' })
 }
 
 /** A write-off approved: its pieces are gone. Refused: they are free again. */

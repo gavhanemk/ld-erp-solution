@@ -122,7 +122,11 @@ async function request<T>(path: string, init: RequestInit = {}, isRetry = false)
     if (fresh) return request<T>(path, init, true)
 
     tokens.clear()
-    if (typeof window !== 'undefined') window.location.href = '/login'
+    if (typeof window !== 'undefined') {
+      // Back to the same page after signing in: a sticker's link opened on a phone lands on that sticker.
+      const here = `${window.location.pathname}${window.location.search}`
+      window.location.href = here.startsWith('/login') || here === '/' ? '/login' : `/login?next=${encodeURIComponent(here)}`
+    }
     throw new ApiError('Your session has expired. Please sign in again.', 401, 'SESSION_EXPIRED')
   }
 

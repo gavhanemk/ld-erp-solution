@@ -955,6 +955,10 @@ model Company {
   countryOfOrigin String?  @default("India")
   /// The customer-care line on retail labels; phone and email when empty.
   customerCare   String?
+  /// Where a sticker's QR link points (docs/16 §9): new QR codes carry
+  /// `<this>/s/<code>`. Empty: they carry the bare code, as before. Never filled
+  /// from the address the app is served from — a sticker lasts for years.
+  stickerLinkAddress String?
   /// Printed above the signature line.
   signatureUrl   String?
   /// The account a customer is asked to pay into, printed on the invoice.
@@ -7997,6 +8001,56 @@ model StockPackageMove {
 
   @@index([packageId, createdAt])
   @@map("stock_package_moves")
+}
+
+/// What a sticker or document is, in the identity chain (trace_links).
+enum TraceKind {
+  /// A numbered document: GRN, CGRN, MR, DC, stock in, opening stock…
+  DOCUMENT
+  /// A store sticker, PK-0001.
+  PACKAGE
+  /// A cutting lay, CUT/2627-0001/01.
+  LAY
+  /// A bundle on the floor, LDC-2627-0192-B001.
+  BUNDLE
+  /// Bundles washed together (Phase 5).
+  WASH_LOT
+  /// A tagged garment, G-00001234.
+  GARMENT
+  /// A carton of finished garments, CT-0001.
+  CARTON
+}
+
+/// One step of the identity chain: a parent sticker or document and a child
+/// made from it (docs/16 §2.2). Written in the same transaction that makes the
+/// child, by services/sticker/traceLinks.service.ts only. Never deleted: an
+/// undo sets reversedAt. The typed links that already exist (Garment.bundleId,
+/// StockPackage.parentId, ProductionBundle.cuttingOrderId…) stay; new code
+/// writes both, and tools/check-sticker-tracking.ts proves they agree.
+model TraceLink {
+  id         String    @id @default(cuid())
+  parentKind TraceKind
+  /// GRN-2627-0031, PK-0812, CUT/2627-0001/01, LDC-2627-0192-B004, G-00004501, CT-0042
+  parentCode String
+  childKind  TraceKind
+  childCode  String
+  /// Metres from a roll, plies, pieces.
+  qty        Decimal   @db.Decimal(12, 3)
+  /// The unit's code as in Units of Measure: m, kg, ply, pcs.
+  uom        String
+  /// What made the link: GRN, CGRN, STOCK_IN, OPENING, JW_RETURN, FLOOR_RETURN,
+  /// SPLIT, MERGE, ISSUE, BUNDLE, BUNDLE_SPLIT, TAG, DISPATCH…
+  eventType  String
+  /// The row that made it (a package, bundle, garment, move…). Required, so the
+  /// unique key below holds: Postgres treats two NULLs as different.
+  eventId    String
+  reversedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@unique([eventType, eventId, parentCode, childCode])
+  @@index([parentKind, parentCode])
+  @@index([childKind, childCode])
+  @@map("trace_links")
 }
 
 /// Where one tagged garment is.

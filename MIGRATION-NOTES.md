@@ -7,6 +7,37 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 11 Dec 2026 — Sticker tracking, Phase 1: trace links
+
+**Migration:** `20261211120000_sticker_trace_links`
+**Branch:** `feat/sticker-tracking-phase-1` (design: `docs/16-sticker-tracking.md`)
+**What it changes** (additive: a new enum, a new table and an empty column; no
+existing row is changed):
+- New enum `TraceKind` and table `trace_links`: one row per parent → child in a
+  sticker's chain (document → package, package → package, lay → bundle,
+  bundle → garment, garment/carton → challan). Written by the code from now on.
+- `company.stickerLinkAddress` (nullable): where new QR links point. Empty =
+  QR codes carry the bare code, as before.
+
+**What you have to do:** after `migrate deploy`, fill the table once from what
+is on file. Dry run first; it prints the counts and writes nothing:
+
+```bash
+cd apps/api
+npx tsx ../../tools/backfill-trace-links.ts            # counts only
+npx tsx ../../tools/backfill-trace-links.ts --apply    # writes; safe to run again
+npx tsx ../../tools/check-sticker-tracking.ts          # read-only check
+```
+
+On a copy of live (11 Dec 12:57 IST) it writes 532 links: 393 GRN, 139 CGRN.
+
+It shares its timestamp with `20261211120000_mo_is_job_work` (Job Work Out, on
+`main`): the two touch different tables, and `prisma migrate deploy` applies any
+migration not yet recorded, in name order, so it goes in after the job work
+ones already on live. Nothing to do about it.
+
+---
+
 ## 11 Dec 2026 — A manufacturing order says whether it is job work
 
 **Migration:** `20261211120000_mo_is_job_work`

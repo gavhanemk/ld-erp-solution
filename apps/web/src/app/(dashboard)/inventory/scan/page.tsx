@@ -3,8 +3,9 @@
 import { Suspense, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { AlertTriangle, CheckCircle2, Filter, Loader2, MapPin, Package, Tags, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Filter, History, Loader2, MapPin, Package, Tags, X } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
+import { stickerPage } from '@/lib/stickerLink'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { StickerFinder, StickerScanner } from '@/components/packages/StickerSearch'
 import { PackageCard } from '@/components/packages/PackageCard'
@@ -14,6 +15,17 @@ import { GarmentCard, looksLikeGarment, type GarmentDetail } from '@/components/
 import { CartonCard, looksLikeCarton } from '@/components/inventory/cartons/CartonCard'
 import type { Carton } from '@/components/inventory/cartons/cartonTypes'
 import { StickerStock } from '@/components/packages/StickerStock'
+
+/** Where it came from, where it went and its whole history: the sticker's own page. */
+function StickerPageLink({ code }: { code: string }) {
+  return (
+    <div className="flex justify-end">
+      <Link href={stickerPage(code)} className="btn-ghost text-sm">
+        <History size={15} /> Sticker page: where it came from and went
+      </Link>
+    </div>
+  )
+}
 
 /** A sticker just scanned onto a rack. */
 interface PutAway extends ShadeFields {
@@ -83,7 +95,16 @@ function ScanScreen() {
           setGarment(res.data)
           router.replace(`/inventory/scan?code=${res.data.code}`, { scroll: false })
         } else {
-          const res = await api.get<{ data: PackageDetail }>(`/packages/scan/${encodeURIComponent(code)}`)
+          let res: { data: PackageDetail }
+          try {
+            res = await api.get<{ data: PackageDetail }>(`/packages/scan/${encodeURIComponent(code)}`)
+          } catch (err) {
+            // Not a store sticker: a bundle, a lay, a document or a link to one opens its own sticker page.
+            if (!(err instanceof ApiError) || err.status !== 404) throw err
+            const any = await api.get<{ data: { code: string } }>(`/scan/${encodeURIComponent(code)}`)
+            router.push(stickerPage(any.data.code))
+            return
+          }
           setGarment(null)
           setCarton(null)
           setPkg(res.data)
@@ -123,7 +144,7 @@ function ScanScreen() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Scan</h1>
-          <p className="page-subtitle">Scan a package sticker to issue, move or split it, or a garment tag to see where it came from</p>
+          <p className="page-subtitle">Scan any sticker: a package to issue, move or split it; a garment, carton, bundle, lay or document number to see where it came from and where it went</p>
         </div>
         <Link href="/inventory/packages" className="btn-ghost">
           <Tags size={15} /> Stickers
@@ -231,11 +252,20 @@ function ScanScreen() {
           </div>
         )
       ) : carton ? (
-        <CartonCard key={carton.id} c={carton} />
+        <>
+          <StickerPageLink code={carton.code} />
+          <CartonCard key={carton.id} c={carton} />
+        </>
       ) : garment ? (
-        <GarmentCard key={garment.id} g={garment} onChange={setGarment} onDone={setMessage} />
+        <>
+          <StickerPageLink code={garment.code} />
+          <GarmentCard key={garment.id} g={garment} onChange={setGarment} onDone={setMessage} />
+        </>
       ) : pkg ? (
-        <PackageCard key={pkg.id} pkg={pkg} onChange={setPkg} onDone={setMessage} />
+        <>
+          <StickerPageLink code={pkg.code} />
+          <PackageCard key={pkg.id} pkg={pkg} onChange={setPkg} onDone={setMessage} />
+        </>
       ) : (
         !busy && (
           // Nothing scanned yet: what is on the racks, to browse and open without a scanner.

@@ -271,6 +271,17 @@ export const PREFERENCES: PreferenceDefinition[] = [
     max: 100,
     affects: 'New job work orders',
   },
+  {
+    key: 'stickerLineageDepth',
+    label: 'How far back and forward a sticker’s history reaches',
+    help: 'Steps followed from a sticker to where it came from and where it went: roll, lay, bundle, garment… Raise it only if a long chain is cut short.',
+    group: 'Stickers and floor',
+    type: 'number',
+    default: 12,
+    min: 2,
+    max: 50,
+    affects: 'Sticker page and Track & trace',
+  },
 ]
 
 const byKey = new Map(PREFERENCES.map((p) => [p.key, p]))

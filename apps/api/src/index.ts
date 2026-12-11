@@ -40,6 +40,7 @@ import retailRoutes from './routes/retail.routes'
 import garmentRoutes from './routes/garments.routes'
 import fgCartonRoutes from './routes/fgCartons.routes'
 import traceRoutes from './routes/trace.routes'
+import scanRoutes from './routes/scan.routes'
 import searchRoutes from './routes/search.routes'
 import stockCountRoutes from './routes/stockCount.routes'
 import finishedGoodsRoutes from './routes/finishedGoods.routes'
@@ -336,6 +337,8 @@ app.use('/api/retail', authMiddleware, retailRoutes)
 app.use('/api/garments', authMiddleware, garmentRoutes)
 app.use('/api/fg-cartons', authMiddleware, fgCartonRoutes)
 app.use('/api/trace', authMiddleware, traceRoutes)
+// Any sticker or document number, one scan (docs/16, Phase 1). Each answer checks the module of what it found.
+app.use('/api/scan', authMiddleware, scanRoutes)
 // The Ctrl+K palette's record search, across every module the user may see.
 app.use('/api/search', authMiddleware, searchRoutes)
 // Stock counts by scanning stickers: Inventory → Stock → Stock Count.

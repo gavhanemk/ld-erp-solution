@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { PrintToolbar } from '@/components/print/PrintSheet'
 import { QrCode } from '@/components/packages/QrCode'
+import { stickerLink } from '@/lib/stickerLink'
 import { Code128 } from '@/components/packages/Code128'
 import { Ean13 } from '@/components/packages/Ean13'
 import { printWords, type WashLine } from '@ld-erp/shared'
@@ -112,7 +113,7 @@ function Field({ k, v, size, bold = false }: { k: string; v: string; size: strin
  * grade, customer, order, lot and MO, and the delivery challan once the piece
  * is scanned onto one. The larger labels add the description and the SKU.
  */
-function GarmentLabel({ g, layout, codes }: { g: Label; layout: TrackingLayout; codes: Codes }) {
+function GarmentLabel({ g, layout, codes, linkAddress }: { g: Label; layout: TrackingLayout; codes: Codes; linkAddress: string | null }) {
   const d = GDIM[layout]
   const qrSize = codes === 'both' ? d.qrBoth : d.qr
   const order = g.poRef ? ['PO', g.poRef] : ['Order', g.soNumber ?? 'For stock']
@@ -127,7 +128,7 @@ function GarmentLabel({ g, layout, codes }: { g: Label; layout: TrackingLayout; 
       <div className="gm-body" style={{ gap: d.gap }}>
         {codes !== 'bar' && (
           <div style={{ flexShrink: 0 }}>
-            <QrCode text={g.code} size={qrSize} />
+            <QrCode text={stickerLink(linkAddress, g.code)} size={qrSize} />
           </div>
         )}
         <div className="gm-info" style={{ gap: d.rowGap }}>
@@ -420,7 +421,7 @@ function standardFace(g: Label, maker: Maker): StickerFace {
  */
 function Labels() {
   const params = useSearchParams()
-  const [data, setData] = useState<{ company: string; maker: Maker | null; garments: Label[] } | null>(null)
+  const [data, setData] = useState<{ company: string; maker: Maker | null; linkAddress?: string | null; garments: Label[] } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [layout, setLayout] = useState<Layout>('standard')
   const [codes, setCodes] = useState<Codes>('both')
@@ -437,7 +438,7 @@ function Labels() {
     }
     // The retail tag also brings each piece's MRP, barcode and care symbols.
     api
-      .get<{ data: { company: string; maker: Maker | null; garments: Label[] } }>(`/garments/labels?${qs}${retail ? '&retail=1' : ''}${detail ? '&detail=1' : ''}${standard ? '&standard=1' : ''}`)
+      .get<{ data: { company: string; maker: Maker | null; linkAddress?: string | null; garments: Label[] } }>(`/garments/labels?${qs}${retail ? '&retail=1' : ''}${detail ? '&detail=1' : ''}${standard ? '&standard=1' : ''}`)
       .then((r) => setData(r.data))
       .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not load the garments.'))
     // The query string, and which tag is chosen, are the whole of what this page shows.
@@ -603,7 +604,7 @@ function Labels() {
         sheets.map((page, i) => (
           <div key={i} className="sheet">
             {page.map((g) => (
-              <GarmentLabel key={g.id} g={g} layout="sheet" codes={codes} />
+              <GarmentLabel key={g.id} g={g} layout="sheet" codes={codes} linkAddress={data.linkAddress ?? null} />
             ))}
           </div>
         ))
@@ -630,7 +631,7 @@ function Labels() {
       ) : (
         <div className={`roll ${layout}`}>
           {data.garments.map((g) => (
-            <GarmentLabel key={g.id} g={g} layout={layout} codes={codes} />
+            <GarmentLabel key={g.id} g={g} layout={layout} codes={codes} linkAddress={data.linkAddress ?? null} />
           ))}
         </div>
       )}

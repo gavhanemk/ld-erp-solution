@@ -70,10 +70,21 @@ router.get('/company', requirePermission(SETTINGS, 'view'), async (_req, res) =>
 })
 
 router.patch('/company', requirePermission(SETTINGS, 'edit'), async (req: AuthRequest, res) => {
-  const data = updateCompanySchema.parse(req.body)
+  const { confirmStickerLinkChange, ...data } = updateCompanySchema.parse(req.body)
 
   const before = await prisma.company.findFirst()
   if (!before) throw new AppError('Company profile not set up yet', 404, 'NOT_FOUND')
+
+  // The sticker link address, once set, is on every QR printed since (docs/16 §9):
+  // changing or clearing it waits for the person to say they have read why.
+  const linkChanged = data.stickerLinkAddress !== undefined && (data.stickerLinkAddress ?? null) !== (before.stickerLinkAddress ?? null)
+  if (linkChanged && before.stickerLinkAddress && !confirmStickerLinkChange) {
+    throw new AppError(
+      `Stickers already printed will open the old address (${before.stickerLinkAddress}) on phone cameras. The ERP's own scanner still reads them. Confirm the change to go ahead.`,
+      409,
+      'CONFIRM_STICKER_LINK',
+    )
+  }
 
   const day = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : null)
   if (data.booksStartDate !== undefined && day(data.booksStartDate) !== day(before.booksStartDate)) {
@@ -97,6 +108,17 @@ router.patch('/company', requirePermission(SETTINGS, 'edit'), async (req: AuthRe
     before,
     after,
   })
+  // Its own entry, so the address a sticker was printed with can always be found.
+  if (linkChanged) {
+    await writeAuditLog(req, {
+      module: SETTINGS,
+      action: 'UPDATE',
+      entityType: 'StickerLinkAddress',
+      entityId: after.id,
+      before: { stickerLinkAddress: before.stickerLinkAddress },
+      after: { stickerLinkAddress: after.stickerLinkAddress, confirmed: !!confirmStickerLinkChange },
+    })
+  }
 
   res.json({ success: true, data: after })
 })

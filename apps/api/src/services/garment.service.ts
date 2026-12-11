@@ -1,6 +1,8 @@
 import type { Prisma } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { assertStylesInProduction } from '../lib/styleStage'
+import { writeLinks } from './sticker/traceLinks.service'
+import { linkTail } from './package.service'
 
 /*
  * Individual finished garments, each with its own QR label.
@@ -20,8 +22,8 @@ export async function nextGarmentCodes(tx: Prisma.TransactionClient, n: number):
 
 /** A scanned or typed garment code, tidied: "g 1234", a link, or the code itself. */
 export function normaliseGarmentCode(raw: string): string {
-  let s = raw.trim()
-  if (s.includes('/')) s = s.split('/').filter(Boolean).pop() ?? s
+  // Only a link is cut down to its code: a challan number keeps its slashes (package.service linkTail).
+  let s = linkTail(raw)
   s = s.toUpperCase().replace(/\s+/g, '')
   const digits = s.match(/^G-?(\d{1,10})$/)
   return digits ? `G-${digits[1].padStart(8, '0')}` : s
@@ -157,10 +159,21 @@ export async function generateGarments(
 
   const codes = await nextGarmentCodes(tx, toCreate.length)
   toCreate.forEach((g, i) => (g.code = codes[i]))
-  const made = await tx.garment.createManyAndReturn({ data: toCreate, select: { id: true } })
+  const made = await tx.garment.createManyAndReturn({ data: toCreate, select: { id: true, code: true, bundleId: true } })
   await tx.garmentEvent.createMany({
     data: made.map((g) => ({ garmentId: g.id, type: 'TAGGED' as const, createdById: userId })),
   })
+  // Each tag's bundle (docs/16 §2.2): where the piece came from on the floor.
+  const fromBundles = [...new Set(made.map((g) => g.bundleId).filter((b): b is string => !!b))]
+  if (fromBundles.length) {
+    const bundleCode = new Map((await tx.productionBundle.findMany({ where: { id: { in: fromBundles } }, select: { id: true, code: true } })).map((b) => [b.id, b.code]))
+    await writeLinks(
+      tx,
+      made
+        .filter((g) => g.bundleId && bundleCode.has(g.bundleId))
+        .map((g) => ({ parentKind: 'BUNDLE' as const, parentCode: bundleCode.get(g.bundleId!)!, childKind: 'GARMENT' as const, childCode: g.code, qty: 1, uom: 'pcs', eventType: 'TAG', eventId: g.id })),
+    )
+  }
   return { created: made.length, first: codes[0], last: codes[codes.length - 1] }
 
   function row(

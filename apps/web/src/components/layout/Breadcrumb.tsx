@@ -26,6 +26,16 @@ function wordsOf(segment: string): string {
  */
 export function trailOf(pathname: string): { crumbs: Crumb[]; back: string } | null {
   if (pathname === '/dashboard' || pathname === '/') return null
+  // A sticker's page (/s/<code>): where it was scanned from, and the code as printed.
+  if (pathname.startsWith('/s/')) {
+    let code = pathname.slice(3)
+    try {
+      code = decodeURIComponent(code)
+    } catch {
+      // Shown as it came.
+    }
+    return { crumbs: [{ label: 'Home', href: '/dashboard' }, { label: 'Scan', href: '/inventory/scan' }, { label: code }], back: '/inventory/scan' }
+  }
   let best: { module?: (typeof navItems)[number]; label: string; href: string; length: number } | null = null
   for (const item of navItems) {
     if (item.href && under(pathname, item.href) && (!best || item.href.length > best.length)) {
