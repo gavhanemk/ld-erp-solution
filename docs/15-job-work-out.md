@@ -862,6 +862,8 @@ Questions for the CA:
 
 Until then, within the state a missing e-way bill is a warning, not a stop (the setting "Stop Send out within the state without an e-way bill" is off).
 
+To see which items fall back to the stricter rule: Reports → Job Work In & Out Reconciliation → **E-way exemption: categories**. It lists every category with items that matches none of hank, yarn, fabric or garments (cut panels shown apart), with its item count; ticked, every category with what it counts as. It uses the same rule as Send out (`exemptGoodsOf`).
+
 **Defaults I've taken that you may want to overrule:**
 
 - **A customer's goods sent for job work stay at ₹0.** The job worker's charge is not added to their value (R46 applies to our goods only). The charge is our cost and is billed by the unit as usual.
@@ -998,7 +1000,8 @@ Branch `feat/jwo-2-send-out`, on top of Phase 1. Migration `20261212100000_job_w
 - **A tool, mould or die** (`items.isToolOrDie`, a tick on the item form) has a GST start date and no return-by date; the print says so.
 - **D12:** a job worker's store (kind Job work) is never free stock: not offered to requisitions, holds, issue, the MO material plan or reorder. Still counted and valued.
 - **D7:** the MO comes with the order (or the Quick order's "For"), so a challan can go for a job-work MO as well as a sales order.
-- **One order per challan (R14 asks for more; not built).** A challan carries the lines of one order. Lines from two orders of the same job worker go on two challans, each with its own number; sending a line of another order on it is refused (`NOT_ON_ORDER`). R14's "several orders on one challan, the print grouped by order" needs the order on each line instead of on the challan.
+- **One order per challan — stays for now (owner, 11 Dec 2026).** A challan carries the lines of one order. Lines from two orders of the same job worker go on two challans, each with its own number; sending a line of another order on it is refused (`NOT_ON_ORDER`).
+  - *Possible later change (R14):* several orders of one job worker on one challan, the print grouped by order. It needs the order on each challan line instead of on the challan, and the print and the order page reading it from there.
 
 ### 13.2 Endpoints added or changed
 
@@ -1010,6 +1013,10 @@ Branch `feat/jwo-2-send-out`, on top of Phase 1. Migration `20261212100000_job_w
 | `GET /inventory/job-work/orders/:id` | Now with `sentQty` / `toSendQty` per line and the order's challans |
 | `GET /inventory/job-work/:id/print` | Now with the order (number, process, due back) and the e-way reason |
 | `GET /masters/suppliers?isJobWorker=true` | Job workers only, for the pickers |
+
+### 13.2a Report added
+
+Reports → Job Work In & Out Reconciliation → **E-way exemption: categories** (`job-work-eway-categories`): the item categories whose items get no 50 km exemption, so need an e-way bill above the limit even close by (§9 D).
 
 ### 13.3 Settings added (Settings → Preferences → Job work)
 

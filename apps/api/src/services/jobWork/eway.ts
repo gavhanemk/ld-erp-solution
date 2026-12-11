@@ -89,17 +89,35 @@ const stateOf = (code: string | null | undefined, gstin: string | null | undefin
   return /^\d{2}/.test(g) ? g.slice(0, 2) : null
 }
 
-/** Hank, yarn, fabric or garments: a finished garment, or filed under hank, yarn, thread or fabric. Never cut panels (semi-finished). */
+/** Which of the exemption's goods an item is, or null when none — it then takes the stricter rule. */
+export type ExemptGoods = 'HANK_YARN' | 'THREAD' | 'FABRIC' | 'GARMENTS'
+
+type Category = { name: string; parent?: { name: string } | null } | null
+
+/**
+ * The one rule for which goods the 50 km exemption covers (docs/15 §9 D), used
+ * by the check at Send out and by the report of categories it leaves out:
+ * a finished good is garments; filed under a category (or one above it) named
+ * for hank or yarn, thread, or fabric, it is that. Cut panels and other
+ * semi-finished goods are none of them until the CA says otherwise.
+ */
+export function exemptGoodsOf(it: { type: string | null; category: Category }): ExemptGoods | null {
+  if (it.type === 'SEMI_FINISHED') return null
+  if (it.type === 'FINISHED_GOOD') return 'GARMENTS'
+  const c = it.category
+  if (c && /yarn|hank/i.test(`${c.name} ${c.parent?.name ?? ''}`)) return 'HANK_YARN'
+  if (isThreadCategory(c)) return 'THREAD'
+  if (isFabricCategory(c)) return 'FABRIC'
+  return null
+}
+
+/** Every item is hank, yarn, fabric or garments. */
 async function textileItems(tx: Tx, itemIds: string[]) {
   const items = await tx.item.findMany({
     where: { id: { in: itemIds } },
     select: { type: true, category: { select: { name: true, parent: { select: { name: true } } } } },
   })
-  const yarn = (c: { name: string; parent?: { name: string } | null } | null) => !!c && /yarn|hank/i.test(`${c.name} ${c.parent?.name ?? ''}`)
-  return (
-    items.length > 0 &&
-    items.every((it) => it.type !== 'SEMI_FINISHED' && (it.type === 'FINISHED_GOOD' || isFabricCategory(it.category) || isThreadCategory(it.category) || yarn(it.category)))
-  )
+  return items.length > 0 && items.every((it) => exemptGoodsOf(it) !== null)
 }
 
 export async function eWayFor(tx: Tx, q: { jobWorkerId: string; toWarehouseId: string | null; value: number; itemIds: string[] }): Promise<EWayResult> {

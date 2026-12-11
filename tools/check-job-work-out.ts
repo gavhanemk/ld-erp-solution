@@ -812,6 +812,14 @@ async function phaseTwo(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
     const y = await boxFor(hank.id)
     check('hank (ZZTEST Cotton Hank, filed under "ZZTEST Hank Yarn"), 12 km, ₹2,50,000: not needed', y?.required === false && /hank, yarn, fabric or garments/.test(y?.reason ?? ''), y)
   } else check('a ZZTEST hank item to try the exemption on', false, { hankCat, kg })
+
+  // The report of categories the exemption leaves out (Reports → Job Work In & Out → E-way exemption).
+  const left = await call('GET', '/reports/job-work-eway-categories/run')
+  const leftRows: Array<{ category: string; main: string; counts: string }> = left.body?.data?.rows ?? []
+  const named = (r: { category: string; main: string }) => (r.category === '(main category)' ? r.main : r.category)
+  check('the e-way categories report lists categories that match none (stricter rule), and not the hank one', okay(left) && leftRows.length > 0 && leftRows.every((r) => r.counts === 'NONE' || r.counts === 'PANELS') && !leftRows.some((r) => named(r) === 'ZZTEST Hank Yarn'), [left.status, leftRows.length, left.body?.message])
+  const every = (await call('GET', '/reports/job-work-eway-categories/run?all=true')).body?.data?.rows ?? []
+  check('…and, asked for every category, shows the hank one as hank or yarn', every.some((r: any) => named(r) === 'ZZTEST Hank Yarn' && r.counts === 'HANK_YARN'), every.length)
   const garment = await prisma.item.findFirst({ where: { type: 'FINISHED_GOOD', isActive: true, ...notVhagar }, select: { id: true, name: true } })
   if (garment) {
     const g = await boxFor(garment.id)

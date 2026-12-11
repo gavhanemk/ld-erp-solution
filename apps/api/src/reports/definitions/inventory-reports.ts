@@ -13,6 +13,7 @@ import { requisitionFulfilment } from './requisition-fulfilment'
 import { jobWorkPending } from './job-work-pending'
 import { customerMaterialStock } from './customer-material-stock'
 import { jobWorkOrders } from './job-work-orders'
+import { jobWorkEWayCategories } from './job-work-eway-categories'
 import { stockCountVariance } from './stock-count-variance'
 import { stockReconciliation } from './stock-reconciliation'
 import { itc04Sent } from './itc04-sent'
@@ -117,6 +118,7 @@ export const jobWorkReport = withSections(
     { key: 'job-workers', label: 'At job workers', report: jobWorkPending },
     { key: 'customer-material', label: 'Job Work In', report: customerMaterialStock },
     { key: 'customer-orders', label: 'Customer orders: ready to close?', report: jobWorkOrders },
+    { key: 'eway-categories', label: 'E-way exemption: categories', report: jobWorkEWayCategories },
   ],
 )
 
