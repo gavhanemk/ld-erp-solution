@@ -53,8 +53,13 @@ import {
   materialHeld,
   measureMatrix,
   MATERIAL_KIND_LABEL,
+  groupEntry,
+  groupOf,
+  groupStanding,
   openingStep,
   roundIdFor,
+  SAMPLE_GROUPS,
+  STEP_SHORT,
   roundItems,
   sampleFlow,
   stateBadge,
@@ -366,29 +371,19 @@ export function SampleWorkspace({
     if (action === 'QC' || action === 'DECIDE' || action === 'DROP_COLOUR') setTab(sampleFlow(updated).section)
   }
   const madeCount = makingSteps.filter((s) => s.done).length
-  // What the step's second line says: where it stands, in a word or two.
-  const stepNote = (step: (typeof flow.steps)[number]) =>
-    !latest && (step.status === 'Current' || step.status === 'Waiting')
-      ? 'Previous round'
-      : step.status === 'Complete'
-        ? 'Done'
-        : step.status === 'Current'
-          ? step.key === 'Making' && makingSteps.length
-            ? `You are here · ${madeCount}/${makingSteps.length}`
-            : 'You are here'
-          : step.key === 'Making' && makingSteps.length && step.status !== 'Closed'
-            ? `${madeCount}/${makingSteps.length} steps`
-            : step.status
-  const openStep = flow.steps.find((s) => s.key === tab)
-  // Left / right arrows move between the steps, as on any tab bar.
-  const onStepKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+  // The four tabs, as the Sampling menu's sections (owner, 11 Dec 2026).
+  const openGroup = groupOf(tab)
+  const standing = (g: (typeof SAMPLE_GROUPS)[number]) => groupStanding(g, flow.steps, round.state, latest)
+  const goToGroup = (g: (typeof SAMPLE_GROUPS)[number]) => setTab(groupEntry(g, flow.steps))
+  // Left / right arrows move between the tabs that can be opened, as on any tab bar.
+  const onGroupKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
     e.preventDefault()
-    const i = flow.steps.findIndex((s) => s.key === tab)
-    const to =
-      flow.steps[(Math.max(i, 0) + (e.key === 'ArrowRight' ? 1 : flow.steps.length - 1)) % flow.steps.length]
-    setTab(to.key)
-    e.currentTarget.querySelector<HTMLButtonElement>(`[data-step="${to.key}"]`)?.focus()
+    const open = SAMPLE_GROUPS.filter((g) => !standing(g).locked)
+    const i = open.findIndex((g) => g.key === openGroup?.key)
+    const to = open[(Math.max(i, 0) + (e.key === 'ArrowRight' ? 1 : open.length - 1)) % open.length]
+    goToGroup(to)
+    e.currentTarget.querySelector<HTMLButtonElement>(`[data-group="${to.key}"]`)?.focus()
   }
   return (
     <div className="space-y-4">
@@ -466,6 +461,15 @@ export function SampleWorkspace({
               <Pencil size={14} /> Edit
             </button>
           )}
+          <button
+            type="button"
+            className={`btn-secondary h-9 ${tab === 'History' ? 'text-primary' : ''}`}
+            disabled={busy || filing}
+            aria-pressed={tab === 'History'}
+            onClick={() => setTab('History')}
+          >
+            <History size={14} /> Activity
+          </button>
           <a
             className="btn-secondary h-9"
             href={`/print/sample/${request.id}`}
@@ -476,60 +480,98 @@ export function SampleWorkspace({
           </a>
         </div>
       </div>
-      {/* The nine steps of a sample, left to right, each a tab. */}
-      <div className="border-border bg-card rounded-xl border p-2">
+      {/* Four tabs, as the Sampling menu's sections; each holds its steps. */}
+      <div className="border-border bg-card rounded-xl border p-1.5">
         <div
           role="tablist"
-          aria-label="Sampling steps"
-          onKeyDown={onStepKey}
-          className="flex gap-1.5 overflow-x-auto"
+          aria-label="Sample sections"
+          onKeyDown={onGroupKey}
+          className="grid grid-cols-2 gap-1.5 lg:grid-cols-4"
         >
-          {flow.steps.map((step, i) => {
-            const open = tab === step.key
-            const here = step.status === 'Current' && latest
-            const done = step.status === 'Complete'
+          {SAMPLE_GROUPS.map((g, i) => {
+            const st = standing(g)
+            const open = openGroup?.key === g.key
             return (
               <button
-                key={step.key}
+                key={g.key}
                 type="button"
                 role="tab"
-                data-step={step.key}
+                data-group={g.key}
                 aria-selected={open}
                 tabIndex={open ? 0 : -1}
-                disabled={busy || filing}
-                onClick={() => setTab(step.key)}
-                className={`flex min-w-[6.75rem] flex-1 flex-col items-center gap-1 rounded-lg border px-1.5 py-2 text-center transition-colors ${
+                // A later tab opens once the specification is released; one a link opened stays reachable.
+                disabled={busy || filing || (st.locked && !open)}
+                title={st.locked ? 'Opens once the specification is released.' : undefined}
+                onClick={() => goToGroup(g)}
+                className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors ${
                   open
                     ? 'border-primary bg-primary/5 ring-primary ring-1'
-                    : 'hover:bg-secondary/60 border-transparent'
+                    : st.locked
+                      ? 'cursor-not-allowed border-transparent opacity-60'
+                      : 'hover:bg-secondary/60 border-transparent'
                 }`}
               >
                 <span
                   className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
-                    done
+                    st.state === 'done'
                       ? 'bg-primary text-primary-foreground'
-                      : here
+                      : st.state === 'current'
                         ? 'border-primary text-primary border-2'
                         : 'bg-secondary text-muted-foreground'
                   }`}
                 >
-                  {done ? <Check size={14} /> : i + 1}
+                  {st.state === 'done' ? <Check size={14} /> : st.locked ? <LockKeyhole size={13} /> : i + 1}
                 </span>
-                <span
-                  className={`block w-full truncate text-[13px] font-semibold ${open ? 'text-primary' : 'text-foreground'}`}
-                >
-                  {STEP_LABEL[step.key]}
-                </span>
-                <span
-                  className={`block w-full truncate text-[11px] ${here ? 'text-primary font-medium' : 'text-muted-foreground'}`}
-                >
-                  {stepNote(step)}
+                <span className="min-w-0">
+                  <span className={`block truncate text-sm font-semibold ${open ? 'text-primary' : 'text-foreground'}`}>
+                    {g.label}
+                  </span>
+                  <span
+                    className={`block truncate text-[11px] ${
+                      st.state === 'current' ? 'text-primary font-medium' : 'text-muted-foreground'
+                    }`}
+                  >
+                    {st.note}
+                  </span>
                 </span>
               </button>
             )
           })}
         </div>
       </div>
+      {/* The open tab's steps, as small toggles: one step's work shows at a time. */}
+      {openGroup && openGroup.steps.length > 1 && (
+        <div role="group" aria-label={`${openGroup.label} steps`} className="flex flex-wrap items-center gap-1.5">
+          {openGroup.steps.map((k) => {
+            const s = flow.steps.find((x) => x.key === k)
+            const on = tab === k
+            const done = s?.status === 'Complete'
+            const here = latest && (s?.status === 'Current' || s?.status === 'Waiting')
+            return (
+              <button
+                key={k}
+                type="button"
+                aria-pressed={on}
+                disabled={busy || filing}
+                onClick={() => setTab(k)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                  on
+                    ? 'border-primary/50 bg-primary/10 text-primary'
+                    : 'border-border text-muted-foreground hover:bg-secondary/60'
+                }`}
+              >
+                {done ? (
+                  <Check size={12} className="text-primary" />
+                ) : here ? (
+                  <span className="bg-primary h-1.5 w-1.5 rounded-full" />
+                ) : null}
+                {STEP_SHORT[k]}
+                {k === 'Making' && makingSteps.length ? ` · ${madeCount}/${makingSteps.length}` : ''}
+              </button>
+            )
+          })}
+        </div>
+      )}
       {/* The one thing to do next, and a way straight to it. */}
       <div className="border-primary/25 bg-primary/5 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3">
         <div className="flex min-w-0 flex-1 basis-80 items-start gap-2.5">
@@ -584,12 +626,11 @@ export function SampleWorkspace({
       ))}
       <div>
         <div className="min-w-0 space-y-4">
-          {tab !== 'Brief' && (
-            <div className="flex flex-wrap items-end justify-between gap-2">
-              <div>
-                <h2 className="text-lg font-semibold">{openStep?.title ?? 'Activity & request actions'}</h2>
-                <p className="text-muted-foreground mt-1 text-sm">{openStep?.description}</p>
-              </div>
+          {/* A step is named by its tab and toggle; Activity, reached from the top bar, by its heading. */}
+          {tab === 'History' && (
+            <div>
+              <h2 className="text-lg font-semibold">Activity & request actions</h2>
+              <p className="text-muted-foreground mt-1 text-sm">Everything recorded on this request, newest first.</p>
             </div>
           )}
           <fieldset disabled={busy || filing} className="min-w-0">
@@ -1555,19 +1596,6 @@ export function SampleWorkspace({
       )}
     </div>
   )
-}
-
-/** Short names for the steps bar; the open step's full title is under it. */
-const STEP_LABEL: Record<Exclude<SampleSection, 'History'>, string> = {
-  Brief: 'Request',
-  Technical: 'Technical',
-  Sourcing: 'Sourcing',
-  Materials: 'Materials',
-  Making: 'Making',
-  Quality: 'QC',
-  'Buyer review': 'Buyer review',
-  Costing: 'Costing',
-  Handover: 'Handover',
 }
 
 /** One line of the Request panel: the name beside its figure, as the order panels have it. */

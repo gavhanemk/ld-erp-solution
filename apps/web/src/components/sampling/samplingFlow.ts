@@ -84,6 +84,60 @@ export const SAMPLE_SECTIONS = [
   { key: 'Handover', title: 'Production handover', description: 'Approved package and acceptance' },
 ] as const
 export type SampleSection = (typeof SAMPLE_SECTIONS)[number]['key'] | 'History'
+type StepKey = Exclude<SampleSection, 'History'>
+
+/**
+ * The sample page's four tabs, named and ordered as the Sampling menu's
+ * sections (owner, 11 Dec 2026): each holds its steps, picked with small
+ * toggles, so one step's work shows at a time.
+ */
+export const SAMPLE_GROUPS: Array<{ key: string; label: string; steps: StepKey[] }> = [
+  { key: 'request', label: 'Request & Spec', steps: ['Brief', 'Technical'] },
+  { key: 'materials', label: 'Materials', steps: ['Sourcing', 'Materials'] },
+  { key: 'making', label: 'Making & QC', steps: ['Making', 'Quality'] },
+  { key: 'buyer', label: 'Buyer & Handover', steps: ['Buyer review', 'Costing', 'Handover'] },
+]
+/** A step's name on its toggle inside its tab. */
+export const STEP_SHORT: Record<StepKey, string> = {
+  Brief: 'Request',
+  Technical: 'Specification',
+  Sourcing: 'Buying',
+  Materials: 'Issue',
+  Making: 'Making',
+  Quality: 'QC',
+  'Buyer review': 'Buyer review',
+  Costing: 'Costing',
+  Handover: 'Handover',
+}
+/** The tab a step sits in; none for History, which has its own link. */
+export const groupOf = (step: SampleSection) => SAMPLE_GROUPS.find((g) => g.steps.includes(step as StepKey)) ?? null
+
+type StepStatus = { key: string; status: string }
+/**
+ * What a tab says about the round, in a word. While the round is a draft only
+ * Request & Spec can be worked on: the rest waits for its release.
+ */
+export function groupStanding(
+  group: (typeof SAMPLE_GROUPS)[number],
+  steps: StepStatus[],
+  roundState: string,
+  latest: boolean
+): { note: string; state: 'current' | 'done' | 'open' | 'locked'; locked: boolean } {
+  if (roundState === 'DRAFT' && group.key !== 'request') return { note: 'After release', state: 'locked', locked: true }
+  const own = steps.filter((s) => group.steps.includes(s.key as StepKey))
+  if (own.some((s) => s.status === 'Current' || s.status === 'Waiting'))
+    return { note: latest ? 'You are here' : 'Previous round', state: 'current', locked: false }
+  if (own.length && own.every((s) => s.status === 'Complete')) return { note: 'Done', state: 'done', locked: false }
+  if (own.some((s) => s.status === 'Closed')) return { note: 'Closed', state: 'open', locked: false }
+  return { note: 'Not started yet', state: 'open', locked: false }
+}
+/** The step a tab opens on: the one the round is at, else the first not done, else its first. */
+export function groupEntry(group: (typeof SAMPLE_GROUPS)[number], steps: StepStatus[]): StepKey {
+  const own = group.steps.map((k) => steps.find((s) => s.key === k) ?? { key: k, status: 'Upcoming' })
+  const at =
+    own.find((s) => s.status === 'Current' || s.status === 'Waiting') ?? own.find((s) => s.status !== 'Complete')
+  return (at?.key ?? group.steps[0]) as StepKey
+}
 /**
  * A sample's own address (11 Dec 2026): its number, and optionally the step
  * and the round to open on, as the Sampling tabs link to it.

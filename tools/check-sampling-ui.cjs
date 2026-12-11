@@ -2692,4 +2692,40 @@ check('a round on the floor says its step, what it waits for, and who holds its 
   })
   assert.deepEqual([done.done, done.current, done.complete, done.waitingForMaterial], [2, null, true, false])
 })
+// The sample page in four tabs, as the menu has them (owner, 11 Dec 2026).
+check('the sample page groups its nine steps in the menu’s four sections', () => {
+  assert.deepEqual(
+    flow.SAMPLE_GROUPS.map((g) => [g.label, g.steps]),
+    [
+      ['Request & Spec', ['Brief', 'Technical']],
+      ['Materials', ['Sourcing', 'Materials']],
+      ['Making & QC', ['Making', 'Quality']],
+      ['Buyer & Handover', ['Buyer review', 'Costing', 'Handover']],
+    ]
+  )
+  assert.equal(flow.groupOf('Quality').label, 'Making & QC')
+  assert.equal(flow.groupOf('History'), null)
+  assert.equal(flow.STEP_SHORT.Technical, 'Specification')
+  assert.equal(flow.STEP_SHORT.Sourcing, 'Buying')
+})
+check('a tab says in a word where the round is, and waits for release while it is a draft', () => {
+  const steps = (current, complete = []) =>
+    flow.SAMPLE_SECTIONS.map((s) => ({ key: s.key, status: s.key === current ? 'Current' : complete.includes(s.key) ? 'Complete' : 'Upcoming' }))
+  const [request, materials, making, buyer] = flow.SAMPLE_GROUPS
+  const draft = steps('Brief')
+  assert.deepEqual(flow.groupStanding(request, draft, 'DRAFT', true), { note: 'You are here', state: 'current', locked: false })
+  assert.deepEqual(flow.groupStanding(materials, draft, 'DRAFT', true), { note: 'After release', state: 'locked', locked: true })
+  const made = steps('Quality', ['Brief', 'Technical', 'Sourcing', 'Materials', 'Making'])
+  assert.deepEqual(flow.groupStanding(request, made, 'RELEASED', true), { note: 'Done', state: 'done', locked: false })
+  assert.deepEqual(flow.groupStanding(making, made, 'RELEASED', true), { note: 'You are here', state: 'current', locked: false })
+  assert.deepEqual(flow.groupStanding(buyer, made, 'RELEASED', true), { note: 'Not started yet', state: 'open', locked: false })
+  // Waiting on the buyer counts as here; an earlier round shows where it was.
+  const waiting = flow.SAMPLE_SECTIONS.map((s) => ({ key: s.key, status: s.key === 'Buyer review' ? 'Waiting' : 'Upcoming' }))
+  assert.equal(flow.groupStanding(buyer, waiting, 'SUBMITTED', true).note, 'You are here')
+  assert.equal(flow.groupStanding(making, made, 'RELEASED', false).note, 'Previous round')
+  // The tab opens on its step the round is at, else the first not done.
+  assert.equal(flow.groupEntry(making, made), 'Quality')
+  assert.equal(flow.groupEntry(buyer, made), 'Buyer review')
+  assert.equal(flow.groupEntry(request, made), 'Brief')
+})
 console.log(`${passed} Sampling UI workflow checks passed.`)
