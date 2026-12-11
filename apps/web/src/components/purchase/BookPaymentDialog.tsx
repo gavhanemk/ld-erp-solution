@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, Eye, IndianRupee, Landmark, Loader2, Paperclip, ReceiptText, X } from 'lucide-react'
 import { amountInWords } from '@ld-erp/shared'
-import { api, ApiError, currentUser, masterResource } from '@/lib/api'
+import { api, ApiError, apiErrorMessage, currentUser, masterResource } from '@/lib/api'
 import {
   PREVIEW_NUMBER,
   PreviewConfirmDialog,
@@ -81,6 +81,9 @@ const near = (a: number, b: number) => Math.abs(a - b) < 0.005
 
 /** The same ceiling the API puts on any one document's files. */
 const MAX_FILES = 5
+
+/** The most bills one payment run may hold — the server's ceiling (bulkPaymentSchema). */
+const MAX_BILLS = 100
 
 /** A date as the yyyy-mm-dd a date box holds, in local (India) time. */
 const dayOf = (iso: string) => {
@@ -186,6 +189,31 @@ export function BookPaymentDialog({
       live = false
     }
   }, [])
+
+  /*
+   * The unpaid bills read again after a refusal (11 Dec 2026): a bill paid
+   * elsewhere a moment ago shows what is owed now, without reopening the form
+   * and losing what was typed. Ticks stay; a bill no longer owed drops off.
+   */
+  const reloadBills = async () => {
+    try {
+      const res = await api.get<{ data: PayableRow[] }>('/purchase/payments/outstanding')
+      const fresh = res.data ?? []
+      setAll(fresh)
+      const still = new Set(fresh.map((b) => b.id))
+      setTicked((prev) => {
+        const next = new Map([...prev].filter(([id]) => still.has(id)))
+        return next.size === prev.size ? prev : next
+      })
+    } catch {
+      // The list as it was: the refusal itself is already on screen.
+    }
+  }
+
+  // "Untick the bills before changing the supplier" goes once they are unticked.
+  useEffect(() => {
+    if (ticked.size === 0) setError((e) => (e?.startsWith('Untick the bills before changing the supplier') ? null : e))
+  }, [ticked.size])
 
   /** Only suppliers something is owed to. */
   const suppliers = useMemo(() => {
@@ -295,6 +323,8 @@ export function BookPaymentDialog({
   const problems = useMemo(() => {
     const out: string[] = []
     if (tickedBills.length === 0) out.push('Tick at least one bill')
+    // The server's own ceiling, said here rather than as its bare "Validation error".
+    if (tickedBills.length > MAX_BILLS) out.push(`Pay at most ${MAX_BILLS} bills at a time — ${tickedBills.length} are ticked`)
     for (const b of tickedBills) {
       const p = rowProblem(b.id)
       if (p) out.push(`${b.billNumber}: ${p}`)
@@ -408,12 +438,14 @@ export function BookPaymentDialog({
       // A refusal (4xx) or our timeout (nothing saved) can be shown as said. Anything else —
       // the connection dropping, the server failing — may have come after the save.
       const known = err instanceof ApiError && (err.status < 500 || err.code === 'TIMEOUT')
+      // The server's own reasons, field by field, rather than a bare "Validation error".
       setError(
         known
-          ? (err as ApiError).message
+          ? apiErrorMessage(err)
           : 'Could not be sure the payments were saved — check Payment History before trying again.'
       )
       jumpTo('book-pay-error')
+      void reloadBills()
     }
   }
 
@@ -824,6 +856,7 @@ export function BookPaymentDialog({
                     </label>
                     <input
                       id="book-pay-cheque-no"
+                      maxLength={40}
                       className="form-input"
                       value={chequeNo}
                       onChange={(e) => setChequeNo(e.target.value)}
@@ -851,6 +884,7 @@ export function BookPaymentDialog({
                 </label>
                 <input
                   id="book-pay-reference"
+                  maxLength={60}
                   className="form-input"
                   value={referenceNo}
                   onChange={(e) => setReferenceNo(e.target.value)}
@@ -864,7 +898,7 @@ export function BookPaymentDialog({
                 <label className="form-label" htmlFor="book-pay-notes">
                   Notes
                 </label>
-                <input id="book-pay-notes" className="form-input" value={notes} onChange={(e) => setNotes(e.target.value)} />
+                <input id="book-pay-notes" className="form-input" maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />
               </div>
               {/* Payment proof, optional (owner, 10 Dec 2026): sent only after Confirm & Save, onto every bill's payment. */}
               <div className="sm:col-span-2 lg:col-span-4">
