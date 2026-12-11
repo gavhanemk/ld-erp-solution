@@ -7,7 +7,7 @@ import { getNumericPreference } from '../../lib/preferences'
 import { recordMovement, transferStock } from '../stock.service'
 import { cutOffForMove, recordPackageMove, takeFromPackage } from '../package.service'
 import { cleanEWayNo, eWayFor } from './eway'
-import { unitStoreFor } from './sendOut'
+import { firstChallanOf, unitStoreFor } from './sendOut'
 
 /**
  * Inspection of what came back, and rework (docs/15 Phase 3, R27–R33).
@@ -461,7 +461,7 @@ export async function sendForRework(tx: Tx, returnId: string, data: z.infer<type
           valuePerUnit: true,
           orderLineId: true,
           item: { select: { name: true, hsnCode: true, isToolOrDie: true } },
-          challanLine: { select: { reworkRound: true, ownership: true, ownerCustomerId: true, sizeId: true, itemId: true, orderLineId: true, declaredUnitValue: true } },
+          challanLine: { select: { reworkRound: true, ownership: true, ownerCustomerId: true, sizeId: true, itemId: true, orderLineId: true, declaredUnitValue: true, gstBaseDate: true, gstReturnBy: true } },
         },
       },
     },
@@ -489,6 +489,8 @@ export async function sendForRework(tx: Tx, returnId: string, data: z.infer<type
 
   const toWarehouseId = await unitStoreFor(tx, r.challan.jobWorkerId, null)
   const now = new Date()
+  // Until the CA answers (docs/15 §9 E), rework keeps the first challan's GST dates and is named after it.
+  const first = await firstChallanOf(tx, r.challan.id)
   const valueOf = (p: (typeof picked)[number]) => Number(p.line.valuePerUnit ?? p.line.challanLine.declaredUnitValue ?? 0)
   const consignment = Math.round(picked.reduce((t, p) => t + valueOf(p) * p.qty, 0) * 100) / 100
   const eWay = await eWayFor(tx, { jobWorkerId: r.challan.jobWorkerId, toWarehouseId, value: consignment, itemIds: picked.map((p) => p.line.itemId) })
@@ -519,7 +521,7 @@ export async function sendForRework(tx: Tx, returnId: string, data: z.infer<type
       lrDate: data.lrDate ?? null,
       eWayBillNo: eWayNo,
       eWayBillDate: data.eWayBillDate ?? null,
-      notes: [`Rework of ${r.returnNumber}`, data.notes].filter(Boolean).join(' · '),
+      notes: [`Rework of ${first.challanNumber} (back on ${r.returnNumber})`, data.notes].filter(Boolean).join(' · '),
       status: 'SENT',
       sentById: user.id,
       lines: {
@@ -534,8 +536,9 @@ export async function sendForRework(tx: Tx, returnId: string, data: z.infer<type
           sizeId: p.line.itemId === p.line.challanLine.itemId ? p.line.challanLine.sizeId : null,
           declaredUnitValue: valueOf(p) || null,
           valueSource: 'REWORK',
-          gstBaseDate: now,
-          gstReturnBy: p.line.item.isToolOrDie ? null : yearAfter(now),
+          // The line it came back on carries the first challan's dates (a rework of a rework too).
+          gstBaseDate: p.line.challanLine.gstBaseDate ?? first.challanDate,
+          gstReturnBy: p.line.item.isToolOrDie ? null : (p.line.challanLine.gstReturnBy ?? yearAfter(p.line.challanLine.gstBaseDate ?? first.challanDate)),
         })),
       },
     },

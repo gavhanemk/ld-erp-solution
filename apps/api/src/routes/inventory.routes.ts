@@ -68,7 +68,7 @@ import * as transit from '../services/transitTransfer.service'
 import { moveTags, tagPosition, tagsForTransferLine, transferTagsIn, type TagKey } from '../services/garmentTransfer.service'
 import { autoStickers, stickersNote, withdrawStickers } from '../services/stickers.service'
 import { assertOwnersFitOrder } from '../services/ownership.service'
-import { markOrderSent, markOrderUnsent, orderForChallan, unitStoreFor } from '../services/jobWork/sendOut'
+import { firstChallanOf, markOrderSent, markOrderUnsent, orderForChallan, unitStoreFor } from '../services/jobWork/sendOut'
 import { cleanEWayNo, eWayFor } from '../services/jobWork/eway'
 import { createOnce, onceFor, requestIdOf } from '../lib/onceFor'
 import { assertStoresOffer, offeredSql } from '../services/availability.service'
@@ -6313,9 +6313,11 @@ router.get('/job-work/:id/print', requirePermission(MODULE, 'view'), async (req,
     },
   })
   if (!challan) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
+  // A rework challan prints the first challan it is a rework of (docs/15 §9 E).
+  const reworkOf = challan.purpose === 'REWORK' && challan.reworkOfReturnId ? (await firstChallanOf(prisma, challan.id)).challanNumber : null
 
   const header = await getPrintHeader('JW')
-  res.json({ success: true, data: { ...header, challan } })
+  res.json({ success: true, data: { ...header, challan: { ...challan, reworkOf } } })
 })
 
 router.get('/job-work/:id', requirePermission(MODULE, 'view'), async (req, res) => {

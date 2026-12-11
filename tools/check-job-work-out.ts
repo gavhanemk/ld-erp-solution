@@ -1123,6 +1123,12 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   if (!okay(rw)) return
   const rwChallan = await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: rw.body.data.id }, include: { lines: true } })
   check('…on the same order line, round 1, naming the receipt, from the hold to Unit A', rwChallan.purpose === 'REWORK' && rwChallan.reworkOfReturnId === ret1 && rwChallan.lines[0].reworkRound === 1 && rwChallan.lines[0].orderLineId === ol1 && (await bal(panel, A.store.id, 'A')) - atUnitBefore === 12, { purpose: rwChallan.purpose, round: rwChallan.lines[0].reworkRound })
+  // Until the CA answers (docs/15 §9 E): the first challan's GST dates, and named after it.
+  const firstLine = await prisma.jobWorkChallanLine.findUniqueOrThrow({ where: { id: c1.lines[0].id }, select: { gstBaseDate: true, gstReturnBy: true } })
+  const sameDates = (l: { gstBaseDate: Date | null; gstReturnBy: Date | null }) => l.gstBaseDate?.getTime() === firstLine.gstBaseDate?.getTime() && l.gstReturnBy?.getTime() === firstLine.gstReturnBy?.getTime()
+  check(`the rework challan keeps ${c1.challanNumber}'s GST dates (return by ${firstLine.gstReturnBy?.toISOString().slice(0, 10)})`, firstLine.gstReturnBy != null && sameDates(rwChallan.lines[0]), { first: firstLine, rework: { base: rwChallan.lines[0].gstBaseDate, by: rwChallan.lines[0].gstReturnBy } })
+  const rwPrint = (await call('GET', `${JW}/${rwChallan.id}/print`)).body?.data?.challan
+  check(`…and prints "Rework of ${c1.challanNumber}"`, rwPrint?.reworkOf === c1.challanNumber && (rwChallan.notes ?? '').startsWith(`Rework of ${c1.challanNumber}`), [rwPrint?.reworkOf, rwChallan.notes])
   const o1Now = (await call('GET', `${ORD}/${o1.id}`)).body?.data
   check('rework is not counted as sent again: the order still shows 600 sent', o1Now?.lines?.[0]?.sentQty === 600, o1Now?.lines?.[0]?.sentQty)
   const cancelQ1 = await call('PATCH', `${RCV}/inspections/${q1.body.data.id}/cancel`, { reason: 'ZZTEST should be refused' })
@@ -1137,8 +1143,24 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   } finally {
     await setPref({ jobWorkReworkRounds: 2 })
   }
-  const passed = okay(back) ? await call('POST', `${RCV}/inspections`, { returnId: back.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: backLine!.id, inspectedQty: 12, passedQty: 12, checks: checksOk }] }) : back
-  check('S1 step 4: the 12 pass on their second inspection', passed.status === 201, [passed.status, passed.body?.message])
+  const passed = okay(back) ? await call('POST', `${RCV}/inspections`, { returnId: back.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: backLine!.id, inspectedQty: 12, passedQty: 11, reworkQty: 1, checks: checksOk }] }) : back
+  check('S1 step 4: on their second inspection 11 pass, 1 goes for rework again', passed.status === 201, [passed.status, passed.body?.message])
+  if (okay(passed)) {
+    const rw2 = await call('POST', `${RCV}/${back.body.data.receipts[0].id}/rework`, { requestId: rid(), lines: [{ returnLineId: backLine!.id, qty: 1 }] })
+    const rw2Challan = okay(rw2) ? await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: rw2.body.data.id }, include: { lines: true } }) : null
+    const rw2Print = rw2Challan ? (await call('GET', `${JW}/${rw2Challan.id}/print`)).body?.data?.challan : null
+    check(
+      `round 2 is still a rework of ${c1.challanNumber}, with its GST dates`,
+      rw2Challan?.lines[0]?.reworkRound === 2 && sameDates(rw2Challan.lines[0]) && rw2Print?.reworkOf === c1.challanNumber,
+      [rw2.status, rw2.body?.message, rw2Challan?.lines[0]?.reworkRound, rw2Print?.reworkOf],
+    )
+    // Tidy: the 1 comes back and passes.
+    if (rw2Challan) {
+      const back2 = await receive([{ orderLineId: ol1, challanLineId: rw2Challan.lines[0].id, receivedQty: 1, warehouseId: store }])
+      const back2Line = okay(back2) ? await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: back2.body.data.receipts[0].id } }) : null
+      if (back2Line) await call('POST', `${RCV}/inspections`, { returnId: back2.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: back2Line.id, inspectedQty: 1, passedQty: 1, checks: checksOk }] })
+    }
+  }
 
   // ── S3: cutting, converting ──
   console.log('\nS3 — cutting 1,000 m into sets (converting)')

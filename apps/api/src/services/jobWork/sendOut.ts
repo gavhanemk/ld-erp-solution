@@ -262,3 +262,17 @@ export async function markOrderUnsent(tx: Tx, orderId: string) {
   const out = await tx.jobWorkChallan.count({ where: { orderId, status: { in: ['SENT', 'PARTLY_BACK', 'CLOSED'] } } })
   if (!out) await tx.jobWorkOrder.updateMany({ where: { id: orderId, status: 'IN_PROGRESS' }, data: { status: 'RELEASED' } })
 }
+
+/**
+ * The first challan goods went out on, before any rework (R32): a rework
+ * challan is named after it, and keeps its GST dates until the CA answers
+ * (docs/15 §9 E). Followed back through the receipts the rework came from.
+ */
+export async function firstChallanOf(db: Tx, challanId: string) {
+  const select = { id: true, challanNumber: true, challanDate: true, purpose: true, reworkOfReturn: { select: { challanId: true } } } as const
+  let c = await db.jobWorkChallan.findUniqueOrThrow({ where: { id: challanId }, select })
+  for (let hop = 0; hop < 20 && c.purpose === 'REWORK' && c.reworkOfReturn; hop++) {
+    c = await db.jobWorkChallan.findUniqueOrThrow({ where: { id: c.reworkOfReturn.challanId }, select })
+  }
+  return { id: c.id, challanNumber: c.challanNumber, challanDate: c.challanDate }
+}
