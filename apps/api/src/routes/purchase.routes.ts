@@ -6707,6 +6707,57 @@ router.get('/bills/:id/print', requirePermission(MODULE, 'view'), async (req, re
   })
 })
 
+/**
+ * "+ Add new terms" on Book a Supplier Bill (owner, 11 Dec 2026): the term
+ * typed on the bill becomes that supplier's Payment Terms in Supplier Master,
+ * for this bill and the next. Under the Purchase Bills screen's permission —
+ * whoever books bills may set the terms they are billed on — and it changes
+ * only that one field (Credit Days and the rest of the supplier stay as they
+ * are). One term per supplier: a new one replaces the old.
+ */
+router.patch(
+  '/bills/supplier-terms/:supplierId',
+  requirePermission(MODULE, 'create'),
+  async (req: AuthRequest, res) => {
+    const { paymentTerms } = z
+      .object({
+        paymentTerms: z
+          .string({ required_error: 'Type the payment terms' })
+          .trim()
+          .min(1, 'Type the payment terms')
+          .max(200, 'Keep the terms to 200 characters'),
+      })
+      .parse(req.body)
+
+    const before = await prisma.supplier.findUnique({
+      where: { id: req.params.supplierId },
+      select: { id: true, name: true, paymentTerms: true },
+    })
+    if (!before) throw new AppError('Supplier not found', 404, 'NOT_FOUND')
+
+    const after = await prisma.supplier.update({
+      where: { id: before.id },
+      data: { paymentTerms },
+      select: { id: true, name: true, paymentTerms: true },
+    })
+
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'UPDATE',
+      entityType: 'Supplier',
+      entityId: after.id,
+      before,
+      after,
+    })
+
+    res.json({
+      success: true,
+      data: after,
+      message: `${after.name}'s payment terms are now “${paymentTerms}”.`,
+    })
+  }
+)
+
 // ── Supplier payments ───────────────────────────────────────────────────────
 //
 // What finally settles a bill. Until this existed a bill could be raised and
