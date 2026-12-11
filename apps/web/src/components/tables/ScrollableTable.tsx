@@ -23,15 +23,21 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
  * so its sideways bar sat under the fold until the page was scrolled. Fitted,
  * the bar is in view from the start. Measured again when the window or the
  * page above it changes size. Leave it out and nothing changes.
+ *
+ * `minHeight` (11 Dec 2026): the least it shrinks to when fitted, 320 unless
+ * given. A page with a tall top (filters on two rows, tiles, a banner) on a
+ * laptop screen passes less, so the bar still lands on screen.
  */
 export function ScrollableTable({
   children,
   className,
   fitScreen,
+  minHeight = 320,
 }: {
   children: ReactNode
   className?: string
   fitScreen?: number
+  minHeight?: number
 }) {
   const box = useRef<HTMLDivElement>(null)
   const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined)
@@ -43,7 +49,7 @@ export function ScrollableTable({
     const fit = () => {
       // Where its top sits with the page scrolled to the start.
       const top = el.getBoundingClientRect().top + window.scrollY
-      const next = Math.max(320, Math.floor(window.innerHeight - top - fitScreen))
+      const next = Math.max(minHeight, Math.floor(window.innerHeight - top - fitScreen))
       setMaxHeight((prev) => (prev === next ? prev : next))
     }
     fit()
@@ -54,7 +60,7 @@ export function ScrollableTable({
       window.removeEventListener('resize', fit)
       watch.disconnect()
     }
-  }, [fitScreen])
+  }, [fitScreen, minHeight])
 
   return (
     <div ref={box} className={`overflow-x-auto ${className ?? ''}`} style={maxHeight ? { maxHeight } : undefined}>
