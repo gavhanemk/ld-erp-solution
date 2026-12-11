@@ -651,13 +651,14 @@ export function lineCost(l: SampleBomLine, spec: Pick<SampleSpecification, 'colo
 }
 /**
  * What we expect to pay for the round's material, and how many of the lines we
- * buy have no rate yet. Material the buyer sends is neither.
+ * buy have no rate yet. Material the buyer sends is neither, nor material from
+ * our store: it is issued at the store's rate, never bought.
  */
 export function materialCost(spec: Pick<SampleSpecification, 'colours' | 'materials'>) {
   let total = 0
   let unrated = 0
   for (const l of spec.materials) {
-    if (l.source === 'BUYER_SUPPLIED') continue
+    if (l.source === 'BUYER_SUPPLIED' || l.source === 'STORE') continue
     const cost = lineCost(l, spec)
     if (cost === null) unrated++
     else total += cost

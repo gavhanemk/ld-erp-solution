@@ -1998,6 +1998,18 @@ check('a line or step with only a pick in it is kept, so nothing goes and the nu
   assert.equal(spec2.blankStep({ ...spec2.newStep(), departmentId: 'dept-fin' }), false)
   assert.equal(spec2.blankStep(spec2.newStep()), true)
 })
+check('material from our store is not "a line we buy with no expected rate"', () => {
+  const pair = {
+    colours: sample().colours,
+    materials: [
+      // Facing from our own stock: issued at the store's rate, never bought, so no expected rate.
+      bom({ component: 'Facing', itemId: 'fab', qtyPerPiece: 0.2, source: 'STORE', estRate: null }),
+      // 4 pieces × 7 buttons at 1.5.
+      bom({ component: 'Placket', itemId: 'btn', qtyPerPiece: 7, estRate: 1.5 }),
+    ],
+  }
+  assert.deepEqual(spec2.materialCost(pair), { total: 42, unrated: 0 })
+})
 check('material the buyer sends is not in the estimated cost, and takes no rate', () => {
   const pair = {
     colours: sample().colours,
