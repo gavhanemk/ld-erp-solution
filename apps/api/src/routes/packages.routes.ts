@@ -25,7 +25,20 @@ const allowedOnAnyOf =
     })
   }
 import { writeAuditLog } from '../lib/audit'
-import { createTransfer, issueRequisition } from './inventory.routes'
+import { createTransfer, issueRequisition, returnFromFloor } from './inventory.routes'
+import {
+  assertHeld,
+  countIn,
+  declareWaste,
+  endBitBack,
+  handOn,
+  issueOf,
+  issueToFloor,
+  onFloorRules,
+  receiverChoices,
+  receiverFor,
+  settleHandover,
+} from '../services/sticker/custody.service'
 import {
   changedSincePrint,
   checkFifo,
@@ -142,7 +155,35 @@ const issueSchema = z.object({
   /** The screen's id for this one press of Issue: a repeat of it issues nothing more. */
   requestId: z.string().min(8).max(100).optional(),
   fifoReason,
+  /** "To whom" (docs/16 R2): a contractor from the master, for a roll kept tracked on the floor. */
+  toContractorId: z.string().nullish(),
 })
+const holderSchema = z.object({ kind: z.enum(['DEPARTMENT', 'CONTRACTOR']), id: z.string().min(1, 'Say who it goes to') })
+const handOnSchema = z.object({ to: holderSchema, scanned: z.boolean().optional(), notes: z.string().trim().max(500).nullish(), requestId: z.string().min(8).max(100).optional() })
+const countInSchema = z.object({
+  /** What the receiver counted; what was sent when left out. */
+  receivedQty: z.number().min(0).max(9_999_999).nullish(),
+  scanned: z.boolean().optional(),
+  notes: z.string().trim().max(500).nullish(),
+  /** The scan's own key: a double Enter or a phone's retry counts it in once (R39). */
+  requestId: z.string().min(8).max(100).optional(),
+})
+const settleSchema = z.object({
+  action: z.enum(['FOUND', 'CLAIM', 'WRITE_OFF', 'KEEP']),
+  qty: z.number().positive().max(9_999_999).nullish(),
+  lossReasonId: z.string().nullish(),
+  notes: z.string().trim().max(500).nullish(),
+})
+const endBitReturnSchema = z.object({
+  /** What was measured coming back. */
+  qty: z.number().positive('Enter what came back').max(9_999_999),
+  warehouseId: z.string().min(1, 'Choose the store it goes back to'),
+  rack: z.string().trim().max(40).nullish(),
+  reason: z.string().trim().max(500).nullish(),
+  scanned: z.boolean().optional(),
+  requestId: z.string().min(8).max(100).optional(),
+})
+const wasteSchema = z.object({ lossReasonId: z.string().min(1, 'Pick the loss reason'), notes: z.string().trim().max(500).nullish(), requestId: z.string().min(8).max(100).optional() })
 const transferSchema = z.object({ toWarehouseId: z.string().min(1, 'Choose the store it goes to'), qty, fifoReason })
 const splitSchema = z.object({ qtys: z.array(qty).min(1, 'Enter at least one new package').max(200) })
 const correctSchema = z.object({
@@ -1452,6 +1493,32 @@ router.post('/:id/issue', allowedOnAnyOf(['inventory.requisitions'], 'edit', 'is
       // The scanned package comes down below, by itself: no other sticker is touched.
       const issued = await issueRequisition(tx, data.mrId, { lines: [{ lineId: data.lineId, issueQty: data.qty, warehouseId: pkg.warehouseId }] }, req.user, { stickers: 'caller', fromShare: pkg.brandId ?? null })
 
+      // A roll kept tracked after issue (docs/16 R2, R3): it goes on the floor
+      // to the receiver, whole or as a sticker of its own for the part issued.
+      const category = (await tx.item.findUnique({ where: { id: pkg.itemId }, select: { categoryId: true } }))?.categoryId
+      if ((await onFloorRules(tx))(category)) {
+        const mr = { id: issued.after.id, mrNumber: issued.after.mrNumber, moId: issued.after.moId ?? null }
+        const to = await receiverFor(tx, { moId: mr.moId, departmentId: issued.after.departmentId }, data.toContractorId)
+        const went = await issueToFloor(tx, pkg, data.qty, { mr, to, userId: req.user!.id, unit, scanned: true, fifo })
+        audit = { mr: issued.after, handedOver: issued.handedOver }
+        const stays = went.cutOff ? round3(Number(pkg.qty) - data.qty) : 0
+        return {
+          pkgId: pkg.id,
+          scannedId: pkg.id,
+          code: pkg.code,
+          mrId: issued.after.id,
+          mrNumber: issued.after.mrNumber,
+          left: stays,
+          issuedAs: went.code,
+          newSticker: went.cutOff ? { id: went.id, code: went.code, qty: went.qty } : null,
+          fifoReason: fifo.fifoReason,
+          onFloor: { handoverId: went.handoverId, to: went.to.name } as { handoverId: string; to: string } | null,
+          message: went.cutOff
+            ? `${data.qty} ${unit} of ${pkg.code} issued on ${issued.after.mrNumber} as ${went.code}, to ${went.to.name}: print its sticker. It is theirs once they count it in; ${stays} ${unit} stays on ${pkg.code}.`
+            : `${pkg.code} (${data.qty} ${unit}) issued on ${issued.after.mrNumber} to ${went.to.name}. It stays tracked on the floor and is theirs once they count it in.`,
+        }
+      }
+
       // Part of a packet: it keeps its code and its sticker, and only what it
       // holds goes down — 50, then 40, then 35. All of it: the packet is empty.
       const ref = { referenceType: 'MATERIAL_REQUISITION', referenceId: data.mrId, referenceNumber: issued.after.mrNumber }
@@ -1473,6 +1540,7 @@ router.post('/:id/issue', allowedOnAnyOf(['inventory.requisitions'], 'edit', 'is
         // A part issued no longer makes a new sticker; kept for a repeat of an issue from before.
         newSticker: null as { id: string; code: string; qty: number } | null,
         fifoReason: fifo.fifoReason,
+        onFloor: null as { handoverId: string; to: string } | null,
         message:
           left > 0
             ? `${data.qty} ${unit} issued from ${pkg.code} against ${issued.after.mrNumber}. ${left} ${unit} left on the same sticker.`
@@ -1503,9 +1571,117 @@ router.post('/:id/issue', allowedOnAnyOf(['inventory.requisitions'], 'edit', 'is
   res.json({
     success: true,
     message: result.repeat ? `${done.message} (That was the same scan again: nothing more was issued.)` : done.message,
-    data: { ...(await detail(done.pkgId)), newSticker: done.newSticker ?? null },
+    data: { ...(await detail(done.pkgId)), newSticker: done.newSticker ?? null, onFloor: done.onFloor ?? null },
     repeat: result.repeat,
   })
+})
+
+// ─── Rolls on the floor (docs/16 Phase 2) ───────────────────────────────────
+
+/** GET /requisitions/:mrId/receivers — whom a requisition's rolls may go to: "To whom". */
+router.get('/requisitions/:mrId/receivers', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await prisma.$transaction((tx) => receiverChoices(tx, req.params.mrId)) })
+})
+
+/** POST /:id/hand-over — a roll on the floor handed on to another holder (R7). */
+router.post('/:id/hand-over', allowedOnAnyOf(['inventory.stickers', 'production.floor'], 'edit', 'hand a roll on'), async (req: AuthRequest, res) => {
+  const data = handOnSchema.parse(req.body)
+  const result = await prisma.$transaction(
+    (tx) =>
+      onceFor(tx, data.requestId, 'PACKAGE_HAND_ON', req.user!.id, async () => {
+        const r = await handOn(tx, req.params.id, { to: data.to, scanned: data.scanned, notes: data.notes }, req.user!.id)
+        return { handoverId: r.handover.id, code: r.code, message: r.message }
+      }),
+    { timeout: 60_000, maxWait: 20_000 },
+  )
+  if (!result.repeat) await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'StockPackage', entityId: req.params.id, after: { handedOn: data.to, handoverId: result.result.handoverId } })
+  res.json({ success: true, message: result.result.message, data: await detail(req.params.id), repeat: result.repeat })
+})
+
+/** POST /handovers/:id/count-in — the receiver's count (R4): the roll is theirs from now. */
+router.post('/handovers/:id/count-in', allowedOnAnyOf(['production.floor'], 'create', 'count in a roll'), async (req: AuthRequest, res) => {
+  const data = countInSchema.parse(req.body ?? {})
+  const result = await prisma.$transaction(
+    (tx) => countIn(tx, req.params.id, { receivedQty: data.receivedQty, scanned: data.scanned, notes: data.notes, clientKey: data.requestId ?? null }, req.user!.id),
+    { timeout: 60_000, maxWait: 20_000 },
+  )
+  if (!result.repeat) {
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'UPDATE',
+      entityType: 'PackageHandover',
+      entityId: result.handover.id,
+      after: { countedIn: Number(result.handover.receivedQty), short: Number(result.handover.shortQty), excess: Number(result.handover.excessQty) },
+    })
+  }
+  res.json({
+    success: true,
+    message: result.repeat ? `${result.message} (That was the same count again: nothing more was recorded.)` : result.message,
+    data: await detail(result.handover.packageId),
+    repeat: result.repeat,
+  })
+})
+
+/** POST /handovers/:id/settle — a hand-over's short or excess settled (R6), never by who counted it in. */
+router.post('/handovers/:id/settle', allowedOnAnyOf(['inventory.stickers'], 'approve', 'settle a difference on a roll'), async (req: AuthRequest, res) => {
+  const data = settleSchema.parse(req.body)
+  const before = await prisma.packageHandover.findUnique({ where: { id: req.params.id } })
+  const result = await prisma.$transaction((tx) => settleHandover(tx, req.params.id, data, req.user!.id), { timeout: 60_000, maxWait: 20_000 })
+  await writeAuditLog(req, { module: MODULE, action: 'APPROVE', entityType: 'PackageHandover', entityId: req.params.id, before, after: { ...result.handover, settled: data } })
+  res.json({ success: true, message: result.message, data: await detail(result.handover.packageId) })
+})
+
+/**
+ * POST /:id/return — an end-bit back in a store on its own sticker (R15): the
+ * floor return is written for what was measured, against the requisition it
+ * was issued on, and the same code goes back in stock. No new sticker.
+ */
+router.post('/:id/return', allowedOnAnyOf(['inventory.stickers', 'inventory.requisitions'], 'edit', 'take a roll back into the store'), async (req: AuthRequest, res) => {
+  const data = endBitReturnSchema.parse(req.body)
+  await assertLineQtyFitsUnits(prisma, 'package', [{ lineId: req.params.id, qty: data.qty, what: 'Back from the floor' }])
+  const result = await prisma.$transaction(
+    (tx) =>
+      onceFor(tx, data.requestId, 'PACKAGE_END_BIT_RETURN', req.user!.id, async () => {
+        const pkg = await lockPackage(tx, req.params.id)
+        await assertHeld(tx, pkg)
+        const on = await issueOf(tx, pkg)
+        if (!on) throw new AppError(`${pkg.code} was not issued on a requisition, so it cannot come back against one.`, 400, 'NO_REQUISITION')
+        const fr = await returnFromFloor(
+          tx,
+          on.mrId,
+          { reason: data.reason || `End-bit of ${pkg.code}, on its own sticker`, lines: [{ lineId: on.lineId, qty: data.qty, warehouseId: data.warehouseId }] },
+          req.user!.id,
+        )
+        const back = await endBitBack(
+          tx,
+          pkg,
+          { qty: data.qty, warehouseId: data.warehouseId, rack: normaliseRack(data.rack), floorReturn: { id: fr.returnId, returnNumber: fr.returnNumber }, scanned: data.scanned },
+          req.user!.id,
+        )
+        return { mrId: on.mrId, returnNumber: fr.returnNumber, handoverId: back.handover.id, message: `${fr.returnNumber}: ${back.message}` }
+      }),
+    { timeout: 60_000, maxWait: 20_000 },
+  )
+  if (!result.repeat) {
+    await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'StockPackage', entityId: req.params.id, after: { returnedOn: result.result.returnNumber, qty: data.qty, warehouseId: data.warehouseId } })
+    await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'MaterialRequisition', entityId: result.result.mrId, after: { floorReturn: result.result.returnNumber, endBitOf: req.params.id } })
+  }
+  res.json({ success: true, message: result.result.message, data: await detail(req.params.id), repeat: result.repeat })
+})
+
+/** POST /:id/declare-waste — an end-bit declared waste (R15): above the threshold, by an approver. */
+router.post('/:id/declare-waste', allowedOnAnyOf(['inventory.stickers', 'production.floor'], 'edit', 'declare a roll waste'), async (req: AuthRequest, res) => {
+  const data = wasteSchema.parse(req.body)
+  const result = await prisma.$transaction(
+    (tx) =>
+      onceFor(tx, data.requestId, 'PACKAGE_WASTE', req.user!.id, async () => {
+        const r = await declareWaste(tx, req.params.id, { lossReasonId: data.lossReasonId, notes: data.notes, mayApprove: userCan(req.user, 'inventory.stickers', 'approve') }, req.user!.id)
+        return { code: r.code, message: r.message }
+      }),
+    { timeout: 60_000, maxWait: 20_000 },
+  )
+  if (!result.repeat) await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'StockPackage', entityId: req.params.id, after: { declaredWaste: true, lossReasonId: data.lossReasonId } })
+  res.json({ success: true, message: result.result.message, data: await detail(req.params.id), repeat: result.repeat })
 })
 
 /**

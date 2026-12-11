@@ -1,4 +1,4 @@
-import { Prisma, type PackType, type PackageMoveType, type StockOwnership } from '@prisma/client'
+import { Prisma, type HolderKind, type PackType, type PackageMoveType, type StockOwnership } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { userCan, type AuthRequest } from '../middleware/auth'
 import { balanceOf, lockedBalanceOf } from './stock.service'
@@ -508,6 +508,13 @@ export async function recordPackageMove(
     /** FIFO: the older package this one went before, and the store manager's reason. */
     fifoSkippedId?: string | null
     fifoReason?: string | null
+    /** Who held it when this happened (docs/16 R33): where a difference was found. */
+    holderKind?: HolderKind | null
+    holderId?: string | null
+    /** Why it was lost, damaged or short (R6, R33). */
+    lossReasonId?: string | null
+    /** False: an issue whose metres went on as a new sticker, which carries the link itself. */
+    link?: boolean
   },
 ) {
   const move = await tx.stockPackageMove.create({
@@ -526,11 +533,14 @@ export async function recordPackageMove(
       fifoReason: m.fifoReason ?? null,
       notes: m.notes ?? null,
       createdById: m.userId ?? null,
+      holderKind: m.holderKind ?? null,
+      holderId: m.holderId ?? null,
+      lossReasonId: m.lossReasonId ?? null,
     },
   })
   // Where it went (docs/16 §3.3): stock taken out of a sticker on a document
   // is that document's, so the sticker's story carries on past the issue.
-  if (m.type === 'ISSUED' && m.referenceNumber) {
+  if (m.type === 'ISSUED' && m.referenceNumber && m.link !== false) {
     const pkg = await tx.stockPackage.findUnique({ where: { id: m.packageId }, select: { code: true, item: { select: { uom: { select: { symbol: true } } } } } })
     if (pkg) {
       await writeLinks(tx, [
@@ -677,7 +687,7 @@ export async function createPackages(
   return created
 }
 
-type Splittable = {
+export type Splittable = {
   id: string
   code: string
   qty: Prisma.Decimal | number

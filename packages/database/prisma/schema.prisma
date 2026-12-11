@@ -4940,6 +4940,9 @@ model CuttingOrder {
   /// The rolls laid are recorded roll by roll (docs/16 R8–R14). False for every
   /// lay made before, whose fabric figures stay typed (R18).
   rollsRecorded  Boolean            @default(false)
+  /// Pieces cut but rejected at the lay, by size ({ sizeId: pieces }): not in
+  /// any bundle and not counted as cut for the order (docs/16 R12).
+  rejectedBreakup Json?
 
   bundles   ProductionBundle[]
   wipEvents WipEvent[]         @relation("CuttingEvents")
