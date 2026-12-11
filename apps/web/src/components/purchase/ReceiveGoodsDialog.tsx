@@ -56,7 +56,7 @@ import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
 import { StepInput } from '@/components/ui/StepInput'
 import { parseSizes } from '@/components/packages/packageTypes'
-import { LotLineCard, MAX_PACKS, emptyRoll, splitEvenly as splitLot, type LotRoll } from '@/components/inventory/CustomerLotConfig'
+import { LotLineCard, MAX_PACKS, emptyRoll, type LotRoll } from '@/components/inventory/CustomerLotConfig'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import {
   defaultStoreFor,
@@ -178,8 +178,6 @@ interface Alloc {
    * (its Unique Key). As many as "Packed as" says.
    */
   rows?: LotRoll[]
-  /** A row's size was typed by hand: the rows stop following what was received. */
-  handTyped?: boolean
   /** Typed in the item's own unit (a loose delivery), not the pack it was ordered in. */
   loose?: boolean
 }
@@ -234,32 +232,19 @@ const inPacks = (line: OrderLine, pcs: number) =>
 
 /**
  * A row's packages as the Lot Configuration shows them: as many as "Packed
- * as", splitting what was received evenly until a size is typed by hand.
- * Pieces and cartons split whole: 10 in 3 packages is 3, 3 and 4.
+ * as". A new row starts empty; nothing is shared out by itself (owner, 11 Dec
+ * 2026): the store keeper types each quantity, or presses "Split received
+ * evenly", and the rows must add up to what arrived before it saves.
  */
-function rowsOf(a: Alloc, places = 3): LotRoll[] {
+function rowsOf(a: Alloc): LotRoll[] {
   const n = Math.min(Math.max(0, Math.floor(num(a.packs))), MAX_PACKS)
   if (!n) return []
   const kept = a.rows ?? []
-  const rows = kept.length >= n ? kept.slice(0, n) : [...kept, ...Array.from({ length: n - kept.length }, () => emptyRoll())]
-  if (a.handTyped) return rows
-  return evenRows(rows, num(a.received), places)
+  return kept.length >= n ? kept.slice(0, n) : [...kept, ...Array.from({ length: n - kept.length }, () => emptyRoll())]
 }
 
-/**
- * What arrived shared evenly over the rows, the way the card's own "Split
- * received evenly" shares it (one rule, so pressing it changes nothing): a
- * roll already used keeps its size and the others share the rest.
- */
-function evenRows(rows: LotRoll[], received: number, places: number): LotRoll[] {
-  const lockedTotal = round3(rows.filter((r) => r.locked).reduce((t, r) => t + num(r.meters), 0))
-  const each = splitLot(received - lockedTotal, rows.filter((r) => !r.locked).length, places)
-  let j = 0
-  return rows.map((r) => (r.locked ? r : { ...r, meters: each[j++] ?? '' }))
-}
-
-function packQtysOf(a: Alloc, places = 3): number[] {
-  return rowsOf(a, places).map((r) => round3(num(r.meters)))
+function packQtysOf(a: Alloc): number[] {
+  return rowsOf(a).map((r) => round3(num(r.meters)))
 }
 
 /** A roll's key as the server will give it: the material lot with the roll's number before the year (lib/lotNumber). */
@@ -1536,8 +1521,6 @@ export function ReceiveGoodsDialog({
             packUnit: l.packUnit ?? '',
             packs: packQtys.length ? String(packQtys.length) : '',
             rows,
-            // Saved sizes stand as they are: they do not re-split.
-            handTyped: true,
           })
         }
         // A line this receipt never touched still gets a row — empty, same
@@ -1814,7 +1797,7 @@ export function ReceiveGoodsDialog({
         if (!(num(alloc.received) > 0)) return
         const typed = typedIn(line, alloc)
         const places = qtyRules.places(typed)
-        const rows = rowsOf(alloc, places)
+        const rows = rowsOf(alloc)
         const firstNo = 1 + (before.get(line.item.id) ?? 0)
         before.set(line.item.id, firstNo - 1 + rows.length)
         const lot = alloc.lot || lotPreview[alloc.key] || null
@@ -1965,11 +1948,11 @@ export function ReceiveGoodsDialog({
     // The Lot Configuration's rows have to be filled and add up to what arrived.
     const offPacks = rows.find(({ line, alloc }) => {
       if (line.pack?.tracked === false) return false
-      const qtys = packQtysOf(alloc, qtyRules.places(typedIn(line, alloc)))
+      const qtys = packQtysOf(alloc)
       return qtys.length > 0 && (qtys.some((q) => !(q > 0)) || Math.abs(round3(qtys.reduce((sum, q) => sum + q, 0)) - num(alloc.received)) > 0.0005)
     })
     if (offPacks) {
-      const qtys = packQtysOf(offPacks.alloc, qtyRules.places(typedIn(offPacks.line, offPacks.alloc)))
+      const qtys = packQtysOf(offPacks.alloc)
       const empty = qtys.findIndex((q) => !(q > 0))
       document.querySelector(`[data-lotcard="${offPacks.alloc.key}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
       return setError(
@@ -2023,7 +2006,7 @@ export function ReceiveGoodsDialog({
       lines: rows.map(({ line, alloc }) => {
         // How it came packed: a sticker for each package, made on saving.
         // Its packages: the Lot Configuration's rows, each a roll whose number a correction keeps (services/purchaseRolls).
-        const lotRows = line.pack?.tracked === false ? [] : rowsOf(alloc, qtyRules.places(typedIn(line, alloc)))
+        const lotRows = line.pack?.tracked === false ? [] : rowsOf(alloc)
         const packQtys = lotRows.map((r) => round3(num(r.meters)))
         const packNotes = lotRows.map((r) => (r.note ?? '').trim())
         const rolls = lotRows.map((r) => ({
@@ -2939,15 +2922,8 @@ export function ReceiveGoodsDialog({
                         lot={{ packUomId: '', lotNumber: c.lot ?? '', rolls: c.rows }}
                         onChange={(patch) => {
                           const next = patch.rolls ?? c.rows
-                          /*
-                           * Sizes that are still the even split keep following what
-                           * arrived; a correction's saved sizes never do. Rows past
-                           * the count are kept, so a count raised again finds them.
-                           */
-                          const even = evenRows(next, num(c.alloc.received), c.places)
-                          const saved = c.rows.some((r) => r.rollNo)
-                          const handTyped = saved || next.some((r, i) => r.meters !== even[i].meters)
-                          setAlloc(c.lineId, c.alloc.key, { rows: [...next, ...(c.alloc.rows ?? []).slice(next.length)], handTyped })
+                          // Rows past the count are kept, so a count raised again finds them.
+                          setAlloc(c.lineId, c.alloc.key, { rows: [...next, ...(c.alloc.rows ?? []).slice(next.length)] })
                         }}
                         columns={ROLL_COLUMNS}
                         keyOf={c.keyOf}
@@ -2990,7 +2966,7 @@ export function ReceiveGoodsDialog({
                                 meters: String(x.qty),
                                 note: x.note || c.rows[i]?.note || '',
                               }))
-                              setAlloc(c.lineId, c.alloc.key, { packs: String(rows.length), rows, handTyped: true })
+                              setAlloc(c.lineId, c.alloc.key, { packs: String(rows.length), rows })
                               setPasteFor(null)
                               setPasted('')
                             }}
