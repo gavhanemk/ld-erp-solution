@@ -20,10 +20,12 @@ import {
   sampleActionSchema,
   sampleAttachmentListSchema,
   sampleItemSearchSchema,
+  sampleMaterialBatchSchema,
   sampleUploadUrlSchema,
 } from '../schemas/sampling.schemas'
 import {
   SAMPLE_FILE_FOLDER,
+  actOnMaterials,
   actOnSample,
   attachmentLock,
   createSample,
@@ -801,6 +803,22 @@ router.get('/:id', async (req: AuthRequest, res) =>
     ),
   })
 )
+// Several material lines in one save, all or nothing: the round's issue, or what was used.
+router.post('/:id/materials', async (req: AuthRequest, res) => {
+  const cmd = sampleMaterialBatchSchema.parse(req.body)
+  const row = await prisma.$transaction(
+    (tx) => actOnMaterials(tx, req.params.id, cmd, req.user!),
+    T
+  )
+  await writeAuditLog(req, {
+    module: 'sampling',
+    action: 'UPDATE',
+    entityType: 'SampleRequest',
+    entityId: row.id,
+    after: { version: row.version, action: 'MATERIAL', roundId: cmd.roundId, lines: cmd.lines.length },
+  })
+  res.json({ success: true, data: visible(row, req) })
+})
 router.post('/:id/actions', async (req: AuthRequest, res) => {
   const cmd = sampleActionSchema.parse(req.body)
   const after: SampleAfterCommit = { removeObjects: [] }

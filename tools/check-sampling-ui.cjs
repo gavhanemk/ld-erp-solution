@@ -100,7 +100,7 @@ round.materials = [
 ]
 check('released sample opens material preparation before making', () => {
   assert.equal(sampleFlow(request).section, 'Materials')
-  assert.match(makingBlocker(round), /Issue all planned materials/)
+  assert.equal(makingBlocker(round), 'Issue the materials, or mark what is not needed, before making starts.')
 })
 round.materials[0].issuedQty = '5'
 check('issued material unlocks the first making step', () => {
@@ -1690,7 +1690,7 @@ check('a step done with pieces still to hand on says so; a line is not waived on
   assert.equal(flow.materialActions(started, short).kinds[0], 'ISSUE')
 })
 check(
-  'material still to issue says how many lines and that the first issue names the store',
+  'material still to issue says how many lines, in few words',
   () => {
     const set = releasedSet()
     // Bought and received in full (phase 3), so what is left is issuing it.
@@ -1705,12 +1705,9 @@ check(
     })
     const f = sampleFlow({ ...v2Request(sample()), rounds: [set] })
     assert.equal(f.section, 'Materials')
-    assert.match(f.description, /1 of 2 material lines is not fully issued yet\./)
-    assert.match(f.description, /Pick the store at each line’s first issue\./)
-    set.materials[0].warehouseId = 'w1'
-    assert.doesNotMatch(
-      sampleFlow({ ...v2Request(sample()), rounds: [set] }).description,
-      /Pick the store/
+    assert.equal(
+      f.description,
+      'Issue the materials, or mark what is not needed, before making starts. 1 of 2 lines still to issue.'
     )
   }
 )
@@ -2335,7 +2332,7 @@ check('a waived line holds nothing back, and is offered to waive only before mak
   // The making gate passes a waived line by.
   const released = { ...r, materials: [{ ...short, waivedAt: '2026-11-17' }] }
   assert.equal(makingBlocker(released), '')
-  assert.match(makingBlocker({ ...r, materials: [short] }), /waive what is not needed/)
+  assert.match(makingBlocker({ ...r, materials: [short] }), /mark what is not needed/)
 })
 check('leftovers are closed out once the buyer has decided or the request is cancelled', () => {
   const pool = {
@@ -2757,6 +2754,92 @@ check('a tab says in a word where the round is, and waits for release while it i
   assert.equal(flow.groupEntry(making, made), 'Quality')
   assert.equal(flow.groupEntry(buyer, made), 'Buyer review')
   assert.equal(flow.groupEntry(request, made), 'Brief')
+})
+// Materials in one go (12 Dec 2026): every line issued, or every line's use recorded, in one save.
+const bulkLine = (over = {}) => ({
+  id: 'b',
+  component: 'Body',
+  source: 'PURCHASE',
+  itemId: 'fab',
+  item: { name: 'Poplin', uom: { symbol: 'm' } },
+  plannedQty: '5',
+  issuedQty: '0',
+  usedQty: '0',
+  wasteQty: '0',
+  returnedQty: '0',
+  warehouseId: null,
+  ...over,
+})
+const bulkOpen = { state: 'RELEASED', stages: [{ completedAt: null }], handover: null }
+check('Issue all: every line that can be issued, with its store and what it still needs', () => {
+  const body = bulkLine()
+  // The same fabric from the same sample store: it gets what the body leaves.
+  const lining = bulkLine({ id: 'l', component: 'Lining', plannedQty: '2' })
+  const label = bulkLine({ id: 'lb', component: 'Label', source: 'BUYER_SUPPLIED', itemId: 'lbl', plannedQty: '2' })
+  const facing = bulkLine({ id: 'f', component: 'Facing', source: 'STORE', itemId: 'pop', plannedQty: '3' })
+  // Issued in full: not offered. Part issued: its own store, nothing to pick.
+  const done = bulkLine({ id: 'd', component: 'Thread', itemId: 'thr', plannedQty: '1', issuedQty: '1', warehouseId: 'ss' })
+  const part = bulkLine({ id: 'p', component: 'Pocket', itemId: 'pkt', plannedQty: '2', issuedQty: '1', warehouseId: 'ss2' })
+  const round = { ...bulkOpen, materials: [body, lining, label, facing, done, part] }
+  const request = {
+    pool: {
+      stores: [
+        { itemId: 'fab', warehouseId: 'ss', available: 6 },
+        { itemId: 'pkt', warehouseId: 'ss2', available: 4 },
+      ],
+      buyerStores: [{ itemId: 'lbl', warehouseId: 'ss', available: 5 }],
+    },
+  }
+  const stores = [{ id: 'ss' }, { id: 'ss2' }]
+  const free = { pop: [{ id: 'main', free: 1.5 }, { id: 'main2', free: 10 }] }
+  const rows = flow.issueAllRows(request, round, stores, free)
+  assert.deepEqual(
+    rows.map((r) => [r.line.id, r.storeId, r.qty, r.pickStore, r.remaining]),
+    [
+      ['b', 'ss', '5', true, 5],
+      ['l', 'ss', '1', true, 2],
+      ['lb', 'ss', '2', true, 2],
+      // From our store: the main store with the most of it free.
+      ['f', 'main2', '3', true, 3],
+      ['p', 'ss2', '1', false, 1],
+    ]
+  )
+  // What a store has for a line, when the store is changed in its row.
+  assert.equal(flow.issueRoom(request, facing, 'main', free), 1.5)
+  assert.equal(flow.issueRoom(request, body, 'ss2', free), 0)
+  // Nothing in any store yet: no quantity filled in, and the store still offered.
+  const none = flow.issueAllRows({ pool: { stores: [], buyerStores: [] } }, { ...bulkOpen, materials: [body] }, stores, {})
+  assert.deepEqual(none.map((r) => [r.storeId, r.qty]), [['', '']])
+})
+check('Issue all: what is saved, and what stops the save', () => {
+  const body = bulkLine()
+  const part = bulkLine({ id: 'p', component: 'Pocket', warehouseId: 'ss2', issuedQty: '1' })
+  const row = (line, over) => ({ line, storeId: 'ss', pickStore: true, qty: '2', max: 6, remaining: 5, ...over })
+  assert.deepEqual(flow.issueBatch([row(body), row(part, { storeId: 'ss2', pickStore: false, qty: '1' }), row(body, { qty: '' })]), {
+    lines: [
+      { materialId: 'b', kind: 'ISSUE', qty: 2, warehouseId: 'ss' },
+      { materialId: 'p', kind: 'ISSUE', qty: 1 },
+    ],
+    problem: '',
+  })
+  assert.equal(flow.issueBatch([row(body, { storeId: '' })]).problem, 'Body: pick the store.')
+  assert.equal(flow.issueBatch([row(body, { qty: '7' })]).problem, 'Body: no more than 6 m in that store.')
+  assert.equal(flow.issueBatch([row(body, { qty: '' })]).problem, 'Fill in what to issue.')
+})
+check('Record use: every line holding material, all of it used unless typed otherwise', () => {
+  const held = bulkLine({ issuedQty: '5', usedQty: '1' })
+  const empty = bulkLine({ id: 'n', component: 'Lining' })
+  const rows = flow.usageRows({ ...bulkOpen, materials: [held, empty] })
+  assert.deepEqual(rows.map((r) => [r.line.id, r.held, r.used, r.waste]), [['b', 4, '4', '']])
+  assert.deepEqual(flow.usageBatch([{ line: held, held: 4, used: '3.5', waste: '0.5' }]), {
+    lines: [
+      { materialId: 'b', kind: 'USE', qty: 3.5 },
+      { materialId: 'b', kind: 'WASTE', qty: 0.5 },
+    ],
+    problem: '',
+  })
+  assert.equal(flow.usageBatch([{ line: held, held: 4, used: '4', waste: '1' }]).problem, 'Body: no more than the 4 m it holds.')
+  assert.equal(flow.usageBatch([{ line: held, held: 4, used: '', waste: '' }]).problem, 'Fill in what was used.')
 })
 // The sampling lists, kept between samples (11 Dec 2026): read once while fresh, shown at once after.
 ;(async () => {

@@ -67,6 +67,7 @@ import {
   sampleActionSchema,
   sampleSpecificationSchema,
   sampleMaterialSchema,
+  sampleMaterialBatchSchema,
   sampleWaiveSchema,
   sampleCloseOutSchema,
   sampleDraftSchema,
@@ -2050,6 +2051,45 @@ export async function actOnSample(
   after.eventRoundId = eventRoundId ?? null
   await event(tx, id, request.version, cmd.action, actor, { roundId: eventRoundId, data: detail })
   return sampleDetail(tx, id, { pool: true })
+}
+const BATCH_REASON = {
+  ISSUE: 'Issued for the sample',
+  RETURN: 'Returned to the store',
+  USE: 'Used in the sample',
+  WASTE: 'Wasted in making',
+} as const
+/**
+ * Several material lines saved together, in the caller's transaction so it is
+ * all or nothing. Each line goes through MATERIAL as if saved on its own, so
+ * the rules are the same; a line refused names itself.
+ */
+export async function actOnMaterials(
+  tx: Tx,
+  id: string,
+  cmd: z.infer<typeof sampleMaterialBatchSchema>,
+  actor: Actor
+) {
+  const named = await tx.sampleMaterial.findMany({
+    where: { id: { in: cmd.lines.map((l) => l.materialId) } },
+    select: { id: true, component: true, item: { select: { name: true } } },
+  })
+  const label = (materialId: string) => {
+    const m = named.find((x) => x.id === materialId)
+    return m?.component || m?.item?.name || 'A line'
+  }
+  let version = cmd.version
+  let row: Awaited<ReturnType<typeof actOnSample>> | undefined
+  for (const l of cmd.lines) {
+    const data = { ...l, reason: cmd.note || BATCH_REASON[l.kind] }
+    try {
+      row = await actOnSample(tx, id, { version, roundId: cmd.roundId, action: 'MATERIAL', data }, actor)
+    } catch (e) {
+      if (!(e instanceof AppError) || e.code === 'STALE_SAMPLE') throw e
+      throw new AppError(`${label(l.materialId)}: ${e.message}`, e.statusCode, e.code, e.data)
+    }
+    version = row.version
+  }
+  return row!
 }
 
 export async function sampleLookups(tx: Tx) {

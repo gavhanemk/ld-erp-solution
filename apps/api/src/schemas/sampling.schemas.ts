@@ -248,6 +248,17 @@ export const sampleMaterialSchema = z.object({
   // keeps it, and every later issue and return goes through it.
   warehouseId: id.optional(),
 })
+/** Several material lines saved together, all or nothing: the round's issue, or what was used. */
+export const sampleMaterialBatchSchema = z.object({
+  version: z.number().int().min(0),
+  roundId: id,
+  lines: z
+    .array(sampleMaterialSchema.omit({ reason: true }))
+    .min(1, 'Fill in at least one line')
+    .max(200),
+  // One note for every line; each kind has its own when none is typed.
+  note: z.string().trim().max(500).optional(),
+})
 /** A line not needed after all, or needed again (undo). */
 export const sampleWaiveSchema = z
   .object({

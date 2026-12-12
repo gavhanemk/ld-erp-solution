@@ -272,7 +272,7 @@ const shortLines = (round: Pick<SampleRound, 'materials'>) => round.materials.fi
 export function makingBlocker(round: Pick<SampleRound, 'state' | 'stages' | 'materials'>) {
   if (round.state === 'DRAFT') return 'Release the specification before making starts.'
   if (!round.stages[0]?.completedAt && shortLines(round).length)
-    return 'Issue all planned materials, or waive what is not needed, before the first step is made. Material given back cannot be counted.'
+    return 'Issue the materials, or mark what is not needed, before making starts.'
   return ''
 }
 
@@ -482,10 +482,8 @@ export function sampleFlow(
         ? [
             blocker,
             short.every((m) => +m.issuedQty < +m.plannedQty)
-              ? `${short.length} of ${plural(round.materials.length, 'material line')} ${short.length === 1 ? 'is' : 'are'} not fully issued yet.`
-              : `${short.length} of ${plural(round.materials.length, 'material line')} ${short.length === 1 ? 'is' : 'are'} short of the plan: issue again what was given back.`,
-            // Each line's store is named at its first issue (STORE_REQUIRED).
-            short.some((m) => !m.warehouseId) ? 'Pick the store at each line’s first issue.' : '',
+              ? `${short.length} of ${plural(round.materials.length, 'line')} still to issue.`
+              : `${short.length} of ${plural(round.materials.length, 'line')} short of the plan: issue again what was given back.`,
           ]
             .filter(Boolean)
             .join(' ')
@@ -1237,6 +1235,138 @@ export function issueCap(
     request.pool?.stores.find((s) => s.itemId === m.itemId && s.warehouseId === warehouseId)
       ?.available ?? 0
   )
+}
+
+// ── Materials in one go (12 Dec 2026) ─────────────────────────────────────────
+
+/** What a main store has free of each item, per store, for lines from our store. */
+export type MainFree = Record<string, Array<{ id: string; free: number }>>
+/** A row of the Issue all window: one line, the store it is issued from and how much. */
+export type IssueRow = {
+  line: SampleMaterial
+  storeId: string
+  /** The line has nothing out yet, so its store is picked here. */
+  pickStore: boolean
+  qty: string
+  /** What that store has for the line. */
+  max: number
+  remaining: number
+}
+/** A row of the Record use window: one line holding material. */
+export type UseRow = { line: SampleMaterial; held: number; used: string; waste: string }
+/** Batch lines for POST /sampling/:id/materials, or why they cannot be saved yet. */
+type MaterialBatch = {
+  lines: Array<{ materialId: string; kind: MaterialKind; qty: number; warehouseId?: string }>
+  problem: string
+}
+/** A line as a refusal names it: its part, else its material (actOnMaterials). */
+const partOf = (m: SampleMaterial) => m.component || m.item?.name || 'A line'
+const unitOf = (m: SampleMaterial) => m.item?.uom?.symbol ?? ''
+/** What a store has for a line: issueCap, and for a line from our store what is free there too. */
+export function issueRoom(
+  request: Pick<SampleRequest, 'pool'>,
+  m: SampleMaterial,
+  storeId: string,
+  free: MainFree
+) {
+  const cap = issueCap(request, m, storeId)
+  if (m.source !== 'STORE') return cap
+  return round3(Math.min(cap, free[m.itemId ?? '']?.find((s) => s.id === storeId)?.free ?? 0))
+}
+/**
+ * Every line that can be issued now, each with its store and as much of what
+ * it still needs as that store has. A store is picked as the single issue
+ * window picks it; lines of one material from one store share what it has.
+ */
+export function issueAllRows(
+  request: Pick<SampleRequest, 'pool'>,
+  round: Pick<SampleRound, 'state' | 'stages' | 'handover' | 'materials'> &
+    Partial<Pick<SampleRound, 'works' | 'jobWorks'>>,
+  sampleStores: Array<{ id: string }>,
+  free: MainFree
+): IssueRow[] {
+  const taken: Record<string, number> = {}
+  const rows: IssueRow[] = []
+  for (const m of round.materials) {
+    const allowed = materialActions(round, m)
+    if (!allowed.kinds.includes('ISSUE')) continue
+    let storeId = m.warehouseId ?? ''
+    if (allowed.needsStore) {
+      if (m.source === 'STORE') {
+        const mains = [...(free[m.itemId ?? ''] ?? [])].sort((a, b) => b.free - a.free)
+        storeId = m.warehouseId ?? mains[0]?.id ?? ''
+      } else
+        storeId =
+          (m.warehouseId && sampleStores.some((w) => w.id === m.warehouseId) && issueCap(request, m, m.warehouseId) > 0
+            ? m.warehouseId
+            : undefined) ??
+          sampleStores.find((w) => issueCap(request, m, w.id) > 0)?.id ??
+          sampleStores.find((w) => round.materials.some((x) => x.warehouseId === w.id))?.id ??
+          (sampleStores.length === 1 ? sampleStores[0].id : '')
+    }
+    const max = storeId ? issueRoom(request, m, storeId, free) : 0
+    const key = `${m.source}|${m.itemId}|${storeId}`
+    const qty = round3(Math.max(0, Math.min(allowed.remaining, max - (taken[key] ?? 0))))
+    taken[key] = round3((taken[key] ?? 0) + qty)
+    rows.push({
+      line: m,
+      storeId,
+      pickStore: allowed.needsStore,
+      qty: qty > 0 ? String(qty) : '',
+      max,
+      remaining: allowed.remaining,
+    })
+  }
+  return rows
+}
+/** The Issue all rows as batch lines: blank rows are left out. */
+export function issueBatch(rows: IssueRow[]): MaterialBatch {
+  const lines: MaterialBatch['lines'] = []
+  for (const r of rows) {
+    const qty = Number(r.qty)
+    if (!(qty > 0)) continue
+    if (r.pickStore && !r.storeId) return { lines: [], problem: `${partOf(r.line)}: pick the store.` }
+    if (qty > r.max + 1e-9)
+      return {
+        lines: [],
+        problem: `${partOf(r.line)}: no more than ${r.max} ${unitOf(r.line)} in that store.`,
+      }
+    lines.push({
+      materialId: r.line.id,
+      kind: 'ISSUE',
+      qty,
+      ...(r.pickStore ? { warehouseId: r.storeId } : {}),
+    })
+  }
+  return lines.length ? { lines, problem: '' } : { lines, problem: 'Fill in what to issue.' }
+}
+/** Every line holding material, all of it used unless typed otherwise. */
+export function usageRows(
+  round: Pick<SampleRound, 'state' | 'stages' | 'handover' | 'materials'> &
+    Partial<Pick<SampleRound, 'works' | 'jobWorks'>>
+): UseRow[] {
+  return round.materials
+    .filter((m) => materialActions(round, m).kinds.includes('USE'))
+    .map((m) => {
+      const held = materialHeld(m)
+      return { line: m, held, used: String(held), waste: '' }
+    })
+}
+/** The Record use rows as batch lines: a use and a waste per line, nothing for a blank. */
+export function usageBatch(rows: UseRow[]): MaterialBatch {
+  const lines: MaterialBatch['lines'] = []
+  for (const r of rows) {
+    const used = Number(r.used) || 0
+    const waste = Number(r.waste) || 0
+    if (round3(used + waste) > r.held + 1e-9)
+      return {
+        lines: [],
+        problem: `${partOf(r.line)}: no more than the ${r.held} ${unitOf(r.line)} it holds.`,
+      }
+    if (used > 0) lines.push({ materialId: r.line.id, kind: 'USE', qty: used })
+    if (waste > 0) lines.push({ materialId: r.line.id, kind: 'WASTE', qty: waste })
+  }
+  return lines.length ? { lines, problem: '' } : { lines, problem: 'Fill in what was used.' }
 }
 
 // ── Sourcing (phase 3) ────────────────────────────────────────────────────────

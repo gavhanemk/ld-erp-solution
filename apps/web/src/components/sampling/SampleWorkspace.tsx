@@ -72,6 +72,7 @@ import {
 import { limitDecimals, materialCost, MATERIAL_COST_LABEL, plural, rateFigure } from './specRules'
 import { SampleRequestEditor } from './SampleRequestEditor'
 import { SampleFiles } from './SampleFiles'
+import { IssueAllWindow, UseAllWindow, type BatchLine } from './SampleMaterialBatch'
 import { SampleStyleCard } from './SampleStyleCard'
 import { SampleMaking } from './SampleMaking'
 import { SampleCosting } from './SampleCost'
@@ -150,6 +151,8 @@ export function SampleWorkspace({
   }, [message])
   // The material line whose issue, use or return window is open.
   const [recording, setRecording] = useState('')
+  // Every line at once: the issue window, or the what-was-used window.
+  const [batch, setBatch] = useState<'' | 'ISSUE' | 'USE'>('')
   // The QC, dispatch, decision or challan-cancel window that is open.
   const [review, setReview] = useState<
     | { kind: 'QC' | 'DISPATCH' | 'DECIDE' | 'DROP' }
@@ -272,6 +275,28 @@ export function SampleWorkspace({
       `${MATERIAL_KIND_LABEL[d.kind]}: ${d.qty} ${m.item?.uom?.symbol ?? ''} of ${m.item?.name ?? 'the material'} recorded. The next action is shown below.`
     )
   }
+  /** Several lines in one save, all or none: the window shows a refusal, naming the line. */
+  const recordMaterials = async (lines: BatchLine[], note: string) => {
+    setError('')
+    setMessage('')
+    setWarnings([])
+    try {
+      const res = await api.post<{ data: SampleRequest }>(`/sampling/${request.id}/materials`, {
+        version: versionRef.current,
+        roundId: round.id,
+        lines,
+        ...(note ? { note } : {}),
+      })
+      versionRef.current = res.data.version
+      setRequest(res.data)
+    } catch (e) {
+      const stale = e instanceof ApiError && e.code === 'STALE_SAMPLE'
+      throw new Error(stale ? STALE_TEXT : apiErrorMessage(e))
+    }
+    const parts = new Set(lines.map((l) => l.materialId)).size
+    setMessage(`${batch === 'ISSUE' ? 'Issued' : 'Recorded'}: ${plural(parts, 'line')}.`)
+    setBatch('')
+  }
   const held = materialHeld
   /** The request as the server has it now: after an order is raised in Purchase, say. */
   const reload = async () => {
@@ -338,6 +363,10 @@ export function SampleWorkspace({
   const storeNamed = (id: string) => lookups.warehouses.find((w) => w.id === id)?.name ?? 'The sample store'
   const waivingLine = waiving ? round.materials.find((m) => m.id === waiving) : undefined
   const recordingLine = recording ? round.materials.find((m) => m.id === recording) : undefined
+  const anyLine = (kind: MaterialKind) =>
+    canRecord && round.materials.some((m) => materialActions(round, m).kinds.includes(kind))
+  const canIssueAll = anyLine('ISSUE'),
+    canUseAll = anyLine('USE')
   const showValue = round.materials.some((m) => m.issuedValue !== undefined)
   const sizeRunName = (id: string) => lookups.sizeGroups.find((g) => g.id === id)?.name ?? id
   const sizeName = (id: string) => lookups.sizes.find((z) => z.id === id)?.code ?? 'Size no longer in use'
@@ -956,6 +985,34 @@ export function SampleWorkspace({
                     Costs are final. Reopen them in Costing to issue or record material.
                   </p>
                 )}
+                {(canIssueAll || canUseAll) && (
+                  <div className="flex flex-wrap gap-2">
+                    {canIssueAll && (
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => {
+                          setError('')
+                          setBatch('ISSUE')
+                        }}
+                      >
+                        Issue all materials
+                      </button>
+                    )}
+                    {canUseAll && (
+                      <button
+                        type="button"
+                        className={canIssueAll ? 'btn-secondary' : 'btn-primary'}
+                        onClick={() => {
+                          setError('')
+                          setBatch('USE')
+                        }}
+                      >
+                        Record what was used
+                      </button>
+                    )}
+                  </div>
+                )}
                 {round.materials.length === 0 ? (
                   <div className="glass-card flex items-start gap-3 p-5 text-sm">
                     <PackageOpen size={18} className="text-muted-foreground shrink-0" />
@@ -1554,6 +1611,18 @@ export function SampleWorkspace({
           onClose={() => setRecording('')}
           save={(d) => recordMaterial(recordingLine, d)}
         />
+      )}
+      {batch === 'ISSUE' && (
+        <IssueAllWindow
+          request={request}
+          round={round}
+          lookups={lookups}
+          onClose={() => setBatch('')}
+          save={recordMaterials}
+        />
+      )}
+      {batch === 'USE' && (
+        <UseAllWindow round={round} onClose={() => setBatch('')} save={recordMaterials} />
       )}
       {/* The purchase order form itself, opened on the ticked lines: the order is
         Purchase's document, with Purchase's own rules, and the link back to this
