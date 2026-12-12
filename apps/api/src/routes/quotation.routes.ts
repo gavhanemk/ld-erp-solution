@@ -109,19 +109,17 @@ export const quoteSchema = z
 type QuoteInput = z.infer<typeof quoteSchema>
 
 /**
- * The BOM a quotation prices from, for a style in a colour: the BOM made for
- * that colour, else the one for all colours; an approved BOM ahead of a draft
- * at each step. A draft counts because the price is often set while the BOM
- * is still being worked on, and the quotation goes out before it is approved.
- * The same order is used on the form (pickBom there), so what is shown is
- * what is saved.
+ * The BOM a quotation or order prices from, for a style in a colour: the
+ * approved BOM made for that colour, else the approved one for all colours.
+ * Only an approved BOM (12 Dec 2026, the owner): a draft's price is not yet
+ * agreed, so a sale never takes it; the draft is only named, so the rate can
+ * be typed meanwhile. The same rule is used on the forms (pickBom there).
  */
 type QuoteBom = { status: string; color: string | null; colors?: string[]; version: string; costPerPiece: unknown; sellingPrice: unknown; marginPercent: unknown }
-function pickBom<T extends QuoteBom>(boms: T[], color?: string | null): T | null {
-  const rank = (b: T) => (b.status === 'APPROVED' ? 0 : 1)
-  const sorted = [...boms].sort((a, b) => rank(a) - rank(b))
+function pickBom<T extends QuoteBom>(boms: T[], color?: string | null, status: 'APPROVED' | 'DRAFT' = 'APPROVED'): T | null {
+  const pool = boms.filter((b) => b.status === status)
   // A BOM may cover several colours (8 Dec 2026): any of them is that colour's.
-  return (color?.trim() ? sorted.find((b) => bomCovers(b, color)) : undefined) ?? sorted.find((b) => bomColourless(b)) ?? null
+  return (color?.trim() ? pool.find((b) => bomCovers(b, color)) : undefined) ?? pool.find((b) => bomColourless(b)) ?? null
 }
 
 const QUOTE_BOM = {
@@ -142,8 +140,14 @@ async function bomPrice(db: Prisma.TransactionClient | typeof prisma, itemId: st
     item?.styleId ??
     null
   if (!styleId) return null
-  const bom = pickBom(await db.bOM.findMany({ ...QUOTE_BOM, where: { ...QUOTE_BOM.where, styleId } }), color?.trim() || item?.color || null)
-  if (!bom) return null
+  const boms = await db.bOM.findMany({ ...QUOTE_BOM, where: { ...QUOTE_BOM.where, styleId } })
+  const colour = color?.trim() || item?.color || null
+  const bom = pickBom(boms, colour)
+  if (!bom) {
+    // Only a draft: named, so the form can say so, but nothing of it is used.
+    const draft = pickBom(boms, colour, 'DRAFT')
+    return draft ? { version: draft.version, status: 'DRAFT', color: draft.color, cost: null, price: null, marginPercent: null } : null
+  }
   return {
     version: bom.version,
     status: bom.status,
@@ -305,8 +309,9 @@ router.get('/styles', requirePermission(MODULE, 'view'), async (_req, res) => {
         color: b.color,
         colors: bomColoursOf(b),
         version: b.version,
-        cost: b.costPerPiece != null ? Number(b.costPerPiece) : null,
-        price: b.sellingPrice != null ? Number(b.sellingPrice) : null,
+        // A draft's figures are not agreed yet: never sent for a sale to use.
+        cost: b.status === 'APPROVED' && b.costPerPiece != null ? Number(b.costPerPiece) : null,
+        price: b.status === 'APPROVED' && b.sellingPrice != null ? Number(b.sellingPrice) : null,
       })),
     })),
   })
