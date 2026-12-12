@@ -1619,3 +1619,20 @@ Branch `feat/sticker-tracking-phase-7`, stacked on Phase 6. Optional in the prom
 |---|---|
 | `e2e/browser/offline-saves.mjs` (new), bundles from `tools/e2e-bundle-setup.ts` (ZZTEST, demo only), a contractor's phone at 360 px. With no signal: a count-in and Record work are kept, the phone lists 2 waiting, nothing reaches the server, the page fits. Meanwhile the office records 4 done on the bundle. The signal returns: one sent and one refused, said in words. The count-in is saved once, signed in, with the phone's clock from when it was counted. The work, more than is now in hand, is under "Could not save" with the server's reason until read; nothing is left waiting | 13 / 0 |
 | Type check, web | clean |
+
+
+---
+
+## 21. Shipping, phase by phase (12 Dec 2026)
+
+For the owner, who ships them one at a time, in order. Each branch is stacked on the one before. Pull requests here are squash-merged, so after each merge I rebase the next branch onto `main`, which drops the commits already merged, and run its checks again before it goes up. Each phase's migrations run on live **before** its pull request is merged (docs/05; `MIGRATION-NOTES.md`): back up, `migrate status`, `migrate deploy`, as §13.5. Nothing below is on live yet.
+
+| Phase | Branch | Migrations, in order | After it is live, a person sets up |
+|---|---|---|---|
+| 3 — contractors scan bundles | `feat/sticker-tracking-phase-3` | `20261214150000_users_email_optional`; `20261214150100_sticker_contractor_login`; `20261214150200_floor_contractor_source`; `20261214150300_wip_entry_loss_reason` | 1. Settings → Company → Default country code: `+91`. No contractor can be given a PIN before it. 2. Settings → People: a phone + PIN login for each contractor who scans. 3. The loss-reason list agreed with the owner, then entered in Masters → Loss Reasons. The first active reason for pieces makes reasons required on the floor. 4. The Job Work Out session adds its two calls for rolls coming back from a unit (§7 rule 8). Until then a roll's hand-over to a unit stays in transit. 5. Still from Phase 2: "Keep tracking after issue" on the fabric categories, and the sticker link address in Settings → Company. |
+| 4 — process fields | `feat/sticker-tracking-phase-4` | `20261214150400_sticker_process_fields` | Nothing required. Masters → Processes: add the fields each process records (washing's recipe, load no., shrinkage). A required field then has to be filled in when work is recorded there. |
+| 5 — wash lots and bundle split | `feat/sticker-tracking-phase-5` | `20261214150500_sticker_regroup_enums`; `20261214150600_sticker_wash_lots` (it also adds the `WL` number series) | Masters → Processes: tick "Bundles go through it in lots" on the washing process(es). Settings → Number series: check the WL series reads as wanted. The print settings' notes: bundle and wash-lot tags on synthetic label stock for the wash. |
+| 6 — reports | `feat/sticker-tracking-phase-6` | `20261214150700_process_normal_turnaround` | Optional: Masters → Processes → Normal turnaround (days) for each in-house process. Where blank, the days-held setting (Settings → Preferences, 7 days) decides. Job work orders need their due dates for work at a unit to be judged. |
+| 7 — saves kept on the phone | `feat/sticker-tracking-phase-7` | none | Nothing. Contractors' phones need an ordinary browser window (not private browsing) for saves to be kept with no signal. |
+
+Other branches waiting for "create PR", not part of this chain: `fix/first-page-lookups` (from `main` at `a0aa0224`, no migration; it is rebased onto `main` before it goes up).
