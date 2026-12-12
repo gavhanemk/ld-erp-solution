@@ -1008,6 +1008,8 @@ export default function SupplierPaymentsPage() {
                         <dd className="text-foreground min-w-0">
                           <PoLinks trail={b} />
                         </dd>
+                        <dt className="text-muted-foreground">Booked</dt>
+                        <dd className="text-foreground min-w-0">{formatDate(b.billDate)}</dd>
                         <dt className="text-muted-foreground">Due</dt>
                         <dd className="text-foreground min-w-0">
                           {b.dueDate ? (
@@ -1067,6 +1069,9 @@ export default function SupplierPaymentsPage() {
                       <th>Supplier</th>
                       <th>Bill</th>
                       <th className="col-full">PO</th>
+                      <th className="col-roomy" title="The date the bill was booked — the list runs latest first">
+                        Booked
+                      </th>
                       <th className="col-roomy">Due</th>
                       <th className="col-wide" style={{ textAlign: 'right' }}>
                         Bill total
@@ -1129,6 +1134,7 @@ export default function SupplierPaymentsPage() {
                             <td className="col-full whitespace-nowrap text-xs">
                               <PoLinks trail={b} />
                             </td>
+                            <td className="col-roomy whitespace-nowrap text-xs">{formatDate(b.billDate)}</td>
                             <td className="col-roomy text-xs">
                               {b.dueDate ? (
                                 formatDate(b.dueDate)
@@ -1170,7 +1176,7 @@ export default function SupplierPaymentsPage() {
                           </tr>
                           {bOpen && canExpand && (
                             <tr>
-                              <td colSpan={11} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                              <td colSpan={12} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
                                 <BillTrailPanel
                                   billNumber={b.billNumber}
                                   po={b.po}
