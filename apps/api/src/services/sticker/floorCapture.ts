@@ -17,6 +17,20 @@ export const captureFields = {
   capturedAt: z.coerce.date().nullish(),
 }
 
+/** What to select of a floor event to say who did it (spread into a select). */
+export const CONTRACTOR_SELECT = { contractor: { select: { code: true, name: true } }, contractorSource: true } as const
+
+/**
+ * Who did a floor event, as reports and screens show it (owner, 12 Dec 2026): the contractor, and
+ * whether anybody confirmed it. The step's planned contractor with nobody named reads
+ * "planned, not confirmed"; their own login or a supervisor's pick is a confirmed name.
+ */
+export function contractorLabel(e: { contractor?: { code: string; name: string } | null; contractorSource?: string | null }): string | null {
+  if (!e.contractor) return null
+  const name = `${e.contractor.code} ${e.contractor.name}`
+  return e.contractorSource === 'SIGNED_IN' || e.contractorSource === 'PICKED' ? name : `${name} (planned, not confirmed)`
+}
+
 /** Spread into a postEvent call: what the action's input said about who, how and when. */
 export function captureOf(d: { contractorId?: string | null; scanned?: boolean; capturedAt?: Date | null }) {
   return { contractorId: d.contractorId ?? undefined, scanned: d.scanned ?? false, capturedAt: d.capturedAt ?? null }

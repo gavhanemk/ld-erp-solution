@@ -5,6 +5,7 @@ import { isLastStep, nextStepAfter } from './route.service'
 import { isFloorLive } from './jobWork/floorOrders'
 import { stepFigures } from './floor.service'
 import { netSizeChanges } from './sizeChanges.service'
+import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
 
 /**
  * What the floor screens show, read off the production ledger: an order's
@@ -179,6 +180,7 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         eventDate: true,
         createdAt: true,
         personName: true,
+        ...CONTRACTOR_SELECT,
         reason: true,
         notes: true,
         reversedAt: true,
@@ -368,6 +370,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
       step: e.step?.name ?? null,
       stepId: e.stepId,
       person: e.personName,
+      // Who did it, and "planned, not confirmed" when nobody named them (docs/16 R23).
+      contractor: contractorLabel(e),
       by: e.createdBy.name,
       vendor: e.vendor?.name ?? null,
       document: e.transfer?.transferNumber ?? e.jobWorkOrder?.orderNumber ?? e.cuttingOrder?.cutOrderNumber ?? e.fgReceipt?.fgrNumber ?? null,

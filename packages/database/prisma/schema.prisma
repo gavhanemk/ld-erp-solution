@@ -5526,6 +5526,16 @@ enum WipBucket {
   PACKED_B
 }
 
+/// How a floor event's contractor was set (docs/16 R23).
+enum ContractorSource {
+  /// The contractor's own login recorded it.
+  SIGNED_IN
+  /// A supervisor picked the contractor (R37).
+  PICKED
+  /// Nobody was named: the step's planned contractor. Not confirmed by anybody.
+  PLANNED
+}
+
 enum WipEventType {
   CUT
   DISPATCH
@@ -5782,6 +5792,10 @@ model WipEvent {
   /// Who did the work: the signed-in contractor, or the one picked; by default the step's contractor (docs/16 R23).
   contractorId   String?
   contractor     Contractor?           @relation("WipEventContractor", fields: [contractorId], references: [id], onDelete: Restrict)
+  /// How the contractor came to be named (docs/16 R23, owner 12 Dec 2026): their own login,
+  /// picked by a supervisor, or the step's planned contractor with nobody named. Reports show
+  /// PLANNED as "planned, not confirmed". Empty when no contractor is named.
+  contractorSource ContractorSource?
   /// The bundle was scanned, not picked or typed.
   scanned        Boolean               @default(false)
   /// The phone's clock when it was recorded; createdAt is the server's.

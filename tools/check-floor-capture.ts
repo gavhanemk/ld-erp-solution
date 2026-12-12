@@ -17,6 +17,8 @@ import { createMo, createMoSchema, releaseMo } from '../apps/api/src/routes/prod
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.service'
 import { dispatch, dispatchSchema, receive, receiveSchema } from '../apps/api/src/services/floor.service'
+import { contractorLabel } from '../apps/api/src/services/sticker/floorCapture'
+import { runAs } from '../apps/api/src/lib/requestContext'
 
 let pass = 0, fail = 0
 const check = (name: string, ok: boolean, extra?: unknown) => {
@@ -64,7 +66,7 @@ async function main() {
         const fg = await tx.item.create({
           data: { code: `ZZ-FGC-${stamp}`, name: 'Capture test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate.categoryId, uomId: fgTemplate.uomId, styleId: style.id, color, standardRate: 250, hsnCode: fgTemplate.hsnCode ?? '6205', taxRateId: fgTemplate.taxRateId },
         })
-        const { header, lines } = await prepareOrder(tx, createSalesOrderSchema.parse({ customerId: cust.id, brandId, lines: [{ itemId: fg.id, color, totalQty: 20, unitPrice: 300, sizes: [{ sizeId: S.id, qty: 20 }] }] }))
+        const { header, lines } = await prepareOrder(tx, createSalesOrderSchema.parse({ customerId: cust.id, brandId, lines: [{ itemId: fg.id, color, totalQty: 30, unitPrice: 300, sizes: [{ sizeId: S.id, qty: 30 }] }] }))
         const so = await tx.salesOrder.create({ data: { ...header, soNumber: `ZZ-SOC-${stamp}`, status: 'CONFIRMED', createdById: user.id, lines: { create: lines } }, include: { lines: true } })
         const routing = await tx.routing.create({
           data: {
@@ -79,7 +81,7 @@ async function main() {
             },
           },
         })
-        const draft = await createMo(tx, createMoSchema.parse({ soId: so.id, lines: [{ soLineId: so.lines[0].id, sizes: [{ sizeId: S.id, qty: 20 }] }] }), user.id)
+        const draft = await createMo(tx, createMoSchema.parse({ soId: so.id, lines: [{ soLineId: so.lines[0].id, sizes: [{ sizeId: S.id, qty: 30 }] }] }), user.id)
         await applyRouting(tx, draft.id, routing.id)
         const mo = await releaseMo(tx, draft.id)
         const steps = await tx.mOStep.findMany({ where: { moId: mo.id }, orderBy: { sequence: 'asc' } })
@@ -91,7 +93,7 @@ async function main() {
         // A cut with nobody named: the cutting step's contractor (R23's default).
         const cut1 = await createCutting(tx, mo.id, cuttingSchema.parse({ fabricItemId: fabric.id, fabricUsed: 5, sizes: [{ sizeId: S.id, qty: 10 }], bundleSize: 10 }), user.id)
         const e1 = await tx.wipEvent.findFirstOrThrow({ where: { cuttingOrderId: cut1.id, type: 'CUT' } })
-        check("a cut with nobody named records the cutting step's contractor, and who saved it", e1.contractorId === conCut.id && e1.createdById === user.id && e1.scanned === false && e1.capturedAt === null, e1)
+        check("a cut with nobody named records the cutting step's contractor, and who saved it", e1.contractorId === conCut.id && e1.contractorSource === 'PLANNED' && e1.createdById === user.id && e1.scanned === false && e1.capturedAt === null, e1)
         // A cut with a contractor picked, scanned, with the phone's clock.
         const phoneTime = new Date(Date.now() - 90_000)
         const cut2 = await createCutting(
@@ -101,18 +103,29 @@ async function main() {
           user.id,
         )
         const e2 = await tx.wipEvent.findFirstOrThrow({ where: { cuttingOrderId: cut2.id, type: 'CUT' } })
-        check('a cut with a contractor picked records that one, scanned, with the phone’s clock (R37)', e2.contractorId === conPick.id && e2.scanned && e2.capturedAt?.getTime() === phoneTime.getTime() && e2.createdById === user.id, e2)
+        check('a cut with a contractor picked records that one, scanned, with the phone’s clock (R37)', e2.contractorId === conPick.id && e2.contractorSource === 'PICKED' && e2.scanned && e2.capturedAt?.getTime() === phoneTime.getTime() && e2.createdById === user.id, e2)
 
         // A send with a contractor picked; the count-in at stitching with nobody named.
         const bundle = await tx.productionBundle.findFirstOrThrow({ where: { cuttingOrderId: cut1.id } })
         const sent = await dispatch(tx, mo.id, dispatchSchema.parse({ fromStepId: steps[0].id, toStepId: steps[1].id, lines: [{ bundleId: bundle.id, qty: bundle.qty }], contractorId: conPick.id, scanned: true }), user.id)
         const transferId = (sent as { id?: string }).id ?? (await tx.processTransfer.findFirstOrThrow({ where: { moId: mo.id }, orderBy: { createdAt: 'desc' } })).id
         const e3 = await tx.wipEvent.findFirstOrThrow({ where: { transferId, type: 'DISPATCH' } })
-        check('a send records the contractor picked, scanned', e3.contractorId === conPick.id && e3.scanned, e3)
+        check('a send records the contractor picked, scanned', e3.contractorId === conPick.id && e3.contractorSource === 'PICKED' && e3.scanned, e3)
         const line = await tx.processTransferLine.findFirstOrThrow({ where: { transferId } })
         await receive(tx, transferId, receiveSchema.parse({ lines: [{ lineId: line.id, qty: line.dispatchedQty }] }), user.id)
         const e4 = await tx.wipEvent.findFirstOrThrow({ where: { transferId, type: 'RECEIVE' } })
-        check("a count-in with nobody named records the receiving step's contractor", e4.contractorId === conSew.id && e4.scanned === false, e4)
+        check("a count-in with nobody named records the receiving step's contractor", e4.contractorId === conSew.id && e4.contractorSource === 'PLANNED' && e4.scanned === false, e4)
+        // Reports tell the planned contractor apart (owner, 12 Dec 2026).
+        const named = { contractor: { code: conCut.code, name: conCut.name } }
+        check('a planned contractor reads "planned, not confirmed"; a picked or signed-in one reads as the name', contractorLabel({ ...named, contractorSource: 'PLANNED' }) === `${conCut.code} ${conCut.name} (planned, not confirmed)` && contractorLabel({ ...named, contractorSource: 'PICKED' }) === `${conCut.code} ${conCut.name}` && contractorLabel({ ...named, contractorSource: 'SIGNED_IN' }) === `${conCut.code} ${conCut.name}`)
+        // A contractor's own login records itself, whatever the request names (SIGNED_IN).
+        const cut3 = await runAs(
+          user.id,
+          () => createCutting(tx, mo.id, cuttingSchema.parse({ fabricItemId: fabric.id, fabricUsed: 5, sizes: [{ sizeId: S.id, qty: 10 }], bundleSize: 10, contractorId: conPick.id }), user.id),
+          conCut.id,
+        )
+        const e5 = await tx.wipEvent.findFirstOrThrow({ where: { cuttingOrderId: cut3.id, type: 'CUT' } })
+        check("on a contractor's own login the event is theirs, signed in, even when the request names another", e5.contractorId === conCut.id && e5.contractorSource === 'SIGNED_IN', e5)
         throw ROLLBACK
       },
       { timeout: 120_000, maxWait: 20_000 },

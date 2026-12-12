@@ -87,7 +87,7 @@ export async function myWork(db: Db, contractorId: string) {
   // Done today: their own floor events (R23).
   const events = await db.wipEvent.findMany({
     where: { contractorId, eventDate: { gte: startOfTodayIst() }, reversedAt: null, type: { not: 'REVERSAL' } },
-    select: { id: true, type: true, eventDate: true, scanned: true, step: { select: { name: true } }, mo: { select: { moNumber: true } }, entries: { select: { qty: true } } },
+    select: { id: true, type: true, eventDate: true, scanned: true, contractorSource: true, step: { select: { name: true } }, mo: { select: { moNumber: true } }, entries: { select: { qty: true } } },
     orderBy: { eventDate: 'desc' },
     take: 100,
   })
@@ -132,6 +132,8 @@ export async function myWork(db: Db, contractorId: string) {
       order: e.mo.moNumber,
       pieces: e.entries.filter((x) => x.qty > 0).reduce((s, x) => s + x.qty, 0),
       scanned: e.scanned,
+      // The step's planned contractor with nobody named: not confirmed by anybody (docs/16 R23).
+      planned: e.contractorSource === 'PLANNED',
     })),
   }
 }

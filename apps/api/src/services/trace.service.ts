@@ -7,6 +7,7 @@ import type { garmentDetail } from '../routes/garments.routes'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { scanWhere } from './package.service'
 import { rollChangesInWords, rollPlace } from './purchaseRolls.service'
+import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
 
 /*
  * Track & trace: one place to look anything up — a garment by its tag, an
@@ -943,7 +944,7 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
     // Checks: each decision at a QC step, with what passed and what did not.
     prisma.wipEvent.findMany({
       where: { moId: { in: moIds }, type: { in: ['PROCESS', 'DECIDE', 'REWORK_DONE'] }, OR: [{ step: { isQcStep: true } }, { step: { kind: 'QC' } }] },
-      select: { eventDate: true, type: true, reversedAt: true, personName: true, createdBy: { select: { name: true } }, step: { select: { name: true } }, entries: { select: { bucket: true, qty: true } } },
+      select: { eventDate: true, type: true, reversedAt: true, personName: true, ...CONTRACTOR_SELECT, createdBy: { select: { name: true } }, step: { select: { name: true } }, entries: { select: { bucket: true, qty: true } } },
       orderBy: { eventDate: 'asc' },
       take: 300,
     }),
@@ -1046,7 +1047,7 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
       phase: 'qc',
       title: trouble ? `Problem found at ${e.step?.name ?? 'QC'}` : `Passed ${e.step?.name ?? 'QC'}`,
       detail: said.join(', '),
-      by: e.personName ?? e.createdBy?.name,
+      by: contractorLabel(e) ?? e.personName ?? e.createdBy?.name,
       undone: Boolean(e.reversedAt),
       minor: !trouble || Boolean(e.reversedAt),
     })

@@ -239,6 +239,8 @@ export interface LogEntry {
   type: string
   date: string
   person: string | null
+  /** The contractor who did it; "(planned, not confirmed)" when nobody named them (docs/16 R23). */
+  contractor?: string | null
   by: string
   reason: string | null
   document: string | null

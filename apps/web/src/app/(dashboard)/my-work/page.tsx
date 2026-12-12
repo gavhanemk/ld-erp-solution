@@ -52,7 +52,7 @@ interface Work {
   oldAfterDays: number
   coming: { rolls: Roll[]; bundles: Bundle[] }
   withMe: { rolls: Roll[]; bundles: Bundle[] }
-  doneToday: Array<{ id: string; type: string; at: string; step: string | null; order: string; pieces: number; scanned: boolean }>
+  doneToday: Array<{ id: string; type: string; at: string; step: string | null; order: string; pieces: number; scanned: boolean; planned?: boolean }>
   own: boolean
 }
 
@@ -220,6 +220,7 @@ export default function MyWorkPage() {
               <div key={e.id} className="border-border flex items-baseline justify-between gap-2 border-b py-2 text-sm last:border-b-0">
                 <span className="text-foreground">
                   {EVENT_WORDS[e.type] ?? e.type} {e.step ? `at ${e.step}` : ''} · <span className="text-muted-foreground">{e.order}</span>
+                  {e.planned && <span className="badge-warning ml-1" title="Put down to you as the planned contractor for that step; nobody named you">planned, not confirmed</span>}
                 </span>
                 <span className="text-muted-foreground whitespace-nowrap text-xs">
                   {e.pieces ? `${e.pieces} pcs · ` : ''}

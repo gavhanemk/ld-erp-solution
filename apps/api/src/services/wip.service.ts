@@ -1,5 +1,6 @@
 import type { Prisma, WipBucket, WipEventType } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
+import { currentContractorLogin } from '../lib/requestContext'
 
 /**
  * The production ledger: where the pieces of every bundle are, step by step.
@@ -314,9 +315,14 @@ export async function postEvent(tx: Db, e: EventInput) {
     }
   }
 
-  // Who did it: as said, else the step's own contractor (R23).
-  const contractorId =
-    e.contractorId !== undefined ? e.contractorId : e.stepId ? ((await tx.mOStep.findUnique({ where: { id: e.stepId }, select: { contractorId: true } }))?.contractorId ?? null) : null
+  // Who did it, and how that was settled (R23, owner 12 Dec 2026): a contractor's own login
+  // records itself and nobody else, whatever the request said; a contractor named on the
+  // request was picked by a supervisor; with nobody named, the step's planned contractor —
+  // which nobody has confirmed, and reports say so.
+  const signedIn = currentContractorLogin()
+  const planned = signedIn || e.contractorId !== undefined || !e.stepId ? null : ((await tx.mOStep.findUnique({ where: { id: e.stepId }, select: { contractorId: true } }))?.contractorId ?? null)
+  const contractorId = signedIn ?? (e.contractorId !== undefined ? e.contractorId : planned)
+  const contractorSource = !contractorId ? null : signedIn ? ('SIGNED_IN' as const) : e.contractorId !== undefined ? ('PICKED' as const) : ('PLANNED' as const)
   return tx.wipEvent.create({
     data: {
       moId: e.moId,
@@ -341,6 +347,7 @@ export async function postEvent(tx: Db, e: EventInput) {
       clientKey: e.clientKey ?? null,
       createdById: e.createdById,
       contractorId,
+      contractorSource,
       scanned: e.scanned ?? false,
       capturedAt: e.capturedAt ?? null,
       entries: {

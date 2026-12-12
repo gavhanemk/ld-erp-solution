@@ -75,7 +75,7 @@ export const authMiddleware = async (req: AuthRequest, res: Response, next: Next
       return res.status(403).json({ success: false, message: NOT_FOR_CONTRACTORS, code: 'NOT_FOR_CONTRACTORS' })
     }
     // The rest of the request runs as this user, so the stock writer can say who moved stock.
-    runAs(req.user.id ?? null, () => next())
+    runAs(req.user.id ?? null, () => next(), access.contractorId)
   } catch (err) {
     next(err)
   }

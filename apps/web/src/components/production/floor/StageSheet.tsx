@@ -151,7 +151,8 @@ export function sheetRows(d: JobCardDetail, step: FlowStep): SheetRow[] {
       ...row,
       sizeNote,
       balance: bal,
-      sign: e0.person ?? e0.by,
+      // The contractor first: "planned, not confirmed" when nobody named them (docs/16 R23).
+      sign: e0.contractor ?? e0.person ?? e0.by,
       document: e0.document,
       type: e0.type,
     })

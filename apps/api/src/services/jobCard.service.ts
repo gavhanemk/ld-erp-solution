@@ -7,6 +7,7 @@ import { figuresFrom, type FigureStep, type Flows } from './floor.service'
 import { flowSummary } from './floorView.service'
 import { sizeChangeHistory } from './sizeChanges.service'
 import { isCheck, nextStepAfter, passedBy } from './route.service'
+import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
 
 /**
  * Job cards: one per line of a manufacturing order — a style in one colour or
@@ -730,6 +731,7 @@ export async function jobCardDetail(db: Db, id: string) {
             id: true,
             eventDate: true,
             personName: true,
+            ...CONTRACTOR_SELECT,
             reason: true,
             transfer: { select: { transferNumber: true } },
             cuttingOrder: { select: { cutOrderNumber: true } },
@@ -812,6 +814,8 @@ export async function jobCardDetail(db: Db, id: string) {
       type: e.eventType,
       date: e.event.eventDate,
       person: e.event.personName,
+      // The contractor, "planned, not confirmed" when nobody named them (docs/16 R23).
+      contractor: contractorLabel(e.event),
       by: e.event.createdBy.name,
       reason: e.event.reason,
       document: e.event.transfer?.transferNumber ?? e.event.cuttingOrder?.cutOrderNumber ?? e.event.jobWorkOrder?.orderNumber ?? e.event.fgReceipt?.fgrNumber ?? null,

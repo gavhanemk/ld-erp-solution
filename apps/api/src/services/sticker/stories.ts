@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient, WipEventType } from '@prisma/client'
 import type { Phase, Step } from '../trace.service'
 import { PLACE } from '../wip.service'
+import { CONTRACTOR_SELECT, contractorLabel } from './floorCapture'
 
 /*
  * The history of a bundle and of a lay (docs/16 Phase 1, R29), as steps for
@@ -46,6 +47,7 @@ async function floorSteps(db: Db, bundleIds: string[], oneBundle: boolean): Prom
           type: true,
           eventDate: true,
           personName: true,
+          ...CONTRACTOR_SELECT,
           reason: true,
           reversedAt: true,
           createdBy: { select: { name: true } },
@@ -78,7 +80,8 @@ async function floorSteps(db: Db, bundleIds: string[], oneBundle: boolean): Prom
       title: kind.title,
       detail: [oneBundle ? null : bundles.length > 1 ? `${bundles.length} bundles` : bundles[0], where || null, ev.vendor ? `with ${ev.vendor.name}` : null, ev.reason].filter(Boolean).join(' · ') || null,
       ref: ev.transfer?.transferNumber ?? ev.cuttingOrder?.cutOrderNumber ?? ev.fgReceipt?.fgrNumber ?? ev.jobWorkOrder?.orderNumber ?? null,
-      by: [ev.personName, ev.createdBy?.name].filter(Boolean).join(' · ') || null,
+      // The contractor ("planned, not confirmed" when nobody named them), who was there, who saved it.
+      by: [contractorLabel(ev), ev.personName, ev.createdBy?.name].filter(Boolean).join(' · ') || null,
       undone: !!ev.reversedAt || ev.type === 'REVERSAL',
       minor: kind.minor ?? false,
     }

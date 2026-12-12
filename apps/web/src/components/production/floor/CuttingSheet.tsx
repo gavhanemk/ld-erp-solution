@@ -55,7 +55,7 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
   const outOf = entries.filter((e) => (e.type === 'DISPATCH' || e.type === 'EXCESS') && e.bucket === 'DONE' && e.qty < 0)
   const days = [...new Set([...inOf, ...outOf].map((e) => day(e.date)))].sort()
   const sumOf = (list: typeof entries, date: string, sizeId: string) => list.filter((e) => day(e.date) === date && e.sizeId === sizeId).reduce((s, e) => s + Math.abs(e.qty), 0)
-  const signOf = (date: string) => [...new Set([...inOf, ...outOf].filter((e) => day(e.date) === date).map((e) => e.person ?? e.by))].join(', ')
+  const signOf = (date: string) => [...new Set([...inOf, ...outOf].filter((e) => day(e.date) === date).map((e) => e.contractor ?? e.person ?? e.by))].join(', ')
 
   const cancel = async (issue: JobCardCutting, reason: string) => {
     setBusy(true)
