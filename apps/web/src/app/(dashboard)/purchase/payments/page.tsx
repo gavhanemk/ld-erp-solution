@@ -606,12 +606,12 @@ export default function SupplierPaymentsPage() {
    * half its cells empty on every row.
    */
   const OWED_COLUMNS: ExportColumn<OutstandingBill>[] = [
-    { header: 'Supplier', value: (b) => b.supplier.name },
-    { header: 'Our Ref', value: (b) => b.billNumber },
+    { header: 'Supplier Name', value: (b) => b.supplier.name },
+    { header: 'Purchase Bill No', value: (b) => b.billNumber },
     { header: 'Their Bill No.', value: (b) => b.supplierInvoiceNo ?? '' },
-    { header: 'Order No.', value: (b) => b.po?.poNumber ?? '' },
+    { header: 'PO No', value: (b) => b.po?.poNumber ?? '' },
     { header: 'Bill Date', value: (b) => asDate(b.billDate) },
-    { header: 'Due', value: (b) => asDate(b.dueDate) },
+    { header: 'Due Date', value: (b) => asDate(b.dueDate) },
     { header: 'Ageing', value: (b) => b.bucket },
     { header: 'Days Overdue', value: (b) => b.daysOverdue },
     { header: 'Bill Total', value: (b) => asNumber(b.totalAmount) },
@@ -1004,13 +1004,13 @@ export default function SupplierPaymentsPage() {
                       </div>
 
                       <dl className="mt-2.5 grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
-                        <dt className="text-muted-foreground">PO</dt>
+                        <dt className="text-muted-foreground">PO No</dt>
                         <dd className="text-foreground min-w-0">
                           <PoLinks trail={b} />
                         </dd>
-                        <dt className="text-muted-foreground">Booked</dt>
+                        <dt className="text-muted-foreground">Bill Date</dt>
                         <dd className="text-foreground min-w-0">{formatDate(b.billDate)}</dd>
-                        <dt className="text-muted-foreground">Due</dt>
+                        <dt className="text-muted-foreground">Due Date</dt>
                         <dd className="text-foreground min-w-0">
                           {b.dueDate ? (
                             formatDate(b.dueDate)
@@ -1066,13 +1066,13 @@ export default function SupplierPaymentsPage() {
                   <thead>
                     <tr className="bg-secondary">
                       <th style={{ width: 30 }} />
-                      <th>Supplier</th>
-                      <th>Bill</th>
-                      <th className="col-full">PO</th>
+                      <th>Supplier Name</th>
+                      <th>Purchase Bill No</th>
+                      <th className="col-full">PO No</th>
                       <th className="col-roomy" title="The date the bill was booked — the list runs latest first">
-                        Booked
+                        Bill Date
                       </th>
-                      <th className="col-roomy">Due</th>
+                      <th className="col-roomy">Due Date</th>
                       <th className="col-wide" style={{ textAlign: 'right' }}>
                         Bill total
                       </th>
