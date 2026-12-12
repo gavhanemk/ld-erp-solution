@@ -1553,6 +1553,9 @@ interface BackRow {
   challanLineId: string
 }
 
+/** Out on more than one round (first time, rework 1, rework 2…): each line names its challan (R32). */
+const mixedRounds = (p: PendingLine) => new Set(p.challanLines.map((c) => c.reworkRound)).size > 1
+
 const emptyBack = (): BackRow => ({ received: '', their: null, loss: '', unworked: '', damaged: '', damagedReason: '', warehouseId: '', more: false, actualUse: '', actualUseReason: '', challanLineId: '' })
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
@@ -1769,6 +1772,7 @@ export function ReceiveJobWorkDialog({
       if (f.problem && (f.problem.code !== 'OVER_YIELD' || overPct.known)) return setError(`${name}: ${f.problem.message}`)
       if (converts(p) && num(r.actualUse) > 0 && r.actualUseReason.trim().length < 5) return setError(`${name}: say why the input used differs from the yield — one line is enough.`)
       if (num(r.damaged) > 0 && !r.damagedReason) return setError(`${name}: say why ${fmt(num(r.damaged))} were damaged and not returned — pick a loss reason.`)
+      if (mixedRounds(p) && !r.challanLineId) return setError(`${name}: it is out on a rework challan and another one. Pick which challan these came back on, under Against challan.`)
     }
 
     setSaving(true)
@@ -2040,7 +2044,29 @@ export function ReceiveJobWorkDialog({
                     const conv = converts(p)
                     const f = filledRow(r) ? figuresOf(p, r) : null
                     const bad = Boolean(f?.problem)
-                    const hiddenSet = !r.more && ((!conv && num(r.damaged) > 0) || num(r.actualUse) > 0 || Boolean(r.challanLineId))
+                    const mixed = mixedRounds(p)
+                    const hiddenSet = !r.more && ((!conv && num(r.damaged) > 0) || num(r.actualUse) > 0 || (!mixed && Boolean(r.challanLineId)))
+                    const challanPick = (
+                      <label className="block min-w-0">
+                        {mixed ? <Req>Against challan</Req> : <span className="form-label">Against challan</span>}
+                        <SmartSelect
+                          className={`form-input ${mixed && !r.challanLineId ? 'border-amber-500/60' : ''}`}
+                          value={r.challanLineId}
+                          onChange={(e) => setRow(p.orderLineId, { challanLineId: e.target.value })}
+                          aria-label={`Against challan: ${backName(p)}`}
+                        >
+                          <option value="" data-sub={mixed ? 'Rework and first-time goods are kept apart' : 'The oldest challan is settled first'}>
+                            {mixed ? 'Pick the challan…' : 'Oldest first'}
+                          </option>
+                          {p.challanLines.map((c) => (
+                            <option key={c.id} value={c.id} data-sub={`${dmy(c.challanDate)} · ${fmt(c.out)} ${inUom(p)} out`}>
+                              {c.purpose === 'REWORK' ? `${c.challanNumber} — rework round ${c.reworkRound}` : c.challanNumber}
+                            </option>
+                          ))}
+                        </SmartSelect>
+                        {mixed && <span className="mt-1 block text-[11px] leading-snug text-amber-600">Out on a rework challan too: say which these are</span>}
+                      </label>
+                    )
                     const damagedBox = (
                       <div className="block min-w-0">
                         <label className="block min-w-0">
@@ -2141,6 +2167,7 @@ export function ReceiveJobWorkDialog({
                               {damagedBox}
                             </>
                           )}
+                          {mixed && challanPick}
                         </div>
 
                         {r.more && (
@@ -2165,24 +2192,7 @@ export function ReceiveJobWorkDialog({
                                 </label>
                               </>
                             )}
-                            <label className="block min-w-0">
-                              <span className="form-label">Against challan</span>
-                              <SmartSelect
-                                className="form-input"
-                                value={r.challanLineId}
-                                onChange={(e) => setRow(p.orderLineId, { challanLineId: e.target.value })}
-                                aria-label={`Against challan: ${backName(p)}`}
-                              >
-                                <option value="" data-sub="The oldest challan is settled first">
-                                  Oldest first
-                                </option>
-                                {p.challanLines.map((c) => (
-                                  <option key={c.id} value={c.id} data-sub={`${dmy(c.challanDate)} · ${fmt(c.out)} ${inUom(p)} out`}>
-                                    {c.purpose === 'REWORK' ? `${c.challanNumber} — rework round ${c.reworkRound}` : c.challanNumber}
-                                  </option>
-                                ))}
-                              </SmartSelect>
-                            </label>
+                            {!mixed && challanPick}
                           </div>
                         )}
 

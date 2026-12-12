@@ -1219,8 +1219,21 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   check('rework is not counted as sent again: the order still shows 600 sent', o1Now?.lines?.[0]?.sentQty === 600, o1Now?.lines?.[0]?.sentQty)
   const cancelQ1 = await call('PATCH', `${RCV}/inspections/${q1.body.data.id}/cancel`, { reason: 'ZZTEST should be refused' })
   check('R31: the inspection cannot be cancelled once its rework went back', cancelQ1.status === 409 && cancelQ1.body?.code === 'REWORK_SENT', [cancelQ1.status, cancelQ1.body?.code])
+  // The 12 reworked come back before the original's last 10: rework and first-time goods are kept apart (R32).
+  const firstOut = async () => (await pendingOf(ol1))?.challanLines?.find((c: any) => c.id === c1.lines[0].id)?.out ?? 0
+  const outBefore = await firstOut()
+  const unnamed = await receive([{ orderLineId: ol1, receivedQty: 12, warehouseId: store }])
+  check(
+    `with ${outBefore} of ${c1.challanNumber} still out beside the rework challan, a receive that does not say which is refused`,
+    outBefore === 10 && unnamed.status === 400 && unnamed.body?.code === 'NAME_CHALLAN',
+    [outBefore, unnamed.status, unnamed.body?.code, unnamed.body?.message],
+  )
   const back = await receive([{ orderLineId: ol1, challanLineId: rwChallan.lines[0].id, receivedQty: 12, warehouseId: store }])
-  check('the 12 come back on the rework challan, into the hold again', back.status === 201 && back.body?.data?.receipts?.[0]?.challanNumber === rwChallan.challanNumber, [back.status, back.body?.message])
+  check(
+    `the 12 come back on the rework challan, into the hold again, and ${c1.challanNumber} still has its 10 out`,
+    back.status === 201 && back.body?.data?.receipts?.[0]?.challanNumber === rwChallan.challanNumber && (await firstOut()) === 10,
+    [back.status, back.body?.message, await firstOut()],
+  )
   const backLine = okay(back) ? await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: back.body.data.receipts[0].id } }) : null
   await setPref({ jobWorkReworkRounds: 1 })
   try {
@@ -1244,7 +1257,12 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
     if (rw2Challan) {
       const back2 = await receive([{ orderLineId: ol1, challanLineId: rw2Challan.lines[0].id, receivedQty: 1, warehouseId: store }])
       const back2Line = okay(back2) ? await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: back2.body.data.receipts[0].id } }) : null
-      if (back2Line) await call('POST', `${RCV}/inspections`, { returnId: back2.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: back2Line.id, inspectedQty: 1, passedQty: 1, checks: checksOk }] })
+      if (back2Line) {
+        // Back from round 2 (rework limit 2): a third rework of the same piece is refused.
+        const third = await call('POST', `${RCV}/inspections`, { returnId: back2.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: back2Line.id, inspectedQty: 1, passedQty: 0, reworkQty: 1, checks: checksOk }] })
+        check('a third rework of the same piece is still refused: reject it or take it as B-grade', third.status === 400 && third.body?.code === 'REWORK_LIMIT', [third.status, third.body?.code])
+        await call('POST', `${RCV}/inspections`, { returnId: back2.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: back2Line.id, inspectedQty: 1, passedQty: 1, checks: checksOk }] })
+      }
     }
   }
 
