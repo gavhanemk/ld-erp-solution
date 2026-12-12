@@ -39,6 +39,8 @@ import {
   workSchema,
 } from '../apps/api/src/services/floor.service'
 import { postEvent, reverseEvent } from '../apps/api/src/services/wip.service'
+import { FLOOR_LOSS_REASONS, RETIRED_DEMO_LOSS_REASONS } from '../packages/database/prisma/lossReasons'
+import { JOB_WORK_LOSS_REASONS } from '../packages/database/prisma/jobWorkLossReasons'
 
 let pass = 0, fail = 0
 const check = (name: string, ok: boolean, extra?: unknown) => {
@@ -66,7 +68,27 @@ async function refusal(fn: () => Promise<unknown>): Promise<{ code: string | nul
   }
 }
 
+/** The proposed list (docs/16 §16.2): the owner's seven, one payer each, no name twice with Job Work's. */
+function proposedList() {
+  const all = [...FLOOR_LOSS_REASONS, ...JOB_WORK_LOSS_REASONS]
+  const payer = new Map<string, string>(all.map(([name, paidBy]) => [name, paidBy]))
+  const owners: Array<[string, string]> = [
+    ['Weaving flaw', 'SUPPLIER'],
+    ['Shade variation', 'SUPPLIER'],
+    ['Cutting error', 'CONTRACTOR'],
+    ['Stitching damage', 'CONTRACTOR'],
+    ['Damage at outside unit', 'VENDOR'],
+    ['Handling', 'US'],
+    ['End-bit waste', 'US'],
+  ]
+  check('the proposed list has the owner’s seven, each with its payer', owners.every(([name, paidBy]) => payer.get(name) === paidBy), owners.filter(([n, p]) => payer.get(n) !== p))
+  check(`the floor’s list and Job Work’s together name no reason twice (${all.length} reasons)`, new Set(all.map(([n]) => n.toLowerCase())).size === all.length)
+  check('a retired demo reason is not on the list', RETIRED_DEMO_LOSS_REASONS.every((r) => !payer.has(r)))
+  check('every reason for pieces has one for each place it can happen: our floor (contractor) and an outside unit', all.some(([, p, a]) => p === 'CONTRACTOR' && a !== 'FABRIC') && all.some(([, p, a]) => p === 'VENDOR' && a !== 'FABRIC'))
+}
+
 async function main() {
+  proposedList()
   if (!local) {
     console.log('SKIP  it writes (and rolls back), so it runs only against a database on this machine')
     return

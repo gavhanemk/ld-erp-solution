@@ -1251,6 +1251,42 @@ Built after Job Work Out Phase 3 (#158) was merged. The branch was rebased onto 
 
 **Lists read only to their first page.** New transfer took a job card missing from its first 200 to be closed. The same pattern was looked for across the code and fixed where it is this build's or the floor's: §16.5.
 
+### 16.2a Loss reasons: the proposed list (12 Dec 2026, for the owner to confirm)
+
+One list in Masters → Loss Reasons, shared by Job Work and the floor. Each reason has one payer, copied onto every row that names it. It is in the demo seed only: `packages/database/prisma/lossReasons.ts` for the floor and rolls, beside Job Work's own `jobWorkLossReasons.ts`, unchanged. **Live gets it by hand, from the owner, never from a seed.** The owner's seven are in bold.
+
+| Reason | Who pays | For | Where it is used |
+|---|---|---|---|
+| **Weaving flaw** | Supplier | Both | Lay damage, a flaw found on cut pieces |
+| **Shade variation** | Supplier | Both | Lay, Record work, the wash, inspection |
+| Roll short of its label | Supplier | Fabric | A roll counted in short, claimed |
+| Fabric fault (Job Work's) | Supplier | Both | Job Work inspection |
+| **Cutting error** | Contractor | Both | Lay damage, Record work |
+| **Stitching damage** | Contractor | Pieces | Record work, Decide |
+| Burn, hole or stain on our floor | Contractor | Both | Record work, Decide |
+| Lost on our floor | Contractor | Both | Shorts written off on the floor |
+| **Damage at outside unit** | Outside unit | Both | A unit's return, a wash lot at a unit |
+| Stitching or workmanship fault (Job Work's) | Outside unit | Pieces | Job Work inspection |
+| Embroidery or print wrong or misplaced (Job Work's) | Outside unit | Pieces | Job Work inspection |
+| Damaged in washing (Job Work's) | Outside unit | Both | Job Work, a unit's return |
+| Burn, hole or stain at job worker (Job Work's) | Outside unit | Both | Job Work |
+| Lost or short at job worker (Job Work's) | Outside unit | Both | Job Work receive, a unit's return |
+| **Handling** | Us | Both | Anywhere |
+| Damaged in transit (Job Work's) | Us | Both | Anywhere |
+| Wrong instructions from us (Job Work's) | Us | Both | Anywhere |
+| **End-bit waste** | Us | Fabric | Declare waste on a roll (R15) |
+| Counting or recording mistake | Us | Both | A short settled as never there |
+
+19 reasons: 11 in the floor's list, 8 in Job Work's. `tools/check-floor-reasons.ts` checks the owner's seven are there with their payers, no name twice, and none of the retired ones.
+
+**The three questions, answered with defaults for the owner to confirm:**
+
+1. **One reason for each place, or one reason with the payer worked out from where it was found?** One for each place, each with one payer, as the master and both builds work today. No code change: "Stitching damage" (our floor, the contractor) and "Damage at outside unit" or Job Work's "Stitching or workmanship fault" (the unit) are separate reasons.
+2. **Rename Job Work's "Stitching or workmanship fault" to say "at job worker"?** Not now. It is the Job Work Out session's list, and their screens and checks use it as it is. On the floor, "Stitching damage" is the one for our own work. The risk: a supervisor could pick Job Work's reason for floor work and charge a unit. If the owner wants the rename, the Job Work Out session makes it in its own file.
+3. **Switch off my older demo reasons?** Five of the seven are on the owner's list and stay. The demo seed switches off the other two: "Unit damage", now "Damage at outside unit", and "Workmanship", which is Job Work's "Stitching or workmanship fault". It never deletes them, since rows may name them.
+
+Nothing was run on the shared demo database. The seed brings a demo to this list the next time it is seeded.
+
 ### 16.3 Migrations (local only)
 
 Phase 3 now has four, all local, none on live: `20261213100000_users_email_optional`, `20261213100100_sticker_contractor_login`, `20261213100200_floor_contractor_source` and `20261213100300_wip_entry_loss_reason`. The new one is additive (one nullable column with its index and key), checked with `migrate diff` (only the old drift left) and applied to the demo, clean and both live-copy databases. On live: after "APPROVED FOR LIVE", in the §13.5 order.
