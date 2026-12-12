@@ -2,8 +2,7 @@ import type { ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
 import { itemLabel, round2 } from './shared'
 import { rupees } from './inventory-shared'
-import { party, periodFilter, periodOf, uqcOf } from './itc04-shared'
-import { jobWorkThresholds } from '../../services/jobWork/thresholds'
+import { itc04Period, party, periodFilter, uqcOf } from './itc04-shared'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -38,7 +37,7 @@ export const itc04Supplied: ReportDefinition = {
   ],
 
   async run({ tx, params, rowCap }) {
-    const period = periodOf(params, (await jobWorkThresholds()).itc04HalfYearly)
+    const period = await itc04Period(params)
     const sales = await tx.jobWorkScrap.findMany({
       where: { disposal: 'SOLD_BY_US', cancelledAt: null, invoiceDate: { gte: period.from, lte: period.to }, returnLine: { challanLine: { ownership: 'OWNED' } } },
       orderBy: [{ invoiceDate: 'asc' }, { createdAt: 'asc' }],
