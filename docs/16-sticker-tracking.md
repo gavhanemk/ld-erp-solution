@@ -1105,6 +1105,8 @@ The test contractor logins get a stand-in demo address when the tests end, becau
 
 ### 15.4 Left for after Job Work Out Phase 3 is merged
 
+All of it is built: see §16.
+
 - **Scan boxes** in `NewTransferDialog`, `CountInDialog`, `WorkDialog`, `DecideDialog`, `VendorReturnDialog` and FG In (R20, R22), each with the **contractor pick** (R37) and **scanned** set from the scan.
 - **Refusing a scan at the wrong place**, with where the bundle is (R21, E16), and adding a bundle scanned twice only once (E17).
 - **Capture fields on `vendorReturn` and `sendBack`** (§7 rule 4), and the **per-row loss reasons** on `WipEntry` (§4.4).
@@ -1174,3 +1176,71 @@ Checked and fine as they were:
 It passes 16/0.
 
 **Daily rebase.** Each working day starts with a fetch of `main`, a rebase if it has moved, and the checks again. On 12 Dec 2026 `main` had not moved since #157, so there was nothing to rebase.
+
+## 16. Phase 3, the rest (12 Dec 2026)
+
+Built after Job Work Out Phase 3 (#158) was merged. The branch was rebased onto `main` at `a0aa0224` with **no conflicts**; Job Work Out's six migrations were applied to the local copies, and every check was run again before anything new (all passed; Job Work Out's own check had 265 then).
+
+### 16.1 What is built
+
+**A scan box in every floor window (R20–R22).** Count in, Record work, Decide, Back from a unit, the transfer card (and New transfer), and Finished Goods In.
+- It is `BundleScanBox`, put in once in the shared bundle table (`BundleQtyTable`'s `scan`), so each window adds two lines.
+- A bundle that is in the window's rows is added: all it has goes in the window's main column (unless something is already typed for it), the cursor goes to its box, and the row is marked "Scanned".
+- Scanned again, it is added once, and the box says so: "B004 is already on this card: added once." (R22, E17)
+- One that is not there is refused with where it is, from `GET /production/bundles/scan` (`services/sticker/bundleScan.ts`): "B004 is at Embroidery with Ambika Embroidery, sent 3 Dec. It has not come back yet." Another order's bundle is named as such. (R21, E16)
+- **New transfer** takes a scanned bundle: its job card and the department where it is ready are picked, and the card opens with it on.
+- **FG In** books by item and size, not by bundle, so a scanned bundle adds what it has ready at the last step to its item's line, size by size, and picks the order. Its bundles go with the save (`bundleIds`), and `packForReceipt` packs them first, so the pieces booked are the ones scanned.
+- The save says `scanned` when every bundle on it was scanned (FG In: when any was), and sends the phone's clock (`capturedAt`).
+
+**The contractor pick (R37)** in each of those windows (`ContractorField`), from the Contractors master for the step's process. It starts at "Not said (routing: …, not confirmed)": left there, the routing's contractor is recorded as `PLANNED`; picked, the work is recorded as theirs (`PICKED`). It never preselects the routing's contractor, so nothing reads as confirmed that nobody looked at. `GET /production/contractors` takes `stepId` as well as `operationId`, and then also returns the routing's own.
+
+**Capture fields on `vendorReturn` and `sendBack`** (§7 rule 4): two lines each, as for the other floor functions.
+
+**Loss reasons on each floor row (§4.4)**, migration `20261213100300_wip_entry_loss_reason`.
+- `WipEntry.lossReasonId`; `postEvent` writes it, refuses it on any bucket but damaged, rejected and short, keeps one row per reason, and checks a place's balance against all its rows together. An undo copies each row's reason.
+- Record work and Back from a unit: a reason per line for damaged and for rejected (failed) pieces; one bundle may be on two lines with two reasons.
+- Decide: a reason when done pieces are found faulty after all. Deciding on damaged or rejected pieces needs none.
+- Count in: a reason for a short when it is known (optional), and for pieces that arrived damaged.
+- Settle: written off needs a reason, on the `−SHORT` row.
+- Reasons come from Masters → Loss Reasons, through Job Work Out's own helpers (`lossReasonsFor`, `namedReasons`): active, for pieces or both. The master refuses to delete a reason a floor row names.
+- The windows show a "Why" pick beside each damaged or failed lot; the words box stays, as an optional note.
+
+**Contractors work their own bundles (S5, E28).**
+- My Work lists each bundle on its way to their step with its card and Count in, and each bundle in hand there with Record work (done and damaged, or passed and failed at a check, with the reason).
+- Its scan box (with the camera on a phone) opens a scanned bundle's count-in or Record work there; any other sticker opens its page, which refuses one that is not theirs.
+- The API lets a contractor's login count in a transfer (`POST /production/transfers/:id/receive`) and record work (`POST /production/orders/:id/steps/:stepId/work`) only at a step the order names them on (403 otherwise), and read the loss reasons. A count-in answers with the words only.
+- On the floor's own login, My Work acts for the contractor picked (R37).
+
+**Rolls on job-work challans (E35)**, through the two functions agreed with Job Work Out (§7 rule 8), in `custody.service.ts`:
+- `afterChallanRollsSent`, called at the end of `dispatchJobWorkChallan` and of `sendForRework`, with the stickers the challan moved (read from its own package moves, `rollsSentOn`). Each roll of a category kept tracking after issue gets a hand-over to the job worker, in transit, from the store it left, and a trace link to the challan. Sent on from one unit to another, the first unit's hand-over is counted as sent (they had it) and the new one is from them. A second call for the same challan writes nothing.
+- `afterChallanRollsBack`, called in the challan cancel route: hand-overs still in transit are cancelled and their links marked reversed.
+- Neither writes stock. The sticker page reads such a roll as "At an outside unit", held by the job worker, sent on the challan.
+
+**The camera button on phones (§6).** `Scanner.tsx` has a compact form for windows and My Work: one row, the camera button on a touch screen, the camera through ZXing as decided. The camera no longer restarts when the page draws again.
+
+**A fix to Phase 3's first part.** A send is filed under the step it goes to, so with nobody named it took the receiving step's contractor. It now takes the sending step's (`plannedStepId`).
+
+### 16.2 Where it departs from this note or the prompt
+
+- **Reasons are required once the master has any.** §4.4 says a damaged, rejected or short line must name its reason. It does, as soon as Masters → Loss Reasons has an active reason for pieces. With none (as live may be until the owner adds them), the floor works as before: the words say why. Otherwise the floor would stop on the day of the deploy.
+- **"Counted in on return" (E35) has no hook yet.** Job Work Out's Receive back does not move roll stickers today, and the agreement has two functions, not three. So a roll's hand-over to a unit stays in transit until the unit has a login (not in this phase), it is sent on, or its challan is cancelled. To agree with the Job Work Out session when roll stickers come back on receipts.
+- **Only rolls kept tracking after issue** get a hand-over at a unit, as at a requisition issue (R2). With "Keep tracking after issue" off everywhere (live today), nothing is written.
+- **`scanned` is all-or-nothing per save**, as the event holds one flag.
+
+### 16.3 Migrations (local only)
+
+Phase 3 now has four, all local, none on live: `20261213100000_users_email_optional`, `20261213100100_sticker_contractor_login`, `20261213100200_floor_contractor_source` and `20261213100300_wip_entry_loss_reason`. The new one is additive (one nullable column with its index and key), checked with `migrate diff` (only the old drift left) and applied to the demo, clean and both live-copy databases. On live: after "APPROVED FOR LIVE", in the §13.5 order.
+
+### 16.4 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-floor-reasons.ts` (new): reasons on count-in, settle, Record work, Decide, a unit's return; one row per reason; refusals (none, fabric-only, switched off, not a loss bucket); undo nets by reason; capture on return and send-back; FG In packs the scanned bundle first; with no reasons, the words as before | 23 / 0 |
+| `tools/check-challan-rolls.ts` (new): E35 through the two functions — hand-over, link, tracked only, once only, sticker page, sent on, cancelled, moves read back, nobody to sign | 14 / 0 |
+| `e2e/api/contractor-bundles-test.mjs` (new): My Work bundles; S5 count-in own and refused for another's; E28; reasons on own work; another's step refused; Decide and the bundle scan stay the office's; E18; E29; E30; the bundle scan's sentence, a phone link (E27) and a code that is no bundle | 23 / 0 |
+| `e2e/browser/floor-scan.mjs` (new): count-in scan refuses another order's bundle and adds one once; Record work refuses one on its way and fills one in hand, asks why; the contractor pick; New transfer from a scan; on a phone, the camera button, a scanned bundle counted in and worked on from My Work; dark and light, 360 px | 24 / 0 |
+| `tools/check-floor-capture.ts`: + a send with nobody named takes the sending step's contractor | 9 / 0 |
+| `tools/check-production-floor.ts`: runs with the reasons switched off in its own rolled-back transaction, so it keeps checking the floor as before (the reasons are the new check's) | 91 / 0 |
+| Every earlier check: phone 17, sticker resolve 43, lay figures 28, sticker tracking (demo 103, copy of live 99), packet FIFO 30, cartons 28, garment tags 17, job work 31, API scan 36, browser sticker pages 26, browser floor 14, contractor login 43, contractor screens 17, email optional 16 | all passed |
+| `tools/check-job-work-out.ts` (Job Work Out's) | 264 / 1: "the 2 damaged leave stock at their value" expects ₹38.19 and gets ₹38.21, then ₹38.20 on a second run. The inspection takes damaged goods out of the hold at the hold's average rate, and each run of the check leaves goods in the hold on the shared demo, so the average moves. This build writes no stock. For the Job Work Out session. |
+| Type checks, API and web | clean |

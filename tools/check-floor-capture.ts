@@ -111,6 +111,12 @@ async function main() {
         const transferId = (sent as { id?: string }).id ?? (await tx.processTransfer.findFirstOrThrow({ where: { moId: mo.id }, orderBy: { createdAt: 'desc' } })).id
         const e3 = await tx.wipEvent.findFirstOrThrow({ where: { transferId, type: 'DISPATCH' } })
         check('a send records the contractor picked, scanned', e3.contractorId === conPick.id && e3.contractorSource === 'PICKED' && e3.scanned, e3)
+        // A send with nobody named is the sending step's work, though it is filed under the step it goes to.
+        const other = await tx.productionBundle.findFirstOrThrow({ where: { cuttingOrderId: cut2.id } })
+        const sent2 = await dispatch(tx, mo.id, dispatchSchema.parse({ fromStepId: steps[0].id, toStepId: steps[1].id, lines: [{ bundleId: other.id, qty: other.qty }] }), user.id)
+        const t2 = (sent2 as { transfer?: { id: string } }).transfer?.id ?? (await tx.processTransfer.findFirstOrThrow({ where: { moId: mo.id }, orderBy: { createdAt: 'desc' } })).id
+        const e3b = await tx.wipEvent.findFirstOrThrow({ where: { transferId: t2, type: 'DISPATCH' } })
+        check("a send with nobody named records the sending step's contractor, not the receiving one's", e3b.contractorId === conCut.id && e3b.contractorSource === 'PLANNED', e3b)
         const line = await tx.processTransferLine.findFirstOrThrow({ where: { transferId } })
         await receive(tx, transferId, receiveSchema.parse({ lines: [{ lineId: line.id, qty: line.dispatchedQty }] }), user.id)
         const e4 = await tx.wipEvent.findFirstOrThrow({ where: { transferId, type: 'RECEIVE' } })

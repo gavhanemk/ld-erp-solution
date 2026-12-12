@@ -163,9 +163,9 @@ On the shared demo, the test contractor logins get a stand-in `@example.com` add
 
 ---
 
-## 12 Dec 2026 — Sticker tracking, Phase 3 (first part): contractor logins, floor capture
+## 12 Dec 2026 — Sticker tracking, Phase 3: contractor logins, floor capture, loss reasons per row
 
-**Migrations**, on branch `feat/sticker-tracking-phase-3`. All three are local only; none is on live. They go on live with the rest of Phase 3, not before.
+**Migrations**, on branch `feat/sticker-tracking-phase-3`. All four are local only; none is on live. They go on live together, with the whole of Phase 3, and only after "APPROVED FOR LIVE".
 
 - `20261213100000_users_email_optional`, in a migration of its own as approved: `users.email` stops being required, and every user keeps their address.
 - `20261213100100_sticker_contractor_login`, which adds:
@@ -177,16 +177,20 @@ On the shared demo, the test contractor logins get a stand-in `@example.com` add
   - `SIGNED_IN`: on their own login;
   - `PICKED`: by a supervisor;
   - `PLANNED`: the step's default, with nobody named. Reports show this as "planned, not confirmed".
+- `20261213100300_wip_entry_loss_reason`: `wip_entries.lossReasonId` (FK to `loss_reasons`, restrict, indexed): why pieces on a floor row are damaged, rejected or short. Only on those buckets; rows saved before it keep their event's free-text reason.
 
-Design: `docs/16-sticker-tracking.md` §2.7, §5.2 and §15.
+Design: `docs/16-sticker-tracking.md` §2.7, §4.4, §5.2, §15 and §16.
 
 **What they change.** They are additive. New columns are nullable or have defaults, and no existing row is changed. Old code keeps working: it never writes the new columns, and the email column only became optional.
+
+**Order on live:** after Job Work Out Phase 3's six migrations (`20261212120000` … `20261212170000`; by its own rule they ran on live before #158 was merged, so check `migrate status` lists none of them as pending), then these four in name order.
 
 **What you have to do:**
 
 1. On your own database: `pnpm db:migrate`.
 2. On live, only with "APPROVED FOR LIVE": the docs/16 §13.5 order (back up, `migrate status`, `migrate deploy`).
 3. After the deploy, set Settings → Company → Default country code to `+91`. Contractors can be given a PIN only after that.
+4. Loss reasons: once Masters → Loss Reasons has an active reason for pieces, every damaged, rejected or written-off lot on the floor must name one (docs/16 §16). With none, the floor works as before, with words. The owner adds them.
 
 ---
 
