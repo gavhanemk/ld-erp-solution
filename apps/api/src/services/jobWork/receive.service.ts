@@ -4,6 +4,7 @@ import { AppError } from '../../middleware/errorHandler'
 import { nextDocumentNumber } from '../../lib/docNumber'
 import { getNumericPreference } from '../../lib/preferences'
 import { createJobWorkReturn, stillOut } from '../../routes/inventory.routes'
+import { lockChallans } from './locks'
 import { placesOfItems } from '../unitQuantity.service'
 import { lossAgainstNorm, settleFigures, splitByWeight, spreadOverChallans } from './figures'
 
@@ -171,14 +172,11 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
     if (l.challanLineId && !challanLines.length) throw new AppError(`That challan line is not out on ${ol.order.orderNumber}.`, 400, 'NOT_ON_ORDER')
     read.push({ l, ol, challanLines })
   }
-  // One receipt at a time against what is out (E27): every challan line this receipt may settle is
-  // locked in id order, then their challans in id order, so two receipts settling across the same
-  // challans queue rather than deadlock, and each counts what is still out after the other.
-  const lineIds = [...new Set(read.flatMap((r) => r.challanLines.map((c) => c.id)))].sort()
-  if (lineIds.length) await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challan_lines WHERE id = ANY(${lineIds}::text[]) ORDER BY id FOR UPDATE`
-  for (const id of [...new Set(read.flatMap((r) => r.challanLines.map((c) => c.challanId)))].sort()) {
-    await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challans WHERE id = ${id} FOR UPDATE`
-  }
+  // One receipt at a time against what is out (E27): every challan this receipt may settle, then
+  // their lines, each in id order (one lock order for every challan path), so two receipts — or a
+  // receipt and a cancel — on the same challans queue rather than deadlock, and each counts what
+  // is still out after the other.
+  await lockChallans(tx, read.flatMap((r) => r.challanLines.map((c) => c.challanId)))
   const out = new Map<string, number>()
   for (const id of [...new Set(read.flatMap((r) => r.challanLines.map((c) => c.challanId)))]) for (const o of await stillOut(tx, id)) out.set(o.line.id, o.outstanding)
 

@@ -1411,6 +1411,47 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const old2 = await call('POST', `${JW}/${c5.id}/returns`, oldBody)
   const oldCount = await prisma.jobWorkReturn.count({ where: { challanId: c5.id, cancelledAt: null } })
   check('D11: receive by challan, sent twice with one request id, makes one receipt', old1.status === 201 && okay(old2) && oldCount === 1, [old1.status, old2.status, oldCount])
+
+  // ── One lock order (owner, 12 Dec 2026): challans first, then their lines, in id order, on
+  // every path. A receive and a cancel on the same challan at once: both finish, or one is refused
+  // cleanly — never a deadlock or a server error, and what is out always adds up.
+  console.log('\nA receive and a cancel on the same challan at once (one lock order)')
+  const clean = (r: { status: number }) => r.status < 500
+  for (let round = 1; round <= 3; round++) {
+    const oR = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 4 }] })
+    const cR = await send(oR.id, panel, 4)
+    const [rcv, cnl] = await Promise.all([
+      receive([{ orderLineId: oR.lines[0].id, receivedQty: 2, warehouseId: store }]),
+      call('PATCH', `${JW}/${cR.id}/cancel`, { reason: 'ZZTEST cancelled while a receive comes in' }),
+    ])
+    const after = await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: cR.id }, select: { status: true } })
+    const liveReceipts = await prisma.jobWorkReturn.count({ where: { challanId: cR.id, cancelledAt: null } })
+    const receiveWon = okay(rcv) && cnl.status === 400 && cnl.body?.code === 'ALREADY_PARTLY_BACK' && after.status !== 'CANCELLED' && liveReceipts === 1
+    const cancelWon = okay(cnl) && rcv.status >= 400 && rcv.status < 500 && after.status === 'CANCELLED' && liveReceipts === 0
+    check(
+      `round ${round}: receive and challan cancel at once — ${receiveWon ? 'the receive finished, the cancel was refused' : cancelWon ? 'the cancel finished, the receive was refused' : 'neither cleanly'}`,
+      clean(rcv) && clean(cnl) && (receiveWon || cancelWon),
+      [rcv.status, rcv.body?.code, cnl.status, cnl.body?.code, after.status, liveReceipts],
+    )
+    if (receiveWon) await receive([{ orderLineId: oR.lines[0].id, receivedQty: 2, warehouseId: store }])
+  }
+  const oC = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 4 }] })
+  const cC = await send(oC.id, panel, 4)
+  const firstIn = await receive([{ orderLineId: oC.lines[0].id, receivedQty: 2, warehouseId: store }])
+  const firstId = firstIn.body?.data?.receipts?.[0]?.id as string | undefined
+  if (firstId) {
+    const [undo, more] = await Promise.all([
+      call('PATCH', `${JW}/returns/${firstId}/cancel`, { reason: 'ZZTEST cancelled while another receive comes in' }),
+      receive([{ orderLineId: oC.lines[0].id, receivedQty: 2, warehouseId: store }]),
+    ])
+    const settled = Number((await prisma.jobWorkReturnLine.aggregate({ where: { challanLine: { challanId: cC.id }, jobWorkReturn: { cancelledAt: null } }, _sum: { consumedQty: true } }))._sum.consumedQty ?? 0)
+    const stillOutNow = (await pendingOf(oC.lines[0].id))?.pending ?? 0
+    check(
+      'a receipt cancel and another receive on the same challan at once both finish, and what is out adds up (4 sent = settled + still out)',
+      clean(undo) && clean(more) && okay(undo) && okay(more) && round3(settled + stillOutNow) === 4,
+      [undo.status, undo.body?.code, more.status, more.body?.code, { settled, stillOutNow }],
+    )
+  } else check('a first receipt to cancel', false, [firstIn.status, firstIn.body?.message])
 }
 
 main()

@@ -70,6 +70,7 @@ import { autoStickers, stickersNote, withdrawStickers } from '../services/sticke
 import { assertOwnersFitOrder } from '../services/ownership.service'
 import { firstChallanOf, markOrderSent, markOrderUnsent, orderForChallan, unitStoreFor } from '../services/jobWork/sendOut'
 import { cleanEWayNo, eWayFor } from '../services/jobWork/eway'
+import { lockChallans } from '../services/jobWork/locks'
 import { createOnce, onceFor, requestIdOf } from '../lib/onceFor'
 import { assertStoresOffer, offeredSql } from '../services/availability.service'
 import { CGRN_STATUS_LABEL, HELD, heldByLine, lotsByItem, postGrnStock, releaseHeld, reverseGrnStock, takeHeldPackages } from '../services/customerGrn.service'
@@ -5596,6 +5597,11 @@ export async function createJobWorkChallan(
   if (fromWorker && fromWorker.id === data.jobWorkerId) {
     throw new AppError(`It is already with ${fromWorker.name}: pick the other unit it goes on to.`, 400, 'SAME_JOB_WORKER')
   }
+  // What it settles there: that unit's open challans at this store, locked first (one lock order).
+  if (fromWorker) {
+    const open = await tx.jobWorkChallan.findMany({ where: { toWarehouseId: data.fromWarehouseId, jobWorkerId: fromWorker.id, status: { in: ['SENT', 'PARTLY_BACK'] } }, select: { id: true } })
+    await lockChallans(tx, open.map((c) => c.id))
+  }
 
   // The job work order it goes out on: the one picked, or a Quick order made
   // now from these lines (docs/15, Phase 2). Its MO or sales order is the challan's.
@@ -6398,7 +6404,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
 
   // One return against a challan at a time: two saved together would each see
   // the same balance still out and settle more than was sent.
-  await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challans WHERE id = ${data.challanId} FOR UPDATE`
+  await lockChallans(tx, [data.challanId])
   const challan = await tx.jobWorkChallan.findUnique({
     where: { id: data.challanId },
     include: { lines: { include: { item: { select: { name: true } } } }, jobWorker: true, order: { select: { inspectionRequired: true } } },
@@ -6988,8 +6994,8 @@ export async function cancelJobWorkReturn(tx: Prisma.TransactionClient, id: stri
   }
   const rework = await tx.jobWorkChallan.findFirst({ where: { reworkOfReturnId: before.id, status: { not: 'CANCELLED' } }, select: { challanNumber: true } })
   if (rework) throw new AppError(`Rework from ${before.returnNumber} went back on ${rework.challanNumber}. Cancel that challan first.`, 409, 'REWORK_SENT')
-  // The challan's status is worked out again below: held while that happens.
-  await lockRow(tx, 'jobWorkChallan', before.challanId)
+  // The challan's status is worked out again below: held while that happens (one lock order).
+  await lockChallans(tx, [before.challanId])
   await assertStockUnused(tx, {
     referenceId: before.id,
     label: before.returnNumber,
@@ -7065,12 +7071,15 @@ router.patch('/job-work/returns/:id/cancel', requirePermission(MODULE, 'edit'), 
     async (tx) => {
       // The receipts one Receive back made share a receive number and are cancelled together,
       // in id order: all of them, or none when one cannot be.
-      const one = await tx.jobWorkReturn.findUnique({ where: { id: req.params.id }, select: { id: true, receiveNumber: true, cancelledAt: true } })
+      const one = await tx.jobWorkReturn.findUnique({ where: { id: req.params.id }, select: { id: true, receiveNumber: true, cancelledAt: true, challanId: true } })
       if (!one) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
-      const together =
+      const receipts =
         one.receiveNumber && !one.cancelledAt
-          ? (await tx.jobWorkReturn.findMany({ where: { receiveNumber: one.receiveNumber, cancelledAt: null }, orderBy: { id: 'asc' }, select: { id: true } })).map((r) => r.id)
-          : [one.id]
+          ? await tx.jobWorkReturn.findMany({ where: { receiveNumber: one.receiveNumber, cancelledAt: null }, orderBy: { id: 'asc' }, select: { id: true, challanId: true } })
+          : [one]
+      // Their challans and lines first, in id order, as every challan path does; then the receipts.
+      await lockChallans(tx, receipts.map((r) => r.challanId))
+      const together = receipts.map((r) => r.id)
       const done = []
       for (const id of together) done.push(await cancelJobWorkReturn(tx, id, reason, user))
       return { receiveNumber: one.receiveNumber, done }
@@ -7238,7 +7247,8 @@ router.patch(
     const { reason } = cancelJobWorkChallanSchema.parse(req.body ?? {})
 
     const after = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challans WHERE id = ${req.params.id} FOR UPDATE`
+      // It, and any challan it was sent on from (their status is worked out again): one lock order.
+      await lockChallans(tx, [req.params.id, ...(await parentChallansOf(tx, req.params.id))])
       const before = await tx.jobWorkChallan.findUnique({
         where: { id: req.params.id },
         include: { lines: { include: { rolls: { where: { packageId: { not: null } } } } } },
@@ -7361,7 +7371,7 @@ router.post('/job-work/:id/approve', requirePermission(MODULE, 'approve'), async
   const fifoReason = zod.object({ fifoReason: zod.string().trim().max(200).optional().nullable() }).parse(req.body ?? {}).fifoReason ?? null
   const after = await prisma.$transaction(
     async (tx) => {
-      await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challans WHERE id = ${req.params.id} FOR UPDATE`
+      await lockChallans(tx, [req.params.id])
       const c = await tx.jobWorkChallan.findUnique({
         where: { id: req.params.id },
         select: {
@@ -7415,6 +7425,8 @@ router.post('/job-work/:id/close', requirePermission(MODULE, 'approve'), async (
   const { reason } = closeJobWorkChallanSchema.parse(req.body ?? {})
   const result = await prisma.$transaction(
     async (tx) => {
+      // Locked before what is still out is counted, as every challan path does.
+      await lockChallans(tx, [req.params.id])
       const c = await tx.jobWorkChallan.findUnique({
         where: { id: req.params.id },
         select: { id: true, challanNumber: true, status: true, fromWarehouseId: true },
