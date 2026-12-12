@@ -163,8 +163,13 @@ try {
       })
       await page.goto(`${WEB}/inventory/job-work/orders/${o4.body.data.id}`, { waitUntil: 'domcontentloaded' })
       await page.getByRole('button', { name: 'Receive back' }).first().click({ timeout: 180000 })
-      await page.waitForTimeout(6000)
       const dlg = page.getByRole('dialog').last()
+      // Until the line's store box has filled in (the stores are read page by page).
+      const boxes = dlg.locator('[role=combobox][aria-label="Into store: ZZTEST P4 Panel"]')
+      await boxes.first().waitFor({ timeout: 60000 })
+      const filled = async () => (await boxes.evaluateAll((els) => els.every((e) => (e.textContent || '').trim().length > 0)))
+      for (let t = 0; t < 40 && !(await filled()); t++) await page.waitForTimeout(500)
+      await page.waitForTimeout(1500)
       const combos = await dlg.locator('[role=combobox]').evaluateAll((els) => els.map((e) => ({ label: e.getAttribute('aria-label') || '', text: (e.textContent || '').trim() })))
       // This order's line (the window lists every line still out at the job worker; others left from other stores).
       const storeBoxes = combos.filter((c) => c.label === 'Into store: ZZTEST P4 Panel')
