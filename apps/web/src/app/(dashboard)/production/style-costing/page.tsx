@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, ArrowDownRight, ArrowUpRight, Calculator, Factory, History, Layers, RefreshCw, Search, Shirt, Tag, Users } from 'lucide-react'
+import { AlertCircle, ArrowDownRight, ArrowUpRight, Calculator, Factory, History, Layers, RefreshCw, Scale, Search, Shirt, Tag, Users } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -63,6 +63,16 @@ interface OrderRow {
   estimate: number
   /** False when a line has no BOM with a cost: the estimate leaves it out. */
   costed: boolean
+  /** The BOM's labour and overhead for the pieces planned (no actual labour is recorded yet). */
+  labourOverhead: number
+  /** This style's share of the MO's pieces: below 1 when the MO makes other styles too. */
+  share: number
+  /** Material issued less floor returns, at stock cost (this style's share). */
+  actualMaterial: number
+  /** Job workers' processing bills before GST (this style's share). */
+  jobWorkBilled: number
+  /** Material + job work + the BOM's labour and overhead. */
+  actual: number
 }
 
 interface Costing {
@@ -175,7 +185,40 @@ export default function StyleCostingPage() {
     }
     return [...m.values()].sort((a, b) => b.planned - a.planned)
   }, [orders])
-  const totals = orders.reduce((t, o) => ({ planned: t.planned + o.planned, made: t.made + o.made + o.madeB, estimate: t.estimate + o.estimate }), { planned: 0, made: 0, estimate: 0 })
+  const totals = orders.reduce(
+    (t, o) => ({
+      planned: t.planned + o.planned,
+      made: t.made + o.made + o.madeB,
+      estimate: t.estimate + o.estimate,
+      material: t.material + o.actualMaterial,
+      jobWork: t.jobWork + o.jobWorkBilled,
+      labourOverhead: t.labourOverhead + o.labourOverhead,
+      actual: t.actual + o.actual,
+    }),
+    { planned: 0, made: 0, estimate: 0, material: 0, jobWork: 0, labourOverhead: 0, actual: 0 },
+  )
+  /** Actual less estimated, in ₹ and as a share of the estimate: positive is over. */
+  const gap = (actual: number, estimate: number) => {
+    const d = actual - estimate
+    return { d, pct: estimate > 0 ? (d / estimate) * 100 : null }
+  }
+  const gapCell = (actual: number, estimate: number) => {
+    const { d, pct: p } = gap(actual, estimate)
+    if (estimate <= 0) return <span className="text-muted-foreground">—</span>
+    if (Math.abs(d) < 0.005) return <span className="text-muted-foreground">on estimate</span>
+    return (
+      <span className={`inline-flex items-center gap-0.5 ${d > 0 ? 'text-destructive' : 'text-emerald-500'}`}>
+        {d > 0 ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
+        {d > 0 ? '+' : '−'}
+        {money(Math.abs(d))}
+        {p != null && <span className="text-muted-foreground ml-1">({d > 0 ? '+' : '−'}{Math.abs(p).toFixed(1)}%)</span>}
+      </span>
+    )
+  }
+  const OPEN = new Set(['DRAFT', 'RELEASED', 'CUTTING', 'STITCHING', 'FINISHING', 'QC', 'PACKING'])
+  // The difference means something only once an MO is done: an open one has not used all it will yet.
+  const done = orders.filter((o) => !OPEN.has(o.status))
+  const doneTotals = done.reduce((t, o) => ({ estimate: t.estimate + o.estimate, actual: t.actual + o.actual }), { estimate: 0, actual: 0 })
   const filtered = Boolean(moQuery.trim() || customerKey || from || to)
   const costed = useMemo(() => (data?.colours ?? []).filter((c) => c.bom), [data])
   const range = (pick: (c: ColourCosting) => number | null | undefined) => {
@@ -475,6 +518,94 @@ export default function StyleCostingPage() {
               </div>
             )}
           </div>
+
+          {/* What each MO was estimated to cost, against what it has cost so far. */}
+          {orders.length > 0 && (
+            <div className="glass-card overflow-hidden p-0">
+              <div className="border-border flex items-center gap-2 border-b px-4 py-3">
+                <Scale size={15} className="text-primary" />
+                <h2 className="text-sm font-semibold">Estimated vs actual</h2>
+                <span className="text-muted-foreground ml-auto hidden text-xs sm:inline">The MOs above{filtered ? ', as filtered' : ''} · ₹</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="data-table table-compact table-totals w-full min-w-[1080px]">
+                  <thead>
+                    <tr className="bg-secondary">
+                      <th>MO</th>
+                      <th className="text-right">Pieces</th>
+                      <th className="text-right">Estimated (BOM)</th>
+                      <th className="text-right">Material issued</th>
+                      <th className="text-right">Job work bills</th>
+                      <th className="text-right">Labour &amp; overhead</th>
+                      <th className="text-right">Actual</th>
+                      <th className="text-right">Difference</th>
+                      <th className="text-right">Actual / pc</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {orders.map((o) => {
+                      const madeAll = o.made + o.madeB
+                      // Per piece made; an MO with nothing made yet has no figure per piece.
+                      const per = madeAll > 0 ? o.actual / madeAll : null
+                      return (
+                        <tr key={o.id}>
+                          <td className="whitespace-nowrap">
+                            <a className="text-primary font-mono text-xs hover:underline" href={`/production/orders?open=${o.id}`}>
+                              {o.moNumber}
+                            </a>
+                            <span className="text-muted-foreground block text-[11px]">
+                              {MO_STATUS[o.status] ?? o.status}
+                              {OPEN.has(o.status) ? ' · so far' : ''}
+                              {o.share < 0.999 ? ` · ${Math.round(o.share * 100)}% of the MO` : ''}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap text-right text-xs tabular-nums">
+                            {pcs(o.planned)} planned
+                            <span className="text-muted-foreground block">{pcs(madeAll)} made</span>
+                          </td>
+                          <td className="text-right tabular-nums">{o.costed || o.estimate > 0 ? money(o.estimate) : '—'}</td>
+                          <td className="text-right tabular-nums">{money(o.actualMaterial)}</td>
+                          <td className="text-right tabular-nums">{money(o.jobWorkBilled)}</td>
+                          <td className="text-right tabular-nums">{money(o.labourOverhead)}</td>
+                          <td className="text-right font-semibold tabular-nums">{money(o.actual)}</td>
+                          <td className="whitespace-nowrap text-right text-xs tabular-nums">
+                            {OPEN.has(o.status) ? <span className="text-muted-foreground" title="Compared once the MO is completed">in progress</span> : gapCell(o.actual, o.estimate)}
+                          </td>
+                          <td className="whitespace-nowrap text-right tabular-nums">
+                            {per == null ? '—' : money(per)}
+                            {per != null && <span className="text-muted-foreground block text-[11px]">per piece made</span>}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr className="font-semibold">
+                      <td>
+                        {orders.length} MO{orders.length === 1 ? '' : 's'}
+                      </td>
+                      <td className="text-right tabular-nums">{pcs(totals.planned)}</td>
+                      <td className="text-right tabular-nums">{money(totals.estimate)}</td>
+                      <td className="text-right tabular-nums">{money(totals.material)}</td>
+                      <td className="text-right tabular-nums">{money(totals.jobWork)}</td>
+                      <td className="text-right tabular-nums">{money(totals.labourOverhead)}</td>
+                      <td className="text-right tabular-nums">{money(totals.actual)}</td>
+                      <td className="whitespace-nowrap text-right text-xs tabular-nums">
+                        {done.length ? gapCell(doneTotals.actual, doneTotals.estimate) : <span className="text-muted-foreground font-normal">none completed</span>}
+                        {done.length > 0 && done.length < orders.length && <span className="text-muted-foreground block text-[10px] font-normal">completed MOs only</span>}
+                      </td>
+                      <td />
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+              <p className="border-border text-muted-foreground border-t px-4 py-2.5 text-[11px]">
+                Actual = material issued to the MO less what came back from the floor, at stock cost, plus job workers&rsquo; bills (before GST), plus the
+                BOM&rsquo;s labour and overhead (no actual labour is recorded yet). An MO still in production shows its cost so far; the difference is shown once it is completed. An MO that makes other
+                styles too is shared by pieces planned.
+              </p>
+            </div>
+          )}
 
           {/* The same MOs, by customer. */}
           {byCustomer.length > 0 && (

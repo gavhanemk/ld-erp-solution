@@ -1,6 +1,7 @@
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { bomColourless, bomColoursOf, bomCovers } from '../lib/bomColours'
+import { jobWorkBilledByMo, materialIssuedByMo } from '../lib/moCost'
 
 /**
  * Production → Style Costing (12 Dec 2026, the owner): one style's costing in
@@ -156,7 +157,7 @@ async function styleOrders(styleId: string, colour: string | null) {
     select: {
       color: true,
       totalQty: true,
-      bom: { select: { version: true, costPerPiece: true } },
+      bom: { select: { version: true, costPerPiece: true, totalCost: true, labourCost: true, overheadCost: true } },
       mo: {
         select: {
           id: true,
@@ -173,6 +174,13 @@ async function styleOrders(styleId: string, colour: string | null) {
   })
   const kept = colour ? lines.filter((l) => ck(l.color) === ck(colour)) : lines
   const moIds = [...new Set(kept.map((l) => l.mo.id))]
+  // Step 3: what each MO actually cost so far (lib/moCost, as the WIP report
+  // counts it), and its pieces in all, to share an MO making other styles too.
+  const [issued, billed, allLines] = await Promise.all([
+    materialIssuedByMo(prisma as never, moIds),
+    jobWorkBilledByMo(prisma as never, moIds),
+    moIds.length ? prisma.mOLine.groupBy({ by: ['moId'], where: { moId: { in: moIds } }, _sum: { totalQty: true } }) : Promise.resolve([]),
+  ])
   const receipts = moIds.length
     ? await prisma.finishedGoodsReceiptLine.findMany({
         where: { item: { styleId }, receipt: { moId: { in: moIds }, cancelledAt: null } },
@@ -196,6 +204,13 @@ async function styleOrders(styleId: string, colour: string | null) {
     madeB: number
     estimate: number
     costed: boolean
+    /** The BOM's labour and overhead for the pieces planned: no actual labour is recorded yet. */
+    labourOverhead: number
+    /** This style's share of the MO's pieces (1 when the MO makes only it). */
+    share: number
+    actualMaterial: number
+    jobWorkBilled: number
+    actual: number
   }
   const byMo = new Map<string, Row>()
   for (const l of kept) {
@@ -219,6 +234,11 @@ async function styleOrders(styleId: string, colour: string | null) {
         madeB: 0,
         estimate: 0,
         costed: true,
+        labourOverhead: 0,
+        share: 1,
+        actualMaterial: 0,
+        jobWorkBilled: 0,
+        actual: 0,
       } satisfies Row)
     if (l.color && !row.colours.includes(l.color)) row.colours.push(l.color)
     if (l.bom && !row.versions.includes(l.bom.version)) row.versions.push(l.bom.version)
@@ -226,6 +246,7 @@ async function styleOrders(styleId: string, colour: string | null) {
     row.planned += qty
     if (l.bom?.costPerPiece != null) row.estimate += qty * Number(l.bom.costPerPiece)
     else row.costed = false
+    if (l.bom) row.labourOverhead += qty * (Number(l.bom.labourCost ?? 0) + Number(l.bom.overheadCost ?? 0))
     byMo.set(mo.id, row)
   }
   for (const r of receipts) {
@@ -233,6 +254,14 @@ async function styleOrders(styleId: string, colour: string | null) {
     if (!row || (colour && ck(r.item.color) !== ck(colour))) continue
     if (r.grade === 'B') row.madeB += Number(r.qty)
     else row.made += Number(r.qty)
+  }
+  for (const row of byMo.values()) {
+    const all = Number(allLines.find((a) => a.moId === row.id)?._sum.totalQty ?? 0)
+    row.share = all > 0 ? Math.min(1, row.planned / all) : 1
+    row.actualMaterial = round2(Number(issued.find((x) => x.moId === row.id)?.value ?? 0) * row.share)
+    row.jobWorkBilled = round2(Number(billed.find((x) => x.moId === row.id)?.value ?? 0) * row.share)
+    row.labourOverhead = round2(row.labourOverhead)
+    row.actual = round2(row.actualMaterial + row.jobWorkBilled + row.labourOverhead)
   }
   const orders = [...byMo.values()]
     .map((r) => ({ ...r, estimate: round2(r.estimate) }))
