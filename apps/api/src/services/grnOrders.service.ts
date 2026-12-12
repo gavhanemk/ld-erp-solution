@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
-import { lockRow } from '../lib/lockRow'
+import { lockRowNoKey } from '../lib/lockRow'
 import { ITEM_SHADE } from '../lib/fabric'
 import { syncOrderFromReceipts } from './purchaseOrderSync.service'
 
@@ -52,8 +52,8 @@ export async function loadReceiptOrders(
   }
 
   const heads = await tx.purchaseOrder.findMany({ where: { id: { in: ids } }, select: { id: true, supplierId: true } })
-  for (const supplierId of [...new Set(heads.map((h) => h.supplierId))].sort()) await lockRow(tx, 'supplier', supplierId)
-  for (const id of [...ids].sort()) await lockRow(tx, 'purchaseOrder', id)
+  for (const supplierId of [...new Set(heads.map((h) => h.supplierId))].sort()) await lockRowNoKey(tx, 'supplier', supplierId)
+  for (const id of [...ids].sort()) await lockRowNoKey(tx, 'purchaseOrder', id)
 
   const orders = (await tx.purchaseOrder.findMany({ where: { id: { in: ids } }, include: orderInclude })).sort(byNumber)
   if (orders.length !== ids.length || orders.some((o) => o.deletedAt)) {

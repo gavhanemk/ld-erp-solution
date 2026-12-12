@@ -682,8 +682,17 @@ export function PurchaseBillDialog({
    * goods bill, expense or cash expense.
    */
   const preview = usePreviewConfirm()
-  // One per open window: a double press or a retry books one bill (owner, 11 Dec 2026).
-  const requestId = useRef(newRequestId()).current
+  // One per opening: a double press or a retry books one bill (owner, 11 Dec 2026). The window
+  // stays mounted while shut, so a fresh one is made each time it opens — reusing it booked
+  // nothing for the second bill of a visit (final review, 12 Dec 2026).
+  const requestIdRef = useRef(newRequestId())
+  /** Every PO the receipts pulled onto this bill are against: the header names one only when there is one. */
+  const ordersOnBill = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    if (!open) return
+    requestIdRef.current = newRequestId()
+    ordersOnBill.current = new Set()
+  }, [open])
   /*
    * Their bill number already on a bill of this supplier, said before Preview
    * (owner, 11 Dec 2026: no duplicate bill). The save checks again.
@@ -2129,9 +2138,12 @@ export function PurchaseBillDialog({
          * receipt, and the receipt still carries its order, so nothing is lost
          * — it is only the shortcut at the top that goes.
          */
-        setPoId((prev) =>
-          orders.reduce((p, id) => (!p || p === id ? id : ''), prev as string)
-        )
+        // Every PO of every receipt on the bill so far — three POs from one Book GRN receipt included.
+        setPoId((prev) => {
+          if (prev && !ordersOnBill.current.size) ordersOnBill.current.add(prev as string)
+          for (const id of orders) ordersOnBill.current.add(id)
+          return ordersOnBill.current.size === 1 ? [...ordersOnBill.current][0] : ''
+        })
 
         /*
          * Blank rows typed before the first pull are dropped, and only then.
@@ -2284,7 +2296,7 @@ export function PurchaseBillDialog({
         })
         message = res.message
       } else {
-        const res = await api.post<{ message?: string }>('/purchase/bills', { ...payload, requestId })
+        const res = await api.post<{ message?: string }>('/purchase/bills', { ...payload, requestId: requestIdRef.current })
         message = res.message
       }
       onSaved(message)

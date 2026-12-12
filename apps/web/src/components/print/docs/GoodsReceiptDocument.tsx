@@ -161,6 +161,8 @@ export interface GoodsReceiptPayload {
     orders?: Array<{ id: string; poNumber: string; poDate?: string | null }>
     /** The receipt's own supplier, the same for one PO or several. */
     supplier?: GoodsReceiptSupplier | null
+    /** One receipt lot per PO on the receipt. */
+    poLots?: Array<{ lotNo: string }>
     lines: GoodsReceiptLine[]
   }
   totals: {
@@ -349,7 +351,7 @@ export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
           <Fact label="Challan No" value={grn.challanNo} mono />
           <Fact label="Challan date" value={shortDate(grn.challanDate)} mono />
           <Fact label="Packages" value={packages} mono />
-          <Fact label="Receipt lot" value={grn.lotNo ?? null} mono />
+          <Fact label={grn.lotNo || (grn.poLots?.length ?? 0) < 2 ? 'Receipt lot' : 'Receipt lots'} value={grn.lotNo ?? (grn.poLots?.map((l) => l.lotNo).join(', ') || null)} mono />
           <Fact label="Vehicle No" value={grn.vehicleNo} mono />
           <Fact label="Driver" value={grn.driverName} />
         </Box>

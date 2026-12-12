@@ -91,6 +91,8 @@ export async function purchaseOrderHistory(db: Db, poId: string) {
       gateEntryNo: true,
       vehicleNo: true,
       lotNo: true,
+      // This PO's own receipt lot on a receipt against several (Book GRN, 11 Dec 2026).
+      poLots: { where: { poId }, select: { lotNo: true } },
       notes: true,
       createdAt: true,
       createdBy: WHO,
@@ -169,7 +171,7 @@ export async function purchaseOrderHistory(db: Db, poId: string) {
       challanDate: r.challanDate?.toISOString() ?? null,
       gateEntryNo: r.gateEntryNo,
       vehicleNo: r.vehicleNo,
-      lotNo: r.lotNo,
+      lotNo: r.lotNo ?? r.poLots[0]?.lotNo ?? null,
       notes: r.notes,
       createdAt: r.createdAt.toISOString(),
       createdBy: whoOf(r.createdBy),

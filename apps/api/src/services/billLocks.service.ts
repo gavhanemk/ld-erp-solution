@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client'
-import { lockRow } from '../lib/lockRow'
+import { lockRow, lockRowNoKey } from '../lib/lockRow'
 
 /**
  * Locks what a bill draws on — its receipts, then its POs, each in id order —
@@ -24,5 +24,5 @@ export async function lockBillSources(
   const grnIds = [...new Set(grnLines.map((l) => l.grnId))].sort()
   const poIds = [...new Set([...grnLines.map((l) => l.poLine?.poId), ...poLines.map((l) => l.poId)].filter((id): id is string => !!id))].sort()
   for (const id of grnIds) await lockRow(tx, 'grn', id)
-  for (const id of poIds) await lockRow(tx, 'purchaseOrder', id)
+  for (const id of poIds) await lockRowNoKey(tx, 'purchaseOrder', id)
 }

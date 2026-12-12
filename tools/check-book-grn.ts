@@ -596,6 +596,67 @@ async function chainSection() {
   check('chain: both POs end received in full (30 and 20)', lineOf(a, A.lineIds[0]).rec === 30 && lineOf(b, B.lineIds[0]).rec === 20 && a.status === 'COMPLETED' && b.status === 'COMPLETED', { a: a.status, b: b.status })
 }
 
+// ── fixes: the final review's findings (12 Dec 2026) ─────────────────────────
+
+async function fixesSection() {
+  console.log('\n── fixes')
+  // Review 2: a bill and a receipt on the same PO at the same moment must not deadlock.
+  let fives = 0
+  const seen: unknown[] = []
+  for (let i = 0; i < 6; i++) {
+    const P = await makeOrder([100])
+    const g1 = await bookGrn([P.id], [{ poLineId: P.lineIds[0], qty: 10 }])
+    const [l1] = await receiptLines(g1.body.data.id)
+    const [b, r] = await Promise.all([
+      call('POST', '/purchase/bills', billBody([{ itemId: l1.itemId, grnLineId: l1.id, qty: 10 }])),
+      bookGrn([P.id], [{ poLineId: P.lineIds[0], qty: 5 }]),
+    ])
+    for (const x of [b, r]) if (x.status >= 500) { fives++; seen.push(String(x.body?.message ?? '').slice(0, 120)) }
+  }
+  check('a bill and a receipt on the same PO at the same moment: no deadlock (0 of 12 failed)', fives === 0, seen)
+
+  // Review 3: a correction keeping a challan an OLDER receipt shares (booked before the rule) is allowed.
+  const A = await makeOrder([20]), B = await makeOrder([20])
+  const shared = `ZZOLD-${stamp}`
+  const gA = await receive(A.id, [{ poLineId: A.lineIds[0], qty: 5 }], { challanNo: shared })
+  const gB = await receive(B.id, [{ poLineId: B.lineIds[0], qty: 5 }])
+  // The pair as live has it from before the rule: both on one challan.
+  await prisma.$executeRawUnsafe(`UPDATE ld_erp.grn SET "challanNo" = $1 WHERE id = $2`, shared, gB.body.data.id)
+  const fixB = await call('PATCH', `/purchase/grn/${gB.body.data.id}`, { challanNo: shared, challanDate: today, editReason: 'ZZTEST recount', lines: wire([{ poLineId: B.lineIds[0], qty: 6 }]) })
+  check('a correction keeping its own challan, shared with an older receipt, is allowed', okay(fixB), fixB.body)
+  void gA
+
+  // Review 4a: a receipt saved by the old code (no grn_po_lots row) keeps its lot when a correction adds a material.
+  const C = await makeOrder([10, 10])
+  const gC = await receive(C.id, [{ poLineId: C.lineIds[0], qty: 10 }])
+  const before = (await prisma.$queryRawUnsafe<Array<{ lotNo: string; lotSeq: number }>>(`SELECT "lotNo", "lotSeq" FROM ld_erp.grn WHERE id = $1`, gC.body.data.id))[0]
+  await prisma.$executeRawUnsafe(`DELETE FROM ld_erp.grn_po_lots WHERE "grnId" = $1`, gC.body.data.id)
+  const addC = await call('PATCH', `/purchase/grn/${gC.body.data.id}`, { challanNo: gC.body.data.challanNo, challanDate: today, editReason: 'ZZTEST add line', lines: wire([{ poLineId: C.lineIds[0], qty: 10 }, { poLineId: C.lineIds[1], qty: 4 }]) })
+  const cLots = await lotsOf(gC.body.data.id)
+  const cNew = cLots.lines.find((l) => l.poLineId === C.lineIds[1])?.batchNumber ?? ''
+  check("an old-code receipt keeps its lot: the added material goes under it as -02", okay(addC) && cLots.grn.lotNo === before.lotNo && cNew === before.lotNo.replace(/(-\d{2}-\d{2})$/, '-02$1'), { add: okay(addC) ? 'ok' : addC.body, was: before.lotNo, now: cLots.grn.lotNo, cNew })
+
+  // Review 4b: a receipt the old code corrected (grn.lotSeq ahead of grn_po_lots) never reuses a material number.
+  const D = await makeOrder([10, 10, 10])
+  const gD = await receive(D.id, [{ poLineId: D.lineIds[0], qty: 10 }])
+  // The old code gave -02 to a material since taken off: grn.lotSeq is 2, grn_po_lots still says 1.
+  await prisma.$executeRawUnsafe(`UPDATE ld_erp.grn SET "lotSeq" = 2 WHERE id = $1`, gD.body.data.id)
+  const addD = await call('PATCH', `/purchase/grn/${gD.body.data.id}`, { challanNo: gD.body.data.challanNo, challanDate: today, editReason: 'ZZTEST add line', lines: wire([{ poLineId: D.lineIds[0], qty: 10 }, { poLineId: D.lineIds[2], qty: 3 }]) })
+  const dLots = await lotsOf(gD.body.data.id)
+  const dNew = dLots.lines.find((l) => l.poLineId === D.lineIds[2])?.batchNumber ?? ''
+  check('an old-code correction is respected: the next material is -03, never -02 again', okay(addD) && /-03-\d{2}-\d{2}$/.test(dNew), { add: okay(addD) ? 'ok' : addD.body, dNew })
+
+  // Review 7 (raised): every lot of a multi-PO receipt on its print, and each PO's own lot in its history.
+  const E = await makeOrder([10]), F = await makeOrder([10])
+  const gEF = await bookGrn([E.id, F.id], [{ poLineId: E.lineIds[0], qty: 4 }, { poLineId: F.lineIds[0], qty: 4 }])
+  const efLots = await lotsOf(gEF.body.data.id)
+  const lotOf = (poId: string) => efLots.poLots.find((l) => l.poId === poId)?.lotNo ?? '?'
+  const pr = await call('GET', `/purchase/grn/${gEF.body.data.id}/print`)
+  check('the print carries every receipt lot of a multi-PO receipt', JSON.stringify(pr.body).includes(lotOf(E.id)) && JSON.stringify(pr.body).includes(lotOf(F.id)), efLots.poLots)
+  const hF = await call('GET', `/purchase/orders/${F.id}/history`)
+  check("each PO's history shows its own receipt lot", JSON.stringify(hF.body).includes(lotOf(F.id)) && !JSON.stringify(hF.body).includes(lotOf(E.id)), lotOf(F.id))
+}
+
 async function main() {
   const db = process.env.DATABASE_URL ?? ''
   if (!/localhost:5433\/lderp_register\b/.test(db)) { console.error('Refusing to run: DATABASE_URL is not the private test copy lderp_register.'); process.exitCode = 2; return }
@@ -613,6 +674,7 @@ async function main() {
   if (runs('reads')) await readsSection()
   if (runs('bills')) await billsSection()
   if (runs('chain')) await chainSection()
+  if (runs('fixes')) await fixesSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1

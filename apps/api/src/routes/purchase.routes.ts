@@ -71,7 +71,7 @@ import { samplingEnabled } from '../lib/pilot'
 import { lockRow } from '../lib/lockRow'
 import { createOnce, requestIdOf } from '../lib/onceFor'
 import { GRN_ORDER_SELECT, ordersOfReceipt, poNumbersText, receiptOnOrder } from '../lib/grnOrders'
-import { assertChallanFree, findChallanBooking, loadReceiptOrders, receiptOrderIds, syncReceiptOrders } from '../services/grnOrders.service'
+import { assertChallanFree, challanKey, findChallanBooking, loadReceiptOrders, receiptOrderIds, syncReceiptOrders } from '../services/grnOrders.service'
 import { lotsForReceipt } from '../services/grnLots.service'
 import { lockBillSources } from '../services/billLocks.service'
 import { rateFor, sectionTermsOn, tdsOn } from '../services/tds.service'
@@ -3675,6 +3675,8 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
       },
       // The receipt's own supplier: the same for one PO or several (Book GRN, 11 Dec 2026).
       supplier: true,
+      // One receipt lot per PO on it: a multi-PO receipt prints every one.
+      poLots: { select: { poId: true, lotNo: true }, orderBy: { lotNo: 'asc' } },
       lines: {
         // In the order they were received, like the correction form.
         orderBy: { id: 'asc' },
@@ -4312,7 +4314,11 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
     })
     const first = orders[0]
     // A correction keeps its own challan, never takes another receipt's (one challan = one GRN).
-    await assertChallanFree(tx, { supplierId: before.supplierId, challanNo: data.challanNo, exceptGrnId: before.id })
+    // Only a challan it changes is checked: two receipts booked on one challan before the rule
+    // (11 Dec 2026) are left alone, and each stays correctable.
+    if (challanKey(data.challanNo ?? '') !== challanKey(before.challanNo ?? '')) {
+      await assertChallanFree(tx, { supplierId: before.supplierId, challanNo: data.challanNo, exceptGrnId: before.id })
+    }
 
     // What this receipt booked on each order line before the correction, so a
     // correction that adds nothing to a closed line is not taken as more goods.
@@ -4426,6 +4432,13 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
      * Whatever was sent is ignored.
      */
     const poLotsBefore = await tx.grnPoLot.findMany({ where: { grnId: before.id }, select: { poId: true, lotNo: true, lotSeq: true } })
+    // Saved or corrected by the code from before Book GRN: no PO lot row, or one behind the
+    // receipt's own count. The receipt's lot and count win, so no material number is given twice.
+    if (before.poId && before.lotNo) {
+      const own = poLotsBefore.find((l) => l.poId === before.poId)
+      if (!own) poLotsBefore.push({ poId: before.poId, lotNo: before.lotNo, lotSeq: before.lotSeq })
+      else own.lotSeq = Math.max(own.lotSeq, before.lotSeq)
+    }
     const keptLots = new Map<string, string>()
     for (const l of before.lines) {
       const linePo = l.poLineId ? poLines.get(l.poLineId)?.poId : undefined
