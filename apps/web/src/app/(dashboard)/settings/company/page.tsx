@@ -237,7 +237,7 @@ function CompanyProfile() {
       'name', 'legalName', 'manufacturerOf', 'gstin', 'stateCode', 'pan', 'tan', 'msmeNumber',
       'phone', 'email', 'website',
       'address', 'address2', 'city', 'state', 'pincode', 'currentFY',
-      'gs1Prefix', 'countryOfOrigin', 'customerCare', 'stickerLinkAddress',
+      'gs1Prefix', 'countryOfOrigin', 'customerCare', 'stickerLinkAddress', 'phoneCountryCode',
     ]
     for (const key of editable) {
       const raw = (values[key] ?? '').trim()
@@ -480,6 +480,15 @@ function CompanyProfile() {
             help="An https web address with nothing after it. Set it once: stickers keep the address they were printed with"
           >
             {text('stickerLinkAddress', { mono: true, placeholder: 'https://stickers.yourcompany.com', type: 'url' })}
+          </Field>
+          {/* Contractors sign in on a phone (docs/16 §5.2): a number typed without its country code is read as this one. */}
+          <Field
+            label="Default country code"
+            htmlFor="phoneCountryCode"
+            error={errors.phoneCountryCode}
+            help="For contractors' sign-in phones typed without one, for example +91. A contractor cannot be given a PIN until it is set"
+          >
+            {text('phoneCountryCode', { mono: true, placeholder: '+91', maxLength: 6 })}
           </Field>
         </FieldGrid>
       </SettingsCard>

@@ -1,7 +1,9 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { Plus, Pencil, KeyRound, Ban, RotateCcw, Search, ShieldCheck, Trash2, Users2, Crown } from 'lucide-react'
+import { Plus, Pencil, KeyRound, Ban, RotateCcw, Search, ShieldCheck, Trash2, Users2, Crown, Smartphone, LockOpen } from 'lucide-react'
+import { ContractorLoginDialog } from '@/components/settings/ContractorLoginDialog'
+import { api } from '@/lib/api'
 import { ApiError, currentUser } from '@/lib/api'
 import { settingsApi, type PermissionModule, type SettingsRole, type SettingsUser } from '@/lib/settingsApi'
 import { LoadingRow, Notice } from '@/components/settings/ui'
@@ -28,6 +30,7 @@ export default function PeopleSettingsPage() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [busy, setBusy] = useState(false)
+  const [contractorDialog, setContractorDialog] = useState<{ open: boolean; user: SettingsUser | null }>({ open: false, user: null })
   const [message, setMessage] = useState<{ kind: 'success' | 'error'; text: string; inactivate?: SettingsUser } | null>(null)
   const [show, setShow] = useState<'all' | 'active' | 'inactive'>('all')
   // People or Roles & access, kept in the address (?tab=roles) so a link can open either.
@@ -164,7 +167,7 @@ export default function PeopleSettingsPage() {
   const shown = show === 'all' ? users : users.filter((u) => (show === 'active' ? u.status === 'ACTIVE' : u.status !== 'ACTIVE'))
   const visible = term
     ? shown.filter((u) =>
-        [u.name, u.email, u.employeeCode ?? '', u.role.name].some((f) =>
+        [u.name, u.email ?? '', u.employeeCode ?? '', u.role.name, u.pinPhone ?? '', u.contractor?.code ?? ''].some((f) =>
           f.toLowerCase().includes(term),
         ),
       )
@@ -227,6 +230,12 @@ export default function PeopleSettingsPage() {
                 aria-keyshortcuts="Alt+N"
               >
                 <Plus size={14} /> Add person
+              </button>
+            ) : null}
+            {tab === 'people' ? (
+              // A contractor signs in on a phone with a PIN and sees only their own work (docs/16 §5.2).
+              <button className="btn-secondary text-xs" onClick={() => setContractorDialog({ open: true, user: null })}>
+                <Smartphone size={14} /> Contractor login
               </button>
             ) : (
               <button className="btn-primary ml-auto text-xs" onClick={() => setRoleDialog({ open: true, role: null })} data-hotkey="new">
@@ -351,7 +360,15 @@ export default function PeopleSettingsPage() {
                                   {u.name}
                                   {isSelf && <span className="badge-info ml-2">You</span>}
                                 </div>
-                                <div className="text-xs text-muted-foreground">{u.email}</div>
+                                <div className="text-xs text-muted-foreground">
+                                  {u.email ?? (u.pinPhone ? `Signs in on ${u.pinPhone}` : '')}
+                                </div>
+                                {u.contractor && (
+                                  <div className="mt-0.5 flex flex-wrap gap-1">
+                                    <span className="badge-info">Contractor login · {u.contractor.code}</span>
+                                    {u.pinLockedUntil && new Date(u.pinLockedUntil) > new Date() && <span className="badge-warning">Locked: wrong PINs</span>}
+                                  </div>
+                                )}
                                 {u.employeeCode && (
                                   <div className="text-xs text-muted-foreground font-mono">{u.employeeCode}</div>
                                 )}
@@ -386,7 +403,7 @@ export default function PeopleSettingsPage() {
                             <div className="flex items-center justify-end gap-1.5">
                               <button
                                 className="btn-ghost p-1.5"
-                                onClick={() => setUserDialog({ open: true, user: u })}
+                                onClick={() => (u.contractorId ? setContractorDialog({ open: true, user: u }) : setUserDialog({ open: true, user: u }))}
                                 data-row-open
                                 title="Edit"
                                 aria-label={`Edit ${u.name}`}
@@ -396,12 +413,36 @@ export default function PeopleSettingsPage() {
                               <ActionMenu
                                 label={`Actions for ${u.name}`}
                                 items={[
-                                  {
-                                    key: 'password',
-                                    label: 'Reset password',
-                                    icon: <KeyRound size={14} />,
-                                    onClick: () => setResetting(u),
-                                  },
+                                  u.contractorId
+                                    ? {
+                                        key: 'pin',
+                                        label: 'New phone or PIN',
+                                        icon: <Smartphone size={14} />,
+                                        onClick: () => setContractorDialog({ open: true, user: u }),
+                                      }
+                                    : {
+                                        key: 'password',
+                                        label: 'Reset password',
+                                        icon: <KeyRound size={14} />,
+                                        onClick: () => setResetting(u),
+                                      },
+                                  ...(u.contractorId && u.pinLockedUntil && new Date(u.pinLockedUntil) > new Date()
+                                    ? [
+                                        {
+                                          key: 'unlock',
+                                          label: 'Unlock (wrong PINs)',
+                                          icon: <LockOpen size={14} />,
+                                          onClick: () =>
+                                            void api
+                                              .post<{ message: string }>(`/settings/users/${u.id}/unlock-pin`, {})
+                                              .then((r) => {
+                                                setMessage({ kind: 'success', text: r.message })
+                                                void load()
+                                              })
+                                              .catch((err) => setMessage({ kind: 'error', text: err instanceof Error ? err.message : 'Could not unlock.' })),
+                                        },
+                                      ]
+                                    : []),
                                   u.status === 'ACTIVE'
                                     ? {
                                         key: 'inactive',
@@ -561,6 +602,18 @@ export default function PeopleSettingsPage() {
             </div>
           )}
         </section>
+      )}
+
+      {contractorDialog.open && (
+        <ContractorLoginDialog
+          user={contractorDialog.user}
+          onClose={() => setContractorDialog({ open: false, user: null })}
+          onSaved={(text) => {
+            setContractorDialog({ open: false, user: null })
+            setMessage({ kind: 'success', text })
+            void load()
+          }}
+        />
       )}
 
       <UserDialog

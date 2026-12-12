@@ -1027,8 +1027,18 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
       sizeChangeIn: { select: { undoneAt: true } },
       moLine: { select: { color: true, style: { select: { code: true, name: true } } } },
       cuttingOrder: { select: { cutOrderNumber: true, cutDate: true, lotNo: true, status: true } },
+      // Its plies across the lay, and how often its sticker has been printed (docs/16 R13, R19).
+      plyFrom: true,
+      plyTo: true,
+      printCount: true,
     },
   })
+  // The rolls its plies came from, on a lay recorded roll by roll (docs/16 R13).
+  const plyLinks = bundles.length
+    ? await prisma.traceLink.findMany({ where: { eventType: 'PLY', reversedAt: null, childCode: { in: bundles.map((b) => b.code) } }, select: { parentCode: true, childCode: true, qty: true }, orderBy: { parentCode: 'asc' } })
+    : []
+  const rollsOf = new Map<string, Array<{ code: string; plies: number }>>()
+  for (const l of plyLinks) rollsOf.set(l.childCode, [...(rollsOf.get(l.childCode) ?? []), { code: l.parentCode, plies: Number(l.qty) }])
   // What each bundle holds now: the sum of its entries anywhere on the floor (a balance is never
   // stored), leaving out pieces packed into finished goods or written off — those have left it.
   // Pieces short, damaged or set aside still count: they wait for a decision against the bundle.
@@ -1058,11 +1068,13 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
     if (others.length === 1 && !cutLeft) return { size: { code: others[0].size }, cutAs: b.size?.code ?? null, madeAs: [] }
     return { size: b.size, cutAs: null, madeAs: others }
   }
-  const company = await prisma.company.findFirst({ select: { name: true } })
+  const company = await prisma.company.findFirst({ select: { name: true, stickerLinkAddress: true } })
   res.json({
     success: true,
     data: {
       company: company?.name ?? '',
+      // Where the QR points (docs/16 R19, R28): <address>/s/<code>; empty, the bare code.
+      linkAddress: company?.stickerLinkAddress ?? null,
       mo,
       bundles: bundles
         .map((b) => ({
@@ -1076,11 +1088,30 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
           undone: !!b.sizeChangeIn?.undoneAt,
           moLine: b.moLine,
           cuttingOrder: b.cuttingOrder,
+          plyFrom: b.plyFrom,
+          plyTo: b.plyTo,
+          rolls: rollsOf.get(b.code) ?? [],
+          printCount: b.printCount,
         }))
         // Not a cancelled lay's, and not a bundle of a size change since undone that holds nothing.
         .filter((b) => b.cuttingOrder.status !== 'CANCELLED' && !(b.undone && b.now === 0)),
     },
   })
+})
+
+/**
+ * POST /bundles/printed — bundle stickers sent to the printer (docs/16 R19).
+ * The count goes up; a sticker printed before is a reprint under the same
+ * code, and each reprint is in the audit log.
+ */
+router.post('/bundles/printed', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const { ids } = z.object({ ids: z.array(z.string().min(1)).min(1).max(500) }).parse(req.body)
+  const before = await prisma.productionBundle.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, printCount: true } })
+  await prisma.productionBundle.updateMany({ where: { id: { in: ids } }, data: { printCount: { increment: 1 }, lastPrintedAt: new Date() } })
+  for (const b of before.filter((x) => x.printCount > 0)) {
+    await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProductionBundle', entityId: b.id, before: { printCount: b.printCount }, after: { reprinted: b.code, printCount: b.printCount + 1 } })
+  }
+  res.json({ success: true, reprinted: before.filter((x) => x.printCount > 0).map((x) => x.code) })
 })
 
 /** GET /cutting/:id/print — the cutting document: the lay, sizes planned and cut, the bundles, and any made from them later as another size. */
