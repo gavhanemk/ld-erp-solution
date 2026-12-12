@@ -707,12 +707,22 @@ export const cancelCustomerReturnSchema = z.object({
 export const createJobWorkChallanSchema = z
   .object({
     jobWorkerId: id('the unit doing the work'),
+    /**
+     * The job work order it goes out on (docs/15, Phase 2). Left out: a Quick
+     * order is made with the challan, for the process picked (operationId) or
+     * named as it is in Masters → Processes (process).
+     */
+    orderId: z.string().min(1).optional().nullable(),
+    operationId: z.string().min(1).optional().nullable(),
     process: z
       .string()
       .min(2, 'Say what the work is — cutting, stitching, dyeing')
-      .max(200),
+      .max(200)
+      .optional()
+      .nullable(),
     fromWarehouseId: id('the store it leaves'),
-    toWarehouseId: id("the store standing for the unit's floor"),
+    /** The job worker's own store (R8). Left out: theirs. */
+    toWarehouseId: z.string().min(1).optional().nullable(),
     /** Sent on straight from this job worker's floor to another (section 143(1)(a)). */
     fromJobWorkerId: z.string().optional().nullable(),
     /** The store manager's reason when newer rolls are picked before older ones still on the rack. */
@@ -737,6 +747,8 @@ export const createJobWorkChallanSchema = z
             itemId: id('an item'),
             qty,
             ...stockOwnerFields,
+            /** The order line it sends. Left out: the order's line for that item, size and owner. */
+            orderLineId: z.string().min(1).optional().nullable(),
             /**
              * The material's value per unit, typed by the sender: only when none
              * is known, or to change the one that is — either way the challan
@@ -780,7 +792,7 @@ export const createJobWorkChallanSchema = z
         message: 'It cannot be due back before it goes out.',
       })
     }
-    if (data.fromWarehouseId === data.toWarehouseId) {
+    if (data.toWarehouseId && data.fromWarehouseId === data.toWarehouseId) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['toWarehouseId'],
@@ -858,10 +870,20 @@ export const createJobWorkReturnSchema = z
     theirChallanDate: z.coerce.date().optional().nullable(),
     eWayBillNo: z.string().trim().max(20).optional().nullable(),
     notes: z.string().max(1000).optional().nullable(),
+    /** An unregistered unit with no challan of theirs: why (R21). */
+    noDocumentReason: z.string().trim().max(300).optional().nullable(),
     lines: z
       .array(
         z.object({
           challanLineId: z.string().min(1, 'Every line has to say what it came back against'),
+          /** The order line it settles (docs/15 Phase 3). Left out: the challan line's. */
+          orderLineId: z.string().min(1).optional().nullable(),
+          /** What their challan says came back (R22, R23). */
+          theirQty: z.number().min(0).max(9_999_999).optional().nullable(),
+          /** Input back as itself, unworked — a converting process (R22). */
+          unworkedQty: z.number().min(0).max(9_999_999).optional(),
+          /** Why the input used was typed rather than worked out from the yield. */
+          actualUseReason: z.string().trim().max(300).optional().nullable(),
           /** How much of what went out this row accounts for. */
           consumedQty: qty,
           /** What arrived. The same item unless the unit made something of it. */

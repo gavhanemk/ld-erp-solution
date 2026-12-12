@@ -231,7 +231,8 @@ export async function cancelCount(tx: Prisma.TransactionClient, countId: string,
 export async function reviewOf(db: Db, c: { id: string; warehouseId: string; loose: Prisma.JsonValue }, scope: CountScope) {
   const [packages, scans, ledger, ruleOf] = await Promise.all([
     db.stockPackage.findMany({
-      where: { warehouseId: c.warehouseId, status: 'IN_STOCK' },
+      // Goods waiting for inspection (grade Q) are not counted here: the inspection decides them.
+      where: { warehouseId: c.warehouseId, status: 'IN_STOCK', grade: { not: 'Q' } },
       select: { id: true, code: true, itemId: true, ownership: true, ownerCustomerId: true, qty: true, packType: true, lotNo: true, rack: true },
       orderBy: { code: 'asc' },
     }),

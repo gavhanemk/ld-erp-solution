@@ -221,6 +221,20 @@ export const TRANSIT_DOCUMENTS = new Set([
 ])
 
 /**
+ * The documents that may take stock graded Q — "To inspect", back from a job
+ * worker and waiting for inspection (docs/15 §3) — out of the hold: the
+ * inspection that decides it, its cancel, the rework challan that sends it
+ * back, and the undoing of the receipt that brought it in. Nothing else
+ * issues, moves, counts away or sells it.
+ */
+export const INSPECTION_HOLD_DOCUMENTS = new Set([
+  'JOB_WORK_INSPECTION',
+  'JOB_WORK_INSPECTION_CANCELLED',
+  'JOB_WORK_CHALLAN',
+  'JOB_WORK_RETURN_CANCELLED',
+])
+
+/**
  * What is on hand right now, and what it is carried at.
  *
  * Both numbers are read back out of the movements rather than kept anywhere —
@@ -420,6 +434,11 @@ export async function recordMovement(
       400,
       'NO_STOCK_OWNER',
     )
+  }
+
+  // Goods waiting for inspection leave the hold only by inspection, rework, or undoing their receipt.
+  if (m.direction === 'OUT' && m.grade === 'Q' && !INSPECTION_HOLD_DOCUMENTS.has(m.referenceType)) {
+    throw new AppError('That stock is waiting for inspection ("To inspect"). Inspect it first: until then it cannot be issued, moved or sold.', 409, 'TO_INSPECT')
   }
 
   // A parent with variants holds no stock of its own: its colours and sizes do (lib/variants).
@@ -707,7 +726,7 @@ async function keepStickersInStep(tx: Prisma.TransactionClient, m: Movement) {
       AND ownership = ${ownership}::ld_erp."StockOwnership"
       AND "ownerCustomerId" IS NOT DISTINCT FROM ${owner}::text
       AND "brandId" IS NOT DISTINCT FROM ${share}::text
-      AND "sizeId" IS NULL AND grade IN ('A', 'R')`
+      AND "sizeId" IS NULL AND grade IN ('A', 'R', 'Q')`
   let over = round3(packages.reduce((t, p) => t + Number(p.qty), 0) - Number(row?.qty ?? 0))
   for (const p of packages) {
     if (over <= 0.0005) break

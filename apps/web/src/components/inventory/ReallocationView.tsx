@@ -243,7 +243,7 @@ export function ReallocationView({ id, onClose, onChanged }: { id: string; onClo
                   <tbody>
                     {doc.lines.map((l, i) => {
                       const rate = l.unitRate ? Number(l.unitRate) : null
-                      const sub = [itemShade(l.item), l.size ? `size ${l.size.code}` : '', l.grade !== 'A' ? `grade ${l.grade}` : ''].filter(Boolean).join(' · ')
+                      const sub = [itemShade(l.item), l.size ? `size ${l.size.code}` : '', l.grade === 'Q' ? 'to inspect' : l.grade !== 'A' ? `grade ${l.grade}` : ''].filter(Boolean).join(' · ')
                       const codes = [...l.packageCodes, ...l.garmentCodes]
                       return (
                         <tr key={l.id}>

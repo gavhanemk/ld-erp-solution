@@ -12,6 +12,7 @@ import { tdsRegister } from './definitions/tds-register'
 import { SALES_REPORTS } from './definitions/sales'
 import { INVENTORY_REPORTS } from './definitions/inventory-reports'
 import { wipReconciliation } from './definitions/wip-reconciliation'
+import { rollReconciliation } from './definitions/roll-reconciliation'
 import { costCentreExpenses, expenseAllocationRegister, unallocatedEntries } from './definitions/accounts-dimensions'
 
 /**
@@ -40,6 +41,8 @@ export const REPORTS: ReportDefinition[] = [
   // two sides is one report with a tab for each (definitions/inventory-reports.ts).
   ...INVENTORY_REPORTS,
   wipReconciliation,
+  // Every roll issued to the floor, metre by metre (docs/16 Phase 2).
+  rollReconciliation,
   unallocatedEntries,
   costCentreExpenses,
   expenseAllocationRegister,
@@ -65,6 +68,7 @@ const FOLDED_INTO: Record<string, { id: string; section?: string; params?: Repor
   'job-work-pending': { id: 'job-work-reconciliation', section: 'job-workers' },
   'customer-material-stock': { id: 'job-work-reconciliation', section: 'customer-material' },
   'job-work-orders': { id: 'job-work-reconciliation', section: 'customer-orders' },
+  'job-work-eway-categories': { id: 'job-work-reconciliation', section: 'eway-categories' },
   'stock-count-variance': { id: 'stock-audit', section: 'count' },
   'stock-reconciliation': { id: 'stock-audit', section: 'checks' },
   'itc04-sent': { id: 'itc04', section: 'table-4' },

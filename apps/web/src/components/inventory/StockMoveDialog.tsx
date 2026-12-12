@@ -117,8 +117,11 @@ interface Held {
   qty: number
 }
 
-/** How a grade reads beside its balance: nothing for good stock. */
-const GRADE_WORDS: Record<string, string> = { B: 'B-grade', R: 'rejected' }
+/**
+ * How a grade reads beside its balance: nothing for good stock. Q came back
+ * from a job worker and waits for inspection: listed, never picked by hand.
+ */
+const GRADE_WORDS: Record<string, string> = { B: 'B-grade', R: 'rejected', Q: 'to inspect — inspect it first' }
 
 const OURS = 'OWNED||'
 // Good stock keeps the key it always had; another grade adds itself on the end.
@@ -227,7 +230,7 @@ export function StockMoveDialog({
         // size) starts on that, rather than on "ours" with nothing there.
         setLines((ls) =>
           ls.map((l) => {
-            const choices = res.data.filter((h) => h.itemId === l.itemId)
+            const choices = res.data.filter((h) => h.itemId === l.itemId && h.grade !== 'Q')
             if (!l.itemId || choices.some((h) => heldKey(h) === l.whose)) return l
             return { ...l, whose: choices.length === 1 ? heldKey(choices[0]) : OURS }
           })
@@ -662,7 +665,7 @@ export function StockMoveDialog({
                         value={line.itemId}
                         onChange={(e) => {
                           const picked = itemsById.get(e.target.value)
-                          const offered = held.filter((h) => h.itemId === e.target.value)
+                          const offered = held.filter((h) => h.itemId === e.target.value && h.grade !== 'Q')
                           setLine(i, {
                             itemId: e.target.value,
                             tags: [],
@@ -707,7 +710,7 @@ export function StockMoveDialog({
                             </option>
                           )}
                           {choices.map((h) => (
-                            <option key={heldKey(h)} value={heldKey(h)}>
+                            <option key={heldKey(h)} value={heldKey(h)} disabled={h.grade === 'Q'}>
                               {h.ownership === 'CUSTOMER_OWNED' ? `${h.ownerName ?? 'Customer'}'s` : 'Ours'}
                               {h.brandId ? ` · assigned to ${h.brandName ?? 'a brand'}` : choices.some((x) => x.brandId) && h.ownership === 'OWNED' ? ' · central' : ''}
                               {h.sizeCode ? ` · size ${h.sizeCode}` : ''}

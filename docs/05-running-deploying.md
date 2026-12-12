@@ -192,6 +192,22 @@ the steps that created it, kept only in case it has to be rebuilt:
 Everything else — the JWT secrets, the region, the build command — is already in
 the file.
 
+**A PR whose migration is not on live will fail its Render build. Apply the
+migration with APPROVED FOR LIVE, then redeploy.** The build runs
+[tools/check-migrations-applied.ts](../tools/check-migrations-applied.ts) after
+the Prisma client is generated (11 Dec 2026): it names each migration in the
+repository that the live database has not applied, and a failed build is never
+deployed, so the running version carries on. A migration applied on live ahead
+of its merge is fine; the build only lists it. Redeploy from the Render
+dashboard (**Manual Deploy → Deploy latest commit**). The guard covers the API
+only: Vercel still deploys the web app from the same merge. Render applies a
+`render.yaml` change on push only while the Blueprint's **Auto Sync** is on
+(its default).
+
+**Emergency override: the Render environment variable `MIGRATION_CHECK=off`
+skips the check (with a loud warning in the build log). It is for a database
+outage during an urgent fix only, and must be removed right after that deploy.**
+
 After it is live, point the website at it:
 
 ```bash
@@ -221,13 +237,31 @@ under 200 MB. It does not look for type errors: run
 
 ### Database changes going live
 
-Migrations do **not** run automatically. After merging a schema change:
+**Deploys never run migrations.** Render's build only installs, generates the
+Prisma client and builds the API (`render.yaml`); Vercel only builds the web
+app. A merge puts the new code live within minutes, whatever the database holds.
 
-```bash
-pnpm --filter @ld-erp/database migrate:deploy
-```
+**So a PR that adds a migration is not merged until its migration has run on
+live** (owner, 11 Dec 2026). In this order, at a quiet hour:
 
-Do it at a quiet hour. Take a backup first.
+1. Take a backup (§6).
+2. Check where it points and what is pending:
+   ```bash
+   pnpm --filter @ld-erp/database exec prisma migrate status
+   ```
+   It must name the live database, and list only this PR's migrations as pending.
+3. Run them:
+   ```bash
+   pnpm --filter @ld-erp/database migrate:prod
+   ```
+   (`prisma migrate deploy`.)
+4. Then merge the PR.
+
+Between steps 3 and 4 the old code runs on the new database, so every
+migration has to keep the old code working: new columns nullable or with a
+default, nothing dropped or renamed in the same step.
+
+Never run `migrate dev`, `db push` or `migrate reset` against live.
 
 ---
 

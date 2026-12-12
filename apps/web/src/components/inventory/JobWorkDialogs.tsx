@@ -2,8 +2,8 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { newRequestId } from '@/lib/utils'
-import { Loader2, Plus, Trash2, Copy, Send, Undo2, Factory, Truck, Boxes, FileText, ScanLine } from 'lucide-react'
-import { api, ApiError, masterResource } from '@/lib/api'
+import { Loader2, Plus, Trash2, Copy, Send, Undo2, Factory, Truck, Boxes, FileText, ScanLine, ChevronDown, ChevronUp, ClipboardCheck, Printer } from 'lucide-react'
+import { api, ApiError, apiErrorMessage, can, currentUser, masterResource } from '@/lib/api'
 import { everyItem, isExpenseItem, itemShade, type ShadeFields } from '@/lib/items'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
@@ -11,15 +11,24 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import type { OutwardRef } from '@/components/packages/packageTypes'
+import { ORDER_STATUS, itemLabel, type JobWorkMode, type JobWorkOrder, type LossReason, type PendingLine, type Sending } from './jobWorkOrders/orderTypes'
+import { settleFigures } from './jobWorkOrders/settle'
+import { InspectDialog, ReasonSelect } from './jobWorkOrders/InspectDialog'
 
 /**
- * Sending material out to an outside unit, and taking it back.
+ * Sending material out to a job worker, and receiving it back.
+ *
+ * Every challan goes out on a job work order (docs/15, Phase 2): one already
+ * released, its lines listed with what each still has to send, or a Quick
+ * order made with the challan for a one-off job. The goods go only to the job
+ * worker's own store.
  *
  * The material may be ours, or a customer's — cut panels from their fabric
  * going out for embroidery. Each line says whose it is; a customer's stays
- * theirs at the unit and comes back as theirs. Coming back, every piece
- * settled is good, damaged at the unit, or wasted, and the three must add up
- * to what is being settled.
+ * theirs at the unit and comes back as theirs. Coming back (Phase 3), each
+ * order line still out takes what was counted, what their challan says, the
+ * process loss and the store it comes into, checked live the way the server
+ * settles it.
  *
  * Two dialogs rather than one screen doing both, because they happen weeks
  * apart and to different people: the store sends the cloth, and whoever is on
@@ -69,17 +78,65 @@ const parseWhose = (k: string) => {
   }
 }
 
+/** A sales order, for what a Quick order is for. */
 interface OrderOption {
   id: string
   soNumber: string
   customerId: string
+  isJobWork?: boolean
   customer?: { name: string } | null
 }
+
+/** A manufacturing order, for what a Quick order is for. */
+interface MoOption {
+  id: string
+  moNumber: string
+  status: string
+  isJobWork: boolean
+  soId: string | null
+  soNumber: string | null
+  customerId: string | null
+  customer: string | null
+}
+
+/** A process from Masters → Processes: one that makes something else needs its order made first. */
+interface ProcessOption {
+  id: string
+  code?: string
+  name: string
+  jobWorkMode: JobWorkMode
+}
+
+/** Whether the consignment needs an e-way bill, as the server works it out (R12). */
+interface EWayCheck {
+  required: boolean
+  /** Send out is refused without the number. */
+  blocks: boolean
+  reason: string
+}
+
+/** The order picker's "make one now": a Quick order, made with the challan (R1). */
+const QUICK = 'QUICK'
 
 const num = (v: string) => Number(v) || 0
 /** An item in a sentence, with its design and colour: "Cotton Twill (Design No: 1164 · Colour: Navy)". */
 const named = (i: { name: string } & ShadeFields) => (itemShade(i) ? `${i.name} (${itemShade(i)})` : i.name)
 const fmt = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 3 })
+const round3 = (n: number) => Math.round(n * 1000) / 1000
+const day = (d: string | null | undefined) => (d ? d.slice(0, 10) : '')
+
+/** What an order is for: its MO and sales order, or stock. */
+const forOf = (o: Pick<JobWorkOrder, 'mo' | 'so'>) => [o.mo?.moNumber, o.so?.soNumber].filter(Boolean).join(' / ') || 'Stock'
+
+/** Why the order the window was opened from takes nothing out now; null when it would. */
+const notOpen = (o: JobWorkOrder) =>
+  o.source === 'FLOOR'
+    ? `${o.orderNumber} is the Production Floor's. Send it on from the MO's stage on the Production Floor.`
+    : o.status === 'DRAFT'
+      ? `${o.orderNumber} is still a draft. Release it first, then send on it.`
+      : o.status === 'RELEASED' || o.status === 'IN_PROGRESS'
+        ? null
+        : `${o.orderNumber} is ${ORDER_STATUS[o.status].label.toLowerCase()}, so nothing more goes out on it.`
 
 /** The main category and sub-category of an item: a category with a parent is a sub-category. */
 const placeOf = (it: ItemOption) => {
@@ -125,11 +182,13 @@ interface OutLine {
   qty: string
   /** Whose stock and which size: "OWNED||" for our own, unsized. */
   whose: string
-  /** A customer's rolls going out, picked by sticker (29 Nov 2026). */
+  /** Rolls going out, picked by sticker: a customer's always (29 Nov 2026), ours when it has stickers. */
   rolls: PickedRoll[]
   /** The material unit value as typed: only when none is known, or to change it. */
   value: string
   changeValue: boolean
+  /** The order line it sends; none on a Quick order's lines. */
+  orderLineId?: string
 }
 
 const emptyOut = (): OutLine => ({ categoryId: '', subCategoryId: '', itemId: '', qty: '', whose: OURS, rolls: [], value: '', changeValue: false })
@@ -137,24 +196,29 @@ const money = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 
 const dmy = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-GB') : '')
 
 /**
- * A customer's rolls in the store, to tick (or scan) the ones going out:
- * barcode, metres, lot and design, and the receipt and their own challan each
- * came in on — oldest receipt first, as first-in-first-out takes them.
+ * The rolls of a line in the store, to tick (or scan) the ones going out:
+ * barcode, quantity, lot and design, and — for a customer's — the receipt and
+ * their own challan each came in on. Oldest first, as first-in-first-out
+ * takes them. "Pick oldest" starts from the line's quantity.
  */
 function RollPicker({
   info,
   picked,
   onChange,
   uom,
+  wanted = '',
 }: {
   info: RollsInfo
   picked: PickedRoll[]
   onChange: (next: PickedRoll[]) => void
   uom: string
+  /** The line's quantity: what "Pick oldest" covers until it is changed here. */
+  wanted?: string
 }) {
   const [scan, setScan] = useState('')
-  const [want, setWant] = useState('')
+  const [want, setWant] = useState(wanted)
   const [note, setNote] = useState<string | null>(null)
+  useEffect(() => setWant(wanted), [wanted])
   const pickedOf = new Map(picked.map((p) => [p.packageId, p]))
   const add = (r: RollOption) => [...picked, { packageId: r.id, qty: String(r.qty), baleNo: '' }]
   const toggle = (r: RollOption) => onChange(pickedOf.has(r.id) ? picked.filter((p) => p.packageId !== r.id) : add(r))
@@ -287,10 +351,16 @@ const Req = ({ children }: { children: React.ReactNode }) => (
   </span>
 )
 
+/** A value shown, not typed: the order's, or the job worker's store. */
+const shownCls = 'form-input block cursor-default truncate bg-muted/30'
+
 export function SendJobWorkDialog({
+  orderId: openedOn,
   onClose,
   onSaved,
 }: {
+  /** Opened from an order's page: that order, and its job worker, come picked. */
+  orderId?: string
   onClose: () => void
   /** `outward`: the challan just saved, for its labels. */
   onSaved: (message: string, outward?: OutwardRef) => void
@@ -298,15 +368,28 @@ export function SendJobWorkDialog({
   const [workers, setWorkers] = useState<Option[]>([])
   const [items, setItems] = useState<ItemOption[]>([])
   const [warehouses, setWarehouses] = useState<Option[]>([])
+  const [processes, setProcesses] = useState<ProcessOption[]>([])
+  const [mos, setMos] = useState<MoOption[]>([])
+  const [sos, setSos] = useState<OrderOption[]>([])
   const [held, setHeld] = useState<Held[]>([])
-  const [orders, setOrders] = useState<OrderOption[]>([])
-  const [soId, setSoId] = useState('')
   const [loadingLists, setLoadingLists] = useState(true)
+  // The order the window was opened from, to say why it cannot be sent on when it cannot.
+  const [opened, setOpened] = useState<JobWorkOrder | null>(null)
+  const checkOpened = useRef(Boolean(openedOn))
 
   const [jobWorkerId, setJobWorkerId] = useState('')
-  const [process, setProcess] = useState('')
+  // Once the job worker is picked: their store, their open orders, what they hold already.
+  const [sending, setSending] = useState<Sending | null>(null)
+  const [sendingTick, setSendingTick] = useState(0)
+  const [makingStore, setMakingStore] = useState(false)
+  /** An open order's id, QUICK for a Quick order, or '' while none is picked. */
+  const [orderPick, setOrderPick] = useState(openedOn ?? '')
+  // A Quick order's process and what it is for; its due back is the challan's expected back.
+  const [operationId, setOperationId] = useState('')
+  const [forKind, setForKind] = useState<'STOCK' | 'MO' | 'SO'>('STOCK')
+  const [moId, setMoId] = useState('')
+  const [soId, setSoId] = useState('')
   const [fromWarehouseId, setFromWarehouseId] = useState('')
-  const [toWarehouseId, setToWarehouseId] = useState('')
   const [expectedBackOn, setExpectedBackOn] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
   const [transporter, setTransporter] = useState('')
@@ -315,13 +398,16 @@ export function SendJobWorkDialog({
   const [eWayBillNo, setEWayBillNo] = useState('')
   const [eWayBillDate, setEWayBillDate] = useState('')
   const [notes, setNotes] = useState('')
+  // A Quick order's lines, picked freely; an order's, one row per order line.
   const [lines, setLines] = useState<OutLine[]>([emptyOut()])
-  // Each line's rolls and known value, by store, item, owner and order.
+  const [orderRows, setOrderRows] = useState<OutLine[]>([])
+  // Each line's rolls and known value, by store, item, owner and sales order.
   const [rollInfo, setRollInfo] = useState<Record<string, RollsInfo>>({})
   const [fifoReason, setFifoReason] = useState('')
   // A store standing for job workers' floors: the units with material out in it.
   const [atStore, setAtStore] = useState<Array<{ id: string; name: string; challans: number }>>([])
   const [fromJobWorkerId, setFromJobWorkerId] = useState('')
+  const [eWay, setEWay] = useState<EWayCheck | null>(null)
 
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -333,23 +419,35 @@ export function SendJobWorkDialog({
     let cancelled = false
     void (async () => {
       try {
-        const [s, i, w, o] = await Promise.all([
-          // Active only: a switched-off unit, item or store is not offered for anything new.
-          masterResource<Option>('suppliers').list({ limit: 200, active: true, sort: 'name', order: 'asc' }),
+        const [s, i, w, p, m, o, opening] = await Promise.all([
+          // Job workers only, and active: a switched-off unit, item or store is not offered for anything new.
+          api.get<{ data: Option[] }>('/masters/suppliers?limit=200&active=true&isJobWorker=true'),
           // Every item, not the first 200: one fabric item a design and colour reaches that soon.
           everyItem<ItemOption>({ active: true, sort: 'name', order: 'asc' }),
           masterResource<Option>('warehouses').list({ limit: 100, active: true }),
-          // Open sales orders, for the optional "for order" link. Without Sales rights, none.
+          // For a Quick order: its process, and the MO or sales order it is for. Without the rights, none.
+          api.get<{ data: ProcessOption[] }>('/masters/operations?limit=500&active=true').catch(() => ({ data: [] as ProcessOption[] })),
+          api.get<{ data: MoOption[] }>('/production/orders?open=1&limit=200').catch(() => ({ data: [] as MoOption[] })),
           api.get<{ data: OrderOption[] }>('/sales/orders/options?open=1').catch(() => ({ data: [] as OrderOption[] })),
+          openedOn ? api.get<{ data: JobWorkOrder }>(`/inventory/job-work/orders/${openedOn}`, { fresh: true }).catch(() => null) : null,
         ])
         if (cancelled) return
-        setWorkers(s.data)
+        const own = opening?.data ?? null
+        // Opened from an order: its job worker stays on the list even if no longer marked one.
+        setWorkers(own && !s.data.some((x) => x.id === own.jobWorker.id) ? [...s.data, own.jobWorker] : s.data)
         // Material only: an expense head (labour, repairs) is never stock.
         setItems(i.filter((it) => !isExpenseItem(it)))
         setWarehouses(w.data)
-        setOrders(o.data)
+        setProcesses(p.data)
+        // A finished or closed MO takes no more work.
+        setMos(m.data.filter((x) => !['COMPLETED', 'CLOSED'].includes(x.status)))
+        setSos(o.data)
+        if (own) {
+          setOpened(own)
+          setJobWorkerId(own.jobWorker.id)
+        }
       } catch {
-        if (!cancelled) setError('Could not load units, items and stores.')
+        if (!cancelled) setError('Could not load job workers, items and stores.')
       } finally {
         if (!cancelled) setLoadingLists(false)
       }
@@ -357,7 +455,35 @@ export function SendJobWorkDialog({
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [openedOn])
+
+  // The job worker's store, open orders and what they hold; again once their store is made.
+  useEffect(() => {
+    if (!jobWorkerId) return
+    let cancelled = false
+    api
+      .get<{ data: Sending }>(`/inventory/job-work/orders/sending?jobWorkerId=${jobWorkerId}`, { fresh: true })
+      .then((res) => {
+        if (cancelled) return
+        const open = res.data.orders
+        setSending(res.data)
+        // The order picked stays if it is theirs and open; with none open, a Quick order.
+        setOrderPick((was) => (open.some((o) => o.id === was) ? was : !open.length || was === QUICK ? QUICK : ''))
+        if (checkOpened.current && opened) {
+          checkOpened.current = false
+          const why = open.some((o) => o.id === opened.id) ? null : notOpen(opened)
+          if (why) setError(why)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setError("Could not load the job worker's orders and store.")
+      })
+    return () => {
+      cancelled = true
+    }
+    // `opened` is set with the job worker, in the same render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobWorkerId, sendingTick])
 
   // Leaving a job worker's floor: it is sent on from that unit (section 143(1)(a)).
   useEffect(() => {
@@ -410,15 +536,80 @@ export function SendJobWorkDialog({
     }
   }, [fromWarehouseId])
 
-  const infoKey = (l: OutLine) => (l.itemId && fromWarehouseId ? `${fromWarehouseId}|${l.itemId}|${l.whose}|${soId}` : '')
+  const order = (orderPick && orderPick !== QUICK ? sending?.orders.find((o) => o.id === orderPick) : null) ?? null
+  const quick = orderPick === QUICK && Boolean(sending)
+  // The only store their goods may go to (R8).
+  const store = sending?.stores[0] ?? null
+  const toWarehouseId = store?.id ?? ''
+  const workerName = workers.find((w) => w.id === jobWorkerId)?.name ?? 'The job worker'
+
+  // It never leaves from the store it is going to.
   useEffect(() => {
-    const wanted = [...new Set(lines.map(infoKey).filter((k) => k && !(k in rollInfo)))]
+    if (toWarehouseId && fromWarehouseId === toWarehouseId) setFromWarehouseId('')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toWarehouseId])
+
+  // The order's lines, each with what it still has to send — never more than the store holds.
+  // Filled again when the order changes or the store's stock comes in (it follows the store).
+  useEffect(() => {
+    if (!order) {
+      setOrderRows([])
+      return
+    }
+    setOrderRows(
+      order.lines.map((ol) => {
+        const whose = heldKey({ ownership: ol.ownership, ownerCustomerId: ol.ownerCustomer?.id ?? null, sizeId: ol.inputSize?.id ?? null })
+        const have = held.find((h) => h.itemId === ol.inputItem.id && heldKey(h) === whose)?.qty ?? 0
+        const fill = round3(Math.max(0, fromWarehouseId ? Math.min(ol.toSendQty, have) : ol.toSendQty))
+        return { ...emptyOut(), orderLineId: ol.id, itemId: ol.inputItem.id, whose, qty: fill > 0 ? String(fill) : '' }
+      }),
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order, held])
+
+  // The challan is expected back when its order is due back, unless changed.
+  useEffect(() => {
+    if (order) setExpectedBackOn(day(order.expectedBy))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order?.id])
+
+  const operation = processes.find((p) => p.id === operationId)
+  // A process that makes something else needs its order made first, saying what comes back.
+  const converts = quick && operation?.jobWorkMode === 'CONVERTS'
+  const mo = mos.find((m) => m.id === moId)
+  const so = sos.find((s) => s.id === soId)
+  // An open order of theirs for the same process and the same MO or sales order: offered before a new one.
+  const sameOpen =
+    quick && operationId
+      ? sending?.orders.find(
+          (o) =>
+            o.process?.id === operationId &&
+            (forKind === 'MO' ? Boolean(moId) && o.mo?.id === moId : forKind === 'SO' ? Boolean(soId) && !o.mo && o.so?.id === soId : !o.mo && !o.so),
+        )
+      : undefined
+  // Whose material a Quick order may carry: a customer's only for one of their own orders.
+  const forCustomer =
+    forKind === 'MO' && mo?.customerId
+      ? { id: mo.customerId, name: mo.customer ?? 'the customer', doc: mo.moNumber }
+      : forKind === 'SO' && so
+        ? { id: so.customerId, name: so.customer?.name ?? 'the customer', doc: so.soNumber }
+        : null
+  // The sales order the goods go for: a customer's receipt values are read against it.
+  const forSoId = order ? (order.so?.id ?? '') : quick ? (forKind === 'SO' ? soId : forKind === 'MO' ? (mo?.soId ?? '') : '') : ''
+
+  // The lines on screen: the order's, or the Quick order's.
+  const active = order ? orderRows : quick ? lines : []
+  const setActive = order ? setOrderRows : setLines
+
+  const infoKey = (l: OutLine) => (l.itemId && fromWarehouseId ? `${fromWarehouseId}|${l.itemId}|${l.whose}|${forSoId}` : '')
+  useEffect(() => {
+    const wanted = [...new Set(active.map(infoKey).filter((k) => k && !(k in rollInfo)))]
     if (!wanted.length) return
     let cancelled = false
     void Promise.all(
       wanted.map(async (k) => {
-        const [warehouseId, itemId, ownership, ownerCustomerId, sizeId, order] = k.split('|')
-        const qs = new URLSearchParams({ warehouseId, itemId, ownership: ownership || 'OWNED', ...(ownerCustomerId ? { ownerCustomerId } : {}), ...(sizeId ? { sizeId } : {}), ...(order ? { soId: order } : {}) })
+        const [warehouseId, itemId, ownership, ownerCustomerId, sizeId, forSo] = k.split('|')
+        const qs = new URLSearchParams({ warehouseId, itemId, ownership: ownership || 'OWNED', ...(ownerCustomerId ? { ownerCustomerId } : {}), ...(sizeId ? { sizeId } : {}), ...(forSo ? { soId: forSo } : {}) })
         const res = await api.get<{ data: RollsInfo }>(`/inventory/job-work/rolls?${qs}`).catch(() => ({ data: { rolls: [], value: { value: null, source: null } } as RollsInfo }))
         return [k, res.data] as const
       }),
@@ -429,19 +620,21 @@ export function SendJobWorkDialog({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines, fromWarehouseId, soId])
+  }, [active, fromWarehouseId, forSoId])
 
-  /** A customer's line with stickered rolls in the store: its rolls are picked, not typed. */
+  /** A line with stickered rolls in the store: a customer's go roll by roll; ours may. */
   const rollsOf = (l: OutLine) => {
     const info = rollInfo[infoKey(l)]
-    return parseWhose(l.whose).ownership === 'CUSTOMER_OWNED' && info?.rolls.length ? info : null
+    return info?.rolls.length ? info : null
   }
-  const qtyOf = (l: OutLine) => (l.rolls.length ? Math.round(l.rolls.reduce((t, r) => t + num(r.qty), 0) * 1000) / 1000 : num(l.qty))
-  /** The value per unit the line takes: from the rolls' receipts, the store's value, or none known. */
+  const theirs = (l: OutLine) => parseWhose(l.whose).ownership === 'CUSTOMER_OWNED'
+  const qtyOf = (l: OutLine) => (l.rolls.length ? round3(l.rolls.reduce((t, r) => t + num(r.qty), 0)) : num(l.qty))
+  /** The value per unit the line takes: from a customer's rolls' receipts, the store's value, or none known. */
   const knownValue = (l: OutLine): { value: number | null; from: string } => {
     const info = rollInfo[infoKey(l)]
     if (!info) return { value: null, from: '' }
-    if (l.rolls.length) {
+    // Ours goes at what it is carried at, rolls or not; a customer's at what their receipts gave.
+    if (l.rolls.length && theirs(l)) {
       const picked = l.rolls.map((p) => ({ p, r: info.rolls.find((x) => x.id === p.packageId) }))
       if (picked.some((x) => x.r?.value == null)) return { value: null, from: "a roll's receipt gives no value" }
       const q = qtyOf(l)
@@ -451,8 +644,20 @@ export function SendJobWorkDialog({
       ? { value: info.value.value, from: info.value.source === 'STOCK' ? 'its stock value' : "the customer's receipt" }
       : { value: null, from: '' }
   }
+  /** The value per unit it goes at: typed where none is known or it is changed, else the known one. */
+  const unitValueOf = (l: OutLine) => {
+    const known = knownValue(l).value
+    const typed = num(l.value)
+    return (known == null || l.changeValue) && typed > 0 ? typed : (known ?? 0)
+  }
+  /** A value typed that differs from the known one: the challan waits for a manager. */
+  const typedValue = (l: OutLine) => {
+    const known = knownValue(l).value
+    const typed = num(l.value)
+    return (known == null || l.changeValue) && typed > 0 && (known == null || Math.abs(typed - known) > 0.00005)
+  }
   /** Newer rolls picked while older ones stay on the rack: first-in-first-out needs a reason. */
-  const outOfOrder = lines.some((l) => {
+  const outOfOrder = active.some((l) => {
     const info = rollsOf(l)
     if (!info || !l.rolls.length) return false
     const picked = new Set(l.rolls.map((r) => r.packageId))
@@ -461,12 +666,41 @@ export function SendJobWorkDialog({
   })
 
   const setLine = (index: number, patch: Partial<OutLine>) =>
-    setLines((prev) => prev.map((l, i) => (i === index ? { ...l, ...patch } : l)))
+    setActive((prev) => prev.map((l, i) => (i === index ? { ...l, ...patch } : l)))
   /** A copy of a line, put just under it. */
   const copyLine = (index: number) =>
     setLines((prev) => (prev[index] ? [...prev.slice(0, index + 1), { ...prev[index] }, ...prev.slice(index + 1)] : prev))
 
-  const filled = lines.filter((l) => l.itemId && qtyOf(l) > 0)
+  // Lines with nothing going now are left off the challan.
+  const filled = active.filter((l) => l.itemId && qtyOf(l) > 0)
+  const forApproval = filled.some(typedValue)
+  // The consignment's value, every line: what the e-way bill check and the footer read.
+  const consignment = Math.round(filled.reduce((t, l) => t + qtyOf(l) * unitValueOf(l), 0) * 100) / 100
+  const eWayItems = [...new Set(filled.map((l) => l.itemId))].sort().join(',')
+
+  // Whether an e-way bill is needed, asked again a moment after the value stops changing.
+  useEffect(() => {
+    if (!jobWorkerId || !toWarehouseId || consignment <= 0) {
+      setEWay(null)
+      return
+    }
+    let live = true
+    const t = setTimeout(() => {
+      const q = new URLSearchParams({ jobWorkerId, toWarehouseId, value: String(consignment), itemIds: eWayItems })
+      api
+        .get<{ data: EWayCheck }>(`/inventory/job-work/e-way-check?${q}`, { fresh: true })
+        .then((r) => {
+          if (live) setEWay(r.data)
+        })
+        .catch(() => {
+          if (live) setEWay(null)
+        })
+    }, 400)
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
+  }, [jobWorkerId, toWarehouseId, consignment, eWayItems])
 
   /** Main categories that have at least one item. */
   const mainCategories = useMemo(() => {
@@ -499,44 +733,81 @@ export function SendJobWorkDialog({
   const onHand = (l: OutLine) => held.find((h) => h.itemId === l.itemId && heldKey(h) === l.whose)?.qty ?? 0
 
   const fromName = warehouses.find((w) => w.id === fromWarehouseId)?.name
+  const lineOf = (l: OutLine) => order?.lines.find((x) => x.id === l.orderLineId)
+  /** An item in a sentence: from the item list, or the order's own (switched off since). */
+  const nameOf = (l: OutLine) => {
+    const it = items.find((x) => x.id === l.itemId)
+    if (it) return named(it)
+    const ol = lineOf(l)
+    return ol ? itemLabel(ol.inputItem) : 'that item'
+  }
+  const uomOf = (l: OutLine) => items.find((x) => x.id === l.itemId)?.uom?.symbol ?? lineOf(l)?.inputItem.uom?.symbol ?? ''
+
+  /** "Create store": the store standing for the job worker's floor, made in one step (R8). */
+  const createStore = async () => {
+    setError(null)
+    setMakingStore(true)
+    try {
+      await api.post(`/masters/suppliers/${jobWorkerId}/job-work-store`, { distanceKm: null })
+      setSendingTick((n) => n + 1)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not make the store. Try again.')
+    } finally {
+      setMakingStore(false)
+    }
+  }
+
+  const eWayNo = eWayBillNo.replace(/\s+/g, '')
+  const eWayNoBad = eWayNo !== '' && !/^\d{12}$/.test(eWayNo)
 
   const save = async () => {
     setError(null)
-    if (!jobWorkerId) return setError('Which unit is doing the work?')
-    if (process.trim().length < 2) return setError('Say what the work is — cutting, dyeing, stitching.')
+    if (!jobWorkerId) return setError('Pick the job worker.')
+    if (!sending) return setError(`Still loading ${workerName}'s orders and store. Try again in a moment.`)
+    if (!order && !quick) return setError('Pick the job work order, or Quick order to make one now.')
+    if (quick) {
+      if (!operation) return setError('Pick the process for the Quick order.')
+      if (converts) return setError(`${operation.name} makes something else from what is sent. Create its job work order first, saying what comes back.`)
+      if (forKind === 'MO' && !moId) return setError('Pick the manufacturing order it is for.')
+      if (forKind === 'SO' && !soId) return setError('Pick the sales order it is for.')
+    }
     if (!fromWarehouseId) return setError('Which store does it leave?')
-    if (!toWarehouseId) return setError("Which store stands for the unit's floor?")
-    if (fromWarehouseId === toWarehouseId) return setError('It has to go to a different store from the one it leaves.')
+    if (!toWarehouseId) return setError(`${workerName} has no store yet. Create it under Goes to, then send.`)
+    if (fromWarehouseId === toWarehouseId) return setError('It has to leave from a different store from the one it goes to.')
     if (atStore.length && !fromJobWorkerId) return setError(`${fromName} is a job worker's floor. Say which job worker it is being sent on from.`)
-    if (fromJobWorkerId && fromJobWorkerId === jobWorkerId) return setError('It is already with that unit. Pick the unit it goes on to.')
-    if (filled.length === 0) return setError('Add at least one item with a quantity.')
+    if (fromJobWorkerId && fromJobWorkerId === jobWorkerId) return setError('It is already with that job worker. Pick the one it goes on to.')
+    if (filled.length === 0) return setError(order ? 'Type how much goes now on at least one line.' : 'Add at least one item with a quantity.')
     const over = filled.find((l) => qtyOf(l) > onHand(l) + 1e-9)
-    if (over) {
-      const it = items.find((x) => x.id === over.itemId)
-      return setError(`${fromName} has only ${fmt(onHand(over))} ${it?.uom?.symbol ?? ''} of ${it ? named(it) : 'that item'} for that owner.`)
+    if (over) return setError(`${fromName} has only ${fmt(onHand(over))} ${uomOf(over)} of ${nameOf(over)} for that owner.`)
+    // A customer's material goes out only for one of their own orders; an order's lines already say whose.
+    if (quick) {
+      const wrong = filled.find((l) => theirs(l) && parseWhose(l.whose).ownerCustomerId !== forCustomer?.id)
+      if (wrong) {
+        return setError(
+          forCustomer
+            ? `${forCustomer.doc} is ${forCustomer.name}'s order; another customer's material cannot go out against it.`
+            : "A customer's material goes out only for one of their orders. Under For, pick the MO or sales order it is for.",
+        )
+      }
     }
-    // A customer's material goes out only for their own order.
-    const order = orders.find((o) => o.id === soId)
-    const wrong = order && filled.find((l) => parseWhose(l.whose).ownerCustomerId && parseWhose(l.whose).ownerCustomerId !== order.customerId)
-    if (wrong) return setError(`${order!.soNumber} is ${order!.customer?.name ?? 'another customer'}'s order; another customer's material cannot go out against it.`)
     // A customer's fabric in stickered rolls goes out roll by roll.
-    const unpicked = lines.find((l) => l.itemId && rollsOf(l) && !l.rolls.length && num(l.qty) > 0)
-    if (unpicked) {
-      const it = items.find((x) => x.id === unpicked.itemId)
-      return setError(`Pick the rolls of ${it ? named(it) : 'that item'} going out — tick them or scan their barcodes.`)
-    }
+    const unpicked = active.find((l) => l.itemId && theirs(l) && rollsOf(l) && !l.rolls.length && num(l.qty) > 0)
+    if (unpicked) return setError(`Pick the rolls of ${nameOf(unpicked)} going out — tick them or scan their barcodes.`)
     // Never sent without a value: type one where none is known.
     const noValue = filled.find((l) => knownValue(l).value == null && num(l.value) <= 0)
-    if (noValue) {
-      const it = items.find((x) => x.id === noValue.itemId)
-      return setError(`No value is known for ${it ? named(it) : 'that item'}. Type its material unit value — a manager approves it before the goods leave.`)
-    }
+    if (noValue) return setError(`No value is known for ${nameOf(noValue)}. Type its material unit value — a manager approves it before the goods leave.`)
+    if (eWayNoBad) return setError(`${eWayNo} is not an e-way bill number: it is 12 digits.`)
+    if (eWay?.required && eWay.blocks && !eWayNo) return setError(`${eWay.reason}. Type the e-way bill number to send it out.`)
 
     setSaving(true)
     try {
       const res = await api.post<{ message?: string; data: { id: string; challanNumber: string; status: string } }>('/inventory/job-work', {
         jobWorkerId,
-        process: process.trim(),
+        // On an order, or a Quick order made with the challan: its process and what it is for.
+        orderId: order ? order.id : null,
+        operationId: quick ? operationId : null,
+        moId: quick && forKind === 'MO' ? moId : null,
+        soId: quick && forKind === 'SO' ? soId : null,
         fromWarehouseId,
         toWarehouseId,
         fromJobWorkerId: atStore.length ? fromJobWorkerId || null : null,
@@ -546,10 +817,9 @@ export function SendJobWorkDialog({
         transporter: transporter.trim() || null,
         lrNumber: lrNumber || null,
         lrDate: lrDate || null,
-        eWayBillNo: eWayBillNo.trim() || null,
+        eWayBillNo: eWayNo || null,
         eWayBillDate: eWayBillDate || null,
         notes: notes || null,
-        soId: soId || null,
         lines: filled.map((l) => {
           const known = knownValue(l).value
           const typed = num(l.value)
@@ -557,6 +827,7 @@ export function SendJobWorkDialog({
             itemId: l.itemId,
             qty: qtyOf(l),
             ...parseWhose(l.whose),
+            ...(l.orderLineId ? { orderLineId: l.orderLineId } : {}),
             // Sent only when typed: where none is known, or to change it — a manager then approves.
             ...((known == null || l.changeValue) && typed > 0 ? { declaredUnitValue: typed } : {}),
             ...(l.rolls.length ? { rolls: l.rolls.map((r) => ({ packageId: r.packageId, qty: num(r.qty), baleNo: r.baleNo.trim() || null })) } : {}),
@@ -577,7 +848,7 @@ export function SendJobWorkDialog({
   const sendButton = (
     <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || loadingLists}>
       {saving ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
-      Send it out
+      {forApproval ? 'Save for approval' : 'Send out'}
     </button>
   )
 
@@ -594,11 +865,121 @@ export function SendJobWorkDialog({
     </SmartSelect>
   )
 
+  /** How much goes on a line: typed, or the rolls picked under it. */
+  const qtyCell = (line: OutLine, i: number, uom: string, label: string, max?: number) => {
+    const have = line.itemId && fromWarehouseId ? onHand(line) : null
+    const over = have !== null && qtyOf(line) > have + 1e-9
+    return (
+      <>
+        {line.rolls.length ? (
+          // Rolls picked: the quantity is theirs.
+          <div className="pt-2.5 text-right text-sm tabular-nums">
+            <span className="font-medium text-foreground">
+              {fmt(qtyOf(line))} {uom}
+            </span>
+            <div className="text-muted-foreground text-[11px]">
+              from {line.rolls.length} {line.rolls.length === 1 ? 'roll' : 'rolls'}
+            </div>
+          </div>
+        ) : (
+          <div className="relative">
+            <StepInput
+              decimals
+              className={`form-input h-9 pr-10 text-right ${over ? 'border-red-500/60' : ''}`}
+              value={line.qty}
+              onValueChange={(v) => setLine(i, { qty: v })}
+              max={max}
+              aria-label={label}
+            />
+            {uom && <span className="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs">{uom}</span>}
+          </div>
+        )}
+        {rollsOf(line) && !line.rolls.length && (
+          <p className="text-muted-foreground mt-1 text-right text-[11px]">{theirs(line) ? 'pick the rolls below' : 'or pick its rolls below'}</p>
+        )}
+        {over && <p className="mt-1 text-right text-[11px] text-red-500">More than the store has</p>}
+      </>
+    )
+  }
+
+  /** The value printed on the challan: never assumed zero. Typed, it waits for a manager. */
+  const valueCell = (line: OutLine, i: number) => {
+    const known = knownValue(line)
+    const typing = known.value == null || line.changeValue
+    if (!line.itemId) return <span className="text-muted-foreground block pt-2.5 text-right text-sm">—</span>
+    return typing ? (
+      <>
+        <div className="relative">
+          <span className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs">₹</span>
+          <StepInput
+            decimals
+            className={`form-input h-9 pl-6 text-right ${known.value == null && num(line.value) <= 0 ? 'border-amber-500/60' : ''}`}
+            value={line.value}
+            onValueChange={(v) => setLine(i, { value: v })}
+            aria-label={`Material unit value on line ${i + 1}`}
+          />
+        </div>
+        <p className="mt-1 text-right text-[11px] leading-snug text-amber-600">
+          {known.value == null ? `Not known${known.from ? ` (${known.from})` : ''} — ` : ''}a manager approves it before the goods leave
+        </p>
+        {line.changeValue && (
+          <button type="button" className="btn-ghost h-6 w-full justify-end px-0 text-[11px]" onClick={() => setLine(i, { changeValue: false, value: '' })}>
+            Keep ₹{money(known.value ?? 0)}
+          </button>
+        )}
+      </>
+    ) : (
+      <div className="pt-1.5 text-right">
+        <div className="text-sm font-medium tabular-nums text-foreground">₹{money(known.value!)}</div>
+        <div className="text-muted-foreground text-[11px]">from {known.from}</div>
+        <button type="button" className="btn-ghost h-6 px-0 text-[11px]" onClick={() => setLine(i, { changeValue: true, value: String(known.value) })}>
+          Change
+        </button>
+      </div>
+    )
+  }
+
+  /** The line's rolls in the store, under it: required for a customer's, a choice for ours. */
+  const rollRow = (line: OutLine, i: number, uom: string, span: number) => {
+    const info = rollsOf(line)
+    if (!info) return null
+    return (
+      <tr>
+        <td />
+        <td colSpan={span} className="pb-3 pt-0">
+          <RollPicker info={info} picked={line.rolls} wanted={line.qty} onChange={(next) => setLine(i, { rolls: next })} uom={uom} />
+        </td>
+      </tr>
+    )
+  }
+
+  const eWayBox = eWay
+    ? eWay.required && eWay.blocks
+      ? { cls: 'border-red-500/40 bg-red-500/5 text-red-500', text: `${eWay.reason}. Send out is stopped without the number.` }
+      : eWay.required
+        ? { cls: 'border-amber-500/40 bg-amber-500/5 text-amber-600', text: `${eWay.reason}. Add the number before the goods leave.` }
+        : { cls: 'border-border bg-muted/30 text-muted-foreground', text: eWay.reason }
+    : null
+
+  // What the job worker holds already, by unit — never one total of different units.
+  const pending = sending?.pending
+  const footerNote = (
+    <>
+      {filled.length} {filled.length === 1 ? 'item' : 'items'} · ₹{Math.round(consignment).toLocaleString('en-IN')}
+      {pending?.perUnit.length ? (
+        <span className={pending.oldestDays != null && pending.oldestDays > 30 ? 'text-amber-600' : undefined}>
+          {` · ${workerName} already has ${pending.perUnit.map((p) => `${fmt(p.qty)} ${p.unit}`.trim()).join(' · ')} out`}
+          {pending.oldestDays != null ? `, oldest ${pending.oldestDays} ${pending.oldestDays === 1 ? 'day' : 'days'}` : ''}
+        </span>
+      ) : null}
+    </>
+  )
+
   return (
     <FormFrame
       icon={Send}
       title="Send out for job work"
-      subtitle="The goods stay whoever's they are — ours, or the customer's. They move to the store standing for that unit's floor, so the stock screen still shows them, just somewhere else."
+      subtitle="Goods go out on a job work order, to the job worker's own store. They stay whoever's they are — ours, or the customer's — so the stock screen still shows them, just somewhere else."
       width="max-w-6xl"
       primary={sendButton}
       footer={
@@ -606,42 +987,83 @@ export function SendJobWorkDialog({
           Cancel
         </button>
       }
-      footerNote={`${filled.length} ${filled.length === 1 ? 'item' : 'items'} to send. A delivery challan is made for the lorry.`}
+      footerNote={footerNote}
       error={error}
       onClose={onClose}
       busy={saving}
     >
-      <Section icon={Factory} title="Job worker & work">
+      <Section icon={Factory} title="Order and job worker">
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="block min-w-0">
-            <Req>Unit doing the work</Req>
-            <SmartSelect className="form-input" value={jobWorkerId} onChange={(e) => setJobWorkerId(e.target.value)} disabled={loadingLists} autoFocus>
-              <option value="">{loadingLists ? 'Loading...' : 'Choose a unit...'}</option>
+            <Req>Job worker</Req>
+            <SmartSelect
+              className="form-input"
+              value={jobWorkerId}
+              onChange={(e) => {
+                setJobWorkerId(e.target.value)
+                setSending(null)
+              }}
+              disabled={loadingLists}
+              autoFocus
+              aria-label="Job worker"
+            >
+              <option value="">{loadingLists ? 'Loading...' : 'Choose a job worker...'}</option>
               {workers.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name}
                 </option>
               ))}
             </SmartSelect>
+            {!loadingLists && !workers.length && (
+              <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">No job workers yet: switch on “Job worker” on a supplier in Masters → Suppliers.</span>
+            )}
           </label>
           <label className="block min-w-0">
-            <Req>What is the work</Req>
-            <input
-              className="form-input placeholder:text-muted-foreground/60"
-              value={process}
-              onChange={(e) => setProcess(e.target.value)}
-              placeholder="Cutting, stitching, dyeing — navy"
-            />
+            <Req>Job work order</Req>
+            <SmartSelect className="form-input" value={orderPick} onChange={(e) => setOrderPick(e.target.value)} disabled={!sending} aria-label="Job work order">
+              <option value="">{!jobWorkerId ? 'Pick the job worker first' : !sending ? 'Loading...' : 'Choose an order...'}</option>
+              {sending?.orders.map((o) => (
+                <option
+                  key={o.id}
+                  value={o.id}
+                  data-sub={[o.process?.name ?? 'No process', forOf(o), o.expectedBy ? `due back ${dmy(o.expectedBy)}` : null].filter(Boolean).join(' · ')}
+                >
+                  {o.orderNumber}
+                </option>
+              ))}
+              {sending && (
+                <option value={QUICK} data-sub="A one-off job: the order is made with the challan">
+                  Quick order — make one now
+                </option>
+              )}
+            </SmartSelect>
+            {sending && !sending.orders.length && (
+              <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">{workerName} has no open order: a Quick order is made with the challan.</span>
+            )}
           </label>
           <label className="block min-w-0">
             <Req>Leaves from</Req>
             {storeSelect(fromWarehouseId, setFromWarehouseId, toWarehouseId, 'Leaves from')}
           </label>
-          <label className="block min-w-0">
-            <Req>Goes to</Req>
-            {storeSelect(toWarehouseId, setToWarehouseId, fromWarehouseId, 'Goes to')}
-            <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">The store that stands for the unit&apos;s floor.</span>
-          </label>
+          <div className="block min-w-0">
+            <span className="form-label">Goes to</span>
+            {store ? (
+              <>
+                <span className={shownCls}>{store.name}</span>
+                <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">{workerName}&apos;s store: their goods go only here.</span>
+              </>
+            ) : sending ? (
+              // No store yet: made here in one step, then their goods go there.
+              <div className="rounded-md border border-amber-500/40 bg-amber-500/5 px-2.5 py-2">
+                <p className="text-xs text-amber-600">{workerName} has no store yet.</p>
+                <button type="button" className="btn-secondary mt-1.5 h-7 text-xs" onClick={() => void createStore()} disabled={makingStore}>
+                  {makingStore ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />} Create store
+                </button>
+              </div>
+            ) : (
+              <span className={`${shownCls} text-muted-foreground`}>{jobWorkerId ? 'Loading...' : "The job worker's store"}</span>
+            )}
+          </div>
           {atStore.length > 0 && (
             // Material at a job worker sent straight on to another (section 143(1)(a)):
             // their challans count it as settled, and it keeps its GST date.
@@ -661,15 +1083,379 @@ export function SendJobWorkDialog({
             </label>
           )}
         </div>
+
+        {order && (
+          // The order's own: who, what process, for what and by when are settled on it.
+          <div className="mt-3 grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="block min-w-0">
+              <span className="form-label">Process</span>
+              <span className={shownCls}>{order.process?.name ?? '—'}</span>
+            </div>
+            <div className="block min-w-0">
+              <span className="form-label">For</span>
+              <span className={shownCls}>
+                {forOf(order)}
+                {order.so ? ` · ${order.so.customer}` : ''}
+              </span>
+            </div>
+            <div className="block min-w-0">
+              <span className="form-label">Due back</span>
+              <span className={shownCls}>{order.expectedBy ? dmy(order.expectedBy) : 'Not set'}</span>
+            </div>
+          </div>
+        )}
+
+        {quick && (
+          <>
+            <div className="mt-3 grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+              <label className="block min-w-0">
+                <Req>Process</Req>
+                <SmartSelect className="form-input" value={operationId} onChange={(e) => setOperationId(e.target.value)} disabled={loadingLists} aria-label="Process">
+                  <option value="">{loadingLists ? 'Loading...' : 'Pick the process'}</option>
+                  {processes.map((p) => (
+                    <option key={p.id} value={p.id} data-sub={p.code}>
+                      {p.name}
+                    </option>
+                  ))}
+                </SmartSelect>
+              </label>
+              <label className="block min-w-0">
+                <span className="form-label">For</span>
+                <SmartSelect
+                  className="form-input"
+                  value={forKind}
+                  onChange={(e) => {
+                    setForKind(e.target.value as typeof forKind)
+                    setMoId('')
+                    setSoId('')
+                  }}
+                  aria-label="For"
+                >
+                  <option value="STOCK">Stock (no order)</option>
+                  <option value="MO">A manufacturing order</option>
+                  <option value="SO">A sales order</option>
+                </SmartSelect>
+              </label>
+              {forKind === 'MO' && (
+                <label className="block min-w-0">
+                  <Req>Manufacturing order</Req>
+                  <SmartSelect className="form-input" value={moId} onChange={(e) => setMoId(e.target.value)} aria-label="Manufacturing order">
+                    <option value="">Pick the MO</option>
+                    {mos.map((m) => (
+                      <option key={m.id} value={m.id} data-sub={[m.soNumber, m.customer, m.isJobWork ? 'job work' : null].filter(Boolean).join(' · ')}>
+                        {m.moNumber}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </label>
+              )}
+              {forKind === 'SO' && (
+                <label className="block min-w-0">
+                  <Req>Sales order</Req>
+                  <SmartSelect className="form-input" value={soId} onChange={(e) => setSoId(e.target.value)} aria-label="Sales order">
+                    <option value="">Pick the sales order</option>
+                    {sos.map((s) => (
+                      <option key={s.id} value={s.id} data-sub={[s.customer?.name, s.isJobWork ? 'job work' : null].filter(Boolean).join(' · ')}>
+                        {s.soNumber}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </label>
+              )}
+              <label className="block min-w-0">
+                <span className="form-label">Due back</span>
+                <input type="date" className="form-input" value={expectedBackOn} onChange={(e) => setExpectedBackOn(e.target.value)} />
+                <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">As agreed with the job worker. The GST date is worked out by itself.</span>
+              </label>
+            </div>
+            {converts && operation && (
+              <p className="mt-2 text-xs text-amber-600">
+                {operation.name} makes something else from what is sent. Create its job work order first, saying what comes back.
+              </p>
+            )}
+            {sameOpen && (
+              <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground">
+                <span>
+                  {sameOpen.orderNumber} is open for {operation?.name ?? sameOpen.process?.name} —
+                </span>
+                <button type="button" className="btn-secondary h-7 text-xs" onClick={() => setOrderPick(sameOpen.id)}>
+                  Use it
+                </button>
+              </p>
+            )}
+          </>
+        )}
+      </Section>
+
+      <Section
+        icon={Boxes}
+        title="Items"
+        actions={
+          quick ? (
+            <button
+              type="button"
+              className="btn-secondary h-8 text-xs"
+              onClick={() => setLines((prev) => [...prev, emptyOut()])}
+              data-grid-add
+              aria-keyshortcuts="Alt+A"
+              title="Add item (Alt+A)"
+            >
+              <Plus size={14} /> Add item
+            </button>
+          ) : undefined
+        }
+      >
+        {order ? (
+          // One row per order line: what it still has to send, and how much goes now.
+          <div className="-mx-4 -mb-3.5 -mt-3 overflow-x-auto">
+            <table className="data-table w-full [&>tbody>tr>td]:px-3 [&>thead>tr>th]:px-3">
+              <thead>
+                <tr>
+                  <th style={{ width: 36 }}>#</th>
+                  <th>Item</th>
+                  <th>Whose</th>
+                  <th style={{ textAlign: 'right' }}>{fromName ? `In ${fromName}` : 'In the store'}</th>
+                  <th style={{ textAlign: 'right' }}>Still to send</th>
+                  <th style={{ textAlign: 'right' }}>Send now</th>
+                  <th style={{ textAlign: 'right' }}>Material unit value</th>
+                  <th style={{ textAlign: 'right' }}>Line value</th>
+                </tr>
+              </thead>
+              <tbody data-grid data-grid-end="next">
+                {orderRows.map((line, i) => {
+                  const ol = lineOf(line)
+                  if (!ol) return null
+                  const uom = ol.inputItem.uom?.symbol ?? ''
+                  const have = fromWarehouseId ? onHand(line) : null
+                  const q = qtyOf(line)
+                  const v = unitValueOf(line)
+                  const shade = [ol.inputItem.color, ol.inputSize ? `size ${ol.inputSize.code}` : null].filter(Boolean).join(' · ')
+                  return (
+                    <Fragment key={ol.id}>
+                      <tr data-grid-row className="align-top">
+                        <td className="text-muted-foreground pt-2.5 text-xs tabular-nums">{i + 1}</td>
+                        <td className="min-w-[220px] pt-2">
+                          <div className="text-sm font-medium text-foreground">
+                            {ol.inputItem.code} · {ol.inputItem.name}
+                          </div>
+                          {shade && <div className="text-muted-foreground text-xs">{shade}</div>}
+                        </td>
+                        <td className="whitespace-nowrap pt-2.5 text-sm">{ol.ownership === 'CUSTOMER_OWNED' ? `${ol.ownerCustomer?.name ?? 'Customer'}'s` : 'Ours'}</td>
+                        <td className="whitespace-nowrap pt-2.5 text-right text-sm tabular-nums">
+                          {have === null ? (
+                            <span className="text-muted-foreground">pick the store</span>
+                          ) : (
+                            <span className={have > 0 ? 'text-foreground' : 'text-red-500'}>
+                              {fmt(have)} {uom}
+                            </span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap pt-2 text-right text-sm tabular-nums">
+                          <span className="font-medium text-foreground">
+                            {fmt(ol.toSendQty)} {uom}
+                          </span>
+                          <div className="text-muted-foreground text-[11px]">
+                            Planned {fmt(ol.plannedQty)} · sent {fmt(ol.sentQty)}
+                          </div>
+                        </td>
+                        <td className="min-w-[130px]">
+                          {qtyCell(line, i, uom, `Send now on line ${i + 1}`, have ?? undefined)}
+                          {q > ol.toSendQty + 1e-9 && <p className="mt-1 text-right text-[11px] text-amber-600">More than still to send</p>}
+                        </td>
+                        <td className="min-w-[150px]">{valueCell(line, i)}</td>
+                        <td className="whitespace-nowrap pt-2.5 text-right text-sm tabular-nums">
+                          {q > 0 && v > 0 ? `₹${money(q * v)}` : <span className="text-muted-foreground">—</span>}
+                        </td>
+                      </tr>
+                      {rollRow(line, i, uom, 7)}
+                    </Fragment>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : quick ? (
+          <div className="-mx-4 -mb-3.5 -mt-3 overflow-x-auto">
+            <table className="data-table w-full [&>tbody>tr>td]:px-3 [&>thead>tr>th]:px-3">
+              <thead>
+                <tr>
+                  <th style={{ width: 36 }}>#</th>
+                  <th>Category · Sub-category · Item</th>
+                  <th>Whose stock</th>
+                  <th style={{ textAlign: 'right' }}>{fromName ? `In ${fromName}` : 'In the store'}</th>
+                  <th style={{ textAlign: 'right' }}>Quantity to send</th>
+                  <th style={{ textAlign: 'right' }}>Material unit value</th>
+                  <th style={{ width: 80 }} />
+                </tr>
+              </thead>
+              <tbody data-grid>
+                {lines.map((line, i) => {
+                  const item = items.find((x) => x.id === line.itemId)
+                  const uom = item?.uom?.symbol ?? ''
+                  const subs = line.categoryId ? subCategoriesOf(line.categoryId) : []
+                  const choices = itemsFor(line)
+                  const have = line.itemId && fromWarehouseId ? onHand(line) : null
+                  const owners = held.filter((h) => h.itemId === line.itemId)
+                  return (
+                    <Fragment key={i}>
+                      <tr data-grid-row className="align-top">
+                        <td className="text-muted-foreground pt-4 text-xs tabular-nums">{i + 1}</td>
+                        {/* Category and sub-category narrow the item list, as on the other forms. */}
+                        <td className="min-w-[320px]">
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <SmartSelect
+                              className="form-input h-9"
+                              value={line.categoryId}
+                              onChange={(e) => {
+                                const categoryId = e.target.value
+                                const keep = item && (!categoryId || placeOf(item).main === categoryId)
+                                setLine(i, { categoryId, subCategoryId: '', itemId: keep ? line.itemId : '' })
+                              }}
+                              disabled={loadingLists}
+                              aria-label={`Category on line ${i + 1}`}
+                            >
+                              <option value="">All categories</option>
+                              {mainCategories.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name}
+                                </option>
+                              ))}
+                            </SmartSelect>
+                            <SmartSelect
+                              className="form-input h-9"
+                              value={line.subCategoryId}
+                              onChange={(e) => {
+                                const subCategoryId = e.target.value
+                                const keep = item && (!subCategoryId || placeOf(item).sub === subCategoryId)
+                                setLine(i, { subCategoryId, itemId: keep ? line.itemId : '' })
+                              }}
+                              disabled={!line.categoryId || subs.length === 0}
+                              aria-label={`Sub-category on line ${i + 1}`}
+                            >
+                              <option value="">{!line.categoryId ? 'Sub-category' : subs.length ? 'All sub-categories' : 'No sub-categories'}</option>
+                              {subs.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name}
+                                </option>
+                              ))}
+                            </SmartSelect>
+                          </div>
+                          <SmartSelect
+                            className="form-input mt-1.5 h-9"
+                            value={line.itemId}
+                            onChange={(e) => {
+                              const picked = items.find((x) => x.id === e.target.value)
+                              // Picking an item fills in its category and sub-category.
+                              const place = picked ? placeOf(picked) : null
+                              const offered = held.filter((h) => h.itemId === e.target.value)
+                              setLine(i, {
+                                itemId: e.target.value,
+                                rolls: [],
+                                whose: offered.length === 1 ? heldKey(offered[0]) : OURS,
+                                ...(place ? { categoryId: place.main, subCategoryId: place.sub } : {}),
+                              })
+                            }}
+                            disabled={loadingLists}
+                            aria-label={`Item on line ${i + 1}`}
+                          >
+                            <option value="">Choose an item… ({choices.length})</option>
+                            {choices.map((it) => (
+                              <option key={it.id} value={it.id} data-sub={itemShade(it) || undefined}>
+                                {it.code ? `${it.code} · ` : ''}
+                                {it.name}
+                              </option>
+                            ))}
+                          </SmartSelect>
+                        </td>
+                        <td className="min-w-[200px] pt-1.5">
+                          <SmartSelect
+                            className="form-input h-9"
+                            value={line.whose}
+                            onChange={(e) => setLine(i, { whose: e.target.value, rolls: [] })}
+                            disabled={!line.itemId}
+                            aria-label={`Whose stock on line ${i + 1}`}
+                          >
+                            {!owners.some((h) => heldKey(h) === OURS) && <option value={OURS}>Ours</option>}
+                            {owners.map((h) => (
+                              <option key={heldKey(h)} value={heldKey(h)}>
+                                {h.ownership === 'CUSTOMER_OWNED' ? `${h.ownerName ?? 'Customer'}'s` : 'Ours'}
+                                {h.sizeCode ? ` · size ${h.sizeCode}` : ''}
+                              </option>
+                            ))}
+                          </SmartSelect>
+                        </td>
+                        <td className="whitespace-nowrap pt-4 text-right text-sm tabular-nums">
+                          {have === null ? (
+                            <span className="text-muted-foreground">{line.itemId ? 'pick the store' : '—'}</span>
+                          ) : (
+                            <span className={have > 0 ? 'text-foreground' : 'text-red-500'}>
+                              {fmt(have)} {uom}
+                            </span>
+                          )}
+                        </td>
+                        <td className="min-w-[130px]">{qtyCell(line, i, uom, `Quantity on line ${i + 1}`)}</td>
+                        <td className="min-w-[150px]">{valueCell(line, i)}</td>
+                        <td className="pt-1.5 text-right">
+                          <div className="flex items-center justify-end">
+                            <button
+                              type="button"
+                              className="btn-ghost text-muted-foreground p-1.5 hover:text-red-400"
+                              onClick={() => setLines((prev) => (prev.length === 1 ? [emptyOut()] : prev.filter((_, x) => x !== i)))}
+                              aria-label={`Remove line ${i + 1}`}
+                              aria-keyshortcuts="Alt+Delete"
+                              data-grid-remove
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-ghost text-muted-foreground p-1.5 hover:text-primary"
+                              onClick={() => copyLine(i)}
+                              aria-label={`Copy row ${i + 1}`}
+                              title="Copy this line (Alt+C)"
+                              aria-keyshortcuts="Alt+C"
+                              data-grid-copy
+                            >
+                              <Copy size={15} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                      {rollRow(line, i, uom, 6)}
+                    </Fragment>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="text-muted-foreground text-sm">
+            {jobWorkerId ? 'Pick the job work order, or Quick order, to list what goes.' : 'Pick the job worker, then the job work order: its lines are listed here.'}
+          </p>
+        )}
+        {outOfOrder && (
+          <label className="mt-4 block">
+            <span className="form-label">Why newer rolls first?</span>
+            <input
+              className="form-input placeholder:text-muted-foreground/60"
+              value={fifoReason}
+              onChange={(e) => setFifoReason(e.target.value)}
+              placeholder="Older rolls are still on the rack — matching lot or shade, the customer's choice… (store manager)"
+            />
+          </label>
+        )}
       </Section>
 
       <Section icon={Truck} title="Dispatch">
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="block min-w-0">
-            <span className="form-label">Expected back</span>
-            <input type="date" className="form-input" value={expectedBackOn} onChange={(e) => setExpectedBackOn(e.target.value)} />
-            <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">As agreed with the unit. The GST date is worked out by itself.</span>
-          </label>
+          {/* On a Quick order this is its "Due back", above. */}
+          {order && (
+            <label className="block min-w-0">
+              <span className="form-label">Expected back</span>
+              <input type="date" className="form-input" value={expectedBackOn} onChange={(e) => setExpectedBackOn(e.target.value)} />
+              <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">From the order&apos;s due back. The GST date is worked out by itself.</span>
+            </label>
+          )}
           <label className="block min-w-0">
             <span className="form-label">Vehicle number</span>
             <input
@@ -691,25 +1477,20 @@ export function SendJobWorkDialog({
             <span className="form-label">LR date</span>
             <input type="date" className="form-input" value={lrDate} onChange={(e) => setLrDate(e.target.value)} />
           </label>
+          {eWayBox && (
+            // Worked out again when the challan is saved, and kept on it (R12).
+            <div className={`rounded-md border px-3 py-2 text-xs sm:col-span-2 lg:col-span-4 ${eWayBox.cls}`}>
+              <span className="font-medium">E-way bill</span> · {eWayBox.text}
+            </div>
+          )}
           <label className="block min-w-0">
             <span className="form-label">E-way bill no.</span>
-            <input className="form-input" value={eWayBillNo} onChange={(e) => setEWayBillNo(e.target.value)} placeholder="12 digits" />
-            <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">Needed for any job work to another state, whatever the value.</span>
+            <input className={`form-input ${eWayNoBad ? 'border-red-500/60' : ''}`} value={eWayBillNo} onChange={(e) => setEWayBillNo(e.target.value)} placeholder="12 digits" />
+            {eWayNoBad && <span className="mt-1 block text-[11px] leading-snug text-red-500">12 digits</span>}
           </label>
           <label className="block min-w-0">
             <span className="form-label">E-way bill date</span>
             <input type="date" className="form-input" value={eWayBillDate} onChange={(e) => setEWayBillDate(e.target.value)} />
-          </label>
-          <label className="block min-w-0">
-            <span className="form-label">For order</span>
-            <SmartSelect className="form-input" value={soId} onChange={(e) => setSoId(e.target.value)} disabled={loadingLists} aria-label="For sales order">
-              <option value="">No order</option>
-              {orders.map((o) => (
-                <option key={o.id} value={o.id} data-sub={o.customer?.name}>
-                  {o.soNumber}
-                </option>
-              ))}
-            </SmartSelect>
           </label>
           <label className="block min-w-0 sm:col-span-2 lg:col-span-4">
             <span className="form-label">Note</span>
@@ -717,263 +1498,10 @@ export function SendJobWorkDialog({
               className="form-input placeholder:text-muted-foreground/60"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Anything the unit should know"
+              placeholder="Anything the job worker should know"
             />
           </label>
         </div>
-      </Section>
-
-      <Section
-        icon={Boxes}
-        title="Items"
-        actions={
-          <button
-            type="button"
-            className="btn-secondary h-8 text-xs"
-            onClick={() => setLines((prev) => [...prev, emptyOut()])}
-            data-grid-add
-            aria-keyshortcuts="Alt+A"
-            title="Add item (Alt+A)"
-          >
-            <Plus size={14} /> Add item
-          </button>
-        }
-      >
-        <div className="-mx-4 -mb-3.5 -mt-3 overflow-x-auto">
-          <table className="data-table w-full [&>tbody>tr>td]:px-3 [&>thead>tr>th]:px-3">
-            <thead>
-              <tr>
-                <th style={{ width: 36 }}>#</th>
-                <th>Category · Sub-category · Item</th>
-                <th>Whose stock</th>
-                <th style={{ textAlign: 'right' }}>{fromName ? `In ${fromName}` : 'In the store'}</th>
-                <th style={{ textAlign: 'right' }}>Quantity to send</th>
-                <th style={{ textAlign: 'right' }}>Material unit value</th>
-                <th style={{ width: 80 }} />
-              </tr>
-            </thead>
-            <tbody data-grid>
-              {lines.map((line, i) => {
-                const item = items.find((x) => x.id === line.itemId)
-                const uom = item?.uom?.symbol ?? ''
-                const subs = line.categoryId ? subCategoriesOf(line.categoryId) : []
-                const choices = itemsFor(line)
-                const have = line.itemId && fromWarehouseId ? onHand(line) : null
-                const owners = held.filter((h) => h.itemId === line.itemId)
-                const over = have !== null && qtyOf(line) > have + 1e-9
-                const rollsHere = rollsOf(line)
-                const known = knownValue(line)
-                const typing = known.value == null || line.changeValue
-                return (
-                  <Fragment key={i}>
-                  <tr data-grid-row className="align-top">
-                    <td className="text-muted-foreground pt-4 text-xs tabular-nums">{i + 1}</td>
-                    {/* Category and sub-category narrow the item list, as on the other forms. */}
-                    <td className="min-w-[320px]">
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <SmartSelect
-                          className="form-input h-9"
-                          value={line.categoryId}
-                          onChange={(e) => {
-                            const categoryId = e.target.value
-                            const keep = item && (!categoryId || placeOf(item).main === categoryId)
-                            setLine(i, { categoryId, subCategoryId: '', itemId: keep ? line.itemId : '' })
-                          }}
-                          disabled={loadingLists}
-                          aria-label={`Category on line ${i + 1}`}
-                        >
-                          <option value="">All categories</option>
-                          {mainCategories.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </SmartSelect>
-                        <SmartSelect
-                          className="form-input h-9"
-                          value={line.subCategoryId}
-                          onChange={(e) => {
-                            const subCategoryId = e.target.value
-                            const keep = item && (!subCategoryId || placeOf(item).sub === subCategoryId)
-                            setLine(i, { subCategoryId, itemId: keep ? line.itemId : '' })
-                          }}
-                          disabled={!line.categoryId || subs.length === 0}
-                          aria-label={`Sub-category on line ${i + 1}`}
-                        >
-                          <option value="">{!line.categoryId ? 'Sub-category' : subs.length ? 'All sub-categories' : 'No sub-categories'}</option>
-                          {subs.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </SmartSelect>
-                      </div>
-                      <SmartSelect
-                        className="form-input mt-1.5 h-9"
-                        value={line.itemId}
-                        onChange={(e) => {
-                          const picked = items.find((x) => x.id === e.target.value)
-                          // Picking an item fills in its category and sub-category.
-                          const place = picked ? placeOf(picked) : null
-                          const offered = held.filter((h) => h.itemId === e.target.value)
-                          setLine(i, {
-                            itemId: e.target.value,
-                            rolls: [],
-                            whose: offered.length === 1 ? heldKey(offered[0]) : OURS,
-                            ...(place ? { categoryId: place.main, subCategoryId: place.sub } : {}),
-                          })
-                        }}
-                        disabled={loadingLists}
-                        aria-label={`Item on line ${i + 1}`}
-                      >
-                        <option value="">Choose an item… ({choices.length})</option>
-                        {choices.map((it) => (
-                          <option key={it.id} value={it.id} data-sub={itemShade(it) || undefined}>
-                            {it.code ? `${it.code} · ` : ''}
-                            {it.name}
-                          </option>
-                        ))}
-                      </SmartSelect>
-                    </td>
-                    <td className="min-w-[200px] pt-1.5">
-                      <SmartSelect
-                        className="form-input h-9"
-                        value={line.whose}
-                        onChange={(e) => setLine(i, { whose: e.target.value, rolls: [] })}
-                        disabled={!line.itemId}
-                        aria-label={`Whose stock on line ${i + 1}`}
-                      >
-                        {!owners.some((h) => heldKey(h) === OURS) && <option value={OURS}>Ours</option>}
-                        {owners.map((h) => (
-                          <option key={heldKey(h)} value={heldKey(h)}>
-                            {h.ownership === 'CUSTOMER_OWNED' ? `${h.ownerName ?? 'Customer'}'s` : 'Ours'}
-                            {h.sizeCode ? ` · size ${h.sizeCode}` : ''}
-                          </option>
-                        ))}
-                      </SmartSelect>
-                    </td>
-                    <td className="whitespace-nowrap pt-4 text-right text-sm tabular-nums">
-                      {have === null ? (
-                        <span className="text-muted-foreground">{line.itemId ? 'pick the store' : '—'}</span>
-                      ) : (
-                        <span className={have > 0 ? 'text-foreground' : 'text-red-500'}>
-                          {fmt(have)} {uom}
-                        </span>
-                      )}
-                    </td>
-                    <td className="min-w-[130px]">
-                      {rollsHere ? (
-                        // A customer's rolls: the quantity is what is picked below.
-                        <div className="pt-2.5 text-right text-sm tabular-nums">
-                          <span className="font-medium text-foreground">
-                            {fmt(qtyOf(line))} {uom}
-                          </span>
-                          <div className="text-muted-foreground text-[11px]">
-                            {line.rolls.length ? `from ${line.rolls.length} ${line.rolls.length === 1 ? 'roll' : 'rolls'}` : 'pick the rolls below'}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="relative">
-                          <StepInput
-                            decimals
-                            className={`form-input h-9 pr-10 text-right ${over ? 'border-red-500/60' : ''}`}
-                            value={line.qty}
-                            onValueChange={(v) => setLine(i, { qty: v })}
-                            aria-label={`Quantity on line ${i + 1}`}
-                          />
-                          {uom && (
-                            <span className="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs">{uom}</span>
-                          )}
-                        </div>
-                      )}
-                      {over && <p className="mt-1 text-right text-[11px] text-red-500">More than the store has</p>}
-                    </td>
-                    {/* The value printed on the challan: never assumed zero. Typed, it waits for a manager. */}
-                    <td className="min-w-[150px]">
-                      {!line.itemId ? (
-                        <span className="text-muted-foreground block pt-2.5 text-right text-sm">—</span>
-                      ) : typing ? (
-                        <>
-                          <div className="relative">
-                            <span className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs">₹</span>
-                            <StepInput
-                              decimals
-                              className={`form-input h-9 pl-6 text-right ${known.value == null && num(line.value) <= 0 ? 'border-amber-500/60' : ''}`}
-                              value={line.value}
-                              onValueChange={(v) => setLine(i, { value: v })}
-                              aria-label={`Material unit value on line ${i + 1}`}
-                            />
-                          </div>
-                          <p className="mt-1 text-right text-[11px] leading-snug text-amber-600">
-                            {known.value == null ? `Not known${known.from ? ` (${known.from})` : ''} — ` : ''}a manager approves it before the goods leave
-                          </p>
-                          {line.changeValue && (
-                            <button type="button" className="btn-ghost h-6 w-full justify-end px-0 text-[11px]" onClick={() => setLine(i, { changeValue: false, value: '' })}>
-                              Keep ₹{money(known.value ?? 0)}
-                            </button>
-                          )}
-                        </>
-                      ) : (
-                        <div className="pt-1.5 text-right">
-                          <div className="text-sm font-medium tabular-nums text-foreground">₹{money(known.value!)}</div>
-                          <div className="text-muted-foreground text-[11px]">from {known.from}</div>
-                          <button type="button" className="btn-ghost h-6 px-0 text-[11px]" onClick={() => setLine(i, { changeValue: true, value: String(known.value) })}>
-                            Change
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                    <td className="pt-1.5 text-right">
-                      <div className="flex items-center justify-end">
-                        <button
-                          type="button"
-                          className="btn-ghost text-muted-foreground p-1.5 hover:text-red-400"
-                          onClick={() => setLines((prev) => (prev.length === 1 ? [emptyOut()] : prev.filter((_, x) => x !== i)))}
-                          aria-label={`Remove line ${i + 1}`}
-                          aria-keyshortcuts="Alt+Delete"
-                          data-grid-remove
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-ghost text-muted-foreground p-1.5 hover:text-primary"
-                          onClick={() => copyLine(i)}
-                          aria-label={`Copy row ${i + 1}`}
-                          title="Copy this line (Alt+C)"
-                          aria-keyshortcuts="Alt+C"
-                          data-grid-copy
-                        >
-                          <Copy size={15} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                  {rollsHere && (
-                    <tr>
-                      <td />
-                      <td colSpan={6} className="pb-3 pt-0">
-                        <RollPicker info={rollsHere} picked={line.rolls} onChange={(next) => setLine(i, { rolls: next })} uom={uom} />
-                      </td>
-                    </tr>
-                  )}
-                  </Fragment>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
-        {outOfOrder && (
-          <label className="mt-4 block">
-            <span className="form-label">Why newer rolls first?</span>
-            <input
-              className="form-input placeholder:text-muted-foreground/60"
-              value={fifoReason}
-              onChange={(e) => setFifoReason(e.target.value)}
-              placeholder="Older rolls are still on the rack — matching lot or shade, the customer's choice… (store manager)"
-            />
-          </label>
-        )}
       </Section>
     </FormFrame>
   )
@@ -984,6 +1512,693 @@ interface ChallanLine {
   qty: string | number
   outstanding: number
   item: { id: string; name: string; uom: { symbol: string } | null } & ShadeFields
+}
+
+/** A challan opened from its row on the challans list: its job worker, and its lines for the old form. */
+export interface ReceiveChallan {
+  id: string
+  challanNumber: string
+  process: string
+  jobWorker: { id: string; name: string }
+  fromWarehouse: { id: string; name: string }
+  lines: ChallanLine[]
+}
+
+/** A store for Into store: ours only, never a job worker's. */
+interface StoreOption extends Option {
+  kind?: string
+}
+
+/** One order line on Receive back, as typed. */
+interface BackRow {
+  /** Counted at our gate, in what comes back. */
+  received: string
+  /** Their challan's count; null follows Received until changed. */
+  their: string | null
+  /** Process loss, declared by the unit, in what went out. */
+  loss: string
+  /** Input back as itself, in what went out (a process that makes something else). */
+  unworked: string
+  /** Spoiled there and not returned, in what comes back. */
+  damaged: string
+  /** Why damaged: a loss reason's id (Masters → Loss Reasons). */
+  damagedReason: string
+  /** '' is the store it went out from, else the first general store. */
+  warehouseId: string
+  more: boolean
+  /** Input used, typed instead of worked out from the yield — with a reason. */
+  actualUse: string
+  actualUseReason: string
+  /** '' settles the oldest challan first. */
+  challanLineId: string
+}
+
+const emptyBack = (): BackRow => ({ received: '', their: null, loss: '', unworked: '', damaged: '', damagedReason: '', warehouseId: '', more: false, actualUse: '', actualUseReason: '', challanLineId: '' })
+const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+/** What Receive back saved: the receipts (one per challan settled), and how much waits for inspection. */
+interface Received {
+  message: string
+  /** One number for every receipt it made: one print, cancelled together. */
+  receiveNumber: string
+  receipts: Array<{ id: string; returnNumber: string; challanNumber: string; challanStatus: string }>
+  toInspect: number
+  stickers?: InwardRef
+}
+
+/**
+ * Receive back, by job worker (docs/15 Phase 3, R20–R26): every order line
+ * still out with them, and what came back on each in four boxes — Received,
+ * Their challan says, Process loss, Into store. A line that makes something
+ * else (fabric into cut sets) also shows Unworked back and Damaged, not
+ * returned; the rest sits under More. Under each line the live check adds it
+ * up the way the server will. One save may settle several challans; each gets
+ * its own receipt. What comes back on an order that is inspected waits as
+ * "To inspect", and the window offers to inspect it straight away.
+ *
+ * A challan with no order (made before orders, very old) is taken back on its
+ * own form, as it always was.
+ */
+export function ReceiveJobWorkDialog({
+  jobWorker: openedFor,
+  orderId,
+  challan,
+  sentFrom,
+  onClose,
+  onSaved,
+}: {
+  /** Opened for a job worker (an order's page): they come picked. */
+  jobWorker?: { id: string; name: string }
+  /** Opened from an order's page: that order's lines come first. */
+  orderId?: string
+  /** Opened from a challan's row: its job worker comes picked and its lines come first. */
+  challan?: ReceiveChallan
+  /** The store each challan left from, by challan number: Into store starts there. */
+  sentFrom?: Record<string, { id?: string; name: string }>
+  onClose: () => void
+  /** `stickers`: the first receipt just saved, for its sticker window. */
+  onSaved: (message: string, stickers?: InwardRef) => void
+}) {
+  const own = openedFor ?? challan?.jobWorker ?? null
+  const [workers, setWorkers] = useState<Option[]>(own ? [own] : [])
+  const [stores, setStores] = useState<StoreOption[]>([])
+  // Better yield allowed (Settings → Preferences → Job work): read where the rights allow, else its default.
+  const [overPct, setOverPct] = useState<{ pct: number; known: boolean }>({ pct: 2, known: false })
+  const [loadingLists, setLoadingLists] = useState(true)
+  // Masters → Loss Reasons, active: why pieces were damaged and not returned, and who pays.
+  const [reasons, setReasons] = useState<LossReason[]>([])
+  useEffect(() => {
+    let cancelled = false
+    api
+      .get<{ data: LossReason[] }>('/inventory/job-work/receipts/loss-reasons', { fresh: true })
+      .then((res) => {
+        if (!cancelled) setReasons(res.data)
+      })
+      .catch(() => {
+        if (!cancelled) setReasons([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const [jobWorkerId, setJobWorkerId] = useState(own?.id ?? '')
+  const [pending, setPending] = useState<PendingLine[] | null>(null)
+  const [pendingFailed, setPendingFailed] = useState(false)
+  const [rows, setRows] = useState<Record<string, BackRow>>({})
+  const [returnDate, setReturnDate] = useState(localDay())
+  const [theirChallanNo, setTheirChallanNo] = useState('')
+  const [theirChallanDate, setTheirChallanDate] = useState('')
+  const [noDocument, setNoDocument] = useState(false)
+  const [noDocumentReason, setNoDocumentReason] = useState('')
+  const [vehicleNo, setVehicleNo] = useState('')
+  const [lrNumber, setLrNumber] = useState('')
+  const [eWayBillNo, setEWayBillNo] = useState('')
+  const [notes, setNotes] = useState('')
+
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [done, setDone] = useState<Received | null>(null)
+  const [inspecting, setInspecting] = useState(false)
+  // One id until it saves: a double click or a retry is the same receipt, made once (D11).
+  const requestId = useRef(newRequestId())
+  const receiver = (currentUser() as { name?: string } | null)?.name ?? 'You'
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const [s, w, prefs] = await Promise.all([
+          api.get<{ data: Option[] }>('/masters/suppliers?limit=200&active=true&isJobWorker=true'),
+          masterResource<StoreOption>('warehouses').list({ limit: 100, active: true }),
+          can('settings', 'view') ? api.get<{ data: Record<string, unknown> }>('/settings/preferences').catch(() => null) : null,
+        ])
+        if (cancelled) return
+        // The job worker it was opened for stays on the list even if no longer marked one.
+        setWorkers(own && !s.data.some((x) => x.id === own.id) ? [...s.data, own] : s.data)
+        setStores(w.data.filter((x) => x.kind !== 'JOB_WORK'))
+        const pct = Number(prefs?.data?.jobWorkOverReceiptPct)
+        if (prefs && Number.isFinite(pct)) setOverPct({ pct, known: true })
+      } catch {
+        if (!cancelled) setError('Could not load job workers and stores.')
+      } finally {
+        if (!cancelled) setLoadingLists(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+    // Read once when it opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // What is still out with the job worker, by order line.
+  useEffect(() => {
+    setPending(null)
+    setPendingFailed(false)
+    if (!jobWorkerId) return
+    let cancelled = false
+    api
+      .get<{ data: PendingLine[] }>(`/inventory/job-work/receipts/pending?jobWorkerId=${jobWorkerId}`, { fresh: true })
+      .then((res) => {
+        if (cancelled) return
+        setPending(res.data)
+        setRows((prev) => Object.fromEntries(res.data.map((p) => [p.orderLineId, prev[p.orderLineId] ?? emptyBack()])))
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setPendingFailed(true)
+        setError(apiErrorMessage(err, 'Could not load what is out with the job worker.'))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [jobWorkerId])
+
+  const workerName = workers.find((w) => w.id === jobWorkerId)?.name ?? 'the job worker'
+  const fromChallan = useMemo(() => new Set(challan?.lines.map((l) => l.id) ?? []), [challan])
+  const onOpened = (p: PendingLine) => p.order.id === orderId || p.challanLines.some((c) => fromChallan.has(c.id))
+  // The opened order's or challan's lines first, then order by order.
+  const sorted = useMemo(
+    () =>
+      [...(pending ?? [])].sort(
+        (a, b) =>
+          Number(onOpened(b)) - Number(onOpened(a)) || a.order.orderNumber.localeCompare(b.order.orderNumber) || a.inputItem.name.localeCompare(b.inputItem.name),
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pending, fromChallan, orderId],
+  )
+  const groups = useMemo(() => {
+    const m = new Map<string, { order: PendingLine['order']; lines: PendingLine[] }>()
+    for (const p of sorted) {
+      const g = m.get(p.order.id) ?? { order: p.order, lines: [] }
+      g.lines.push(p)
+      m.set(p.order.id, g)
+    }
+    return [...m.values()]
+  }, [sorted])
+
+  const rowOf = (p: PendingLine) => rows[p.orderLineId] ?? emptyBack()
+  const setRow = (id: string, patch: Partial<BackRow>) => setRows((prev) => ({ ...prev, [id]: { ...(prev[id] ?? emptyBack()), ...patch } }))
+  const converts = (p: PendingLine) => p.order.mode === 'CONVERTS'
+  const inUom = (p: PendingLine) => p.inputItem.uom?.symbol ?? ''
+  const outUom = (p: PendingLine) => (converts(p) ? p.outputItem : p.inputItem).uom?.symbol ?? ''
+  const backName = (p: PendingLine) => (converts(p) ? p.outputItem : p.inputItem).name
+  const filledRow = (r: BackRow) => [r.received, r.unworked, r.loss, r.damaged].some((v) => num(v) > 0)
+
+  /** Still out on the challan picked, or on the whole order line. */
+  const outOf = (p: PendingLine, r: BackRow) => (r.challanLineId ? (p.challanLines.find((c) => c.id === r.challanLineId)?.out ?? 0) : p.pending)
+  const figuresOf = (p: PendingLine, r: BackRow) =>
+    settleFigures({
+      mode: p.order.mode,
+      yieldPerInput: p.yieldPerInput,
+      pending: outOf(p, r),
+      received: num(r.received),
+      unworked: converts(p) ? num(r.unworked) : 0,
+      processLoss: num(r.loss),
+      damagedNotReturned: num(r.damaged),
+      actualUse: converts(p) && num(r.actualUse) > 0 ? num(r.actualUse) : null,
+      overReceiptPct: overPct.pct,
+    })
+
+  /** Into store: the store the goods went out from, else the first general store — never a job worker's. */
+  const storeOf = (p: PendingLine, r: BackRow) => {
+    if (r.warehouseId) return r.warehouseId
+    const cl = r.challanLineId ? p.challanLines.find((c) => c.id === r.challanLineId) : p.challanLines[0]
+    const from = cl ? sentFrom?.[cl.challanNumber] : undefined
+    const hit = from ? (stores.find((s) => s.id === from.id) ?? stores.find((s) => s.name === from.name)) : undefined
+    return hit?.id ?? stores.find((s) => (s.kind ?? 'GENERAL') === 'GENERAL')?.id ?? stores[0]?.id ?? ''
+  }
+
+  const filled = sorted.filter((p) => filledRow(rowOf(p)))
+  const legacy = Boolean(challan && pending && jobWorkerId === challan.jobWorker.id && !pending.some(onOpened) && challan.lines.some((l) => l.outstanding > 0))
+
+  const save = async () => {
+    setError(null)
+    if (!jobWorkerId) return setError('Pick the job worker.')
+    if (!pending) return setError(`Still loading what is out with ${workerName}. Try again in a moment.`)
+    if (noDocument ? noDocumentReason.trim().length < 5 : !theirChallanNo.trim())
+      return setError(noDocument ? 'Say why there is no challan — an unregistered unit with no paper. One line is enough.' : 'Type their challan number — or tick No document and say why there is none.')
+    if (!filled.length) return setError('Type what came back on at least one line.')
+    for (const p of filled) {
+      const r = rowOf(p)
+      const name = `${backName(p)} on ${p.order.orderNumber}`
+      if (!storeOf(p, r)) return setError(`${name}: pick the store it comes into.`)
+      const f = figuresOf(p, r)
+      // Better yield rests on a setting not every role can read: when it is not known here, the server decides.
+      if (f.problem && (f.problem.code !== 'OVER_YIELD' || overPct.known)) return setError(`${name}: ${f.problem.message}`)
+      if (converts(p) && num(r.actualUse) > 0 && r.actualUseReason.trim().length < 5) return setError(`${name}: say why the input used differs from the yield — one line is enough.`)
+      if (num(r.damaged) > 0 && !r.damagedReason) return setError(`${name}: say why ${fmt(num(r.damaged))} were damaged and not returned — pick a loss reason.`)
+    }
+
+    setSaving(true)
+    try {
+      const res = await api.post<{ message: string; data: { jobWorker: string; receiveNumber: string; receipts: Received['receipts']; flags: string[]; toInspect: number } }>('/inventory/job-work/receipts', {
+        jobWorkerId,
+        returnDate: returnDate || undefined,
+        theirChallanNo: noDocument ? null : theirChallanNo.trim(),
+        theirChallanDate: noDocument ? null : theirChallanDate || null,
+        noDocumentReason: noDocument ? noDocumentReason.trim() : null,
+        vehicleNo: vehicleNo.trim() || null,
+        lrNumber: lrNumber.trim() || null,
+        eWayBillNo: eWayBillNo.trim() || null,
+        notes: notes.trim() || null,
+        requestId: requestId.current,
+        lines: filled.map((p) => {
+          const r = rowOf(p)
+          return {
+            orderLineId: p.orderLineId,
+            ...(r.challanLineId ? { challanLineId: r.challanLineId } : {}),
+            receivedQty: num(r.received),
+            // Their count, kept as it is: a difference is held against the job worker, never written over.
+            ...(r.their != null || num(r.received) > 0 ? { theirQty: num(r.their ?? r.received) } : {}),
+            ...(converts(p) ? { unworkedQty: num(r.unworked) } : {}),
+            processLossQty: num(r.loss),
+            damagedNotReturnedQty: num(r.damaged),
+            damagedReasonId: num(r.damaged) > 0 ? r.damagedReason : null,
+            ...(converts(p) && num(r.actualUse) > 0 ? { actualUseQty: num(r.actualUse), actualUseReason: r.actualUseReason.trim() } : {}),
+            warehouseId: storeOf(p, r),
+          }
+        }),
+      })
+      requestId.current = newRequestId()
+      // Each receipt has its stickers made; the window opens on the first, the rest wait in Ready to print.
+      const first = res.data.receipts[0]
+      const stickers: InwardRef | undefined = first ? { type: 'JOB_WORK_RETURN', id: first.id } : undefined
+      if (res.data.toInspect > 0) setDone({ message: res.message, receiveNumber: res.data.receiveNumber, receipts: res.data.receipts, toInspect: res.data.toInspect, stickers })
+      else onSaved(res.message, stickers)
+    } catch (err) {
+      setError(apiErrorMessage(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // A challan from before orders: its own form, as before.
+  if (legacy && challan) return <ReceiveChallanDialog challan={challan} onClose={onClose} onSaved={onSaved} />
+
+  if (done) {
+    const later = () => onSaved(done.message, done.stickers)
+    if (inspecting) {
+      return (
+        <InspectDialog
+          returnIds={done.receipts.map((r) => r.id)}
+          jobWorkerId={jobWorkerId}
+          onClose={later}
+          onSaved={(m) => onSaved(`${done.message} ${m}`, done.stickers)}
+        />
+      )
+    }
+    return (
+      <FormFrame
+        icon={ClipboardCheck}
+        title="Inspect now?"
+        subtitle={done.message}
+        width="max-w-xl"
+        primary={
+          <button type="button" className="btn-primary" onClick={() => setInspecting(true)}>
+            <ClipboardCheck size={15} /> Inspect now
+          </button>
+        }
+        footer={
+          <>
+            <a className="btn-secondary" href={`/print/job-work-receive/${done.receiveNumber}`} target="_blank" rel="noreferrer">
+              <Printer size={15} /> Print {done.receiveNumber}
+            </a>
+            <button type="button" className="btn-secondary" onClick={later}>
+              Later
+            </button>
+          </>
+        }
+        onClose={later}
+      >
+        <p className="text-sm text-foreground">
+          {done.toInspect} {done.toInspect === 1 ? 'line waits' : 'lines wait'} in the store as <b>To inspect</b>: not used, sent or sold until inspected.
+        </p>
+        <p className="text-muted-foreground mt-1 text-xs">Later puts {done.toInspect === 1 ? 'it' : 'them'} on the To inspect tab of Job Work Out.</p>
+      </FormFrame>
+    )
+  }
+
+  const saveButton = (
+    <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || loadingLists}>
+      {saving ? <Loader2 size={15} className="animate-spin" /> : <Undo2 size={15} />}
+      Receive back
+    </button>
+  )
+
+  const qtyBox = (value: string, onChange: (v: string) => void, label: string, uom: string, bad = false) => (
+    <div className="relative">
+      <StepInput decimals className={`form-input pr-10 text-right ${bad ? 'border-red-500/60' : ''}`} value={value} onValueChange={onChange} placeholder="0" aria-label={label} />
+      {uom && <span className="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs">{uom}</span>}
+    </div>
+  )
+
+  /** The live check under a line: what it settles, worked out as the server will. */
+  const checkLine = (p: PendingLine, r: BackRow) => {
+    if (!filledRow(r)) return null
+    const f = figuresOf(p, r)
+    if (f.problem) return <p className="mt-2 text-xs text-red-500">{f.problem.message}</p>
+    let text: string
+    if (!converts(p)) {
+      const parts = [`${fmt(num(r.received))} received`, num(r.loss) > 0 && `${fmt(num(r.loss))} process loss`, num(r.damaged) > 0 && `${fmt(num(r.damaged))} damaged`].filter(Boolean)
+      text = `Settled ${fmt(f.settled)} = ${parts.join(' + ')} ✓`
+    } else {
+      const used = `${fmt(f.inputUsed)} ${inUom(p)} (${num(r.actualUse) > 0 ? 'typed' : `${fmt(num(r.received))} ÷ ${fmt(p.yieldPerInput)}`})`
+      const rest = [num(r.unworked) > 0 && `${fmt(num(r.unworked))} unworked`, num(r.loss) > 0 && `${fmt(num(r.loss))} loss`, f.damagedInput > 0 && `${fmt(f.damagedInput)} damaged`].filter(Boolean)
+      text = `Uses ${[used, ...rest].join(' + ')} = ${fmt(f.settled)} ✓`
+    }
+    const left = round3(outOf(p, r) - f.settled)
+    return (
+      <p className="mt-2 text-xs tabular-nums text-emerald-600">
+        {text}
+        <span className="text-muted-foreground">
+          {' '}
+          · {fmt(left)} {inUom(p)} still out after this
+        </span>
+        {f.betterYield && <span className="text-amber-600"> · better yield</span>}
+      </p>
+    )
+  }
+
+  /** Their challan's count against ours: the difference is held against the job worker. */
+  const transitNote = (p: PendingLine, r: BackRow) => {
+    if (r.their == null) return null
+    const theirs = num(r.their)
+    const ours = num(r.received)
+    if (Math.abs(theirs - ours) <= 0.0005) return null
+    return (
+      <p className="text-muted-foreground mt-1 text-xs">
+        {theirs > ours ? 'Short' : 'Excess'} in transit: their challan says {fmt(theirs)}, {fmt(ours)} counted — held against {workerName}.
+      </p>
+    )
+  }
+
+  return (
+    <FormFrame
+      icon={Undo2}
+      title="Receive back"
+      subtitle="What came back from a job worker, against what is still out with them. Type what you counted; their challan's count stays as they wrote it. Lines left empty are not touched."
+      width="max-w-6xl"
+      primary={saveButton}
+      footer={
+        <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
+          Cancel
+        </button>
+      }
+      footerNote={pending ? `${filled.length} of ${pending.length} ${pending.length === 1 ? 'line' : 'lines'} being received` : undefined}
+      error={error}
+      onClose={onClose}
+      busy={saving}
+    >
+      <Section icon={Factory} title="Receipt">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="block min-w-0">
+            <Req>Job worker</Req>
+            <SmartSelect
+              className="form-input"
+              value={jobWorkerId}
+              onChange={(e) => setJobWorkerId(e.target.value)}
+              disabled={loadingLists && !own}
+              autoFocus={!own}
+              aria-label="Job worker"
+            >
+              <option value="">{loadingLists ? 'Loading...' : 'Choose a job worker...'}</option>
+              {workers.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
+              ))}
+            </SmartSelect>
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">Receipt date</span>
+            <input type="date" className="form-input" value={returnDate} onChange={(e) => setReturnDate(e.target.value)} />
+          </label>
+          <div className="block min-w-0">
+            <span className="form-label">Received by</span>
+            <span className={shownCls}>{receiver}</span>
+          </div>
+          <label className="block min-w-0">
+            <span className="form-label">Note</span>
+            <input className="form-input placeholder:text-muted-foreground/60" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Anything worth remembering" />
+          </label>
+        </div>
+      </Section>
+
+      <Section icon={FileText} title="Their paperwork">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+          {noDocument ? (
+            <label className="block min-w-0 sm:col-span-2">
+              <Req>Why there is no challan</Req>
+              <input
+                className="form-input placeholder:text-muted-foreground/60"
+                value={noDocumentReason}
+                onChange={(e) => setNoDocumentReason(e.target.value)}
+                placeholder="Unregistered unit, gives no paper"
+                autoFocus
+              />
+            </label>
+          ) : (
+            <>
+              <label className="block min-w-0">
+                <Req>Their challan no.</Req>
+                <input
+                  className="form-input placeholder:text-muted-foreground/60"
+                  value={theirChallanNo}
+                  onChange={(e) => setTheirChallanNo(e.target.value)}
+                  placeholder="As on their paperwork"
+                  autoFocus={Boolean(own)}
+                />
+              </label>
+              <label className="block min-w-0">
+                <span className="form-label">Their challan date</span>
+                <input type="date" className="form-input" value={theirChallanDate} onChange={(e) => setTheirChallanDate(e.target.value)} />
+              </label>
+            </>
+          )}
+          <label className="flex min-w-0 items-center gap-2 self-end pb-2 text-sm text-foreground">
+            <input type="checkbox" checked={noDocument} onChange={(e) => setNoDocument(e.target.checked)} />
+            No document — an unregistered unit
+          </label>
+          <span className="hidden lg:block" />
+          <label className="block min-w-0">
+            <span className="form-label">Vehicle number</span>
+            <input className="form-input placeholder:text-muted-foreground/60" value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value)} placeholder="e.g. MH04AB1234" />
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">LR number</span>
+            <input className="form-input" value={lrNumber} onChange={(e) => setLrNumber(e.target.value)} />
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">Their e-way bill no.</span>
+            <input className="form-input" value={eWayBillNo} onChange={(e) => setEWayBillNo(e.target.value)} placeholder="When they needed one" />
+          </label>
+        </div>
+      </Section>
+
+      <Section icon={Boxes} title="What came back">
+        {!jobWorkerId ? (
+          <p className="text-muted-foreground text-sm">Pick the job worker: what is still out with them is listed here.</p>
+        ) : !pending ? (
+          <p className="text-muted-foreground text-sm">{pendingFailed ? `Could not load what is out with ${workerName}. Close the window and open it again.` : `Loading what is out with ${workerName}...`}</p>
+        ) : pending.length === 0 ? (
+          <p className="text-muted-foreground text-sm">Nothing is out with {workerName} on a job work order.</p>
+        ) : (
+          <div className="space-y-4">
+            {groups.map((g) => (
+              <div key={g.order.id}>
+                <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                  <span className="font-mono font-semibold text-teal-400">{g.order.orderNumber}</span>
+                  <span className="text-foreground">{g.order.process ?? 'No process'}</span>
+                  {g.order.inspectionRequired && <span className="badge-warning">Inspected — waits as To inspect</span>}
+                  {g.order.lossNormPct > 0 && <span className="text-muted-foreground">· process loss allowed {fmt(g.order.lossNormPct)}%</span>}
+                </div>
+                <div className="space-y-2">
+                  {g.lines.map((p) => {
+                    const r = rowOf(p)
+                    const conv = converts(p)
+                    const f = filledRow(r) ? figuresOf(p, r) : null
+                    const bad = Boolean(f?.problem)
+                    const hiddenSet = !r.more && ((!conv && num(r.damaged) > 0) || num(r.actualUse) > 0 || Boolean(r.challanLineId))
+                    const damagedBox = (
+                      <div className="block min-w-0">
+                        <label className="block min-w-0">
+                          <span className="form-label">Damaged, not returned</span>
+                          {qtyBox(r.damaged, (v) => setRow(p.orderLineId, { damaged: v }), `Damaged, not returned: ${backName(p)}`, outUom(p))}
+                        </label>
+                        {num(r.damaged) > 0 && (
+                          <div className="mt-1.5">
+                            <ReasonSelect
+                              reasons={reasons}
+                              kind={p.kind}
+                              value={r.damagedReason}
+                              onChange={(v) => setRow(p.orderLineId, { damagedReason: v })}
+                              label={`Why ${backName(p)} was damaged and not returned`}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )
+                    return (
+                      <div key={p.orderLineId} className={`rounded-lg border p-3 ${bad ? 'border-red-500/40' : 'border-border'}`}>
+                        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+                          <div className="min-w-0 text-sm">
+                            <span className="font-medium text-foreground">{itemLabel(p.inputItem)}</span>
+                            {conv ? (
+                              <span className="text-foreground"> → {itemLabel(p.outputItem)}</span>
+                            ) : (
+                              <span className="text-muted-foreground"> · comes back as itself</span>
+                            )}
+                            <span className="text-muted-foreground"> · {p.whose}</span>
+                            {onOpened(p) && challan && <span className="badge-info ml-2">on {challan.challanNumber}</span>}
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <div className="text-right text-xs tabular-nums">
+                              <span className="text-muted-foreground">Still out </span>
+                              <span className="font-semibold text-amber-500">
+                                {fmt(p.pending)} {inUom(p)}
+                              </span>
+                              {conv && (
+                                <div className="text-muted-foreground text-[11px]">
+                                  makes about {fmt(p.expectedBack)} {outUom(p)}
+                                </div>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              className="btn-ghost h-7 px-2 text-xs"
+                              onClick={() => setRow(p.orderLineId, { more: !r.more })}
+                              aria-expanded={r.more}
+                              title={hiddenSet ? 'Something is filled in under More' : undefined}
+                            >
+                              More{hiddenSet ? ' •' : ''} {r.more ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className={`mt-2 grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2 ${conv ? 'lg:grid-cols-6' : 'lg:grid-cols-4'}`}>
+                          <label className="block min-w-0">
+                            <span className="form-label">Received</span>
+                            {qtyBox(r.received, (v) => setRow(p.orderLineId, { received: v }), `Received: ${backName(p)}`, outUom(p), bad)}
+                          </label>
+                          <label className="block min-w-0">
+                            <span className="form-label">Their challan says</span>
+                            {qtyBox(r.their ?? r.received, (v) => setRow(p.orderLineId, { their: v }), `Their challan says: ${backName(p)}`, outUom(p))}
+                            {r.their != null && (
+                              <button type="button" className="btn-ghost h-6 w-full justify-end px-0 text-[11px]" onClick={() => setRow(p.orderLineId, { their: null })}>
+                                Same as received
+                              </button>
+                            )}
+                          </label>
+                          <label className="block min-w-0">
+                            <span className="form-label">Process loss</span>
+                            {qtyBox(r.loss, (v) => setRow(p.orderLineId, { loss: v }), `Process loss: ${p.inputItem.name}`, inUom(p))}
+                          </label>
+                          <label className="block min-w-0">
+                            <span className="form-label">Into store</span>
+                            <SmartSelect
+                              className="form-input"
+                              value={storeOf(p, r)}
+                              onChange={(e) => setRow(p.orderLineId, { warehouseId: e.target.value })}
+                              disabled={loadingLists}
+                              aria-label={`Into store: ${backName(p)}`}
+                            >
+                              <option value="">{loadingLists ? 'Loading...' : 'Choose a store...'}</option>
+                              {stores.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name}
+                                </option>
+                              ))}
+                            </SmartSelect>
+                          </label>
+                          {conv && (
+                            <>
+                              <label className="block min-w-0">
+                                <span className="form-label">Unworked back</span>
+                                {qtyBox(r.unworked, (v) => setRow(p.orderLineId, { unworked: v }), `Unworked back: ${p.inputItem.name}`, inUom(p))}
+                              </label>
+                              {damagedBox}
+                            </>
+                          )}
+                        </div>
+
+                        {r.more && (
+                          <div className="mt-2 grid grid-cols-1 gap-x-3 gap-y-2 border-t border-border/60 pt-2 sm:grid-cols-2 lg:grid-cols-4">
+                            {!conv && damagedBox}
+                            {conv && (
+                              <>
+                                <label className="block min-w-0">
+                                  <span className="form-label">Input actually used</span>
+                                  {qtyBox(r.actualUse, (v) => setRow(p.orderLineId, { actualUse: v }), `Input actually used: ${p.inputItem.name}`, inUom(p))}
+                                  <span className="text-muted-foreground mt-1 block text-[11px]">Empty: worked out from the yield</span>
+                                </label>
+                                <label className="block min-w-0">
+                                  {num(r.actualUse) > 0 ? <Req>Why</Req> : <span className="form-label">Why</span>}
+                                  <input
+                                    className={`form-input ${num(r.actualUse) > 0 && r.actualUseReason.trim().length < 5 ? 'border-amber-500/60' : ''}`}
+                                    value={r.actualUseReason}
+                                    onChange={(e) => setRow(p.orderLineId, { actualUseReason: e.target.value })}
+                                    placeholder="Weighed at the gate"
+                                    disabled={!(num(r.actualUse) > 0)}
+                                  />
+                                </label>
+                              </>
+                            )}
+                            <label className="block min-w-0">
+                              <span className="form-label">Against challan</span>
+                              <SmartSelect
+                                className="form-input"
+                                value={r.challanLineId}
+                                onChange={(e) => setRow(p.orderLineId, { challanLineId: e.target.value })}
+                                aria-label={`Against challan: ${backName(p)}`}
+                              >
+                                <option value="" data-sub="The oldest challan is settled first">
+                                  Oldest first
+                                </option>
+                                {p.challanLines.map((c) => (
+                                  <option key={c.id} value={c.id} data-sub={`${dmy(c.challanDate)} · ${fmt(c.out)} ${inUom(p)} out`}>
+                                    {c.purpose === 'REWORK' ? `${c.challanNumber} — rework round ${c.reworkRound}` : c.challanNumber}
+                                  </option>
+                                ))}
+                              </SmartSelect>
+                            </label>
+                          </div>
+                        )}
+
+                        {checkLine(p, r)}
+                        {transitNote(p, r)}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Section>
+    </FormFrame>
+  )
 }
 
 interface ReturnEntry {
@@ -1004,19 +2219,16 @@ const balanceOf = (e: ReturnEntry | undefined, sentItemId: string) => {
   return { accounted, ok: Math.abs(accounted - num(e.consumed)) < 1e-9 }
 }
 
-export function ReceiveJobWorkDialog({
+/**
+ * The old per-challan form, kept for a challan made before job work orders:
+ * Receive back works by order line, and such a challan has none.
+ */
+function ReceiveChallanDialog({
   challan,
   onClose,
   onSaved,
 }: {
-  challan: {
-    id: string
-    challanNumber: string
-    process: string
-    jobWorker: { name: string }
-    fromWarehouse: { id: string; name: string }
-    lines: ChallanLine[]
-  }
+  challan: ReceiveChallan
   onClose: () => void
   /** `stickers`: the return just saved, for its sticker window. */
   onSaved: (message: string, stickers?: InwardRef) => void
@@ -1052,6 +2264,8 @@ export function ReceiveJobWorkDialog({
   const [loadingLists, setLoadingLists] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // A double click or a retry is the same return, saved once.
+  const requestId = useRef(newRequestId())
 
   useEffect(() => {
     let cancelled = false
@@ -1108,6 +2322,7 @@ export function ReceiveJobWorkDialog({
         lrNumber: lrNumber.trim() || null,
         eWayBillNo: eWayBillNo.trim() || null,
         notes: notes || null,
+        requestId: requestId.current,
         lines: lines.map(({ line, e }) => ({
           challanLineId: line.id,
           consumedQty: num(e.consumed),
@@ -1119,9 +2334,10 @@ export function ReceiveJobWorkDialog({
           warehouseId: e.warehouseId,
         })),
       })
+      requestId.current = newRequestId()
       onSaved(res.message ?? 'Return saved.', res.returnId ? { type: 'JOB_WORK_RETURN', id: res.returnId } : undefined)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not save. Try again.')
+      setError(apiErrorMessage(err))
     } finally {
       setSaving(false)
     }
@@ -1130,7 +2346,7 @@ export function ReceiveJobWorkDialog({
   const takeButton = (
     <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || loadingLists}>
       {saving ? <Loader2 size={15} className="animate-spin" /> : <Undo2 size={15} />}
-      Take it back
+      Receive back
     </button>
   )
 
@@ -1152,8 +2368,8 @@ export function ReceiveJobWorkDialog({
   return (
     <FormFrame
       icon={Undo2}
-      title={`Take back ${challan.challanNumber}`}
-      subtitle={`${challan.process} at ${challan.jobWorker.name}. Good + rejected + damaged + wasted must add up to what is being settled. Rejected comes into the store held, apart from the good; damaged pieces can be charged to the unit on a debit note. If the unit made something of it, change the item that came back.`}
+      title={`Receive back ${challan.challanNumber}`}
+      subtitle={`${challan.process} at ${challan.jobWorker.name}. A challan from before job work orders, so it is taken back on its own. Good + rejected + damaged + wasted must add up to what is being settled. Rejected comes into the store held, apart from the good; damaged pieces can be charged to the unit on a debit note. If the unit made something of it, change the item that came back.`}
       width="max-w-6xl"
       primary={takeButton}
       footer={

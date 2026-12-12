@@ -43,6 +43,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { prisma } from '../packages/database/src/index'
+import { zztestJobWorker } from './zztest-job-worker'
 
 const API = (process.env.E2E_API || 'http://localhost:5105/api').replace(/\/+$/, '')
 const OUT = process.env.ACCEPTANCE_OUT || ''
@@ -715,16 +716,10 @@ async function main() {
   check('F. a requisition on the parent is refused (4xx), naming its variants', refusedFor(mrParent), [mrParent.status, mrParent.body?.code, mrParent.body?.message])
   const mrVariant = await call('POST', '/inventory/requisitions', { departmentId: dept!.id, warehouseId: store.id, notes: note, lines: [{ itemId: wh18.id, requestedQty: 5 }] })
   check(`F. …and taken on a variant (${wh18.code}): ${mrVariant.body?.data?.mrNumber}`, mrVariant.status === 201, [mrVariant.status, mrVariant.body?.message])
-  const challan = await prisma.jobWorkChallan.findFirst({
-    where: { cancelledAt: null, jobWorker: { isActive: true }, toWarehouse: { isActive: true } },
-    orderBy: { createdAt: 'desc' },
-    select: { jobWorkerId: true, toWarehouseId: true },
-  })
-  let jwParent: Res | null = null
-  if (challan) {
-    jwParent = await call('POST', '/inventory/job-work', { jobWorkerId: challan.jobWorkerId, process: note, fromWarehouseId: store.id, toWarehouseId: challan.toWarehouseId, lines: [{ itemId: parent.id, qty: 1 }] })
-    check('F. a job-work challan on the parent is refused (4xx), naming its variants', refusedFor(jwParent), [jwParent.status, jwParent.body?.code, jwParent.body?.message])
-  } else check('F. a job worker to send a challan to', false, 'none on the demo')
+  // A challan goes on an order (a Quick order here) to the job worker's own store (Job Work Out Phase 2).
+  const unit = await zztestJobWorker(call)
+  const jwParent: Res = await call('POST', '/inventory/job-work', { jobWorkerId: unit.jobWorkerId, operationId: unit.operationId, fromWarehouseId: store.id, toWarehouseId: unit.storeId, notes: note, lines: [{ itemId: parent.id, qty: 1 }] })
+  check('F. a job-work challan on the parent is refused (4xx), naming its variants', refusedFor(jwParent), [jwParent.status, jwParent.body?.code, jwParent.body?.message])
   const grnBody = (itemId: string) => ({ customerId: custA.id, warehouseId: store.id, action: 'DRAFT', notes: note, lines: [{ itemId, challanQty: 2, receivedQty: 2 }] })
   const grnParent = await call('POST', '/inventory/customer-grn', grnBody(parent.id))
   check('F. a customer receipt on the parent is refused (4xx), naming its variants', refusedFor(grnParent), [grnParent.status, grnParent.body?.code, grnParent.body?.message])

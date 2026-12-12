@@ -116,7 +116,8 @@ export async function processStock(filters: { orderNo?: string; itemId?: string;
         bGrade: 0,
       } satisfies Block)
     blocks.set(key, b)
-    if (r.grade === 'R') {
+    // Rejected, or back from a job worker and waiting for inspection (Q): held, not usable.
+    if (r.grade === 'R' || r.grade === 'Q') {
       b.held = round3(b.held + r.qty)
       continue
     }

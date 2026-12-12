@@ -843,6 +843,8 @@ model User {
   jobWorkClosed        JobWorkChallan[] @relation("JobWorkClosedBy")
   jobWorkReturnsTaken  JobWorkReturn[]  @relation("JobWorkReturnReceivedBy")
   jobWorkReturnsCancelled JobWorkReturn[] @relation("JobWorkReturnCancelledBy")
+  jobWorkInspections      JobWorkInspection[] @relation("JobWorkInspector")
+  jobWorkInspectionsCancelled JobWorkInspection[] @relation("JobWorkInspectionCancelledBy")
   floorReturnsMade     FloorReturn[]    @relation("FloorReturnBy")
   floorReturnsCancelled FloorReturn[]   @relation("FloorReturnCancelledBy")
   fgReceiptsMade       FinishedGoodsReceipt[] @relation("FGRCreatedBy")
@@ -862,6 +864,8 @@ model User {
   jobCardsMade         JobCard[]              @relation("JobCardCreatedBy")
   packageMoves StockPackageMove[] @relation("PackageMovesBy")
   garmentEvents GarmentEvent[] @relation("GarmentEventBy")
+  handoversSent     PackageHandover[] @relation("HandoversSent")
+  handoversReceived PackageHandover[] @relation("HandoversReceived")
 }
 
 model Role {
@@ -1231,6 +1235,11 @@ model ItemCategory {
   /// switched off: stickers pop up after every inward without anyone having
   /// to set a category up first.
   trackPackages Boolean   @default(true)
+  /// "Keep tracking after issue" (docs/16 R2): a sticker of these items stays
+  /// alive on the floor after a requisition issue — held by the cutting
+  /// department or a cutter, counted in, laid, returned under its own code —
+  /// instead of going EMPTY. Off unless switched on (a person does it).
+  trackOnFloor  Boolean   @default(false)
   /// What one package of these items usually is: a roll of fabric, a box of tape.
   packType      PackType?
   /// That package as picked from Units of Measure ("Lump"); packType follows from it.
@@ -1316,6 +1325,9 @@ model Item {
   departmentId String?
   department   Department?  @relation(fields: [departmentId], references: [id], onDelete: SetNull)
   hsnCode      String?
+  /// A mould, die, printing screen or embroidery frame: sent to a job worker,
+  /// it has no section 143 return-by date (R11).
+  isToolOrDie  Boolean      @default(false)
   reorderLevel Decimal?     @db.Decimal(10, 3)
   minStock     Decimal?     @db.Decimal(10, 3)
   maxStock     Decimal?     @db.Decimal(10, 3)
@@ -1868,6 +1880,7 @@ model Supplier {
   jobWorkOrders    JobWorkOrder[]    @relation("JobWorkOrderVendor")
   /// The store standing for this job worker's floor (normally one).
   jobWorkStores    Warehouse[]       @relation("JobWorkerStores")
+  jobWorkReturns   JobWorkReturn[]   @relation("JobWorkReturnsFrom")
   jobWorkRates     JobWorkRate[]     @relation("JobWorkRates")
   ledger           Ledger?
   sampleStages     SampleStage[]     @relation("SampleStageVendor")
@@ -1936,6 +1949,7 @@ model Warehouse {
   jobWorkSentFrom          JobWorkChallan[] @relation("JobWorkChallanFrom")
   jobWorkSentTo            JobWorkChallan[] @relation("JobWorkChallanTo")
   jobWorkReturnLines       JobWorkReturnLine[] @relation("JobWorkReturnLines")
+  jobWorkPassedInto        JobWorkInspectionLine[] @relation("JobWorkPassedInto")
   fgReceipts               FinishedGoodsReceipt[] @relation("FGRWarehouse")
   deliveryChallans         DeliveryChallan[]      @relation("DCWarehouse")
   creditNotes              CreditNote[]           @relation("CNWarehouse")
@@ -4547,7 +4561,20 @@ model JobWorkChallan {
   updatedAt       DateTime      @updatedAt
 
   lines   JobWorkChallanLine[]
-  returns JobWorkReturn[]
+  returns JobWorkReturn[] @relation("JobWorkChallanReturns")
+
+  /// The job work order it goes out on (docs/15, Phase 2). Every new challan
+  /// has one; challans from before keep none.
+  orderId          String?
+  order            JobWorkOrder?         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  purpose          JobWorkChallanPurpose @default(FRESH)
+  /// A rework challan names the receipt whose goods it sends again (R11).
+  reworkOfReturnId String?
+  reworkOfReturn   JobWorkReturn?        @relation("JobWorkReworkOf", fields: [reworkOfReturnId], references: [id], onDelete: Restrict)
+  /// The e-way bill check, worked out and frozen when it is saved (R12): needed
+  /// or not, and why ("Not needed: within the state, value ₹62,400, below ₹1,00,000").
+  eWayRequired     Boolean?
+  eWayReason       String?
 
 
   /// The order this outside work is for, when there is one.
@@ -4557,6 +4584,7 @@ model JobWorkChallan {
   mo   ManufacturingOrder? @relation("JobWorkChallanMO", fields: [moId], references: [id])
   @@index([jobWorkerId])
   @@index([status])
+  @@index([orderId])
   @@map("job_work_challans")
 }
 
@@ -4604,6 +4632,12 @@ model JobWorkChallanLine {
   /// A finished garment's size; empty for anything without one.
   sizeId          String?
   size            Size?          @relation("JobWorkLineSize", fields: [sizeId], references: [id])
+  /// The order line it sends (docs/15, Phase 2); empty on challans from before.
+  orderLineId String?
+  orderLine   JobWorkOrderLine? @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  /// 0 for fresh goods; 1, 2 … for each time they go back for rework (R33).
+  reworkRound Int               @default(0)
+  @@index([orderLineId])
   @@map("job_work_challan_lines")
 }
 
@@ -4617,8 +4651,19 @@ model JobWorkChallanLine {
 model JobWorkReturn {
   id             String         @id @default(cuid())
   returnNumber   String         @unique
+  /// One Receive back makes one receipt per challan it settles; they share this number
+  /// (JWB-…): one print, one look-up, cancelled together. Empty on receipts made before.
+  receiveNumber  String?
   challanId      String
-  challan        JobWorkChallan @relation(fields: [challanId], references: [id])
+  challan        JobWorkChallan @relation("JobWorkChallanReturns", fields: [challanId], references: [id])
+  /// Rework challans that sent this receipt's goods out again (R11).
+  reworkSentOn   JobWorkChallan[] @relation("JobWorkReworkOf")
+  /// The job worker it came back from (docs/15, Phase 3); filled from the challan for older receipts.
+  jobWorkerId      String?
+  jobWorker        Supplier?      @relation("JobWorkReturnsFrom", fields: [jobWorkerId], references: [id], onDelete: Restrict)
+  /// An unregistered unit with no paper: why there is no challan of theirs (R21).
+  noDocumentReason String?
+  inspections      JobWorkInspection[]
   returnDate     DateTime       @default(now())
   vehicleNo      String?
   lrNumber       String?
@@ -4642,7 +4687,69 @@ model JobWorkReturn {
 
   debitNotes PurchaseNote[]
   @@index([challanId])
+  @@index([jobWorkerId])
+  @@index([receiveNumber])
   @@map("job_work_returns")
+}
+
+/// An inspection of what came back (JWQ series, docs/15 Phase 3): each piece
+/// inspected ends passed, rework, rejected, damaged or B-grade (R27).
+model JobWorkInspection {
+  id               String        @id @default(cuid())
+  inspectionNumber String        @unique
+  returnId         String
+  jobWorkReturn    JobWorkReturn @relation(fields: [returnId], references: [id], onDelete: Restrict)
+  inspectionDate   DateTime      @default(now())
+  inspectorId      String
+  inspector        User          @relation("JobWorkInspector", fields: [inspectorId], references: [id])
+  notes            String?
+  createdAt        DateTime      @default(now())
+  cancelledAt      DateTime?
+  cancelledById    String?
+  cancelledBy      User?         @relation("JobWorkInspectionCancelledBy", fields: [cancelledById], references: [id])
+  cancelReason     String?
+
+  lines JobWorkInspectionLine[]
+
+  @@index([returnId])
+  @@map("job_work_inspections")
+}
+
+model JobWorkInspectionLine {
+  id                String              @id @default(cuid())
+  inspectionId      String
+  inspection        JobWorkInspection   @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  returnLineId      String
+  returnLine        JobWorkReturnLine   @relation(fields: [returnLineId], references: [id], onDelete: Restrict)
+  inspectedQty      Decimal             @db.Decimal(10, 3)
+  passedQty         Decimal             @default(0) @db.Decimal(10, 3)
+  /// Stays in the hold (grade Q) until "Send back for rework" (R32).
+  reworkQty         Decimal             @default(0) @db.Decimal(10, 3)
+  rejectedQty       Decimal             @default(0) @db.Decimal(10, 3)
+  /// Why rejected: the Loss Reasons master (docs/16 R33, shared with sticker tracking),
+  /// and who pays — copied from the reason when saved, so a later change to the
+  /// master does not rewrite it. Recorded only; Phase 4 bills from it.
+  rejectReasonId    String?
+  rejectReason      LossReason?         @relation("JobWorkRejectReason", fields: [rejectReasonId], references: [id], onDelete: Restrict)
+  rejectPaidBy      LossPaidBy?
+  rejectNote        String?
+  /// Beyond repair: leaves stock as damaged at the job worker, at its value (R29).
+  damagedQty        Decimal             @default(0) @db.Decimal(10, 3)
+  /// Why damaged, and who pays: as for rejected pieces.
+  damagedReasonId   String?
+  damagedReason     LossReason?         @relation("JobWorkDamageReason", fields: [damagedReasonId], references: [id], onDelete: Restrict)
+  damagedPaidBy     LossPaidBy?
+  /// Accepted as B-grade — when the rework rounds are used up (R33).
+  bGradeQty         Decimal             @default(0) @db.Decimal(10, 3)
+  /// The process's checklist: [{ check, ok, qty, reason }] (R28).
+  checks            Json?
+  passedWarehouseId String?
+  passedWarehouse   Warehouse?          @relation("JobWorkPassedInto", fields: [passedWarehouseId], references: [id], onDelete: Restrict)
+
+  @@index([returnLineId])
+  @@index([rejectReasonId])
+  @@index([damagedReasonId])
+  @@map("job_work_inspection_lines")
 }
 
 model JobWorkReturnLine {
@@ -4664,6 +4771,18 @@ model JobWorkReturnLine {
   /// Recorded rather than quietly absorbed, because a unit losing five per cent
   /// every time is a conversation somebody needs to have.
   wastedQty     Decimal            @default(0) @db.Decimal(10, 3)
+  /// Of that process loss, what is above the order's allowed % (the process's own,
+  /// in its unit — metres, pieces): "excess loss", for the job worker's bill in
+  /// Phase 4. Only the loss within the allowance is ITC-04's loss. Frozen at receipt.
+  excessLossQty Decimal            @default(0) @db.Decimal(10, 3)
+  /// What that excess loss was worth when it came back: the quantity at the rate the input
+  /// left the job worker's floor. Frozen, so Phase 4's debit note charges this figure.
+  excessLossValue Decimal          @default(0) @db.Decimal(14, 2)
+  /// Damaged there and not returned (damagedQty): why, from Masters → Loss Reasons, and who
+  /// pays — copied from the reason when saved, as at inspection (owner, 12 Dec 2026).
+  damagedReasonId String?
+  damagedReason   LossReason?      @relation("JobWorkReturnDamageReason", fields: [damagedReasonId], references: [id], onDelete: Restrict)
+  damagedPaidBy   LossPaidBy?
   /// Which of our stores it landed in.
   warehouseId   String
   warehouse     Warehouse          @relation("JobWorkReturnLines", fields: [warehouseId], references: [id])
@@ -4676,6 +4795,24 @@ model JobWorkReturnLine {
   /// Came back, but not passed: booked into the store held (grade R), apart
   /// from the good, until someone decides what becomes of it.
   rejectedQty   Decimal            @default(0) @db.Decimal(10, 3)
+
+  /// The order line it settles (docs/15, Phase 3); empty on receipts from before.
+  orderLineId      String?
+  orderLine        JobWorkOrderLine? @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  /// What their challan says came back. A difference from receivedQty is held
+  /// against the job worker as short or excess in transit, never written over (R23).
+  theirQty         Decimal?          @db.Decimal(10, 3)
+  /// Input back as itself, unworked (a converting process), into our store (R22).
+  unworkedQty      Decimal           @default(0) @db.Decimal(10, 3)
+  /// Why the input used was typed instead of worked out from the yield (R22).
+  actualUseReason  String?
+  /// What one piece that came back is worth, frozen at receipt (R25).
+  valuePerUnit     Decimal?          @db.Decimal(14, 4)
+  /// TO_INSPECT: it came in as grade Q, held until inspected (docs/15 §3).
+  inspectionStatus InspectionStatus  @default(NOT_REQUIRED)
+  inspectionLines  JobWorkInspectionLine[]
+  @@index([orderLineId])
+  @@index([damagedReasonId])
   @@map("job_work_return_lines")
 }
 
@@ -4820,6 +4957,8 @@ model ManufacturingOrder {
   /// This order's finished garments get a QR label each, piece by piece.
   tagGarments Boolean @default(false)
   garments    Garment[] @relation("GarmentMO")
+  packagesHeldFor  StockPackage[]    @relation("PackagesHeldFor")
+  packageHandovers PackageHandover[] @relation("PackageHandoversFor")
 }
 
 model MOLine {
@@ -4901,9 +5040,18 @@ model CuttingOrder {
   bundleSize     Int?
   /// What this lay was planned to give, by size ({ sizeId: pieces }).
   plannedBreakup Json?
+  /// Metres a ply (docs/16 R9), from the job card; can be changed on the lay.
+  markerLength   Decimal?           @db.Decimal(8, 3)
+  /// The rolls laid are recorded roll by roll (docs/16 R8–R14). False for every
+  /// lay made before, whose fabric figures stay typed (R18).
+  rollsRecorded  Boolean            @default(false)
+  /// Pieces cut but rejected at the lay, by size ({ sizeId: pieces }): not in
+  /// any bundle and not counted as cut for the order (docs/16 R12).
+  rejectedBreakup Json?
 
   bundles   ProductionBundle[]
   wipEvents WipEvent[]         @relation("CuttingEvents")
+  layRolls  CuttingLayRoll[]
   @@map("cutting_orders")
 }
 
@@ -5126,6 +5274,20 @@ enum JobWorkSource {
   FLOOR
 }
 
+/// Why a challan went out: fresh goods, or goods that came back and go again for rework (R33).
+enum JobWorkChallanPurpose {
+  FRESH
+  REWORK
+}
+
+/// Whether what came back on a receipt line waits for inspection (stock grade Q, "To inspect").
+enum InspectionStatus {
+  TO_INSPECT
+  INSPECTED
+  NOT_REQUIRED
+}
+
+/// Why pieces were rejected at inspection: the job worker's workmanship (they pay), our material (we pay the charge), or other.
 /// Under the MSME Act, micro and small enterprises are paid within 15 days,
 /// or 45 with a written agreement.
 enum MsmeCategory {
@@ -5208,6 +5370,10 @@ model ProductionBundle {
   /// only up to there: from that step on it goes its own way.
   splitAtStepId  String?
   splitAtStep    MOStep?            @relation("BundleSplitStep", fields: [splitAtStepId], references: [id])
+  /// The plies across its lay it was cut from (docs/16 R13): one roll's, when
+  /// "Bundles keep to one roll" is on. Empty on a lay whose rolls were not recorded.
+  plyFrom        Int?
+  plyTo          Int?
   createdAt      DateTime           @default(now())
 
   wipEntries     WipEntry[]
@@ -5508,6 +5674,8 @@ model JobWorkOrder {
   transfers     ProcessTransfer[]
   wipEvents     WipEvent[]
   lines         JobWorkOrderLine[]
+  /// The challans that went out on it (docs/15, Phase 2).
+  challans      JobWorkChallan[]
 
   @@index([source, status])
   @@index([vendorId, status])
@@ -5543,6 +5711,11 @@ model JobWorkOrderLine {
   expectedOutputQty Decimal        @db.Decimal(12, 3)
   rateOverride      Decimal?       @db.Decimal(10, 2)
   notes             String?
+
+  /// What went out on this line, challan by challan.
+  challanLines      JobWorkChallanLine[]
+  /// What came back on it, receipt by receipt.
+  returnLines       JobWorkReturnLine[]
 
   @@unique([orderId, lineNo])
   @@index([inputItemId])
@@ -6511,6 +6684,7 @@ model Contractor {
   moSteps      MOStep[]
   ledger       Ledger?
   sampleStages SampleStage[]
+  handoversFor PackageHandover[] @relation("HandoversReceivedFor")
 
   @@index([operationIds], type: Gin)
   @@map("contractors")
@@ -7836,6 +8010,10 @@ enum PackageStatus {
   /// Put together with other packages of the same stock into one, which has
   /// its own label; nothing left in it.
   MERGED
+  /// Issued to the floor and still tracked (docs/16 R2): a roll of a category
+  /// kept tracking after issue, with whoever holds it now. Booked out of the
+  /// stock ledger at the issue, as before.
+  ON_FLOOR
 }
 
 enum PackageMoveType {
@@ -7860,6 +8038,48 @@ enum PackageMoveType {
   MERGED_FROM
   /// Its details corrected — lot, package type or note — not its quantity.
   EDITED
+  /// Sent to another holder (docs/16 R2, R7). Moves no quantity: the package
+  /// still holds what it held until it is counted in.
+  HANDED_OVER
+  /// The receiver's count (R4): qty = counted − sent, nought when they agree.
+  COUNTED_IN
+  /// Laid on a lay (R14): −used.
+  CONSUMED
+  /// Damaged, short written off, or declared waste (R6, R14, R15).
+  LOSS
+  /// Back in a store under the same code (R15).
+  RETURNED
+}
+
+/// Who holds a package off the rack (docs/16 R1). A package in a store has
+/// none: its store is its warehouseId, as it always was.
+enum HolderKind {
+  STORE
+  DEPARTMENT
+  CONTRACTOR
+  VENDOR
+}
+
+/// Where a hand-over stands (docs/16 R4).
+enum HandoverStatus {
+  IN_TRANSIT
+  COUNTED
+  CANCELLED
+}
+
+/// Who bears a loss with this reason (docs/16 R33, R34).
+enum LossPaidBy {
+  SUPPLIER
+  CONTRACTOR
+  VENDOR
+  US
+}
+
+/// What a loss reason is offered for.
+enum LossAppliesTo {
+  FABRIC
+  PIECES
+  BOTH
 }
 
 /// One physical package of stock — a roll, a box, a carton — with the QR
@@ -7941,10 +8161,27 @@ model StockPackage {
   createdById     String?
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
+  /// Who has it off the rack (docs/16 R1): a department, a contractor or an
+  /// outside unit, once counted in. Empty while it is in a store (its store is
+  /// warehouseId) and while it is on its way (openHandoverId).
+  holderKind     HolderKind?
+  /// A department, contractor or supplier id, by holderKind. No foreign key: it points at three tables.
+  holderId       String?
+  heldSince      DateTime?
+  /// The order an ON_FLOOR package was issued for.
+  heldForMoId    String?
+  heldForMo      ManufacturingOrder? @relation("PackagesHeldFor", fields: [heldForMoId], references: [id], onDelete: Restrict)
+  /// Set while it is on its way: the hand-over waiting for its count-in.
+  openHandoverId String?            @unique
+  openHandover   PackageHandover?   @relation("PackageOpenHandover", fields: [openHandoverId], references: [id], onDelete: SetNull)
 
   moves StockPackageMove[]
   countScans StockCountScan[] @relation("PackageCountScans")
+  handovers  PackageHandover[] @relation("PackageHandovers")
+  layRolls   CuttingLayRoll[]
 
+  @@index([holderKind, holderId, status])
+  @@index([heldForMoId])
   @@index([itemId, warehouseId, status])
   @@index([sourceType, sourceId])
   @@index([parentId])
@@ -8003,6 +8240,12 @@ model StockPackageMove {
   createdById      String?
   createdBy        User?           @relation("PackageMovesBy", fields: [createdById], references: [id])
   createdAt        DateTime        @default(now())
+  /// Who held the package when this happened: "where it was found" for a difference (docs/16 R33).
+  holderKind       HolderKind?
+  holderId         String?
+  /// The reason for a LOSS, or for a short settled on a hand-over (R6, R33).
+  lossReasonId     String?
+  lossReason       LossReason?     @relation(fields: [lossReasonId], references: [id], onDelete: Restrict)
 
   @@index([packageId, createdAt])
   @@map("stock_package_moves")
@@ -8056,6 +8299,116 @@ model TraceLink {
   @@index([parentKind, parentCode])
   @@index([childKind, childCode])
   @@map("trace_links")
+}
+
+/// One package handed from one holder to another (docs/16 R2–R7, R15). The
+/// sender's count and the receiver's are kept apart, as ProcessTransferLine
+/// does for bundles, and a difference is held until settled. A settlement is a
+/// package move (LOSS, or CORRECTED for "found") pointing here.
+model PackageHandover {
+  id                      String         @id @default(cuid())
+  packageId               String
+  package                 StockPackage   @relation("PackageHandovers", fields: [packageId], references: [id], onDelete: Restrict)
+  fromKind                HolderKind
+  /// A warehouse, department, contractor or supplier id, by fromKind.
+  fromId                  String
+  toKind                  HolderKind
+  toId                    String
+  /// The order it was issued for, when there is one.
+  moId                    String?
+  mo                      ManufacturingOrder? @relation("PackageHandoversFor", fields: [moId], references: [id], onDelete: Restrict)
+  sentQty                 Decimal        @db.Decimal(10, 3)
+  receivedQty             Decimal?       @db.Decimal(10, 3)
+  shortQty                Decimal        @default(0) @db.Decimal(10, 3)
+  excessQty               Decimal        @default(0) @db.Decimal(10, 3)
+  /// How much of the short or excess has been settled (R6).
+  settledQty              Decimal        @default(0) @db.Decimal(10, 3)
+  /// Why it was short, once settled as a claim or a write-off.
+  lossReasonId            String?
+  lossReason              LossReason?    @relation(fields: [lossReasonId], references: [id], onDelete: Restrict)
+  status                  HandoverStatus @default(IN_TRANSIT)
+  /// The requisition, floor return or job-work challan it went on.
+  referenceType           String?
+  referenceId             String?
+  referenceNumber         String?
+  sentAt                  DateTime       @default(now())
+  sentById                String
+  sentBy                  User           @relation("HandoversSent", fields: [sentById], references: [id], onDelete: Restrict)
+  receivedAt              DateTime?
+  receivedById            String?
+  receivedBy              User?          @relation("HandoversReceived", fields: [receivedById], references: [id], onDelete: Restrict)
+  /// The contractor it was counted in for, when somebody counted for them (R37).
+  receivedForContractorId String?
+  receivedForContractor   Contractor?    @relation("HandoversReceivedFor", fields: [receivedForContractorId], references: [id], onDelete: Restrict)
+  scanned                 Boolean        @default(false)
+  /// The count-in's own key: a scanner's double Enter or a phone's retry counts it in once (R39).
+  clientKey               String?        @unique
+  createdAt               DateTime       @default(now())
+  updatedAt               DateTime       @updatedAt
+
+  openOn StockPackage? @relation("PackageOpenHandover")
+
+  @@index([packageId, sentAt])
+  @@index([toKind, toId, status])
+  @@index([referenceType, referenceId])
+  @@map("package_handovers")
+}
+
+/// Why something was lost, damaged, rejected or short, and who bears it
+/// (docs/16 R33, R34). Recorded only: no money moves from it in this build.
+model LossReason {
+  id        String        @id @default(cuid())
+  name      String        @unique
+  paidBy    LossPaidBy
+  appliesTo LossAppliesTo @default(BOTH)
+  sortOrder Int           @default(0)
+  isActive  Boolean       @default(true)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  packageMoves StockPackageMove[]
+  handovers    PackageHandover[]
+  layRolls     CuttingLayRoll[]
+  /// Job work inspection lines that name it (docs/15 Phase 3): rejected, damaged.
+  jobWorkRejects JobWorkInspectionLine[] @relation("JobWorkRejectReason")
+  jobWorkDamages JobWorkInspectionLine[] @relation("JobWorkDamageReason")
+  /// Receive back lines damaged at the job worker and not returned, for this reason.
+  jobWorkReturnDamages JobWorkReturnLine[] @relation("JobWorkReturnDamageReason")
+
+  @@map("loss_reasons")
+}
+
+/// One roll laid on a rolls-recorded lay (docs/16 R8–R14). The roll must
+/// balance: receivedQty = usedQty + endBitQty + damageQty + shortQty, within the
+/// lay tolerance (a setting).
+model CuttingLayRoll {
+  id             String       @id @default(cuid())
+  cuttingOrderId String
+  cuttingOrder   CuttingOrder @relation(fields: [cuttingOrderId], references: [id], onDelete: Restrict)
+  packageId      String
+  package        StockPackage @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  /// The order it was laid in: 1, 2, 3…
+  seq            Int
+  /// Ply numbers across the lay: roll 1 plies 1–6, roll 2 plies 7–10.
+  plyFrom        Int
+  plyTo          Int
+  plies          Int
+  /// What the cutter held of it when the lay began.
+  receivedQty    Decimal      @db.Decimal(10, 3)
+  /// Worked out and stored at save: plies × marker length + plies × end allowance.
+  usedQty        Decimal      @db.Decimal(10, 3)
+  endBitQty      Decimal      @default(0) @db.Decimal(10, 3)
+  damageQty      Decimal      @default(0) @db.Decimal(10, 3)
+  damageReasonId String?
+  damageReason   LossReason?  @relation(fields: [damageReasonId], references: [id], onDelete: Restrict)
+  shortQty       Decimal      @default(0) @db.Decimal(10, 3)
+  notes          String?
+  createdAt      DateTime     @default(now())
+
+  @@unique([cuttingOrderId, packageId])
+  @@unique([cuttingOrderId, seq])
+  @@index([packageId])
+  @@map("cutting_lay_rolls")
 }
 
 /// Where one tagged garment is.

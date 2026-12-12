@@ -67,6 +67,7 @@ export const itc04Received: ReportDefinition = {
         receivedQty: true,
         rejectedQty: true,
         wastedQty: true,
+        excessLossQty: true,
         damagedQty: true,
         item: { select: { name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
         jobWorkReturn: { select: { returnNumber: true, returnDate: true, theirChallanNo: true, theirChallanDate: true } },
@@ -103,10 +104,15 @@ export const itc04Received: ReportDefinition = {
           // Back with us, passed or held as rejected.
           qty: r3(Number(l.receivedQty) + Number(l.rejectedQty)),
           lossUqc: uqcOf(l.challanLine.item.uom?.symbol),
-          lossQty: r3(Number(l.wastedQty) + Number(l.damagedQty)),
+          // Only the process loss within the order's allowance is a loss here; above it is excess loss (Phase 4).
+          lossQty: r3(Number(l.wastedQty) - Number(l.excessLossQty) + Number(l.damagedQty)),
           ourReceipt: l.jobWorkReturn.returnNumber,
           source: 'Store challan',
-          check: [!p.gstin && !p.stateLabel ? 'Job worker has no GSTIN or state' : '', !theirNo ? "Their challan no. missing: ask the job worker" : '']
+          check: [
+            !p.gstin && !p.stateLabel ? 'Job worker has no GSTIN or state' : '',
+            !theirNo ? "Their challan no. missing: ask the job worker" : '',
+            Number(l.excessLossQty) > 0 ? `Excess loss ${r3(Number(l.excessLossQty))} ${l.challanLine.item.uom?.symbol ?? ''} above the allowed %: not in losses; for the job worker's bill` : '',
+          ]
             .filter(Boolean)
             .join('; '),
         }

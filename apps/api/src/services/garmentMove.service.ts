@@ -60,6 +60,8 @@ function blocker(g: Piece, ownChallan?: string): string | null {
   if (g.status === 'VOID') return `${g.code}'s tag was withdrawn.`
   if (g.adjustmentId) return `${label(g)} is waiting for a write-off to be approved.`
   if (g.dcId && g.dcId !== ownChallan) return `${label(g)} is already on ${g.dc?.dcNumber ?? 'another challan'}.`
+  // Back from a job worker and waiting for inspection (docs/15 §3): not moved, sent or written off until inspected.
+  if (g.grade === 'Q') return `${label(g)} is waiting for inspection.`
   return null
 }
 

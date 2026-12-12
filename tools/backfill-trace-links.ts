@@ -70,10 +70,49 @@ export async function plannedLinks(): Promise<Array<LinkInput & { reversedAt?: D
     `SELECT mv.id, ABS(mv.qty) AS qty, mv."referenceNumber", p.code, u.symbol
        FROM ld_erp.stock_package_moves mv JOIN ld_erp.stock_packages p ON p.id = mv."packageId"
        JOIN ld_erp.items i ON i.id = p."itemId" JOIN ld_erp.uom u ON u.id = i."uomId"
-      WHERE mv.type = 'ISSUED' AND mv."referenceNumber" IS NOT NULL AND mv."referenceNumber" <> ''`,
+      WHERE mv.type = 'ISSUED' AND mv."referenceNumber" IS NOT NULL AND mv."referenceNumber" <> ''
+        -- Part of a roll issued to the floor as a sticker of its own (docs/16 R3): that sticker carries the link.
+        AND NOT EXISTS (SELECT 1 FROM ld_erp.package_handovers h
+                         WHERE h."packageId" = mv."relatedPackageId" AND h."referenceType" = 'MATERIAL_REQUISITION' AND h."referenceId" = mv."referenceId")`,
   )
   for (const r of issued) {
     out.push({ parentKind: 'PACKAGE', parentCode: str(r.code), childKind: 'DOCUMENT', childCode: str(r.referenceNumber), qty: num(r.qty), uom: str(r.symbol), eventType: 'ISSUE', eventId: str(r.id) })
+  }
+
+  // Package → requisition: a roll issued to the floor and kept tracked (docs/16 R2), by its hand-over.
+  const toFloor = await prisma.$queryRawUnsafe<Row[]>(
+    `SELECT h.id, h."sentQty" AS qty, h."referenceNumber", p.code, u.symbol
+       FROM ld_erp.package_handovers h JOIN ld_erp.stock_packages p ON p.id = h."packageId"
+       JOIN ld_erp.items i ON i.id = p."itemId" JOIN ld_erp.uom u ON u.id = i."uomId"
+      WHERE h."referenceType" = 'MATERIAL_REQUISITION' AND h."referenceNumber" IS NOT NULL`,
+  )
+  for (const r of toFloor) {
+    out.push({ parentKind: 'PACKAGE', parentCode: str(r.code), childKind: 'DOCUMENT', childCode: str(r.referenceNumber), qty: num(r.qty), uom: str(r.symbol), eventType: 'ISSUE', eventId: str(r.id) })
+  }
+
+  // Roll → lay (metres used) and roll → bundle (plies), on lays recorded roll by roll (docs/16 R14). Undone with the lay.
+  const layRolls = await prisma.$queryRawUnsafe<Row[]>(
+    `SELECT r.id, r."usedQty" AS qty, p.code, c."cutOrderNumber", c.status, c."updatedAt", u.symbol
+       FROM ld_erp.cutting_lay_rolls r JOIN ld_erp.stock_packages p ON p.id = r."packageId" JOIN ld_erp.cutting_orders c ON c.id = r."cuttingOrderId"
+       JOIN ld_erp.items i ON i.id = p."itemId" JOIN ld_erp.uom u ON u.id = i."uomId"`,
+  )
+  for (const r of layRolls) {
+    out.push({
+      parentKind: 'PACKAGE', parentCode: str(r.code), childKind: 'LAY', childCode: str(r.cutOrderNumber), qty: num(r.qty), uom: str(r.symbol), eventType: 'LAY', eventId: str(r.id),
+      reversedAt: str(r.status) === 'CANCELLED' ? (r.updatedAt as Date) : null,
+    })
+  }
+  const plies = await prisma.$queryRawUnsafe<Row[]>(
+    `SELECT b.id, b.code, p.code AS "rollCode", LEAST(b."plyTo", r."plyTo") - GREATEST(b."plyFrom", r."plyFrom") + 1 AS plies, c.status, c."updatedAt"
+       FROM ld_erp.production_bundles b JOIN ld_erp.cutting_orders c ON c.id = b."cuttingOrderId"
+       JOIN ld_erp.cutting_lay_rolls r ON r."cuttingOrderId" = c.id JOIN ld_erp.stock_packages p ON p.id = r."packageId"
+      WHERE c."rollsRecorded" AND b."plyFrom" IS NOT NULL AND r."plyFrom" <= b."plyTo" AND r."plyTo" >= b."plyFrom"`,
+  )
+  for (const r of plies) {
+    out.push({
+      parentKind: 'PACKAGE', parentCode: str(r.rollCode), childKind: 'BUNDLE', childCode: str(r.code), qty: num(r.plies), uom: 'ply', eventType: 'PLY', eventId: str(r.id),
+      reversedAt: str(r.status) === 'CANCELLED' ? (r.updatedAt as Date) : null,
+    })
   }
 
   // Lay → bundle. A cancelled lay's bundles hold nothing: their links are written already undone.

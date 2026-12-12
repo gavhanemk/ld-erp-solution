@@ -3,13 +3,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { AlertCircle, CheckCircle2, ExternalLink, Loader2, Pencil, Printer, Search, X } from 'lucide-react'
+import { AlertCircle, CheckCircle2, ExternalLink, Loader2, Pencil, Printer, Search, Send, X } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { Pagination } from '@/components/tables/Pagination'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { JobWorkOrderDialog } from './JobWorkOrderDialog'
+import { SendJobWorkDialog } from '../JobWorkDialogs'
 import { ORDER_STATUS, itemLabel, qty, rateText, type JobWorkOrder, type OrderStatus } from './orderTypes'
 
 /*
@@ -41,8 +42,10 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
   const [pages, setPages] = useState(1)
   const [editing, setEditing] = useState<JobWorkOrder | null>(null)
   const [releasing, setReleasing] = useState<string | null>(null)
+  const [sending, setSending] = useState<JobWorkOrder | null>(null)
   const seesMoney = can('purchase', 'view')
   const mayEdit = can('inventory', 'edit')
+  const maySend = can('inventory', 'create')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -88,6 +91,9 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
           { key: 'release', label: 'Release', icon: <CheckCircle2 size={14} />, onClick: () => void release(o) },
         ]
       : []),
+    ...((o.status === 'RELEASED' || o.status === 'IN_PROGRESS') && maySend
+      ? [{ key: 'send', label: 'Send out', icon: <Send size={14} />, onClick: () => setSending(o) }]
+      : []),
     { key: 'print', label: 'Print order', icon: <Printer size={14} />, href: `/print/job-work-order/${o.id}`, newTab: true },
   ]
 
@@ -95,11 +101,11 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
     const names = o.lines.map((l) => itemLabel(l.inputItem))
     return names.length > 1 ? `${names[0]} +${names.length - 1}` : (names[0] ?? '—')
   }
-  // One unit across the lines: the total, in it; several: line by line on the order.
+  // One unit across the lines: sent of planned, in it; several: line by line on the order.
   const planned = (o: JobWorkOrder) => {
     const units = [...new Set(o.lines.map((l) => l.inputItem.uom?.symbol ?? ''))]
     if (units.length !== 1) return `${o.lines.length} lines`
-    return `${qty(o.lines.reduce((s, l) => s + l.plannedQty, 0))} ${units[0]}`
+    return `${qty(o.lines.reduce((s, l) => s + l.sentQty, 0))} / ${qty(o.lines.reduce((s, l) => s + l.plannedQty, 0))} ${units[0]}`
   }
 
   return (
@@ -164,7 +170,7 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
               <th>For</th>
               <th>Goes out</th>
               <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>
-                Planned
+                Sent / planned
               </th>
               {seesMoney && <th>Rate</th>}
               <th className="whitespace-nowrap">Due back</th>
@@ -220,6 +226,18 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
         </table>
       </div>
       {pages > 1 && <Pagination page={page} pages={pages} onPageChange={setPage} busy={loading} />}
+
+      {sending && (
+        <SendJobWorkDialog
+          orderId={sending.id}
+          onClose={() => setSending(null)}
+          onSaved={(msg) => {
+            setSending(null)
+            setMessage(msg)
+            void load()
+          }}
+        />
+      )}
 
       {(createOpen || editing) && (
         <JobWorkOrderDialog

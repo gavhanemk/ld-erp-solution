@@ -46,6 +46,8 @@ const GRADE: Record<string, { label: string; cls: string }> = {
   A: { label: 'OK', cls: 'badge-success' },
   B: { label: 'B-grade', cls: 'badge-warning' },
   R: { label: 'Held / rejected', cls: 'badge-danger' },
+  // Back from a job worker, waiting for inspection: not usable until it is inspected.
+  Q: { label: 'To inspect', cls: 'badge-warning' },
 }
 const when = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
 const qtyOf = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 })

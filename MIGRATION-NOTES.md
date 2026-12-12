@@ -7,6 +7,36 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 11 Dec 2026 — Sticker tracking, Phase 2: rolls through cutting
+
+**Migrations:**
+
+- `20261212110000_sticker_custody_enums` and `20261212110100_sticker_custody`: on `main` since #156, **not yet on live**.
+- `20261212110200_sticker_lay_rejects`: on branch `feat/sticker-tracking-phase-2`.
+
+Design: `docs/16-sticker-tracking.md` §2 and §14.
+
+**What they change.** They are additive. New values are added in their own migration, every new column is nullable or has a default, the new tables are empty, and no existing row is changed.
+
+- New enum values: `PackageStatus.ON_FLOOR`, and `PackageMoveType` gains `HANDED_OVER`, `COUNTED_IN`, `CONSUMED`, `LOSS` and `RETURNED`.
+- New enums: `HolderKind`, `HandoverStatus`, `LossPaidBy`, `LossAppliesTo`.
+- `stock_packages`: holder, held since, held for (an order), and the hand-over in transit.
+- `stock_package_moves`: holder and loss reason.
+- `item_categories.trackOnFloor`: false everywhere. A person switches it on.
+- `cutting_orders`: `markerLength`, `rollsRecorded` (false for every lay so far) and `rejectedBreakup`.
+- `production_bundles`: `plyFrom` and `plyTo`.
+- New tables: `package_handovers`, `loss_reasons` and `cutting_lay_rolls`.
+
+**On live:** none applied yet. Until the two on `main` are applied, the migration guard fails every Render build from `main`, and the running API stays as it is.
+
+**What you have to do:**
+
+1. With "APPROVED FOR LIVE", follow docs/16 §13.5 (back up, `migrate status`, `migrate deploy`). Then merge the branch.
+2. There is no data step.
+3. On your own database: `pnpm db:migrate`. Then add loss reasons in Masters → Loss Reasons, or run the demo seed on a demo database only.
+
+---
+
 ## 11 Dec 2026 — Sticker tracking, Phase 1: trace links
 
 **Migration:** `20261211120000_sticker_trace_links`
@@ -18,6 +48,9 @@ existing row is changed):
   bundle → garment, garment/carton → challan). Written by the code from now on.
 - `company.stickerLinkAddress` (nullable): where new QR links point. Empty =
   QR codes carry the bare code, as before.
+
+**On live:** the migration was applied 11 Dec 2026, after #149 was merged (docs/15
+§5.1). Whether the backfill below has run on live is not recorded here.
 
 **What you have to do:** after `migrate deploy`, fill the table once from what
 is on file. Dry run first; it prints the counts and writes nothing:
@@ -50,9 +83,8 @@ ones already on live. Nothing to do about it.
 
 ### What you have to do
 - `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
-- On live: apply before the branch is merged (the code reads the column), once its PR
-  is approved — and before Job Work Out's migrations, which come after it (owner's
-  order, 11 Dec 2026).
+- On live: **applied 11 Dec 2026, after the branch was merged (#148)** — see docs/15 §5.1.
+  This entry can go once everybody has pulled.
 
 ---
 
@@ -88,8 +120,98 @@ the floor joins (Phase 5), after that deploy.
 
 ### What you have to do
 - `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
-- On live: re-count live job work right before applying (docs/15 §5.1), and apply
-  before the branch is merged.
+- On live: **applied 11 Dec 2026, after the branch was merged (#148)** — see docs/15 §5.1.
+  This entry can go once everybody has pulled.
+
+---
+
+## 11 Dec 2026 — Job Work Out, Phase 3: receive back, inspection, rework
+
+**Migrations:** `20261212120000_job_work_receipts`, then the review's own:
+`20261212130000_job_work_receive_number`, `20261212140000_job_work_excess_loss`,
+`20261212150000_job_work_inspection_loss_reasons`, `20261212160000_job_work_excess_loss_value` and
+`20261212170000_job_work_receipt_damage_reasons` (below)
+**Branch:** `feat/jwo-3-receive-inspect` (rebased on main after #157; design: `docs/15-job-work-out.md`)
+**What it changes** (all additive; no existing row is changed except one fill):
+- New enums `InspectionStatus` (`TO_INSPECT`, `INSPECTED`, `NOT_REQUIRED`) and
+  `JobWorkRejectReason` (`WORKMANSHIP`, `OUR_MATERIAL`, `OTHER`; dropped again by
+  `20261212150000` below, in favour of Loss Reasons).
+- `job_work_returns`: `jobWorkerId` (filled from each receipt's challan by one
+  UPDATE) and `noDocumentReason`. `challanId` stays required: a receipt by job
+  worker across several challans is saved as one receipt per challan.
+- `job_work_return_lines`: `orderLineId`, `theirQty`, `unworkedQty` (default 0),
+  `actualUseReason`, `valuePerUnit`, `inspectionStatus` (default `NOT_REQUIRED`, so
+  every existing line reads as before).
+- New tables `job_work_inspections` and `job_work_inspection_lines`.
+- A `JWQ` number series for every company that has none (prefix JWQ, padding 4).
+- Stock grade `Q` ("To inspect") needs no migration: the grade is text.
+- `20261212130000_job_work_receive_number` (Phase 3 review, item 5): `job_work_returns.receiveNumber`
+  (empty on receipts from before) with an index, and a `JWB` number series for every company
+  that has none. The receipts one Receive back makes share it: one print, one look-up,
+  cancelled together.
+- `20261212140000_job_work_excess_loss` (Phase 3 review, item 2): `job_work_return_lines.excessLossQty`
+  (default 0): of a receipt line's process loss, what is above the order's allowed loss %, for
+  the job worker's bill in Phase 4. ITC-04's losses count only the loss within the allowance.
+- `20261212150000_job_work_inspection_loss_reasons` (Phase 3 review, item 1): inspection lines
+  name a reason from Masters → Loss Reasons for rejected and for damaged pieces
+  (`rejectReasonId`, `damagedReasonId`, FKs to `loss_reasons` ON DELETE RESTRICT) and record who
+  pays (`rejectPaidBy`, `damagedPaidBy`, copied from the reason). Phase 3's own fixed list goes:
+  the old `rejectReason` column and the `JobWorkRejectReason` enum are dropped (rows from before
+  keep who pays, and the old reason in words in the note). No reason rows are written: the owner
+  enters them in Masters → Loss Reasons.
+- `20261212160000_job_work_excess_loss_value` (owner's answers, 12 Dec): `job_work_return_lines.excessLossValue`
+  (default 0): what a line's excess loss was worth when it came back, frozen for Phase 4's debit note.
+- `20261212170000_job_work_receipt_damage_reasons` (owner's answers, 12 Dec): receipt lines' damaged-not-returned
+  names a loss reason and who pays (`damagedReasonId` FK to `loss_reasons` ON DELETE RESTRICT, `damagedPaidBy`),
+  as inspection does. Needs `loss_reasons` (sticker tracking Phase 2) first.
+
+### What you have to do
+- `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
+- On live: before the branch is merged (docs/05 §5), with a re-count of live job work right
+  before. All the migrations above go in the same window, in order, **after sticker tracking Phase 2's
+  three (`20261212110000`, `20261212110100`, `20261212110200`)**: `loss_reasons` and `LossPaidBy`
+  come from them. Before the window, enter the loss reasons inspectors will need in
+  Masters → Loss Reasons.
+
+---
+
+## 11 Dec 2026 — Job Work Out, Phase 2: challans go out on orders
+
+**Migration:** `20261212100000_job_work_challan_orders`
+**Branch:** `feat/jwo-2-send-out` (on top of `feat/jwo-1-masters-order`; design: `docs/15-job-work-out.md`)
+**What it changes** (all additive; no existing row is changed):
+- New enum `JobWorkChallanPurpose` (`FRESH`, `REWORK`).
+- `job_work_challans`: `orderId` (the order it goes out on; empty on challans from
+  before), `purpose` (default FRESH), `reworkOfReturnId` (Phase 3), `eWayRequired`
+  and `eWayReason` (the e-way bill check, frozen when it is saved).
+- `job_work_challan_lines`: `orderLineId`, `reworkRound` (default 0).
+- `items.isToolOrDie` (default false): moulds, dies, screens and frames have no
+  section 143 return-by date.
+- Foreign keys ON DELETE RESTRICT; indexes on `orderId` and `orderLineId`.
+
+### What you have to do
+- `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
+- On live: **applied 11 Dec 2026, 15:46 IST, before the branch was merged (#152)** — docs/16 §13.6.
+  Data step 2: read-only on live first; applied only after "APPROVED FOR LIVE".
+- At the deploy: run data step 2 (`tools/job-work-backfill.ts`, read-only first, then
+  `--apply --confirm-db=<live db>` with the owner's OK). It gives every open challan
+  from before a Legacy order. Free-text processes that match no process in Masters →
+  Processes are listed first and mapped with `--map="<text>=<code>"`. On the 8 Dec
+  copy of live there were no challans at all.
+
+---
+
+## 11 Dec 2026 — Sampling: recycle bin for sample requests
+
+**Migration:** `20261211100000_sample_request_recycle_bin`
+**Branch:** `feat/sample-page-layout`
+**What it changes** (additive: two empty columns and an index; no existing row
+is changed): `sample_requests.deletedAt` and `sample_requests.deletedById`
+(both nullable). A request never released can be moved to the recycle bin from
+the sample register, restored from Settings → Recycle bin, or deleted for good.
+Every existing request has a NULL `deletedAt`, meaning "not deleted".
+**Status: applied to the live database on 11 Dec 2026** (after a backup; the
+migration count read 176/176). Nothing more to do on live before merging.
 
 ---
 

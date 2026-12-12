@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { AppError } from '../../middleware/errorHandler'
 import { nextDocumentNumber } from '../../lib/docNumber'
 import { lockRow } from '../../lib/lockRow'
+import { lockChallans } from './locks'
 import { getNumericPreference } from '../../lib/preferences'
 import { assertQtyFitsUnits } from '../unitQuantity.service'
 import { assertOwnersFitOrder } from '../ownership.service'
@@ -129,7 +130,7 @@ export type LoadedOrder = Prisma.JobWorkOrderGetPayload<{ include: typeof orderI
  * An order as the screens get it. Money goes only to those who may see it:
  * the rate, and the words naming it, are null — never zero — for anyone else.
  */
-export function shapeOrder(o: LoadedOrder, seesMoney: boolean) {
+export function shapeOrder(o: LoadedOrder, seesMoney: boolean, sent: Map<string, number> = new Map()) {
   return {
     id: o.id,
     orderNumber: o.orderNumber,
@@ -168,6 +169,9 @@ export function shapeOrder(o: LoadedOrder, seesMoney: boolean) {
       ownership: l.ownership,
       ownerCustomer: l.ownerCustomer,
       plannedQty: Number(l.plannedQty),
+      /** On challans not cancelled (R17 "Sent"), and what the order still plans to send. */
+      sentQty: sent.get(l.id) ?? 0,
+      toSendQty: Math.max(0, round3(Number(l.plannedQty) - (sent.get(l.id) ?? 0))),
       outputItem: l.outputItem,
       outputSize: l.outputSize,
       yieldPerInput: Number(l.yieldPerInput),
@@ -182,13 +186,19 @@ export const loadOrder = (db: Tx, orderId: string) => db.jobWorkOrder.findUnique
 // ── What has gone out on an order ────────────────────────────────────────────
 
 /**
- * How much of each line has been sent. Challans carry their order line from
- * Phase 2 (docs/15); until then nothing can be sent on an order, so this is
- * empty, and the "not below what was sent" (R3) and "nothing sent" (R7) rules
- * allow everything. Phase 2 reads the challan lines here.
+ * How much of each order line has been sent (R17 "Sent", fresh goods): its
+ * lines on every challan not cancelled — one still waiting for a manager to
+ * approve its value counts too, as its goods are spoken for. Rework rounds
+ * (Phase 3) are left out: they send back what already went once.
  */
-async function sentByLine(_tx: Tx, _orderId: string): Promise<Map<string, number>> {
-  return new Map()
+export async function sentByLine(db: Tx, orderIds: string[]): Promise<Map<string, number>> {
+  const rows = await db.jobWorkChallanLine.findMany({
+    where: { orderLine: { orderId: { in: orderIds } }, reworkRound: 0, challan: { status: { not: 'CANCELLED' } } },
+    select: { orderLineId: true, qty: true },
+  })
+  const out = new Map<string, number>()
+  for (const r of rows) out.set(r.orderLineId!, round3((out.get(r.orderLineId!) ?? 0) + Number(r.qty)))
+  return out
 }
 
 // ── Checks shared by create, edit and release ───────────────────────────────
@@ -512,6 +522,9 @@ export async function amendOrder(
   data: z.infer<typeof amendJobWorkOrderSchema>,
   user: { id: string; name: string; mayApproveRates: boolean },
 ) {
+  // What has gone out on it is counted against the new plan: its challans and their lines are
+  // locked first, then the order (one lock order for every challan path).
+  await lockChallans(tx, (await tx.jobWorkChallan.findMany({ where: { orderId }, select: { id: true } })).map((c) => c.id))
   const o = await storeOrder(tx, orderId)
   if (!['DRAFT', 'RELEASED', 'IN_PROGRESS'].includes(o.status)) {
     throw new AppError(`${o.orderNumber} is ${STATUS_WORDS[o.status]}, so it can no longer be changed.`, 409, 'NOT_AMENDABLE')
@@ -544,7 +557,7 @@ export async function amendOrder(
   if (data.inspectionRequired !== undefined) update.inspectionRequired = data.inspectionRequired
   if (data.lines?.length) {
     const lines = await tx.jobWorkOrderLine.findMany({ where: { orderId }, include: { inputItem: { select: { id: true, name: true } } } })
-    const sent = await sentByLine(tx, orderId)
+    const sent = await sentByLine(tx, [orderId])
     await assertQtyFitsUnits(tx, data.lines.map((c) => ({ itemId: lines.find((l) => l.id === c.id)?.inputItemId ?? '', qty: c.plannedQty, what: 'Planned' })))
     for (const change of data.lines) {
       const line = lines.find((l) => l.id === change.id)
@@ -574,9 +587,13 @@ export async function cancelOrder(tx: Tx, orderId: string, reason: string, userI
       'GOODS_SENT',
     )
   }
-  const sent = [...(await sentByLine(tx, orderId)).values()].reduce((s, q) => s + q, 0)
+  const sent = round3([...(await sentByLine(tx, [orderId])).values()].reduce((s, q) => s + q, 0))
   if (sent > 0) {
-    throw new AppError(`${sent} has already gone out on ${o.orderNumber}, so it cannot be cancelled. Write off what will not come back, then close it.`, 409, 'GOODS_SENT')
+    throw new AppError(
+      `${sent} is on challans of ${o.orderNumber}, so it cannot be cancelled. Cancel those challans first while nothing has come back, or write off what will not come back and close it.`,
+      409,
+      'GOODS_SENT',
+    )
   }
   await tx.jobWorkOrder.update({ where: { id: orderId }, data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: userId, cancelReason: reason } })
   return loadOrder(tx, orderId)

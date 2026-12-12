@@ -341,6 +341,8 @@ export const createItemSchema = z
     designNo: z.string().trim().max(40).optional().nullable(),
     // On an expense head: the TDS section a bill for it usually falls under.
     tdsSectionId: z.string().min(1).optional().nullable(),
+    // A mould, die, printing screen or embroidery frame: sent for job work, no section 143 deadline (R11).
+    isToolOrDie: z.boolean().optional(),
     // The colours and sizes ticked on the form, by parameter: made into its
     // variants once it is saved (lib/variants). Never a field of the item.
     variantValues: z.record(z.array(z.string().min(1)).max(200)).optional().nullable(),
@@ -879,6 +881,9 @@ export const createItemCategorySchema = z.object({
   // Stock of these items is kept as labelled packages with QR stickers, and
   // what one package usually is. A sub-category follows its main category.
   trackPackages: z.boolean().optional(),
+  // "Keep tracking after issue" (docs/16 R2): a package stays alive on the floor
+  // after a requisition issue, roll by roll, until it is laid, returned or wasted.
+  trackOnFloor: z.boolean().optional(),
   packType: z.enum(['BOX', 'ROLL', 'CARTON', 'BAG', 'BUNDLE', 'PACKET', 'OTHER']).optional().nullable(),
   // That package as picked from Units of Measure ("Lump"); packType is worked out from it on save.
   packUnit: z.preprocess((v) => (v === '' ? null : v), z.string().trim().max(50).optional().nullable()),
@@ -1122,6 +1127,20 @@ const salespersonFields = z.object({
 export const createSalespersonSchema = salespersonFields
 export const updateSalespersonSchema = salespersonFields.partial()
 
+/**
+ * A loss reason (docs/16 R33, R34): why fabric or pieces were lost, damaged,
+ * rejected or short, and who bears it. Recorded only: no money moves from it.
+ */
+const lossReasonFields = z.object({
+  name,
+  paidBy: z.enum(['SUPPLIER', 'CONTRACTOR', 'VENDOR', 'US'], { errorMap: () => ({ message: 'Say who bears it' }) }),
+  appliesTo: z.enum(['FABRIC', 'PIECES', 'BOTH']).default('BOTH'),
+  sortOrder: z.number().int().min(0).max(9999).optional(),
+  isActive,
+})
+export const createLossReasonSchema = lossReasonFields
+export const updateLossReasonSchema = lossReasonFields.partial()
+
 const brokerFields = z.object({
   // Left out on a new record: the server makes one up. Still validated when
   // somebody does supply one, so an imported code cannot be malformed.
@@ -1203,8 +1222,12 @@ export const createChargeTypeSchema = z.object({
    * How a purchase order or bill starts this charge's GST, unless the row is
    * changed there: an HSN / SAC code, a rate typed by hand, or not
    * applicable — see PurchaseOrderCharge.gstMode, which every row starts at.
+   *
+   * The form hides it unless the charge is used on purchases, and a hidden box
+   * is sent as null: that starts it at "a % I set" (and drops any usual SAC)
+   * rather than refusing the save (11 Dec 2026). Blank while shown is refused.
    */
-  defaultGstMode: z.enum(['HSN', 'MANUAL', 'NONE', 'INHERIT']).default('MANUAL'),
+  defaultGstMode: z.preprocess((v) => (v === null ? undefined : v), z.enum(['HSN', 'MANUAL', 'NONE', 'INHERIT']).default('MANUAL')),
   /*
    * The HSN / SAC code a purchase row starts with when defaultGstMode is HSN.
    * Checked against the master in the route's beforeSave, where the two

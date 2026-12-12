@@ -181,6 +181,7 @@ export default function PreferencesPage() {
                       className="form-input w-28 text-right"
                       min={def.min}
                       max={def.max}
+                      step={def.step ?? 1}
                       value={String(values[def.key] ?? '')}
                       onChange={(e) => set(def.key, e.target.value)}
                       aria-label={def.label}

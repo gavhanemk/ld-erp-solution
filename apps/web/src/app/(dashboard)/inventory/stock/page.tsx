@@ -68,7 +68,7 @@ interface StockRow extends ItemAbout {
   sizeId?: string | null
   sizeLabel?: string | null
   qty: number
-  /** Of qty: good stock (grade A), B-grade, and held or rejected. */
+  /** Of qty: good stock (grade A), B-grade, and held — rejected (R) or to inspect (Q, back from a job worker). */
   good?: number
   bGrade?: number
   held?: number
@@ -645,7 +645,7 @@ function StockScreen() {
                       {/* What of it is not good stock, so the on-hand figure is never read as free. */}
                       {!r.nowhere && ((r.bGrade ?? 0) > 0 || (r.held ?? 0) > 0) && (
                         <div className="text-[10px] text-muted-foreground">
-                          {[(r.bGrade ?? 0) > 0 ? `${qtyFmt(r.bGrade ?? 0)} B-grade` : '', (r.held ?? 0) > 0 ? `${qtyFmt(r.held ?? 0)} rejected / held` : '']
+                          {[(r.bGrade ?? 0) > 0 ? `${qtyFmt(r.bGrade ?? 0)} B-grade` : '', (r.held ?? 0) > 0 ? `${qtyFmt(r.held ?? 0)} held (rejected or to inspect)` : '']
                             .filter(Boolean)
                             .join(' · ')}
                         </div>
