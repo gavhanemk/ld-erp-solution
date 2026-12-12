@@ -6052,11 +6052,13 @@ router.get('/job-work/rolls', requirePermission(MODULE, 'view'), async (req, res
       ownerCustomerId: zod.string().optional().nullable(),
       sizeId: zod.string().optional().nullable(),
       soId: zod.string().optional().nullable(),
+      /** One roll, by its barcode or code: a scan of a roll past the oldest 500 (docs/16 §16.5 #6). */
+      code: zod.string().trim().min(1).max(100).optional(),
     })
     .parse(req.query)
   const spot = { itemId: q.itemId, warehouseId: q.warehouseId, ownership: q.ownership, ownerCustomerId: q.ownerCustomerId || null }
   const found = await prisma.stockPackage.findMany({
-    where: { ...spot, status: 'IN_STOCK', grade: { notIn: ['R', 'Q'] } },
+    where: { ...spot, status: 'IN_STOCK', grade: { notIn: ['R', 'Q'] }, ...(q.code ? { OR: [{ barcode: q.code }, { code: q.code }] } : {}) },
     orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
     take: 500,
     select: { id: true, code: true, barcode: true, qty: true, lotNo: true, createdAt: true, sourceType: true, sourceId: true },

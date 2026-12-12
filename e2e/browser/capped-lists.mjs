@@ -97,6 +97,48 @@ try {
     check(`B2: Send out opened from ${older.orderNumber} keeps it picked`, shown.includes(older.orderNumber) && !/not open|no longer open|Pick the order/i.test(shown), shown.slice(0, 300))
     await page.keyboard.press('Escape')
   }
+
+  // ── B3: a roll scanned that is not among the rolls listed (the oldest 500) is read on its own, not refused ──
+  console.log('\nB3 — scanning a roll past the oldest 500 listed')
+  const most = (
+    await q(`SELECT p."itemId", p."warehouseId", w.name AS store, count(*)::int AS n FROM stock_packages p JOIN warehouses w ON w.id = p."warehouseId"
+             WHERE p.status::text = 'IN_STOCK' AND p.grade NOT IN ('R','Q') AND p.ownership::text = 'OWNED' AND w."jobWorkerId" IS NULL
+             GROUP BY 1, 2, 3 ORDER BY n DESC LIMIT 1`)
+  )[0]
+  const wash = (await q(`SELECT id FROM operations WHERE code = 'ZZJWWSH'`))[0]
+  if (most && wash) {
+    const o3 = await call('POST', '/inventory/job-work/orders', { jobWorkerId: worker.id, operationId: wash.id, release: true, lines: [{ inputItemId: most.itemId, plannedQty: 5 }] })
+    if (o3.status === 201) {
+      tidy.push(() => call('POST', `/inventory/job-work/orders/${o3.body.data.id}/cancel`, { reason: 'ZZTEST capped-list check' }))
+      // The list as the window asks for it, cut so the newest roll is not on it — as a roll past the oldest 500 is not.
+      const full = (await call('GET', `/inventory/job-work/rolls?warehouseId=${most.warehouseId}&itemId=${most.itemId}&ownership=OWNED`)).body?.data?.rolls ?? []
+      const late = full[full.length - 1]
+      await page.route('**/inventory/job-work/rolls?*', async (route) => {
+        const url = new URL(route.request().url())
+        if (url.searchParams.get('code')) return route.continue()
+        const res = await route.fetch()
+        const body = await res.json()
+        body.data.rolls = body.data.rolls.filter((r) => r.id !== late.id)
+        return route.fulfill({ response: res, json: body })
+      })
+      await page.goto(`${WEB}/inventory/job-work/orders/${o3.body.data.id}`, { waitUntil: 'domcontentloaded' })
+      await page.getByRole('button', { name: 'Send out' }).first().click({ timeout: 180000 })
+      const dlg = page.getByRole('dialog').last()
+      await dlg.locator('[role=combobox][aria-label="Leaves from"]').click({ timeout: 60000 })
+      await page.getByRole('option', { name: new RegExp('^' + most.store) }).first().click()
+      const scanBox = dlg.getByLabel('Scan a roll').first()
+      await scanBox.waitFor({ timeout: 60000 })
+      check(`the list shown leaves ${late.code} off (as past the cap)`, (await dlg.getByLabel(`Send roll ${late.code}`).count()) === 0)
+      await scanBox.fill(late.code)
+      await scanBox.press('Enter')
+      await page.waitForTimeout(3000)
+      const tick = dlg.getByLabel(`Send roll ${late.code}`)
+      const refused = /is not one of these rolls/.test(await dlg.innerText())
+      check(`B3: ${late.code} scanned is read on its own and picked, not refused`, !refused && (await tick.count()) === 1 && (await tick.isChecked()), { refused })
+      await page.unroute('**/inventory/job-work/rolls?*')
+      await page.keyboard.press('Escape')
+    } else check('B3: a test order for the rolls', false, o3.body?.message)
+  } else check('B3: the demo has a store holding rolls', false)
 } finally {
   for (const t of tidy.reverse()) await t().catch(() => undefined)
   await browser.close()

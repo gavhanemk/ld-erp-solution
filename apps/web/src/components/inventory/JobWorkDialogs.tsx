@@ -207,6 +207,7 @@ function RollPicker({
   onChange,
   uom,
   wanted = '',
+  lookUp,
 }: {
   info: RollsInfo
   picked: PickedRoll[]
@@ -214,6 +215,8 @@ function RollPicker({
   uom: string
   /** The line's quantity: what "Pick oldest" covers until it is changed here. */
   wanted?: string
+  /** A scanned roll not among those listed (the oldest 500): read on its own, and added to the list. */
+  lookUp?: (code: string) => Promise<RollOption | null>
 }) {
   const [scan, setScan] = useState('')
   const [want, setWant] = useState(wanted)
@@ -224,10 +227,12 @@ function RollPicker({
   const toggle = (r: RollOption) => onChange(pickedOf.has(r.id) ? picked.filter((p) => p.packageId !== r.id) : add(r))
   const total = picked.reduce((t, p) => t + num(p.qty), 0)
 
-  const onScan = () => {
+  const onScan = async () => {
     const code = scan.trim()
     if (!code) return
-    const r = info.rolls.find((x) => x.barcode === code || x.code === code)
+    setScan('')
+    // Listed, or past the list's first 500: read on its own before saying no.
+    const r = info.rolls.find((x) => x.barcode === code || x.code === code) ?? (lookUp ? await lookUp(code).catch(() => null) : null)
     if (!r) setNote(`${code} is not one of these rolls in this store.`)
     else if (pickedOf.has(r.id)) setNote(`${r.barcode} is already picked.`)
     else {
@@ -948,7 +953,22 @@ export function SendJobWorkDialog({
       <tr>
         <td />
         <td colSpan={span} className="pb-3 pt-0">
-          <RollPicker info={info} picked={line.rolls} wanted={line.qty} onChange={(next) => setLine(i, { rolls: next })} uom={uom} />
+          <RollPicker
+            info={info}
+            picked={line.rolls}
+            wanted={line.qty}
+            onChange={(next) => setLine(i, { rolls: next })}
+            uom={uom}
+            lookUp={async (code) => {
+              const k = infoKey(line)
+              const [warehouseId, itemId, ownership, ownerCustomerId, sizeId, forSo] = k.split('|')
+              const qs = new URLSearchParams({ warehouseId, itemId, ownership: ownership || 'OWNED', code, ...(ownerCustomerId ? { ownerCustomerId } : {}), ...(sizeId ? { sizeId } : {}), ...(forSo ? { soId: forSo } : {}) })
+              const res = await api.get<{ data: RollsInfo }>(`/inventory/job-work/rolls?${qs}`)
+              const r = res.data.rolls.find((x) => x.barcode === code || x.code === code) ?? null
+              if (r) setRollInfo((prev) => (prev[k] && !prev[k].rolls.some((x) => x.id === r.id) ? { ...prev, [k]: { ...prev[k], rolls: [...prev[k].rolls, r] } } : prev))
+              return r
+            }}
+          />
         </td>
       </tr>
     )
