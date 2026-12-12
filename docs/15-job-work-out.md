@@ -1257,7 +1257,7 @@ The owner's instruction (12 Dec): build Phases 5, 6 and 7 in one go, committed l
 
 ### 16.6 Going live
 
-1. Back up live (read-only), `migrate status`, then `migrate deploy` both Phase 5 migrations in one window right before the merge (after Phase 4's two). **No floor send to an outside unit from the migration to the deploy.**
+1. Back up live (read-only), `migrate status`, then `migrate deploy` all three Phase 5 migrations in one window right before the merge (after Phase 4's two). **No floor send to an outside unit from the migration to the deploy.**
 2. Merge; the deploy runs.
 3. Data step 1, dry run, then `--apply --step-1` (`tools/job-work-backfill.ts`): floor orders `OPEN` (and any `DRAFT` made in the window) → `IN_PROGRESS`, a process for each from its MO step; two live orders for one step and unit are listed for a person. On demo (12 Dec): one floor order, `OPEN`.
 4. Mark the floor's outside units **Job worker**; put the floor's rates on the rate card (or leave them on the routings).
