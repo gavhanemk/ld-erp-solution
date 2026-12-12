@@ -271,7 +271,10 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
   const receiveNumber = await nextDocumentNumber(tx, 'JWB', data.returnDate ?? new Date())
   await tx.jobWorkReturn.updateMany({ where: { id: { in: receipts.map((r) => r.id) } }, data: { receiveNumber } })
   const toInspect = await tx.jobWorkReturnLine.count({ where: { returnId: { in: receipts.map((r) => r.id) }, inspectionStatus: 'TO_INSPECT' } })
-  return { jobWorker: worker.name, receiveNumber, receipts, flags, toInspect }
+  // What the excess loss was worth, all of it this job worker's to pay (Phase 4).
+  const excessValue = Number((await tx.jobWorkReturnLine.aggregate({ where: { returnId: { in: receipts.map((r) => r.id) } }, _sum: { excessLossValue: true } }))._sum.excessLossValue ?? 0)
+  if (excessValue > 0) flags.push(`Excess loss worth ₹${excessValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, for ${worker.name}'s bill`)
+  return { jobWorker: worker.name, receiveNumber, receipts, flags, toInspect, excessValue }
 }
 
 /**
@@ -323,6 +326,7 @@ export async function receiveOf(db: Tx, number: string) {
           unworkedQty: true,
           wastedQty: true,
           excessLossQty: true,
+          excessLossValue: true,
           damagedQty: true,
           inspectionStatus: true,
           item: { select: { code: true, name: true, hsnCode: true, uom: { select: { symbol: true } } } },
@@ -362,6 +366,7 @@ export async function receiveOf(db: Tx, number: string) {
         unworked: Number(l.unworkedQty),
         processLoss: Number(l.wastedQty),
         excessLoss: Number(l.excessLossQty),
+        excessLossValue: Number(l.excessLossValue),
         damaged: Number(l.damagedQty),
         inspectionStatus: l.inspectionStatus,
       })),

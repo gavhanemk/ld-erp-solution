@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
-import { StoreSheet, Dash, Note, PartyLine, TotalsBox, WordsAndTotals, qty, longDate, shortDate, CODE, INK, MUTED, NUM, type SheetColumn } from '@/components/print/StoreSheet'
+import { StoreSheet, Dash, Note, PartyLine, TotalsBox, WordsAndTotals, qty, money, longDate, shortDate, CODE, INK, MUTED, NUM, type SheetColumn } from '@/components/print/StoreSheet'
 
 interface Party {
   id: string
@@ -26,6 +26,7 @@ interface Line {
   unworked: number
   processLoss: number
   excessLoss: number
+  excessLossValue: number
   damaged: number
   inspectionStatus: 'TO_INSPECT' | 'INSPECTED' | 'NOT_REQUIRED'
 }
@@ -144,7 +145,11 @@ export default function PrintJobWorkReceive() {
           loss: (
             <span style={NUM}>
               {cell(l.processLoss)}
-              {l.excessLoss > 0 && <div style={{ fontSize: '8.5px' }}>{qty(l.excessLoss)} excess</div>}
+              {l.excessLoss > 0 && (
+                <div style={{ fontSize: '8.5px' }}>
+                  {qty(l.excessLoss)} excess{l.excessLossValue > 0 ? ` · ₹ ${money(l.excessLossValue)}` : ''}
+                </div>
+              )}
             </span>
           ),
           damaged: <span style={NUM}>{cell(l.damaged)}</span>,
@@ -159,6 +164,8 @@ export default function PrintJobWorkReceive() {
   const byUnit = new Map<string, number>()
   for (const r of receive.receipts.filter((x) => !x.cancelledAt)) for (const l of r.lines) byUnit.set(l.item.uom?.symbol ?? '', (byUnit.get(l.item.uom?.symbol ?? '') ?? 0) + l.received)
   const quantities = [...byUnit.entries()].map(([u, v]) => `${qty(v)}${u ? ` ${u}` : ''}`).join(' · ')
+  // Excess loss is the job worker's to pay (Phase 4's debit note): its value, said once on the sheet.
+  const excessValue = receive.receipts.filter((x) => !x.cancelledAt).flatMap((r) => r.lines).reduce((s, l) => s + l.excessLossValue, 0)
 
   const cancelled = receive.receipts.filter((r) => r.cancelledAt)
   const banner = receive.cancelled
@@ -216,6 +223,7 @@ export default function PrintJobWorkReceive() {
               rows={[
                 { label: 'Receipts', value: String(receive.receipts.length - cancelled.length) },
                 { label: 'Lines', value: String(rows.filter((r) => !r.muted).length) },
+                ...(excessValue > 0 ? [{ label: "Excess loss (job worker's)", value: `₹ ${money(excessValue)}` }] : []),
               ]}
               totalLabel="Received"
               total={quantities || <Dash />}

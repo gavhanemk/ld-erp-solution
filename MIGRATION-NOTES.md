@@ -128,8 +128,8 @@ the floor joins (Phase 5), after that deploy.
 ## 11 Dec 2026 — Job Work Out, Phase 3: receive back, inspection, rework
 
 **Migrations:** `20261212120000_job_work_receipts`, then the review's own:
-`20261212130000_job_work_receive_number`, `20261212140000_job_work_excess_loss` and
-`20261212150000_job_work_inspection_loss_reasons` (below)
+`20261212130000_job_work_receive_number`, `20261212140000_job_work_excess_loss`,
+`20261212150000_job_work_inspection_loss_reasons` and `20261212160000_job_work_excess_loss_value` (below)
 **Branch:** `feat/jwo-3-receive-inspect` (rebased on main after #157; design: `docs/15-job-work-out.md`)
 **What it changes** (all additive; no existing row is changed except one fill):
 - New enums `InspectionStatus` (`TO_INSPECT`, `INSPECTED`, `NOT_REQUIRED`) and
@@ -158,11 +158,13 @@ the floor joins (Phase 5), after that deploy.
   the old `rejectReason` column and the `JobWorkRejectReason` enum are dropped (rows from before
   keep who pays, and the old reason in words in the note). No reason rows are written: the owner
   enters them in Masters → Loss Reasons.
+- `20261212160000_job_work_excess_loss_value` (owner's answers, 12 Dec): `job_work_return_lines.excessLossValue`
+  (default 0): what a line's excess loss was worth when it came back, frozen for Phase 4's debit note.
 
 ### What you have to do
 - `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.
 - On live: before the branch is merged (docs/05 §5), with a re-count of live job work right
-  before. All four migrations above go in the same window, **after sticker tracking Phase 2's
+  before. All the migrations above go in the same window, in order, **after sticker tracking Phase 2's
   three (`20261212110000`, `20261212110100`, `20261212110200`)**: `loss_reasons` and `LossPaidBy`
   come from them. Before the window, enter the loss reasons inspectors will need in
   Masters → Loss Reasons.

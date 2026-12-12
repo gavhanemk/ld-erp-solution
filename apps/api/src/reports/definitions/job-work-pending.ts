@@ -62,6 +62,9 @@ export const jobWorkPending: ReportDefinition = {
     { key: 'sent', label: 'Sent', type: 'qty', total: 'sum' },
     { key: 'settled', label: 'Accounted For', type: 'qty', total: 'sum' },
     { key: 'wasted', label: 'Wasted', type: 'qty', total: 'sum' },
+    // Above the order's allowed loss: the job worker's to pay, at what it was worth when it came back (Phase 4).
+    { key: 'excessLoss', label: 'Excess Loss', type: 'qty', total: 'sum' },
+    { key: 'excessLossValue', label: 'Excess Loss Value', type: 'money', total: 'sum' },
     { key: 'damaged', label: 'Damaged', type: 'qty', total: 'sum' },
     { key: 'damageNotCharged', label: 'Damage Not Charged', type: 'qty', total: 'sum' },
     { key: 'pending', label: 'Still With Them', type: 'qty', total: 'sum' },
@@ -137,6 +140,8 @@ export const jobWorkPending: ReportDefinition = {
           select: {
             consumedQty: true,
             wastedQty: true,
+            excessLossQty: true,
+            excessLossValue: true,
             damagedQty: true,
             jobWorkReturn: { select: { returnDate: true, _count: { select: { debitNotes: { where: liveNote } } } } },
           },
@@ -149,6 +154,8 @@ export const jobWorkPending: ReportDefinition = {
       // Sent on to another job worker is settled here.
       const settled = l.returnLines.reduce((s, r) => s + Number(r.consumedQty), 0) + l.sentOnward.reduce((s, x) => s + Number(x.qty), 0)
       const wasted = l.returnLines.reduce((s, r) => s + Number(r.wastedQty), 0)
+      const excessLoss = l.returnLines.reduce((s, r) => s + Number(r.excessLossQty), 0)
+      const excessLossValue = l.returnLines.reduce((s, r) => s + Number(r.excessLossValue), 0)
       const damaged = l.returnLines.reduce((s, r) => s + Number(r.damagedQty), 0)
       const damageNotCharged = l.returnLines.filter((r) => r.jobWorkReturn._count.debitNotes === 0).reduce((s, r) => s + Number(r.damagedQty), 0)
       const pending = Math.max(0, sent - settled)
@@ -171,6 +178,8 @@ export const jobWorkPending: ReportDefinition = {
         sent: r3(sent),
         settled: r3(settled),
         wasted: r3(wasted),
+        excessLoss: r3(excessLoss),
+        excessLossValue: round2(excessLossValue),
         damaged: r3(damaged),
         damageNotCharged: r3(damageNotCharged),
         pending: r3(pending),
@@ -251,6 +260,9 @@ export const jobWorkPending: ReportDefinition = {
           sent,
           settled,
           wasted: 0,
+          // Production's outside stages settle loss with the unit's bill, not here.
+          excessLoss: null as number | null,
+          excessLossValue: null as number | null,
           damaged,
           // Production's damage is settled with the unit's bill, not a debit note here.
           damageNotCharged: null as number | null,
@@ -289,8 +301,10 @@ export const jobWorkPending: ReportDefinition = {
         w,
         value: round2(all.filter((r) => r.jobWorker === w && r.status !== 'DONE').reduce((t, r) => t + (r.pendingValue ?? 0), 0)),
         wastage: s > 0 ? mine.reduce((t, r) => t + r.wasted, 0) / s : 0,
+        excessValue: round2(mine.reduce((t, r) => t + r.excessLossValue, 0)),
       }
     })
+    const excessAll = round2(perWorker.reduce((t, p) => t + p.excessValue, 0))
     const bands = [
       { label: 'Up to 15 days', max: 15 },
       { label: '16–30 days', max: 30 },
@@ -306,6 +320,10 @@ export const jobWorkPending: ReportDefinition = {
       insights.push(`${gstPast.length ? `${gstPast.length} past the GST one-year limit` : ''}${gstPast.length && gstNear.length ? ' and ' : ''}${gstNear.length ? `${gstNear.length} within ${GST_WARN} days of it` : ''}: bring them back, or the tax falls due.`)
     if (uncharged.length) insights.push(`${uncharged.length} ${uncharged.length === 1 ? 'line has' : 'lines have'} damage not yet charged to the job worker.`)
     if (settledAll > 0) insights.push(`Wastage on store challans is ${pctOf(wastedAll, settledAll)} of material accounted for, worth ${rupees(wastedValue)}.`)
+    if (excessAll > 0) {
+      const owing = perWorker.filter((p) => p.excessValue > 0).sort((a, b) => b.excessValue - a.excessValue)
+      insights.push(`${rupees(excessAll)} of loss is above the allowed % — the job workers' to pay: ${owing.map((p) => `${p.w} ${rupees(p.excessValue)}`).join(', ')}.`)
+    }
     const worst = [...perWorker].filter((p) => p.wastage > 0).sort((a, b) => b.wastage - a.wastage)[0]
     if (worst && perWorker.length > 1) insights.push(`${worst.w} has the highest wastage at ${(worst.wastage * 100).toFixed(1)}%.`)
 
@@ -346,6 +364,7 @@ export const jobWorkPending: ReportDefinition = {
               })),
             },
             { title: 'Wastage by job worker', question: 'comparison', format: 'percent', points: perWorker.map((p) => ({ label: p.w, value: round2(p.wastage * 10000) / 10000 })) },
+            { title: 'Excess loss value by job worker (theirs to pay)', question: 'ranking', format: 'money', points: perWorker.map((p) => ({ label: p.w, value: p.excessValue })).sort((a, b) => b.value - a.value) },
           ] as Panel[]
         ).filter((p) => p.points.some((x) => x.value > 0)),
         insights,
@@ -353,6 +372,7 @@ export const jobWorkPending: ReportDefinition = {
           'Sent By: Store is a job-work challan from Inventory → Job Work; Production is an outside stage on Production Floor, in pieces, one row per order, stage and unit across its challans.',
           'Accounted for is what the unit settled on a return — back as itself, as a new item, wasted or damaged. For production, accepted, rejected and damaged pieces back.',
           'Damaged is spoiled at the unit and chargeable to it. Damage not charged is damage on a receipt with no debit note yet.',
+          "Excess loss is process loss above the order's allowed % (the process's own), at what it was worth when it came back: the job worker's to pay, on the debit note (Phase 4).",
           `GST year (section 143): material sent for job work must come back within a year of the principal first sending it (three for capital goods), or tax falls due as if it was supplied that day. A customer's material counts from their own challan; production rows from the first challan.`,
           'Wastage % is wasted ÷ accounted for on store challans, so a challan still out does not dilute it.',
           'Values are at the rate the material was carried at when it left. Pieces from production carry no value here. Cancelled challans are left out.',

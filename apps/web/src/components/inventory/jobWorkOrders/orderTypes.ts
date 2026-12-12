@@ -104,6 +104,8 @@ export interface OrderReceipt {
     processLoss: number
     /** Of it, above the order's allowed loss %: for the job worker's bill (Phase 4). */
     excessLoss: number
+    /** What that excess loss was worth when it came back, frozen for the debit note. */
+    excessLossValue: number
     damagedNotReturned: number
     unworked: number
     inspectionStatus: InspectionStatus

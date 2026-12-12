@@ -552,7 +552,7 @@ function Receipt({
                         {qty(l.processLoss)} <span className="text-muted-foreground text-xs">{lossUnit}</span>
                         {l.excessLoss > 0 && (
                           <span className="block text-[11px] font-semibold text-amber-500" title="Above the order's allowed loss: for the job worker's bill">
-                            {qty(l.excessLoss)} excess
+                            {qty(l.excessLoss)} excess{l.excessLossValue > 0 ? ` · ₹${l.excessLossValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''}
                           </span>
                         )}
                       </>

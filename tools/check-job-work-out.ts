@@ -35,6 +35,7 @@ import { lossAgainstNorm, settleFigures, spreadOverChallans } from '../apps/api/
 import { recordMovement } from '../apps/api/src/services/stock.service'
 import { inventoryValue } from '../apps/api/src/services/accounts/finalAccounts.service'
 import { itc04Received } from '../apps/api/src/reports/definitions/itc04-received'
+import { jobWorkPending } from '../apps/api/src/reports/definitions/job-work-pending'
 // @ts-expect-error a plain .mjs shared with check-job-work.mjs; tsx runs it as is
 import { makeJobWorkMo } from './zztest-job-work-mo.mjs'
 
@@ -1341,7 +1342,7 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   // ── Excess loss: above the order's allowed loss % (the process's own), in what went out ──
   console.log('\nExcess loss: above the allowed process loss, for Phase 4; within it, ITC-04 loss')
   const o8 = await order({ operationId: wash.id, lossNormPct: 1, lines: [{ inputItemId: washPanel, plannedQty: 100 }] })
-  await send(o8.id, washPanel, 100)
+  const c8 = await send(o8.id, washPanel, 100)
   const r8 = await receive([{ orderLineId: o8.lines[0].id, receivedQty: 95, processLossQty: 5, warehouseId: store }])
   const line8 = okay(r8) ? await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: r8.body.data.receipts[0].id } }) : null
   check(
@@ -1353,6 +1354,18 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
     const rate8 = await usedAt(line8.returnId)
     const each8 = round2(round2(96 * rate8) / 95)
     check(`…each of the 95 carries the 1 lost within the allowance, not the 4 excess: 96 × ₹${round2(rate8)} ÷ 95 = ₹${each8}`, Number(line8.valuePerUnit) === each8, [line8.valuePerUnit, each8])
+    // Its value, frozen on the receipt for Phase 4's debit note, and per job worker in the pending report.
+    const excess8 = round2(4 * rate8)
+    check(`the 4 excess are worth ₹${excess8} (at the rate they left the unit's floor), frozen on the receipt and said when it was saved`, Number(line8.excessLossValue) === excess8 && /Excess loss worth ₹/.test(r8.body?.message ?? ''), [line8.excessLossValue, excess8, r8.body?.message])
+    const pend = await prisma.$transaction((tx) => jobWorkPending.run({ prisma, tx, params: { jobWorkerId: A.supplier.id, all: true }, rowCap: 1_000_000 }), { timeout: 120_000 })
+    const pendRow = (pend.rows as any[]).find((r) => r.challanNumber === c8.challanNumber)
+    const panel = (pend.analysis?.panels ?? []).find((x: any) => /Excess loss value by job worker/.test(x.title))
+    const unitA = panel?.points?.find((x: any) => x.label === A.supplier.name)?.value ?? 0
+    check(
+      `the pending report shows it on the challan line (4, ₹${excess8}) and adds it up per job worker`,
+      pendRow?.excessLoss === 4 && pendRow?.excessLossValue === excess8 && unitA >= excess8 && (pend.analysis?.insights ?? []).some((s: string) => /above the allowed % — the job workers' to pay/.test(s)),
+      [pendRow && { excess: pendRow.excessLoss, value: pendRow.excessLossValue }, unitA],
+    )
   }
   const itc = await prisma.$transaction((tx) => itc04Received.run({ prisma, tx, params: {}, rowCap: 1_000_000 }), { timeout: 120_000 })
   const itcRow = (itc.rows as any[]).find((r) => r.ourReceipt === r8.body?.data?.receipts?.[0]?.returnNumber)

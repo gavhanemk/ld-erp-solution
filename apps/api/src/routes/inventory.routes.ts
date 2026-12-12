@@ -6535,6 +6535,10 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
       transactionDate: when,
       notes: `${returnNumber} against ${challan.challanNumber}`,
     })
+    // Excess loss, at the rate it left the unit's floor: frozen for Phase 4's debit note.
+    if (Number(line.excessLossQty) > 0) {
+      await tx.jobWorkReturnLine.update({ where: { id: line.id }, data: { excessLossValue: theirs ? 0 : round2(Number(line.excessLossQty) * out.unitRate) } })
+    }
 
     const rejected = Number(line.rejectedQty)
     // Input back as itself, unworked: into our store as it went, at what it left at (R22).
