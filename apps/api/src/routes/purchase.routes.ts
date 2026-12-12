@@ -73,6 +73,7 @@ import { createOnce, requestIdOf } from '../lib/onceFor'
 import { GRN_ORDER_SELECT, ordersOfReceipt, poNumbersText, receiptOnOrder } from '../lib/grnOrders'
 import { assertChallanFree, findChallanBooking, loadReceiptOrders, receiptOrderIds, syncReceiptOrders } from '../services/grnOrders.service'
 import { lotsForReceipt } from '../services/grnLots.service'
+import { lockBillSources } from '../services/billLocks.service'
 import { rateFor, sectionTermsOn, tdsOn } from '../services/tds.service'
 import { withHsnRates } from '../lib/hsn'
 import { qcSummaryOf, refuseIfInspected } from '../services/grnQc.service'
@@ -5461,7 +5462,8 @@ async function checkAgainstReceipts(
       receivedQty: true,
       itemId: true,
       item: { select: { name: true, ...ITEM_SHADE } },
-      grn: { select: { grnNumber: true, status: true, po: { select: { supplierId: true } } } },
+      // The receipt's own supplier: the same for one PO or several (Book GRN, 11 Dec 2026).
+      grn: { select: { grnNumber: true, status: true, supplierId: true } },
     },
   })
   const receiptById = new Map(receiptLines.map((r) => [r.id, r]))
@@ -5509,7 +5511,7 @@ async function checkAgainstReceipts(
       throw new AppError('That goods receipt line no longer exists', 400, 'INVALID_GRN_LINE')
     }
 
-    if (receipt.grn.po.supplierId !== supplierId) {
+    if (receipt.grn.supplierId !== supplierId) {
       throw new AppError(
         `${receipt.grn.grnNumber} was received against a different supplier. A bill can only cover this supplier's own receipts.`,
         409,
@@ -5638,6 +5640,25 @@ router.get('/bills', requirePermission(MODULE, 'view'), async (req, res) => {
   })
 })
 
+/**
+ * Whether this supplier's invoice number is already on a bill — for Book Bill to
+ * say so before Preview (owner, 11 Dec 2026). The save checks again (and the
+ * unique index is the real guard); this only says it early.
+ */
+router.get('/bills/invoice-check', requirePermission(MODULE, 'view'), async (req, res) => {
+  const supplierId = typeof req.query.supplierId === 'string' ? req.query.supplierId : ''
+  const invoiceNo = typeof req.query.invoiceNo === 'string' ? req.query.invoiceNo.trim() : ''
+  const exceptBillId = typeof req.query.exceptBillId === 'string' ? req.query.exceptBillId : undefined
+  const taken =
+    supplierId && invoiceNo
+      ? await prisma.purchaseInvoice.findFirst({
+          where: { supplierId, supplierInvoiceNo: invoiceNo, ...(exceptBillId ? { id: { not: exceptBillId } } : {}) },
+          select: { billNumber: true },
+        })
+      : null
+  res.json({ success: true, data: taken ? { billNumber: taken.billNumber } : null })
+})
+
 router.get('/bills/:id', requirePermission(MODULE, 'view'), async (req, res) => {
   const bill = await prisma.purchaseInvoice.findUnique({
     where: { id: req.params.id },
@@ -5686,6 +5707,7 @@ router.get('/bills/match/:grnId', requirePermission(MODULE, 'view'), async (req,
           supplier: { select: { id: true, name: true, gstin: true } },
         },
       },
+      supplier: { select: { id: true, name: true, gstin: true } },
       lines: {
         include: {
           item: {
@@ -5698,7 +5720,8 @@ router.get('/bills/match/:grnId', requirePermission(MODULE, 'view'), async (req,
               uom: { select: { symbol: true } },
             },
           },
-          poLine: { select: { id: true, unitRate: true, gstRate: true, discount: true } },
+          // With the PO it is on: a Book GRN receipt's lines are on several.
+          poLine: { select: { id: true, unitRate: true, gstRate: true, discount: true, po: { select: GRN_ORDER_SELECT } } },
           uom: { select: { id: true, symbol: true } },
         },
       },
@@ -5730,12 +5753,17 @@ router.get('/bills/match/:grnId', requirePermission(MODULE, 'view'), async (req,
     success: true,
     data: {
       grn: { id: grn.id, grnNumber: grn.grnNumber, grnDate: grn.grnDate, status: grn.status },
+      // single PO only: the receipt's one PO, or none when it is against several (then `orders`).
       po: grn.po,
+      // The receipt's own supplier and every PO it is against (Book GRN, 11 Dec 2026).
+      supplier: grn.supplier,
+      orders: ordersOfReceipt(grn),
       lines: grn.lines.map((l) => {
         const billed = claimedById.get(l.id) ?? 0
         const received = Number(l.receivedQty)
         return {
           grnLineId: l.id,
+          poNumber: l.poLine?.po?.poNumber ?? grn.po?.poNumber ?? null,
           item: l.item,
           receivedQty: received,
           acceptedQty: Number(l.acceptedQty),
@@ -6054,6 +6082,16 @@ export async function bookBill(
   canOverride = false
 ) {
   const billDate = data.billDate ?? new Date()
+  /*
+   * Two bills saved at the same moment for the same receipt (owner, 11 Dec
+   * 2026: no duplicate bill, ever). Its receipts and POs are locked first, so
+   * the second bill counts what is left only after the first has saved — and
+   * is refused, naming it, when nothing is.
+   */
+  await lockBillSources(tx, {
+    grnLineIds: data.lines.map((l) => l.grnLineId).filter((id): id is string => !!id),
+    poLineIds: data.lines.map((l) => l.poLineId).filter((id): id is string => !!id),
+  })
   await assertLineTagsInUse(tx, data.lines)
   await assertExpenseDepartments(tx, data.lines, !!data.legacyImport)
   // Billed by colour and size, as it was ordered and received.
@@ -6347,7 +6385,24 @@ router.post('/bills', requirePermission(MODULE, 'create'), async (req: AuthReque
   const data = createBillSchema.parse(req.body)
   assertMayImportLegacy(req, data.legacyImport)
 
-  const bill = await prisma.$transaction((tx) => bookBill(tx, data, req.user!.id, userCan(req.user, 'masters', 'edit')))
+  // Saved once per window: a double press or a retry with the same requestId gets the first bill back.
+  let booked: Awaited<ReturnType<typeof bookBill>> | null = null
+  const { doc: saved, repeat } = await createOnce({
+    requestId: requestIdOf(req.body),
+    kind: 'PURCHASE_BILL',
+    userId: req.user!.id,
+    make: async (tx) => {
+      booked = await bookBill(tx, data, req.user!.id, userCan(req.user, 'masters', 'edit'))
+      return { id: booked.bill.id }
+    },
+    load: async (id) => ({ id }),
+  })
+  if (repeat || !booked) {
+    const again = await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: saved.id }, include: billInclude })
+    res.status(201).json({ success: true, data: again, message: `${again.billNumber} was already saved.` })
+    return
+  }
+  const bill: Awaited<ReturnType<typeof bookBill>> = booked
 
   await writeAuditLog(req, {
     module: MODULE,
@@ -6521,6 +6576,10 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
       }
     }
 
+    await lockBillSources(tx, {
+      grnLineIds: stockLines.map((l) => l.grnLineId).filter((id): id is string => !!id),
+      poLineIds: stockLines.map((l) => l.poLineId).filter((id): id is string => !!id),
+    })
     await checkAgainstReceipts(tx, stockLines, supplierId, before.id)
     const shortfalls = await findBillShortfalls(tx, stockLines, before.id)
 

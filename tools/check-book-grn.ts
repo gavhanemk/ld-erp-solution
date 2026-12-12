@@ -449,6 +449,97 @@ async function readsSection() {
   check("stock ledger: the receipt's movement shows the supplier as party", has(ledger, g.grnNumber, sup.name), ledger.status >= 300 ? ledger.body : undefined)
 }
 
+// ── bills: no duplicates, multi-PO receipts (Task 5) ─────────────────────────
+
+let invoiceNo = 0
+type BillLine = { itemId: string; grnLineId?: string; poLineId?: string; qty: number }
+const billBody = (lines: BillLine[], extra: Record<string, unknown> = {}) => ({
+  supplierId: ctx.s1,
+  supplierInvoiceNo: `ZZBG-INV-${stamp}-${++invoiceNo}`,
+  supplierInvoiceDate: today,
+  lines: lines.map((l) => ({ unitPrice: 100, gstRate: 5, ...l })),
+  ...extra,
+})
+const receiptLines = (grnId: string) => prisma.gRNLine.findMany({ where: { grnId }, select: { id: true, poLineId: true, itemId: true }, orderBy: { id: 'asc' } })
+
+async function billsSection() {
+  console.log('\n── bills')
+  // Two bills for the same receipt at the same moment, three times over: one wins each time.
+  let rounds = 0
+  const seen: unknown[] = []
+  for (let i = 0; i < 3; i++) {
+    const C = await makeOrder([5])
+    const gc = await bookGrn([C.id], [{ poLineId: C.lineIds[0], qty: 5 }])
+    const [gl] = await receiptLines(gc.body.data.id)
+    const line = { itemId: gl.itemId, grnLineId: gl.id, qty: 5 }
+    const both = await Promise.all([call('POST', '/purchase/bills', billBody([line])), call('POST', '/purchase/bills', billBody([line]))])
+    const won = both.filter(okay).length
+    const lost = both.find((r) => !okay(r))
+    if (won === 1 && lost?.body?.code === 'GRN_ALREADY_BILLED') rounds++
+    seen.push({ won, lost: lost?.body?.code ?? null })
+  }
+  check('two bills for the same receipt at once: exactly one saved, the other GRN_ALREADY_BILLED (3 of 3)', rounds === 3, seen)
+
+  const D = await makeOrder([5])
+  const gd = await bookGrn([D.id], [{ poLineId: D.lineIds[0], qty: 5 }])
+  const [dl] = await receiptLines(gd.body.data.id)
+  const once = billBody([{ itemId: dl.itemId, grnLineId: dl.id, qty: 5 }], { requestId: `zztest-${stamp}-bill-1` })
+  const [b1, b2] = await Promise.all([call('POST', '/purchase/bills', once), call('POST', '/purchase/bills', once)])
+  const b3 = await call('POST', '/purchase/bills', once)
+  const ids = [b1, b2, b3].map((r) => r.body?.data?.id)
+  const onLine = await prisma.purchaseInvoiceLine.count({ where: { grnLineId: dl.id, bill: { status: { not: 'CANCELLED' } } } })
+  check('the same requestId three times → one bill, every answer the same bill', [b1, b2, b3].every(okay) && new Set(ids).size === 1 && onLine === 1, { ids, s: [b1.status, b2.status, b3.status], onLine })
+
+  const E = await makeOrder([10])
+  const ge1 = await bookGrn([E.id], [{ poLineId: E.lineIds[0], qty: 4 }])
+  const ge2 = await bookGrn([E.id], [{ poLineId: E.lineIds[0], qty: 4 }])
+  const [e1] = await receiptLines(ge1.body.data.id), [e2] = await receiptLines(ge2.body.data.id)
+  const first = await call('POST', '/purchase/bills', billBody([{ itemId: e1.itemId, grnLineId: e1.id, qty: 4 }]))
+  const invNo = first.body?.data?.supplierInvoiceNo as string
+  const dup = await call('POST', '/purchase/bills', billBody([{ itemId: e2.itemId, grnLineId: e2.id, qty: 4 }], { supplierInvoiceNo: invNo }))
+  check('the same supplier invoice number refused (DUPLICATE_SUPPLIER_INVOICE)', okay(first) && dup.body?.code === 'DUPLICATE_SUPPLIER_INVOICE', { first: okay(first) ? 'ok' : first.body, dup })
+  const ic = await call('GET', `/purchase/bills/invoice-check?supplierId=${ctx.s1}&invoiceNo=${encodeURIComponent(invNo)}`)
+  check('invoice-check reports the bill that has the number', ic.body?.data?.billNumber === first.body?.data?.billNumber, ic)
+  const icFree = await call('GET', `/purchase/bills/invoice-check?supplierId=${ctx.s1}&invoiceNo=${encodeURIComponent(invNo + '-not')}`)
+  check('…and nothing for a number not booked', okay(icFree) && icFree.body?.data === null, icFree)
+
+  const A = await makeOrder([10]), B = await makeOrder([10])
+  const g = await bookGrn([A.id, B.id], [{ poLineId: A.lineIds[0], qty: 10 }, { poLineId: B.lineIds[0], qty: 10 }])
+  const gl = await receiptLines(g.body.data.id)
+  const match = await call('GET', `/purchase/bills/match/${g.body.data.id}`)
+  check('bills/match of a two-PO receipt: its supplier, both POs, a PO per line',
+    okay(match) && match.body?.data?.supplier?.id === ctx.s1 && (match.body?.data?.orders ?? []).length === 2 && JSON.stringify(match.body).includes(A.poNumber) && JSON.stringify(match.body).includes(B.poNumber),
+    okay(match) ? { supplier: match.body?.data?.supplier, orders: match.body?.data?.orders } : match.body)
+  const two = await call('POST', '/purchase/bills', billBody(gl.map((l) => ({ itemId: l.itemId, grnLineId: l.id, qty: 10 }))))
+  // A bill line points at its receipt line; its PO comes through it (shown on Book Payment below).
+  check('a two-PO receipt billed once: saved with no single PO, holding both receipt lines',
+    okay(two) && two.body?.data?.poId === null && new Set((two.body?.data?.lines ?? []).map((l: { grnLineId: string }) => l.grnLineId)).size === 2,
+    okay(two) ? { poId: two.body?.data?.poId, lines: (two.body?.data?.lines ?? []).map((l: { grnLineId: string }) => l.grnLineId) } : two.body)
+  const owed = await call('GET', `/purchase/payments/outstanding?supplierId=${ctx.s1}`)
+  const row = (owed.body?.data ?? []).find((b: { id: string }) => b.id === two.body?.data?.id)
+  check('…and Book Payment\'s list shows both POs for that bill', !!row && JSON.stringify(row).includes(A.poNumber) && JSON.stringify(row).includes(B.poNumber), row ? undefined : owed.status)
+  const unbilled = await call('GET', `/purchase/grn?unbilled=1&supplierId=${ctx.s1}&limit=100`)
+  check('a fully billed receipt is not offered for billing again', okay(unbilled) && !JSON.stringify(unbilled.body).includes(g.body.data.grnNumber), unbilled.status)
+
+  const H = await makeOrder([10]), I = await makeOrder([10])
+  const gh = await bookGrn([H.id, I.id], [{ poLineId: H.lineIds[0], qty: 10 }, { poLineId: I.lineIds[0], qty: 10 }])
+  const hl = await receiptLines(gh.body.data.id)
+  const hLine = hl.find((l) => l.poLineId === H.lineIds[0])!
+  await call('POST', '/purchase/bills', billBody([{ itemId: hLine.itemId, grnLineId: hLine.id, qty: 10 }]))
+  const left = await call('GET', `/purchase/bills/match/${gh.body.data.id}`)
+  const pend = (id: string) => Number((left.body?.data?.lines ?? []).find((l: { grnLineId: string }) => l.grnLineId === id)?.pendingQty ?? NaN)
+  const iLine = hl.find((l) => l.poLineId === I.lineIds[0])!
+  check('a receipt with one PO billed in full offers only the other PO\'s line (0 and 10)', pend(hLine.id) === 0 && pend(iLine.id) === 10, left.body?.data?.lines)
+
+  // An expense bill line needs its cost centre: the head's usual department.
+  const dept = ((await call('GET', '/masters/departments?limit=50&active=true')).body?.data ?? [])[0] as { id: string } | undefined
+  const head = await call('POST', '/masters/items', { name: `ZZTEST Service ${stamp}`, type: 'CONSUMABLE', categoryId: ctx.expensesId, uomId: ctx.nos, ...(dept ? { departmentId: dept.id } : {}) })
+  const svc = await call('POST', '/purchase/orders', { supplierId: ctx.s1, deliveryWarehouseId: ctx.storeId, isService: true, lines: [{ itemId: head.body.data.id, qty: 1, unitRate: 500, gstRate: 18 }] })
+  await call('PATCH', `/purchase/orders/${svc.body.data.id}/send`)
+  const over = await call('POST', '/purchase/bills', billBody([{ itemId: head.body.data.id, poLineId: svc.body.data.lines[0].id, qty: 2 }], { poId: svc.body.data.id }))
+  check('a service order cannot be billed past what is left (BILLED_MORE_THAN_ORDERED)', over.body?.code === 'BILLED_MORE_THAN_ORDERED', over)
+}
+
 async function main() {
   const db = process.env.DATABASE_URL ?? ''
   if (!/localhost:5433\/lderp_register\b/.test(db)) { console.error('Refusing to run: DATABASE_URL is not the private test copy lderp_register.'); process.exitCode = 2; return }
@@ -464,6 +555,7 @@ async function main() {
   if (runs('once')) await onceSection()
   if (runs('correct')) await correctSection()
   if (runs('reads')) await readsSection()
+  if (runs('bills')) await billsSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1
