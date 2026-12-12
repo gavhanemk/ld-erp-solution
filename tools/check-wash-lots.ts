@@ -79,6 +79,8 @@ async function main() {
   if (sizes.length < 2) throw new Error('This check needs a style with two sizes.')
   const [SA, SB] = sizes
   const fgTemplate = await prisma.item.findFirstOrThrow({ where: { type: 'FINISHED_GOOD', isActive: true } })
+  // A database whose finished goods carry no GST rate (a copy of live): the test item takes one of its rates.
+  const anyRate = fgTemplate.taxRateId ? null : await prisma.taxRate.findFirst({ orderBy: { rate: 'desc' }, select: { id: true } })
   const fabric = await prisma.item.findFirstOrThrow({ where: { isActive: true, type: 'RAW_MATERIAL' } })
   const cust = await prisma.customer.findFirstOrThrow({ where: { isActive: true, isBlacklisted: false, NOT: { name: { contains: 'vhagar', mode: 'insensitive' } }, OR: [{ shippingStateCode: { not: null } }, { billingStateCode: { not: null } }] } })
   const brand = await prisma.brand.findFirst({ where: { isActive: true, type: 'LD_COTTON_MILLS', NOT: { name: { contains: 'vhagar', mode: 'insensitive' } } }, orderBy: { name: 'asc' } })
@@ -112,7 +114,7 @@ async function main() {
         const color = `ZZ Lots ${stamp}`
         await tx.style.update({ where: { id: style.id }, data: { colors: { push: color } } })
         const fg = await tx.item.create({
-          data: { code: `ZZ-FGL-${stamp}`, name: 'Lots test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate.categoryId, uomId: fgTemplate.uomId, styleId: style.id, color, standardRate: 250, hsnCode: fgTemplate.hsnCode ?? '6205', taxRateId: fgTemplate.taxRateId },
+          data: { code: `ZZ-FGL-${stamp}`, name: 'Lots test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate.categoryId, uomId: fgTemplate.uomId, styleId: style.id, color, standardRate: 250, hsnCode: fgTemplate.hsnCode ?? '6205', taxRateId: fgTemplate.taxRateId ?? anyRate?.id ?? null },
         })
         const plan = [{ sizeId: SA.id, qty: 22 }, { sizeId: SB.id, qty: 10 }]
         const { header, lines } = await prepareOrder(tx, createSalesOrderSchema.parse({ customerId: cust.id, brandId, lines: [{ itemId: fg.id, color, totalQty: 32, unitPrice: 300, sizes: plan }] }))
