@@ -6,7 +6,7 @@ import { z, ZodError } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { samplingEnabled } from '../lib/pilot'
 import { crudRouter, type DeleteUse } from '../lib/crud'
-import { nextBrandCode, nextMasterCode, nextStyleCode, withGeneratedCode } from '../lib/masterCode'
+import { nextBrandCode, nextMasterCode, peekStyleCode, takeStyleCode } from '../lib/masterCode'
 import { createRouting, deleteRouting, bomFabrics, fabricStock, routingInclude, updateRouting } from '../services/routing.service'
 import { similarRoutings } from '../services/routingSimilarity.service'
 import { styleOrderStages } from '../services/styleOrders.service'
@@ -1470,7 +1470,7 @@ router.get('/styles/next-code', requirePermission(MODULE, 'create'), async (req,
   const q = (k: string) => (typeof req.query[k] === 'string' ? (req.query[k] as string) : '')
   res.json({
     success: true,
-    data: { code: await nextStyleCode({ brandId: q('brandId'), brandType: q('brandType'), category: q('category'), season: q('season') }) },
+    data: { code: await peekStyleCode({ brandId: q('brandId'), brandType: q('brandType'), category: q('category'), season: q('season') }) },
   })
 })
 
@@ -1547,32 +1547,30 @@ router.use(
     sortableFields: ['name', 'code', 'createdAt', 'season'],
     defaultSort: { field: 'code', order: 'asc' },
     include: styleInclude,
-    // A new style with a routing made on its form: both in one transaction, the
-    // routing for this style taking its id. Without one, saved as before.
+    // A new style, its code and (when made on its form) its routing, in one
+    // transaction: the code is taken from its run's counter there (LDCM-SH-2701,
+    // 12 Dec 2026), so a save that fails gives the number back. A code given
+    // (an import of existing styles) is kept.
     create: async ({ data, req }) => {
       const { newRouting, ...style } = data as Record<string, unknown> & { newRouting?: z.infer<typeof newStyleRoutingSchema> }
-      const save = (db: Prisma.TransactionClient | typeof prisma) => (withCode: Record<string, unknown>) =>
-        db.style.create({ data: withCode as Prisma.StyleUncheckedCreateInput, include: styleInclude })
-      // A code given (an import of existing styles) is kept; otherwise one is made, as before.
-      const withCode = <T,>(fn: (d: Record<string, unknown>) => Promise<T>) => (style.code ? fn(style) : withGeneratedCode('style', style, fn))
-      if (!newRouting) return { created: await withCode(save(prisma)) }
-      const { forThisStyle, ...routingData } = newRouting
-      const made = await withCode((withCode) =>
-        prisma.$transaction(async (tx) => {
-          const created = await save(tx)(withCode)
-          const { routing } = await createRouting(
-            tx,
-            {
-              ...routingData,
-              styleId: forThisStyle ? created.id : (routingData.styleId ?? null),
-              category: forThisStyle ? null : (routingData.category ?? null),
-            },
-            req.user!.id,
-          )
-          return { created, routing }
-        }, ROUTING_TX),
-      )
-      await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'Routing', entityId: made.routing.id, after: made.routing })
+      const made = await prisma.$transaction(async (tx) => {
+        const code = typeof style.code === 'string' && style.code ? style.code : await takeStyleCode(tx, style)
+        const created = await tx.style.create({ data: { ...style, code } as Prisma.StyleUncheckedCreateInput, include: styleInclude })
+        if (!newRouting) return { created, routing: null }
+        const { forThisStyle, ...routingData } = newRouting
+        const { routing } = await createRouting(
+          tx,
+          {
+            ...routingData,
+            styleId: forThisStyle ? created.id : (routingData.styleId ?? null),
+            category: forThisStyle ? null : (routingData.category ?? null),
+          },
+          req.user!.id,
+        )
+        return { created, routing }
+      }, ROUTING_TX)
+      if (made.routing)
+        await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'Routing', entityId: made.routing.id, after: made.routing })
       return { created: made.created }
     },
     // The brand picked decides the kind (LD Cotton Mills, VHAGAR, Custom),

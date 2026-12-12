@@ -6,7 +6,7 @@ import { AppError } from '../middleware/errorHandler'
 import { writeAuditLog } from '../lib/audit'
 import { samplingEnabled } from '../lib/pilot'
 import { removeObject, signedDownloadUrl, signedUploadUrl, storagePathFor } from '../lib/storage'
-import { nextStyleCode } from '../lib/masterCode'
+import { peekStyleCode } from '../lib/masterCode'
 import { createItemRecord } from '../lib/itemMaster'
 import {
   SAMPLE_ATTACHMENT_KIND_LABEL,
@@ -661,7 +661,7 @@ router.get(
     if (!request) throw new AppError('Sample request not found', 404, 'NOT_FOUND')
     res.json({
       success: true,
-      data: { code: await nextStyleCode({ brandId: request.brandId, ...q }) },
+      data: { code: await peekStyleCode({ brandId: request.brandId, ...q }) },
     })
   }
 )

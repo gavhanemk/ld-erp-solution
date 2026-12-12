@@ -8,7 +8,7 @@
  *   - an order, a quotation and a direct MO each carry one brand: a line of
  *     another own brand's style is refused, job work goes under the default;
  *   - with no brand picked, the brand every style belongs to is suggested;
- *   - style codes start with the brand's code; the Styles list filters by brand;
+ *   - new style codes start with LDCM (12 Dec 2026); the Styles list filters by brand;
  *   - departments roll up into a parent, never into themselves; the plan's
  *     cost centres are set up in one go, and again changes nothing;
  *   - a process floor stays work in progress; another store takes a kind;
@@ -160,11 +160,11 @@ async function main() {
     check("a direct MO under one brand with another's style is refused", moMixed.status === 400 && moMixed.body?.code === 'BRAND_MIX', [moMixed.status, moMixed.body?.message])
     if (okay(moMixed)) await prisma.manufacturingOrder.delete({ where: { id: moMixed.body.data.id } }).catch(() => undefined)
 
-    // ── Styles: filter by brand, codes start with the brand's code ──
+    // ── Styles: filter by brand; new codes start with LDCM, whatever the brand ──
     const listA = (await call('GET', `/masters/styles?brandId=${A.id}&limit=50`)).body?.data ?? []
     check('the Styles list filters by the brand itself', listA.length >= 1 && listA.every((x: any) => x.brandId === A.id), listA.map((x: any) => x.code))
     const next = await call('GET', `/masters/styles/next-code?brandId=${A.id}&category=Shirt`)
-    check("a new style's code starts with its brand's code", okay(next) && String(next.body?.data?.code ?? '').startsWith(`${codeA}-`), next.body?.data)
+    check("a new style's code starts with LDCM, not its brand's code", okay(next) && /^LDCM-SH-\d{4,}$/.test(String(next.body?.data?.code ?? '')), next.body?.data)
     const qStyles = (await call('GET', '/sales/quotations/styles')).body?.data ?? []
     check("the quotation's style picker knows each style's brand", qStyles.some((x: any) => x.id === sa.st.id && x.brandId === A.id && x.brand?.name), qStyles.find((x: any) => x.id === sa.st.id))
 

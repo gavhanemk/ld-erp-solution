@@ -1325,7 +1325,8 @@ async function main() {
   })
   check('the merchandiser makes a development style for the request', () => {
     assert.equal(devStyle.stage, 'DEVELOPMENT')
-    assert.match(devStyle.code, /^EX-SH-27\d{2,}$/)
+    // Our own code (12 Dec 2026): LDCM, the garment, the season's year, a running number.
+    assert.match(devStyle.code, /^LDCM-SH-27\d{2,}$/)
     assert.equal(devStyle.brandId, 'sample-brand')
     assert.equal(devStyle.brandType, 'CUSTOM')
     assert.equal(devStyle.category, 'Shirt')

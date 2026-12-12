@@ -5,11 +5,11 @@ import { Loader2 } from 'lucide-react'
 import { api } from '@/lib/api'
 
 /**
- * The code a new style will get, shown while the form is filled in. Brand,
- * garment type and season decide it: LD-SH-2606 is the sixth LD Cotton Mills
- * shirt for a 26 season, DC-SH-2601 the first DCot one. The server works it
- * out again when the style is saved, so it is always the next free one even
- * if somebody saved a shirt in between.
+ * The code a new style will get, shown while the form is filled in: LDCM,
+ * the garment type and the season's year, then the run's next number —
+ * LDCM-SH-2706 is the sixth shirt for a 27 season, whatever its brand
+ * (12 Dec 2026). The server takes the number when the style is saved, so it
+ * is the next free one even if somebody saved a shirt in between.
  */
 export function NextStyleCode({
   brandId,

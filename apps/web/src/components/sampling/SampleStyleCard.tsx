@@ -550,8 +550,8 @@ function StyleWindow({
                     season={season}
                   />
                   <span className="text-muted-foreground mt-1.5 block text-xs leading-snug">
-                    From the brand, garment category and season, the way Masters → Styles codes a
-                    style. It cannot be changed once the style is saved.
+                    LDCM, the garment category, the season's year and a running number, the way
+                    Masters → Styles codes a style. It cannot be changed once the style is saved.
                   </span>
                 </div>
               )}

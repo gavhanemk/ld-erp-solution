@@ -5,7 +5,7 @@ import { userCan, type AuthRequest } from '../middleware/auth'
 import { nextDocumentNumber } from '../lib/docNumber'
 import { ITEM_SHADE } from '../lib/fabric'
 import { pickAVariantText, variantParentsAmong, type VariantParent } from '../lib/variants'
-import { CODE_ATTEMPTS, nextStyleCode } from '../lib/masterCode'
+import { takeStyleCode } from '../lib/masterCode'
 import { listSpelling } from '../lib/styleLists'
 import { MAX_FILE_BYTES, MAX_FILES_PER_DOCUMENT, removeObject, statObject } from '../lib/storage'
 import { lockedBalanceOf, recordMovement, transferStock } from './stock.service'
@@ -1037,12 +1037,12 @@ function otherRequestsOn(tx: Tx, styleId: string, requestId: string) {
   })
 }
 
-let savepoints = 0
 /**
  * The style a request makes for itself, coded the way the Styles master codes
- * one (brand, garment, season, number). It is made inside the request's own
- * transaction, where a clash on the code would otherwise abort everything, so
- * each try is wrapped in a savepoint and the next number is tried instead.
+ * one (LDCM-SH-2701, 12 Dec 2026). Its number is taken from the run's counter
+ * inside the request's own transaction, which holds the counter until it ends:
+ * two at once get consecutive numbers, and a request that fails gives its
+ * number back.
  */
 async function createDevelopmentStyle(
   tx: Tx,
@@ -1058,28 +1058,11 @@ async function createDevelopmentStyle(
 ) {
   // The garment in Masters → Dropdown Lists' spelling when the list has it (2 Dec 2026); a new word is kept as typed.
   data = { ...data, category: await listSpelling('GARMENT_TYPE', data.category, tx) }
-  for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
-    const code = await nextStyleCode(data, attempt)
-    const savepoint = `sample_style_${++savepoints}`
-    await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`)
-    try {
-      const style = await tx.style.create({
-        data: { ...data, code, stage: 'DEVELOPMENT' },
-        select: sampleStyleSelect,
-      })
-      await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`)
-      return style
-    } catch (err) {
-      await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`)
-      await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`)
-      const e = err as { code?: string; meta?: { target?: unknown } }
-      if (e?.code !== 'P2002' || !String(e.meta?.target ?? '').includes('code')) throw err
-    }
-  }
-  return fail(
-    'Another style took the next code at the same moment. Save again.',
-    'STYLE_CODE_TAKEN'
-  )
+  const code = await takeStyleCode(tx, data)
+  return tx.style.create({
+    data: { ...data, code, stage: 'DEVELOPMENT' },
+    select: sampleStyleSelect,
+  })
 }
 const styleFacts = (s: {
   name: string

@@ -58,7 +58,7 @@ const LISTS: ListDef[] = [
     key: 'GARMENT_TYPE',
     label: 'Garment types',
     entity: 'Garment type',
-    note: 'Offered as Garment Type on the style form. The short code goes into new style codes (LD-SH-2606); codes already given never change. Renaming one renames it on its styles.',
+    note: 'Offered as Garment Type on the style form. The short code goes into new style codes (LDCM-SH-2706); codes already given never change. Renaming one renames it on its styles.',
     fields: styleListFields('GARMENT_TYPE', 'Garment type', 'Kurta'),
     styles: true,
     icon: Shirt,
