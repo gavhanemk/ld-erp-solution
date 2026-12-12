@@ -843,6 +843,8 @@ model User {
   jobWorkClosed        JobWorkChallan[] @relation("JobWorkClosedBy")
   jobWorkReturnsTaken  JobWorkReturn[]  @relation("JobWorkReturnReceivedBy")
   jobWorkReturnsCancelled JobWorkReturn[] @relation("JobWorkReturnCancelledBy")
+  jobWorkInspections      JobWorkInspection[] @relation("JobWorkInspector")
+  jobWorkInspectionsCancelled JobWorkInspection[] @relation("JobWorkInspectionCancelledBy")
   floorReturnsMade     FloorReturn[]    @relation("FloorReturnBy")
   floorReturnsCancelled FloorReturn[]   @relation("FloorReturnCancelledBy")
   fgReceiptsMade       FinishedGoodsReceipt[] @relation("FGRCreatedBy")
@@ -1878,6 +1880,7 @@ model Supplier {
   jobWorkOrders    JobWorkOrder[]    @relation("JobWorkOrderVendor")
   /// The store standing for this job worker's floor (normally one).
   jobWorkStores    Warehouse[]       @relation("JobWorkerStores")
+  jobWorkReturns   JobWorkReturn[]   @relation("JobWorkReturnsFrom")
   jobWorkRates     JobWorkRate[]     @relation("JobWorkRates")
   ledger           Ledger?
   sampleStages     SampleStage[]     @relation("SampleStageVendor")
@@ -1946,6 +1949,7 @@ model Warehouse {
   jobWorkSentFrom          JobWorkChallan[] @relation("JobWorkChallanFrom")
   jobWorkSentTo            JobWorkChallan[] @relation("JobWorkChallanTo")
   jobWorkReturnLines       JobWorkReturnLine[] @relation("JobWorkReturnLines")
+  jobWorkPassedInto        JobWorkInspectionLine[] @relation("JobWorkPassedInto")
   fgReceipts               FinishedGoodsReceipt[] @relation("FGRWarehouse")
   deliveryChallans         DeliveryChallan[]      @relation("DCWarehouse")
   creditNotes              CreditNote[]           @relation("CNWarehouse")
@@ -4647,10 +4651,19 @@ model JobWorkChallanLine {
 model JobWorkReturn {
   id             String         @id @default(cuid())
   returnNumber   String         @unique
+  /// One Receive back makes one receipt per challan it settles; they share this number
+  /// (JWB-…): one print, one look-up, cancelled together. Empty on receipts made before.
+  receiveNumber  String?
   challanId      String
   challan        JobWorkChallan @relation("JobWorkChallanReturns", fields: [challanId], references: [id])
   /// Rework challans that sent this receipt's goods out again (R11).
   reworkSentOn   JobWorkChallan[] @relation("JobWorkReworkOf")
+  /// The job worker it came back from (docs/15, Phase 3); filled from the challan for older receipts.
+  jobWorkerId      String?
+  jobWorker        Supplier?      @relation("JobWorkReturnsFrom", fields: [jobWorkerId], references: [id], onDelete: Restrict)
+  /// An unregistered unit with no paper: why there is no challan of theirs (R21).
+  noDocumentReason String?
+  inspections      JobWorkInspection[]
   returnDate     DateTime       @default(now())
   vehicleNo      String?
   lrNumber       String?
@@ -4674,7 +4687,69 @@ model JobWorkReturn {
 
   debitNotes PurchaseNote[]
   @@index([challanId])
+  @@index([jobWorkerId])
+  @@index([receiveNumber])
   @@map("job_work_returns")
+}
+
+/// An inspection of what came back (JWQ series, docs/15 Phase 3): each piece
+/// inspected ends passed, rework, rejected, damaged or B-grade (R27).
+model JobWorkInspection {
+  id               String        @id @default(cuid())
+  inspectionNumber String        @unique
+  returnId         String
+  jobWorkReturn    JobWorkReturn @relation(fields: [returnId], references: [id], onDelete: Restrict)
+  inspectionDate   DateTime      @default(now())
+  inspectorId      String
+  inspector        User          @relation("JobWorkInspector", fields: [inspectorId], references: [id])
+  notes            String?
+  createdAt        DateTime      @default(now())
+  cancelledAt      DateTime?
+  cancelledById    String?
+  cancelledBy      User?         @relation("JobWorkInspectionCancelledBy", fields: [cancelledById], references: [id])
+  cancelReason     String?
+
+  lines JobWorkInspectionLine[]
+
+  @@index([returnId])
+  @@map("job_work_inspections")
+}
+
+model JobWorkInspectionLine {
+  id                String              @id @default(cuid())
+  inspectionId      String
+  inspection        JobWorkInspection   @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  returnLineId      String
+  returnLine        JobWorkReturnLine   @relation(fields: [returnLineId], references: [id], onDelete: Restrict)
+  inspectedQty      Decimal             @db.Decimal(10, 3)
+  passedQty         Decimal             @default(0) @db.Decimal(10, 3)
+  /// Stays in the hold (grade Q) until "Send back for rework" (R32).
+  reworkQty         Decimal             @default(0) @db.Decimal(10, 3)
+  rejectedQty       Decimal             @default(0) @db.Decimal(10, 3)
+  /// Why rejected: the Loss Reasons master (docs/16 R33, shared with sticker tracking),
+  /// and who pays — copied from the reason when saved, so a later change to the
+  /// master does not rewrite it. Recorded only; Phase 4 bills from it.
+  rejectReasonId    String?
+  rejectReason      LossReason?         @relation("JobWorkRejectReason", fields: [rejectReasonId], references: [id], onDelete: Restrict)
+  rejectPaidBy      LossPaidBy?
+  rejectNote        String?
+  /// Beyond repair: leaves stock as damaged at the job worker, at its value (R29).
+  damagedQty        Decimal             @default(0) @db.Decimal(10, 3)
+  /// Why damaged, and who pays: as for rejected pieces.
+  damagedReasonId   String?
+  damagedReason     LossReason?         @relation("JobWorkDamageReason", fields: [damagedReasonId], references: [id], onDelete: Restrict)
+  damagedPaidBy     LossPaidBy?
+  /// Accepted as B-grade — when the rework rounds are used up (R33).
+  bGradeQty         Decimal             @default(0) @db.Decimal(10, 3)
+  /// The process's checklist: [{ check, ok, qty, reason }] (R28).
+  checks            Json?
+  passedWarehouseId String?
+  passedWarehouse   Warehouse?          @relation("JobWorkPassedInto", fields: [passedWarehouseId], references: [id], onDelete: Restrict)
+
+  @@index([returnLineId])
+  @@index([rejectReasonId])
+  @@index([damagedReasonId])
+  @@map("job_work_inspection_lines")
 }
 
 model JobWorkReturnLine {
@@ -4696,6 +4771,18 @@ model JobWorkReturnLine {
   /// Recorded rather than quietly absorbed, because a unit losing five per cent
   /// every time is a conversation somebody needs to have.
   wastedQty     Decimal            @default(0) @db.Decimal(10, 3)
+  /// Of that process loss, what is above the order's allowed % (the process's own,
+  /// in its unit — metres, pieces): "excess loss", for the job worker's bill in
+  /// Phase 4. Only the loss within the allowance is ITC-04's loss. Frozen at receipt.
+  excessLossQty Decimal            @default(0) @db.Decimal(10, 3)
+  /// What that excess loss was worth when it came back: the quantity at the rate the input
+  /// left the job worker's floor. Frozen, so Phase 4's debit note charges this figure.
+  excessLossValue Decimal          @default(0) @db.Decimal(14, 2)
+  /// Damaged there and not returned (damagedQty): why, from Masters → Loss Reasons, and who
+  /// pays — copied from the reason when saved, as at inspection (owner, 12 Dec 2026).
+  damagedReasonId String?
+  damagedReason   LossReason?      @relation("JobWorkReturnDamageReason", fields: [damagedReasonId], references: [id], onDelete: Restrict)
+  damagedPaidBy   LossPaidBy?
   /// Which of our stores it landed in.
   warehouseId   String
   warehouse     Warehouse          @relation("JobWorkReturnLines", fields: [warehouseId], references: [id])
@@ -4708,6 +4795,24 @@ model JobWorkReturnLine {
   /// Came back, but not passed: booked into the store held (grade R), apart
   /// from the good, until someone decides what becomes of it.
   rejectedQty   Decimal            @default(0) @db.Decimal(10, 3)
+
+  /// The order line it settles (docs/15, Phase 3); empty on receipts from before.
+  orderLineId      String?
+  orderLine        JobWorkOrderLine? @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  /// What their challan says came back. A difference from receivedQty is held
+  /// against the job worker as short or excess in transit, never written over (R23).
+  theirQty         Decimal?          @db.Decimal(10, 3)
+  /// Input back as itself, unworked (a converting process), into our store (R22).
+  unworkedQty      Decimal           @default(0) @db.Decimal(10, 3)
+  /// Why the input used was typed instead of worked out from the yield (R22).
+  actualUseReason  String?
+  /// What one piece that came back is worth, frozen at receipt (R25).
+  valuePerUnit     Decimal?          @db.Decimal(14, 4)
+  /// TO_INSPECT: it came in as grade Q, held until inspected (docs/15 §3).
+  inspectionStatus InspectionStatus  @default(NOT_REQUIRED)
+  inspectionLines  JobWorkInspectionLine[]
+  @@index([orderLineId])
+  @@index([damagedReasonId])
   @@map("job_work_return_lines")
 }
 
@@ -5175,6 +5280,14 @@ enum JobWorkChallanPurpose {
   REWORK
 }
 
+/// Whether what came back on a receipt line waits for inspection (stock grade Q, "To inspect").
+enum InspectionStatus {
+  TO_INSPECT
+  INSPECTED
+  NOT_REQUIRED
+}
+
+/// Why pieces were rejected at inspection: the job worker's workmanship (they pay), our material (we pay the charge), or other.
 /// Under the MSME Act, micro and small enterprises are paid within 15 days,
 /// or 45 with a written agreement.
 enum MsmeCategory {
@@ -5601,6 +5714,8 @@ model JobWorkOrderLine {
 
   /// What went out on this line, challan by challan.
   challanLines      JobWorkChallanLine[]
+  /// What came back on it, receipt by receipt.
+  returnLines       JobWorkReturnLine[]
 
   @@unique([orderId, lineNo])
   @@index([inputItemId])
@@ -8254,6 +8369,11 @@ model LossReason {
   packageMoves StockPackageMove[]
   handovers    PackageHandover[]
   layRolls     CuttingLayRoll[]
+  /// Job work inspection lines that name it (docs/15 Phase 3): rejected, damaged.
+  jobWorkRejects JobWorkInspectionLine[] @relation("JobWorkRejectReason")
+  jobWorkDamages JobWorkInspectionLine[] @relation("JobWorkDamageReason")
+  /// Receive back lines damaged at the job worker and not returned, for this reason.
+  jobWorkReturnDamages JobWorkReturnLine[] @relation("JobWorkReturnDamageReason")
 
   @@map("loss_reasons")
 }

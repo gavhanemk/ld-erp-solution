@@ -101,7 +101,7 @@ export const processFormFields: FormField[] = [
     min: 0,
     max: 100,
     nullWhenEmpty: true,
-    help: 'End bits, shrinkage. Blank: the default in Settings → Preferences',
+    help: "Of what goes out, in its own unit (metres, pieces): end bits, shrinkage. Loss above it is marked excess loss, for the job worker's bill. Blank: the default in Settings → Preferences",
   },
   {
     name: 'jobWorkSac',

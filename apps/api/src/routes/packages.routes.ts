@@ -322,7 +322,7 @@ async function detail(id: string) {
     replacedBy,
     mergedInto,
     mergedFrom,
-    held: pkg.grade === 'R',
+    held: pkg.grade === 'R' || pkg.grade === 'Q',
     /** Off the rack on the floor (docs/16 Phase 2): who has it, a hand-over waiting, what is still to settle. */
     floor: await floorState(prisma, pkg),
     keepsOnFloor: await keepsOnFloor(prisma, pkg.itemId),
@@ -468,8 +468,9 @@ router.get('/pick', requirePermission(MODULE, 'view'), async (req, res) => {
     }),
     positionOf(prisma, spot),
   ])
-  const usable = rows.filter((r) => r.grade !== 'R')
-  const held = rows.filter((r) => r.grade === 'R')
+  // Rejected (R) and waiting for inspection (Q) are held: never offered to take.
+  const usable = rows.filter((r) => r.grade !== 'R' && r.grade !== 'Q')
+  const held = rows.filter((r) => r.grade === 'R' || r.grade === 'Q')
   // Receipts in the order they came in; within one, an opened package first.
   const order = new Map<string, number>()
   for (const r of usable) if (!order.has(r.sourceId ?? r.id)) order.set(r.sourceId ?? r.id, order.size)
@@ -820,7 +821,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
           seq: seqOf.get(r.id) ?? null,
           roll: r.grnRoll?.line.lot ? { ...rollPlace(r.grnRoll.rollNo, r.grnRoll.line.lot), lot: r.grnRoll.line.lot.lotNumber } : null,
           // Rejected at receipt: printed HOLD, so nobody takes it to the floor.
-          held: r.grade === 'R',
+          held: r.grade === 'R' || r.grade === 'Q',
         }
       }),
       // Asked for but not printed: used up, split or withdrawn.
@@ -887,7 +888,7 @@ async function outwardSpots(doc: Awaited<ReturnType<typeof loadOutward>>) {
     const over = round3(-share.loose)
     // Held rolls (rejected at receipt) never leave on an outward like this: not suggested.
     const packages = await prisma.stockPackage.findMany({
-      where: { ...spot, status: 'IN_STOCK', grade: { not: 'R' } },
+      where: { ...spot, status: 'IN_STOCK', grade: { notIn: ['R', 'Q'] } },
       select: { id: true, code: true, qty: true, lotNo: true, packType: true, createdAt: true },
       orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
     })
@@ -987,6 +988,7 @@ router.post('/outward/apply', allowedOnAnyOf(['inventory.stickers', 'inventory.r
         if (!spots.has(place)) throw new AppError(`${pkg.code} is not stock that went out on ${doc.number}.`, 400, 'WRONG_PACKAGE')
         if (pkg.status !== 'IN_STOCK') throw new AppError(`${pkg.code} is no longer in stock.`, 400, 'NOT_IN_STOCK')
         if (pkg.grade === 'R') throw new AppError(`${pkg.code} is on hold (rejected at receipt), so it did not go out on ${doc.number}. Pick the roll that did.`, 409, 'HELD')
+        if (pkg.grade === 'Q') throw new AppError(`${pkg.code} is To inspect: it came back from a job worker and waits for inspection, so it did not go out on ${doc.number}. Pick the roll that did.`, 409, 'TO_INSPECT')
         if (t.qty > Number(pkg.qty) + 1e-9) throw new AppError(`${pkg.code} has only ${Number(pkg.qty)} ${unit} in it.`, 400, 'OVER_PACKAGE')
 
         // No more off the packages than left without a scan: the rest of the
@@ -1473,6 +1475,7 @@ router.post('/:id/issue', allowedOnAnyOf(['inventory.requisitions'], 'edit', 'is
       if (pkg.grade === 'R') {
         throw new AppError(`${pkg.code} is on hold: rejected at receipt${pkg.sourceRef ? ` on ${pkg.sourceRef}` : ''}. It cannot be issued until an approver releases it.`, 409, 'HELD')
       }
+      if (pkg.grade === 'Q') throw new AppError(`${pkg.code} is To inspect: it came back from a job worker and waits for inspection. It cannot be issued until it is inspected.`, 409, 'TO_INSPECT')
       if (data.qty > Number(pkg.qty) + 1e-9) throw new AppError(`${pkg.code} has only ${Number(pkg.qty)} ${unit} in it.`, 400, 'OVER_PACKAGE')
       const line = await tx.materialRequisitionLine.findUnique({ where: { id: data.lineId }, select: { mrId: true, itemId: true, ownership: true, ownerCustomerId: true } })
       if (!line || line.mrId !== data.mrId) throw new AppError('That line is not on this requisition.', 400, 'WRONG_LINE')
@@ -1703,6 +1706,7 @@ router.post('/:id/transfer', requirePermission(MODULE, 'edit'), async (req: Auth
       const unit = pkg.item.uom?.symbol ?? ''
       if (pkg.status !== 'IN_STOCK') throw new AppError(`${pkg.code} has nothing in it to move.`, 400, 'NOT_IN_STOCK')
       if (pkg.grade === 'R') throw new AppError(`${pkg.code} is on hold (rejected at receipt), so it stays where it is until it is released or sent back.`, 409, 'HELD')
+      if (pkg.grade === 'Q') throw new AppError(`${pkg.code} is To inspect: it came back from a job worker and waits for inspection, so it stays where it is until it is inspected.`, 409, 'TO_INSPECT')
       if (data.toWarehouseId === pkg.warehouseId) throw new AppError(`${pkg.code} is already in ${pkg.warehouse.name}.`, 400, 'SAME_STORE')
       if (data.qty > Number(pkg.qty) + 1e-9) throw new AppError(`${pkg.code} has only ${Number(pkg.qty)} ${unit} in it.`, 400, 'OVER_PACKAGE')
       // FIFO: an older package of the same item in this store, of the same

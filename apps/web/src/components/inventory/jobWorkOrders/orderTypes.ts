@@ -66,6 +66,8 @@ export interface JobWorkOrder {
   lines: OrderLine[]
   /** On the order page only: the challans that went out on it, newest first. */
   challans?: OrderChallan[]
+  /** On the order page only: what came back on it, receipt by receipt, newest first. */
+  receipts?: OrderReceipt[]
 }
 
 export interface OrderChallan {
@@ -73,10 +75,154 @@ export interface OrderChallan {
   challanNumber: string
   challanDate: string
   status: 'PENDING_APPROVAL' | 'SENT' | 'PARTLY_BACK' | 'CLOSED' | 'CANCELLED'
+  /** REWORK: pieces sent back from the inspection hold, at no new charge. */
+  purpose?: 'FRESH' | 'REWORK'
   from: string
   eWayRequired: boolean | null
   eWayBillNo: string | null
   lines: Array<{ item: string; qty: number; unit: string }>
+}
+
+/** Whether a receipt line waits for inspection (stock grade Q, "To inspect"). */
+export type InspectionStatus = 'TO_INSPECT' | 'INSPECTED' | 'NOT_REQUIRED'
+
+/** A receipt (JWR) on the order page, with its inspections (docs/15 Phase 3). */
+export interface OrderReceipt {
+  id: string
+  returnNumber: string
+  /** The Receive back it was saved in, with the other receipts it made (one print, cancelled together). */
+  receiveNumber: string | null
+  returnDate: string
+  theirChallanNo: string | null
+  challanNumber: string
+  cancelled: boolean
+  lines: Array<{
+    item: string
+    unit: string
+    received: number
+    theirQty: number | null
+    processLoss: number
+    /** Of it, above the order's allowed loss %: for the job worker's bill (Phase 4). */
+    excessLoss: number
+    /** What that excess loss was worth when it came back, frozen for the debit note. */
+    excessLossValue: number
+    damagedNotReturned: number
+    /** Why, from Masters → Loss Reasons, and who pays. */
+    damagedReason: string | null
+    damagedPaidBy: LossReason['paidBy'] | null
+    unworked: number
+    inspectionStatus: InspectionStatus
+  }>
+  inspections: OrderInspection[]
+}
+
+/** An inspection (JWQ): its figures added up over the lines it covered. */
+/** An inspection's outcomes in one unit: pieces and metres are never added together. */
+export interface InspectionTotals {
+  unit: string
+  inspected: number
+  passed: number
+  rework: number
+  rejected: number
+  damaged: number
+  bGrade: number
+}
+
+export interface OrderInspection {
+  id: string
+  inspectionNumber: string
+  inspectionDate: string
+  cancelled: boolean
+  byUnit: InspectionTotals[]
+}
+
+/** An item as Receive back gets it. */
+export interface BackItem {
+  id: string
+  code: string
+  name: string
+  color: string | null
+  uom: { symbol: string } | null
+}
+
+/** One order line still out with a job worker (GET /inventory/job-work/receipts/pending). */
+export interface PendingLine {
+  orderLineId: string
+  order: { id: string; orderNumber: string; process: string | null; mode: JobWorkMode; inspectionRequired: boolean; lossNormPct: number }
+  inputItem: BackItem
+  outputItem: BackItem
+  /** What comes back is fabric or pieces: which loss reasons apply to damage on it. */
+  kind: 'FABRIC' | 'PIECES'
+  /** "Ours", or "Raymond's". */
+  whose: string
+  yieldPerInput: number
+  /** Still out, in what went out. */
+  pending: number
+  /** What that makes, at the order's yield. */
+  expectedBack: number
+  /** The challan lines it is out on, oldest first. */
+  challanLines: Array<{ id: string; challanNumber: string; challanDate: string; purpose: 'FRESH' | 'REWORK'; reworkRound: number; out: number }>
+}
+
+/** A receipt line waiting for inspection (GET /inventory/job-work/receipts/to-inspect). */
+export interface ToInspectLine {
+  returnLineId: string
+  returnId: string
+  returnNumber: string
+  returnDate: string
+  theirChallanNo: string | null
+  jobWorker: { id: string; name: string }
+  challanNumber: string
+  order: { id: string; orderNumber: string } | null
+  process: string | null
+  /** The process's checklist: every check answered at inspection. */
+  checks: string[]
+  item: { id: string; code: string; name: string; uom: { symbol: string } | null }
+  /** Fabric or pieces: which loss reasons apply to it. */
+  kind: 'FABRIC' | 'PIECES'
+  store: { id: string; name: string }
+  received: number
+  inspected: number
+  toInspect: number
+  valuePerUnit: number | null
+  reworkRound: number
+  /** Another round of rework is allowed; past the limit, reject or B-grade. */
+  reworkAllowed: boolean
+}
+
+/** Rework pieces still in the hold, waiting to go back to the job worker. */
+export interface ReworkHeld {
+  returnLineId: string
+  returnId: string
+  returnNumber: string
+  jobWorker: { id: string; name: string }
+  order: { id: string; orderNumber: string } | null
+  item: { code: string; name: string; uom: { symbol: string } | null }
+  store: { id: string; name: string }
+  held: number
+  nextRound: number
+}
+
+export interface ToInspect {
+  lines: ToInspectLine[]
+  rework: ReworkHeld[]
+}
+
+/**
+ * Why pieces were rejected or damaged at inspection: a reason from Masters →
+ * Loss Reasons (shared with sticker tracking), and who pays follows from it.
+ */
+export interface LossReason {
+  id: string
+  name: string
+  paidBy: 'SUPPLIER' | 'CONTRACTOR' | 'VENDOR' | 'US'
+  appliesTo: 'FABRIC' | 'PIECES' | 'BOTH'
+}
+export const PAID_BY: Record<LossReason['paidBy'], string> = {
+  SUPPLIER: 'The supplier pays',
+  CONTRACTOR: 'A contractor pays',
+  VENDOR: 'The job worker pays',
+  US: 'We bear it',
 }
 
 /** What Send out reads once a job worker is picked (GET /inventory/job-work/orders/sending). */

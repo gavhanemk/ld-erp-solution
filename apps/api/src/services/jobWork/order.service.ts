@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { AppError } from '../../middleware/errorHandler'
 import { nextDocumentNumber } from '../../lib/docNumber'
 import { lockRow } from '../../lib/lockRow'
+import { lockChallans } from './locks'
 import { getNumericPreference } from '../../lib/preferences'
 import { assertQtyFitsUnits } from '../unitQuantity.service'
 import { assertOwnersFitOrder } from '../ownership.service'
@@ -521,6 +522,9 @@ export async function amendOrder(
   data: z.infer<typeof amendJobWorkOrderSchema>,
   user: { id: string; name: string; mayApproveRates: boolean },
 ) {
+  // What has gone out on it is counted against the new plan: its challans and their lines are
+  // locked first, then the order (one lock order for every challan path).
+  await lockChallans(tx, (await tx.jobWorkChallan.findMany({ where: { orderId }, select: { id: true } })).map((c) => c.id))
   const o = await storeOrder(tx, orderId)
   if (!['DRAFT', 'RELEASED', 'IN_PROGRESS'].includes(o.status)) {
     throw new AppError(`${o.orderNumber} is ${STATUS_WORDS[o.status]}, so it can no longer be changed.`, 409, 'NOT_AMENDABLE')

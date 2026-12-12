@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import type { z } from 'zod'
 import { prisma, Prisma } from '@ld-erp/database'
-import type { ItemType, MOStatus } from '@prisma/client'
+import type { ItemType, LossPaidBy, MOStatus } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
@@ -68,8 +68,9 @@ import * as transit from '../services/transitTransfer.service'
 import { moveTags, tagPosition, tagsForTransferLine, transferTagsIn, type TagKey } from '../services/garmentTransfer.service'
 import { autoStickers, stickersNote, withdrawStickers } from '../services/stickers.service'
 import { assertOwnersFitOrder } from '../services/ownership.service'
-import { markOrderSent, markOrderUnsent, orderForChallan, unitStoreFor } from '../services/jobWork/sendOut'
+import { firstChallanOf, markOrderSent, markOrderUnsent, orderForChallan, unitStoreFor } from '../services/jobWork/sendOut'
 import { cleanEWayNo, eWayFor } from '../services/jobWork/eway'
+import { lockChallans } from '../services/jobWork/locks'
 import { createOnce, onceFor, requestIdOf } from '../lib/onceFor'
 import { assertStoresOffer, offeredSql } from '../services/availability.service'
 import { CGRN_STATUS_LABEL, HELD, heldByLine, lotsByItem, postGrnStock, releaseHeld, reverseGrnStock, takeHeldPackages } from '../services/customerGrn.service'
@@ -5596,6 +5597,11 @@ export async function createJobWorkChallan(
   if (fromWorker && fromWorker.id === data.jobWorkerId) {
     throw new AppError(`It is already with ${fromWorker.name}: pick the other unit it goes on to.`, 400, 'SAME_JOB_WORKER')
   }
+  // What it settles there: that unit's open challans at this store, locked first (one lock order).
+  if (fromWorker) {
+    const open = await tx.jobWorkChallan.findMany({ where: { toWarehouseId: data.fromWarehouseId, jobWorkerId: fromWorker.id, status: { in: ['SENT', 'PARTLY_BACK'] } }, select: { id: true } })
+    await lockChallans(tx, open.map((c) => c.id))
+  }
 
   // The job work order it goes out on: the one picked, or a Quick order made
   // now from these lines (docs/15, Phase 2). Its MO or sales order is the challan's.
@@ -5671,6 +5677,7 @@ export async function createJobWorkChallan(
       }
       if (pkg.status !== 'IN_STOCK') throw new AppError(`${pkg.code} is no longer in stock.`, 400, 'NOT_IN_STOCK')
       if (pkg.grade === 'R') throw new AppError(`${pkg.code} is on hold (rejected at receipt), so it cannot be sent.`, 409, 'HELD')
+      if (pkg.grade === 'Q') throw new AppError(`${pkg.code} is To inspect: it came back from a job worker and waits for inspection, so it cannot be sent until it is inspected.`, 409, 'TO_INSPECT')
       if (r.qty > Number(pkg.qty) + 1e-9) throw new AppError(`${pkg.code} has only ${Number(pkg.qty)} in it.`, 400, 'OVER_PACKAGE')
       const onOther = (await rollsOnChallans(tx, [pkg])).get(pkg.id)
       if (onOther) {
@@ -6049,7 +6056,7 @@ router.get('/job-work/rolls', requirePermission(MODULE, 'view'), async (req, res
     .parse(req.query)
   const spot = { itemId: q.itemId, warehouseId: q.warehouseId, ownership: q.ownership, ownerCustomerId: q.ownerCustomerId || null }
   const found = await prisma.stockPackage.findMany({
-    where: { ...spot, status: 'IN_STOCK', grade: { not: 'R' } },
+    where: { ...spot, status: 'IN_STOCK', grade: { notIn: ['R', 'Q'] } },
     orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
     take: 500,
     select: { id: true, code: true, barcode: true, qty: true, lotNo: true, createdAt: true, sourceType: true, sourceId: true },
@@ -6160,7 +6167,7 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
             where: { jobWorkReturn: { cancelledAt: null } },
             include: {
               item: { select: { id: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
-              jobWorkReturn: { select: { id: true, returnNumber: true, returnDate: true, _count: { select: { debitNotes: { where: { status: { notIn: ['CANCELLED', 'REJECTED'] as Array<'CANCELLED' | 'REJECTED'> } } } } } } },
+              jobWorkReturn: { select: { id: true, returnNumber: true, receiveNumber: true, returnDate: true, _count: { select: { debitNotes: { where: { status: { notIn: ['CANCELLED', 'REJECTED'] as Array<'CANCELLED' | 'REJECTED'> } } } } } } },
             },
           },
         },
@@ -6250,7 +6257,7 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
         stillOutQty: c.status === 'CANCELLED' || c.status === 'PENDING_APPROVAL' ? 0 : Math.max(0, r3(sent - settled)),
         returnNumbers: [...new Set(l.returnLines.map((r) => r.jobWorkReturn.returnNumber))],
         // Each receipt once, for cancelling one entered by mistake.
-        returns: [...new Map(l.returnLines.map((r) => [r.jobWorkReturn.id, { id: r.jobWorkReturn.id, returnNumber: r.jobWorkReturn.returnNumber }])).values()],
+        returns: [...new Map(l.returnLines.map((r) => [r.jobWorkReturn.id, { id: r.jobWorkReturn.id, returnNumber: r.jobWorkReturn.returnNumber, receiveNumber: r.jobWorkReturn.receiveNumber }])).values()],
         lastReturnAt: dates.length ? new Date(Math.max(...dates)) : null,
         // Each return on its own day, for charting what came back when.
         settledBy: l.returnLines.map((r) => ({ at: r.jobWorkReturn.returnDate, qty: Number(r.consumedQty) })),
@@ -6312,9 +6319,11 @@ router.get('/job-work/:id/print', requirePermission(MODULE, 'view'), async (req,
     },
   })
   if (!challan) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
+  // A rework challan prints the first challan it is a rework of (docs/15 §9 E).
+  const reworkOf = challan.purpose === 'REWORK' && challan.reworkOfReturnId ? (await firstChallanOf(prisma, challan.id)).challanNumber : null
 
   const header = await getPrintHeader('JW')
-  res.json({ success: true, data: { ...header, challan } })
+  res.json({ success: true, data: { ...header, challan: { ...challan, reworkOf } } })
 })
 
 router.get('/job-work/:id', requirePermission(MODULE, 'view'), async (req, res) => {
@@ -6332,7 +6341,7 @@ router.get('/job-work/:id', requirePermission(MODULE, 'view'), async (req, res) 
  * order's received quantity. A counter and the documents it counts drift apart
  * the first time one is cancelled.
  */
-async function stillOut(tx: Prisma.TransactionClient, challanId: string) {
+export async function stillOut(tx: Prisma.TransactionClient, challanId: string) {
   const challan = await tx.jobWorkChallan.findUnique({
     where: { id: challanId },
     include: { lines: { include: { item: { select: { name: true, ...ITEM_SHADE } } } } },
@@ -6384,18 +6393,26 @@ async function parentChallansOf(tx: Prisma.TransactionClient, challanId: string)
   return [...new Set(rows.map((r) => r.parentLine.challanId))]
 }
 
+/** A receipt as the route's body says it, and what Receive back adds that no body may: each line's excess loss. */
+type JobWorkReturnIn = Omit<z.infer<typeof createJobWorkReturnSchema>, 'lines'> & {
+  lines: Array<z.infer<typeof createJobWorkReturnSchema>['lines'][number] & { excessLossQty?: number; damagedReasonId?: string | null; damagedPaidBy?: LossPaidBy | null }>
+}
+
 /** The database half of the route below, so it can run inside any transaction (and a rolled-back test). */
-export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.infer<typeof createJobWorkReturnSchema>, userId: string | null) {
+export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: JobWorkReturnIn, userId: string | null) {
   const when = data.returnDate ?? new Date()
 
   // One return against a challan at a time: two saved together would each see
   // the same balance still out and settle more than was sent.
-  await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challans WHERE id = ${data.challanId} FOR UPDATE`
+  await lockChallans(tx, [data.challanId])
   const challan = await tx.jobWorkChallan.findUnique({
     where: { id: data.challanId },
-    include: { lines: { include: { item: { select: { name: true } } } }, jobWorker: true },
+    include: { lines: { include: { item: { select: { name: true } } } }, jobWorker: true, order: { select: { inspectionRequired: true } } },
   })
   if (!challan) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
+  // On an order that is inspected, what comes back waits in the hold — stock grade Q,
+  // "To inspect" — until inspected (docs/15 §3, R24). Nothing issues, moves or sells it.
+  const hold = challan.order?.inspectionRequired === true
   if (challan.cancelledAt) {
     throw new AppError(
       `${challan.challanNumber} was cancelled, so nothing can come back against it.`,
@@ -6457,6 +6474,8 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
     data: {
       returnNumber,
       challanId: challan.id,
+      jobWorkerId: challan.jobWorkerId,
+      noDocumentReason: data.noDocumentReason?.trim() || null,
       returnDate: when,
       vehicleNo: data.vehicleNo ?? null,
       lrNumber: data.lrNumber ?? null,
@@ -6472,10 +6491,18 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
           itemId: l.itemId,
           receivedQty: l.receivedQty,
           wastedQty: l.wastedQty ?? 0,
+          excessLossQty: l.excessLossQty ?? 0,
           damagedQty: l.damagedQty ?? 0,
+          damagedReasonId: l.damagedReasonId ?? null,
+          damagedPaidBy: l.damagedPaidBy ?? null,
           rejectedQty: l.rejectedQty ?? 0,
           warehouseId: l.warehouseId,
           notes: l.notes ?? null,
+          orderLineId: l.orderLineId ?? outstanding.get(l.challanLineId)?.line.orderLineId ?? null,
+          theirQty: l.theirQty ?? null,
+          unworkedQty: l.unworkedQty ?? 0,
+          actualUseReason: l.actualUseReason?.trim() || null,
+          inspectionStatus: hold && l.receivedQty > 0 ? 'TO_INSPECT' : 'NOT_REQUIRED',
         })),
       },
     },
@@ -6510,8 +6537,31 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
       transactionDate: when,
       notes: `${returnNumber} against ${challan.challanNumber}`,
     })
+    // Excess loss, at the rate it left the unit's floor: frozen for Phase 4's debit note.
+    if (Number(line.excessLossQty) > 0) {
+      await tx.jobWorkReturnLine.update({ where: { id: line.id }, data: { excessLossValue: theirs ? 0 : round2(Number(line.excessLossQty) * out.unitRate) } })
+    }
 
     const rejected = Number(line.rejectedQty)
+    // Input back as itself, unworked: into our store as it went, at what it left at (R22).
+    const unworked = Number(line.unworkedQty)
+    if (unworked > 0) {
+      await recordMovement(tx, {
+        brandId: share,
+        itemId: o.line.itemId,
+        warehouseId: line.warehouseId,
+        ...owner,
+        sizeId: o.line.sizeId,
+        transactionType: 'PRODUCTION',
+        direction: 'IN',
+        qty: unworked,
+        unitRate: theirs ? 0 : out.unitRate,
+        referenceType: 'JOB_WORK_RETURN',
+        referenceId: created.id,
+        transactionDate: when,
+        notes: `${returnNumber}: back unworked from ${challan.jobWorker.name}`,
+      })
+    }
     if (received <= 0 && rejected <= 0) continue
 
     // Whatever arrived comes into our store, carrying the value of the
@@ -6519,9 +6569,15 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
     // hundred panels makes each panel worth ₹26.67, and the mill's stock
     // value does not move because cloth was cut. Damaged pieces take their
     // share of that value with them — it is what the job worker is charged
-    // for — rather than loading it onto the good ones.
-    const carriedValue = round2(consumed * out.unitRate)
+    // for — rather than loading it onto the good ones. Process loss within
+    // the norm is absorbed into the good pieces; loss above it (excess loss,
+    // for the job worker's bill) takes its own value out, as damaged pieces do;
+    // unworked input went back as itself above (R25).
+    const carriedValue = round2((consumed - unworked - Number(line.excessLossQty)) * out.unitRate)
     const each = theirs ? 0 : round2(carriedValue / (received + rejected + damaged))
+    // What one piece that came back is worth, frozen on the line: the debit note
+    // for a damaged one charges this, not the metre rate of the cloth (R25, D1).
+    await tx.jobWorkReturnLine.update({ where: { id: line.id }, data: { valuePerUnit: theirs ? null : each } })
     const back = {
       brandId: share,
       itemId: line.itemId,
@@ -6537,7 +6593,12 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: z.
     }
 
     if (received > 0) {
-      await recordMovement(tx, { ...back, qty: received, notes: `${returnNumber}: ${challan.process} at ${challan.jobWorker.name}` })
+      await recordMovement(tx, {
+        ...back,
+        qty: received,
+        ...(hold ? { grade: 'Q' } : {}),
+        notes: `${returnNumber}: ${challan.process} at ${challan.jobWorker.name}${hold ? ' — to inspect' : ''}`,
+      })
     }
     // Came back but not passed: into the same store, held apart (grade R)
     // until someone decides — rework, back to the job worker, or written off.
@@ -6596,15 +6657,30 @@ router.post(
         { itemId: l.itemId, qty: l.damagedQty, what: 'Damaged' },
       ]),
     )
-    const result = await prisma.$transaction((tx) => createJobWorkReturn(tx, data, req.user?.id ?? null), { timeout: 60_000, maxWait: 20_000 })
+    // A double click or a retry saves it once (D11): the repeat gets the same receipt back.
+    const once = await prisma.$transaction(
+      (tx) =>
+        onceFor(tx, requestIdOf(req.body), 'JOB_WORK_RETURN', req.user?.id ?? null, async () => {
+          const r = await createJobWorkReturn(tx, data, req.user?.id ?? null)
+          return { returnId: r.returnId, returnNumber: r.returnNumber, challanId: r.challan.id }
+        }),
+      { timeout: 60_000, maxWait: 20_000 },
+    )
+    const result = {
+      returnId: once.result.returnId,
+      returnNumber: once.result.returnNumber,
+      challan: await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: once.result.challanId }, include: jobWorkInclude }),
+    }
 
-    await writeAuditLog(req, {
-      module: MODULE,
-      action: 'CREATE',
-      entityType: 'JobWorkReturn',
-      entityId: result.returnId,
-      after: result.challan,
-    })
+    if (!once.repeat) {
+      await writeAuditLog(req, {
+        module: MODULE,
+        action: 'CREATE',
+        entityType: 'JobWorkReturn',
+        entityId: result.returnId,
+        after: result.challan,
+      })
+    }
 
     const made = await autoStickers({ sourceType: 'JOB_WORK_RETURN', sourceId: result.returnId }, req.user?.id ?? null)
     res.status(201).json({
@@ -6886,126 +6962,160 @@ router.get('/requisitions/:id/floor-returns', requirePermission(MODULE, 'view'),
  * manager's close, so it takes the same right that closed it. Ordinary cancels
  * on an open challan stay with whoever may edit.
  */
+export async function cancelJobWorkReturn(tx: Prisma.TransactionClient, id: string, reason: string, user: { id: string | null; canApprove: boolean }) {
+  await lockRow(tx, 'jobWorkReturn', id)
+  const before = await tx.jobWorkReturn.findUnique({
+    where: { id },
+    include: {
+      lines: true,
+      challan: {
+        select: { id: true, challanNumber: true, closedAt: true, closedBy: { select: { name: true } }, jobWorker: { select: { name: true } } },
+      },
+      debitNotes: { where: { status: { notIn: ['CANCELLED', 'REJECTED'] } }, select: { noteNumber: true } },
+    },
+  })
+  if (!before) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
+  if (before.cancelledAt) throw new AppError(`${before.returnNumber} is already cancelled.`, 400, 'ALREADY_CANCELLED')
+  const closedByHand = before.challan.closedAt
+  if (closedByHand && !user.canApprove) {
+    const day = closedByHand.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })
+    throw new AppError(
+      `${before.challan.challanNumber} was closed by hand on ${day}${before.challan.closedBy ? ` by ${before.challan.closedBy.name}` : ''}. ` +
+        `Cancelling ${before.returnNumber} would open it again, so it needs someone who may approve job work, as closing it did.`,
+      403,
+      'CLOSED_BY_HAND',
+    )
+  }
+  if (before.debitNotes.length) {
+    throw new AppError(
+      `${before.debitNotes.map((d) => d.noteNumber).join(', ')} charges ${before.challan.jobWorker.name} for damage on ${before.returnNumber}. Cancel the debit note first.`,
+      409,
+      'CHARGED',
+    )
+  }
+  // Inspected, it is no longer just a receipt (R26, E23): the inspection comes off first.
+  const inspected = await tx.jobWorkInspection.findFirst({ where: { returnId: before.id, cancelledAt: null }, select: { inspectionNumber: true } })
+  if (inspected) {
+    throw new AppError(`${before.returnNumber} has been inspected (${inspected.inspectionNumber}), so it cannot be cancelled. Cancel the inspection first.`, 409, 'INSPECTED')
+  }
+  const rework = await tx.jobWorkChallan.findFirst({ where: { reworkOfReturnId: before.id, status: { not: 'CANCELLED' } }, select: { challanNumber: true } })
+  if (rework) throw new AppError(`Rework from ${before.returnNumber} went back on ${rework.challanNumber}. Cancel that challan first.`, 409, 'REWORK_SENT')
+  // The challan's status is worked out again below: held while that happens (one lock order).
+  await lockChallans(tx, [before.challanId])
+  await assertStockUnused(tx, {
+    referenceId: before.id,
+    label: before.returnNumber,
+    suggestion: 'Send what is left back on a new challan, or correct the stock with a stock adjustment.',
+  })
+  const why = `${before.returnNumber} cancelled: ${reason}`
+  // Its stickers come off first, so taking the goods out does not take another receipt's down instead.
+  await withdrawStickers(tx, { type: 'JOB_WORK_RETURN', id: before.id, ref: before.returnNumber }, why, user.id)
+  const rows = await tx.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: before.id }, orderBy: { createdAt: 'asc' } })
+  // What came into our store goes out first; then what it settled is back on the unit's floor.
+  for (const r of rows.filter((x) => Number(x.inQty) > 0)) {
+    await recordMovement(tx, {
+      brandId: r.brandId,
+      itemId: r.itemId,
+      warehouseId: r.warehouseId,
+      sizeId: r.sizeId,
+      grade: r.grade,
+      ownership: r.ownership,
+      ownerCustomerId: r.ownerCustomerId,
+      transactionType: 'PRODUCTION',
+      direction: 'OUT',
+      qty: Number(r.inQty),
+      referenceType: 'JOB_WORK_RETURN_CANCELLED',
+      referenceId: before.id,
+      notes: why,
+      earlierDate: 'move-up',
+    })
+  }
+  for (const r of rows.filter((x) => Number(x.outQty) > 0)) {
+    await recordMovement(tx, {
+      brandId: r.brandId,
+      itemId: r.itemId,
+      warehouseId: r.warehouseId,
+      sizeId: r.sizeId,
+      grade: r.grade,
+      ownership: r.ownership,
+      ownerCustomerId: r.ownerCustomerId,
+      transactionType: 'PRODUCTION',
+      direction: 'IN',
+      qty: Number(r.outQty),
+      unitRate: Number(r.unitRate ?? 0),
+      referenceType: 'JOB_WORK_RETURN_CANCELLED',
+      referenceId: before.id,
+      notes: why,
+      earlierDate: 'move-up',
+    })
+  }
+  const cancelled = await tx.jobWorkReturn.update({
+    where: { id: before.id },
+    data: { cancelledAt: new Date(), cancelledById: user.id, cancelReason: reason },
+  })
+  // Counted again without this receipt: the challan may be open again.
+  const after = await stillOut(tx, before.challanId)
+  const anyOut = after.some((o) => o.outstanding > 0)
+  const anyBack = after.some((o) => o.consumed > 0)
+  // Open again means no longer closed by hand: a challan that still says who closed
+  // it and why would print as written off while it waits for goods.
+  const reopened = anyOut && before.challan.closedAt != null
+  await tx.jobWorkChallan.update({
+    where: { id: before.challanId },
+    data: {
+      status: anyOut ? (anyBack ? 'PARTLY_BACK' : 'SENT') : 'CLOSED',
+      ...(reopened ? { closedAt: null, closedById: null, closeReason: null } : {}),
+    },
+  })
+  return { before, cancelled, reopened }
+}
+
 router.patch('/job-work/returns/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const { reason } = cancelJobWorkChallanSchema.parse(req.body ?? {})
+  const user = { id: req.user?.id ?? null, canApprove: userCan(req.user, MODULE, 'approve') }
   const result = await prisma.$transaction(
     async (tx) => {
-      await lockRow(tx, 'jobWorkReturn', req.params.id)
-      const before = await tx.jobWorkReturn.findUnique({
-        where: { id: req.params.id },
-        include: {
-          lines: true,
-          challan: {
-            select: { id: true, challanNumber: true, closedAt: true, closedBy: { select: { name: true } }, jobWorker: { select: { name: true } } },
-          },
-          debitNotes: { where: { status: { notIn: ['CANCELLED', 'REJECTED'] } }, select: { noteNumber: true } },
-        },
-      })
-      if (!before) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
-      if (before.cancelledAt) throw new AppError(`${before.returnNumber} is already cancelled.`, 400, 'ALREADY_CANCELLED')
-      const closedByHand = before.challan.closedAt
-      if (closedByHand && !userCan(req.user, MODULE, 'approve')) {
-        const day = closedByHand.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })
-        throw new AppError(
-          `${before.challan.challanNumber} was closed by hand on ${day}${before.challan.closedBy ? ` by ${before.challan.closedBy.name}` : ''}. ` +
-            `Cancelling ${before.returnNumber} would open it again, so it needs someone who may approve job work, as closing it did.`,
-          403,
-          'CLOSED_BY_HAND',
-        )
-      }
-      if (before.debitNotes.length) {
-        throw new AppError(
-          `${before.debitNotes.map((d) => d.noteNumber).join(', ')} charges ${before.challan.jobWorker.name} for damage on ${before.returnNumber}. Cancel the debit note first.`,
-          409,
-          'CHARGED',
-        )
-      }
-      // The challan's status is worked out again below: held while that happens.
-      await lockRow(tx, 'jobWorkChallan', before.challanId)
-      await assertStockUnused(tx, {
-        referenceId: before.id,
-        label: before.returnNumber,
-        suggestion: 'Send what is left back on a new challan, or correct the stock with a stock adjustment.',
-      })
-      const why = `${before.returnNumber} cancelled: ${reason}`
-      // Its stickers come off first, so taking the goods out does not take another receipt's down instead.
-      await withdrawStickers(tx, { type: 'JOB_WORK_RETURN', id: before.id, ref: before.returnNumber }, why, req.user?.id ?? null)
-      const rows = await tx.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: before.id }, orderBy: { createdAt: 'asc' } })
-      // What came into our store goes out first; then what it settled is back on the unit's floor.
-      for (const r of rows.filter((x) => Number(x.inQty) > 0)) {
-        await recordMovement(tx, {
-          brandId: r.brandId,
-          itemId: r.itemId,
-          warehouseId: r.warehouseId,
-          sizeId: r.sizeId,
-          grade: r.grade,
-          ownership: r.ownership,
-          ownerCustomerId: r.ownerCustomerId,
-          transactionType: 'PRODUCTION',
-          direction: 'OUT',
-          qty: Number(r.inQty),
-          referenceType: 'JOB_WORK_RETURN_CANCELLED',
-          referenceId: before.id,
-          notes: why,
-          earlierDate: 'move-up',
-        })
-      }
-      for (const r of rows.filter((x) => Number(x.outQty) > 0)) {
-        await recordMovement(tx, {
-          brandId: r.brandId,
-          itemId: r.itemId,
-          warehouseId: r.warehouseId,
-          sizeId: r.sizeId,
-          grade: r.grade,
-          ownership: r.ownership,
-          ownerCustomerId: r.ownerCustomerId,
-          transactionType: 'PRODUCTION',
-          direction: 'IN',
-          qty: Number(r.outQty),
-          unitRate: Number(r.unitRate ?? 0),
-          referenceType: 'JOB_WORK_RETURN_CANCELLED',
-          referenceId: before.id,
-          notes: why,
-          earlierDate: 'move-up',
-        })
-      }
-      const cancelled = await tx.jobWorkReturn.update({
-        where: { id: before.id },
-        data: { cancelledAt: new Date(), cancelledById: req.user?.id ?? null, cancelReason: reason },
-      })
-      // Counted again without this receipt: the challan may be open again.
-      const after = await stillOut(tx, before.challanId)
-      const anyOut = after.some((o) => o.outstanding > 0)
-      const anyBack = after.some((o) => o.consumed > 0)
-      // Open again means no longer closed by hand: a challan that still says who closed
-      // it and why would print as written off while it waits for goods.
-      const reopened = anyOut && before.challan.closedAt != null
-      await tx.jobWorkChallan.update({
-        where: { id: before.challanId },
-        data: {
-          status: anyOut ? (anyBack ? 'PARTLY_BACK' : 'SENT') : 'CLOSED',
-          ...(reopened ? { closedAt: null, closedById: null, closeReason: null } : {}),
-        },
-      })
-      return { before, cancelled, reopened }
+      // The receipts one Receive back made share a receive number and are cancelled together,
+      // in id order: all of them, or none when one cannot be.
+      const one = await tx.jobWorkReturn.findUnique({ where: { id: req.params.id }, select: { id: true, receiveNumber: true, cancelledAt: true, challanId: true } })
+      if (!one) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
+      const receipts =
+        one.receiveNumber && !one.cancelledAt
+          ? await tx.jobWorkReturn.findMany({ where: { receiveNumber: one.receiveNumber, cancelledAt: null }, orderBy: { id: 'asc' }, select: { id: true, challanId: true } })
+          : [one]
+      // Their challans and lines first, in id order, as every challan path does; then the receipts.
+      await lockChallans(tx, receipts.map((r) => r.challanId))
+      const together = receipts.map((r) => r.id)
+      const done = []
+      for (const id of together) done.push(await cancelJobWorkReturn(tx, id, reason, user))
+      return { receiveNumber: one.receiveNumber, done }
     },
     { timeout: 60_000 },
   )
-  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkReturn', entityId: result.cancelled.id, before: result.before, after: result.cancelled })
-  if (result.reopened) {
-    await writeAuditLog(req, {
-      module: MODULE,
-      action: 'UPDATE',
-      entityType: 'JobWorkChallan',
-      entityId: result.before.challan.id,
-      before: { closedAt: result.before.challan.closedAt, closedBy: result.before.challan.closedBy?.name ?? null },
-      after: { closedAt: null, reopenedBy: result.before.returnNumber, reason },
-    })
+  for (const r of result.done) {
+    await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkReturn', entityId: r.cancelled.id, before: r.before, after: { ...r.cancelled, cancelledWith: result.receiveNumber } })
+    if (r.reopened) {
+      await writeAuditLog(req, {
+        module: MODULE,
+        action: 'UPDATE',
+        entityType: 'JobWorkChallan',
+        entityId: r.before.challan.id,
+        before: { closedAt: r.before.challan.closedAt, closedBy: r.before.challan.closedBy?.name ?? null },
+        after: { closedAt: null, reopenedBy: r.before.returnNumber, reason },
+      })
+    }
   }
+  const first = result.done[0]
+  const challans = [...new Set(result.done.map((r) => r.before.challan.challanNumber))]
+  const reopened = result.done.filter((r) => r.reopened).map((r) => r.before.challan.challanNumber)
   res.json({
     success: true,
-    message: `${result.before.returnNumber} cancelled. What it brought in is out of the store again, and ${result.before.challan.challanNumber} shows it as still at ${result.before.challan.jobWorker.name}.${result.reopened ? ` ${result.before.challan.challanNumber} is no longer closed by hand.` : ''}`,
-    data: result.cancelled,
+    message:
+      (result.done.length > 1
+        ? `${result.receiveNumber} cancelled: ${result.done.map((r) => r.before.returnNumber).join(', ')}, saved together, are cancelled together. What they brought in is out of the store again, and ${challans.join(', ')} show it as still at ${first.before.challan.jobWorker.name}.`
+        : `${first.before.returnNumber} cancelled. What it brought in is out of the store again, and ${first.before.challan.challanNumber} shows it as still at ${first.before.challan.jobWorker.name}.`) +
+      (reopened.length ? ` ${reopened.join(', ')} ${reopened.length === 1 ? 'is' : 'are'} no longer closed by hand.` : ''),
+    data: { ...first.cancelled, together: result.done.map((r) => r.before.returnNumber) },
   })
 })
 
@@ -7143,7 +7253,8 @@ router.patch(
     const { reason } = cancelJobWorkChallanSchema.parse(req.body ?? {})
 
     const after = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challans WHERE id = ${req.params.id} FOR UPDATE`
+      // It, and any challan it was sent on from (their status is worked out again): one lock order.
+      await lockChallans(tx, [req.params.id, ...(await parentChallansOf(tx, req.params.id))])
       const before = await tx.jobWorkChallan.findUnique({
         where: { id: req.params.id },
         include: { lines: { include: { rolls: { where: { packageId: { not: null } } } } } },
@@ -7185,6 +7296,8 @@ router.patch(
         }
         const asRolls = line.rolls.length > 0 && rolls.length === line.rolls.length
         await transferStock(tx, {
+          // Rework left the hold (grade Q): cancelled, it is back in the hold, to inspect.
+          ...(before.purpose === 'REWORK' ? { toGrade: 'Q' } : {}),
           brandId: await jobWorkShare(tx, before.id, before.toWarehouseId, line),
           itemId: line.itemId,
           fromWarehouseId: before.toWarehouseId,
@@ -7264,7 +7377,7 @@ router.post('/job-work/:id/approve', requirePermission(MODULE, 'approve'), async
   const fifoReason = zod.object({ fifoReason: zod.string().trim().max(200).optional().nullable() }).parse(req.body ?? {}).fifoReason ?? null
   const after = await prisma.$transaction(
     async (tx) => {
-      await tx.$queryRaw`SELECT id FROM ld_erp.job_work_challans WHERE id = ${req.params.id} FOR UPDATE`
+      await lockChallans(tx, [req.params.id])
       const c = await tx.jobWorkChallan.findUnique({
         where: { id: req.params.id },
         select: {
@@ -7318,6 +7431,8 @@ router.post('/job-work/:id/close', requirePermission(MODULE, 'approve'), async (
   const { reason } = closeJobWorkChallanSchema.parse(req.body ?? {})
   const result = await prisma.$transaction(
     async (tx) => {
+      // Locked before what is still out is counted, as every challan path does.
+      await lockChallans(tx, [req.params.id])
       const c = await tx.jobWorkChallan.findUnique({
         where: { id: req.params.id },
         select: { id: true, challanNumber: true, status: true, fromWarehouseId: true },

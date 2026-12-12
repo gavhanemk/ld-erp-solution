@@ -395,6 +395,28 @@ export const PREFERENCES: PreferenceDefinition[] = [
     default: false,
     affects: 'Send out',
   },
+  {
+    key: 'jobWorkOverReceiptPct',
+    label: 'Better yield allowed %',
+    help: 'When a process makes something else (fabric into cut sets), how much more may come back than the yield allows for the input used. Within it, the receipt is taken and marked "better yield"; beyond it, it is refused.',
+    group: 'Job work',
+    type: 'number',
+    default: 2,
+    min: 0,
+    max: 50,
+    affects: 'Receive back',
+  },
+  {
+    key: 'jobWorkReworkRounds',
+    label: 'Rework rounds before reject or B-grade',
+    help: 'How many times the same pieces may go back to a job worker for rework. After that they are rejected or accepted as B-grade at inspection.',
+    group: 'Job work',
+    type: 'number',
+    default: 2,
+    min: 0,
+    max: 10,
+    affects: 'Inspection and Send back for rework',
+  },
 ]
 
 const byKey = new Map(PREFERENCES.map((p) => [p.key, p]))

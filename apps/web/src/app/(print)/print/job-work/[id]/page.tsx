@@ -70,6 +70,8 @@ interface Payload {
     eWayReason: string | null
     /** The job work order it went out on (docs/15, Phase 2). */
     order: { orderNumber: string; expectedBy: string | null; operation: { name: string } | null } | null
+    /** A rework challan: the first challan its goods went out on (docs/15 §9 E). */
+    reworkOf?: string | null
     notes: string | null
     cancelledAt: string | null
     cancelReason: string | null
@@ -281,7 +283,7 @@ export default function PrintJobWorkChallan() {
       barcode: <span style={CODE}>{r.barcode}</span>,
       lot: r.lotNo ?? <Dash />,
       design: r.designNo ?? <Dash />,
-      grade: r.grade === 'A' ? 'Fresh' : r.grade,
+      grade: r.grade === 'A' ? 'Fresh' : r.grade === 'Q' ? 'To inspect' : r.grade,
       bale: r.baleNo ?? <Dash />,
       qty: `${qty(r.qty)} ${r.uom}`.trim(),
       party: r.partyChallanNo ? `${r.partyChallanNo}${r.partyChallanDate ? ` · ${shortDate(r.partyChallanDate)}` : ''}` : <Dash />,
@@ -342,7 +344,7 @@ export default function PrintJobWorkChallan() {
     <StoreSheet
       company={company}
       title={template.title}
-      subtitle="Job Work — Material Sent for Processing"
+      subtitle={challan.reworkOf ? `Job Work — Rework of ${challan.reworkOf}` : 'Job Work — Material Sent for Processing'}
       number={challan.challanNumber}
       copyLabel={copy}
       dateLabel="Challan date"
@@ -377,6 +379,7 @@ export default function PrintJobWorkChallan() {
         meta: [
           ['Challan No', challan.challanNumber, true],
           ['Challan Date', shortDate(challan.challanDate), true],
+          ...(challan.reworkOf ? ([['Rework of', challan.reworkOf, true]] as Array<[string, string, boolean]>) : []),
           ['Job work order', challan.order?.orderNumber ?? null, true],
           ['For order', order || null, true],
           ['Process', challan.order?.operation?.name ?? challan.process],

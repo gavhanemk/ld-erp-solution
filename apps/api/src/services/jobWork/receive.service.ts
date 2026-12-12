@@ -1,0 +1,396 @@
+import type { Prisma } from '@prisma/client'
+import { z } from 'zod'
+import { AppError } from '../../middleware/errorHandler'
+import { nextDocumentNumber } from '../../lib/docNumber'
+import { getNumericPreference } from '../../lib/preferences'
+import { createJobWorkReturn, stillOut } from '../../routes/inventory.routes'
+import { lockChallans } from './locks'
+import { placesOfItems } from '../unitQuantity.service'
+import { lossAgainstNorm, settleFigures, splitByWeight, spreadOverChallans } from './figures'
+import { kindOf, namedReasons } from './lossReasons'
+
+/**
+ * Receive back, by job worker (docs/15 Phase 3, R20–R26).
+ *
+ * One receipt for one job worker: each line is an order line of theirs, with
+ * what was counted, what their challan says, and — as the process needs — the
+ * input back unworked, the process loss and the pieces spoiled and not
+ * returned. The line is worked out (figures.ts), refused when it does not add
+ * up or settles more than is out, and spread over the challans it went out on,
+ * oldest first unless one is picked. It is saved as one receipt per challan
+ * (each with its own JWR number and the same "their challan"), so every
+ * receipt still settles one challan, as reports and ITC-04 read them. The
+ * receipts of one Receive back share a receive number (JWB): one print, one
+ * look-up, cancelled together. What comes back on an order that is inspected
+ * waits as grade Q, "To inspect".
+ */
+
+type Tx = Prisma.TransactionClient
+
+const round3 = (n: number) => Math.round(n * 1000) / 1000
+const qty = z.number({ invalid_type_error: 'Quantity has to be a number' }).min(0, 'A quantity cannot be below nothing').max(9_999_999, 'That quantity looks like a typo')
+
+export const receiveBackSchema = z
+  .object({
+    jobWorkerId: z.string().min(1, 'Pick the job worker'),
+    returnDate: z.coerce.date().optional(),
+    theirChallanNo: z.string().trim().max(50).optional().nullable(),
+    theirChallanDate: z.coerce.date().optional().nullable(),
+    /** An unregistered unit with no paper: why there is no challan (R21). */
+    noDocumentReason: z.string().trim().max(300).optional().nullable(),
+    vehicleNo: z.string().max(20).optional().nullable(),
+    lrNumber: z.string().max(50).optional().nullable(),
+    eWayBillNo: z.string().trim().max(20).optional().nullable(),
+    notes: z.string().trim().max(1000).optional().nullable(),
+    requestId: z.string().optional(),
+    lines: z
+      .array(
+        z.object({
+          orderLineId: z.string().min(1, 'Every line names the order line it came back on'),
+          /** Settle this challan line rather than the oldest (R20). */
+          challanLineId: z.string().min(1).optional().nullable(),
+          /** Left out: the input (same item) or the order's output (converting). */
+          cameBackItemId: z.string().min(1).optional().nullable(),
+          receivedQty: qty,
+          theirQty: qty.optional().nullable(),
+          unworkedQty: qty.optional(),
+          processLossQty: qty.optional(),
+          damagedNotReturnedQty: qty.optional(),
+          /** Why damaged there and not returned: a reason from Masters → Loss Reasons; who pays comes with it. */
+          damagedReasonId: z.string().min(1).optional().nullable(),
+          /** Input used, typed instead of worked out from the yield — with a reason. */
+          actualUseQty: z.number().positive('Input used is more than nothing').max(9_999_999).optional().nullable(),
+          actualUseReason: z.string().trim().max(300).optional().nullable(),
+          warehouseId: z.string().min(1, 'Pick the store it comes into'),
+        }),
+      )
+      .min(1, 'Add what came back')
+      .max(50),
+  })
+  .superRefine((d, ctx) => {
+    if (!d.theirChallanNo?.trim() && (d.noDocumentReason?.trim().length ?? 0) < 5) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['theirChallanNo'], message: "Type their challan number — or, for an unregistered unit with no paper, say why there is none." })
+    }
+    d.lines.forEach((l, i) => {
+      if (l.actualUseQty != null && (l.actualUseReason?.trim().length ?? 0) < 5) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines', i, 'actualUseReason'], message: 'Say why the input used differs from the yield — one line is enough.' })
+      }
+      if (![l.receivedQty, l.unworkedQty ?? 0, l.processLossQty ?? 0, l.damagedNotReturnedQty ?? 0].some((n) => n > 0)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines', i, 'receivedQty'], message: 'Nothing on this line: type what came back.' })
+      }
+    })
+  })
+
+const item = { select: { id: true, code: true, name: true, color: true, uom: { select: { symbol: true } }, category: { select: { name: true, parent: { select: { name: true } } } } } } as const
+
+/**
+ * What is still out with a job worker, by order line — for Receive back: the
+ * order, the process, how it comes back, the challan lines it is out on
+ * (oldest first) and what each still holds.
+ */
+export async function pendingFor(db: Tx, jobWorkerId: string) {
+  const lines = await db.jobWorkChallanLine.findMany({
+    where: { orderLineId: { not: null }, challan: { jobWorkerId, status: { in: ['SENT', 'PARTLY_BACK'] } } },
+    select: {
+      id: true,
+      challanId: true,
+      reworkRound: true,
+      challan: { select: { challanNumber: true, challanDate: true, purpose: true, expectedBackOn: true } },
+      orderLine: {
+        select: {
+          id: true,
+          yieldPerInput: true,
+          inputItem: item,
+          outputItem: item,
+          ownership: true,
+          ownerCustomer: { select: { name: true } },
+          order: { select: { id: true, orderNumber: true, mode: true, inspectionRequired: true, lossNormPct: true, operation: { select: { name: true } } } },
+        },
+      },
+    },
+  })
+  const out = new Map<string, number>()
+  for (const id of [...new Set(lines.map((l) => l.challanId))]) for (const o of await stillOut(db, id)) out.set(o.line.id, o.outstanding)
+  const byLine = new Map<string, { orderLine: NonNullable<(typeof lines)[number]['orderLine']>; challanLines: Array<{ id: string; challanNumber: string; challanDate: Date; purpose: string; reworkRound: number; out: number }> }>()
+  for (const l of lines) {
+    const left = out.get(l.id) ?? 0
+    if (left <= 0.0005 || !l.orderLine) continue
+    const g = byLine.get(l.orderLine.id) ?? { orderLine: l.orderLine, challanLines: [] }
+    g.challanLines.push({ id: l.id, challanNumber: l.challan.challanNumber, challanDate: l.challan.challanDate, purpose: l.challan.purpose, reworkRound: l.reworkRound, out: left })
+    byLine.set(l.orderLine.id, g)
+  }
+  return [...byLine.values()].map(({ orderLine: ol, challanLines }) => {
+    challanLines.sort((a, b) => a.challanDate.getTime() - b.challanDate.getTime() || a.challanNumber.localeCompare(b.challanNumber))
+    const pending = round3(challanLines.reduce((t, c) => t + c.out, 0))
+    const y = Number(ol.yieldPerInput)
+    return {
+      orderLineId: ol.id,
+      order: { id: ol.order.id, orderNumber: ol.order.orderNumber, process: ol.order.operation?.name ?? null, mode: ol.order.mode, inspectionRequired: ol.order.inspectionRequired, lossNormPct: Number(ol.order.lossNormPct) },
+      inputItem: { id: ol.inputItem.id, code: ol.inputItem.code, name: ol.inputItem.name, color: ol.inputItem.color, uom: ol.inputItem.uom },
+      outputItem: { id: ol.outputItem.id, code: ol.outputItem.code, name: ol.outputItem.name, color: ol.outputItem.color, uom: ol.outputItem.uom },
+      /** What comes back is fabric or pieces: which loss reasons apply to damage on it. */
+      kind: kindOf(ol.order.mode === 'CONVERTS' ? ol.outputItem : ol.inputItem),
+      whose: ol.ownership === 'CUSTOMER_OWNED' ? `${ol.ownerCustomer?.name ?? 'Customer'}'s` : 'Ours',
+      yieldPerInput: y,
+      /** Still out, in what went out. */
+      pending,
+      /** What that makes, at the order's yield. */
+      expectedBack: round3(ol.order.mode === 'CONVERTS' ? pending * y : pending),
+      challanLines,
+    }
+  })
+}
+
+/** Receive back: one or more receipts, one per challan settled. */
+export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema>, userId: string | null) {
+  const worker = await tx.supplier.findUnique({ where: { id: data.jobWorkerId }, select: { id: true, name: true } })
+  if (!worker) throw new AppError('That job worker does not exist', 404, 'NOT_FOUND')
+  const overPct = await getNumericPreference('jobWorkOverReceiptPct', 2)
+
+  // Each line's order line, and the challan lines it is out on.
+  const read = []
+  for (const l of data.lines) {
+    const ol = await tx.jobWorkOrderLine.findUnique({
+      where: { id: l.orderLineId },
+      select: {
+        id: true,
+        yieldPerInput: true,
+        inputItemId: true,
+        outputItemId: true,
+        inputItem: { select: { name: true, category: { select: { name: true, parent: { select: { name: true } } } } } },
+        outputItem: { select: { name: true, category: { select: { name: true, parent: { select: { name: true } } } } } },
+        order: { select: { id: true, orderNumber: true, vendorId: true, source: true, status: true, mode: true, lossNormPct: true, vendor: { select: { name: true } } } },
+      },
+    })
+    if (!ol) throw new AppError('That order line does not exist', 404, 'NOT_FOUND')
+    // A receipt settles the orders of the job worker it came from (E5).
+    if (ol.order.vendorId !== data.jobWorkerId) {
+      throw new AppError(`${ol.order.orderNumber} is ${ol.order.vendor.name}'s order. A receipt settles only the orders of the job worker it came from (${worker.name}).`, 400, 'WRONG_JOB_WORKER')
+    }
+    if (ol.order.source !== 'STORE') throw new AppError(`${ol.order.orderNumber} is the Production Floor's: take it back on the floor.`, 409, 'NOT_STORE_ORDER')
+    if (!['RELEASED', 'IN_PROGRESS', 'OPEN'].includes(ol.order.status)) throw new AppError(`${ol.order.orderNumber} is ${ol.order.status.toLowerCase().replace('_', ' ')}.`, 409, 'ORDER_NOT_OPEN')
+    const challanLines = await tx.jobWorkChallanLine.findMany({
+      where: { orderLineId: ol.id, challan: { status: { in: ['SENT', 'PARTLY_BACK'] } }, ...(l.challanLineId ? { id: l.challanLineId } : {}) },
+      orderBy: [{ challan: { challanDate: 'asc' } }, { challan: { challanNumber: 'asc' } }],
+      select: { id: true, challanId: true },
+    })
+    if (l.challanLineId && !challanLines.length) throw new AppError(`That challan line is not out on ${ol.order.orderNumber}.`, 400, 'NOT_ON_ORDER')
+    read.push({ l, ol, challanLines })
+  }
+  // One receipt at a time against what is out (E27): every challan this receipt may settle, then
+  // their lines, each in id order (one lock order for every challan path), so two receipts — or a
+  // receipt and a cancel — on the same challans queue rather than deadlock, and each counts what
+  // is still out after the other.
+  await lockChallans(tx, read.flatMap((r) => r.challanLines.map((c) => c.challanId)))
+  const out = new Map<string, number>()
+  for (const id of [...new Set(read.flatMap((r) => r.challanLines.map((c) => c.challanId)))]) for (const o of await stillOut(tx, id)) out.set(o.line.id, o.outstanding)
+
+  const challanOf = new Map(read.flatMap((r) => r.challanLines.map((c) => [c.id, c.challanId] as const)))
+  // The places each input is counted in: the loss allowance is rounded down to them (whole pieces).
+  const places = await placesOfItems(tx, [...new Set(read.map((r) => r.ol.inputItemId))])
+  // Damaged there and not returned says why, and so who pays (Loss Reasons), as at inspection.
+  const { reasons, check: reasonFor } = await namedReasons(tx, read.map((r) => ((r.l.damagedNotReturnedQty ?? 0) > 0 ? r.l.damagedReasonId : null)))
+  const taken = new Map<string, number>()
+  const byChallan = new Map<string, Array<Parameters<typeof createJobWorkReturn>[1]['lines'][number]>>()
+  const flags: string[] = []
+  for (const { l, ol, challanLines } of read) {
+    const name = ol.order.mode === 'CONVERTS' ? ol.outputItem.name : ol.inputItem.name
+    const rooms = challanLines.map((c) => ({ id: c.id, out: round3((out.get(c.id) ?? 0) - (taken.get(c.id) ?? 0)) })).filter((r) => r.out > 0.0005)
+    const pending = round3(rooms.reduce((t, r) => t + r.out, 0))
+    if (pending <= 0) throw new AppError(`Nothing of ${ol.inputItem.name} is still out on ${ol.order.orderNumber}${l.challanLineId ? ' on that challan' : ''}.`, 400, 'NOTHING_OUT')
+    // What came back: the same item, or what the order makes from it (E4).
+    const cameBack = ol.order.mode === 'CONVERTS' ? ol.outputItemId : ol.inputItemId
+    if (l.cameBackItemId && l.cameBackItemId !== cameBack) {
+      throw new AppError(
+        ol.order.mode === 'CONVERTS'
+          ? `${ol.order.orderNumber} makes ${ol.outputItem.name}; only that comes back on this line.`
+          : `${ol.inputItem.name} went out on ${ol.order.orderNumber}, so only it comes back on this line — not another item or size. Take what was sent as short, and hold the other for a decision.`,
+        400,
+        'ITEM_DIFFERS',
+      )
+    }
+    const received = l.receivedQty
+    const unworked = l.unworkedQty ?? 0
+    const processLoss = l.processLossQty ?? 0
+    const damagedNotReturned = l.damagedNotReturnedQty ?? 0
+    const damageReason =
+      damagedNotReturned > 0
+        ? l.damagedReasonId
+          ? reasonFor(l.damagedReasonId, `${name} on ${ol.order.orderNumber}`, kindOf(ol.order.mode === 'CONVERTS' ? ol.outputItem : ol.inputItem), 'damage')
+          : (() => {
+              throw new AppError(`${name} on ${ol.order.orderNumber}: say why ${damagedNotReturned} were damaged and not returned — pick a loss reason.`, 400, 'DAMAGE_REASON')
+            })()
+        : null
+    const f = settleFigures({ mode: ol.order.mode, yieldPerInput: Number(ol.yieldPerInput), pending, received, unworked, processLoss, damagedNotReturned, actualUse: l.actualUseQty ?? null, overReceiptPct: overPct })
+    if (f.problem) throw new AppError(`${name} on ${ol.order.orderNumber}: ${f.problem.message}`, 400, f.problem.code)
+    if (f.betterYield) flags.push(`Better yield on ${name} (${ol.order.orderNumber})`)
+    // Their challan against what was counted: the difference stays against the job worker (R23, E2).
+    if (l.theirQty != null && Math.abs(l.theirQty - received) > 0.0005) {
+      flags.push(`${l.theirQty > received ? 'Short' : 'Excess'} in transit: their challan says ${round3(l.theirQty)} ${name}, ${round3(received)} counted`)
+    }
+    // Loss above the order's allowance, in what went out: marked "excess loss" for the bill (Phase 4).
+    const inPlaces = places.get(ol.inputItemId)?.places ?? 3
+    const loss = lossAgainstNorm({ processLoss, processed: f.inputUsed + processLoss + f.damagedInput, normPct: Number(ol.order.lossNormPct), places: inPlaces })
+    if (loss.excess > 0) {
+      flags.push(`Excess loss on ${ol.inputItem.name} (${ol.order.orderNumber}): ${loss.excess} above the ${Number(ol.order.lossNormPct)}% allowed (${loss.allowed}), marked for the job worker's bill`)
+    }
+    const whole = Number.isInteger(received) && Number.isInteger(damagedNotReturned)
+    const parts = spreadOverChallans(rooms, { inputUsed: f.inputUsed, unworked, processLoss, damagedInput: f.damagedInput, received, damagedNotReturned }, whole)
+    const excessOf = splitByWeight(loss.excess, parts.map((p) => p.processLoss), inPlaces === 0)
+    parts.forEach((p, k) => {
+      taken.set(p.id, round3((taken.get(p.id) ?? 0) + p.settled))
+      const challanId = challanOf.get(p.id)!
+      const lines = byChallan.get(challanId) ?? []
+      lines.push({
+        challanLineId: p.id,
+        orderLineId: ol.id,
+        consumedQty: p.settled,
+        itemId: cameBack,
+        receivedQty: p.received,
+        wastedQty: p.processLoss,
+        excessLossQty: excessOf[k],
+        damagedQty: p.damagedNotReturned,
+        damagedReasonId: p.damagedNotReturned > 0 && damageReason ? damageReason.id : null,
+        damagedPaidBy: p.damagedNotReturned > 0 && damageReason ? damageReason.paidBy : null,
+        rejectedQty: 0,
+        unworkedQty: p.unworked,
+        // Their count on the first part carries the whole difference; the others match.
+        theirQty: l.theirQty == null ? null : k === 0 ? round3(l.theirQty - (received - p.received)) : p.received,
+        actualUseReason: l.actualUseReason ?? null,
+        warehouseId: l.warehouseId,
+        notes: null,
+      })
+      byChallan.set(challanId, lines)
+    })
+  }
+
+  const receipts = []
+  for (const [challanId, lines] of byChallan) {
+    const r = await createJobWorkReturn(
+      tx,
+      {
+        challanId,
+        returnDate: data.returnDate,
+        vehicleNo: data.vehicleNo ?? null,
+        lrNumber: data.lrNumber ?? null,
+        theirChallanNo: data.theirChallanNo?.trim() || null,
+        theirChallanDate: data.theirChallanDate ?? null,
+        eWayBillNo: data.eWayBillNo ?? null,
+        noDocumentReason: data.noDocumentReason ?? null,
+        notes: [data.notes, ...flags].filter(Boolean).join(' · ') || null,
+        lines,
+      },
+      userId,
+    )
+    receipts.push({ id: r.returnId, returnNumber: r.returnNumber, challanNumber: r.challan.challanNumber, challanStatus: r.challan.status })
+  }
+  // One receive number for all of them, in the series of the year it is dated.
+  const receiveNumber = await nextDocumentNumber(tx, 'JWB', data.returnDate ?? new Date())
+  await tx.jobWorkReturn.updateMany({ where: { id: { in: receipts.map((r) => r.id) } }, data: { receiveNumber } })
+  const toInspect = await tx.jobWorkReturnLine.count({ where: { returnId: { in: receipts.map((r) => r.id) }, inspectionStatus: 'TO_INSPECT' } })
+  // What the excess loss was worth, all of it this job worker's to pay (Phase 4).
+  const excessValue = Number((await tx.jobWorkReturnLine.aggregate({ where: { returnId: { in: receipts.map((r) => r.id) } }, _sum: { excessLossValue: true } }))._sum.excessLossValue ?? 0)
+  if (excessValue > 0) flags.push(`Excess loss worth ₹${excessValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, for ${worker.name}'s bill`)
+  return { jobWorker: worker.name, receiveNumber, receipts, flags, toInspect, excessValue }
+}
+
+/**
+ * One Receive back, by its receive number or the number of any receipt it made
+ * (one look-up): who it came from, their paper, and every receipt with its
+ * challan and lines — what the print and the look-up show. A receipt from
+ * before receive numbers stands alone.
+ */
+export async function receiveOf(db: Tx, number: string) {
+  const n = number.trim().toUpperCase()
+  const one = await db.jobWorkReturn.findFirst({ where: { OR: [{ receiveNumber: n }, { returnNumber: n }] }, select: { id: true, receiveNumber: true } })
+  if (!one) throw new AppError(`No receive or receipt is numbered ${number.trim()}.`, 404, 'NOT_FOUND')
+  const receipts = await db.jobWorkReturn.findMany({
+    where: one.receiveNumber ? { receiveNumber: one.receiveNumber } : { id: one.id },
+    orderBy: { returnNumber: 'asc' },
+    select: {
+      id: true,
+      returnNumber: true,
+      receiveNumber: true,
+      returnDate: true,
+      theirChallanNo: true,
+      theirChallanDate: true,
+      noDocumentReason: true,
+      vehicleNo: true,
+      lrNumber: true,
+      eWayBillNo: true,
+      notes: true,
+      cancelledAt: true,
+      cancelReason: true,
+      receivedBy: { select: { name: true } },
+      jobWorker: { select: { id: true, name: true, gstin: true, phone: true, address: true, city: true, state: true, stateCode: true, pincode: true } },
+      challan: {
+        select: {
+          id: true,
+          challanNumber: true,
+          challanDate: true,
+          purpose: true,
+          jobWorker: { select: { id: true, name: true, gstin: true, phone: true, address: true, city: true, state: true, stateCode: true, pincode: true } },
+          order: { select: { id: true, orderNumber: true, operation: { select: { name: true } } } },
+        },
+      },
+      lines: {
+        orderBy: { id: 'asc' },
+        select: {
+          id: true,
+          receivedQty: true,
+          theirQty: true,
+          consumedQty: true,
+          unworkedQty: true,
+          wastedQty: true,
+          excessLossQty: true,
+          excessLossValue: true,
+          damagedQty: true,
+          damagedPaidBy: true,
+          damagedReason: { select: { name: true } },
+          inspectionStatus: true,
+          item: { select: { code: true, name: true, hsnCode: true, uom: { select: { symbol: true } } } },
+          warehouse: { select: { name: true } },
+        },
+      },
+    },
+  })
+  const head = receipts[0]
+  return {
+    receiveNumber: head.receiveNumber,
+    returnDate: head.returnDate,
+    // An older receipt has no job worker of its own: its challan's.
+    jobWorker: head.jobWorker ?? head.challan.jobWorker,
+    theirChallanNo: head.theirChallanNo,
+    theirChallanDate: head.theirChallanDate,
+    noDocumentReason: head.noDocumentReason,
+    vehicleNo: head.vehicleNo,
+    lrNumber: head.lrNumber,
+    eWayBillNo: head.eWayBillNo,
+    receivedBy: head.receivedBy?.name ?? null,
+    cancelled: receipts.every((r) => r.cancelledAt),
+    receipts: receipts.map((r) => ({
+      id: r.id,
+      returnNumber: r.returnNumber,
+      notes: r.notes,
+      cancelledAt: r.cancelledAt,
+      cancelReason: r.cancelReason,
+      challan: { id: r.challan.id, challanNumber: r.challan.challanNumber, challanDate: r.challan.challanDate, purpose: r.challan.purpose, order: r.challan.order },
+      lines: r.lines.map((l) => ({
+        id: l.id,
+        item: l.item,
+        store: l.warehouse.name,
+        received: Number(l.receivedQty),
+        theirs: l.theirQty == null ? null : Number(l.theirQty),
+        settled: Number(l.consumedQty),
+        unworked: Number(l.unworkedQty),
+        processLoss: Number(l.wastedQty),
+        excessLoss: Number(l.excessLossQty),
+        excessLossValue: Number(l.excessLossValue),
+        damaged: Number(l.damagedQty),
+        damagedReason: l.damagedReason?.name ?? null,
+        damagedPaidBy: l.damagedPaidBy,
+        inspectionStatus: l.inspectionStatus,
+      })),
+    })),
+  }
+}

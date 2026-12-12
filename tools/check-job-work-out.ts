@@ -31,6 +31,11 @@ import type { Prisma } from '@prisma/client'
 import { prisma } from '../packages/database/src/index'
 import { eWayRule } from '../apps/api/src/services/jobWork/eway'
 import { assertStoresOffer, offeredSql, storeOffers } from '../apps/api/src/services/availability.service'
+import { lossAgainstNorm, settleFigures, spreadOverChallans } from '../apps/api/src/services/jobWork/figures'
+import { recordMovement } from '../apps/api/src/services/stock.service'
+import { inventoryValue } from '../apps/api/src/services/accounts/finalAccounts.service'
+import { itc04Received } from '../apps/api/src/reports/definitions/itc04-received'
+import { jobWorkPending } from '../apps/api/src/reports/definitions/job-work-pending'
 // @ts-expect-error a plain .mjs shared with check-job-work.mjs; tsx runs it as is
 import { makeJobWorkMo } from './zztest-job-work-mo.mjs'
 
@@ -49,6 +54,8 @@ type Res = { status: number; body: any }
 const okay = (r: Res) => r.status >= 200 && r.status < 300
 const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : null)
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const round3 = (n: number) => Math.round(n * 1000) / 1000
+const round2 = (n: number) => Math.round(n * 100) / 100
 
 async function login(email: string, password: string): Promise<string | null> {
   const r = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) })
@@ -317,6 +324,7 @@ async function main() {
 
   await phaseOne({ call, approverCall, clerkCall, A, B, fabric, firstChallan: c1.body.data.challanNumber as string })
   await phaseTwo({ call, approverCall, clerkCall, A, B, fabric })
+  await phaseThree({ call, approverCall, A, B, fabric })
 }
 
 type Call = ReturnType<typeof caller>
@@ -936,12 +944,553 @@ async function phaseTwo(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
   check('the challan print carries its order, process, due back and the e-way bill line', printed?.order?.orderNumber === qRow.order?.orderNumber && printed?.order?.operation?.name === 'ZZTEST Embroidery' && typeof printed?.eWayReason === 'string', printed && { order: printed.order, eWay: printed.eWayReason })
 }
 
+/**
+ * Phase 3: receive back, inspection and rework (docs/15 §10). S1 (same item,
+ * inspected, rework) and S3 (converting, value per set) up to inspection;
+ * E1–E7, E23, E25–E27; D11 on both receive routes; grade Q ("To inspect")
+ * refused or left out on every way stock can leave.
+ */
+async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Unit; fabric: { itemId: string; warehouseId: string } }) {
+  const { call, approverCall, A, B, fabric } = ctx
+  const ORD = '/inventory/job-work/orders'
+  const JW = '/inventory/job-work'
+  const RCV = '/inventory/job-work/receipts'
+  const store = fabric.warehouseId
+  const rid = () => `zz-p3-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  const setPref = (body: Record<string, unknown>) => call('PATCH', '/settings/preferences', body)
+  const bal = async (itemId: string, warehouseId: string, grade: string) =>
+    Number(
+      (
+        await prisma.$queryRaw<{ qty: number }[]>`
+          select coalesce(sum("inQty" - "outQty"), 0)::float qty from ld_erp.stock_ledger
+          where "itemId" = ${itemId} and "warehouseId" = ${warehouseId} and ownership = 'OWNED' and grade = ${grade} and "sizeId" is null`
+      )[0].qty,
+    )
+
+  // ── Setup: a panel item at ₹38 and a cutting fabric at ₹180, each counted up by an approved adjustment ──
+  const rawCat = await prisma.itemCategory.findFirst({ where: { isActive: true, itemGroup: 'RAW_MATERIALS', parentId: { not: null }, name: { not: { contains: 'Fabric' } } }, select: { id: true } })
+  const fabricCat = await prisma.itemCategory.findFirst({ where: { isActive: true, name: { contains: 'Fabric' }, parentId: { not: null } }, select: { id: true } })
+  const pcs = await prisma.uOM.findFirstOrThrow({ where: { symbol: { in: ['pcs', 'PCS', 'Pcs'] } }, select: { id: true } })
+  const mtr = await prisma.uOM.findFirstOrThrow({ where: { symbol: { in: ['mtr', 'MTR', 'm'] } }, select: { id: true } })
+  const itemNamed = async (name: string, categoryId: string, uomId: string) => {
+    const had = await prisma.item.findFirst({ where: { name }, select: { id: true } })
+    if (had) return had.id
+    const made = await call('POST', '/masters/items', { name, categoryId, uomId })
+    if (!okay(made)) throw new Error(`Could not make ${name}: ${made.status} ${made.body?.message}`)
+    return made.body.data.id as string
+  }
+  if (!rawCat || !fabricCat) throw new Error('A raw-material and a fabric sub-category are needed')
+  const panel = await itemNamed('ZZTEST Front Panel', rawCat.id, pcs.id)
+  const cloth = await itemNamed('ZZTEST Cutting Fabric', fabricCat.id, mtr.id)
+  const cutSet = await itemNamed('ZZTEST Cut Set', rawCat.id, pcs.id)
+  // The loss check's own item: a loss puts the value of what was lost on what came back (R25),
+  // which would move the front panel's average rate that S1 sends at.
+  const washPanel = await itemNamed('ZZTEST Wash Panel', rawCat.id, pcs.id)
+  const countUp = async (itemId: string, need: number, rate: number) => {
+    const have = await bal(itemId, store, 'A')
+    if (have >= need) return
+    const c = await call('POST', '/inventory/adjustments', { warehouseId: store, reason: 'ZZTEST stock for the Phase 3 checks', lines: [{ itemId, countedQty: have + need, unitRate: rate }] })
+    if (c.body?.data?.id) await approverCall('POST', `/inventory/adjustments/${c.body.data.id}/approve`, {})
+  }
+  await countUp(panel, 700, 38)
+  await countUp(cloth, 1100, 180)
+  // The check's own loss reasons (Masters → Loss Reasons, shared with sticker tracking): made on the
+  // demo by name, switched off again when the run ends. One fabric-only and one switched off, to be refused.
+  const reasonNamed = (name: string, paidBy: 'SUPPLIER' | 'CONTRACTOR' | 'VENDOR' | 'US', appliesTo: 'FABRIC' | 'PIECES' | 'BOTH', isActive = true) =>
+    prisma.lossReason.upsert({ where: { name }, create: { name, paidBy, appliesTo, isActive, sortOrder: 900 }, update: { paidBy, appliesTo, isActive } })
+  const workmanship = await reasonNamed('ZZTEST JW Workmanship', 'VENDOR', 'PIECES')
+  const unitDamage = await reasonNamed('ZZTEST JW Unit damage', 'VENDOR', 'BOTH')
+  const fabricOnly = await reasonNamed('ZZTEST JW Weaving flaw', 'SUPPLIER', 'FABRIC')
+  const switchedOff = await reasonNamed('ZZTEST JW Old reason', 'US', 'BOTH', false)
+  await countUp(washPanel, 100, 38)
+  const emb = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWEMB' } })
+  const cut = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWCUT' } })
+  const wash = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWWSH' } })
+  // The embroidery checklist, as the process master holds it.
+  await call('PATCH', `/masters/operations/${emb.id}`, { inspectionRequired: true, inspectionChecks: ['Position', 'Colour'] })
+  const order = async (body: Record<string, unknown>) => {
+    const r = await call('POST', ORD, { jobWorkerId: A.supplier.id, release: true, ...body })
+    if (!okay(r)) throw new Error(`Could not make the order: ${r.status} ${r.body?.message}`)
+    return r.body.data as { id: string; orderNumber: string; lines: Array<{ id: string }> }
+  }
+  const send = async (orderId: string, itemId: string, qty: number) => {
+    const r = await call('POST', JW, { jobWorkerId: A.supplier.id, orderId, fromWarehouseId: store, lines: [{ itemId, qty }] })
+    if (!okay(r)) throw new Error(`Could not send: ${r.status} ${r.body?.message}`)
+    return r.body.data as { id: string; challanNumber: string; lines: Array<{ id: string }> }
+  }
+  const receive = (lines: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) =>
+    call('POST', RCV, { jobWorkerId: A.supplier.id, theirChallanNo: `ZZ-${Date.now().toString().slice(-6)}`, requestId: rid(), lines, ...extra })
+  const pendingOf = async (orderLineId: string) => ((await call('GET', `${RCV}/pending?jobWorkerId=${A.supplier.id}`)).body?.data ?? []).find((x: any) => x.orderLineId === orderLineId)
+
+  // ── Pure: the settle arithmetic (R22, R23) ──
+  console.log('\nPhase 3 — receiving in figures (R22, R23)')
+  const s3 = settleFigures({ mode: 'CONVERTS', yieldPerInput: 0.625, pending: 1000, received: 610, unworked: 18, processLoss: 6, damagedNotReturned: 0, overReceiptPct: 2 })
+  check('S3: 610 sets at 1.6 m a set use 976 m; + 18 unworked + 6 loss settle exactly 1,000', s3.problem === null && s3.inputUsed === 976 && s3.settled === 1000, s3)
+  const within = settleFigures({ mode: 'CONVERTS', yieldPerInput: 0.625, pending: 1000, received: 615, unworked: 18, processLoss: 6, damagedNotReturned: 0, overReceiptPct: 2 })
+  check('E3: 5 more sets than the yield allows, within 2%: taken, marked better yield', within.problem === null && within.betterYield && within.settled === 1000, within)
+  const beyond = settleFigures({ mode: 'CONVERTS', yieldPerInput: 0.625, pending: 1000, received: 640, unworked: 18, processLoss: 6, damagedNotReturned: 0, overReceiptPct: 2 })
+  check('E3: 30 more, beyond 2%: refused, with the figures', beyond.problem?.code === 'OVER_YIELD' && /610/.test(beyond.problem.message), beyond.problem)
+  const same = settleFigures({ mode: 'SAME_ITEM', yieldPerInput: 1, pending: 600, received: 590, unworked: 0, processLoss: 10, damagedNotReturned: 0, overReceiptPct: 2 })
+  check('same item: 590 received + 10 loss settle 600', same.problem === null && same.settled === 600, same)
+  const parts = spreadOverChallans([{ id: 'c1', out: 5 }, { id: 'c2', out: 5 }], { inputUsed: 7, unworked: 0, processLoss: 0, damagedInput: 0, received: 7, damagedNotReturned: 0 }, true)
+  check('E1: 7 back on two challans of 5 settle the oldest first: 5, then 2', parts.length === 2 && parts[0].settled === 5 && parts[1].settled === 2 && parts[1].received === 2, parts)
+  const s3Loss = lossAgainstNorm({ processLoss: 6, processed: 982, normPct: 1, places: 3 })
+  check('loss allowed: S3 lost 6 m of 982 m worked, 1% allows 9.82 m — all within, no excess', s3Loss.allowed === 9.82 && s3Loss.excess === 0 && s3Loss.within === 6, s3Loss)
+  const pcsLoss = lossAgainstNorm({ processLoss: 5, processed: 100, normPct: 1, places: 0 })
+  check('5 pieces lost of 100 worked, 1% allows 1: 4 pieces are excess loss', pcsLoss.allowed === 1 && pcsLoss.excess === 4 && pcsLoss.within === 1, pcsLoss)
+  const roundDown = lossAgainstNorm({ processLoss: 2, processed: 150, normPct: 1, places: 0 })
+  check('…in whole pieces: 1% of 150 allows 1 piece, not 1.5', roundDown.allowed === 1 && roundDown.excess === 1, roundDown)
+
+  // ── S1: embroidery, same item, inspected ──
+  console.log('\nS1 — embroidery on front panels, inspected (receive, inspect, rework)')
+  const o1 = await order({ operationId: emb.id, lossNormPct: 0.5, lines: [{ inputItemId: panel, plannedQty: 600 }] })
+  const c1 = await send(o1.id, panel, 600)
+  const ol1 = o1.lines[0].id
+  const qBefore = await bal(panel, store, 'Q')
+  const noPaper = await call('POST', RCV, { jobWorkerId: A.supplier.id, requestId: rid(), lines: [{ orderLineId: ol1, receivedQty: 590, warehouseId: store }] })
+  check('their challan number is asked for (or why there is none)', noPaper.status === 400, [noPaper.status, noPaper.body?.message])
+  const yesterday = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10)
+  const backDated = await receive([{ orderLineId: ol1, receivedQty: 10, warehouseId: store }], { returnDate: yesterday })
+  check('E25: a receipt dated before the last movement of that item there is refused', backDated.status === 400 && backDated.body?.code === 'BEFORE_LAST_MOVEMENT', [backDated.status, backDated.body?.code])
+  const other = await call('POST', RCV, { jobWorkerId: B.supplier.id, theirChallanNo: 'ZZ-B', requestId: rid(), lines: [{ orderLineId: ol1, receivedQty: 10, warehouseId: store }] })
+  check("E5: a receipt from Unit B cannot settle Unit A's order", other.status === 400 && other.body?.code === 'WRONG_JOB_WORKER', [other.status, other.body?.code])
+  const wrongItem = await receive([{ orderLineId: ol1, cameBackItemId: cloth, receivedQty: 10, warehouseId: store }])
+  check('E4: another item or size back on a same-item line is refused', wrongItem.status === 400 && wrongItem.body?.code === 'ITEM_DIFFERS', [wrongItem.status, wrongItem.body?.code])
+  const tooMuch = await receive([{ orderLineId: ol1, receivedQty: 595, processLossQty: 10, warehouseId: store }])
+  check('settling more than is out (605 of 600) is refused', tooMuch.status === 400 && tooMuch.body?.code === 'OVER_RETURN', [tooMuch.status, tooMuch.body?.code])
+  const twiceId = rid()
+  const r1 = await receive([{ orderLineId: ol1, receivedQty: 590, theirQty: 590, warehouseId: store }], { requestId: twiceId })
+  const r1again = await receive([{ orderLineId: ol1, receivedQty: 590, theirQty: 590, warehouseId: store }], { requestId: twiceId })
+  check('S1: 590 received, their challan 590', r1.status === 201 && r1.body?.data?.receipts?.length === 1, [r1.status, r1.body?.message])
+  if (!okay(r1)) return
+  check('E26: the same request again saves nothing more, and gets the same receipt', r1again.status === 200 && r1again.body?.repeat === true && r1again.body?.data?.receipts?.[0]?.returnNumber === r1.body.data.receipts[0].returnNumber, [r1again.status, r1again.body?.repeat])
+  const ret1 = r1.body.data.receipts[0].id as string
+  const line1 = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: ret1 } })
+  check('it waits for inspection: 590 in the hold as grade Q, not usable', (await bal(panel, store, 'Q')) - qBefore === 590 && line1.inspectionStatus === 'TO_INSPECT', { q: (await bal(panel, store, 'Q')) - qBefore, status: line1.inspectionStatus })
+  // The rate the 590 left the unit's floor at (the running average there): nothing lost, so each piece carries it.
+  const usedAt = async (returnId: string) =>
+    Number((await prisma.stockLedger.findFirstOrThrow({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: returnId, warehouseId: A.store.id, outQty: { gt: 0 } }, select: { unitRate: true } })).unitRate)
+  const sentAt = round2(await usedAt(ret1))
+  check(`R25: its value per piece is frozen at what was used for it (₹${sentAt})`, sentAt > 0 && Number(line1.valuePerUnit) === sentAt, [line1.valuePerUnit, sentAt])
+  check('10 are still out on the order line', (await pendingOf(ol1))?.pending === 10, (await pendingOf(ol1))?.pending)
+  check('the message says it waits to be inspected', /inspected/.test(r1.body?.message ?? ''), r1.body?.message)
+
+  // Grade Q leaves only by inspection (§8.1 decision 4): every way out, while 590 wait.
+  console.log('\nGrade Q ("To inspect") cannot leave the hold')
+  const viaTransfer = await call('POST', '/inventory/transfers', { fromWarehouseId: store, toWarehouseId: A.store.id, lines: [{ itemId: panel, qty: 1, grade: 'Q' }] })
+  check('a transfer cannot name grade Q', viaTransfer.status === 400, [viaTransfer.status, viaTransfer.body?.code])
+  const viaCount = await call('POST', '/inventory/adjustments', { warehouseId: store, reason: 'ZZTEST should be refused', lines: [{ itemId: panel, countedQty: 0, grade: 'Q' }] })
+  check('a stock count or adjustment cannot name grade Q', viaCount.status === 400, [viaCount.status, viaCount.body?.code])
+  const viaDc = await call('POST', '/sales/challans', { lines: [{ itemId: panel, qty: 1, grade: 'Q' }] })
+  check('a delivery challan cannot name grade Q', viaDc.status === 400 && JSON.stringify(viaDc.body?.errors ?? '').includes('grade'), [viaDc.status, viaDc.body?.code])
+  const aHere = await bal(panel, store, 'A')
+  const viaSend = await call('POST', JW, { jobWorkerId: A.supplier.id, operationId: wash.id, fromWarehouseId: store, lines: [{ itemId: panel, qty: aHere + 5 }] })
+  check('job work cannot send it: only good stock goes, so more than the good stock is refused', viaSend.status >= 400 && (await bal(panel, store, 'Q')) - qBefore === 590, [viaSend.status, viaSend.body?.code])
+  const [free] = await prisma.$queryRaw<{ n: number }[]>`select count(*)::int n from ld_erp.stock_ledger s join ld_erp.warehouses w on w.id = s."warehouseId" where s.grade = 'Q' and ${offeredSql()}`
+  check('free stock (requisitions, holds, issue, the MO material plan) never counts grade Q', free.n === 0, free)
+
+  // Grade Q in the value (§8.1 decision 4): in closing stock, and "To inspect" in the Stock Summary.
+  const day = new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10)
+  const [qValue] = await prisma.$queryRaw<{ v: number }[]>`
+    select coalesce(sum((s."inQty" - s."outQty") * coalesce(s."unitRate", 0)), 0)::float8 v from ld_erp.stock_ledger s join ld_erp.items i on i.id = s."itemId"
+    where s.ownership = 'OWNED' and s.grade = 'Q' and i.type::text <> 'FIXED_ASSET'`
+  const [notQ] = await prisma.$queryRaw<{ v: number }[]>`
+    select coalesce(sum((s."inQty" - s."outQty") * coalesce(s."unitRate", 0)), 0)::float8 v from ld_erp.stock_ledger s join ld_erp.items i on i.id = s."itemId"
+    where s.ownership = 'OWNED' and s.grade <> 'Q' and i.type::text <> 'FIXED_ASSET'`
+  const books = await inventoryValue(prisma, day)
+  check(`closing stock in the books counts what waits for inspection (₹${round2(qValue.v)} of it)`, qValue.v > 0 && Math.abs(books - round2(notQ.v + qValue.v)) < 0.02, { books, withoutQ: round2(notQ.v), q: round2(qValue.v) })
+  const summary = (await call('GET', `/reports/stock-summary/run?warehouseId=${store}&parentItemId=${panel}`)).body?.data
+  const panelRow = (summary?.rows ?? []).find((r: any) => r.owner === 'Ours' && r.brand === 'Central' && r.size === '')
+  const qHere = await bal(panel, store, 'Q')
+  check(
+    `Stock Summary: the panels waiting show as "To inspect" (${qHere}), apart from rejected, and are not free`,
+    summary?.columns?.some((c: any) => c.key === 'toInspect' && c.label === 'To inspect') && panelRow?.toInspect === qHere && panelRow?.held === (await bal(panel, store, 'R')) && panelRow?.free === round3(Math.max(0, panelRow.good - (panelRow.reserved ?? 0))),
+    panelRow && { toInspect: panelRow.toInspect, held: panelRow.held, good: panelRow.good, free: panelRow.free },
+  )
+  const [rowValue] = await prisma.$queryRaw<{ all: number; q: number }[]>`
+    select coalesce(sum((s."inQty" - s."outQty") * coalesce(s."unitRate", 0)), 0)::float8 "all",
+           coalesce(sum((s."inQty" - s."outQty") * coalesce(s."unitRate", 0)) filter (where s.grade = 'Q'), 0)::float8 q
+    from ld_erp.stock_ledger s
+    where s."itemId" = ${panel} and s."warehouseId" = ${store} and s.ownership = 'OWNED' and s."sizeId" is null and s."brandId" is null`
+  check(
+    `…their value (₹${round2(rowValue.q)}) is in the row's value, and the report says so`,
+    panelRow != null && rowValue.q > 0 && Math.abs(panelRow.value - round2(rowValue.all)) < 0.01 && (summary?.analysis?.insights ?? []).some((s: string) => /waiting to be inspected \("To inspect"\): it is in the stock value/.test(s)),
+    { row: panelRow?.value, ledger: round2(rowValue.all), q: round2(rowValue.q), insights: summary?.analysis?.insights },
+  )
+  for (const doc of ['MATERIAL_REQUISITION', 'STOCK_TRANSFER', 'DELIVERY_CHALLAN', 'STOCK_ADJUSTMENT', 'STOCK_COUNT', 'SAMPLING', 'CUSTOMER_RETURN', 'CUTTING']) {
+    const refused = await prisma
+      .$transaction(async (tx) => {
+        await recordMovement(tx, { itemId: panel, warehouseId: store, transactionType: 'ADJUSTMENT', direction: 'OUT', qty: 1, grade: 'Q', referenceType: doc, referenceId: 'zz-check' })
+        throw new Error('ROLLBACK_EXPECTED_NOT_REACHED')
+      })
+      .then(() => null, (e: any) => e?.code ?? e?.message)
+    check(`any stock leaving as grade Q on a ${doc.toLowerCase().replace(/_/g, ' ')} is refused`, refused === 'TO_INSPECT', refused)
+  }
+  const qPkg = await prisma.stockPackage.findFirst({ where: { grade: 'Q', status: 'IN_STOCK' }, select: { id: true, warehouseId: true } })
+  if (qPkg) {
+    const scanIssue = await call('POST', `/packages/${qPkg.id}/issue`, { mrId: 'zz', lineId: 'zz', qty: 0.001 })
+    check('a sticker waiting for inspection cannot be issued by scan', scanIssue.status === 409 && scanIssue.body?.code === 'TO_INSPECT', [scanIssue.status, scanIssue.body?.code])
+    const scanMove = await call('POST', `/packages/${qPkg.id}/transfer`, { toWarehouseId: A.store.id, qty: 0.001 })
+    check('…nor moved by scan', scanMove.status === 409 && scanMove.body?.code === 'TO_INSPECT', [scanMove.status, scanMove.body?.code])
+  } else console.log('SKIP  no sticker graded Q on the demo to scan (not counted)')
+
+  // Inspect (R27–R29).
+  console.log('\nInspection (R27–R29)')
+  const inspect = (lines: Array<Record<string, unknown>>, requestId = rid()) => call('POST', `${RCV}/inspections`, { returnId: ret1, requestId, lines })
+  const checksOk = [{ check: 'Position', ok: true }, { check: 'Colour', ok: true }]
+  const missing = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 590 }])
+  check("R28: the process's checklist has to be answered", missing.status === 400 && missing.body?.code === 'CHECKS_MISSING', [missing.status, missing.body?.code])
+  const badFail = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 590, checks: [{ check: 'Position', ok: false }, { check: 'Colour', ok: true }] }])
+  check('…and a failed check says on how many, and why', badFail.status === 400 && badFail.body?.code === 'CHECK_FAILURE_REASON', [badFail.status, badFail.body?.code])
+  const notAdding = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 570, checks: checksOk }])
+  check('R27: every piece inspected ends in one place', notAdding.status === 400 && notAdding.body?.code === 'INSPECTION_NOT_ACCOUNTED', [notAdding.status, notAdding.body?.code])
+  const noReason = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 584, rejectedQty: 6, checks: checksOk }])
+  check('rejected pieces need a loss reason', noReason.status === 400 && noReason.body?.code === 'REJECT_REASON', [noReason.status, noReason.body?.code])
+  const noDamageReason = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 588, damagedQty: 2, checks: checksOk }])
+  check('…and so do damaged pieces', noDamageReason.status === 400 && noDamageReason.body?.code === 'DAMAGE_REASON', [noDamageReason.status, noDamageReason.body?.code])
+  const wrongKind = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 584, rejectedQty: 6, rejectReasonId: fabricOnly.id, checks: checksOk }])
+  check('a reason for fabric only cannot be picked for pieces', wrongKind.status === 400 && wrongKind.body?.code === 'REASON_KIND', [wrongKind.status, wrongKind.body?.code])
+  const offReason = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 588, damagedQty: 2, damagedReasonId: switchedOff.id, checks: checksOk }])
+  check('a reason switched off in the master cannot be picked', offReason.status === 400 && offReason.body?.code === 'REASON_OFF', [offReason.status, offReason.body?.code])
+  const offered = (await call('GET', `${RCV}/loss-reasons?kind=PIECES`)).body?.data ?? []
+  check(
+    'the picker offers active reasons for pieces (and both), never fabric-only or switched-off ones',
+    offered.some((x: any) => x.id === workmanship.id && x.paidBy === 'VENDOR') && offered.some((x: any) => x.id === unitDamage.id) && !offered.some((x: any) => x.id === fabricOnly.id || x.id === switchedOff.id),
+    offered.map((x: any) => x.name),
+  )
+  const aBefore = await bal(panel, store, 'A')
+  const rBefore = await bal(panel, store, 'R')
+  const qMid = await bal(panel, store, 'Q')
+  const q1 = await inspect([
+    {
+      returnLineId: line1.id,
+      inspectedQty: 590,
+      passedQty: 570,
+      reworkQty: 12,
+      rejectedQty: 6,
+      rejectReasonId: workmanship.id,
+      damagedQty: 2,
+      damagedReasonId: unitDamage.id,
+      checks: [{ check: 'Position', ok: false, qty: 6, reason: 'Logo off centre' }, { check: 'Colour', ok: true }],
+    },
+  ])
+  check('S1: 590 inspected — 570 passed, 12 rework, 6 rejected (workmanship), 2 damaged', q1.status === 201, [q1.status, q1.body?.message])
+  if (!okay(q1)) return
+  const q1Line = await prisma.jobWorkInspectionLine.findFirstOrThrow({ where: { inspectionId: q1.body.data.id }, select: { rejectReasonId: true, rejectPaidBy: true, damagedReasonId: true, damagedPaidBy: true } })
+  check(
+    'each rejected and damaged line records its loss reason and who pays: the job worker (VENDOR) for both',
+    q1Line.rejectReasonId === workmanship.id && q1Line.rejectPaidBy === 'VENDOR' && q1Line.damagedReasonId === unitDamage.id && q1Line.damagedPaidBy === 'VENDOR',
+    q1Line,
+  )
+  const delReason = await call('DELETE', `/masters/loss-reasons/${workmanship.id}?permanent=true`)
+  check('a loss reason named on an inspection cannot be deleted for good: switch it off instead', delReason.status >= 400 && (await prisma.lossReason.count({ where: { id: workmanship.id } })) === 1, [delReason.status, delReason.body?.message])
+  check('R29: 570 into usable stock (grade A), 6 held as rejected (R), 12 stay in the hold, 2 out as damaged', (await bal(panel, store, 'A')) - aBefore === 570 && (await bal(panel, store, 'R')) - rBefore === 6 && qMid - (await bal(panel, store, 'Q')) === 578, {
+    a: (await bal(panel, store, 'A')) - aBefore,
+    r: (await bal(panel, store, 'R')) - rBefore,
+    q: qMid - (await bal(panel, store, 'Q')),
+  })
+  const damagedRow = await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q1.body.data.id, itemId: panel, outQty: { gt: 0 }, transactionType: 'ADJUSTMENT' } })
+  check(`the 2 damaged leave stock at their value, ₹${sentAt} each`, damagedRow != null && Number(damagedRow.outQty) === 2 && Number(damagedRow.unitRate) === sentAt, damagedRow && { qty: damagedRow.outQty, rate: damagedRow.unitRate })
+  check('the receipt line is inspected', (await prisma.jobWorkReturnLine.findUniqueOrThrow({ where: { id: line1.id } })).inspectionStatus === 'INSPECTED')
+  const e23 = await call('PATCH', `${JW}/returns/${ret1}/cancel`, { reason: 'ZZTEST should be refused' })
+  check('E23: a receipt that has been inspected cannot be cancelled', e23.status === 409 && e23.body?.code === 'INSPECTED', [e23.status, e23.body?.code])
+  const overInspect = await inspect([{ returnLineId: line1.id, inspectedQty: 1, passedQty: 1, checks: checksOk }])
+  check('nothing more to inspect on it', overInspect.status === 409 && overInspect.body?.code === 'NOT_TO_INSPECT', [overInspect.status, overInspect.body?.code])
+
+  // Rework (R32, R33, E6, E7).
+  console.log('\nRework (R32, R33)')
+  const held = ((await call('GET', `${RCV}/to-inspect?jobWorkerId=${A.supplier.id}`)).body?.data?.rework ?? []).find((x: any) => x.returnLineId === line1.id)
+  check('the 12 are listed as held for rework, for round 1', held?.held === 12 && held?.nextRound === 1, held)
+  const overRework = await call('POST', `${RCV}/${ret1}/rework`, { requestId: rid(), lines: [{ returnLineId: line1.id, qty: 13 }] })
+  check('more than is held for rework is refused', overRework.status === 400 && overRework.body?.code === 'OVER_REWORK', [overRework.status, overRework.body?.code])
+  const atUnitBefore = await bal(panel, A.store.id, 'A')
+  const rw = await call('POST', `${RCV}/${ret1}/rework`, { requestId: rid(), lines: [{ returnLineId: line1.id, qty: 12 }] })
+  check('E6: Send back for rework makes a rework challan', rw.status === 201, [rw.status, rw.body?.message])
+  if (!okay(rw)) return
+  const rwChallan = await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: rw.body.data.id }, include: { lines: true } })
+  check('…on the same order line, round 1, naming the receipt, from the hold to Unit A', rwChallan.purpose === 'REWORK' && rwChallan.reworkOfReturnId === ret1 && rwChallan.lines[0].reworkRound === 1 && rwChallan.lines[0].orderLineId === ol1 && (await bal(panel, A.store.id, 'A')) - atUnitBefore === 12, { purpose: rwChallan.purpose, round: rwChallan.lines[0].reworkRound })
+  // Until the CA answers (docs/15 §9 E): the first challan's GST dates, and named after it.
+  const firstLine = await prisma.jobWorkChallanLine.findUniqueOrThrow({ where: { id: c1.lines[0].id }, select: { gstBaseDate: true, gstReturnBy: true } })
+  const sameDates = (l: { gstBaseDate: Date | null; gstReturnBy: Date | null }) => l.gstBaseDate?.getTime() === firstLine.gstBaseDate?.getTime() && l.gstReturnBy?.getTime() === firstLine.gstReturnBy?.getTime()
+  check(`the rework challan keeps ${c1.challanNumber}'s GST dates (return by ${firstLine.gstReturnBy?.toISOString().slice(0, 10)})`, firstLine.gstReturnBy != null && sameDates(rwChallan.lines[0]), { first: firstLine, rework: { base: rwChallan.lines[0].gstBaseDate, by: rwChallan.lines[0].gstReturnBy } })
+  const rwPrint = (await call('GET', `${JW}/${rwChallan.id}/print`)).body?.data?.challan
+  check(`…and prints "Rework of ${c1.challanNumber}"`, rwPrint?.reworkOf === c1.challanNumber && (rwChallan.notes ?? '').startsWith(`Rework of ${c1.challanNumber}`), [rwPrint?.reworkOf, rwChallan.notes])
+  const o1Now = (await call('GET', `${ORD}/${o1.id}`)).body?.data
+  check('rework is not counted as sent again: the order still shows 600 sent', o1Now?.lines?.[0]?.sentQty === 600, o1Now?.lines?.[0]?.sentQty)
+  const cancelQ1 = await call('PATCH', `${RCV}/inspections/${q1.body.data.id}/cancel`, { reason: 'ZZTEST should be refused' })
+  check('R31: the inspection cannot be cancelled once its rework went back', cancelQ1.status === 409 && cancelQ1.body?.code === 'REWORK_SENT', [cancelQ1.status, cancelQ1.body?.code])
+  const back = await receive([{ orderLineId: ol1, challanLineId: rwChallan.lines[0].id, receivedQty: 12, warehouseId: store }])
+  check('the 12 come back on the rework challan, into the hold again', back.status === 201 && back.body?.data?.receipts?.[0]?.challanNumber === rwChallan.challanNumber, [back.status, back.body?.message])
+  const backLine = okay(back) ? await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: back.body.data.receipts[0].id } }) : null
+  await setPref({ jobWorkReworkRounds: 1 })
+  try {
+    const limited = okay(back) ? await call('POST', `${RCV}/inspections`, { returnId: back.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: backLine!.id, inspectedQty: 12, passedQty: 10, reworkQty: 2, checks: checksOk }] }) : back
+    check('E7: with one rework round allowed, round-1 pieces cannot go for rework again: reject or B-grade', limited.status === 400 && limited.body?.code === 'REWORK_LIMIT', [limited.status, limited.body?.code])
+  } finally {
+    await setPref({ jobWorkReworkRounds: 2 })
+  }
+  const passed = okay(back) ? await call('POST', `${RCV}/inspections`, { returnId: back.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: backLine!.id, inspectedQty: 12, passedQty: 11, reworkQty: 1, checks: checksOk }] }) : back
+  check('S1 step 4: on their second inspection 11 pass, 1 goes for rework again', passed.status === 201, [passed.status, passed.body?.message])
+  if (okay(passed)) {
+    const rw2 = await call('POST', `${RCV}/${back.body.data.receipts[0].id}/rework`, { requestId: rid(), lines: [{ returnLineId: backLine!.id, qty: 1 }] })
+    const rw2Challan = okay(rw2) ? await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: rw2.body.data.id }, include: { lines: true } }) : null
+    const rw2Print = rw2Challan ? (await call('GET', `${JW}/${rw2Challan.id}/print`)).body?.data?.challan : null
+    check(
+      `round 2 is still a rework of ${c1.challanNumber}, with its GST dates`,
+      rw2Challan?.lines[0]?.reworkRound === 2 && sameDates(rw2Challan.lines[0]) && rw2Print?.reworkOf === c1.challanNumber,
+      [rw2.status, rw2.body?.message, rw2Challan?.lines[0]?.reworkRound, rw2Print?.reworkOf],
+    )
+    // Tidy: the 1 comes back and passes.
+    if (rw2Challan) {
+      const back2 = await receive([{ orderLineId: ol1, challanLineId: rw2Challan.lines[0].id, receivedQty: 1, warehouseId: store }])
+      const back2Line = okay(back2) ? await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: back2.body.data.receipts[0].id } }) : null
+      if (back2Line) await call('POST', `${RCV}/inspections`, { returnId: back2.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: back2Line.id, inspectedQty: 1, passedQty: 1, checks: checksOk }] })
+    }
+  }
+
+  // ── S3: cutting, converting ──
+  console.log('\nS3 — cutting 1,000 m into sets (converting)')
+  const o3 = await order({ operationId: cut.id, lossNormPct: 1, lines: [{ inputItemId: cloth, plannedQty: 1000, outputItemId: cutSet, yieldPerInput: 0.625 }] })
+  await send(o3.id, cloth, 1000)
+  const ol3 = o3.lines[0].id
+  const overYield = await receive([{ orderLineId: ol3, receivedQty: 640, unworkedQty: 18, processLossQty: 6, warehouseId: store }])
+  check('E3 at save: 640 sets from what is out is more than the yield allows — refused', overYield.status === 400 && overYield.body?.code === 'OVER_YIELD', [overYield.status, overYield.body?.code])
+  const clothBefore = await bal(cloth, store, 'A')
+  const r3 = await receive([{ orderLineId: ol3, receivedQty: 610, unworkedQty: 18, processLossQty: 6, warehouseId: store }])
+  check('S3: 610 sets + 18 m unworked + 6 m loss settle all 1,000 m', r3.status === 201 && r3.body?.data?.receipts?.[0]?.challanStatus === 'CLOSED', [r3.status, r3.body?.message])
+  if (!okay(r3)) return
+  const line3 = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: r3.body.data.receipts[0].id } })
+  check('S3: each set is worth (976 + 6) × ₹180 ÷ 610 = ₹289.77', Number(line3.valuePerUnit) === 289.77, line3.valuePerUnit)
+  check('…the 18 m unworked are back in the store as fabric', round3((await bal(cloth, store, 'A')) - clothBefore) === 18, round3((await bal(cloth, store, 'A')) - clothBefore))
+  const inspect3 = (requestId = rid()) => call('POST', `${RCV}/inspections`, { returnId: r3.body.data.receipts[0].id, requestId, lines: [{ returnLineId: line3.id, inspectedQty: 610, passedQty: 608, damagedQty: 2, damagedReasonId: unitDamage.id }] })
+  const q3 = await inspect3()
+  check('S3: inspected — 608 passed, 2 damaged', q3.status === 201, [q3.status, q3.body?.message])
+  if (okay(q3)) {
+    const dmg = await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q3.body.data.id, transactionType: 'ADJUSTMENT', outQty: { gt: 0 } } })
+    check('D1: the 2 damaged sets leave at ₹289.77 each (₹579.54), not at the metre rate', dmg != null && Number(dmg.unitRate) === 289.77 && round2(Number(dmg.outQty) * Number(dmg.unitRate)) === 579.54, dmg && { rate: dmg.unitRate })
+    const undo = await call('PATCH', `${RCV}/inspections/${q3.body.data.id}/cancel`, { reason: 'ZZTEST counted wrong' })
+    check('R31: an inspection whose goods have not moved on can be cancelled: back in the hold', okay(undo) && (await prisma.jobWorkReturnLine.findUniqueOrThrow({ where: { id: line3.id } })).inspectionStatus === 'TO_INSPECT', [undo.status, undo.body?.message])
+    const again = await inspect3()
+    check('…and inspected again', again.status === 201, [again.status, again.body?.message])
+  }
+
+  // ── E1, E2, E27: several challans, oldest first; their count; two clerks at once ──
+  console.log('\nSeveral challans, their count, and two receipts at once (E1, E2, E27)')
+  const o4 = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 10 }] })
+  const ca = await send(o4.id, panel, 5)
+  const cb = await send(o4.id, panel, 5)
+  const ol4 = o4.lines[0].id
+  const r4 = await receive([{ orderLineId: ol4, receivedQty: 7, theirQty: 8, warehouseId: store }])
+  const parts4 = okay(r4) ? r4.body.data.receipts : []
+  check('E1: 7 back settle the oldest challan (5) and 2 of the next: one receipt each', parts4.length === 2 && parts4[0].challanNumber === ca.challanNumber && parts4[0].challanStatus === 'CLOSED' && parts4[1].challanNumber === cb.challanNumber, parts4)
+  check('E2: their challan says 8, 7 counted — said, and held against the job worker', /Short in transit: their challan says 8/.test(r4.body?.message ?? '') && round3((await prisma.jobWorkReturnLine.aggregate({ where: { orderLineId: ol4 }, _sum: { theirQty: true } }))._sum.theirQty as any) === 8, r4.body?.message)
+  check('no inspection on this process: received counts as usable straight away', parts4.length > 0 && (await prisma.jobWorkReturnLine.count({ where: { orderLineId: ol4, inspectionStatus: 'TO_INSPECT' } })) === 0)
+  const [x, y] = await Promise.all([receive([{ orderLineId: ol4, receivedQty: 3, warehouseId: store }]), receive([{ orderLineId: ol4, receivedQty: 3, warehouseId: store }])])
+  check('E27: two receipts at once for the last 3: one goes, the other is refused', [x.status, y.status].sort().join() === '201,400', [x.status, x.body?.code, y.status, y.body?.code])
+
+  // ── Oldest first stays inside one owner and one order (R20) ──
+  // The same item out with Unit A three ways, the customer's and another order's sent first:
+  // a receipt for our order settles only our order's challan.
+  console.log('\nOldest first stays inside one owner and one order (R20)')
+  const own = await makeJobWorkMo(call)
+  const theirs = { ownership: 'CUSTOMER_OWNED', ownerCustomerId: own.customer.id }
+  const units = (await call('GET', '/masters/uoms?limit=100&active=true')).body?.data ?? []
+  const box = units.find((u: any) => /box|packet|bundle/i.test(u.name ?? ''))
+  const cg = await call('POST', '/inventory/customer-grn', {
+    customerId: own.customer.id,
+    warehouseId: store,
+    challanNumber: `ZZ-CG-${Date.now().toString().slice(-6)}`,
+    notes: 'ZZTEST customer panels for the Phase 3 checks',
+    action: 'SUBMIT',
+    lines: [{ itemId: panel, challanQty: 4, receivedQty: 4, declaredUnitValue: 38, packUomId: box?.id, rolls: [{ meters: 4 }] }],
+  })
+  const cgQc = cg.body?.data?.id ? await call('POST', `/inventory/customer-grn/${cg.body.data.id}/inspect`, { lines: (cg.body.data.lines ?? []).map((l: any) => ({ lineId: l.id, rejectedQty: 0 })), inspectionNotes: 'ZZTEST', approve: true }) : cg
+  check(`${own.customer.name}'s 4 front panels come in (Job Work In)`, cgQc.status === 200 && cgQc.body?.data?.status === 'POSTED', [cg.status, cg.body?.message, cgQc.status, cgQc.body?.message])
+  const oTheirs = await order({ operationId: wash.id, moId: own.mo.id, lines: [{ inputItemId: panel, plannedQty: 4, ...theirs }] })
+  const sentTheirs = await call('POST', JW, { jobWorkerId: A.supplier.id, orderId: oTheirs.id, fromWarehouseId: store, lines: [{ itemId: panel, qty: 4, ...theirs }] })
+  check("…and go out to Unit A on the customer's order", sentTheirs.status === 201, [sentTheirs.status, sentTheirs.body?.message])
+  const cTheirs = sentTheirs.body?.data as { id: string; challanNumber: string; lines: Array<{ id: string }> }
+  const oOther = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 3 }] })
+  const cOther = await send(oOther.id, panel, 3)
+  const oMine = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 3 }] })
+  const cMine = await send(oMine.id, panel, 3)
+  const [olTheirs, olOther, olMine] = [oTheirs.lines[0].id, oOther.lines[0].id, oMine.lines[0].id]
+  if (cTheirs?.lines?.length) {
+    const onTheirs = await receive([{ orderLineId: olMine, challanLineId: cTheirs.lines[0].id, receivedQty: 1, warehouseId: store }])
+    check("a receipt for our order cannot settle the customer's challan, even when named", onTheirs.status === 400 && onTheirs.body?.code === 'NOT_ON_ORDER', [onTheirs.status, onTheirs.body?.code])
+  }
+  const onOther = await receive([{ orderLineId: olMine, challanLineId: cOther.lines[0].id, receivedQty: 1, warehouseId: store }])
+  check("…nor another order's challan", onOther.status === 400 && onOther.body?.code === 'NOT_ON_ORDER', [onOther.status, onOther.body?.code])
+  const spill = await receive([{ orderLineId: olMine, receivedQty: 5, warehouseId: store }])
+  check('5 back on our order of 3 is refused, not spread onto the older challans of others', spill.status === 400 && spill.body?.code === 'OVER_RETURN', [spill.status, spill.body?.code])
+  const mine = await receive([{ orderLineId: olMine, receivedQty: 3, warehouseId: store }])
+  check(
+    'oldest first: 3 back on our order settle our own challan, though the other two went first',
+    mine.status === 201 && mine.body?.data?.receipts?.length === 1 && mine.body.data.receipts[0].challanNumber === cMine.challanNumber,
+    [mine.status, mine.body?.message, mine.body?.data?.receipts],
+  )
+  check("…and the customer's 4 and the other order's 3 are still out", (await pendingOf(olTheirs))?.pending === 4 && (await pendingOf(olOther))?.pending === 3, {
+    theirs: (await pendingOf(olTheirs))?.pending,
+    other: (await pendingOf(olOther))?.pending,
+  })
+  // Tidy: the other two come back, the customer's as theirs.
+  await receive([{ orderLineId: olOther, receivedQty: 3, warehouseId: store }])
+  const theirsBack = await receive([{ orderLineId: olTheirs, receivedQty: 4, warehouseId: store }])
+  const theirsRow = okay(theirsBack) ? await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: theirsBack.body.data.receipts[0].id, inQty: { gt: 0 } }, select: { ownership: true, ownerCustomerId: true } }) : null
+  check("the customer's 4 come back as the customer's stock", theirsRow?.ownership === 'CUSTOMER_OWNED' && theirsRow?.ownerCustomerId === own.customer.id, [theirsBack.status, theirsBack.body?.message, theirsRow])
+
+  // ── Excess loss: above the order's allowed loss % (the process's own), in what went out ──
+  console.log('\nExcess loss: above the allowed process loss, for Phase 4; within it, ITC-04 loss')
+  const o8 = await order({ operationId: wash.id, lossNormPct: 1, lines: [{ inputItemId: washPanel, plannedQty: 100 }] })
+  const c8 = await send(o8.id, washPanel, 100)
+  const r8 = await receive([{ orderLineId: o8.lines[0].id, receivedQty: 95, processLossQty: 5, warehouseId: store }])
+  const line8 = okay(r8) ? await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: r8.body.data.receipts[0].id } }) : null
+  check(
+    '95 back and 5 lost of 100 at 1% allowed: 1 within, 4 marked excess loss, and the receipt says so',
+    line8 != null && Number(line8.wastedQty) === 5 && Number(line8.excessLossQty) === 4 && /Excess loss on ZZTEST Wash Panel .*: 4 above the 1% allowed \(1\)/.test(r8.body?.message ?? ''),
+    [r8.status, r8.body?.message, line8 && { wasted: line8.wastedQty, excess: line8.excessLossQty }],
+  )
+  if (line8) {
+    const rate8 = await usedAt(line8.returnId)
+    const each8 = round2(round2(96 * rate8) / 95)
+    check(`…each of the 95 carries the 1 lost within the allowance, not the 4 excess: 96 × ₹${round2(rate8)} ÷ 95 = ₹${each8}`, Number(line8.valuePerUnit) === each8, [line8.valuePerUnit, each8])
+    // Its value, frozen on the receipt for Phase 4's debit note, and per job worker in the pending report.
+    const excess8 = round2(4 * rate8)
+    check(`the 4 excess are worth ₹${excess8} (at the rate they left the unit's floor), frozen on the receipt and said when it was saved`, Number(line8.excessLossValue) === excess8 && /Excess loss worth ₹/.test(r8.body?.message ?? ''), [line8.excessLossValue, excess8, r8.body?.message])
+    const pend = await prisma.$transaction((tx) => jobWorkPending.run({ prisma, tx, params: { jobWorkerId: A.supplier.id, all: true }, rowCap: 1_000_000 }), { timeout: 120_000 })
+    const pendRow = (pend.rows as any[]).find((r) => r.challanNumber === c8.challanNumber)
+    const panel = (pend.analysis?.panels ?? []).find((x: any) => /Excess loss value by job worker/.test(x.title))
+    const unitA = panel?.points?.find((x: any) => x.label === A.supplier.name)?.value ?? 0
+    check(
+      `the pending report shows it on the challan line (4, ₹${excess8}) and adds it up per job worker`,
+      pendRow?.excessLoss === 4 && pendRow?.excessLossValue === excess8 && unitA >= excess8 && (pend.analysis?.insights ?? []).some((s: string) => /above the allowed % — the job workers' to pay/.test(s)),
+      [pendRow && { excess: pendRow.excessLoss, value: pendRow.excessLossValue }, unitA],
+    )
+  }
+  const itc = await prisma.$transaction((tx) => itc04Received.run({ prisma, tx, params: {}, rowCap: 1_000_000 }), { timeout: 120_000 })
+  const itcRow = (itc.rows as any[]).find((r) => r.ourReceipt === r8.body?.data?.receipts?.[0]?.returnNumber)
+  check('ITC-04 Table 5A shows only the 1 within the allowance as loss, and names the 4 excess to check', itcRow?.lossQty === 1 && /Excess loss 4 pcs/.test(itcRow?.check ?? ''), itcRow && { loss: itcRow.lossQty, check: itcRow.check })
+
+  // ── Damaged there and not returned names its loss reason, and who pays (owner, 12 Dec 2026) ──
+  console.log('\nDamaged, not returned: a loss reason and who pays, as at inspection')
+  const oD = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 10 }] })
+  await send(oD.id, panel, 10)
+  const olD = oD.lines[0].id
+  const dNoReason = await receive([{ orderLineId: olD, receivedQty: 8, damagedNotReturnedQty: 2, warehouseId: store }])
+  check('2 damaged and not returned with no reason is refused', dNoReason.status === 400 && dNoReason.body?.code === 'DAMAGE_REASON', [dNoReason.status, dNoReason.body?.code])
+  const dWrongKind = await receive([{ orderLineId: olD, receivedQty: 8, damagedNotReturnedQty: 2, damagedReasonId: fabricOnly.id, warehouseId: store }])
+  check('…and a fabric-only reason for pieces is refused', dWrongKind.status === 400 && dWrongKind.body?.code === 'REASON_KIND', [dWrongKind.status, dWrongKind.body?.code])
+  const dOk = await receive([{ orderLineId: olD, receivedQty: 8, damagedNotReturnedQty: 2, damagedReasonId: unitDamage.id, warehouseId: store }])
+  const dLine = okay(dOk) ? await prisma.jobWorkReturnLine.findFirst({ where: { returnId: dOk.body.data.receipts[0].id }, select: { damagedQty: true, damagedReasonId: true, damagedPaidBy: true } }) : null
+  check(
+    '8 back and 2 damaged there for "Unit damage": the receipt line records the reason and that the job worker pays',
+    dLine != null && Number(dLine.damagedQty) === 2 && dLine.damagedReasonId === unitDamage.id && dLine.damagedPaidBy === 'VENDOR',
+    [dOk.status, dOk.body?.message, dLine],
+  )
+
+  // ── One Receive back, one receive number: one print, one look-up, cancelled together ──
+  console.log('\nOne Receive back, one receive number (one print, one look-up, cancelled together)')
+  const n4 = r4.body?.data?.receiveNumber as string | undefined
+  check(`E1's two receipts share one receive number (${n4})`, /^JWB-/.test(n4 ?? '') && (await prisma.jobWorkReturn.count({ where: { receiveNumber: n4 } })) === 2 && (r4.body?.message ?? '').startsWith(`${n4} saved`), [n4, r4.body?.message])
+  const o6 = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 4 }] })
+  await send(o6.id, panel, 2)
+  await send(o6.id, panel, 2)
+  const ol6 = o6.lines[0].id
+  const r6 = await receive([{ orderLineId: ol6, receivedQty: 3, warehouseId: store }])
+  const n6 = r6.body?.data?.receiveNumber as string
+  const [a6, b6] = (r6.body?.data?.receipts ?? []) as Array<{ id: string; returnNumber: string }>
+  const byNumber = (await call('GET', `${RCV}/receive/${n6}`)).body?.data
+  const byReceipt = b6 ? (await call('GET', `${RCV}/receive/${b6.returnNumber}`)).body?.data : null
+  check(
+    `look-up: ${n6}, or either receipt's number, finds both receipts`,
+    byNumber?.receipts?.length === 2 && byReceipt?.receiveNumber === n6 && byReceipt?.receipts?.map((x: any) => x.returnNumber).join() === [a6?.returnNumber, b6?.returnNumber].sort().join(),
+    [byNumber?.receipts?.length, byReceipt?.receiveNumber],
+  )
+  const printed = (await call('GET', `${RCV}/receive/${n6}/print`)).body?.data
+  check('one print: both receipts on one sheet, "JOB WORK GOODS RECEIVED"', printed?.template?.title === 'JOB WORK GOODS RECEIVED' && printed?.receive?.receipts?.length === 2, [printed?.template?.title, printed?.receive?.receipts?.length])
+  const cancel6 = b6 ? await call('PATCH', `${JW}/returns/${b6.id}/cancel`, { reason: 'ZZTEST counted on the wrong order' }) : null
+  const left6 = await prisma.jobWorkReturn.count({ where: { receiveNumber: n6, cancelledAt: null } })
+  check(
+    `cancelling one receipt cancels the whole receive: ${a6?.returnNumber} and ${b6?.returnNumber} both, and all 4 are out again`,
+    cancel6 != null && okay(cancel6) && left6 === 0 && (await pendingOf(ol6))?.pending === 4 && (cancel6.body?.message ?? '').startsWith(`${n6} cancelled`),
+    [cancel6?.status, cancel6?.body?.message, left6, (await pendingOf(ol6))?.pending],
+  )
+  // All or nothing: one receipt of the receive inspected, so neither is cancelled.
+  const o7 = await order({ operationId: emb.id, lines: [{ inputItemId: panel, plannedQty: 4 }] })
+  await send(o7.id, panel, 2)
+  await send(o7.id, panel, 2)
+  const r7 = await receive([{ orderLineId: o7.lines[0].id, receivedQty: 4, warehouseId: store }])
+  const [a7, b7] = (r7.body?.data?.receipts ?? []) as Array<{ id: string; returnNumber: string }>
+  if (a7 && b7) {
+    const lineA7 = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: a7.id } })
+    await call('POST', `${RCV}/inspections`, { returnId: a7.id, requestId: rid(), lines: [{ returnLineId: lineA7.id, inspectedQty: 2, passedQty: 2, checks: checksOk }] })
+    const refused = await call('PATCH', `${JW}/returns/${b7.id}/cancel`, { reason: 'ZZTEST should be refused' })
+    const stillB = await prisma.jobWorkReturn.findUniqueOrThrow({ where: { id: b7.id }, select: { cancelledAt: true } })
+    check(`…all or nothing: ${a7.returnNumber} is inspected, so cancelling ${b7.returnNumber} is refused and neither is cancelled`, refused.status === 409 && refused.body?.code === 'INSPECTED' && stillB.cancelledAt === null, [refused.status, refused.body?.code, stillB])
+    // Tidy: the other receipt passes too.
+    const lineB7 = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: b7.id } })
+    await call('POST', `${RCV}/inspections`, { returnId: b7.id, requestId: rid(), lines: [{ returnLineId: lineB7.id, inspectedQty: 2, passedQty: 2, checks: checksOk }] })
+  } else check('a receive across two challans of an inspected order makes two receipts', false, [r7.status, r7.body?.message])
+
+  // D11 on the old receive-by-challan route.
+  const o5 = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 2 }] })
+  const c5 = await send(o5.id, panel, 2)
+  const reqId = rid()
+  const oldBody = { requestId: reqId, theirChallanNo: 'ZZ-OLD', lines: [{ challanLineId: c5.lines[0].id, consumedQty: 2, itemId: panel, receivedQty: 2, warehouseId: store }] }
+  const old1 = await call('POST', `${JW}/${c5.id}/returns`, oldBody)
+  const old2 = await call('POST', `${JW}/${c5.id}/returns`, oldBody)
+  const oldCount = await prisma.jobWorkReturn.count({ where: { challanId: c5.id, cancelledAt: null } })
+  check('D11: receive by challan, sent twice with one request id, makes one receipt', old1.status === 201 && okay(old2) && oldCount === 1, [old1.status, old2.status, oldCount])
+
+  // ── One lock order (owner, 12 Dec 2026): challans first, then their lines, in id order, on
+  // every path. A receive and a cancel on the same challan at once: both finish, or one is refused
+  // cleanly — never a deadlock or a server error, and what is out always adds up.
+  console.log('\nA receive and a cancel on the same challan at once (one lock order)')
+  const clean = (r: { status: number }) => r.status < 500
+  for (let round = 1; round <= 3; round++) {
+    const oR = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 4 }] })
+    const cR = await send(oR.id, panel, 4)
+    const [rcv, cnl] = await Promise.all([
+      receive([{ orderLineId: oR.lines[0].id, receivedQty: 2, warehouseId: store }]),
+      call('PATCH', `${JW}/${cR.id}/cancel`, { reason: 'ZZTEST cancelled while a receive comes in' }),
+    ])
+    const after = await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: cR.id }, select: { status: true } })
+    const liveReceipts = await prisma.jobWorkReturn.count({ where: { challanId: cR.id, cancelledAt: null } })
+    const receiveWon = okay(rcv) && cnl.status === 400 && cnl.body?.code === 'ALREADY_PARTLY_BACK' && after.status !== 'CANCELLED' && liveReceipts === 1
+    const cancelWon = okay(cnl) && rcv.status >= 400 && rcv.status < 500 && after.status === 'CANCELLED' && liveReceipts === 0
+    check(
+      `round ${round}: receive and challan cancel at once — ${receiveWon ? 'the receive finished, the cancel was refused' : cancelWon ? 'the cancel finished, the receive was refused' : 'neither cleanly'}`,
+      clean(rcv) && clean(cnl) && (receiveWon || cancelWon),
+      [rcv.status, rcv.body?.code, cnl.status, cnl.body?.code, after.status, liveReceipts],
+    )
+    if (receiveWon) await receive([{ orderLineId: oR.lines[0].id, receivedQty: 2, warehouseId: store }])
+  }
+  const oC = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 4 }] })
+  const cC = await send(oC.id, panel, 4)
+  const firstIn = await receive([{ orderLineId: oC.lines[0].id, receivedQty: 2, warehouseId: store }])
+  const firstId = firstIn.body?.data?.receipts?.[0]?.id as string | undefined
+  if (firstId) {
+    const [undo, more] = await Promise.all([
+      call('PATCH', `${JW}/returns/${firstId}/cancel`, { reason: 'ZZTEST cancelled while another receive comes in' }),
+      receive([{ orderLineId: oC.lines[0].id, receivedQty: 2, warehouseId: store }]),
+    ])
+    const settled = Number((await prisma.jobWorkReturnLine.aggregate({ where: { challanLine: { challanId: cC.id }, jobWorkReturn: { cancelledAt: null } }, _sum: { consumedQty: true } }))._sum.consumedQty ?? 0)
+    const stillOutNow = (await pendingOf(oC.lines[0].id))?.pending ?? 0
+    check(
+      'a receipt cancel and another receive on the same challan at once both finish, and what is out adds up (4 sent = settled + still out)',
+      clean(undo) && clean(more) && okay(undo) && okay(more) && round3(settled + stillOutNow) === 4,
+      [undo.status, undo.body?.code, more.status, more.body?.code, { settled, stillOutNow }],
+    )
+  } else check('a first receipt to cancel', false, [firstIn.status, firstIn.body?.message])
+}
+
 main()
   .catch((e) => {
     fail++
     console.error('FAIL  the run stopped:', e?.message ?? e)
   })
   .finally(async () => {
+    await prisma.lossReason.updateMany({ where: { name: { startsWith: 'ZZTEST JW ' } }, data: { isActive: false } }).catch(() => undefined)
     console.log(`\n${pass} passed, ${fail} failed`)
     if (fail) process.exitCode = 1
     await prisma.$disconnect()

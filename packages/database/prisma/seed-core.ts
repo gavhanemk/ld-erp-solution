@@ -410,6 +410,8 @@ export async function seedCore(prisma: PrismaClient) {
     // A job work order made from a store (docs/15): the agreement the challans
     // go out on. The floor's orders keep their MO-…-JW1 numbers.
     { docType: 'JWO', prefix: 'JWO' },
+    // A job work inspection (docs/15, Phase 3): JWQ-2627-0001.
+    { docType: 'JWQ', prefix: 'JWQ' },
     // Packed garments into the finished-goods store, quotations to buyers, and
     // the buyer's payment in. Each was numbered from a series nothing set up.
     { docType: 'FGR', prefix: 'FGR' },

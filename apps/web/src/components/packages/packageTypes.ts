@@ -140,6 +140,8 @@ export interface PackageDetail {
   mergedFrom?: Array<{ id: string; code: string; initialQty: number | string }>
   /** Held: not issued until released. */
   held?: boolean
+  /** A good, B-grade, rejected (R) or "To inspect" (Q: back from a job worker, waiting for inspection). */
+  grade?: string
   /** Its lot was given at Job Work In receiving: shown, not edited. */
   lotLocked?: boolean
   /** The purchase roll it is (10 Dec 2026): "Roll 2 of 3", and its receipt for Roll details. */

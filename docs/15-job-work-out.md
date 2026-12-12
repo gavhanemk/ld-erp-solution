@@ -159,6 +159,11 @@ A customer's job-work garment goes in at ₹0. The rate is written on the receip
 - **One deploy window (owner, 11 Dec 2026, later):** the direct-MO, Phase 1 and Phase 2 migrations go on live together, in that order, in one window after all three PRs are approved, with a single re-count of live job work right before. Data step 2 runs in the same window, after the Phase 2 migration.
 - **What happened on live, 11 Dec 2026.** #148 (direct-MO and Phase 1: `20261211120000_mo_is_job_work`, `20261211130000_job_work_enums`, `20261211130100_job_work_orders`, `20261211140000_job_work_order_rules`) and #149 (sticker tracking Phase 1: `20261211120000_sticker_trace_links`) were merged before their migrations had run on live. Deploys never run migrations, so live ran the new code without them until the owner applied them on live, after the merge. From then on a PR with a migration is merged only after its migration has run on live (docs/05 §5, "Database changes going live").
 - **So the window above now holds Phase 2 alone:** `20261212100000_job_work_challan_orders`, after its PR is approved and before it is merged, with a re-count of live job work right before, then data step 2.
+- **Phase 2 on live:** its migration has been on live since 11 Dec 2026, 15:46 IST (docs/16 §13.6), and Phase 2 is merged as #152. Data step 2 was run read-only on live first; it is applied only after "APPROVED FOR LIVE".
+- **Data step 2, read-only on live (11 Dec 2026, evening):** live has no job work yet — 0 orders, 0 challans, 0 receipts, 0 job work stores. Step 2 finds 0 open challans to give a legacy order, step 6 no store to tie, step 7 no supplier to switch on. `--apply` would change nothing; it has not been run.
+- **Phase 3 on live, in one window before its PR is merged:** `20261212120000_job_work_receipts`, then the review's `20261212130000_job_work_receive_number`, `20261212140000_job_work_excess_loss`, `20261212150000_job_work_inspection_loss_reasons`, `20261212160000_job_work_excess_loss_value` and `20261212170000_job_work_receipt_damage_reasons`, in that order — **after sticker tracking Phase 2's three migrations** (`20261212110000`, `20261212110100`, `20261212110200`), which make `loss_reasons`. Enter the loss reasons inspectors need (Masters → Loss Reasons) before inspections start.
+- **The one exception to "no column dropped" (owner agreed, 12 Dec 2026):** `20261212150000` drops `job_work_inspection_lines.rejectReason` and the enum `JobWorkRejectReason`. Both were added by Phase 3's own `20261212120000`, which never reached live and is not merged, and no deployed code reads them; on live the two run one after the other in the same window. Kept instead, they would be a dead column beside the loss reason. The rule stands for everything that has reached live.
+- **Phase 3 and later:** each phase's migration goes on live before its PR is merged. The Render guard (#154) stops the API's build when a migration in the repository is not on the database, but it does not stop Vercel: the web app would go live against an API still on the old build.
 - **The old code must keep working between the migration and the merge.** Every change below passes that test: new columns are nullable or have defaults, and the columns that drop `NOT NULL` are always filled by the old code.
 
 ### 5.2 Migrations by phase
@@ -169,7 +174,12 @@ A customer's job-work garment goes in at ₹0. The rate is written on the receip
 | 1 | `20261211130100_job_work_orders` | `JobWorkOrder`: `moId`, `stepId`, `rate` drop `NOT NULL` (the MO and step links stay ON DELETE RESTRICT); the new columns, with `source` defaulting to `FLOOR`. New tables `job_work_order_lines` and `job_work_rates`. New columns on `operations` (job work defaults, including the optional expense head), `suppliers`, `warehouses`. Inserts the `JWO` series for every company that lacks it (the JWLOT pattern). **Applied on demo, 11 Dec.** |
 | 1 | `20261211140000_job_work_order_rules` | CHECK constraints on `job_work_orders`: a FLOOR order has its MO and step; a STORE order has its process. `rateByHand` (a rate set by an approved change, kept when a draft is edited). Every existing row already obeys both rules (checked on demo first). **Applied on demo, 11 Dec.** |
 | 2 | `20261212100000_job_work_challan_orders` | `job_work_challans`: `orderId`, `purpose`, `reworkOfReturnId`, `eWayRequired`, `eWayReason`. `job_work_challan_lines`: `orderLineId`, `reworkRound`. `items.isToolOrDie` (R11 uses it). The enum `JobWorkChallanPurpose`. **Applied on demo, 11 Dec.** |
-| 3 | `…_job_work_receipts` | `job_work_returns`: `challanId` drops `NOT NULL`; adds `jobWorkerId`, `noDocumentReason`. `job_work_return_lines`: the new quantity columns, `valuePerUnit`, `inspectionStatus` (default `NOT_REQUIRED`). New tables `job_work_inspections` and `job_work_inspection_lines`. The `JWQ` series, with its table. |
+| 3 | `20261212120000_job_work_receipts` | **As built: `challanId` stays `NOT NULL`** (one receipt per challan, see §14). `job_work_returns`: adds `jobWorkerId` (filled from the challan), `noDocumentReason`. `job_work_return_lines`: the new quantity columns, `valuePerUnit`, `inspectionStatus` (default `NOT_REQUIRED`). New tables `job_work_inspections` and `job_work_inspection_lines`. The `JWQ` series, with its table. **Applied on demo, 11 Dec.** |
+| 3 | `20261212130000_job_work_receive_number` | Review item 5: `job_work_returns.receiveNumber` + index; the `JWB` series. **Applied on demo, 11 Dec.** |
+| 3 | `20261212140000_job_work_excess_loss` | Review item 2: `job_work_return_lines.excessLossQty` (default 0). **Applied on demo, 11 Dec.** |
+| 3 | `20261212150000_job_work_inspection_loss_reasons` | Review item 1: inspection lines' `rejectReasonId`/`rejectPaidBy`, `damagedReasonId`/`damagedPaidBy` (FKs to `loss_reasons`); drops Phase 3's own `rejectReason` and `JobWorkRejectReason` (see §5.1). Needs sticker tracking Phase 2's migrations first. **Applied on demo, 11 Dec.** |
+| 3 | `20261212160000_job_work_excess_loss_value` | Owner's answers (12 Dec): `job_work_return_lines.excessLossValue`, frozen at receipt for Phase 4's debit note. **Applied on demo, 12 Dec.** |
+| 3 | `20261212170000_job_work_receipt_damage_reasons` | Owner's answers (12 Dec): receipt lines' `damagedReasonId` (FK to `loss_reasons`) and `damagedPaidBy`, for damaged-not-returned. Needs sticker tracking Phase 2's migrations first. **Applied on demo, 12 Dec.** |
 | 4 | `…_job_work_note_reasons` | Adds `LOST_AT_JOB_WORKER`, `EXCESS_PROCESS_LOSS`, `REJECTED_WORKMANSHIP` to `PurchaseNoteReason`. |
 | 4 | `…_job_work_charges` | New tables `job_work_charges`, `job_work_charge_billings`, `job_work_proposals`. `purchase_notes.jobWorkOrderId`. |
 | 5 | `…_job_work_order_default` | Changes the `job_work_orders.status` default from `OPEN` to `DRAFT`. **The one exception to "before the merge":** it goes on live just after the Phase 5 deploy, together with data step 1, because today's floor code relies on new orders starting as `OPEN`. |
@@ -847,6 +857,9 @@ The demo will use ₹1,00,000 and "textile job work within 50 km exempt" for Mah
 
 - **My default for live:** ₹50,000 with no exemption until your CA confirms the Maharashtra values. That is the stricter choice: it may ask for an e-way bill that wasn't needed, but never lets a challan go without one that was.
 
+**E. For the CA: the GST date of goods sent back for rework (added 11 Dec 2026; open).**
+Goods that came back and go out again for rework (R32): does the one year of section 143 run from when they first left us, or start again on the rework challan? **Until the CA answers, a rework challan keeps the original challan's GST start and return-by dates** (the stricter reading: never later than the first send), and prints "Rework of <original challan no.>".
+
 **D. For the CA: which goods the 50 km job work exemption covers (added 11 Dec 2026; open).**
 Within Maharashtra, the e-way bill is not needed for job work in hank, yarn, fabric and garments to a unit within 50 km. How the ERP matches an item today (`services/jobWork/eway.ts`):
 
@@ -872,6 +885,12 @@ To see which items fall back to the stricter rule: Reports → Job Work In & Out
 - **Legacy orders** (goods already out on the day this goes live) need no inspection, so they come back as they do today.
 
 ---
+
+### For Phase 4: when the job work charge enters stock value (owner, 11 Dec 2026)
+
+- The charge enters the stock value of what came back **when the pieces pass inspection** — or **at receipt** when the order needs no inspection — at **the order's rate** (R46). Passed goods carry material value + charge from that moment.
+- The job worker's bill **only corrects the difference** between what was charged at the order's rate and what the bill says (a rate or quantity difference), never adds the charge a second time.
+- **What Phase 3 leaves for it to bill:** excess loss on each receipt line (`excessLossQty`, and its value `excessLossValue`, out of stock value at receipt — the debit note charges that figure), and the loss reason with who pays on every rejected or damaged inspection line (`rejectPaidBy`, `damagedPaidBy`) and every damaged-not-returned receipt line (`damagedPaidBy`). Phase 4 charges the job worker (`VENDOR`) from these; the others are recorded only.
 
 ## 10. Build order after approval
 
@@ -904,7 +923,7 @@ Every phase is done only when all of these hold. The spec's §17 list still appl
 | Tool | What it checks | How to run it (from `apps/api`, with a demo-only API running) |
 |---|---|---|
 | `tools/check-job-work.mjs` | Customer material in (Lot Configuration, QC, approval), held apart from our stock and out of its value; a requisition for it through the check's own ZZTEST customer's direct job-work MO (tools/zztest-job-work-mo.mjs; no sales order); our fabric out to a job worker and back, partly and fully, with the refusals. 31 checks. | `E2E_API=http://localhost:5114/api node ../../tools/check-job-work.mjs --write-test-data` |
-| `tools/check-job-work-out.ts` | Job Work Out as it is built, phase by phase. Refuses any database but `lderp_demo`. Phase 1: D9, D10, who may cancel a receipt on a challan closed by hand, job workers and their stores (D5), process defaults, the rate card, the order from draft to cancelled (R1–R7), floor orders kept apart, and ITC-04 / Job Work Material listing store and floor job work; a direct job-work MO and one through a sales order. Phase 2: only the job worker's own store (R8), Quick order, sending on an order, over-send approval, the order following its challans, E24, E16–E18, D12, our rolls oldest first, tools with no deadline, the challan print. 152 checks. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=http://localhost:5114/api npx tsx ../../tools/check-job-work-out.ts` |
+| `tools/check-job-work-out.ts` | Job Work Out as it is built, phase by phase. Refuses any database but `lderp_demo`. Phase 1: D9, D10, who may cancel a receipt on a challan closed by hand, job workers and their stores (D5), process defaults, the rate card, the order from draft to cancelled (R1–R7), floor orders kept apart, and ITC-04 / Job Work Material listing store and floor job work; a direct job-work MO and one through a sales order. Phase 2: only the job worker's own store (R8), Quick order, sending on an order, over-send approval, the order following its challans, E24, E16–E18, D12, our rolls oldest first, tools with no deadline, the challan print, the e-way categories report. Phase 3: S1 and S3 up to inspection, E1–E7, E23, E25–E27, D11, inspection and its cancel, rework and its limit, grade Q refused or left out on every way out. 225 checks. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=http://localhost:5114/api npx tsx ../../tools/check-job-work-out.ts` |
 | `tools/check-production-floor.ts` | The production floor end to end, including outside stages on job work orders. Rolled back, so nothing is kept. | `DATABASE_URL=<demo> npx tsx ../../tools/check-production-floor.ts` |
 | `tools/check-job-work-rates.ts` | Which rate a new order takes from the rate card (every level, dates, ties, no rate). No database. 27 checks. | `npx tsx ../../tools/check-job-work-rates.ts` |
 | `tools/check-direct-mo-job-work.ts` | A direct MO: ours issued to it; a customer's only on a released job-work MO of theirs; what it makes is theirs; linking to a sales order; edits. Demo only. 32 checks. | `DATABASE_URL=<demo> E2E_EMAIL=… E2E_PASSWORD=… E2E_API=… npx tsx ../../tools/check-direct-mo-job-work.ts` |
@@ -1034,4 +1053,88 @@ Over-send allowed on an order % (0) · E-way bill limit within our state (₹1,0
 
 ### 13.5 Data step 2
 
-`tools/job-work-backfill.ts` now gives every open challan with no order (SENT, PARTLY_BACK, waiting for approval) a Legacy order of its own. On the demo it made 56; run again it finds none. On the 8 Dec copy of live there are no challans.
+`tools/job-work-backfill.ts` now gives every open challan with no order (SENT, PARTLY_BACK, waiting for approval) a Legacy order of its own. On the demo it made 56; run again it finds none. On the 8 Dec copy of live there are no challans. **Read-only on live, 11 Dec 2026 (after Phase 2's migration): no job work at all, so nothing to change** (§5.1).
+
+## 14. Phase 3 as built (receive back, inspection, rework)
+
+Branch `feat/jwo-3-receive-inspect`, rebased on main after sticker tracking Phase 2 (#157). Migrations `20261212120000_job_work_receipts` and the review's three (§5.2, §14.6).
+
+### 14.1 Receive back (R20–R26)
+
+- **By job worker** (`POST /inventory/job-work/receipts`): each line is one of their order lines with **Received**, **Their challan says**, **Process loss** and **Into store**; on a converting line also **Unworked back** and **Damaged, not returned**; behind More, **Input actually used** (with a reason) and **Against challan**. Their challan number is required, or a reason when an unregistered unit sends no paper.
+- **The figures** (`services/jobWork/figures.ts`, no database): same item — settled = received + loss + damaged-not-returned; converting — input used = received ÷ yield (or typed with a reason), settled = used + unworked + loss + damaged ÷ yield. More than is out is refused (`OVER_RETURN`). More output than the yield allows: within the setting (2%) it is taken and marked "better yield"; beyond, refused with the figures (`OVER_YIELD`). Another item or size on a same-item line is refused (`ITEM_DIFFERS`).
+- **Oldest challan first** (R20): a line is spread over the challans it went out on, oldest first, unless one is picked; pieces stay whole. **One receipt is saved per challan** (each its own JWR number, the same "their challan"), so every receipt still settles one challan as reports, ITC-04 and the debit note read them. This keeps `challanId` required (§5.2 planned it optional).
+- **Their count** (R23, E2): a difference from what was counted is kept on the line (`theirQty`) and said in the save message, never written over.
+- **Value** (R25): what one piece is worth is frozen on the line (`valuePerUnit`) — the input consumed, at the rate it left the unit's floor (unworked and excess loss left out) ÷ (received + damaged-not-returned). S3: (976 + 6) × ₹180 ÷ 610 = ₹289.77. Loss within the allowance is absorbed into the good pieces; excess loss takes its own value out, as damaged pieces do — it is the job worker's to pay (Phase 4).
+- **Excess loss** (review item 2): the order's allowed loss % (the process's own, on the Processes master, or the order's) of the input worked on — used + lost + spoiled there, in the input's own unit, rounded down to whole pieces where it is counted whole. Loss above it is saved on the line as `excessLossQty`, flagged in the save message, shown on the order page and the receive print, and left out of ITC-04's losses (named in its "To check"). Loss within it is ITC-04's loss.
+- **Excess loss value** (owner, 12 Dec 2026): the excess quantity at the rate the input left the job worker's floor, frozen on the line (`excessLossValue`) so Phase 4's debit note charges that figure. On the receipt (save message, order page, receive print) and in the job work pending report: per challan line, a panel by job worker, and one line saying who owes how much.
+- **Damaged, not returned** (owner, 12 Dec 2026): names a reason from Masters → Loss Reasons and records who pays (`damagedReasonId`, `damagedPaidBy`), exactly as inspection does — refused without one, switched off, or for the other kind (fabric / pieces, as what comes back is).
+- **One receive number** (review item 5): the receipts one Receive back makes share a `JWB` number — one print (`/print/job-work-receive/<number>`, "JOB WORK GOODS RECEIVED"), one look-up (`GET /receipts/receive/<number>`, by the receive number or any of its receipts'), and cancelled together (below). Receipts made before stand alone.
+- **The hold** (R24, §3): on an order that is inspected, what came back comes in as grade `Q`, "To inspect"; otherwise as usable stock, as before. Unworked input comes back as itself, usable.
+- **Once only and one at a time** (D11, E26, E27): a repeated request (double click, retry) gets the same receipts back. The old receive-by-challan route has the same once-only guard.
+- **One lock order** (owner, 12 Dec 2026): every path that changes what a challan holds — receive back (both routes), a receipt's cancel, sending on from a unit, a challan's cancel, close by hand, value approval and an order's amend — locks **the challans first, then their lines, each in id order**, before anything else (`services/jobWork/locks.ts`). Checked: a receive and a challan cancel at once — one finishes, the other is refused cleanly (three rounds); a receipt cancel and another receive at once — both finish and sent = settled + still out.
+- **Inside one owner and one order** (R20, review item 3): oldest first only ever spreads over the challans of the same order line — never a customer's challan for our order, never another order's, even when that challan is named. More back than the order line has out is refused, not spread onto others.
+- **Cancel** (R26, E23): refused once anything on the receipt has been inspected, or its rework has gone back. **Cancelling any receipt of a receive cancels all of them**, in one go and in id order; if one cannot be cancelled, none is. The challans list says which go together before asking for the reason.
+
+### 14.2 Inspection (R27–R29, R31)
+
+- `POST /inventory/job-work/receipts/inspections` (JWQ series): some or all of a receipt line. Every piece ends **passed** (Q → A, in its store or the one picked), **rework** (stays Q), **rejected** (Q → R), **B-grade** (Q → B) or **damaged** (out of stock at its value). They must add up (`INSPECTION_NOT_ACCOUNTED`).
+- **Why, and who pays** (review item 1): every rejected and every damaged line names a reason from **Masters → Loss Reasons** — the list sticker tracking keeps (docs/16 R33), not a second one — and records who pays (supplier, contractor, the job worker = `VENDOR`, or us), copied from the reason when saved. Only active reasons for fabric or pieces (as the item is) are offered, through a read-only picker (`GET /receipts/loss-reasons`); a reason named on an inspection can be switched off but not deleted. Recorded only: Phase 4 bills from it. The demo has the owner's list (12 Dec 2026: stitching or workmanship fault, embroidery or print wrong, damaged in washing, burn/hole/stain, lost or short at the job worker — the job worker pays; fabric fault — the supplier; wrong instructions from us, damaged in transit — us), from `packages/database/prisma/jobWorkLossReasons.ts`; live gets its reasons by hand.
+- **Send back for rework, straight away** (review item 8): an inspection saved with pieces for rework asks "Send rework back now?" — Send back for rework opens the rework window for each receipt in turn; Later leaves them under Held for rework on the To inspect tab. (The rework e-way preview waits.)
+- **The checklist** (R28): every check of the process answered; a failure says on how many and why.
+- **Stickers follow:** held stickers are re-graded (or emptied for damaged), whole packages oldest first, a part cut off with its own sticker.
+- **Cancel** (R31): only while nothing it passed has moved on and no rework from the receipt has gone back; its goods return to the hold. Charges (R30) come in Phase 4.
+
+### 14.3 Rework (R32, R33)
+
+- `POST /inventory/job-work/receipts/:returnId/rework`: the rework pieces go back on a challan with purpose `REWORK`, the same order line, from the hold, no new charge, rework round = the last + 1, the e-way check as for any challan. More than is held for rework is refused.
+- **GST dates** (review item 4, §9 E): until the CA answers, a rework challan keeps the **first** challan's GST start and return-by dates (a rework of a rework too), and its print says **"Rework of <first challan no.>"** (subtitle and details; the note adds the receipt it came back on). Before the review it started a fresh year from the day it went and named only the receipt.
+- **The limit** (setting, default 2): past it, rework is refused at inspection and on Send back — the pieces are rejected or taken as B-grade.
+- Rework is not counted as sent again (the order's Sent stays at fresh goods). Cancelling a rework challan brings the goods back into the hold as grade Q.
+
+### 14.4 Grade Q cannot leave the hold (§8.1 decision 4)
+
+| Way stock leaves | How Q is kept out | Check |
+|---|---|---|
+| Every movement out (the backstop) | `recordMovement` refuses grade Q out unless the document is an inspection, its cancel, a rework challan or the receipt's own cancel (`INSPECTION_HOLD_DOCUMENTS`) | one check per kind: requisition issue, transfer, delivery challan, adjustment, stock count, sampling, customer return, cutting |
+| Requisition issue, holds, the MO material plan, availability | free stock is grade A only | free stock counts no grade Q |
+| Transfers, adjustments, counts | the request's grade is A, B or R only | a transfer, and an adjustment, naming Q are refused |
+| Delivery challans | grade A or B only | a challan naming Q is refused |
+| Job work send | only good stock goes | sending more than the good stock is refused while Q waits |
+| Issue and move by scan; the labels window; job work roll picking | a sticker graded Q is refused, as R is; pick lists leave it out | scan issue and scan move of a Q sticker are refused |
+| Scan stock count | Q stickers and Q stock are not counted | (by the count's query) |
+| Garment tags | a tag graded Q is not moved, sent or written off | (by the tag check) |
+
+Stickers of held goods are still counted as on the rack (the sticker sums count A, R and Q), so held goods can be stickered. The Process Stock screen shows Q as held.
+
+**In the value, never free** (review item 6): grade Q is in closing stock (the books' `inventoryValue` counts every grade) and in the Stock Summary's value; the Stock Summary shows it in its own **To inspect** column, apart from Rejected / Held, and says under the report how much of the value waits for inspection; **Free** leaves it out.
+
+### 14.5 Settings added
+
+Better yield allowed % (2) · Rework rounds before reject or B-grade (2). The better-yield allowance was always this setting; 2% is only its default (review item 2). The allowed process loss % is per process on the Processes master (blank: Settings → Preferences → Job work), copied to each order.
+
+### 14.6 Review of 11 Dec 2026
+
+| # | Asked | As built | Commit |
+|---|---|---|---|
+| 1 | Loss reasons for rejects and damage, who pays | §14.2; migration `…150000` | `Inspection: rejects and damage name a loss reason…` |
+| 2 | Better yield in Settings; loss % per process; excess loss | §14.1, §14.5; migration `…140000` | `Excess loss: …`, `Excess loss leaves with its own value…` |
+| 3 | Oldest first inside one owner and one order, with a test | §14.1 (already so; tests added) | `Checks: oldest-first settling stays inside one owner and one order` |
+| 4 | Rework keeps the GST return-by date, prints "Rework of" | §14.3 | `Rework challan keeps the first challan's GST dates…` |
+| 5 | One receive number: one print, one look-up, cancelled together | §14.1; migration `…130000` | `Receive back: one receive number per receive (JWB)…` |
+| 6 | Grade Q in closing stock and the valuation report, not free | §14.4 | `Stock Summary: grade Q shows as "To inspect"…` |
+| 7 | Lock challan lines in id order | §14.1 | `Receive back: lock challan lines in id order…` |
+| 8 | Send back for rework right after inspection | §14.2 | `Inspection: offer "Send back for rework" right after saving` |
+| 9 | Tell the sticker session about the shared sticker changes | Done; Phase 2 merged first (#157), this branch rebased on it and ran both sets of checks | — |
+| 10 | Phase 4: when the charge enters stock value | "For Phase 4" above §10 | docs commit |
+
+Owner's answers, 12 Dec 2026:
+
+| # | Answer | As built |
+|---|---|---|
+| 1 | Dropping the reject-reason column is fine; note the exception | §5.1 |
+| 2 | Excess loss valuation agreed; show its value per job worker on the receipt and in the pending report | §14.1; migration `…160000` |
+| 3 | Damaged, not returned takes a loss reason and who pays | §14.1; migration `…170000` |
+| 4 | Seed the demo with the owner's eight loss reasons | §14.2; `tools/seed-job-work-loss-reasons.ts` run on demo |
+| 5 | One lock order on every challan path, with a receive-and-cancel check | §14.1 |
+

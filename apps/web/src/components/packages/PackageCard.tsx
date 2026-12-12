@@ -83,6 +83,8 @@ export function PackageCard({
   const live = pkg.status === 'IN_STOCK'
   const onFloor = pkg.status === 'ON_FLOOR'
   const held = Boolean(pkg.held)
+  // Held because it came back from a job worker and waits for inspection, not because it was rejected.
+  const toInspect = pkg.grade === 'Q'
   // A roll on the floor opens on what can be done with it there; one with a difference to settle too.
   const floorWork = onFloor || (pkg.floor?.handovers ?? []).some((h) => h.status === 'COUNTED' && h.openQty > 0.0005)
   const [action, setAction] = useState<Action | null>(floorWork ? 'floor' : live && !held ? 'issue' : 'history')
@@ -153,8 +155,15 @@ export function PackageCard({
             <span className="badge badge-neutral">{packLabel(pkg.packType)}</span>
             {pkg.ownerCustomer && <span className="badge badge-purple">Job Work In · {pkg.ownerCustomer.name}</span>}
             {held && live && (
-              <span className="badge badge-warning" title="Rejected at receipt or held: not issued or moved until an approver releases it">
-                <ShieldAlert size={12} className="mr-1 inline" /> Held
+              <span
+                className="badge badge-warning"
+                title={
+                  toInspect
+                    ? 'Back from a job worker: not issued, moved or sent until it is inspected (Job Work Out → To inspect)'
+                    : 'Rejected at receipt or held: not issued or moved until an approver releases it'
+                }
+              >
+                <ShieldAlert size={12} className="mr-1 inline" /> {toInspect ? 'To inspect' : 'Held'}
               </span>
             )}
             {live && (pkg.changedSincePrint?.length ?? 0) > 0 && (
@@ -315,7 +324,11 @@ export function PackageCard({
           </div>
         )}
         {held && live && action !== 'history' && action !== 'more' && action !== 'split' && (
-          <p className="mb-3 text-sm warn-text">Held: it cannot be issued or moved until an approver releases it.</p>
+          <p className="mb-3 text-sm warn-text">
+            {toInspect
+              ? 'To inspect: it came back from a job worker, and cannot be issued or moved until it is inspected.'
+              : 'Held: it cannot be issued or moved until an approver releases it.'}
+          </p>
         )}
         {(pkg.status === 'SPLIT' || pkg.status === 'MERGED') && (
           <p className="mb-3 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm text-foreground">
