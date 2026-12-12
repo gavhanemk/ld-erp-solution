@@ -1,6 +1,5 @@
 import {
-  SAMPLE_ATTACHMENT_KINDS,
-  SAMPLE_ATTACHMENT_KIND_LABEL,
+  SAMPLE_MAX_FILES,
   SAMPLE_MATERIAL_TYPES,
   cellCount,
   SAMPLE_CHARGE_LABEL,
@@ -27,7 +26,6 @@ import {
   sizesInUse,
   totalPieces,
   type SampleAttachment,
-  type SampleAttachmentKind,
   type SampleItemOption,
   type SampleMaterialType,
   type SampleRequestStyle,
@@ -837,16 +835,6 @@ export function distinctValues(values: Array<string | null | undefined>) {
   return [...seen.values()].sort((a, b) => a.localeCompare(b))
 }
 
-/** How many files of each kind a request has, every kind listed. */
-export function fileCounts(files: Array<Pick<SampleAttachment, 'kind'>>) {
-  const counts = Object.fromEntries(SAMPLE_ATTACHMENT_KINDS.map((k) => [k, 0])) as Record<
-    SampleAttachmentKind,
-    number
-  >
-  for (const f of files) if (f.kind in counts) counts[f.kind]++
-  return counts
-}
-
 /** What a file is filed against: the whole request, or one round. */
 export function fileScope(
   file: Pick<SampleAttachment, 'roundId'>,
@@ -856,32 +844,16 @@ export function fileScope(
   return round ? `Round ${round.revision}` : 'Whole request'
 }
 
-/** Files of one kind against the whole request, and against each round. */
-export const MAX_FILES_EACH = 5
-/** Whether a file counts against the five of this kind filed where `roundId` says ('' the whole request). */
-export const filedHere =
-  (kind: SampleAttachmentKind, roundId: string) => (file: Pick<SampleAttachment, 'kind' | 'roundId'>) =>
-    file.kind === kind && (file.roundId ?? '') === roundId
-
 /**
- * What to say when no more files of this kind fit where they are being filed,
- * or '' while they do. In the server's words, and "remove one" only when one
- * can be removed.
+ * What to say when the request's Files box is full (SAMPLE_MAX_FILES, any
+ * kind, anywhere filed), or '' while it is not. In the server's words, and
+ * "remove one" only when one can be removed.
  */
-export function filesFullText(
-  files: Array<Pick<SampleAttachment, 'kind' | 'roundId' | 'removable'>>,
-  kind: SampleAttachmentKind,
-  roundId: string,
-  rounds: Array<Pick<SampleRound, 'id' | 'revision'>>
-) {
-  const here = files.filter(filedHere(kind, roundId))
-  if (here.length < MAX_FILES_EACH) return ''
-  const where = roundId ? fileScope({ roundId }, rounds) : 'The whole request'
-  const what = `${MAX_FILES_EACH} ${SAMPLE_ATTACHMENT_KIND_LABEL[kind].toLowerCase()} files`
-  const elsewhere = roundId ? 'the whole request or a later round' : 'the round it is for'
-  return here.every((f) => f.removable === false)
-    ? `${where} already has ${what}, kept as the record of what was made. File the new one against ${elsewhere}.`
-    : `${where} already has ${what}. Remove one before adding another, or file the new one against ${elsewhere}.`
+export function filesFullText(files: Array<Pick<SampleAttachment, 'removable'>>) {
+  if (files.length < SAMPLE_MAX_FILES) return ''
+  return files.every((f) => f.removable === false)
+    ? `This request already has ${SAMPLE_MAX_FILES} files, kept as the record of what was made.`
+    : `This request already has ${SAMPLE_MAX_FILES} files. Remove one before adding another.`
 }
 
 /**
@@ -1527,8 +1499,6 @@ export function eventNote(
 ): string | null {
   const d = e.detail.data ?? {}
   const text = (v: unknown) => (typeof v === 'string' ? v : '')
-  const kind = (v: unknown) =>
-    SAMPLE_ATTACHMENT_KIND_LABEL[v as SampleAttachmentKind] ?? (text(v) || 'File')
   const code = (v: unknown) =>
     v && typeof v === 'object' && 'code' in v ? String((v as { code: unknown }).code) : 'No style'
   const count = (v: unknown) => (typeof v === 'number' ? v : 0)
@@ -1685,10 +1655,11 @@ export function eventNote(
       ]
         .filter(Boolean)
         .join(' · ')
+    // One plain Files box (12 Dec 2026): the file by name, and its round only when filed against one.
     case 'ATTACH':
-      return `${text(d.fileName)} · ${kind(d.kind)} · ${fileScope({ roundId: text(d.roundId) || null }, rounds)}`
+      return text(d.roundId) ? `${text(d.fileName)} · ${fileScope({ roundId: text(d.roundId) }, rounds)}` : text(d.fileName)
     case 'DETACH':
-      return `${text(d.fileName)} · ${kind(d.kind)} · Reason: ${text(d.reason)}`
+      return `${text(d.fileName)} · Reason: ${text(d.reason)}`
     // A style action refits the draft: what that cleared follows the change.
     case 'CREATE_STYLE':
       return [

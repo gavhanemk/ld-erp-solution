@@ -7,7 +7,7 @@ import { ITEM_SHADE } from '../lib/fabric'
 import { pickAVariantText, variantParentsAmong, type VariantParent } from '../lib/variants'
 import { takeStyleCode } from '../lib/masterCode'
 import { listSpelling } from '../lib/styleLists'
-import { MAX_FILE_BYTES, MAX_FILES_PER_DOCUMENT, removeObject, statObject } from '../lib/storage'
+import { MAX_FILE_BYTES, removeObject, statObject } from '../lib/storage'
 import { lockedBalanceOf, recordMovement, transferStock } from './stock.service'
 import { packageRule, positionOf } from './package.service'
 import { getPreference } from '../lib/preferences'
@@ -41,7 +41,7 @@ import { COST_ACTIONS, COST_FINAL_TEXT, actOnCost, changesCost } from './sampleC
 import { actOnHandover, handoverBomStatus } from './sampleHandover.service'
 import {
   OVERRIDE_REASON_MIN,
-  SAMPLE_ATTACHMENT_KIND_LABEL,
+  SAMPLE_MAX_FILES,
   SAMPLE_MATERIAL_TYPES,
   asMaterialSource,
   cellCount,
@@ -885,20 +885,19 @@ export function attachmentLock(
   const round = file.roundId ? request.rounds.find((x) => x.id === file.roundId) : undefined
   if (round && releasedWith(round))
     return `Round ${round.revision} was released with this file, so it is kept as the record of what was made.`
-  // A tech pack is the request's, not one round's: kept once any round has
-  // been released on it, so a newer one added before round 2 is kept by it.
-  if (!file.roundId && file.kind === 'TECH_PACK' && request.rounds.some(releasedWith))
-    return 'A round has been released on this tech pack, so it is kept. Add the newer version beside it instead.'
+  // A file of the whole request (one plain Files box, 12 Dec 2026: the tech
+  // pack and whatever else came with it) is kept once any round has been
+  // released with it on the request, so a newer one added before round 2 is kept by it.
+  if (!file.roundId && request.rounds.some(releasedWith))
+    return 'A round was released with this file on the request, so it is kept. Add a newer version beside it instead.'
   return null
 }
 
 /**
- * Why one more file of this kind cannot be filed here, or null while it can.
- *
- * Five of a kind against the whole request, and five against each round: a
- * photo of round 3 must not be refused because rounds 1 and 2 already have
- * theirs, which could never be removed. Upload-url asks first, so nobody
- * sends a file only to be turned away, and ATTACH again under the lock.
+ * Why one more file cannot be filed on the request, or null while it can:
+ * SAMPLE_MAX_FILES a request, whatever they are and wherever filed (one plain
+ * Files box, 12 Dec 2026). Upload-url asks first, so nobody sends a file only
+ * to be turned away, and ATTACH again under the lock.
  */
 export function fileLimitProblem(
   request: {
@@ -906,19 +905,13 @@ export function fileLimitProblem(
     cancelledAt: Date | null
     rounds: Array<RoundState & { handover: unknown }>
   },
-  files: Array<{ roundId: string | null; kind: string; createdAt: Date }>,
-  kind: SampleAttachmentKind,
-  roundId: string | null
+  files: Array<{ roundId: string | null; kind: string; createdAt: Date }>
 ): string | null {
-  const here = files.filter((f) => f.kind === kind && (f.roundId ?? null) === roundId)
-  if (here.length < MAX_FILES_PER_DOCUMENT) return null
-  const round = roundId ? request.rounds.find((x) => x.id === roundId) : undefined
-  const where = round ? `Round ${round.revision} of ${request.number}` : request.number
-  const what = `${MAX_FILES_PER_DOCUMENT} ${SAMPLE_ATTACHMENT_KIND_LABEL[kind].toLowerCase()} files`
+  if (files.length < SAMPLE_MAX_FILES) return null
   // "Remove one" only when one can be removed.
-  if (here.every((f) => attachmentLock(request, f)))
-    return `${where} already has ${what}, kept as the record of what was made. File the new one against ${roundId ? 'the whole request or a later round' : 'the round it is for'}.`
-  return `${where} already has ${what}. Remove one before adding another.`
+  if (files.every((f) => attachmentLock(request, f)))
+    return `${request.number} already has ${SAMPLE_MAX_FILES} files, kept as the record of what was made.`
+  return `${request.number} already has ${SAMPLE_MAX_FILES} files. Remove one before adding another.`
 }
 
 /**
@@ -1799,7 +1792,7 @@ export async function actOnSample(
           'BAD_STORAGE_PATH'
         )
       const kind = d.kind as SampleAttachmentKind
-      const full = fileLimitProblem(request, request.attachments, kind, roundId)
+      const full = fileLimitProblem(request, request.attachments)
       if (full) throw new AppError(full, 409, 'TOO_MANY_FILES')
       // Ignoring capitals, as a Windows disk does: one stored file, one row.
       if (

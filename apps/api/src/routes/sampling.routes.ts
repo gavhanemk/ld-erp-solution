@@ -9,7 +9,6 @@ import { removeObject, signedDownloadUrl, signedUploadUrl, storagePathFor } from
 import { peekStyleCode } from '../lib/masterCode'
 import { createItemRecord } from '../lib/itemMaster'
 import {
-  SAMPLE_ATTACHMENT_KIND_LABEL,
   SAMPLE_MATERIAL_TYPES,
   normaliseSpec,
   qtyCells,
@@ -323,14 +322,11 @@ router.get('/:id/print', async (req: AuthRequest, res) => {
       }),
       sampleLookups(tx),
     ])
-    // Names and kinds only: a printed sheet cannot open a file, and storage
-    // paths are not for paper.
+    // Names only (one plain Files box, 12 Dec 2026): a printed sheet cannot
+    // open a file, and storage paths are not for paper.
     const attachments = request.attachments.map((f) => ({
       id: f.id,
       roundId: f.roundId,
-      kind: f.kind,
-      kindLabel:
-        SAMPLE_ATTACHMENT_KIND_LABEL[f.kind as keyof typeof SAMPLE_ATTACHMENT_KIND_LABEL] ?? f.kind,
       fileName: f.fileName,
       createdAt: f.createdAt,
     }))
@@ -625,15 +621,13 @@ router.post(
       throw new AppError('That round is not on this request.', 409, 'SAMPLE_RULE')
     // Refused early so nobody sends a file only to be turned away; ATTACH
     // counts again under the request's lock, which is the check that holds.
-    if (d.kind) {
-      const roundId = d.roundId || null
-      const here = await prisma.sampleAttachment.findMany({
-        where: { requestId: request.id, kind: d.kind, roundId },
-        select: { roundId: true, kind: true, createdAt: true },
-      })
-      const full = fileLimitProblem(request, here, d.kind, roundId)
-      if (full) throw new AppError(full, 409, 'TOO_MANY_FILES')
-    }
+    // Every file of the request counts, whatever it is (12 Dec 2026).
+    const here = await prisma.sampleAttachment.findMany({
+      where: { requestId: request.id },
+      select: { roundId: true, kind: true, createdAt: true },
+    })
+    const full = fileLimitProblem(request, here)
+    if (full) throw new AppError(full, 409, 'TOO_MANY_FILES')
     const path = storagePathFor(SAMPLE_FILE_FOLDER, request.id, d.fileName)
     const { uploadUrl } = await signedUploadUrl(path)
     res.json({ success: true, data: { uploadUrl, storagePath: path, fileName: d.fileName } })

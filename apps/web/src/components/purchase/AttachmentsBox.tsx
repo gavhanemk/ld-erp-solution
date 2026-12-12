@@ -88,6 +88,10 @@ export const AttachmentsBox = forwardRef<
      * Absent counts every file shown.
      */
     limitFilter?: (file: Attachment) => boolean
+    /** How many files it takes (default 5): a sample request takes 20 (12 Dec 2026). */
+    maxFiles?: number
+    /** Whether a kept file's reason is also written under it (default), or only on its lock icon. */
+    keptReasonLine?: boolean
     /*
      * The props below are for a record whose files are changes to the record
      * itself — a sample request, where filing or removing a file takes the
@@ -128,6 +132,8 @@ export const AttachmentsBox = forwardRef<
     extraBody,
     filter,
     limitFilter,
+    maxFiles = MAX_FILES,
+    keptReasonLine = true,
     uploadBody,
     files,
     register,
@@ -212,11 +218,11 @@ export const AttachmentsBox = forwardRef<
     if (!fileList?.length) return
     const chosen = Array.from(fileList)
 
-    const room = MAX_FILES - counted.length - pendingFiles.length
+    const room = maxFiles - counted.length - pendingFiles.length
     if (chosen.length > room) {
       onError(
         room === 0
-          ? `This already has ${MAX_FILES} files. Remove one before adding another.`
+          ? `This already has ${maxFiles} files. Remove one before adding another.`
           : `Only ${room} more file${room === 1 ? '' : 's'} can be attached.`
       )
       return
@@ -326,18 +332,18 @@ export const AttachmentsBox = forwardRef<
         <label
           onDragOver={(e) => {
             e.preventDefault()
-            if (!uploading && used < MAX_FILES) setDragOver(true)
+            if (!uploading && used < maxFiles) setDragOver(true)
           }}
           onDragLeave={() => setDragOver(false)}
           onDrop={(e) => {
             e.preventDefault()
             setDragOver(false)
-            if (!uploading && used < MAX_FILES) chooseFiles(e.dataTransfer.files)
+            if (!uploading && used < maxFiles) chooseFiles(e.dataTransfer.files)
           }}
           // The file box inside is focusable (sr-only, not hidden), so Tab
           // stops here and Space or Enter opens the chooser; this shows where.
           className={`focus-within:ring-primary/40 relative flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-dashed px-3 py-3 focus-within:ring-2 ${
-            uploading || used >= MAX_FILES
+            uploading || used >= maxFiles
               ? 'border-border bg-secondary cursor-not-allowed opacity-70'
               : dragOver
                 ? 'border-primary bg-primary/10 cursor-pointer'
@@ -360,13 +366,13 @@ export const AttachmentsBox = forwardRef<
             </span>
           </span>
           <span className="text-muted-foreground ml-auto shrink-0 whitespace-nowrap text-xs">
-            {used}/{MAX_FILES} · {MAX_FILE_MB}MB each
+            {used}/{maxFiles} · {MAX_FILE_MB}MB each
           </span>
           <input
             type="file"
             multiple
             className="sr-only"
-            disabled={uploading || used >= MAX_FILES}
+            disabled={uploading || used >= maxFiles}
             onChange={(e) => {
               chooseFiles(e.target.files)
               e.target.value = ''
@@ -416,10 +422,10 @@ export const AttachmentsBox = forwardRef<
                     </button>
                   )
                 )}
-                {(note || kept) && (
+                {(note || (kept && keptReasonLine)) && (
                   <span className="text-muted-foreground basis-full pl-5 text-xs">
                     {note}
-                    {kept && f.lockedReason && (
+                    {kept && keptReasonLine && f.lockedReason && (
                       <span className="block">Kept: {f.lockedReason}</span>
                     )}
                   </span>

@@ -534,7 +534,8 @@ export const sampleAttachSchema = z
   .object({
     fileName: z.string().trim().min(1, 'The file needs a name').max(255),
     storagePath: z.string().min(1).max(1024),
-    kind: sampleAttachmentKindSchema,
+    // One plain Files box (12 Dec 2026) sends no kind: kept as OTHER. Still taken when given.
+    kind: sampleAttachmentKindSchema.default('OTHER'),
     roundId: id.nullable().optional(),
   })
   .strict()

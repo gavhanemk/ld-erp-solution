@@ -9,7 +9,6 @@ const {
   styleRules,
   withRequestStyle,
   addColours,
-  fileCounts,
   fileScope,
   filesFullText,
   draftLoss,
@@ -370,11 +369,7 @@ check('colours are added once each, however they are capitalised', () => {
   const full = Array.from({ length: 30 }, (_, i) => `C${i}`)
   assert.match(addColours(full, 'One more').problem, /30 colours/)
 })
-check('files are counted by kind and named by what they are filed against', () => {
-  const counts = fileCounts([{ kind: 'TECH_PACK' }, { kind: 'PHOTO' }, { kind: 'TECH_PACK' }])
-  assert.equal(counts.TECH_PACK, 2)
-  assert.equal(counts.PHOTO, 1)
-  assert.equal(counts.DISPATCH, 0)
+check('a file is named by what it was filed against', () => {
   const rounds = [{ id: 'r2', revision: 2 }]
   assert.equal(fileScope({ roundId: null }, rounds), 'Whole request')
   assert.equal(fileScope({ roundId: 'r2' }, rounds), 'Round 2')
@@ -383,10 +378,10 @@ check('history reads file and style actions in words', () => {
   assert.equal(eventLabel('CREATE_STYLE'), 'Development style created')
   const at = (action, data) => ({ id: '1', action, createdAt: '', detail: { data } })
   const rounds = [{ id: 'r1', revision: 1 }]
-  assert.equal(
-    eventNote(at('ATTACH', { fileName: 'pack.pdf', kind: 'TECH_PACK', roundId: null }), rounds),
-    'pack.pdf · Tech pack · Whole request'
-  )
+  // One plain Files box (12 Dec 2026): a file is named, and a round only when it was filed against one.
+  assert.equal(eventNote(at('ATTACH', { fileName: 'pack.pdf', kind: 'TECH_PACK', roundId: null }), rounds), 'pack.pdf')
+  assert.equal(eventNote(at('ATTACH', { fileName: 'fit.pdf', kind: 'PHOTO', roundId: 'r1' }), rounds), 'fit.pdf · Round 1')
+  assert.equal(eventNote(at('DETACH', { fileName: 'fit.pdf', kind: 'PHOTO', reason: 'Wrong file' }), rounds), 'fit.pdf · Reason: Wrong file')
   assert.equal(
     eventNote(at('LINK_STYLE', { before: null, after: { code: 'EX-SH-2701' } }), rounds),
     'No style → EX-SH-2701'
@@ -562,23 +557,14 @@ check('what a style change cleared is said in the history', () => {
     'From round 1 · 3 material lines carried over · Reason: Buyer wants a longer body'
   )
 })
-check('five files of a kind fit the whole request and each round, said plainly when full', () => {
-  const rounds = [{ id: 'r2', revision: 2 }]
-  const five = (roundId, removable) =>
-    Array.from({ length: 5 }, () => ({ kind: 'PHOTO', roundId, removable }))
-  assert.equal(filesFullText(five('r2', false), 'PHOTO', '', rounds), '')
-  assert.equal(filesFullText(five('r2', false), 'TECH_PACK', 'r2', rounds), '')
-  assert.match(
-    filesFullText(five('r2', false), 'PHOTO', 'r2', rounds),
-    /^Round 2 already has 5 photo files, kept as the record of what was made\. File the new one against the whole request or a later round\.$/
-  )
-  const oneRemovable = [
-    ...five(null, false).slice(1),
-    { kind: 'PHOTO', roundId: null, removable: true },
-  ]
-  assert.match(
-    filesFullText(oneRemovable, 'PHOTO', '', rounds),
-    /^The whole request already has 5 photo files\. Remove one/
+check('twenty files fit a request, any kind or round, said plainly when full (12 Dec 2026)', () => {
+  assert.equal(require('@ld-erp/shared').SAMPLE_MAX_FILES, 20)
+  const twenty = (removable) => Array.from({ length: 20 }, (_, i) => ({ kind: i % 2 ? 'PHOTO' : 'OTHER', roundId: i % 3 ? null : 'r2', removable }))
+  assert.equal(filesFullText(twenty(true).slice(1)), '')
+  assert.equal(filesFullText(twenty(false)), 'This request already has 20 files, kept as the record of what was made.')
+  assert.equal(
+    filesFullText([...twenty(false).slice(1), { kind: 'OTHER', roundId: null, removable: true }]),
+    'This request already has 20 files. Remove one before adding another.'
   )
 })
 
