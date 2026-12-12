@@ -305,7 +305,7 @@ export default function BomPage() {
           tone={TONE.sky}
           label="Obsolete"
           value={counts ? String(counts.OBSOLETE) : '…'}
-          sub={view === 'OBSOLETE' ? 'showing only these · click to show all' : 'replaced or no longer offered · kept for the record'}
+          sub={view === 'OBSOLETE' ? 'showing only these · click to show all' : 'no longer in use · kept for the record'}
           onClick={() => pick('OBSOLETE')}
           active={view === 'OBSOLETE'}
         />
