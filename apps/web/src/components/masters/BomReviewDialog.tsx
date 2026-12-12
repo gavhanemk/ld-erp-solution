@@ -66,7 +66,7 @@ export function BomReviewDialog({
   const warnings: string[] = []
   if (bom) {
     if (bom.status === 'APPROVED') blockers.push('It is already approved.')
-    if (bom.status === 'OBSOLETE') blockers.push('It is retired. Copy it to a new version to use it again.')
+    if (bom.status === 'OBSOLETE') blockers.push('It is obsolete. Restore it as a new version to use it again.')
     if (lines.length === 0) blockers.push('It has no components. Add what one piece uses first.')
     const rateless = lines.filter((l) => l.unitCost == null || Number(l.unitCost) === 0)
     if (rateless.length) {

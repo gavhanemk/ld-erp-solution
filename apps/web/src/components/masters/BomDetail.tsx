@@ -62,7 +62,7 @@ export function BomDetail({ bom }: { bom: Bom }) {
         ? {
             icon: Archive,
             iconClass: 'text-muted-foreground',
-            title: 'Retired — kept for the record',
+            title: 'Obsolete — kept for the record',
             body: `A newer BOM replaced it, or it was taken out of use. It is no longer the BOM for ${who}.`,
           }
         : {

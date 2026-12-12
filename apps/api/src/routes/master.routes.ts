@@ -4570,7 +4570,7 @@ router.patch(
     }
     if (before.status === 'OBSOLETE') {
       throw new AppError(
-        'This BOM has been retired. Copy it to a new version if you want to use it again.',
+        'This BOM is obsolete. Restore it as a new version to use it again.',
         409,
         'BOM_OBSOLETE',
       )
@@ -4677,7 +4677,7 @@ router.patch(
 
     if (before.status === 'OBSOLETE') {
       throw new AppError(
-        'This BOM has been retired, so it is no longer priced. Price the BOM that replaced it.',
+        'This BOM is obsolete, so it is no longer priced. Price the BOM in use, or restore this one as a new version.',
         409,
         'BOM_OBSOLETE',
       )
@@ -4872,12 +4872,12 @@ router.delete('/bom/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
    */
   if (req.query.permanent === 'true') {
     if (!req.user?.superAdmin && !isAdmin(req.user)) {
-      throw new AppError('Only an Admin or Super Admin can delete a BOM for good. Stop offering it instead.', 403, 'ADMIN_ONLY')
+      throw new AppError('Only an Admin or Super Admin can delete a BOM for good. Make it obsolete instead.', 403, 'ADMIN_ONLY')
     }
     const uses = await usesOfRecord(prisma, tableOf('bOM') ?? 'boms', before.id)
     const name = `${before.style.code}${before.color ? ` ${before.color}` : ''} v${before.version}`
     if (uses.length) {
-      throw new AppError(`${name} is used by ${uses.map((u) => u.label).join(', ')}, so it can't be deleted. Stop offering it instead.`, 409, 'IN_USE')
+      throw new AppError(`${name} is used by ${uses.map((u) => u.label).join(', ')}, so it can't be deleted. Make it obsolete instead.`, 409, 'IN_USE')
     }
     await prisma.bOM.delete({ where: { id: before.id } })
     await writeAuditLog(req, { module: MODULE, action: 'DELETE', entityType: 'BOM', entityId: before.id, before, after: { deleted: true } })
@@ -4902,7 +4902,7 @@ router.delete('/bom/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
 
   res.json({
     success: true,
-    message: `${bomName(before.style.code, before.color)} v${before.version} is no longer offered.`,
+    message: `${bomName(before.style.code, before.color)} v${before.version} is obsolete now: it is not offered on new orders.`,
   })
 })
 

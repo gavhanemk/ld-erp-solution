@@ -20,6 +20,7 @@ import {
   PencilLine,
   Archive,
   Trash2,
+  RotateCcw,
 } from 'lucide-react'
 import { api, ApiError, can, currentUser, type Paginated } from '@/lib/api'
 import { isAdminRole } from '@/lib/access'
@@ -28,6 +29,7 @@ import { useAppSettings } from '@/lib/appSettings'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { BomFormDialog, type Bom } from '@/components/masters/BomFormDialog'
+import { nextBomVersion } from '@/components/masters/bomVersion'
 import { BomDetail } from '@/components/masters/BomDetail'
 import { BomReviewDialog } from '@/components/masters/BomReviewDialog'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -47,7 +49,7 @@ const STATUS: Record<string, { label: string; cls: string }> = {
 const MEANS: Record<string, string> = {
   APPROVED: 'In use',
   DRAFT: 'Not in use yet',
-  OBSOLETE: 'Replaced',
+  OBSOLETE: 'Not in use',
 }
 
 /** What the list shows: what is in use and on the way, one status, or everything. */
@@ -195,18 +197,31 @@ export default function BomPage() {
     const label = bomLabel(bom)
     if (
       !confirm(
-        `Stop offering ${label}?\n\nIt stays on past orders and costings. It will not be offered on new ones. You can bring it back by editing it.`,
+        `Make ${label} obsolete?\n\nIt stays on past orders and costings, and is not offered on new ones. To use it again later, choose Restore as new version.`,
       )
     )
       return
     void act(() => api.delete(`/masters/bom/${bom.id}`))
   }
 
+  // An obsolete BOM comes back only as a new draft version, copied from it, to check and approve again.
+  const mayRestore = can('masters', 'create')
+  const restore = (bom: Bom) => {
+    const label = bomLabel(bom)
+    if (!confirm(`Restore ${label} as a new version?\n\nA new draft is made from it, to check and approve. The obsolete one stays as it was, for the record.`)) return
+    void act(async () => {
+      const res = await api.post<{ data: Bom; message?: string }>(`/masters/bom/${bom.id}/copy`, { version: await nextBomVersion(bom) })
+      setEditing(res.data)
+      setDialogOpen(true)
+      return { message: `Restored as ${bomLabel(res.data)}, a draft. Check it and approve it to use it.` }
+    })
+  }
+
   // Delete for good: an Admin's or Super Admin's, and only a BOM nothing uses (the server checks and says what does).
   const mayDeleteForGood = can('masters', 'delete') && isAdminRole(currentUser()?.role)
   const removeBom = (bom: Bom) => {
     const label = bomLabel(bom)
-    if (!confirm(`Delete ${label} for good?\n\nIts lines go with it. A BOM an order or MO uses can't be deleted — stop offering it instead.`)) return
+    if (!confirm(`Delete ${label} for good?\n\nIts lines go with it. A BOM an order or MO uses can't be deleted — make it obsolete instead.`)) return
     void act(() => api.delete(`/masters/bom/${bom.id}?permanent=true`))
   }
 
@@ -288,7 +303,7 @@ export default function BomPage() {
         <KpiTile
           icon={Archive}
           tone={TONE.sky}
-          label="Retired"
+          label="Obsolete"
           value={counts ? String(counts.OBSOLETE) : '…'}
           sub={view === 'OBSOLETE' ? 'showing only these · click to show all' : 'replaced or no longer offered · kept for the record'}
           onClick={() => pick('OBSOLETE')}
@@ -312,8 +327,8 @@ export default function BomPage() {
           <option value="live">In use and drafts</option>
           <option value="APPROVED">Approved only</option>
           <option value="DRAFT">Drafts only</option>
-          <option value="OBSOLETE">Retired only</option>
-          <option value="all">All, retired too</option>
+          <option value="OBSOLETE">Obsolete only</option>
+          <option value="all">All, obsolete too</option>
         </SmartSelect>
         {FACETS.map((f) => (
           <FilterMenu
@@ -453,6 +468,7 @@ export default function BomPage() {
                         onApprove={() => approve(bom)}
                         onCopy={() => copy(bom)}
                         onRetire={() => retire(bom)}
+                        onRestore={mayRestore ? () => restore(bom) : undefined}
                         onDelete={mayDeleteForGood ? () => removeBom(bom) : undefined}
                       />
                     </Fragment>
@@ -541,6 +557,8 @@ interface LineProps {
   onApprove: () => void
   onCopy: () => void
   onRetire: () => void
+  /** Restore an obsolete BOM as a new draft version; left out for anyone who may not create one. */
+  onRestore?: () => void
   /** Delete for good; left out for anyone but an Admin or Super Admin. */
   onDelete?: () => void
   /** The first line in the list: the one Tab lands on. */
@@ -552,7 +570,7 @@ interface LineProps {
  * means, its figures, who approved it, and what can be done to it. Opened,
  * the full detail sits under it.
  */
-function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, onCopy, onRetire, onDelete, first }: LineProps) {
+function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, onCopy, onRetire, onRestore, onDelete, first }: LineProps) {
   const status = STATUS[bom.status] ?? STATUS.DRAFT
   const material = num(bom.totalCost)
   const cost = bom.costPerPiece != null ? num(bom.costPerPiece) : material + num(bom.labourCost) + num(bom.overheadCost)
@@ -564,8 +582,9 @@ function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, 
     { key: 'edit', label: bom.status === 'APPROVED' ? 'Edit (a change makes a new version)' : 'Edit', icon: <Pencil size={14} />, onClick: onEdit },
     ...(mayApprove ? [{ key: 'approve', label: 'Approve', icon: <CheckCircle2 size={14} />, onClick: onApprove }] : []),
     { key: 'copy', label: 'Copy to a new version or colour', icon: <Copy size={14} />, onClick: onCopy },
+    ...(bom.status === 'OBSOLETE' && onRestore ? [{ key: 'restore', label: 'Restore as new version', icon: <RotateCcw size={14} />, onClick: onRestore }] : []),
     ...(bom.status !== 'OBSOLETE' || bom.isActive
-      ? [{ key: 'retire', label: 'Stop offering', icon: <Ban size={14} />, onClick: onRetire, danger: true }]
+      ? [{ key: 'retire', label: 'Make obsolete', icon: <Ban size={14} />, onClick: onRetire, danger: true }]
       : []),
     ...(onDelete ? [{ key: 'delete', label: 'Delete for good', icon: <Trash2 size={14} />, onClick: onDelete, danger: true }] : []),
   ]

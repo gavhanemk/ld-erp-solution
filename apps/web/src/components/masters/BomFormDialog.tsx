@@ -1,5 +1,6 @@
 'use client'
 import { BomReusePanel, type BomReuseHandle } from './BomReusePanel'
+import { nextBomVersion } from './bomVersion'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -983,32 +984,9 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     }
   }
 
-  /** The next free version for this style and colour: 1.0 becomes 1.1, past any already taken. */
-  const nextVersion = async (b: Bom) => {
-    const q = new URLSearchParams({ styleId: b.styleId, limit: '200' })
-    if (b.color) q.set('color', b.color)
-    const all = await api.get<Paginated<Bom>>(`/masters/bom?${q.toString()}`)
-    const taken = new Set(all.data.filter((x) => (x.color ?? null) === (b.color ?? null) || (x.colors ?? []).some((c) => b.colors?.includes(c))).map((x) => x.version))
-    let major = 1
-    let minor = 0
-    for (const v of [b.version, ...taken]) {
-      const m = /^(\d+)\.(\d+)$/.exec(v)
-      if (m && (Number(m[1]) > major || (Number(m[1]) === major && Number(m[2]) > minor))) {
-        major = Number(m[1])
-        minor = Number(m[2])
-      }
-    }
-    let next = `${major}.${minor + 1}`
-    while (taken.has(next)) {
-      minor += 1
-      next = `${major}.${minor + 1}`
-    }
-    return next
-  }
-
   /** A copy of the approved BOM as the next version, a draft: what the change is saved into. */
   const reviseFrom = async (b: Bom) => {
-    const res = await api.post<SaveResponse>(`/masters/bom/${b.id}/copy`, { version: await nextVersion(b) })
+    const res = await api.post<SaveResponse>(`/masters/bom/${b.id}/copy`, { version: await nextBomVersion(b) })
     setCurrent(res.data)
     setRevisedFrom(b.version)
     return { draft: res.data, from: b.version }
@@ -2237,7 +2215,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
         <div className="flex items-start gap-3 rounded-lg border border-accent/40 bg-accent/5 p-3">
           <AlertCircle size={16} className="mt-0.5 shrink-0 text-accent" />
           <p className="text-sm text-foreground">
-            This BOM is retired, so it is kept as it was. Copy it to a new version, or to another colour, from the BOM list to use it again.
+            This BOM is obsolete, so it is kept as it was. To use it again, choose Restore as new version on the BOM list.
           </p>
         </div>
       )}
