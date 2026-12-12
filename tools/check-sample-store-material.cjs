@@ -370,11 +370,15 @@ async function main() {
   await act3('LINK_STYLE', { styleId: 'sample-style' })
   await act3('RELEASE', {
     ...spec,
-    materials: [line('Facing', 'sample-fabric-2', 1, 'STORE'), line('Placket', snap.id, 3, 'STORE')],
+    materials: [line('Facing', 'sample-fabric-2', 1, 'STORE'), { ...line('Placket', snap.id, 3, 'STORE'), colour: 'White' }],
   })
   const lineOf = (component) => bulk.rounds[0].materials.find((m) => m.component === component)
   const facingLine = lineOf('Facing')
   const snapLine = lineOf('Placket')
+  check('a line says how finely its material is counted, so the screen fills in whole pieces', () => {
+    assert.equal(snapLine.item.decimalPlaces, 0)
+    assert.ok('decimalPlaces' in facingLine.item.uom)
+  })
   const batch = async (lines, status, version = bulk.version, note) => {
     const r = await call(
       'POST',
@@ -399,7 +403,7 @@ async function main() {
   })
   check('one line wrong: nothing is issued, and the message names the line', () => {
     assert.equal(tooMany.body.code, 'STORE_PLAN')
-    assert.match(tooMany.body.message, /^Placket/)
+    assert.match(tooMany.body.message, /^Placket \(White\): /)
     assert.deepEqual(untouched.map((m) => Number(m.issuedQty)), [0, 0])
     assert.equal(bulk.version, versionBefore)
   })
@@ -447,8 +451,10 @@ async function main() {
   })
 
   const empty = await batch([], 400)
-  check('an empty batch is refused', () => {
+  const huge = await batch(Array.from({ length: 101 }, () => ({ materialId: facingLine.id, kind: 'USE', qty: 0.001 })), 400)
+  check('an empty batch, or one of over 100 entries, is refused', () => {
     assert.equal(empty.status, 400)
+    assert.equal(huge.status, 400)
   })
 
   server.close()

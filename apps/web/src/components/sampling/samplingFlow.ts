@@ -16,6 +16,8 @@ import {
   handoverReady,
   makingLedger,
   makingStarted,
+  qtyPlaces,
+  roundDownToPlaces,
   piecesFor,
   type MakingStep,
   sampleOrdered,
@@ -1250,7 +1252,11 @@ export type IssueRow = {
   qty: string
   /** What that store has for the line. */
   max: number
+  /** What it had left for this row after the rows above, when filled in. */
+  room: number
   remaining: number
+  /** Why the row was filled in short of what it still needs; '' when it was not. */
+  hint: string
 }
 /** A row of the Record use window: one line holding material. */
 export type UseRow = { line: SampleMaterial; held: number; used: string; waste: string }
@@ -1259,9 +1265,25 @@ type MaterialBatch = {
   lines: Array<{ materialId: string; kind: MaterialKind; qty: number; warehouseId?: string }>
   problem: string
 }
-/** A line as a refusal names it: its part, else its material (actOnMaterials). */
-const partOf = (m: SampleMaterial) => m.component || m.item?.name || 'A line'
+/** A line as a refusal names it: its part, else its material, with its colour (actOnMaterials). */
+const partOf = (m: SampleMaterial) =>
+  `${m.component || m.item?.name || 'A line'}${m.colour?.trim() ? ` (${m.colour.trim()})` : ''}`
 const unitOf = (m: SampleMaterial) => m.item?.uom?.symbol ?? ''
+/**
+ * What a store holds that a line draws on, before the line's own limit: what
+ * the request bought there, the buyer's stock there, or a main store's free stock.
+ */
+function storeHolds(request: Pick<SampleRequest, 'pool'>, m: SampleMaterial, storeId: string, free: MainFree) {
+  if (!m.itemId || !storeId) return 0
+  const at = (s: { itemId: string; warehouseId: string }) => s.itemId === m.itemId && s.warehouseId === storeId
+  if (m.source === 'STORE') return free[m.itemId]?.find((s) => s.id === storeId)?.free ?? 0
+  if (m.source === 'BUYER_SUPPLIED') return request.pool?.buyerStores?.find(at)?.available ?? 0
+  return request.pool?.stores.find(at)?.available ?? 0
+}
+/** Our own stock leaves a main store in the item's unit: whole where it is counted whole. */
+const inUnit = (m: SampleMaterial, qty: number) =>
+  m.source === 'STORE' ? roundDownToPlaces(round3(qty), qtyPlaces(m.item)) : round3(qty)
+const sharedKey = (m: SampleMaterial, storeId: string) => `${m.source}|${m.itemId}|${storeId}`
 /** What a store has for a line: issueCap, and for a line from our store what is free there too. */
 export function issueRoom(
   request: Pick<SampleRequest, 'pool'>,
@@ -1271,7 +1293,46 @@ export function issueRoom(
 ) {
   const cap = issueCap(request, m, storeId)
   if (m.source !== 'STORE') return cap
-  return round3(Math.min(cap, free[m.itemId ?? '']?.find((s) => s.id === storeId)?.free ?? 0))
+  return inUnit(m, Math.min(cap, storeHolds(request, m, storeId, free)))
+}
+/** One row at a store, filled from what the store has after `taken` by other rows. */
+function rowAt(
+  request: Pick<SampleRequest, 'pool'>,
+  m: SampleMaterial,
+  at: { storeId: string; pickStore: boolean; remaining: number },
+  free: MainFree,
+  taken: number
+): IssueRow {
+  const holds = storeHolds(request, m, at.storeId, free)
+  const max = at.storeId ? issueRoom(request, m, at.storeId, free) : 0
+  const room = inUnit(m, Math.max(0, Math.min(max, holds - taken)))
+  const qty = inUnit(m, Math.min(at.remaining, room))
+  const unit = unitOf(m)
+  const hint =
+    !at.storeId || qty >= at.remaining
+      ? ''
+      : room < max
+        ? `Only ${room} ${unit} left here after the lines above`
+        : holds >= at.remaining
+          ? `Whole ${unit} only`
+          : `Only ${room} ${unit} here`
+  return { line: m, ...at, qty: qty > 0 ? String(qty) : '', max, room, hint }
+}
+/** A row moved to another store: filled from what that store has after the other rows. */
+export function issueRowAt(
+  request: Pick<SampleRequest, 'pool'>,
+  rows: IssueRow[],
+  i: number,
+  storeId: string,
+  free: MainFree
+): IssueRow {
+  const r = rows[i]
+  const key = sharedKey(r.line, storeId)
+  const taken = rows.reduce(
+    (t, x, at) => (at !== i && sharedKey(x.line, x.storeId) === key ? t + (Number(x.qty) || 0) : t),
+    0
+  )
+  return rowAt(request, r.line, { storeId, pickStore: r.pickStore, remaining: r.remaining }, free, taken)
 }
 /**
  * Every line that can be issued now, each with its store and as much of what
@@ -1304,18 +1365,16 @@ export function issueAllRows(
           sampleStores.find((w) => round.materials.some((x) => x.warehouseId === w.id))?.id ??
           (sampleStores.length === 1 ? sampleStores[0].id : '')
     }
-    const max = storeId ? issueRoom(request, m, storeId, free) : 0
-    const key = `${m.source}|${m.itemId}|${storeId}`
-    const qty = round3(Math.max(0, Math.min(allowed.remaining, max - (taken[key] ?? 0))))
-    taken[key] = round3((taken[key] ?? 0) + qty)
-    rows.push({
-      line: m,
-      storeId,
-      pickStore: allowed.needsStore,
-      qty: qty > 0 ? String(qty) : '',
-      max,
-      remaining: allowed.remaining,
-    })
+    const key = sharedKey(m, storeId)
+    const row = rowAt(
+      request,
+      m,
+      { storeId, pickStore: allowed.needsStore, remaining: allowed.remaining },
+      free,
+      taken[key] ?? 0
+    )
+    taken[key] = round3((taken[key] ?? 0) + (Number(row.qty) || 0))
+    rows.push(row)
   }
   return rows
 }
@@ -1340,11 +1399,15 @@ export function issueBatch(rows: IssueRow[]): MaterialBatch {
   }
   return lines.length ? { lines, problem: '' } : { lines, problem: 'Fill in what to issue.' }
 }
-/** Every line holding material, all of it used unless typed otherwise. */
+/**
+ * Every line holding material, all of it used unless typed otherwise. Only once
+ * making has started: before then what is held is still to be made with, or returned.
+ */
 export function usageRows(
   round: Pick<SampleRound, 'state' | 'stages' | 'handover' | 'materials'> &
     Partial<Pick<SampleRound, 'works' | 'jobWorks'>>
 ): UseRow[] {
+  if (!makingStarted(round)) return []
   return round.materials
     .filter((m) => materialActions(round, m).kinds.includes('USE'))
     .map((m) => {

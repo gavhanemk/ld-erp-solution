@@ -255,7 +255,8 @@ export const sampleMaterialBatchSchema = z.object({
   lines: z
     .array(sampleMaterialSchema.omit({ reason: true }))
     .min(1, 'Fill in at least one line')
-    .max(200),
+    // Each entry runs the whole single-line save: a sample BOM's use and waste fit well within it.
+    .max(100, 'Save at most 100 entries at a time'),
   // One note for every line; each kind has its own when none is typed.
   note: z.string().trim().max(500).optional(),
 })

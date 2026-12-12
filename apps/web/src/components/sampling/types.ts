@@ -127,7 +127,9 @@ export interface SampleMaterial {
     departmentId?: string | null
     /** Decimal: arrives as text. */
     standardRate?: string | number | null
-    uom: { id?: string; name?: string; symbol: string } | null
+    /** How finely it is counted (qtyPlaces): the item's own, else its unit's. */
+    decimalPlaces?: number | null
+    uom: { id?: string; name?: string; symbol: string; decimalPlaces?: number | null } | null
   } | null
   /** Its store; purpose SAMPLING for a sample store. */
   warehouse: { name: string; purpose?: 'GENERAL' | 'SAMPLING' } | null

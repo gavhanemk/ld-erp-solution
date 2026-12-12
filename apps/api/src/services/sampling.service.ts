@@ -108,7 +108,9 @@ export const sampleItemSelect = {
   type: true,
   departmentId: true,
   standardRate: true,
-  uom: { select: { id: true, name: true, symbol: true } },
+  // How finely it is counted (qtyPlaces): pieces from our store are issued whole.
+  decimalPlaces: true,
+  uom: { select: { id: true, name: true, symbol: true, decimalPlaces: true } },
 } satisfies Prisma.ItemSelect
 export const sampleInclude = {
   // With where its samples go, for the delivery challan's address.
@@ -2071,11 +2073,13 @@ export async function actOnMaterials(
 ) {
   const named = await tx.sampleMaterial.findMany({
     where: { id: { in: cmd.lines.map((l) => l.materialId) } },
-    select: { id: true, component: true, item: { select: { name: true } } },
+    select: { id: true, component: true, colour: true, item: { select: { name: true } } },
   })
+  // As the window names it: lines of one part and material differ by colour.
   const label = (materialId: string) => {
     const m = named.find((x) => x.id === materialId)
-    return m?.component || m?.item?.name || 'A line'
+    const colour = m?.colour?.trim()
+    return `${m?.component || m?.item?.name || 'A line'}${colour ? ` (${colour})` : ''}`
   }
   let version = cmd.version
   let row: Awaited<ReturnType<typeof actOnSample>> | undefined

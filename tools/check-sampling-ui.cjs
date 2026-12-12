@@ -2794,22 +2794,66 @@ check('Issue all: every line that can be issued, with its store and what it stil
   const free = { pop: [{ id: 'main', free: 1.5 }, { id: 'main2', free: 10 }] }
   const rows = flow.issueAllRows(request, round, stores, free)
   assert.deepEqual(
-    rows.map((r) => [r.line.id, r.storeId, r.qty, r.pickStore, r.remaining]),
+    rows.map((r) => [r.line.id, r.storeId, r.qty, r.pickStore, r.remaining, r.room]),
     [
-      ['b', 'ss', '5', true, 5],
-      ['l', 'ss', '1', true, 2],
-      ['lb', 'ss', '2', true, 2],
+      // Room: what the store has for the row after the rows above (bought material has no plan cap).
+      ['b', 'ss', '5', true, 5, 6],
+      ['l', 'ss', '1', true, 2, 1],
+      ['lb', 'ss', '2', true, 2, 2],
       // From our store: the main store with the most of it free.
-      ['f', 'main2', '3', true, 3],
-      ['p', 'ss2', '1', false, 1],
+      ['f', 'main2', '3', true, 3, 3],
+      ['p', 'ss2', '1', false, 1, 4],
     ]
   )
+  // A hint only where a row is filled in short, saying why.
+  assert.deepEqual(rows.map((r) => r.hint), ['', 'Only 1 m left here after the lines above', '', '', ''])
   // What a store has for a line, when the store is changed in its row.
   assert.equal(flow.issueRoom(request, facing, 'main', free), 1.5)
   assert.equal(flow.issueRoom(request, body, 'ss2', free), 0)
   // Nothing in any store yet: no quantity filled in, and the store still offered.
   const none = flow.issueAllRows({ pool: { stores: [], buyerStores: [] } }, { ...bulkOpen, materials: [body] }, stores, {})
   assert.deepEqual(none.map((r) => [r.storeId, r.qty]), [['', '']])
+})
+check('Issue all: lines of one material in one store share what the store has, whatever their source', () => {
+  const two = (source, itemId) => [
+    bulkLine({ id: 'a', component: 'Body', source, itemId, plannedQty: '6' }),
+    bulkLine({ id: 'b', component: 'Pocket', source, itemId, plannedQty: '6' }),
+  ]
+  const request = {
+    pool: {
+      stores: [{ itemId: 'fab', warehouseId: 'ss', available: 10 }],
+      buyerStores: [{ itemId: 'lbl', warehouseId: 'ss', available: 10 }],
+    },
+  }
+  const free = { pop: [{ id: 'main', free: 10 }] }
+  for (const [source, itemId] of [['PURCHASE', 'fab'], ['BUYER_SUPPLIED', 'lbl'], ['STORE', 'pop']]) {
+    const rows = flow.issueAllRows(request, { ...bulkOpen, materials: two(source, itemId) }, [{ id: 'ss' }], free)
+    assert.deepEqual(rows.map((r) => r.qty), ['6', '4'], source)
+    assert.equal(rows[1].room, 4, source)
+  }
+  // Moving a row to another store fills it from what that store has after the rows above.
+  const rows = flow.issueAllRows(request, { ...bulkOpen, materials: two('STORE', 'pop') }, [], {
+    pop: [{ id: 'main', free: 10 }, { id: 'main2', free: 3 }],
+  })
+  const moved = flow.issueRowAt(request, rows, 1, 'main2', { pop: [{ id: 'main', free: 10 }, { id: 'main2', free: 3 }] })
+  assert.deepEqual([moved.storeId, moved.qty, moved.room, moved.max, moved.hint], ['main2', '3', 3, 3, 'Only 3 m here'])
+  const back = flow.issueRowAt(request, rows, 1, 'main', { pop: [{ id: 'main', free: 10 }] })
+  assert.deepEqual([back.qty, back.room], ['4', 4])
+})
+check('Issue all: pieces from our store are filled in whole', () => {
+  const buttons = bulkLine({
+    source: 'STORE',
+    itemId: 'btn',
+    plannedQty: '18.9',
+    item: { name: 'Button', decimalPlaces: null, uom: { symbol: 'pcs', decimalPlaces: 0 } },
+  })
+  const [row] = flow.issueAllRows({ pool: null }, { ...bulkOpen, materials: [buttons] }, [], { btn: [{ id: 'main', free: 40 }] })
+  assert.deepEqual([row.qty, row.max, row.hint], ['18', 18, 'Whole pcs only'])
+})
+check('Issue all: a line is named with its colour', () => {
+  const navy = bulkLine({ colour: 'Navy' })
+  const row = { line: navy, storeId: '', pickStore: true, qty: '2', max: 6, room: 6, remaining: 5 }
+  assert.equal(flow.issueBatch([row]).problem, 'Body (Navy): pick the store.')
 })
 check('Issue all: what is saved, and what stops the save', () => {
   const body = bulkLine()
@@ -2829,7 +2873,10 @@ check('Issue all: what is saved, and what stops the save', () => {
 check('Record use: every line holding material, all of it used unless typed otherwise', () => {
   const held = bulkLine({ issuedQty: '5', usedQty: '1' })
   const empty = bulkLine({ id: 'n', component: 'Lining' })
-  const rows = flow.usageRows({ ...bulkOpen, materials: [held, empty] })
+  // Not before making starts: what is held then is still to be made with, or returned.
+  assert.deepEqual(flow.usageRows({ ...bulkOpen, materials: [held, empty] }), [])
+  const making = { ...bulkOpen, stages: [{ completedAt: '2026-12-12' }] }
+  const rows = flow.usageRows({ ...making, materials: [held, empty] })
   assert.deepEqual(rows.map((r) => [r.line.id, r.held, r.used, r.waste]), [['b', 4, '4', '']])
   assert.deepEqual(flow.usageBatch([{ line: held, held: 4, used: '3.5', waste: '0.5' }]), {
     lines: [

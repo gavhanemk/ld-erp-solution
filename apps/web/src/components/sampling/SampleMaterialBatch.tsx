@@ -13,7 +13,8 @@ import {
   issueAllRows,
   issueBatch,
   issueCap,
-  issueRoom,
+  issueRowAt,
+  lineColour,
   usageRows,
   usageBatch,
   type IssueRow,
@@ -38,6 +39,7 @@ function MaterialCell({ m }: { m: SampleMaterial }) {
     </td>
   )
 }
+const ColourCell = ({ m }: { m: SampleMaterial }) => <td>{lineColour(m.colour)}</td>
 /** The note box both windows open with: one note for every line, or the usual words. */
 function NoteSection({ note, setNote, usual }: { note: string; setNote: (s: string) => void; usual: string }) {
   return (
@@ -91,6 +93,8 @@ export function IssueAllWindow({
   const sampleStores = lookups.warehouses.filter((w) => w.purpose === 'SAMPLING')
   const [mains, setMains] = useState<Record<string, Array<{ id: string; name: string; free: number }>> | null>(null)
   const [rows, setRows] = useState<IssueRow[] | null>(null)
+  // Materials whose main-store stock could not be read.
+  const [unread, setUnread] = useState<Set<string>>(new Set())
   const [note, setNote] = useState('')
   const { busy, error, setError, run } = useBatchSave(save)
   // What each main store has free, for the lines from our store, as the single issue window reads it.
@@ -106,11 +110,12 @@ export function IssueAllWindow({
             `/sampling/${request.id}/store-stock?itemId=${encodeURIComponent(itemId)}`
           )
           .then((res) => [itemId, res.data] as const)
-          .catch(() => [itemId, []] as const)
+          .catch(() => [itemId, null] as const)
       )
     ).then((found) => {
       if (!live) return
-      const byItem = Object.fromEntries(found)
+      const byItem = Object.fromEntries(found.map(([id, stores]) => [id, stores ?? []]))
+      setUnread(new Set(found.filter(([, stores]) => !stores).map(([id]) => id)))
       setMains(byItem)
       setRows(issueAllRows(request, round, sampleStores, byItem))
     })
@@ -125,12 +130,17 @@ export function IssueAllWindow({
     setError('')
     setRows((all) => all && all.map((r, at) => (at === i ? { ...r, ...patch } : r)))
   }
+  // Another store for a row: filled in from what that store has after the other rows.
+  const moveTo = (i: number, storeId: string) => {
+    setError('')
+    setRows((all) => all && all.map((r, at) => (at === i ? issueRowAt(request, all, i, storeId, free) : r)))
+  }
   const filled = (rows ?? []).filter((r) => Number(r.qty) > 0).length
   return (
     <FormFrame
       icon={PackageOpen}
       title="Issue materials"
-      subtitle={`${plural(rows?.length ?? 0, 'line')} still to issue`}
+      subtitle={rows ? `${plural(rows.length, 'line')} still to issue` : undefined}
       width="max-w-4xl"
       busy={busy}
       error={error}
@@ -166,6 +176,7 @@ export function IssueAllWindow({
                     <tr>
                       <th>Part</th>
                       <th>Material</th>
+                      <th>Colour</th>
                       <th className="text-right">Still to issue</th>
                       <th>Store</th>
                       <th className="text-right">Issue now</th>
@@ -177,6 +188,7 @@ export function IssueAllWindow({
                       const unit = unitOf(m)
                       const qty = Number(r.qty)
                       const stores = m.source === 'STORE' ? (mains?.[m.itemId ?? ''] ?? []) : sampleStores
+                      const notRead = m.source === 'STORE' && unread.has(m.itemId ?? '')
                       const problem =
                         qty > 0 && r.pickStore && !r.storeId
                           ? 'Pick the store'
@@ -187,24 +199,21 @@ export function IssueAllWindow({
                         <tr key={m.id}>
                           <td>{m.component || '—'}</td>
                           <MaterialCell m={m} />
+                          <ColourCell m={m} />
                           <td className="whitespace-nowrap text-right tabular-nums">
                             {r.remaining} <span className="text-muted-foreground text-xs">{unit}</span>
                           </td>
                           <td className="min-w-[12rem]">
-                            {r.pickStore ? (
+                            {notRead ? (
+                              <span className="text-destructive text-xs">
+                                Couldn’t read the stores’ stock. Close and open again.
+                              </span>
+                            ) : r.pickStore ? (
                               <SmartSelect
                                 className="form-input h-9"
                                 aria-label={`Store, ${m.component || m.item?.name}`}
                                 value={r.storeId}
-                                onChange={(e) => {
-                                  const storeId = e.target.value
-                                  const max = storeId ? issueRoom(request, m, storeId, free) : 0
-                                  change(i, {
-                                    storeId,
-                                    max,
-                                    qty: String(Math.min(r.remaining, max) || ''),
-                                  })
-                                }}
+                                onChange={(e) => moveTo(i, e.target.value)}
                               >
                                 <option value="">Pick the store</option>
                                 {stores.map((w) => (
@@ -235,8 +244,8 @@ export function IssueAllWindow({
                               onValueChange={(v) => change(i, { qty: limitDecimals(v, 3) })}
                             />
                             <span className={`block text-right text-xs ${problem ? 'text-destructive' : 'text-muted-foreground'}`}>
-                              {/* Said only when the store cannot cover what the line still needs. */}
-                              {problem || (r.storeId && r.max < r.remaining ? `Only ${r.max} ${unit} here` : '')}
+                              {/* Said only when the row was filled in short, and why. */}
+                              {problem || r.hint}
                             </span>
                           </td>
                         </tr>
@@ -310,6 +319,7 @@ export function UseAllWindow({
                   <tr>
                     <th>Part</th>
                     <th>Material</th>
+                    <th>Colour</th>
                     <th className="text-right">Holds</th>
                     <th className="text-right">Used</th>
                     <th className="text-right">Waste</th>
@@ -325,6 +335,7 @@ export function UseAllWindow({
                       <tr key={m.id}>
                         <td>{m.component || '—'}</td>
                         <MaterialCell m={m} />
+                        <ColourCell m={m} />
                         <td className="whitespace-nowrap text-right tabular-nums">
                           {r.held} <span className="text-muted-foreground text-xs">{unit}</span>
                         </td>

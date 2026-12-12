@@ -65,6 +65,7 @@ import {
   stateBadge,
   stepFacts,
   storeNote,
+  usageRows,
   withRequestStyle,
   type MaterialKind,
   type SampleSection,
@@ -363,10 +364,10 @@ export function SampleWorkspace({
   const storeNamed = (id: string) => lookups.warehouses.find((w) => w.id === id)?.name ?? 'The sample store'
   const waivingLine = waiving ? round.materials.find((m) => m.id === waiving) : undefined
   const recordingLine = recording ? round.materials.find((m) => m.id === recording) : undefined
-  const anyLine = (kind: MaterialKind) =>
-    canRecord && round.materials.some((m) => materialActions(round, m).kinds.includes(kind))
-  const canIssueAll = anyLine('ISSUE'),
-    canUseAll = anyLine('USE')
+  const canIssueAll =
+      canRecord && round.materials.some((m) => materialActions(round, m).kinds.includes('ISSUE')),
+    // Once making has started (usageRows): before then what is held is still to be made with.
+    canUseAll = canRecord && usageRows(round).length > 0
   const showValue = round.materials.some((m) => m.issuedValue !== undefined)
   const sizeRunName = (id: string) => lookups.sizeGroups.find((g) => g.id === id)?.name ?? id
   const sizeName = (id: string) => lookups.sizes.find((z) => z.id === id)?.code ?? 'Size no longer in use'
