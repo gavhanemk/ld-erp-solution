@@ -6,7 +6,8 @@ import { api, ApiError, can } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
-import { BundleQtyTable, overRows, type QtyValues } from './BundleQtyTable'
+import { allScanned, BundleQtyTable, capturedNow, overRows, type QtyValues } from './BundleQtyTable'
+import { ContractorField, ReasonPick, useLossReasons } from './FloorPicks'
 import { bundleRows } from './useFlow'
 import { isCheck, newClientKey, pcs, type Bucket, type Flow } from './types'
 
@@ -49,22 +50,33 @@ export function DecideDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; s
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
+  // Who did it (R37), the bundles scanned (R20–R23), and why done pieces are faulty after all (§4.4).
+  const [contractorId, setContractorId] = useState('')
+  const [scanned, setScanned] = useState<Set<string>>(new Set())
+  const loss = useLossReasons()
+  const [why, setWhy] = useState<Record<string, string>>({})
+  const faulted = from === 'DONE'
 
   const rows = useMemo(() => bundleRows(flow.bundles, { stepId, bucket: from }), [flow, stepId, from])
   const columns = [{ key: 'qty', label: 'Pieces' }]
-  const lines = rows.map((r) => ({ bundleId: r.id, qty: Number(values[r.id]?.qty) || 0 })).filter((l) => l.qty > 0)
+  const lines = rows
+    .map((r) => ({ bundleId: r.id, qty: Number(values[r.id]?.qty) || 0, lossReasonId: faulted ? why[r.id] || null : null }))
+    .filter((l) => l.qty > 0)
   const total = lines.reduce((s, l) => s + l.qty, 0)
   const over = overRows(rows, values, columns)
   const needsManager = toOptions.find((o) => o.value === to)?.manager
+  const unexplained = faulted && loss.required ? lines.find((l) => !l.lossReasonId) : undefined
   const blocker = !lines.length
     ? 'Enter how many pieces.'
     : over.length
       ? `${over[0].code} has only ${over[0].available}.`
       : needsManager && !manager
         ? 'That needs a production manager.'
-        : reason.trim().length < 5
-          ? 'Say why, in a few words.'
-          : null
+        : unexplained
+          ? `${rows.find((r) => r.id === unexplained.bundleId)?.code ?? 'A bundle'}: say why the ${unexplained.qty} ${unexplained.qty === 1 ? 'piece' : 'pieces'} ${to === 'DAMAGED' ? (unexplained.qty === 1 ? 'is damaged' : 'are damaged') : 'failed'}.`
+          : reason.trim().length < 5
+            ? 'Say why, in a few words.'
+            : null
 
   const save = async () => {
     if (blocker) return
@@ -78,6 +90,9 @@ export function DecideDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; s
         reworkStepId: to === 'REWORK' ? reworkStepId : null,
         reason: reason.trim(),
         clientKey,
+        contractorId: contractorId || undefined,
+        scanned: allScanned(lines, scanned),
+        capturedAt: capturedNow(),
       })
       onSaved(res.message ?? 'Decided.')
     } catch (err) {
@@ -153,7 +168,8 @@ export function DecideDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; s
               </SmartSelect>
             </label>
           )}
-          <label className="block sm:col-span-3">
+          <ContractorField operationId={step.operationId} planned={step.contractor} value={contractorId} onChange={setContractorId} />
+          <label className="block sm:col-span-2">
             <span className="form-label">Why</span>
             <input className="form-input" value={reason} maxLength={500} placeholder={to === 'SCRAPPED' ? 'Torn beyond repair' : to === 'B_GRADE' ? 'Small stain, sell as seconds' : 'Seam can be re-stitched'} onChange={(e) => setReason(e.target.value)} />
           </label>
@@ -168,6 +184,30 @@ export function DecideDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; s
           availableLabel="Here"
           fill={{ label: 'All of them', column: 'qty' }}
           empty="None here."
+          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this decision' }}
+          extraColumns={
+            faulted && loss.reasons.length
+              ? [
+                  {
+                    key: 'why',
+                    label: to === 'DAMAGED' ? 'Why damaged' : 'Why failed',
+                    width: 'w-48',
+                    cell: (r) =>
+                      Number(values[r.id]?.qty) > 0 ? (
+                        <ReasonPick
+                          reasons={loss.reasons}
+                          value={why[r.id] ?? ''}
+                          onChange={(id) => setWhy((w) => ({ ...w, [r.id]: id }))}
+                          label={`${r.code}: why`}
+                          missing={loss.required && !why[r.id]}
+                        />
+                      ) : (
+                        <span className="text-muted-foreground text-xs">—</span>
+                      ),
+                  },
+                ]
+              : []
+          }
         />
       </Section>
     </FormFrame>

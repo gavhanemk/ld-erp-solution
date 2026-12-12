@@ -6,7 +6,8 @@ import { api, ApiError } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { StepInput } from '@/components/ui/StepInput'
-import { BundleQtyTable, overRows, type QtyColumn, type QtyValues } from './BundleQtyTable'
+import { allScanned, BundleQtyTable, capturedNow, overRows, type QtyColumn, type QtyValues } from './BundleQtyTable'
+import { ContractorField, ReasonPick, useLossReasons } from './FloorPicks'
 import { newClientKey, pcs, type Flow } from './types'
 
 /**
@@ -56,21 +57,42 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
+  // Who counted for the step (R37), the bundles scanned (R20–R23), and why each lot failed or is damaged (§4.4).
+  const [contractorId, setContractorId] = useState('')
+  const [scanned, setScanned] = useState<Set<string>>(new Set())
+  const loss = useLossReasons()
+  const [why, setWhy] = useState<Record<string, { damaged?: string; rejected?: string }>>({})
 
   const v = (id: string, k: string) => Number(values[id]?.[k]) || 0
-  const lines = rows.map((r) => ({ bundleId: r.id, accepted: v(r.id, 'accepted'), rejected: v(r.id, 'rejected'), damaged: v(r.id, 'damaged') })).filter((l) => l.accepted + l.rejected + l.damaged > 0)
+  const lines = rows
+    .map((r) => ({
+      bundleId: r.id,
+      accepted: v(r.id, 'accepted'),
+      rejected: v(r.id, 'rejected'),
+      damaged: v(r.id, 'damaged'),
+      rejectedReasonId: why[r.id]?.rejected || null,
+      damagedReasonId: why[r.id]?.damaged || null,
+    }))
+    .filter((l) => l.accepted + l.rejected + l.damaged > 0)
   // Fresh work comes off first; good pieces from it are what is paid for.
   const freshGood = rows.reduce((s, r) => s + Math.min(v(r.id, 'accepted'), r.work), 0)
   const charge = chargeQty === null ? freshGood : Number(chargeQty) || 0
   const bad = lines.reduce((s, l) => s + l.rejected + l.damaged, 0)
   const over = overRows(rows, values, columns)
+  const unexplained = loss.required ? lines.find((l) => (l.rejected && !l.rejectedReasonId) || (l.damaged && !l.damagedReasonId)) : undefined
   const blocker = !lines.length
     ? 'Enter what came back.'
     : over.length
       ? `${jwo.vendor.name} holds only ${over[0].available} of ${over[0].code}.`
-      : bad && reason.trim().length < 3
-        ? 'Say what was wrong with the failed or damaged pieces.'
-        : null
+      : unexplained
+        ? `${rows.find((r) => r.id === unexplained.bundleId)?.code ?? 'A bundle'}: say why the ${
+            unexplained.rejected && !unexplained.rejectedReasonId
+              ? `${unexplained.rejected} ${unexplained.rejected === 1 ? 'piece' : 'pieces'} failed`
+              : `${unexplained.damaged} ${unexplained.damaged === 1 ? 'piece is' : 'pieces are'} damaged or lost`
+          }.`
+        : bad && !loss.required && reason.trim().length < 3
+          ? 'Say what was wrong with the failed or damaged pieces.'
+          : null
 
   const save = async () => {
     if (blocker) return
@@ -87,6 +109,9 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
         reason: reason.trim() || null,
         personName: personName.trim() || null,
         clientKey,
+        contractorId: contractorId || undefined,
+        scanned: allScanned(lines, scanned),
+        capturedAt: capturedNow(),
       })
       onSaved(res.message ?? 'Recorded.')
     } catch (err) {
@@ -120,7 +145,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
     >
       {/* Their challan, when it came and who counted it — first, as the sending window has its own. */}
       <Section icon={Truck} title={`From ${jwo.vendor.name}`}>
-        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="block">
             <span className="form-label">Their challan no.</span>
             <input className="form-input" value={theirChallanNo} maxLength={60} onChange={(e) => setTheirChallanNo(e.target.value)} />
@@ -133,14 +158,62 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
             <span className="form-label">Counted by</span>
             <input className="form-input" value={personName} maxLength={120} onChange={(e) => setPersonName(e.target.value)} />
           </label>
+          <ContractorField operationId={step.operationId} planned={step.contractor} value={contractorId} onChange={setContractorId} label="Contractor (our side)" />
         </div>
       </Section>
       <Section icon={PackageOpen} title="Counted back, bundle by bundle">
-        <BundleQtyTable rows={rows} columns={columns} values={values} onChange={(row, col, val) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: val } }))} availableLabel="With them" fill={{ label: 'All accepted', column: 'accepted' }} empty={`${jwo.vendor.name} holds nothing of this order now.`} />
+        <BundleQtyTable
+          rows={rows}
+          columns={columns}
+          values={values}
+          onChange={(row, col, val) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: val } }))}
+          availableLabel="With them"
+          fill={{ label: 'All accepted', column: 'accepted' }}
+          empty={`${jwo.vendor.name} holds nothing of this order now.`}
+          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this return' }}
+          extraColumns={
+            loss.reasons.length
+              ? [
+                  {
+                    key: 'why',
+                    label: 'Why failed / damaged',
+                    width: 'w-48',
+                    cell: (r) => {
+                      const rej = v(r.id, 'rejected')
+                      const dmg = v(r.id, 'damaged')
+                      if (!rej && !dmg) return <span className="text-muted-foreground text-xs">—</span>
+                      return (
+                        <div className="space-y-1">
+                          {rej > 0 && (
+                            <ReasonPick
+                              reasons={loss.reasons}
+                              value={why[r.id]?.rejected ?? ''}
+                              onChange={(id) => setWhy((w) => ({ ...w, [r.id]: { ...w[r.id], rejected: id } }))}
+                              label={`${r.code} failed: why`}
+                              missing={loss.required && !why[r.id]?.rejected}
+                            />
+                          )}
+                          {dmg > 0 && (
+                            <ReasonPick
+                              reasons={loss.reasons}
+                              value={why[r.id]?.damaged ?? ''}
+                              onChange={(id) => setWhy((w) => ({ ...w, [r.id]: { ...w[r.id], damaged: id } }))}
+                              label={`${r.code} damaged: why`}
+                              missing={loss.required && !why[r.id]?.damaged}
+                            />
+                          )}
+                        </div>
+                      )
+                    },
+                  },
+                ]
+              : []
+          }
+        />
         {/* Only for the failed and damaged pieces just entered. */}
         {bad > 0 && (
           <label className="mt-3 block">
-            <span className="form-label">What was wrong</span>
+            <span className="form-label">{loss.required ? 'A note on what was wrong (optional)' : 'What was wrong'}</span>
             <input className="form-input" value={reason} maxLength={500} placeholder="Uneven wash; 4 torn in the drum" onChange={(e) => setReason(e.target.value)} />
           </label>
         )}

@@ -8,7 +8,8 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
-import { BundleQtyTable, type BundleRow, type ExtraColumn, type QtyValues } from './BundleQtyTable'
+import { allScanned, BundleQtyTable, capturedNow, type BundleRow, type ExtraColumn, type QtyValues } from './BundleQtyTable'
+import { ContractorField, ReasonPick, useLossReasons } from './FloorPicks'
 import { bundleRuns, bundleShort, newClientKey, pcs, type FlowTransfer } from './types'
 
 /**
@@ -75,12 +76,15 @@ function spread(total: number, caps: number[]) {
 export function CountInDialog({
   transfer,
   moNumber,
+  moId,
   sizes,
   onClose,
   onSaved,
 }: {
   transfer: FlowTransfer
   moNumber: string
+  /** The card's order: a bundle of another order scanned here is refused as such. */
+  moId?: string
   /** The job card's sizes (with the order's planned pieces), when this is a count-in at stitching on our own floor; null otherwise. */
   sizes?: Array<{ id: string; code: string; qty?: number }> | null
   onClose: () => void
@@ -130,6 +134,12 @@ export function CountInDialog({
   /** Save was pressed with something missing: marked from then on. */
   const [tried, setTried] = useState(false)
   const offerSizes = !!sizes && sizes.length > 1 && !transfer.vendor
+  // Who counted for the step (R37), the bundles scanned (R20–R23), and why pieces are damaged or short (§4.4).
+  const [contractorId, setContractorId] = useState('')
+  const [scanned, setScanned] = useState<Set<string>>(new Set())
+  const loss = useLossReasons()
+  const [hurtReason, setHurtReason] = useState<Record<string, string>>({})
+  const [shortWhy, setShortWhy] = useState<Record<string, string>>({})
 
   // A bundle's count: its good pieces (Same size, with sizes on), the pieces made as another size, and
   // those that arrived damaged — all counted in.
@@ -168,8 +178,17 @@ export function CountInDialog({
       ? 'Say why the pieces are made as another size.'
       : null
   const damagedTotal = rows.reduce((s, r) => s + damagedOf(r.id), 0)
-  const hurtMissing = damagedTotal > 0 && hurtWhy.trim().length < 3
-  const blocker = !total && !close ? 'Enter what was counted in, or close it as short.' : (sizeBlocker ?? (hurtMissing ? 'Say what was wrong with the damaged pieces.' : null))
+  // With reasons in the master, each damaged lot names one and the words are a note; until then, the words say why.
+  const hurtMissing = damagedTotal > 0 && !loss.required && hurtWhy.trim().length < 3
+  const hurtUnexplained = loss.required ? rows.find((r) => damagedOf(r.id) > 0 && !hurtReason[r.id]) : undefined
+  const blocker = !total && !close
+    ? 'Enter what was counted in, or close it as short.'
+    : (sizeBlocker ??
+      (hurtUnexplained
+        ? `${hurtUnexplained.code}: say why the ${damagedOf(hurtUnexplained.id)} ${damagedOf(hurtUnexplained.id) === 1 ? 'piece is' : 'pieces are'} damaged.`
+        : hurtMissing
+          ? 'Say what was wrong with the damaged pieces.'
+          : null))
 
   // The card's sizes as cut and as made, beside the order's plan — followed as changes are made.
   const sizeTable = (sizes ?? [])
@@ -408,14 +427,21 @@ export function CountInDialog({
     setSaving(true)
     setError(null)
     try {
+      const saved = counted.filter((l) => l.qty > 0 || (close && shortWhy[l.lineId]))
       const res = await api.post<{ message?: string }>(`/production/transfers/${transfer.id}/receive`, {
-        // Each bundle's whole count, whatever size its pieces are made as.
-        lines: counted.filter((l) => l.qty > 0),
+        // Each bundle's whole count, whatever size its pieces are made as; closing, why it is short when known.
+        lines: saved.map((l) => ({ ...l, shortReasonId: close ? shortWhy[l.lineId] || null : null })),
         close,
         receivedBy: receivedBy.trim() || null,
         receivedAt: date,
         notes: notes.trim() || null,
         clientKey,
+        contractorId: contractorId || undefined,
+        scanned: allScanned(
+          saved.map((l) => ({ bundleId: l.lineId })),
+          scanned,
+        ),
+        capturedAt: capturedNow(),
         ...(changes.length
           ? {
               sizeChanges: {
@@ -428,8 +454,8 @@ export function CountInDialog({
         ...(damagedTotal > 0
           ? {
               damaged: {
-                lines: rows.filter((r) => damagedOf(r.id) > 0).map((r) => ({ bundleId: lineOf.get(r.id)!.bundle.id, qty: damagedOf(r.id) })),
-                reason: hurtWhy.trim(),
+                lines: rows.filter((r) => damagedOf(r.id) > 0).map((r) => ({ bundleId: lineOf.get(r.id)!.bundle.id, qty: damagedOf(r.id), lossReasonId: hurtReason[r.id] || null })),
+                reason: hurtWhy.trim() || null,
               },
             }
           : {}),
@@ -507,6 +533,38 @@ export function CountInDialog({
       ]
     : []
 
+  // Why: a damaged lot's reason, and — closing short — why each bundle is short, when it is known.
+  const whyColumns: ExtraColumn[] = loss.reasons.length
+    ? [
+        {
+          key: 'why',
+          label: 'Why',
+          width: 'w-44',
+          cell: (r) => {
+            const dmg = damagedOf(r.id)
+            const short = close ? Math.max(0, r.available - countOf(r.id)) : 0
+            if (!dmg && !short) return <span className="text-muted-foreground text-xs">—</span>
+            return (
+              <div className="space-y-1">
+                {dmg > 0 && (
+                  <ReasonPick
+                    reasons={loss.reasons}
+                    value={hurtReason[r.id] ?? ''}
+                    onChange={(id) => setHurtReason((x) => ({ ...x, [r.id]: id }))}
+                    label={`${r.code} damaged: why`}
+                    missing={loss.required && !hurtReason[r.id]}
+                  />
+                )}
+                {short > 0 && (
+                  <ReasonPick reasons={loss.reasons} value={shortWhy[r.id] ?? ''} onChange={(id) => setShortWhy((x) => ({ ...x, [r.id]: id }))} label={`${r.code} short: why, if known`} />
+                )}
+              </div>
+            )
+          },
+        },
+      ]
+    : []
+
   const countNote = overBy ? (
     <span className="text-primary">{pcs(overBy)} more than was sent — taken off {transfer.fromStep.name}&apos;s count.</span>
   ) : shortBy ? (
@@ -565,7 +623,7 @@ export function CountInDialog({
     >
       {/* Who counted, when, and whether more is coming — first, as the sending window has its own. */}
       <Section icon={ClipboardCheck} title={`Counting in at ${transfer.toStep.name}`}>
-        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="block">
             <span className="form-label">Counted on</span>
             <input type="date" className="form-input" value={date} onChange={(e) => setDate(e.target.value)} />
@@ -574,6 +632,7 @@ export function CountInDialog({
             <span className="form-label">Received by</span>
             <input className="form-input" value={receivedBy} maxLength={120} placeholder="Who counted them" onChange={(e) => setReceivedBy(e.target.value)} />
           </label>
+          <ContractorField stepId={transfer.toStep.id} value={contractorId} onChange={setContractorId} />
           <label className="block">
             <span className="form-label">Note</span>
             <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} />
@@ -860,7 +919,9 @@ export function CountInDialog({
           fill={{ label: 'As sent', column: 'qty' }}
           allowOver
           empty="Everything on this card has been counted in."
-          extraColumns={sizeColumns}
+          extraColumns={[...sizeColumns, ...whyColumns]}
+          // Each bundle checked off as it is scanned (R20–R22): it starts at what was sent, so a scan only marks it.
+          scan={{ moId, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card' }}
           // With sizes on, a bundle's pieces made as another size are part of its count.
           held={sizing ? madeOf : undefined}
           // As sent: every piece good (less any made as another size); Clear: nothing counted yet.
@@ -874,7 +935,13 @@ export function CountInDialog({
         {damagedTotal > 0 && (
           <label className="mt-3 block sm:max-w-lg">
             <span className="form-label">
-              What was wrong with the {pcs(damagedTotal)} damaged? <span className="text-destructive">*</span>
+              {loss.required ? (
+                `A note on the ${pcs(damagedTotal)} damaged (optional)`
+              ) : (
+                <>
+                  What was wrong with the {pcs(damagedTotal)} damaged? <span className="text-destructive">*</span>
+                </>
+              )}
             </span>
             <input
               ref={hurtRef}

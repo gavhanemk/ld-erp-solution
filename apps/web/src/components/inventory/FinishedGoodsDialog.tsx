@@ -10,6 +10,8 @@ import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { SizeQtyGrid, sumSizes, type SizeOption } from '@/components/sales/SizeQtyGrid'
 import { useEscape } from '@/lib/useEscape'
+import { BundleScanBox, type ScannedBundle } from '@/components/production/floor/BundleScanBox'
+import { ContractorField } from '@/components/production/floor/FloorPicks'
 
 interface ItemOption {
   id: string
@@ -92,6 +94,12 @@ export function FinishedGoodsDialog({
 
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Bundles scanned in (docs/16 R20–R22), who packed them (R37), and the order's last step for the pick.
+  const [scannedIds, setScannedIds] = useState<Set<string>>(new Set())
+  const [contractorId, setContractorId] = useState('')
+  const [lastStepId, setLastStepId] = useState<string | null>(null)
+  type StepBrief = { id: string; last: boolean; kind: string; isQcStep: boolean; execution: string }
+  const stepsOf = useRef(new Map<string, StepBrief[]>())
 
   /*
    * An order picked: its manufacturing orders on the floor, so the pieces
@@ -160,6 +168,8 @@ export function FinishedGoodsDialog({
     setNotes('')
     setLines([blankLine()])
     setRates({})
+    setScannedIds(new Set())
+    setContractorId('')
     setLoading(true)
     void (async () => {
       try {
@@ -272,6 +282,91 @@ export function FinishedGoodsDialog({
     if (filled.length) setLines(filled.sort((a, b) => a.itemId.localeCompare(b.itemId) || a.grade.localeCompare(b.grade)))
   }
 
+  /** An order's steps, read once: which is last, and whether it packs straight from in hand. */
+  async function stepsFor(id: string) {
+    const had = stepsOf.current.get(id)
+    if (had) return had
+    const steps = (await api.get<{ data: { steps: StepBrief[] } }>(`/production/orders/${id}/flow`)).data.steps
+    stepsOf.current.set(id, steps)
+    return steps
+  }
+  // The order's last step: whose contractors the "Packed by" pick offers.
+  useEffect(() => {
+    setLastStepId(null)
+    if (!open || !moId) return
+    let alive = true
+    stepsFor(moId)
+      .then((steps) => alive && setLastStepId(steps.find((s) => s.last)?.id ?? null))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+    // stepsFor reads a ref: re-running on it would refetch for nothing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, moId])
+
+  /*
+   * A bundle scanned (docs/16 R20–R22): what it has ready at the order's last
+   * step joins the line of its item and grade, size by size; the order is
+   * picked from it. A bundle of another order, one scanned twice, or one with
+   * nothing ready is refused, saying where it is.
+   */
+  async function addScanned(b: ScannedBundle): Promise<{ tone: 'ok' | 'info' | 'warn'; text: string }> {
+    if (scannedIds.has(b.id)) return { tone: 'info', text: `${b.code} is already on this receipt: added once.` }
+    if (moId && b.moId !== moId) return { tone: 'warn', text: `${b.code} is on ${b.moNumber}, not the manufacturing order picked. ${b.where}` }
+    const steps = await stepsFor(b.moId)
+    const last = new Set(steps.filter((s) => s.last).map((s) => s.id))
+    const fromHand = new Set(steps.filter((s) => s.last && s.kind !== 'CUTTING' && !s.isQcStep && s.kind !== 'QC' && s.execution === 'IN_HOUSE').map((s) => s.id))
+    const same = (x: string | null | undefined, y: string | null | undefined) => (x ?? '').trim().toLowerCase() === (y ?? '').trim().toLowerCase()
+    const itemId = b.itemId ?? items.find((i) => i.styleId === b.styleId && same(i.color, b.color))?.id ?? ''
+    if (!itemId) return { tone: 'warn', text: `${b.code}: no finished item for ${b.style} ${b.color} in Masters → Items. Add it, then scan again.` }
+    const ready: Record<'A' | 'B', Record<string, number>> = { A: {}, B: {} }
+    let readyTotal = 0
+    for (const p of b.places) {
+      if (p.vendorId || p.qty <= 0) continue
+      const grade = (p.bucket === 'DONE' && last.has(p.stepId)) || (p.bucket === 'WIP' && fromHand.has(p.stepId)) ? 'A' : p.bucket === 'B_GRADE' ? 'B' : null
+      if (!grade) continue
+      for (const part of p.sizes.length ? p.sizes : [{ sizeId: b.sizeId, qty: p.qty }]) {
+        if (part.qty <= 0) continue
+        ready[grade][part.sizeId ?? ''] = (ready[grade][part.sizeId ?? ''] ?? 0) + part.qty
+        readyTotal += part.qty
+      }
+    }
+    if (!readyTotal) return { tone: 'warn', text: `${b.where} Nothing of it is ready for finished goods.` }
+    // The order, picked from the bundle when none is yet.
+    if (!moId) {
+      const mo = (await api.get<{ data: { id: string; moNumber: string; soId: string | null; purpose?: string; totalPlannedQty: number; totalPackedQty: number } }>(`/production/orders/${b.moId}`)).data
+      setSoId(mo.soId ?? '')
+      setMos([{ id: mo.id, moNumber: mo.moNumber, totalPlannedQty: mo.totalPlannedQty, totalPackedQty: mo.totalPackedQty, purpose: mo.purpose }])
+      setMoId(mo.id)
+    }
+    const run = runOf(itemById.get(itemId))
+    setLines((ls) => {
+      // An empty first line is taken over rather than left blank above the scanned ones.
+      let next = [...ls]
+      if (next.length === 1 && !next[0].itemId) next = []
+      for (const grade of ['A', 'B'] as const) {
+        const sizesReady = ready[grade]
+        const n = Object.values(sizesReady).reduce((s, q) => s + q, 0)
+        if (!n) continue
+        const at = next.findIndex((l) => l.itemId === itemId && l.grade === grade)
+        const line = at >= 0 ? { ...next[at] } : { ...blankLine(), itemId, grade }
+        if (run) {
+          const sizes = { ...line.sizes }
+          for (const [sizeId, q] of Object.entries(sizesReady)) if (sizeId) sizes[sizeId] = String((Number(sizes[sizeId]) || 0) + q)
+          line.sizes = sizes
+        } else {
+          line.qty = String((Number(line.qty) || 0) + n)
+        }
+        if (at >= 0) next[at] = line
+        else next.push(line)
+      }
+      return next
+    })
+    setScannedIds((s) => new Set(s).add(b.id))
+    return { tone: 'ok', text: `${b.code} added: ${readyTotal.toLocaleString('en-IN')} pcs ready.` }
+  }
+
   // The value each picked item goes in at, asked of the server as items are picked.
   const pickedIds = useMemo(() => [...new Set(lines.map((l) => l.itemId).filter(Boolean))].sort().join(','), [lines])
   useEffect(() => {
@@ -338,6 +433,11 @@ export function FinishedGoodsDialog({
       soId: soId || null,
       moId: moId || null,
       notes: notes.trim() || null,
+      // Scanned bundles are packed first; who packed; the phone's clock (docs/16 R20–R23).
+      bundleIds: scannedIds.size ? [...scannedIds] : null,
+      scanned: scannedIds.size > 0,
+      contractorId: contractorId || undefined,
+      capturedAt: new Date().toISOString(),
       lines: filled.flatMap((p): Array<{ itemId: string; sizeId: string | null; qty: number; grade: 'A' | 'B' }> =>
         p.run
           ? p.run
@@ -440,11 +540,26 @@ export function FinishedGoodsDialog({
                       </SmartSelect>
                     </label>
                   )}
-                  <label className="min-w-0 md:col-span-3">
+                  {lastStepId && (
+                    <div className="min-w-0">
+                      <ContractorField stepId={lastStepId} value={contractorId} onChange={setContractorId} label="Packed by (contractor)" />
+                    </div>
+                  )}
+                  <label className={`min-w-0 ${lastStepId ? 'md:col-span-2' : 'md:col-span-3'}`}>
                     <span className="form-label">Notes</span>
                     <input className="form-input" maxLength={500} value={notes} placeholder="Carton numbers, packing lot" onChange={(e) => setNotes(e.target.value)} />
                   </label>
                 </div>
+              </Section>
+
+              {/* Bundles scanned in (docs/16 R20): what each has ready joins its item's line. */}
+              <Section icon={PackagePlus} title="Scan bundles">
+                <BundleScanBox rows={[]} scanned={scannedIds} onAdd={() => {}} what="this receipt" onUnknown={addScanned} />
+                {scannedIds.size > 0 && (
+                  <p className="text-muted-foreground mt-1.5 text-xs">
+                    {scannedIds.size} {scannedIds.size === 1 ? 'bundle' : 'bundles'} scanned: their pieces are packed first.
+                  </p>
+                )}
               </Section>
 
               <Section

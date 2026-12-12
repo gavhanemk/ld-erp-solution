@@ -728,6 +728,7 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
         <CountInDialog
           transfer={open.transfer}
           moNumber={d.mo.moNumber}
+          moId={d.mo.id}
           // Counting in at stitching on our own floor: pieces made as another size can be recorded with the count.
           sizes={sizeStep && mayCreate && sizes.length > 1 ? sizes : null}
           onClose={() => setOpen(null)}
