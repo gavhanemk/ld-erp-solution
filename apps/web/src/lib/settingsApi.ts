@@ -149,7 +149,8 @@ export interface ActivityEntry {
   action: string
   entityType: string
   entityId: string
-  user: { id: string; name: string; email: string } | null
+  /** email is empty for a contractor's own login (docs/16 §5.2). */
+  user: { id: string; name: string; email: string | null } | null
   ipAddress: string | null
   createdAt: string
   changed: string[]

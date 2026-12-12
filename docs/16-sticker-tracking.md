@@ -1115,3 +1115,62 @@ The test contractor logins get a stand-in demo address when the tests end, becau
   The routes are then added to the contractor allow-list, each checked against the step's contractor (S5's bundle count-in, E28 for bundles).
 - **Rolls on job-work challans** (E35): `afterChallanRollsSent` and `afterChallanRollsBack`, as agreed in §7.
 - **Camera button** on phones (§6).
+
+### 15.5 Changes asked for on 12 Dec 2026
+
+**How the contractor was set (`wip_events.contractorSource`, migration `20261213100200`).**
+
+| Value | Set when |
+|---|---|
+| `SIGNED_IN` | The contractor's own login recorded the event. The request context carries the login, so `postEvent` records that contractor and nobody else, whatever the request names. |
+| `PICKED` | A supervisor named the contractor (R37). |
+| `PLANNED` | Nobody was named, so the step's planned contractor is recorded. Nobody confirmed it. |
+
+- `contractorLabel()` in `services/sticker/floorCapture.ts` gives the name, plus "(planned, not confirmed)" for `PLANNED`.
+- These use it:
+  - the job card log and the stage sheets' sign column;
+  - the stage report's "by";
+  - Track & trace;
+  - the garment trace;
+  - a bundle's story;
+  - My Work's "Done today".
+- **Rule for the contractor scorecard (Phase 6):** it counts `SIGNED_IN` and `PICKED` work as the contractor's. `PLANNED` work is shown apart as "planned, not confirmed" and is never added into their figures as confirmed.
+
+**A blank email, beyond the type check.** Searched for:
+- raw SQL reading `users.email`;
+- `any` casts;
+- exports and CSVs;
+- audit and notification text;
+- code that sends email;
+- the screens;
+- tools and test scripts.
+
+Found, and each now handles a blank email:
+
+| Where | What it did with a blank email | Now |
+|---|---|---|
+| Purchase history: who did what, by login (`services/purchaseHistory.service.ts`) | typed as always present | the login reads blank |
+| Goods-receipt history print (`print/goods-receipt-history/[id]`) | "Name ()" | the name alone |
+| Settings → People, search box | crashed on the blank | searches it as empty, and also by sign-in phone and contractor code |
+| Settings → People, the person line | blank | "Signs in on +91…", and a "Contractor login" badge |
+| Reset-password window title | "Name · null" | the name alone |
+| Activity log type (`ActivityEntry.user.email`) | typed as always present | typed as possibly blank (the screen shows the name only) |
+| Shared e2e helper `staffLogins` (`e2e/lib/demo.mjs`) | `u.email.toLowerCase()` crashed | handles the blank |
+
+Checked and fine as they were:
+- The audit writer stores no email.
+- No notification text uses one.
+- No code sends email: `nodemailer` is a dependency, but nothing uses it.
+- No `any` cast touches a user.
+- The only raw SQL on users' emails is in the e2e helpers (`lower(email) = lower($1)`), which handle a blank.
+
+`e2e/api/email-optional-test.mjs` opens, with an active email-less contractor login present that has done something:
+- the user list and its searches, and the person's records;
+- the activity log and its filter by that person;
+- system status, and both people's notifications;
+- the roll's card and its Track & trace story;
+- an order's history and a purchase order's history.
+
+It passes 16/0.
+
+**Daily rebase.** Each working day starts with a fetch of `main`, a rebase if it has moved, and the checks again. On 12 Dec 2026 `main` had not moved since #157, so there was nothing to rebase.

@@ -70,7 +70,8 @@ const STATUS: Record<string, string> = {
 }
 const when = (v?: string | null) =>
   v ? new Date(v).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''
-const who = (w: Who | null) => (w ? `${w.name} (${w.login})` : '')
+// A contractor's own login has no email (docs/16 §5.2): the name alone, no empty brackets.
+const who = (w: Who | null) => (w ? (w.login ? `${w.name} (${w.login})` : w.name) : '')
 
 /** A small ruled table under the deliveries: the order lines, then the activity log. */
 function MiniTable({ title, head, rows }: { title: string; head: Array<[string, 'left' | 'right']>; rows: React.ReactNode[][] }) {

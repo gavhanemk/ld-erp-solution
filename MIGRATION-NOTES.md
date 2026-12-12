@@ -145,9 +145,27 @@ Design: `docs/15-job-work-out.md` §15.
 
 ---
 
+## 12 Dec 2026 — For every session: `users.email` can be blank — check your code after rebasing
+
+When sticker tracking Phase 3 is merged, **a user may have no email**. A contractor signs in by phone and PIN, and their login has none. Prisma's type becomes `string | null`, so after you rebase:
+
+1. **Run the type check.** It finds every typed read of a user's email.
+2. **Look for what it cannot see:**
+   - raw SQL that reads `users.email`;
+   - values cast to `any`;
+   - exports and CSVs;
+   - audit or notification text built from an email;
+   - anything that sends email;
+   - test scripts (for example `u.email.toLowerCase()` in a shared e2e helper).
+3. **Show a blank email as nothing.** Not "null", not "Name ()". Sign-in by email and the email field on a person stay as they are.
+
+On the shared demo, the test contractor logins get a stand-in `@example.com` address when the tests finish, so your tests keep working there until you rebase.
+
+---
+
 ## 12 Dec 2026 — Sticker tracking, Phase 3 (first part): contractor logins, floor capture
 
-**Migrations**, on branch `feat/sticker-tracking-phase-3`. Both are local only; neither is on live.
+**Migrations**, on branch `feat/sticker-tracking-phase-3`. All three are local only; none is on live. They go on live with the rest of Phase 3, not before.
 
 - `20261213100000_users_email_optional`, in a migration of its own as approved: `users.email` stops being required, and every user keeps their address.
 - `20261213100100_sticker_contractor_login`, which adds:
@@ -155,6 +173,10 @@ Design: `docs/15-job-work-out.md` §15.
   - `company.phoneCountryCode`: empty, a person sets it;
   - `wip_events`: `contractorId`, `scanned`, `capturedAt`;
   - `production_bundles`: `printCount`, `lastPrintedAt`.
+- `20261213100200_floor_contractor_source`: `wip_events.contractorSource`, saying how the contractor was set:
+  - `SIGNED_IN`: on their own login;
+  - `PICKED`: by a supervisor;
+  - `PLANNED`: the step's default, with nobody named. Reports show this as "planned, not confirmed".
 
 Design: `docs/16-sticker-tracking.md` §2.7, §5.2 and §15.
 
@@ -172,8 +194,10 @@ Design: `docs/16-sticker-tracking.md` §2.7, §5.2 and §15.
 
 **Migrations:**
 
-- `20261212110000_sticker_custody_enums` and `20261212110100_sticker_custody`: on `main` since #156, **not yet on live**.
-- `20261212110200_sticker_lay_rejects`: on branch `feat/sticker-tracking-phase-2`.
+- `20261212110000_sticker_custody_enums` and `20261212110100_sticker_custody`: on `main` since #156.
+- `20261212110200_sticker_lay_rejects`: on `main` since #157.
+
+All three have been on live since 12 Dec 2026, about 09:15 IST, applied with APPROVED FOR LIVE.
 
 Design: `docs/16-sticker-tracking.md` §2 and §14.
 
