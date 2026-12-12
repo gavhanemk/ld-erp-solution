@@ -383,8 +383,15 @@ const poInclude = {
 const poPickerInclude = {
   supplier: { select: { id: true, name: true } },
   deliveryWarehouse: { select: { id: true, name: true, address: true } },
-  // Book GRN's PO list: how many lines each PO has, and how many are still due.
-  lines: { select: { pendingQty: true, shortClosed: true } },
+  // Book GRN's PO list: each item still due on the PO, and how much (in the item's own unit).
+  lines: {
+    orderBy: { sortOrder: 'asc' as const },
+    select: {
+      pendingQty: true,
+      shortClosed: true,
+      item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
+    },
+  },
 }
 
 /**

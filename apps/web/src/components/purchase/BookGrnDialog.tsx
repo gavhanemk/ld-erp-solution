@@ -16,6 +16,7 @@ import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHead
 import { GoodsReceiptDocument, type GoodsReceiptPayload, type GoodsReceiptSupplier } from '@/components/print/docs/GoodsReceiptDocument'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import { defaultStoreFor, isSampleStore } from '@/components/purchase/sampleLines'
+import type { ShadeFields } from '@/lib/items'
 import {
   BLANK_DELIVERY,
   allocsFromSaved,
@@ -23,7 +24,9 @@ import {
   factorOf,
   lotCardsOf,
   lotPreviewOf,
+  nameInWords,
   num,
+  qtyFmt,
   receiptLinesOf,
   receiptRowProblems,
   round2,
@@ -63,10 +66,21 @@ import {
   type ShortLine,
 } from '@/components/purchase/receiving/ReceiptSections'
 
-/** A PO in the picker, with its lines' figures (how many, how many still due). */
-type PickerOrder = OrderOption & { poDate?: string; lines?: Array<{ pendingQty: string | number; shortClosed: boolean }> }
-/** Lines of a picker PO still waiting for goods: not closed short, something still due. */
-const stillDueOf = (o: PickerOrder) => (o.lines ?? []).filter((l) => !l.shortClosed && Number(l.pendingQty) > 0).length
+/** A PO in the picker, with each line's item and how much of it is still due. */
+type PickerLine = {
+  pendingQty: string | number
+  shortClosed: boolean
+  item: { code?: string | null; name: string; uom?: { symbol: string } | null } & ShadeFields
+}
+type PickerOrder = OrderOption & { poDate?: string; lines?: PickerLine[] }
+/**
+ * What a PO is still waiting for: each item not closed short with something
+ * still due (owner, 12 Dec 2026 — a bare count of lines told the store keeper
+ * nothing; the items are what the challan in their hand lists).
+ */
+const dueLinesOf = (o: PickerOrder) => (o.lines ?? []).filter((l) => !l.shortClosed && Number(l.pendingQty) > 0)
+/** Items shown in a PO's row before "+ N more". */
+const DUE_SHOWN = 3
 
 /*
  * Book GRN (owner, 11 Dec 2026): one supplier challan that covers several POs,
@@ -311,10 +325,12 @@ export function BookGrnDialog({
         .sort((a, b) => b.poNumber.localeCompare(a.poNumber, 'en', { numeric: true })) as PickerOrder[],
     [waiting, supplierId],
   )
-  /** The ones whose number matches what is typed in the PO box; ticked ones stay in view. */
+  /** The ones matching what is typed in the PO box — its number, or an item still due on it; ticked ones stay in view. */
   const shownPos = useMemo(() => {
     const q = poFilter.trim().toLowerCase()
-    return q ? pos.filter((o) => o.poNumber.toLowerCase().includes(q) || ticked.includes(o.id)) : pos
+    const matches = (o: PickerOrder) =>
+      o.poNumber.toLowerCase().includes(q) || dueLinesOf(o).some((l) => `${l.item.code ?? ''} ${nameInWords(l.item)}`.toLowerCase().includes(q))
+    return q ? pos.filter((o) => matches(o) || ticked.includes(o.id)) : pos
   }, [pos, poFilter, ticked])
 
   const chooseSupplier = (id: string) => {
@@ -747,7 +763,7 @@ export function BookGrnDialog({
                       className="form-input h-9"
                       value={poFilter}
                       onChange={(e) => setPoFilter(e.target.value)}
-                      placeholder={supplierId ? 'Type to find a PO' : 'Pick the supplier first'}
+                      placeholder={supplierId ? 'Find a PO or item' : 'Pick the supplier first'}
                       disabled={!supplierId}
                       autoComplete="off"
                     />
@@ -805,18 +821,15 @@ export function BookGrnDialog({
                           </th>
                           <th>PO No</th>
                           <th>PO Date</th>
-                          <th className="text-right">Lines</th>
-                          <th className="text-right" title="Lines still waiting for goods">
-                            Still due
-                          </th>
+                          <th title="Each item this PO is still waiting for, and how much">Items still due</th>
                           <th>Location</th>
                         </tr>
                       </thead>
                       <tbody>
                         {shownPos.length === 0 && (
                           <tr>
-                            <td colSpan={6} className="text-muted-foreground py-4 text-center text-sm">
-                              {pos.length === 0 ? 'No PO of this supplier is waiting for goods.' : `No PO number has "${poFilter.trim()}" in it.`}
+                            <td colSpan={5} className="text-muted-foreground py-4 text-center text-sm">
+                              {pos.length === 0 ? 'No PO of this supplier is waiting for goods.' : `No PO or item matches "${poFilter.trim()}".`}
                             </td>
                           </tr>
                         )}
@@ -827,8 +840,27 @@ export function BookGrnDialog({
                             </td>
                             <td className="font-mono text-xs">{o.poNumber}</td>
                             <td className="text-xs">{o.poDate ? new Date(o.poDate).toLocaleDateString('en-GB') : '—'}</td>
-                            <td className="text-right tabular-nums">{o.lines?.length ?? '—'}</td>
-                            <td className="text-right tabular-nums">{o.lines ? `${stillDueOf(o)} line${stillDueOf(o) === 1 ? '' : 's'}` : '—'}</td>
+                            <td>
+                              {(() => {
+                                const due = dueLinesOf(o)
+                                if (!due.length) return <span className="text-muted-foreground text-xs">Nothing due</span>
+                                const line = (l: PickerLine) => `${nameInWords(l.item)} — ${qtyFmt(Number(l.pendingQty))} ${l.item.uom?.symbol ?? ''}`.trim()
+                                return (
+                                  <ul className="space-y-0.5 text-xs" title={due.length > DUE_SHOWN ? due.map(line).join('\n') : undefined}>
+                                    {due.slice(0, DUE_SHOWN).map((l, i) => (
+                                      <li key={i}>
+                                        <span className="text-foreground">{nameInWords(l.item)}</span>
+                                        <span className="text-muted-foreground tabular-nums">
+                                          {' '}
+                                          — {qtyFmt(Number(l.pendingQty))} {l.item.uom?.symbol ?? ''}
+                                        </span>
+                                      </li>
+                                    ))}
+                                    {due.length > DUE_SHOWN && <li className="text-muted-foreground">+ {due.length - DUE_SHOWN} more</li>}
+                                  </ul>
+                                )
+                              })()}
+                            </td>
                             <td className="text-xs">{o.deliveryWarehouse?.name ?? '—'}</td>
                           </tr>
                         ))}
