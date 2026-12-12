@@ -772,6 +772,16 @@ async function main() {
     assert.equal(farBack.lrNumber, 'LR-88')
     assert.equal(farBack.eWayBillNo, '210987654321')
   })
+  const nearPrint = await call('GET', `/sampling/job-work/${nearJob.id}/print`)
+  check('the sample challan prints its dispatch details, the e-way answer and the receipt paperwork', () => {
+    expect(nearPrint, 200)
+    const j = nearPrint.body.data.job
+    assert.equal(j.transporter, 'Example Transport')
+    assert.equal(j.lrNumber, 'LR-77')
+    assert.match(j.eWayReason, /^Not needed/)
+    assert.equal(j.returns[0].noDocumentReason, 'Unregistered unit, no paper')
+    assert.equal(nearPrint.body.data.template.title, 'DELIVERY CHALLAN')
+  })
   await act('MATERIAL', { materialId: doc.rounds[0].materials[0].id, kind: 'USE', qty: 10, reason: 'Made into the sample' })
   await act('CANCEL', 'Send out check complete')
   await db.supplier.update({ where: { id: far.id }, data: { isActive: false } })

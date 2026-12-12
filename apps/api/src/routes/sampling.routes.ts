@@ -382,7 +382,7 @@ router.get('/job-work/:jobId/print', async (req, res) => {
       returns: {
         where: { undoneAt: null },
         orderBy: { createdAt: 'asc' },
-        select: { id: true, cells: true, receivedOn: true, theirChallanNo: true, receivedBy: true },
+        select: { id: true, cells: true, receivedOn: true, theirChallanNo: true, noDocumentReason: true, receivedBy: true },
       },
     },
   })
