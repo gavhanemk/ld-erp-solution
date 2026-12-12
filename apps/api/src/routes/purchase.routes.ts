@@ -5923,6 +5923,34 @@ async function findRateVariances(
   return out
 }
 
+/** Super Admin or Admin: the only ones who may bill a receipt line at a rate the order did not agree (owner, 12 Dec 2026). */
+const mayChangeRates = (req: AuthRequest) => isAdmin(req.user) || !!req.user?.superAdmin
+
+/**
+ * A receipt line is billed at its order's rate unless an Admin or Super Admin
+ * says otherwise (owner, 12 Dec 2026). `kept`: a correction may keep the rate a
+ * line was already billed at (one an Admin agreed earlier), by receipt line.
+ */
+async function assertRatesUnchanged(
+  tx: Prisma.TransactionClient,
+  lines: Parameters<typeof findRateVariances>[1],
+  kept?: Map<string, number>,
+) {
+  const changed = (await findRateVariances(tx, lines)).filter((v) => {
+    const grnLineId = lines[v.lineIndex]?.grnLineId
+    const was = grnLineId ? kept?.get(grnLineId) : undefined
+    return was === undefined || Math.abs(round2(was) - v.billedRate) >= RATE_EPSILON
+  })
+  if (!changed.length) return
+  throw new AppError(
+    `Only an Admin or Super Admin can change the rate on a line from a goods receipt. ${changed
+      .map((v) => `${v.itemName}: ordered ₹${v.poRate.toFixed(2)}, billed ₹${v.billedRate.toFixed(2)}`)
+      .join('; ')}. Bill it at the order's rate, or ask an Admin.`,
+    403,
+    'RATE_LOCKED',
+  )
+}
+
 /**
  * Refuses a bill whose rates have not been reconciled, and works out what
  * each line should actually be booked at.
@@ -6115,7 +6143,9 @@ export async function bookBill(
   tx: Prisma.TransactionClient,
   data: z.infer<typeof createBillSchema>,
   userId: string,
-  canOverride = false
+  canOverride = false,
+  /** False for anyone but an Admin or Super Admin: receipt lines stay at the order's rate. */
+  mayChangeRate = true,
 ) {
   const billDate = data.billDate ?? new Date()
   /*
@@ -6159,6 +6189,7 @@ export async function bookBill(
   // The rate half of the match. Quantity was already checked above; this is
   // what stops a supplier billing the goods that did arrive at their own
   // price.
+  if (!mayChangeRate) await assertRatesUnchanged(tx, data.lines.map((l, i) => ({ ...l, uomFactor: packed[i].pack.factor })))
   const variances = await findRateVariances(tx, data.lines.map((l, i) => ({ ...l, uomFactor: packed[i].pack.factor })))
   const { effectiveRates, toDebitNote } = resolveRateVariances(
     variances,
@@ -6428,7 +6459,7 @@ router.post('/bills', requirePermission(MODULE, 'create'), async (req: AuthReque
     kind: 'PURCHASE_BILL',
     userId: req.user!.id,
     make: async (tx) => {
-      booked = await bookBill(tx, data, req.user!.id, userCan(req.user, 'masters', 'edit'))
+      booked = await bookBill(tx, data, req.user!.id, userCan(req.user, 'masters', 'edit'), mayChangeRates(req))
       return { id: booked.bill.id }
     },
     load: async (id) => ({ id }),
@@ -6474,7 +6505,7 @@ router.post('/expenses/cash', requirePermission(MODULE, 'create'), async (req: A
   assertMayImportLegacy(req, billData.legacyImport)
 
   const result = await prisma.$transaction(async (tx) => {
-    const booked = await bookBill(tx, billData, req.user!.id, userCan(req.user, 'masters', 'edit'))
+    const booked = await bookBill(tx, billData, req.user!.id, userCan(req.user, 'masters', 'edit'), mayChangeRates(req))
     const owing = round2(Number(booked.bill.totalAmount) - Number(booked.bill.tdsAmount))
     const payment = await recordPayment(
       tx,
@@ -6590,6 +6621,14 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
     // A line added on a parent is refused; one the bill already had stays editable.
     await assertNoVariantParents(tx, lines.map((l) => l.itemId).filter((id) => !before.lines.some((b) => b.itemId === id)))
     const { packed, stockLines } = await packBillLines(tx, lines)
+    // A receipt line's rate changed here is for an Admin or Super Admin; one kept as it was billed stays.
+    if (!mayChangeRates(req)) {
+      await assertRatesUnchanged(
+        tx,
+        lines.map((l, i) => ({ ...l, uomFactor: packed[i].pack.factor })),
+        new Map(before.lines.filter((l) => l.grnLineId).map((l) => [l.grnLineId as string, Number(l.unitPrice)])),
+      )
+    }
 
     const supplierInvoiceNo =
       data.supplierInvoiceNo !== undefined ? data.supplierInvoiceNo : before.supplierInvoiceNo

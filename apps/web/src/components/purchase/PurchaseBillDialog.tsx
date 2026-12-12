@@ -30,6 +30,7 @@ import {
   Copy,
 } from 'lucide-react'
 import { api, apiErrorMessage, ApiError, can, currentUser, masterResource, type Paginated } from '@/lib/api'
+import { isAdminRole, useAccess } from '@/lib/access'
 import { PreviewConfirmDialog, usePreviewConfirm, PREVIEW_NUMBER, type PrintHeader } from '@/components/print/preview'
 import { PurchaseBillDocument, type PurchaseBillPrintData } from '@/components/print/docs/PurchaseBillDocument'
 import { useEscape } from '@/lib/useEscape'
@@ -551,6 +552,14 @@ export function PurchaseBillDialog({
   forJobWork?: { challanId: string; challanNumber: string; jobWorkerId: string; process: string } | null
 }) {
   const isEdit = Boolean(record)
+  /*
+   * A line from a goods receipt is billed at its order's rate: only an Admin or
+   * Super Admin may change it (owner, 12 Dec 2026). The server refuses it too.
+   */
+  const access = useAccess()
+  const mayChangeRate = access.superAdmin || isAdminRole(access.role ?? (currentUser() as { role?: string } | null)?.role)
+  const rateLocked = (line: { grnLineId?: string | null }) => Boolean(line.grnLineId) && !mayChangeRate
+  const RATE_LOCKED_NOTE = 'Only an Admin or Super Admin can change this rate'
   // An existing expense bill opens as one again for editing — decided by what
   // it bills, as the lists decide it, not by whether a receipt was picked.
   const expenseMode =
@@ -3131,8 +3140,9 @@ export function PurchaseBillDialog({
                           billedReceipts.length > 0 && (
                             <>
                               <Info size={11} className="shrink-0 opacity-70" />
-                              Quantities come from the receipt and are locked; change a rate only where
-                              their invoice differs.
+                              {mayChangeRate
+                                ? 'Quantities come from the receipt and are locked; change a rate only where their invoice differs.'
+                                : 'Quantities come from the receipt and rates from the order; only an Admin or Super Admin can change a rate.'}
                             </>
                           )
                         )}
@@ -3645,12 +3655,16 @@ export function PurchaseBillDialog({
                               value={String(line.unitPrice)}
                               onValueChange={(v) => setLineRate(i, v)}
                               aria-label={`Line ${i + 1} rate`}
+                              disabled={rateLocked(line)}
+                              title={rateLocked(line) ? RATE_LOCKED_NOTE : undefined}
                             />
                             {line.orderedRate != null && (
-                              <p className="text-muted-foreground mt-0.5 text-right text-[10px]">
+                              <p className="text-muted-foreground mt-0.5 text-right text-[10px]" title={rateLocked(line) ? RATE_LOCKED_NOTE : undefined}>
                                 ordered {inr(line.orderedRate)}
+                                {rateLocked(line) && ' · set by the order'}
                               </p>
                             )}
+                            {rateLocked(line) && <span className="sr-only">{RATE_LOCKED_NOTE}</span>}
                           </td>
                           <td className="w-20 px-3 py-1.5">
                             <StepInput
@@ -3838,12 +3852,16 @@ export function PurchaseBillDialog({
                             value={String(line.unitPrice)}
                             onValueChange={(v) => setLineRate(i, v)}
                             aria-label={`Line ${i + 1} rate`}
+                            disabled={rateLocked(line)}
+                            title={rateLocked(line) ? RATE_LOCKED_NOTE : undefined}
                           />
                           {line.orderedRate != null && (
                             <p className="text-muted-foreground text-right text-[10px]">
                               ordered {inr(line.orderedRate)}
+                              {rateLocked(line) && ' · set by the order'}
                             </p>
                           )}
+                          {rateLocked(line) && <p className="text-muted-foreground text-right text-[10px]">{RATE_LOCKED_NOTE}</p>}
                         </div>
                       </div>
 
