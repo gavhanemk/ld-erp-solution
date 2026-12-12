@@ -307,6 +307,10 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
   // What the excess loss was worth, all of it this job worker's to pay (Phase 4).
   const excessValue = Number((await tx.jobWorkReturnLine.aggregate({ where: { returnId: { in: receipts.map((r) => r.id) } }, _sum: { excessLossValue: true } }))._sum.excessLossValue ?? 0)
   if (excessValue > 0) flags.push(`Excess loss worth ₹${excessValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, for ${worker.name}'s bill`)
+  // A lump-sum order charges once, when nothing is out and nothing waits for inspection (Phase 4).
+  const { chargeLumpSumIfDone } = await import('./settle.service')
+  const orderIds = await tx.jobWorkChallan.findMany({ where: { id: { in: [...byChallan.keys()] }, orderId: { not: null } }, select: { orderId: true } })
+  for (const id of new Set(orderIds.map((o) => o.orderId!))) await chargeLumpSumIfDone(tx, id)
   return { jobWorker: worker.name, receiveNumber, receipts, flags, toInspect, excessValue }
 }
 

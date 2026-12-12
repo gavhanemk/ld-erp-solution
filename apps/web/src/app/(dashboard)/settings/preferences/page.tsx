@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ApiError } from '@/lib/api'
+import { ApiError, masterResource } from '@/lib/api'
 import { loadAppSettings } from '@/lib/appSettings'
 import { settingsApi, type PreferenceDefinition } from '@/lib/settingsApi'
 import { Boxes, Factory, FileCheck2, LayoutList, MonitorSmartphone, SlidersHorizontal, type LucideIcon } from 'lucide-react'
@@ -31,6 +31,14 @@ export default function PreferencesPage() {
   const [saving, setSaving] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [message, setMessage] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
+  // The expense heads, for a setting that picks one (the Job Work Charges head).
+  const [heads, setHeads] = useState<Array<{ id: string; name: string }>>([])
+  useEffect(() => {
+    masterResource<{ id: string; name: string }>('items')
+      .list({ group: 'EXPENSES', limit: 500, active: true })
+      .then((r) => setHeads(r.data))
+      .catch(() => setHeads([]))
+  }, [])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -170,6 +178,22 @@ export default function PreferencesPage() {
                       {def.options?.map((o) => (
                         <option key={o.value} value={o.value}>
                           {o.label}
+                        </option>
+                      ))}
+                    </SmartSelect>
+                  )}
+
+                  {def.type === 'expenseHead' && (
+                    <SmartSelect
+                      className={`form-input w-56 ${!values[def.key] ? 'border-amber-500/60' : ''}`}
+                      value={String(values[def.key] ?? '')}
+                      onChange={(e) => set(def.key, e.target.value)}
+                      aria-label={def.label}
+                    >
+                      <option value="">Not set — pick a head</option>
+                      {heads.map((h) => (
+                        <option key={h.id} value={h.id}>
+                          {h.name}
                         </option>
                       ))}
                     </SmartSelect>

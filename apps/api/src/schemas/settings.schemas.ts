@@ -181,7 +181,8 @@ export interface PreferenceDefinition {
   label: string
   help: string
   group: string
-  type: 'boolean' | 'select' | 'number'
+  /** 'expenseHead': one of Masters → Expense Heads, by id ('' for none); the screen lists them. */
+  type: 'boolean' | 'select' | 'number' | 'expenseHead'
   default: boolean | string | number
   options?: { value: string; label: string }[]
   min?: number
@@ -407,6 +408,31 @@ export const PREFERENCES: PreferenceDefinition[] = [
     affects: 'Receive back',
   },
   {
+    key: 'jobWorkChargesHeadId',
+    label: "Job Work Charges head for job workers' bills",
+    help: "The expense head a job worker's bill goes to when its process names none (Masters → Processes). Pick it once; until it is set, a bill for a process with no head of its own is refused.",
+    group: 'Job work',
+    type: 'expenseHead',
+    default: '',
+    affects: "Book job worker's bill",
+  },
+  {
+    key: 'jobWorkDebitNoteGstPct',
+    label: 'GST % on a job work debit note',
+    help: 'The GST charged on a debit note to a job worker — for pieces they damaged, lost or spoiled beyond the allowance. Ask your CA which rate applies: until it is set, no job work debit note can be raised.',
+    group: 'Job work',
+    type: 'select',
+    default: '',
+    options: [
+      { value: '', label: 'Not set — ask your CA' },
+      { value: '0', label: '0% (no GST)' },
+      { value: '5', label: '5%' },
+      { value: '12', label: '12%' },
+      { value: '18', label: '18%' },
+    ],
+    affects: 'Settle → Raise debit note',
+  },
+  {
     key: 'jobWorkLostLimit',
     label: 'Write off as lost: value limit (₹)',
     help: 'Closing a challan by hand writes what is still out off as lost. Up to this value anyone who approves stock may do it (not the person who sent the challan); above it, only an Admin or Super Admin.',
@@ -456,6 +482,10 @@ export const preferencesPatchSchema = z
         } else if (def.max !== undefined && n > def.max) {
           ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `Cannot be above ${def.max}` })
         }
+      }
+
+      if (def.type === 'expenseHead' && typeof value !== 'string') {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'Pick an expense head' })
       }
 
       if (def.type === 'select') {

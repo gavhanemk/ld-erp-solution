@@ -467,6 +467,9 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
     if (line.inspectionStatus !== 'TO_INSPECT') continue
     if ((after.inspected.get(line.id) ?? 0) >= Number(line.receivedQty) - 0.0005) await tx.jobWorkReturnLine.update({ where: { id: line.id }, data: { inspectionStatus: 'INSPECTED' } })
   }
+  // A lump-sum order charges once, when nothing is out and nothing waits for inspection.
+  const { chargeLumpSumIfDone } = await import('./settle.service')
+  for (const t of termsOf.values()) await chargeLumpSumIfDone(tx, t.orderId)
   return { id: made.id, inspectionNumber, returnNumber: r.returnNumber, scrapStore: scrap?.name ?? null, charged: Math.round(charged * 100) / 100, rateMissing: missingRate }
 }
 

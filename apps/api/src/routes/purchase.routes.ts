@@ -6549,6 +6549,10 @@ router.post('/expenses/cash', requirePermission(MODULE, 'create'), async (req: A
 })
 
 router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  // A job worker's bill bills charges line by line (Job Work Out Phase 4, D8): its lines are not edited here.
+  if (await prisma.jobWorkChargeBilling.findFirst({ where: { purchaseInvoiceId: req.params.id }, select: { id: true } })) {
+    throw new AppError("This is a job worker's bill, matched to their charges line by line. Cancel it and book it again from the charges instead of editing it.", 409, 'JOB_WORK_BILL')
+  }
   const data = updateBillSchema.parse(req.body)
   /** What the correction did to the bill's own shortage note, and any line it reopened. */
   let editSaid = ''

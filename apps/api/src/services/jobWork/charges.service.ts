@@ -164,7 +164,7 @@ export async function undoChargesOf(tx: Tx, where: { returnLineIds?: string[]; i
   if (where.inspectionLineIds?.length) or.push({ inspectionLineId: { in: where.inspectionLineIds } })
   if (!or.length) return
   const billed = await tx.jobWorkChargeBilling.findFirst({
-    where: { charge: { OR: or } },
+    where: { charge: { OR: or }, purchaseInvoice: { status: { not: 'CANCELLED' } } },
     select: { purchaseInvoice: { select: { billNumber: true, supplierInvoiceNo: true } } },
   })
   if (billed) {

@@ -25,6 +25,9 @@ const TABLES = {
   jobWorkInspection: 'job_work_inspections',
   purchaseOrder: 'purchase_orders',
   supplier: 'suppliers',
+  jobWorkProposal: 'job_work_proposals',
+  jobWorkCharge: 'job_work_charges',
+  jobWorkBillRequest: 'job_work_bill_requests',
 } as const
 
 /**

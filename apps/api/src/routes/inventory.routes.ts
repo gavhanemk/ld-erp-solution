@@ -7574,6 +7574,8 @@ router.post('/job-work/:id/close', requirePermission(MODULE, 'approve'), async (
         data: { status: 'CLOSED', closedById: req.user?.id ?? null, closedAt: new Date(), closeReason: reason },
         include: jobWorkInclude,
       })
+      // A lump-sum order charges once, when nothing is out and nothing waits for inspection (Phase 4).
+      if (challan.orderId) await (await import('../services/jobWork/settle.service')).chargeLumpSumIfDone(tx, challan.orderId)
       return { ...written, challan, why, lostValue, written: out.map((o) => `${o.outstanding} ${nameWithShade(o.line.item)}`) }
     },
     { timeout: 60_000, maxWait: 20_000 },

@@ -1,0 +1,499 @@
+import type { JobWorkProposalKind, Prisma, PurchaseNoteReason } from '@prisma/client'
+import { z } from 'zod'
+import { AppError } from '../../middleware/errorHandler'
+import { lockRow } from '../../lib/lockRow'
+import { getPreference } from '../../lib/preferences'
+import { partsForValue, recordMovement, sharesOf } from '../stock.service'
+import { createPurchaseNoteIn } from '../../routes/purchase-notes.routes'
+import { createNoteSchema } from '../../schemas/purchase-note.schemas'
+import { addLateValue, chargeFor, chargeTerms, recordCharge } from './charges.service'
+import { lockChallans } from './locks'
+import { stillOut } from '../../routes/inventory.routes'
+
+/**
+ * Settling a job work order (docs/15 §15, Phase 4; R34–R38).
+ *
+ * The Settle list holds what the job worker pays for — damaged, rejected, lost,
+ * process loss above the allowance — each raised as a debit note or dismissed
+ * with a reason. Raising one for pieces still with us takes their value out of
+ * stock as recovered from the job worker; the pieces stay in their store at ₹0,
+ * so the count still matches the floor (owner, 12 Dec 2026). The note's GST is
+ * a setting with no default: the first note is refused until it is set.
+ *
+ * Charges are waived here (with approval), a missing rate is filled in when a
+ * manager sets it, and the order is closed once everything is decided.
+ */
+
+type Tx = Prisma.TransactionClient
+
+const round2 = (n: number) => Math.round(n * 100) / 100
+const round3 = (n: number) => Math.round(n * 1000) / 1000
+
+/** The debit note's reason for each kind of proposal. */
+const NOTE_REASON: Record<JobWorkProposalKind, PurchaseNoteReason> = {
+  DAMAGED: 'DAMAGED_MATERIAL',
+  REJECTED: 'REJECTED_WORKMANSHIP',
+  LOST: 'LOST_AT_JOB_WORKER',
+  EXCESS_LOSS: 'EXCESS_PROCESS_LOSS',
+}
+export const KIND_WORDS: Record<JobWorkProposalKind, string> = {
+  DAMAGED: 'damaged',
+  REJECTED: 'rejected',
+  LOST: 'lost',
+  EXCESS_LOSS: 'process loss above the allowance',
+}
+
+const reasonText = z.string().trim().min(5, 'Say why — one line is enough').max(500)
+
+export const raiseSchema = z.object({
+  proposalIds: z.array(z.string().min(1)).min(1, 'Pick what to charge').max(100),
+  noteDate: z.coerce.date().optional(),
+  notes: z.string().trim().max(500).optional().nullable(),
+  requestId: z.string().optional(),
+})
+export const dismissSchema = z.object({ reason: reasonText })
+export const waiveSchema = z.object({ reason: reasonText })
+
+/** The GST % on a job work debit note: a setting with no default — ask your CA (owner, 12 Dec 2026). */
+async function debitNoteGst() {
+  const v = String((await getPreference('jobWorkDebitNoteGstPct', '')) ?? '').trim()
+  if (v === '') {
+    throw new AppError(
+      'Set the GST % for job work debit notes first: Settings → Preferences → Job work. Ask your CA which rate applies — until it is set, no job work debit note is raised.',
+      400,
+      'DEBIT_NOTE_GST_NOT_SET',
+    )
+  }
+  return Number(v)
+}
+
+const proposalSelect = {
+  id: true,
+  orderId: true,
+  jobWorkerId: true,
+  kind: true,
+  qty: true,
+  valuePerUnit: true,
+  amount: true,
+  status: true,
+  warehouseId: true,
+  grade: true,
+  inspectionLineId: true,
+  orderLineId: true,
+  reason: { select: { name: true } },
+  jobWorker: { select: { name: true } },
+  order: { select: { orderNumber: true, operation: { select: { name: true } } } },
+  returnLine: {
+    select: {
+      id: true,
+      itemId: true,
+      item: { select: { name: true, hsnCode: true } },
+      challanLine: { select: { itemId: true, sizeId: true, hsnCode: true, item: { select: { name: true, hsnCode: true } } } },
+      jobWorkReturn: { select: { returnNumber: true, theirChallanNo: true, challan: { select: { challanNumber: true } } } },
+    },
+  },
+} satisfies Prisma.JobWorkProposalSelect
+
+/** Locks proposals in id order (one lock order), then reads them. */
+async function lockedProposals(tx: Tx, ids: string[]) {
+  const sorted = [...new Set(ids)].sort()
+  for (const id of sorted) await lockRow(tx, 'jobWorkProposal', id)
+  return tx.jobWorkProposal.findMany({ where: { id: { in: sorted } }, select: proposalSelect })
+}
+
+/**
+ * Pieces the job worker pays for that are still with us (damaged in the scrap
+ * store, rejected in the hold's store): their value leaves stock at what was
+ * frozen for them, as recovered from the job worker, and they stay where they
+ * are at ₹0 (owner, 12 Dec 2026).
+ */
+async function recoverValue(tx: Tx, p: Awaited<ReturnType<typeof lockedProposals>>[number], noteNumber: string, noteId: string) {
+  if (!p.warehouseId || !p.returnLine) return
+  const key = {
+    itemId: p.returnLine.itemId,
+    warehouseId: p.warehouseId,
+    ownership: 'OWNED' as const,
+    sizeId: p.returnLine.itemId === p.returnLine.challanLine.itemId ? p.returnLine.challanLine.sizeId : null,
+    grade: p.grade ?? 'R',
+  }
+  const q = Number(p.qty)
+  const shares = (await sharesOf(tx, key)).filter((s) => s.qty > 0)
+  const here = round3(shares.reduce((t, s) => t + s.qty, 0))
+  if (here < q - 0.0005) {
+    const wh = await tx.warehouse.findUnique({ where: { id: p.warehouseId }, select: { name: true } })
+    throw new AppError(
+      `Only ${here} of the ${q} ${KIND_WORDS[p.kind]} ${p.returnLine.item.name} are still in ${wh?.name ?? 'their store'}, so their value cannot be taken out as recovered. Bring them back there first, or dismiss this and raise the note by hand.`,
+      409,
+      'PIECES_GONE',
+    )
+  }
+  const ref = { referenceType: 'JOB_WORK_RECOVERY', referenceId: noteId }
+  const words = `${noteNumber}: ${KIND_WORDS[p.kind]} at ${p.jobWorker.name}, value recovered from them — the pieces stay here at ₹0`
+  // Exactly the frozen amount leaves, share by share, at the frozen rate (the last part carrying the paisa).
+  let left = q
+  let taken = 0
+  for (const [k, sh] of shares.entries()) {
+    if (!(left > 0.0005)) break
+    const take = round3(Math.min(left, sh.qty))
+    const value = k === shares.length - 1 || take >= left - 0.0005 ? round2(Number(p.amount) - taken) : round2((Number(p.amount) * take) / q)
+    for (const part of partsForValue(take, value)) {
+      await recordMovement(tx, { ...key, brandId: sh.brandId, transactionType: 'ADJUSTMENT', direction: 'OUT', qty: part.qty, atRate: part.unitRate, ...ref, notes: words, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
+    }
+    await recordMovement(tx, { ...key, brandId: sh.brandId, transactionType: 'ADJUSTMENT', direction: 'IN', qty: take, unitRate: 0, ...ref, notes: words, earlierDate: 'move-up' })
+    left = round3(left - take)
+    taken = round2(taken + value)
+  }
+}
+
+/**
+ * Raise a debit note from proposals (R37): one job worker, one kind, each
+ * still open. Valued as frozen — the receipt's value per piece, never the
+ * input's rate for output pieces (D1). Once per request, proposals locked (D11).
+ */
+export async function raiseDebitNote(tx: Tx, data: z.infer<typeof raiseSchema>, userId: string) {
+  const ps = await lockedProposals(tx, data.proposalIds)
+  if (ps.length !== new Set(data.proposalIds).size) throw new AppError('One of those is no longer on the Settle list.', 404, 'NOT_FOUND')
+  const decided = ps.find((p) => p.status !== 'OPEN')
+  if (decided) throw new AppError(`That proposal on ${decided.order.orderNumber} is already ${decided.status === 'RAISED' ? 'on a debit note' : 'dismissed'}.`, 409, 'ALREADY_DECIDED')
+  if (new Set(ps.map((p) => p.jobWorkerId)).size > 1) throw new AppError('One debit note is for one job worker. Pick proposals of one job worker.', 400, 'MIXED_JOB_WORKERS')
+  if (new Set(ps.map((p) => p.kind)).size > 1) throw new AppError('One debit note is for one kind — damaged, rejected, lost or excess loss. Raise each kind on its own note.', 400, 'MIXED_KINDS')
+  const gstRate = await debitNoteGst()
+  const kind = ps[0].kind
+  const worker = ps[0].jobWorker.name
+  const orders = [...new Set(ps.map((p) => p.order.orderNumber))]
+  const lines = ps.map((p) => {
+    // Output pieces for damaged and rejected; the input (what went out) for lost and excess loss.
+    const input = kind === 'LOST' || kind === 'EXCESS_LOSS'
+    const itemId = input ? p.returnLine?.challanLine.itemId : p.returnLine?.itemId
+    if (!itemId || !p.returnLine) throw new AppError(`A proposal on ${p.order.orderNumber} has no receipt line to charge.`, 400, 'NO_LINE')
+    const item = input ? p.returnLine.challanLine.item : p.returnLine.item
+    const qty = Number(p.qty)
+    return {
+      itemId,
+      description: `${KIND_WORDS[p.kind][0].toUpperCase()}${KIND_WORDS[p.kind].slice(1)} at ${worker}${p.order.operation ? ` (${p.order.operation.name})` : ''} — ${p.order.orderNumber}, ${p.returnLine.jobWorkReturn.returnNumber} against ${p.returnLine.jobWorkReturn.challan.challanNumber}${p.reason ? `: ${p.reason.name}` : ''}`.slice(0, 500),
+      hsnCode: (input ? p.returnLine.challanLine.hsnCode : null) ?? item.hsnCode ?? null,
+      qty,
+      // Frozen: an exact total (excess loss) or the value per piece, to four places (D1).
+      unitPrice: Math.round((Number(p.amount) / qty) * 10000) / 10000,
+      gstRate,
+    }
+  })
+  const note = await createPurchaseNoteIn(
+    tx,
+    createNoteSchema.parse({
+      reason: NOTE_REASON[kind],
+      reasonNote: `${lines.reduce((s, l) => s + l.qty, 0)} ${KIND_WORDS[kind]} at job work`,
+      issuedBy: 'OUR_COMPANY',
+      docType: 'OUR_DEBIT_NOTE',
+      supplierId: ps[0].jobWorkerId,
+      withoutBillReason: `Job work, ${KIND_WORDS[kind]}: ${orders.join(', ')}`.slice(0, 300),
+      noteDate: data.noteDate ?? new Date(),
+      notes: data.notes ?? undefined,
+      lines,
+    }),
+    userId,
+  )
+  for (const p of ps) if (p.kind === 'DAMAGED' || p.kind === 'REJECTED') await recoverValue(tx, p, note.noteNumber, note.id)
+  await tx.jobWorkProposal.updateMany({ where: { id: { in: ps.map((p) => p.id) } }, data: { status: 'RAISED', noteId: note.id, decidedById: userId, decidedAt: new Date() } })
+  return note
+}
+
+/** Dismiss a proposal, with a reason (R37): nothing is charged; the pieces keep their value. */
+export async function dismissProposal(tx: Tx, id: string, reason: string, userId: string) {
+  const [p] = await lockedProposals(tx, [id])
+  if (!p) throw new AppError('That is no longer on the Settle list.', 404, 'NOT_FOUND')
+  if (p.status !== 'OPEN') throw new AppError(`It is already ${p.status === 'RAISED' ? 'on a debit note' : 'dismissed'}.`, 409, 'ALREADY_DECIDED')
+  await tx.jobWorkProposal.update({ where: { id }, data: { status: 'DISMISSED', dismissReason: reason, decidedById: userId, decidedAt: new Date() } })
+  return p
+}
+
+/**
+ * A rejected batch the job worker would pay for, accepted as B-grade instead
+ * (R34): the pieces move from rejected to B-grade where they are, earn the job
+ * worker's charge (owner, 12 Dec 2026: B-grade earns it) with its value, and
+ * the proposal is dismissed.
+ */
+export async function acceptAsBGrade(tx: Tx, id: string, userId: string) {
+  const [p] = await lockedProposals(tx, [id])
+  if (!p) throw new AppError('That is no longer on the Settle list.', 404, 'NOT_FOUND')
+  if (p.kind !== 'REJECTED' || p.status !== 'OPEN' || !p.warehouseId || !p.returnLine || !p.orderLineId) {
+    throw new AppError('Only a rejected batch still waiting for a decision can be accepted as B-grade.', 400, 'NOT_REJECTED')
+  }
+  const q = Number(p.qty)
+  const key = {
+    itemId: p.returnLine.itemId,
+    warehouseId: p.warehouseId,
+    ownership: 'OWNED' as const,
+    sizeId: p.returnLine.itemId === p.returnLine.challanLine.itemId ? p.returnLine.challanLine.sizeId : null,
+  }
+  const terms = await chargeTerms(tx, p.orderLineId)
+  const charge = chargeFor(terms, q)
+  const add = charge?.amount ?? 0
+  const ref = { referenceType: 'JOB_WORK_SETTLE', referenceId: p.id }
+  const words = `${p.order.orderNumber}: rejected at ${p.jobWorker.name}, accepted as B-grade${add > 0 ? ` + ₹${add.toFixed(2)} job work charge` : ''}`
+  const shares = (await sharesOf(tx, { ...key, grade: 'R' })).filter((s) => s.qty > 0)
+  let left = q
+  for (const sh of shares) {
+    if (!(left > 0.0005)) break
+    const take = round3(Math.min(left, sh.qty))
+    const out = await recordMovement(tx, { ...key, brandId: sh.brandId, grade: 'R', transactionType: 'TRANSFER', direction: 'OUT', qty: take, ...ref, notes: words, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
+    const share = round2((add * take) / q)
+    await recordMovement(tx, { ...key, brandId: sh.brandId, grade: 'B', transactionType: 'TRANSFER', direction: 'IN', qty: take, parts: share > 0 ? partsForValue(take, out.parts.reduce((t, x) => t + x.qty * x.unitRate, 0) + share) : out.parts, ...ref, notes: words, earlierDate: 'move-up' })
+    left = round3(left - take)
+  }
+  if (left > 0.0005) throw new AppError(`Only ${round3(q - left)} of the ${q} rejected pieces are still there, so they cannot all be taken as B-grade.`, 409, 'PIECES_GONE')
+  if (charge) await recordCharge(tx, { terms, source: 'INSPECTION', pieces: q, returnLineId: p.returnLine.id, inspectionLineId: p.inspectionLineId, warehouseId: p.warehouseId, grade: 'B', valueAdded: add })
+  await tx.jobWorkProposal.update({ where: { id }, data: { status: 'DISMISSED', dismissReason: 'Accepted as B-grade: the job worker earns the charge', decidedById: userId, decidedAt: new Date() } })
+  return p
+}
+
+/** A rejected batch scrapped (R34): to the scrap store, still rejected; its proposal stays to be raised. */
+export async function scrapRejected(tx: Tx, id: string) {
+  const [p] = await lockedProposals(tx, [id])
+  if (!p) throw new AppError('That is no longer on the Settle list.', 404, 'NOT_FOUND')
+  if (p.kind !== 'REJECTED' || p.status !== 'OPEN' || !p.warehouseId || !p.returnLine) throw new AppError('Only a rejected batch still waiting for a decision can be scrapped here.', 400, 'NOT_REJECTED')
+  const scrap = await tx.warehouse.findFirst({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, orderBy: { code: 'asc' }, select: { id: true, name: true } })
+  if (!scrap) throw new AppError('Create a scrap store in Masters → Warehouses first: scrapped pieces go there, held as rejected, until they are disposed of.', 400, 'NO_SCRAP_STORE')
+  if (scrap.id === p.warehouseId) throw new AppError(`These pieces are already in ${scrap.name}.`, 400, 'ALREADY_SCRAPPED')
+  const q = Number(p.qty)
+  const key = {
+    itemId: p.returnLine.itemId,
+    ownership: 'OWNED' as const,
+    sizeId: p.returnLine.itemId === p.returnLine.challanLine.itemId ? p.returnLine.challanLine.sizeId : null,
+    grade: 'R',
+  }
+  const ref = { referenceType: 'JOB_WORK_SETTLE', referenceId: p.id }
+  const words = `${p.order.orderNumber}: rejected at ${p.jobWorker.name}, scrapped to ${scrap.name}`
+  const shares = (await sharesOf(tx, { ...key, warehouseId: p.warehouseId })).filter((s) => s.qty > 0)
+  let left = q
+  for (const sh of shares) {
+    if (!(left > 0.0005)) break
+    const take = round3(Math.min(left, sh.qty))
+    const out = await recordMovement(tx, { ...key, warehouseId: p.warehouseId, brandId: sh.brandId, transactionType: 'TRANSFER', direction: 'OUT', qty: take, ...ref, notes: words, ignoreReservations: true, earlierDate: 'move-up' })
+    await recordMovement(tx, { ...key, warehouseId: scrap.id, brandId: sh.brandId, transactionType: 'TRANSFER', direction: 'IN', qty: take, parts: out.parts, ...ref, notes: words, earlierDate: 'move-up' })
+    left = round3(left - take)
+  }
+  if (left > 0.0005) throw new AppError(`Only ${round3(q - left)} of the ${q} rejected pieces are still there.`, 409, 'PIECES_GONE')
+  await tx.jobWorkProposal.update({ where: { id }, data: { warehouseId: scrap.id } })
+  return { ...p, scrapStore: scrap.name }
+}
+
+/** Unbilled quantity of each charge: what it is for, less what bills billed; none once waived. */
+export async function unbilledOf(db: Tx, chargeIds: string[]) {
+  const rows = await db.jobWorkChargeBilling.groupBy({ by: ['chargeId'], where: { chargeId: { in: chargeIds }, purchaseInvoice: { status: { not: 'CANCELLED' } } }, _sum: { qty: true } })
+  return new Map(rows.map((r) => [r.chargeId, Number(r._sum.qty ?? 0)]))
+}
+
+/** Waive what is left unbilled of a charge (R37): with a reason, by someone who approves purchases. */
+export async function waiveCharge(tx: Tx, id: string, reason: string, userId: string) {
+  await lockRow(tx, 'jobWorkCharge', id)
+  const c = await tx.jobWorkCharge.findUnique({ where: { id }, select: { id: true, waived: true, qty: true, order: { select: { orderNumber: true } } } })
+  if (!c) throw new AppError('That charge does not exist.', 404, 'NOT_FOUND')
+  if (c.waived) throw new AppError('That charge is already waived.', 409, 'ALREADY_WAIVED')
+  const billed = (await unbilledOf(tx, [id])).get(id) ?? 0
+  if (billed >= Number(c.qty) - 0.0005) throw new AppError(`That charge on ${c.order.orderNumber} is fully billed: there is nothing left to waive.`, 409, 'FULLY_BILLED')
+  return tx.jobWorkCharge.update({ where: { id }, data: { waived: true, waivedById: userId, waivedAt: new Date(), waiveReason: reason } })
+}
+
+/**
+ * The order's rate set or changed (R3, E22; owner, 12 Dec 2026). Charges that
+ * waited as "rate missing" take the rate, and their value goes into the
+ * pieces still in stock (the rest is expense only). Charges with a rate that no
+ * bill has touched take the new rate; stock value already booked stays, as a
+ * bill's rate difference does. Billed or waived charges are left alone.
+ */
+export async function rerateOrder(tx: Tx, orderId: string, byWhom: string) {
+  const charges = await tx.jobWorkCharge.findMany({
+    where: { orderId, waived: false, source: { not: 'LUMP_SUM' } },
+    select: { id: true, rate: true, qty: true, orderLineId: true, billings: { where: { purchaseInvoice: { status: { not: 'CANCELLED' } } }, select: { id: true }, take: 1 } },
+  })
+  let filled = 0
+  let moved = 0
+  for (const c of charges) {
+    if (c.billings.length || !c.orderLineId) continue
+    const terms = await chargeTerms(tx, c.orderLineId)
+    if (terms.rate == null) continue
+    if (c.rate != null && Number(c.rate) === terms.rate) continue
+    await tx.jobWorkCharge.update({ where: { id: c.id }, data: { rate: terms.rate, amount: round2(Number(c.qty) * terms.rate) } })
+    if (c.rate == null) {
+      filled++
+      await addLateValue(tx, c.id, `${terms.orderNumber}: rate set by ${byWhom} — the job work charge goes into what is still in stock`)
+    } else moved++
+  }
+  return { filled, moved }
+}
+
+/** What is still out on an order's challans, and what of it waits for inspection. */
+async function openOn(tx: Tx, orderId: string) {
+  const challans = await tx.jobWorkChallan.findMany({ where: { orderId, status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] } }, select: { id: true } })
+  let out = 0
+  for (const c of challans) out += (await stillOut(tx, c.id)).reduce((t, o) => t + Math.max(0, o.outstanding), 0)
+  const toInspect = await tx.jobWorkReturnLine.count({ where: { inspectionStatus: 'TO_INSPECT', orderLine: { orderId }, jobWorkReturn: { cancelledAt: null } } })
+  return { out: round3(out), toInspect }
+}
+
+/**
+ * A lump-sum order charges once, when nothing is out and nothing waits for
+ * inspection (R30). It is expense only: by then the pieces have moved on.
+ */
+export async function chargeLumpSumIfDone(tx: Tx, orderId: string) {
+  const o = await tx.jobWorkOrder.findUnique({ where: { id: orderId }, select: { id: true, rateBasis: true, rate: true, vendorId: true, source: true, lines: { select: { id: true }, take: 1 } } })
+  if (!o || o.rateBasis !== 'LUMP_SUM' || o.source !== 'STORE') return null
+  if (await tx.jobWorkCharge.findFirst({ where: { orderId, source: 'LUMP_SUM' }, select: { id: true } })) return null
+  const sent = await tx.jobWorkChallan.count({ where: { orderId, status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] } } })
+  if (!sent) return null
+  const open = await openOn(tx, orderId)
+  if (open.out > 0 || open.toInspect > 0) return null
+  return tx.jobWorkCharge.create({
+    data: {
+      orderId,
+      orderLineId: o.lines[0]?.id ?? null,
+      jobWorkerId: o.vendorId,
+      source: 'LUMP_SUM',
+      pieces: 1,
+      qty: 1,
+      basis: 'LUMP_SUM',
+      rate: o.rate,
+      amount: o.rate == null ? null : round2(Number(o.rate)),
+      valueAdded: 0,
+    },
+  })
+}
+
+/**
+ * Close the order (R38): nothing still out (write it off as lost first —
+ * close by hand), nothing waiting for inspection, every charge billed or
+ * waived, every proposal decided. Short-closed when less went out than
+ * planned or anything was written off as lost; closed otherwise.
+ */
+export async function closeOrder(tx: Tx, orderId: string, userId: string) {
+  await lockChallans(tx, (await tx.jobWorkChallan.findMany({ where: { orderId }, select: { id: true } })).map((c) => c.id))
+  await lockRow(tx, 'jobWorkOrder', orderId)
+  const o = await tx.jobWorkOrder.findUnique({ where: { id: orderId }, select: { id: true, orderNumber: true, status: true, source: true } })
+  if (!o) throw new AppError('That order does not exist', 404, 'NOT_FOUND')
+  if (o.source !== 'STORE') throw new AppError(`${o.orderNumber} is a production floor order: it closes with its MO step.`, 400, 'FLOOR_ORDER')
+  if (!['RELEASED', 'IN_PROGRESS', 'COMPLETED', 'OPEN'].includes(o.status)) throw new AppError(`${o.orderNumber} is ${o.status.toLowerCase().replace('_', ' ')}.`, 409, 'NOT_OPEN')
+  const open = await openOn(tx, orderId)
+  if (open.out > 0) throw new AppError(`${open.out} is still out at the job worker on ${o.orderNumber}. Receive it, or close its challan by hand (written off as lost), first.`, 409, 'STILL_OUT')
+  if (open.toInspect > 0) throw new AppError(`${open.toInspect} ${open.toInspect === 1 ? 'line waits' : 'lines wait'} for inspection on ${o.orderNumber}. Inspect first.`, 409, 'TO_INSPECT')
+  await chargeLumpSumIfDone(tx, orderId)
+  const charges = await tx.jobWorkCharge.findMany({ where: { orderId, waived: false }, select: { id: true, qty: true, rate: true } })
+  const billed = await unbilledOf(tx, charges.map((c) => c.id))
+  const unbilled = charges.filter((c) => Number(c.qty) - (billed.get(c.id) ?? 0) > 0.0005)
+  if (unbilled.length) {
+    throw new AppError(
+      `${unbilled.length} ${unbilled.length === 1 ? 'charge' : 'charges'} on ${o.orderNumber} ${unbilled.length === 1 ? 'is' : 'are'} not billed${unbilled.some((c) => c.rate == null) ? ' (some wait for a rate)' : ''}. Book the job worker's bill, or waive what will not be billed, first.`,
+      409,
+      'UNBILLED',
+    )
+  }
+  const openProposals = await tx.jobWorkProposal.count({ where: { orderId, status: 'OPEN' } })
+  if (openProposals) throw new AppError(`${openProposals} ${openProposals === 1 ? 'item waits' : 'items wait'} on the Settle list for ${o.orderNumber}: raise a debit note or dismiss ${openProposals === 1 ? 'it' : 'them'} first.`, 409, 'PROPOSALS_OPEN')
+  const lines = await tx.jobWorkOrderLine.findMany({ where: { orderId }, select: { id: true, plannedQty: true } })
+  const { sentByLine } = await import('./order.service')
+  const sent = await sentByLine(tx, [orderId])
+  const lost = await tx.jobWorkReturnLine.count({ where: { orderLine: { orderId }, lostQty: { gt: 0 }, jobWorkReturn: { cancelledAt: null } } })
+  const short = lost > 0 || lines.some((l) => (sent.get(l.id) ?? 0) < Number(l.plannedQty) - 0.0005)
+  await tx.jobWorkOrder.update({ where: { id: orderId }, data: { status: short ? 'SHORT_CLOSED' : 'CLOSED', closedAt: new Date() } })
+  void userId
+  return { orderNumber: o.orderNumber, status: short ? 'SHORT_CLOSED' : 'CLOSED' }
+}
+
+/** What the Settle list shows: proposals, and charges with what is unbilled (R37, R45). */
+export async function settleView(db: Tx, q: { orderId?: string; jobWorkerId?: string; openOnly?: boolean }) {
+  const where = { ...(q.orderId ? { orderId: q.orderId } : {}), ...(q.jobWorkerId ? { jobWorkerId: q.jobWorkerId } : {}) }
+  const [proposals, charges] = await Promise.all([
+    db.jobWorkProposal.findMany({
+      where: { ...where, ...(q.openOnly ? { status: 'OPEN' as const } : {}) },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        ...proposalSelect,
+        createdAt: true,
+        dismissReason: true,
+        decidedAt: true,
+        decidedBy: { select: { name: true } },
+        note: { select: { id: true, noteNumber: true, status: true } },
+        warehouse: { select: { name: true } },
+      },
+    }),
+    db.jobWorkCharge.findMany({
+      where: { ...where, ...(q.openOnly ? { waived: false } : {}) },
+      orderBy: { chargeDate: 'desc' },
+      select: {
+        id: true,
+        source: true,
+        chargeDate: true,
+        pieces: true,
+        qty: true,
+        basis: true,
+        rate: true,
+        amount: true,
+        valueAdded: true,
+        grade: true,
+        waived: true,
+        waiveReason: true,
+        orderId: true,
+        jobWorker: { select: { id: true, name: true } },
+        order: { select: { orderNumber: true, operation: { select: { name: true } } } },
+        warehouse: { select: { name: true } },
+        returnLine: { select: { item: { select: { code: true, name: true, uom: { select: { symbol: true } } } }, jobWorkReturn: { select: { returnNumber: true, receiveNumber: true } } } },
+        inspectionLine: { select: { inspection: { select: { inspectionNumber: true } } } },
+        billings: { where: { purchaseInvoice: { status: { not: 'CANCELLED' } } }, select: { qty: true, rate: true, amount: true, reason: true, purchaseInvoice: { select: { id: true, billNumber: true, supplierInvoiceNo: true } } } },
+      },
+    }),
+  ])
+  return {
+    proposals: proposals.map((p) => ({
+      id: p.id,
+      kind: p.kind,
+      status: p.status,
+      qty: Number(p.qty),
+      valuePerUnit: Number(p.valuePerUnit),
+      amount: Number(p.amount),
+      orderId: p.orderId,
+      orderNumber: p.order.orderNumber,
+      process: p.order.operation?.name ?? null,
+      jobWorker: { id: p.jobWorkerId, name: p.jobWorker.name },
+      reason: p.reason?.name ?? null,
+      item: p.returnLine ? (p.kind === 'LOST' || p.kind === 'EXCESS_LOSS' ? p.returnLine.challanLine.item.name : p.returnLine.item.name) : null,
+      receipt: p.returnLine?.jobWorkReturn.returnNumber ?? null,
+      challan: p.returnLine?.jobWorkReturn.challan.challanNumber ?? null,
+      store: p.warehouse?.name ?? null,
+      note: p.note,
+      dismissReason: p.dismissReason,
+      decidedBy: p.decidedBy?.name ?? null,
+      decidedAt: p.decidedAt,
+      createdAt: p.createdAt,
+    })),
+    charges: charges.map((c) => {
+      const billedQty = round3(c.billings.reduce((t, b) => t + Number(b.qty), 0))
+      const unbilledQty = c.waived ? 0 : round3(Math.max(0, Number(c.qty) - billedQty))
+      return {
+        id: c.id,
+        source: c.source,
+        chargeDate: c.chargeDate,
+        orderId: c.orderId,
+        orderNumber: c.order.orderNumber,
+        process: c.order.operation?.name ?? null,
+        jobWorker: c.jobWorker,
+        item: c.returnLine?.item ?? null,
+        receipt: c.returnLine?.jobWorkReturn.receiveNumber ?? c.returnLine?.jobWorkReturn.returnNumber ?? null,
+        inspection: c.inspectionLine?.inspection.inspectionNumber ?? null,
+        pieces: Number(c.pieces),
+        qty: Number(c.qty),
+        basis: c.basis,
+        rate: c.rate == null ? null : Number(c.rate),
+        amount: c.amount == null ? null : Number(c.amount),
+        valueAdded: Number(c.valueAdded),
+        store: c.warehouse?.name ?? null,
+        grade: c.grade,
+        waived: c.waived,
+        waiveReason: c.waiveReason,
+        billedQty,
+        unbilledQty,
+        unbilledAmount: c.rate == null ? null : round2(unbilledQty * Number(c.rate)),
+        bills: c.billings.map((b) => ({ ...b.purchaseInvoice, qty: Number(b.qty), rate: Number(b.rate), amount: Number(b.amount), reason: b.reason })),
+      }
+    }),
+  }
+}

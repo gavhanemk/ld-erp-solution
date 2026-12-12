@@ -345,6 +345,262 @@ async function main() {
   await phaseOne({ call, approverCall, clerkCall, A, B, fabric, firstChallan: c1.body.data.challanNumber as string })
   await phaseTwo({ call, approverCall, clerkCall, A, B, fabric })
   await phaseThree({ call, approverCall, A, B, fabric })
+  await phaseFour({ call, approverCall, A, fabric })
+}
+
+/**
+ * Phase 4: settle, charges, bills and value (docs/15 §15). S1 end to end (charges
+ * into stock value, rework charged once, proposals at the frozen value, lost,
+ * debit notes, the bill and its GST, MSME due date, the order closed), S6 (bill
+ * matching and approval), E8–E12, E19–E22, D1, D2 (already), D4, D8, D11.
+ */
+async function phaseFour(ctx: { call: Call; approverCall: Call; A: Unit; fabric: { itemId: string; warehouseId: string } }) {
+  const { call, approverCall, A, fabric } = ctx
+  const ORD = '/inventory/job-work/orders'
+  const JW = '/inventory/job-work'
+  const RCV = '/inventory/job-work/receipts'
+  const store = fabric.warehouseId
+  const rid = () => `zz-p4-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  const money = (n: number) => Math.round(n * 100) / 100
+  const valueIn = async (itemId: string, warehouseId: string, grade: string) =>
+    (
+      await prisma.$queryRaw<{ qty: number; value: number }[]>`
+        select coalesce(sum("inQty" - "outQty"), 0)::float8 qty, coalesce(sum(("inQty" - "outQty") * coalesce("unitRate", 0)), 0)::float8 value
+        from ld_erp.stock_ledger where "itemId" = ${itemId} and "warehouseId" = ${warehouseId} and ownership = 'OWNED' and grade = ${grade} and "sizeId" is null`
+    )[0]
+  console.log('\nPhase 4 — settle, charges, bills and value (S1, S6, E8–E12, E19–E22)')
+
+  // ── Setup: its own panel at ₹38, a store the passed pieces go to (so the panel's average stays ₹38 for the next run) ──
+  const rawCat = await prisma.itemCategory.findFirstOrThrow({ where: { isActive: true, itemGroup: 'RAW_MATERIALS', parentId: { not: null }, name: { not: { contains: 'Fabric' } } }, select: { id: true } })
+  const pcs = await prisma.uOM.findFirstOrThrow({ where: { symbol: { in: ['pcs', 'PCS', 'Pcs'] } }, select: { id: true } })
+  const panel =
+    (await prisma.item.findFirst({ where: { name: 'ZZTEST P4 Panel' }, select: { id: true } }))?.id ??
+    ((await call('POST', '/masters/items', { name: 'ZZTEST P4 Panel', categoryId: rawCat.id, uomId: pcs.id })).body?.data?.id as string)
+  const have = (await valueIn(panel, store, 'A')).qty
+  if (have < 700) {
+    const c = await call('POST', '/inventory/adjustments', { warehouseId: store, reason: 'ZZTEST stock for the Phase 4 checks', lines: [{ itemId: panel, countedQty: have + 700, unitRate: 38 }] })
+    if (c.body?.data?.id) await approverCall('POST', `/inventory/adjustments/${c.body.data.id}/approve`, {})
+  }
+  let passStore = await prisma.warehouse.findFirst({ where: { name: 'ZZTEST JW Passed Store' }, select: { id: true } })
+  if (!passStore) {
+    const made = await call('POST', '/masters/warehouses', { name: 'ZZTEST JW Passed Store', kind: 'GENERAL' })
+    if (!okay(made)) throw new Error(`Could not make the passed store: ${made.status} ${made.body?.message}`)
+    passStore = { id: made.body.data.id }
+  }
+  const reasonNamed = (name: string, paidBy: 'VENDOR' | 'US' | 'SUPPLIER', appliesTo: 'FABRIC' | 'PIECES' | 'BOTH') =>
+    prisma.lossReason.upsert({ where: { name }, create: { name, paidBy, appliesTo, isActive: true, sortOrder: 900 }, update: { paidBy, appliesTo, isActive: true } })
+  const workmanship = await reasonNamed('ZZTEST JW Workmanship', 'VENDOR', 'PIECES')
+  const unitDamage = await reasonNamed('ZZTEST JW Unit damage', 'VENDOR', 'BOTH')
+  const ourMaterial = await reasonNamed('ZZTEST JW Our material', 'US', 'BOTH')
+  const lostThere = await reasonNamed('ZZTEST JW Lost at the unit', 'VENDOR', 'BOTH')
+  const emb = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWEMB' } })
+  const wash = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWWSH' } })
+  const checksOk = [{ check: 'Position', ok: true }, { check: 'Colour', ok: true }]
+  // The SAC the embroidery process names, in the HSN/SAC master (the bill's GST comes from there).
+  const sac = emb.jobWorkSac?.trim() || '9988'
+  const sacRow =
+    (await prisma.hsnCode.findFirst({ where: { code: sac }, select: { gstRate: true, isActive: true } })) ??
+    (await prisma.hsnCode.create({ data: { code: sac, description: 'ZZTEST textile job work', kind: 'SERVICES', gstRate: 5 }, select: { gstRate: true, isActive: true } }))
+  if (!sacRow.isActive) await prisma.hsnCode.update({ where: { code: sac }, data: { isActive: true } })
+  const gstPct = Number(sacRow.gstRate)
+  // Settings this section changes, put back at the end.
+  const prefsBefore = (await call('GET', '/settings/preferences')).body?.data ?? {}
+  const setPref = (body: Record<string, unknown>) => call('PATCH', '/settings/preferences', body)
+  // Registered (an unregistered job worker charges no GST), micro, no written agreement — put back at the end.
+  const supplierBefore = await prisma.supplier.findUniqueOrThrow({ where: { id: A.supplier.id }, select: { isMsme: true, msmeCategory: true, msmeWrittenAgreement: true, creditDays: true, gstin: true } })
+  const company = await prisma.company.findFirstOrThrow({ select: { gstin: true } })
+  const sameState = (company.gstin ?? '27').slice(0, 2)
+  await prisma.supplier.update({ where: { id: A.supplier.id }, data: { isMsme: true, msmeCategory: 'MICRO', msmeWrittenAgreement: false, gstin: supplierBefore.gstin ?? `${sameState}ZZTST1234Z1Z5` } })
+  // The check's own expense head (Masters → Expense Heads: an item under Expenses), made the first time.
+  let head = await prisma.item.findFirst({ where: { name: 'ZZTEST JW Job Work Charges' }, select: { id: true, name: true } })
+  if (!head) {
+    const expCat = await prisma.itemCategory.findFirstOrThrow({ where: { isActive: true, OR: [{ parentId: null, itemGroup: 'EXPENSES' }, { parent: { itemGroup: 'EXPENSES', isActive: true } }] }, orderBy: { name: 'asc' }, select: { id: true } })
+    const made = await call('POST', '/masters/items', { name: 'ZZTEST JW Job Work Charges', categoryId: expCat.id, uomId: pcs.id })
+    if (!okay(made)) throw new Error(`Could not make the expense head: ${made.status} ${made.body?.message}`)
+    head = { id: made.body.data.id, name: made.body.data.name }
+  }
+  await prisma.item.update({ where: { id: head.id }, data: { isActive: true } })
+
+  const order = async (body: Record<string, unknown>) => {
+    const r = await call('POST', ORD, { jobWorkerId: A.supplier.id, release: true, ...body })
+    if (!okay(r)) throw new Error(`Could not make the order: ${r.status} ${r.body?.message}`)
+    return r.body.data as { id: string; orderNumber: string; lines: Array<{ id: string }> }
+  }
+  const setRate = (orderId: string, rate: number) => approverCall('POST', `${ORD}/${orderId}/amend`, { rate, rateReason: 'ZZTEST Phase 4 agreed rate' })
+  const send = async (orderId: string, qty: number) => {
+    const r = await call('POST', JW, { jobWorkerId: A.supplier.id, orderId, fromWarehouseId: store, lines: [{ itemId: panel, qty }] })
+    if (!okay(r)) throw new Error(`Could not send: ${r.status} ${r.body?.message}`)
+    return r.body.data as { id: string; challanNumber: string; lines: Array<{ id: string }> }
+  }
+  const receive = (lines: Array<Record<string, unknown>>) => call('POST', RCV, { jobWorkerId: A.supplier.id, theirChallanNo: `ZZ-${Date.now().toString().slice(-6)}`, requestId: rid(), lines })
+  const lineOfReceipt = async (receiptId: string) => prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: receiptId } })
+  const inspect = (returnId: string, line: Record<string, unknown>) => call('POST', `${RCV}/inspections`, { returnId, requestId: rid(), lines: [{ checks: checksOk, ...line }] })
+  const chargesOf = (orderId: string) => prisma.jobWorkCharge.findMany({ where: { orderId }, orderBy: { createdAt: 'asc' } })
+  const proposalsOf = (orderId: string) => prisma.jobWorkProposal.findMany({ where: { orderId }, orderBy: { createdAt: 'asc' } })
+
+  // ── S1: 600 panels at ₹38, embroidery at ₹4.50 a piece, 0.5% loss, inspected ──
+  const o1 = await order({ operationId: emb.id, lossNormPct: 0.5, inspectionRequired: true, lines: [{ inputItemId: panel, plannedQty: 600 }] })
+  const rate1 = await setRate(o1.id, 4.5)
+  check('R3: the rate is set by someone else who approves purchases: ₹4.50 a piece', okay(rate1), [rate1.status, rate1.body?.message])
+  const c1 = await send(o1.id, 600)
+  const ol1 = o1.lines[0].id
+  const r1 = await receive([{ orderLineId: ol1, receivedQty: 590, theirQty: 590, warehouseId: store }])
+  check('S1: 590 come back, 10 still out', okay(r1), [r1.status, r1.body?.message])
+  if (!okay(r1)) return
+  const rec1 = r1.body.data.receipts[0].id as string
+  const line1 = await lineOfReceipt(rec1)
+  // What one panel is worth, frozen on the receipt: ₹38 when the store's panels average ₹38 (other runs may
+  // move that average by paisa); every figure below is worked from it, as the spec's are from ₹38.
+  const v1 = Number(line1.valuePerUnit)
+  check(`S1: each panel is worth what it left at (₹${v1}, about ₹38), frozen on the receipt line`, Math.abs(v1 - 38) < 0.5, line1.valuePerUnit)
+  check('E20: nothing is billed before inspection — no charge on the order yet', (await chargesOf(o1.id)).length === 0, (await chargesOf(o1.id)).length)
+  const early = await call('POST', `${ORD}/bills`, { jobWorkerId: A.supplier.id, supplierInvoiceNo: `ZZ-E20-${Date.now()}`, supplierInvoiceDate: new Date().toISOString(), requestId: rid(), lines: [{ chargeId: 'zz-no-charge', qty: 1, rate: 4.5 }] })
+  check('E20: a bill with nothing inspected is refused: "Nothing to bill"', early.status === 400 && early.body?.code === 'NOTHING_TO_BILL', [early.status, early.body?.code])
+
+  const passedBefore = await valueIn(panel, passStore.id, 'A')
+  const q1 = await inspect(rec1, { returnLineId: line1.id, inspectedQty: 590, passedQty: 570, reworkQty: 12, rejectedQty: 6, rejectReasonId: workmanship.id, damagedQty: 2, damagedReasonId: unitDamage.id, passedWarehouseId: passStore.id })
+  check('S1: inspected — 570 passed, 12 rework, 6 rejected (workmanship), 2 damaged (unit)', okay(q1), [q1.status, q1.body?.message])
+  if (!okay(q1)) return
+  const ch1 = await chargesOf(o1.id)
+  check('S1 / R30: one charge, on the 570 passed only (the 6 rejected and 2 damaged are the job worker\'s fault): 570 × ₹4.50 = ₹2,565.00', ch1.length === 1 && Number(ch1[0].pieces) === 570 && Number(ch1[0].amount) === 2565, ch1.map((c) => ({ pieces: c.pieces, amount: c.amount })))
+  const passedAfter = await valueIn(panel, passStore.id, 'A')
+  check(`D4 / R46: the 570 passed panels come into stock at value + charge (₹${v1} + ₹4.50; ₹42.50 at ₹38): ₹${money(570 * v1 + 2565)}`, round3(passedAfter.qty - passedBefore.qty) === 570 && Math.abs(money(passedAfter.value - passedBefore.value) - money(570 * v1 + 2565)) <= 0.01, { qty: passedAfter.qty - passedBefore.qty, value: money(passedAfter.value - passedBefore.value) })
+  const pr1 = await proposalsOf(o1.id)
+  const rej1 = pr1.find((p) => p.kind === 'REJECTED')
+  const dmg1 = pr1.find((p) => p.kind === 'DAMAGED')
+  check(`S1 / R37: the 6 rejected for workmanship are proposed at 6 × ₹${v1} = ₹${money(6 * v1)} (₹228.00 at ₹38)`, !!rej1 && Number(rej1.qty) === 6 && Number(rej1.amount) === money(6 * v1), rej1 && { qty: rej1.qty, amount: rej1.amount })
+  check(`S1 / D1: the 2 damaged at 2 × ₹${v1} = ₹${money(2 * v1)} (₹76.00 at ₹38), at the frozen value`, !!dmg1 && Number(dmg1.qty) === 2 && Number(dmg1.amount) === money(2 * v1) && Number(dmg1.valuePerUnit) === v1, dmg1 && { qty: dmg1.qty, amount: dmg1.amount })
+
+  // Rework: back, received, passed — charged once (R32).
+  const rw = await call('POST', `${RCV}/${rec1}/rework`, { requestId: rid(), lines: [{ returnLineId: line1.id, qty: 12 }] })
+  check('S1: the 12 go back for rework, with no new charge', okay(rw) && (await chargesOf(o1.id)).length === 1, [rw.status, rw.body?.message])
+  if (!okay(rw)) return
+  const rwChallan = await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: rw.body.data.id }, include: { lines: true } })
+  const rwBack = await receive([{ orderLineId: ol1, challanLineId: rwChallan.lines[0].id, receivedQty: 12, warehouseId: store }])
+  const rwRec = rwBack.body?.data?.receipts?.[0]?.id as string
+  const rwLine = rwRec ? await lineOfReceipt(rwRec) : null
+  const rwQ = rwLine ? await inspect(rwRec, { returnLineId: rwLine.id, inspectedQty: 12, passedQty: 12, passedWarehouseId: passStore.id }) : null
+  const ch1b = await chargesOf(o1.id)
+  check('S1: the 12 reworked pass and are charged once: 12 × ₹4.50 = ₹54.00 (₹2,619.00 in all)', !!rwQ && okay(rwQ) && ch1b.length === 2 && Number(ch1b[1].amount) === 54 && money(ch1b.reduce((t, c) => t + Number(c.amount), 0)) === 2619, ch1b.map((c) => c.amount))
+
+  // The 10 never come back: written off as lost, the job worker pays (E11, D2).
+  const lost = await approverCall('POST', `${JW}/${c1.id}/close`, { reason: 'ZZTEST unit says the 10 are lost', lossReasonId: lostThere.id })
+  const lost1 = (await proposalsOf(o1.id)).find((p) => p.kind === 'LOST')
+  check(`E11: the 10 still out are written off as lost; the job worker pays — proposed at what they left at, about ₹380.00`, okay(lost) && !!lost1 && Number(lost1.qty) === 10 && Math.abs(Number(lost1.amount) - 10 * v1) <= 0.5, [lost.status, lost.body?.message, lost1?.amount])
+
+  // ── Debit notes (R37, D1, D11) ──
+  await setPref({ jobWorkDebitNoteGstPct: '' })
+  const noGst = await call('POST', `${ORD}/settle/raise`, { proposalIds: [rej1!.id], requestId: rid() })
+  check('the first job work debit note is refused until its GST % is set ("ask your CA")', noGst.status === 400 && noGst.body?.code === 'DEBIT_NOTE_GST_NOT_SET', [noGst.status, noGst.body?.code])
+  await setPref({ jobWorkDebitNoteGstPct: '0' })
+  const mixed = await call('POST', `${ORD}/settle/raise`, { proposalIds: [rej1!.id, dmg1!.id], requestId: rid() })
+  check('one debit note is one kind: rejected and damaged together are refused', mixed.status === 400 && mixed.body?.code === 'MIXED_KINDS', [mixed.status, mixed.body?.code])
+  const rBefore = await valueIn(panel, store, 'R')
+  const once = rid()
+  const dn1 = await call('POST', `${ORD}/settle/raise`, { proposalIds: [rej1!.id], requestId: once })
+  const dn1Again = await call('POST', `${ORD}/settle/raise`, { proposalIds: [rej1!.id], requestId: once })
+  const dn1Other = await call('POST', `${ORD}/settle/raise`, { proposalIds: [rej1!.id], requestId: rid() })
+  const rAfter = await valueIn(panel, store, 'R')
+  check(`S1: the rejected 6 raise a debit note of ₹${Number(rej1!.amount)} (GST 0% as set)`, okay(dn1) && Math.abs(Number(dn1.body?.data?.totalAmount) - Number(rej1!.amount)) <= 0.5, [dn1.status, dn1.body?.message, dn1.body?.data?.totalAmount])
+  check('D11: the same request again makes no second note; another request is refused — already on a note', dn1Again.body?.repeat === true && dn1Again.body?.data?.id === dn1.body?.data?.id && dn1Other.status === 409 && dn1Other.body?.code === 'ALREADY_DECIDED', [dn1Again.body?.repeat, dn1Other.status, dn1Other.body?.code])
+  check(`owner, 12 Dec: their value leaves stock as recovered (₹${Number(rej1!.amount)}), the 6 pieces stay where they are at ₹0`, round3(rAfter.qty - rBefore.qty) === 0 && money(rBefore.value - rAfter.value) === Number(rej1!.amount), { qty: rAfter.qty - rBefore.qty, value: money(rBefore.value - rAfter.value) })
+  const dn2 = await call('POST', `${ORD}/settle/raise`, { proposalIds: [dmg1!.id], requestId: rid() })
+  const dn3 = await call('POST', `${ORD}/settle/raise`, { proposalIds: [lost1!.id], requestId: rid() })
+  check('S1: the damaged and the lost are raised too, at their frozen amounts', okay(dn2) && okay(dn3) && Math.abs(Number(dn2.body?.data?.totalAmount) - Number(dmg1!.amount)) <= 0.5 && Math.abs(Number(dn3.body?.data?.totalAmount) - Number(lost1!.amount)) <= 0.5, [dn2.body?.data?.totalAmount, dn3.body?.data?.totalAmount])
+
+  // ── The bill (S1, S6, E19, E21, D8) ──
+  const unbilled = ((await call('GET', `${ORD}/bills/unbilled?jobWorkerId=${A.supplier.id}`)).body?.data ?? []).filter((c: any) => c.orderId === o1.id)
+  check("D8: the job worker's unbilled charges on the order: 570 and 12 pieces at ₹4.50", unbilled.length === 2 && unbilled[0].unbilled === 570 && unbilled[1].unbilled === 12, unbilled.map((c: any) => c.unbilled))
+  const billNo = `ZZ-AMB-${Date.now().toString().slice(-7)}`
+  const billBody = (lines: Array<Record<string, unknown>>, no = billNo) => ({ jobWorkerId: A.supplier.id, supplierInvoiceNo: no, supplierInvoiceDate: new Date().toISOString(), requestId: rid(), lines })
+  const over = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch1b[0].id, qty: 588, rate: 4.5 }]))
+  check('S6 / E19: billing 588 against 570 passed is refused — never more than passed', over.status === 400 && over.body?.code === 'OVER_UNBILLED', [over.status, over.body?.code])
+  const cut = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch1b[0].id, qty: 570, rate: 4 }]))
+  check('a lower rate is a deduction and needs its reason', cut.status === 400 && cut.body?.code === 'DEDUCTION_REASON', [cut.status, cut.body?.code])
+  await setPref({ jobWorkChargesHeadId: '' })
+  await call('PATCH', `/masters/operations/${emb.id}`, { jobWorkExpenseItemId: null })
+  const noHead = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch1b[0].id, qty: 570, rate: 4.5 }]))
+  check('no expense head on the process and none in Settings: refused, saying where to pick it', noHead.status === 400 && noHead.body?.code === 'HEAD_NOT_SET', [noHead.status, noHead.body?.code])
+  await setPref({ jobWorkChargesHeadId: head.id })
+  const higher = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch1b[0].id, qty: 570, rate: 5, reason: 'ZZTEST their bill says ₹5' }, { chargeId: ch1b[1].id, qty: 12, rate: 5 }]))
+  check('S6: billed at ₹5.00 against ₹4.50: it waits for approval, nothing booked', higher.status === 201 && higher.body?.data?.kind === 'REQUEST', [higher.status, higher.body?.message])
+  const reqId = higher.body?.data?.id as string
+  const selfApprove = await call('POST', `${ORD}/bills/requests/${reqId}/approve`, {})
+  check('S6: the person who keyed it cannot approve it', selfApprove.status === 403 && selfApprove.body?.code === 'SAME_PERSON', [selfApprove.status, selfApprove.body?.code])
+  const turnDown = await approverCall('POST', `${ORD}/bills/requests/${reqId}/reject`, { reason: 'ZZTEST the agreed rate is ₹4.50' })
+  check('…turned down by an approver: nothing booked, the charges stay unbilled', okay(turnDown) && ((await call('GET', `${ORD}/bills/unbilled?jobWorkerId=${A.supplier.id}`)).body?.data ?? []).filter((c: any) => c.orderId === o1.id).length === 2, [turnDown.status, turnDown.body?.message])
+  const yearBefore = await prisma.purchaseInvoice.aggregate({ where: { supplierId: A.supplier.id, status: { not: 'CANCELLED' } }, _count: { _all: true } })
+  const booked = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch1b[0].id, qty: 570, rate: 4.5 }, { chargeId: ch1b[1].id, qty: 12, rate: 4.5 }]))
+  const bill = okay(booked) ? await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: booked.body.data.id }, include: { lines: true } }) : null
+  const gst = bill ? money(Number(bill.cgst) + Number(bill.sgst) + Number(bill.igst)) : null
+  check(`S1: the bill: 582 × ₹4.50 = ₹2,619.00 + GST ${gstPct}% (from SAC ${sac} in the master)`, !!bill && Number(bill.taxableAmount) === 2619 && gst != null && Math.abs(gst - money((2619 * gstPct) / 100)) <= 0.015, bill && { taxable: bill.taxableAmount, gst, total: bill.totalAmount, said: booked.body?.message })
+  check(`R40: each line goes to the expense head (${head.name}) with the process's SAC ${sac}`, !!bill && bill.lines.every((l) => l.itemId === head.id && l.hsnCode === sac && l.departmentId === emb.departmentId), bill?.lines.map((l) => ({ item: l.itemId, sac: l.hsnCode })))
+  const firstPass = ch1b[0].chargeDate
+  const dueDays = bill?.dueDate ? Math.round((bill.dueDate.getTime() - firstPass.getTime()) / 86_400_000) : null
+  check('MSME (micro, no written agreement): due 15 days from when the pieces passed, not from the bill', dueDays === 15, { dueDays, said: booked.body?.message })
+  const dupNo = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch1b[0].id, qty: 1, rate: 4.5 }]))
+  check('E21: everything on the order is billed now, and the same bill number is not booked twice', dupNo.status >= 400, [dupNo.status, dupNo.body?.code])
+  const editBill = bill ? await call('PATCH', `/purchase/bills/${bill.id}`, { notes: 'ZZTEST edit' }) : null
+  check("D8: a job worker's bill is not edited line by line — cancel and book again", editBill?.status === 409 && editBill.body?.code === 'JOB_WORK_BILL', [editBill?.status, editBill?.body?.code])
+  void yearBefore
+
+  // ── Close the order (R38, E12) ──
+  const closed = await call('POST', `${ORD}/${o1.id}/close`, {})
+  const o1After = await prisma.jobWorkOrder.findUniqueOrThrow({ where: { id: o1.id }, select: { status: true } })
+  check('E12 / R38: everything billed and decided — the order closes, short-closed (10 were lost)', okay(closed) && o1After.status === 'SHORT_CLOSED', [closed.status, closed.body?.message, o1After.status])
+
+  // ── E8, E22, rate missing, waive, cancel a bill (a small order) ──
+  const o2 = await order({ operationId: emb.id, lossNormPct: 0.5, inspectionRequired: true, lines: [{ inputItemId: panel, plannedQty: 20 }] })
+  await setRate(o2.id, 4.5)
+  await send(o2.id, 20)
+  const r2 = await receive([{ orderLineId: o2.lines[0].id, receivedQty: 20, warehouseId: store }])
+  const rec2 = r2.body?.data?.receipts?.[0]?.id as string
+  const line2 = rec2 ? await lineOfReceipt(rec2) : null
+  const q2 = line2 ? await inspect(rec2, { returnLineId: line2.id, inspectedQty: 20, passedQty: 16, rejectedQty: 4, rejectReasonId: ourMaterial.id, passedWarehouseId: passStore.id }) : null
+  const ch2 = await chargesOf(o2.id)
+  check('E8: rejected for our material — the job worker still earns the charge: 16 + 4 pieces charged, no proposal', !!q2 && okay(q2) && ch2.length === 2 && money(ch2.reduce((t, c) => t + Number(c.pieces), 0)) === 20 && (await proposalsOf(o2.id)).length === 0, ch2.map((c) => ({ pieces: c.pieces, grade: c.grade })))
+  const passedCharge = ch2.find((c) => c.grade === 'A')!
+  const rejectCharge = ch2.find((c) => c.grade === 'R')!
+  const part = await call('POST', `${ORD}/bills`, billBody([{ chargeId: passedCharge.id, qty: 10, rate: 4.5 }], `ZZ-P4B-${Date.now().toString().slice(-7)}`))
+  check('a charge can be billed in part: 10 of the 16 passed', okay(part) && part.body?.data?.kind === 'BILL', [part.status, part.body?.message])
+  const amend = await setRate(o2.id, 5)
+  const after2 = await chargesOf(o2.id)
+  check(
+    'E22: the rate changes — the charge not yet billed takes ₹5.00; the one part-billed keeps ₹4.50',
+    okay(amend) && Number(after2.find((c) => c.id === rejectCharge.id)!.rate) === 5 && Number(after2.find((c) => c.id === passedCharge.id)!.rate) === 4.5,
+    [amend.status, amend.body?.message, after2.map((c) => c.rate)],
+  )
+  const unbilledNow = async (id: string) => ((await call('GET', `${ORD}/bills/unbilled?jobWorkerId=${A.supplier.id}`)).body?.data ?? []).find((c: any) => c.id === id)
+  check('…6 of the 16 are still unbilled', (await unbilledNow(passedCharge.id))?.unbilled === 6, (await unbilledNow(passedCharge.id))?.unbilled)
+  const cancelPart = await call('PATCH', `/purchase/bills/${part.body?.data?.id}/cancel`, { reason: 'ZZTEST booked against the wrong bill' })
+  check("cancelling a job worker's bill makes its charges billable again: all 16", okay(cancelPart) && (await unbilledNow(passedCharge.id))?.unbilled === 16, [cancelPart.status, cancelPart.body?.message])
+  const waive = await approverCall('POST', `${ORD}/charges/${passedCharge.id}/waive`, { reason: 'ZZTEST not billed this time' })
+  check('waived: what was left unbilled of the passed charge is no longer billable', okay(waive) && !(await unbilledNow(passedCharge.id)), [waive.status, waive.body?.message])
+
+  // Rate missing (owner, 12 Dec): an order with no rate — charges wait, billing is blocked, then the rate goes into stock.
+  const o3 = await order({ operationId: wash.id, inspectionRequired: false, lines: [{ inputItemId: panel, plannedQty: 8 }] })
+  const o3Row = await prisma.jobWorkOrder.findUniqueOrThrow({ where: { id: o3.id }, select: { rate: true, rateBasis: true } })
+  if (o3Row.rate == null) {
+    await send(o3.id, 8)
+    const before3p = await valueIn(panel, passStore.id, 'A')
+    const r3 = await receive([{ orderLineId: o3.lines[0].id, receivedQty: 8, warehouseId: passStore.id }])
+    const ch3 = await chargesOf(o3.id)
+    check('rate missing: the good pieces make a charge with no rate and no value in stock', okay(r3) && ch3.length === 1 && ch3[0].rate == null && Number(ch3[0].valueAdded) === 0, [r3.status, ch3.map((c) => ({ rate: c.rate, added: c.valueAdded }))])
+    const blocked = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch3[0].id, qty: Number(ch3[0].qty), rate: 1 }], `ZZ-P4R-${Date.now().toString().slice(-7)}`))
+    check('…billing it is blocked until a manager sets the rate', blocked.status === 409 && blocked.body?.code === 'RATE_MISSING', [blocked.status, blocked.body?.code])
+    const set3 = await setRate(o3.id, 2)
+    const ch3b = (await chargesOf(o3.id))[0]
+    const after3 = await valueIn(panel, passStore.id, 'A')
+    const expected = money(Number(ch3b.qty) * 2)
+    const material3 = money(8 * Number((await lineOfReceipt(r3.body.data.receipts[0].id)).valuePerUnit))
+    check(`…set at ₹2: the charge takes it (₹${expected}), and its value goes into the 8 still in stock`, okay(set3) && Number(ch3b.amount) === expected && Number(ch3b.valueAdded) === expected && Math.abs(money(after3.value - before3p.value - material3) - expected) <= 0.01, { amount: ch3b.amount, added: ch3b.valueAdded, stockUp: money(after3.value - before3p.value), material3 })
+  } else {
+    check('rate missing: (skipped — the washing process found a rate on this demo)', true, o3Row.rate)
+  }
+
+  // Put back what this section changed.
+  await prisma.supplier.update({ where: { id: A.supplier.id }, data: supplierBefore })
+  await setPref({ jobWorkDebitNoteGstPct: String(prefsBefore.jobWorkDebitNoteGstPct ?? ''), jobWorkChargesHeadId: String(prefsBefore.jobWorkChargesHeadId ?? '') })
 }
 
 type Call = ReturnType<typeof caller>
