@@ -269,3 +269,21 @@ The rule for the builder: **after the change, nothing in the repo reads `grn.po`
 - The exact wording of messages (plain words, matching today's).
 - The small read endpoint for the invoice-number check.
 - Order of work, as long as the migration lands first and the "no `grn.po` reads" rule holds at the end.
+
+## 13. As built (12 Dec 2026)
+
+Built on `feat/book-grn` as planned (`docs/superpowers/plans/2026-12-11-book-grn-multi-po.md`). Calls made during the build, beyond this design:
+
+- **Lots.** `grn_po_lots` holds one receipt lot per PO; `grn.lotNo` mirrors it for a single-PO receipt. Lots are numbered by `services/grnLots.service.ts` and saved with the receipt.
+- **Shared receiving pieces.** The rows, lot cards, lot preview, what is sent, and the "saved lines → rows" step for a correction live in `components/purchase/receiving/receiptLines.tsx`. Both Receive goods and Book GRN use them.
+- **Book GRN's first build leaves out two controls:**
+  - the "more than ordered" reason (over-receipt is never refused);
+  - the "close the rest" ticks. The API accepts `closeRest` on any line of a multi-PO receipt; close-short on Purchase Orders covers it meanwhile.
+- **Book GRN's preview** shows each row's typed packages; stickers by the item's rule are made on save, as always.
+- **Bills.** `lockBillSources` locks a bill's receipts and POs before counting. `POST /bills` and `POST /grn` run once per `requestId`. `GET /bills/invoice-check` and `GET /grn/challan-check` say a duplicate early.
+- **Old code against the new database:** proven. The database client from origin/main saved a receipt on the migrated test copy, and the trigger filled its supplier.
+- **Checks, all passing:**
+  - `tools/check-book-grn.ts`: 87 checks (schema, create, lots, challan, once, correct, reads, bills, chain);
+  - `check-purchase-rolls`: 132 (4 need data the test copy lacks);
+  - `check-flexible-receiving`: 72;
+  - screen checks for Book GRN on desktop and phone, multi-PO reads, same item on two rows, service PO form, the waiting list and home.

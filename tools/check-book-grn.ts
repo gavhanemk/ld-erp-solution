@@ -540,6 +540,62 @@ async function billsSection() {
   check('a service order cannot be billed past what is left (BILLED_MORE_THAN_ORDERED)', over.body?.code === 'BILLED_MORE_THAN_ORDERED', over)
 }
 
+// ── chain: one two-PO receipt through everything after it (Task 8) ───────────
+
+async function chainSection() {
+  console.log('\n── chain')
+  const A = await makeOrder([30]), B = await makeOrder([20])
+  const made = await call('POST', '/purchase/grn', {
+    poIds: [A.id, B.id], challanNo: nextChallan(), challanDate: today,
+    lines: [
+      { poLineId: A.lineIds[0], warehouseId: ctx.storeId, receivedQty: 30, packType: 'ROLL', packQtys: [15, 15] },
+      { poLineId: B.lineIds[0], warehouseId: ctx.storeId, receivedQty: 20, packType: 'ROLL', packQtys: [20] },
+    ],
+  })
+  check('chain: a two-PO receipt with rolls saves', okay(made), made.body)
+  if (!okay(made)) return
+  const g = made.body.data as { id: string; grnNumber: string }
+  const lines = await receiptLines(g.id)
+  const aL = lines.find((l) => l.poLineId === A.lineIds[0])!, bL = lines.find((l) => l.poLineId === B.lineIds[0])!
+
+  const qc = await call('POST', '/purchase/qc', { grnId: g.id, lines: [{ grnLineId: aL.id, rejectedQty: 0 }, { grnLineId: bL.id, rejectedQty: 2, reasonCode: 'QUALITY_REJECTION' }] })
+  check('chain: QC rejects 2 of the second PO\'s goods', okay(qc), qc.body)
+
+  const pkgs = await prisma.stockPackage.findMany({ where: { grnLineId: { in: [aL.id, bL.id] } }, select: { id: true, grnLineId: true } })
+  check('chain: stickers made for both POs\' lines (3 rolls)', pkgs.filter((p) => p.grnLineId === aL.id).length === 2 && pkgs.some((p) => p.grnLineId === bL.id), pkgs.length)
+
+  const bill = await call('POST', '/purchase/bills', billBody([{ itemId: aL.itemId, grnLineId: aL.id, qty: 30 }, { itemId: bL.itemId, grnLineId: bL.id, qty: 20 }]))
+  check('chain: one bill for both POs, no single PO on it', okay(bill) && bill.body?.data?.poId === null, okay(bill) ? bill.body?.data?.poId : bill.body)
+  if (!okay(bill)) return
+  const billLines = bill.body.data.lines as Array<{ id: string; grnLineId: string }>
+  const bBill = billLines.find((l) => l.grnLineId === bL.id)!, aBill = billLines.find((l) => l.grnLineId === aL.id)!
+
+  const note = await call('POST', '/purchase/notes', {
+    reason: 'QUALITY_REJECTION', issuedBy: 'OUR_COMPANY', docType: 'OUR_DEBIT_NOTE',
+    supplierId: ctx.s1, billId: bill.body.data.id, grnId: g.id, noteDate: today,
+    lines: [{ itemId: bL.itemId, billLineId: bBill.id, grnLineId: bL.id, qty: 2, unitPrice: 100, gstRate: 5 }],
+  })
+  check('chain: a debit note on the reject saves against the two-PO receipt', okay(note), note.body)
+
+  const ret = await call('POST', '/purchase/returns', { billId: bill.body.data.id, returnDate: today, reasonNote: 'ZZTEST chain', lines: [{ billLineId: aBill.id, warehouseId: ctx.storeId, qty: 3, reason: 'QUALITY_REJECTION' }] })
+  check('chain: a return of the first PO\'s goods saves', okay(ret), ret.body)
+  if (okay(ret)) {
+    const rid = ret.body?.data?.id
+    const printed = rid ? await call('GET', `/purchase/returns/${rid}`) : null
+    check('chain: the return names the PO its goods came on', !!printed && JSON.stringify(printed.body).includes(A.poNumber), printed?.status)
+  }
+
+  for (const [po, line] of [[A, aL], [B, bL]] as const) {
+    const pk = pkgs.find((p) => p.grnLineId === line.id)
+    const tr = pk ? await call('GET', `/trace/package/${pk.id}`) : null
+    check(`chain: Track & Trace of a ${po === A ? 'first' : 'second'}-PO sticker names its own PO`, !!tr && JSON.stringify(tr.body).includes(`PO ${po.poNumber}`), tr?.status)
+    const hist = await call('GET', `/purchase/orders/${po.id}/history`)
+    check(`chain: GRN history of the ${po === A ? 'first' : 'second'} PO lists the receipt`, okay(hist) && JSON.stringify(hist.body).includes(g.grnNumber), hist.status)
+  }
+  const a = await orderNow(A.id), b = await orderNow(B.id)
+  check('chain: both POs end received in full (30 and 20)', lineOf(a, A.lineIds[0]).rec === 30 && lineOf(b, B.lineIds[0]).rec === 20 && a.status === 'COMPLETED' && b.status === 'COMPLETED', { a: a.status, b: b.status })
+}
+
 async function main() {
   const db = process.env.DATABASE_URL ?? ''
   if (!/localhost:5433\/lderp_register\b/.test(db)) { console.error('Refusing to run: DATABASE_URL is not the private test copy lderp_register.'); process.exitCode = 2; return }
@@ -556,6 +612,7 @@ async function main() {
   if (runs('correct')) await correctSection()
   if (runs('reads')) await readsSection()
   if (runs('bills')) await billsSection()
+  if (runs('chain')) await chainSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1
