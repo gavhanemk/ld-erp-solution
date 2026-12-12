@@ -29,6 +29,7 @@ import { RollDetailsDialog } from '@/components/purchase/RollDetailsDialog'
 import { api, ApiError, currentUser, type Paginated } from '@/lib/api'
 import { canCloseShort } from '@/lib/access'
 import { ReceiveGoodsDialog } from '@/components/purchase/ReceiveGoodsDialog'
+import { BookGrnDialog } from '@/components/purchase/BookGrnDialog'
 import { GrnQcDialog, QC_RESULT } from '@/components/purchase/GrnQcDialog'
 import { QcNowPrompt } from '@/components/purchase/QcNowPrompt'
 import { Pagination } from '@/components/tables/Pagination'
@@ -464,6 +465,8 @@ export default function GoodsReceiptPage() {
 
   /** The receipt being corrected, or null when the form above is closed. */
   const [editGrnId, setEditGrnId] = useState<string | null>(null)
+  // Book GRN (owner, 11 Dec 2026): one challan covering several POs — new ({}) or a correction ({ grnId }).
+  const [booking, setBooking] = useState<{ grnId?: string } | null>(null)
   // Roll details (10 Dec 2026): a receipt's rolls' design, shade lot and note, any time.
   const [rollsGrnId, setRollsGrnId] = useState<string | null>(null)
   const [qcGrnId, setQcGrnId] = useState<string | null>(null)
@@ -1267,7 +1270,8 @@ export default function GoodsReceiptPage() {
           key: 'edit',
           label: 'Correct this receipt',
           icon: <Pencil size={14} />,
-          onClick: () => setEditGrnId(grn.id),
+          // A receipt against several POs is corrected where it was booked: Book GRN.
+          onClick: () => (grn.po ? setEditGrnId(grn.id) : setBooking({ grnId: grn.id })),
           ...heldByQc,
         },
         ...(heldByBill
@@ -1473,6 +1477,10 @@ export default function GoodsReceiptPage() {
             <ColumnsButton columns={WAIT_TOGGLEABLE} visible={waitCols} onToggle={toggleWaitColumn} onReset={resetWaitColumns} />
           )}
           <ExportButton onExport={exportList} onReport={exportReport} disabled={loading} />
+          {/* One supplier challan covering several POs, as one GRN (owner, 11 Dec 2026). */}
+          <button className="btn-secondary" onClick={() => setBooking({})} aria-label="Book GRN" title="One challan covering several POs of one supplier, booked as one GRN">
+            <Layers size={15} /> <span className="hidden sm:inline">Book GRN</span>
+          </button>
           <button className="btn-primary" onClick={() => setDialog('')} aria-label="Receive goods" data-hotkey="new" aria-keyshortcuts="Alt+N">
             <Plus size={15} /> <span className="hidden sm:inline">Receive goods</span>
           </button>
@@ -2787,6 +2795,25 @@ export default function GoodsReceiptPage() {
             void load()
             // The order this came from may now be fully received, or may have
             // dropped to part received. Either way the list above is stale.
+            void loadWaiting()
+          }}
+        />
+      )}
+      {booking !== null && (
+        <BookGrnDialog
+          grnId={booking.grnId}
+          onClose={() => setBooking(null)}
+          onSaved={(msg, stickers, receipt) => {
+            const corrected = Boolean(booking.grnId)
+            setBooking(null)
+            setMessage(msg)
+            // A new receipt goes on to its stickers and the quality check, as Receive goods does.
+            if (!corrected) {
+              setBillNow(stickers?.type === 'GRN' ? { grnId: stickers.id, message: msg } : null)
+              setQcPrompt(receipt ?? null)
+              if (stickers) setInward(stickers)
+            }
+            void load()
             void loadWaiting()
           }}
         />

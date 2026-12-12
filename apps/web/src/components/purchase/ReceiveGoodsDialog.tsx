@@ -31,13 +31,10 @@ import {
   round3,
   qtyFmt,
   packWord,
-  typeName,
   factorOf,
   stockOf,
   typedIn,
-  rowsOf,
   packQtysOf,
-  rollKeyOf,
   parsePackingList,
   ROLL_COLUMNS,
   Delivery,
@@ -48,7 +45,6 @@ import {
   toDateInput,
   toTimeInput,
   EditingGrn,
-  materialLotOf,
   NO_ALLOCS,
   ReceiptLineRows,
   ReceiptLineCard,
@@ -58,8 +54,11 @@ import {
   SheetFacts,
   round2,
   stickerSizes,
-  nameWithShade,
   nameInWords,
+  lotPreviewOf,
+  lotCardsOf,
+  receiptLinesOf,
+  allocsFromSaved,
 } from '@/components/purchase/receiving/receiptLines'
 
 export function ReceiveGoodsDialog({
@@ -465,43 +464,7 @@ export function ReceiveGoodsDialog({
         }
         setOrder(detail)
 
-        const byPoLine: Record<string, Alloc[]> = {}
-        for (const l of g.lines) {
-          if (!l.poLineId) continue
-          const arr = byPoLine[l.poLineId] ?? (byPoLine[l.poLineId] = [])
-          // Saved in pieces. A line ordered in packs reopens in its packs when
-          // everything divides (40 pcs, packages of 20: 2 boxes, 1 and 1);
-          // otherwise loose, in pieces, as it was received.
-          const orderLine = detail.lines.find((x) => x.id === l.poLineId)
-          const f = orderLine ? factorOf(orderLine) : 1
-          const savedPcs = (l.packQtys ?? []).map((q) => round3(Number(q)))
-          const divides = (q: number) => Math.abs(q / f - Math.round(q / f)) < 1e-9
-          const loose = f !== 1 && !(divides(Number(l.receivedQty)) && savedPcs.every(divides))
-          const per = loose ? 1 : f
-          const received = String(round3(Number(l.receivedQty) / per))
-          const packQtys = savedPcs.map((q) => round3(q / per))
-          // Its rows as saved: each roll's size, details, number and key (a line
-          // from before rolls reads its notes off the line instead).
-          const rolls = l.rolls?.length === packQtys.length ? l.rolls : []
-          const rows: LotRoll[] = packQtys.map((q, i) => ({
-            ...emptyRoll(String(q)),
-            rollNo: rolls[i]?.rollNo ?? null,
-            rollKey: rolls[i]?.rollKey ?? '',
-            note: (rolls.length ? rolls[i]?.note : l.packNotes?.[i]) ?? '',
-            locked: rolls[i]?.locked ?? null,
-          }))
-          arr.push({
-            key: makeKey(),
-            warehouseId: l.warehouseId,
-            received,
-            loose,
-            lot: l.batchNumber ?? '',
-            packType: l.packType ?? '',
-            packUnit: l.packUnit ?? '',
-            packs: packQtys.length ? String(packQtys.length) : '',
-            rows,
-          })
-        }
+        const byPoLine = allocsFromSaved(g.lines, detail.lines, makeKey)
         // A line this receipt never touched still gets a row — empty, same
         // as a fresh receipt, in the same store a fresh receipt would start
         // it in — so it can be added without reopening later.
@@ -704,24 +667,11 @@ export function ReceiveGoodsDialog({
     }
   }, [editing, order?.id, grnDate])
 
-  /** Each new row's lot, as saving numbers them: one per material, in the order they first appear. */
-  const lotPreview = useMemo(() => {
-    const out: Record<string, string> = {}
-    if (!order || !nextNumbers) return out
-    const byItem = new Map<string, string>()
-    for (const line of order.lines) {
-      for (const a of entries[line.id] ?? []) {
-        if (a.lot || num(a.received) <= 0) continue
-        let lot = byItem.get(line.item.id)
-        if (!lot) {
-          lot = materialLotOf(nextNumbers.receiptLot, byItem.size + 1)
-          byItem.set(line.item.id, lot)
-        }
-        out[a.key] = lot
-      }
-    }
-    return out
-  }, [order, entries, nextNumbers])
+  /** Each new row's lot, as saving numbers them (receiving/receiptLines). */
+  const lotPreview = useMemo(
+    () => (order && nextNumbers ? lotPreviewOf(order.lines, entries, nextNumbers.receiptLot) : {}),
+    [order, entries, nextNumbers],
+  )
 
   /**
    * The lines this receipt leaves short — something arrived, less than is
@@ -755,50 +705,10 @@ export function ReceiveGoodsDialog({
    * brings in an item kept in packages, in the order the lines are saved — so
    * one item in two stores numbers on across both, as the server numbers it.
    */
-  const lotCards = useMemo(() => {
-    const out: Array<{
-      lineId: string
-      alloc: Alloc
-      no: string
-      title: string
-      unit: string
-      places: number
-      packName: string
-      lot: string | null
-      rows: LotRoll[]
-      firstNo: number
-      keyOf?: (k: number) => string | null
-    }> = []
-    const before = new Map<string, number>()
-    ;(order?.lines ?? []).forEach((line, li) => {
-      if (line.pack?.tracked === false) return
-      ;(entries[line.id] ?? []).forEach((alloc, ai) => {
-        if (!(num(alloc.received) > 0)) return
-        const typed = typedIn(line, alloc)
-        const places = qtyRules.places(typed)
-        const rows = rowsOf(alloc)
-        const firstNo = 1 + (before.get(line.item.id) ?? 0)
-        before.set(line.item.id, firstNo - 1 + rows.length)
-        const lot = alloc.lot || lotPreview[alloc.key] || null
-        const type = alloc.packType || line.pack?.packType || 'BUNDLE'
-        out.push({
-          lineId: line.id,
-          alloc,
-          no: ai === 0 ? String(li + 1) : `${li + 1}.${ai + 1}`,
-          title: `${line.item.code} · ${nameWithShade(line.item)}`,
-          unit: ('uom' in typed && typed.uom?.symbol) || line.item.uom?.symbol || '',
-          places,
-          packName: alloc.packUnit || (type === line.pack?.packType ? line.pack?.packUnit : undefined) || typeName(type),
-          lot,
-          rows,
-          firstNo,
-          // A new receipt shows each key before saving; a correction's new rows get theirs on saving.
-          keyOf: !editing && lot ? (k: number) => rollKeyOf(lot, firstNo + k) : undefined,
-        })
-      })
-    })
-    return out
-  }, [order, entries, lotPreview, editing, qtyRules])
+  const lotCards = useMemo(
+    () => lotCardsOf(order?.lines ?? [], entries, lotPreview, { editing, places: (typed) => qtyRules.places(typed) }),
+    [order, entries, lotPreview, editing, qtyRules],
+  )
   const receiptLotShown =
     nextNumbers?.receiptLot && !editing ? nextNumbers.receiptLot : (lotCards.find((c) => c.lot)?.lot?.replace(/-\d{2}(-\d{2}-\d{2})$/, '$1') ?? null)
 
@@ -992,40 +902,7 @@ export function ReceiveGoodsDialog({
       orderedBy: text(delivery.orderedBy),
       referenceNo: text(delivery.referenceNo),
 
-      lines: rows.map(({ line, alloc }) => {
-        // How it came packed: a sticker for each package, made on saving.
-        // Its packages: the Lot Configuration's rows, each a roll whose number a correction keeps (services/purchaseRolls).
-        const lotRows = line.pack?.tracked === false ? [] : rowsOf(alloc)
-        const packQtys = lotRows.map((r) => round3(num(r.meters)))
-        const packNotes = lotRows.map((r) => (r.note ?? '').trim())
-        const rolls = lotRows.map((r) => ({
-          ...(r.rollNo ? { rollNo: r.rollNo } : {}),
-          qty: round3(num(r.meters)),
-          note: r.note?.trim() || null,
-        }))
-        const packType = alloc.packType || line.pack?.packType || 'BUNDLE'
-        // The unit picked, else the item's usual one when it came packed that way.
-        const packUnit = alloc.packUnit || (packType === line.pack?.packType ? line.pack?.packUnit : null)
-        return {
-          poLineId: line.id,
-          warehouseId: alloc.warehouseId,
-          // In the order's pack, or loose in pieces; the server turns it into pieces.
-          receivedQty: num(alloc.received),
-          // Its own reason for the extra, on every row of an over line.
-          ...(overLineIds.has(line.id) && overReasons[line.id]?.trim() ? { overReason: overReasons[line.id].trim() } : {}),
-          ...(line.uomId ? { inStockUnit: !!alloc.loose } : {}),
-          // No lot sent: the server numbers each lot itself (lib/lotNumber).
-          ...(packQtys.length
-            ? {
-                packType,
-                ...(packUnit ? { packUnit } : {}),
-                packQtys,
-                ...(packNotes.some(Boolean) ? { packNotes } : {}),
-                rolls,
-              }
-            : {}),
-        }
-      }),
+      lines: receiptLinesOf(rows, { lineIds: overLineIds, reasons: overReasons }),
     }
   }
 

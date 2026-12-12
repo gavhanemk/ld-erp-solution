@@ -1,5 +1,6 @@
 'use client'
 
+import { newRequestId } from '@/lib/utils'
 import { ordersOf, poNumbersOf } from '@/lib/grnOrders'
 import { useQtyRules } from '@/lib/qtyRules'
 import { QtyProblem } from '@/components/ui/QtyProblem'
@@ -681,6 +682,33 @@ export function PurchaseBillDialog({
    * goods bill, expense or cash expense.
    */
   const preview = usePreviewConfirm()
+  // One per open window: a double press or a retry books one bill (owner, 11 Dec 2026).
+  const requestId = useRef(newRequestId()).current
+  /*
+   * Their bill number already on a bill of this supplier, said before Preview
+   * (owner, 11 Dec 2026: no duplicate bill). The save checks again.
+   */
+  const [invoiceTaken, setInvoiceTaken] = useState<string | null>(null)
+  useEffect(() => {
+    const no = supplierInvoiceNo.trim()
+    if (!supplierId || !no) {
+      setInvoiceTaken(null)
+      return
+    }
+    let gone = false
+    const t = setTimeout(() => {
+      api
+        .get<{ data: { billNumber: string } | null }>(
+          `/purchase/bills/invoice-check?supplierId=${supplierId}&invoiceNo=${encodeURIComponent(no)}${record?.id ? `&exceptBillId=${record.id}` : ''}`,
+        )
+        .then((r) => !gone && setInvoiceTaken(r.data?.billNumber ?? null))
+        .catch(() => {})
+    }, 400)
+    return () => {
+      gone = true
+      clearTimeout(t)
+    }
+  }, [supplierId, supplierInvoiceNo, record?.id])
 
   useEffect(() => {
     if (!open) return
@@ -2256,7 +2284,7 @@ export function PurchaseBillDialog({
         })
         message = res.message
       } else {
-        const res = await api.post<{ message?: string }>('/purchase/bills', payload)
+        const res = await api.post<{ message?: string }>('/purchase/bills', { ...payload, requestId })
         message = res.message
       }
       onSaved(message)
@@ -2512,6 +2540,8 @@ export function PurchaseBillDialog({
     missing.push({ what: 'their bill number', focus: 'bill-supplier-no' })
   if (!supplierInvoiceDate)
     missing.push({ what: 'the date on their bill', focus: 'bill-supplier-date' })
+  if (invoiceTaken)
+    missing.push({ what: `a different bill number — Invoice ${supplierInvoiceNo.trim()} is already booked as ${invoiceTaken}`, focus: 'bill-supplier-no' })
   if (lines.some((l) => !l.itemId)) missing.push({ what: 'an item on every line' })
   if (lines.some((l) => num(l.qty) <= 0)) missing.push({ what: 'a quantity on every line' })
   // 2.5 cartons: said under its box, and here so Save explains itself.
