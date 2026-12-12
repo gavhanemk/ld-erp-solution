@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Printer, Tags } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { openPrintTab, printLabels, qtyText } from './packageTypes'
 import type { InwardRef } from './InwardStickers'
@@ -12,7 +13,21 @@ import { ChangeStickers } from './ChangeStickers'
 interface Ready {
   count: number
   groups: Array<
-    { key: string; sourceRef: string | null; item: string; store: string; unit: string; qty: number; each?: number | null; packType?: string; lots?: string[]; ids: string[] } & ShadeFields
+    {
+      key: string
+      sourceRef: string | null
+      /** The PO its receipt line was on (a Book GRN receipt holds several). */
+      poNumber?: string | null
+      itemCode?: string
+      item: string
+      store: string
+      unit: string
+      qty: number
+      each?: number | null
+      packType?: string
+      lots?: string[]
+      ids: string[]
+    } & ShadeFields
   >
 }
 
@@ -113,37 +128,53 @@ function ReadyWindow({
           </button>
         }
       >
-        <div className="border-border overflow-x-auto rounded-xl border">
-          <table className="data-table w-full min-w-[36rem]">
-            <thead>
-              <tr>
-                <th>Item</th>
-                <th>Stickers</th>
-                <th>Location</th>
-                <th>Lot No</th>
-                <th className="w-px" />
-              </tr>
-            </thead>
-            <tbody>
-              {ready.groups.map((g) => (
-                <tr key={g.key}>
-                  <td className="min-w-[10rem]">
-                    <span className="text-foreground block text-sm font-medium">{g.item}</span>
-                    {itemShade(g) && <span className="text-muted-foreground block text-xs">{itemShade(g)}</span>}
-                  </td>
-                  <td className="text-sm">{stickerLine(g)}</td>
-                  <td className="whitespace-nowrap text-sm">{g.store}</td>
-                  <td className="whitespace-nowrap font-mono text-xs">{g.lots?.length ? g.lots.join(', ') : <span className="text-muted-foreground">—</span>}</td>
-                  <td className="w-px whitespace-nowrap pr-3 text-right">
-                    <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => setChanging(g)} aria-label={`Change the stickers of ${g.item}`}>
-                      Change
-                    </button>
-                  </td>
+        {/* In a white titled panel, as the receipt windows hold their tables (owner, 12 Dec 2026). */}
+        <Section icon={Tags} title="Stickers to print">
+          <div className="border-border overflow-x-auto rounded-lg border">
+            <table className="data-table table-compact w-full min-w-[36rem]">
+              <thead>
+                <tr className="divide-border/60 divide-x">
+                  <th>Item</th>
+                  <th>Stickers</th>
+                  <th>Location</th>
+                  <th>Lot No</th>
+                  <th className="w-px">
+                    <span className="sr-only">Change</span>
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {ready.groups.map((g) => (
+                  <tr key={g.key}>
+                    <td className="min-w-[12rem]">
+                      <span className="text-foreground block text-sm font-medium">{g.item}</span>
+                      {itemShade(g) && <span className="text-muted-foreground block text-xs">{itemShade(g)}</span>}
+                      {(g.itemCode || g.poNumber) && (
+                        <span className="text-muted-foreground block text-[11px]">
+                          {g.itemCode && <span className="font-mono">{g.itemCode}</span>}
+                          {g.itemCode && g.poNumber && ' · '}
+                          {g.poNumber && (
+                            <>
+                              PO <span className="font-mono">{g.poNumber}</span>
+                            </>
+                          )}
+                        </span>
+                      )}
+                    </td>
+                    <td className="text-sm">{stickerLine(g)}</td>
+                    <td className="whitespace-nowrap text-sm">{g.store}</td>
+                    <td className="whitespace-nowrap font-mono text-xs">{g.lots?.length ? g.lots.join(', ') : <span className="text-muted-foreground">—</span>}</td>
+                    <td className="w-px whitespace-nowrap pr-3 text-right">
+                      <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => setChanging(g)} aria-label={`Change the stickers of ${g.item}`}>
+                        Change
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Section>
       </FormFrame>
       {changing && (
         <ChangeStickers

@@ -1089,6 +1089,15 @@ router.get('/ready', requirePermission(MODULE, 'view'), async (req, res) => {
     },
     orderBy: [{ createdAt: 'desc' }, { code: 'asc' }],
   })
+  // The PO each receipt line was on, so a Book GRN receipt's rows say whose stickers they are.
+  const grnLineIds = [...new Set(rows.map((r) => r.grnLineId).filter((id): id is string => Boolean(id)))]
+  const poOfLine = new Map(
+    grnLineIds.length
+      ? (
+          await prisma.gRNLine.findMany({ where: { id: { in: grnLineIds } }, select: { id: true, poLine: { select: { po: { select: { poNumber: true } } } } } })
+        ).map((l) => [l.id, l.poLine?.po?.poNumber ?? null])
+      : [],
+  )
   // `each`: what every sticker in the group holds, when they all hold the same.
   // One group per line of the document (a GRN line, an opening stock line), so
   // Change remakes one line's stickers.
@@ -1097,6 +1106,7 @@ router.get('/ready', requirePermission(MODULE, 'view'), async (req, res) => {
     {
       key: string
       sourceRef: string | null
+      poNumber: string | null
       date: Date
       itemCode: string
       item: string
@@ -1118,6 +1128,7 @@ router.get('/ready', requirePermission(MODULE, 'view'), async (req, res) => {
     const g = groups.get(key) ?? {
       key,
       sourceRef: r.sourceRef,
+      poNumber: r.grnLineId ? (poOfLine.get(r.grnLineId) ?? null) : null,
       date: r.createdAt,
       itemCode: r.item.code,
       item: r.item.name,
