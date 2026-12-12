@@ -6,6 +6,7 @@ import { isFloorLive } from './jobWork/floorOrders'
 import { stepFigures } from './floor.service'
 import { netSizeChanges } from './sizeChanges.service'
 import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
+import { readTemplate } from './sticker/captureFields'
 
 /**
  * What the floor screens show, read off the production ledger: an order's
@@ -71,6 +72,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
           workstation: { select: { id: true, name: true, type: true, supplier: { select: { id: true, name: true } } } },
           // Who normally does it, from the routing: the cutting sheet and "Done by" start with them.
           contractor: { select: { id: true, name: true } },
+          // The fields recorded at this process (docs/16 R31): the stage forms ask them.
+          operation: { select: { captureFields: true } },
         },
       },
     },
@@ -204,11 +207,12 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
   const figureOf = new Map(figures.map((f) => [f.stepId, f]))
   const lineOf = new Map(mo.lines.map((l) => [l.id, l]))
 
-  const steps = mo.steps.map((s) => {
+  const steps = mo.steps.map(({ operation, ...s }) => {
     const next = nextStepAfter(mo.steps, s.id)
     const rework = held.filter((r) => r.bucket === 'REWORK' && r.reworkStepId === s.id && r.stepId !== s.id && !r.vendorId).reduce((t, r) => t + r.qty, 0)
     return {
       ...s,
+      captureFields: readTemplate(operation?.captureFields),
       ratePerPiece: s.ratePerPiece == null ? null : Number(s.ratePerPiece),
       next: next ? { id: next.id, name: next.name, execution: next.execution } : null,
       last: isLastStep(mo.steps, s.id),

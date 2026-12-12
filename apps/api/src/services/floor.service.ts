@@ -6,6 +6,7 @@ import { nextDocumentNumber } from '../lib/docNumber'
 import { balancesOf, flowsOf, keyOf, lockMo, postEvent, reverseEvent, sizeBalancesOf, type BalanceRow, type Move } from './wip.service'
 import { captureFields, captureOf } from './sticker/floorCapture'
 import { bundleCodes, checkFloorReasons, lossReasonField } from './sticker/floorReasons'
+import { processData, processDataField } from './sticker/processData'
 import { destinationsFrom, isCheck, isLastStep, nextStepAfter, passedBy, type RouteStep } from './route.service'
 import { nextChallanNo } from './challanNo'
 import { bomValueUpTo, challanValueFor, floorOrderFor } from './jobWork/floorOrder.service'
@@ -122,8 +123,9 @@ function byBundle<T extends { bundleId: string }>(lines: T[], add: (a: T, b: T) 
 // ─── Transfer cards ───────────────────────────────────────────
 
 export const dispatchSchema = z.object({
-  // Who did it, scanned or not, the phone's clock (docs/16 R23).
+  // Who did it, scanned or not, the phone's clock (docs/16 R23); the sending process's fields asked on sending on (R31).
   ...captureFields,
+  ...processDataField,
   fromStepId: z.string().min(1, 'Say which step it leaves'),
   /** The next step of the route; refused when it names any other. Taken as the next one when not said. */
   toStepId: z.string().optional().nullable(),
@@ -220,6 +222,8 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
     (a, b) => ({ ...a, qty: a.qty + b.qty }),
   )
   if (!lines.length) throw new AppError('Enter how many pieces of each bundle are going.', 400, 'NOTHING_SENT')
+  // What the sending process asks when its pieces go on (docs/16 R31), checked before anything is written.
+  const closeData = await processData(tx, from.id, 'close', d.data, { requireFilled: true })
 
   // Where they go: the next step of the route, in its order — never past one.
   const [choice] = await destinationsOf(tx, mo, from.id)
@@ -348,6 +352,7 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
   })
   await postEvent(tx, {
     ...captureOf(d),
+    ...closeData,
     plannedStepId: from.id,
     moId,
     type: 'DISPATCH',
@@ -689,8 +694,9 @@ export async function cancelTransfer(tx: Tx, transferId: string, reason: string,
 // ─── Work at a step ───────────────────────────────────────────
 
 export const workSchema = z.object({
-  // Who did it, scanned or not, the phone's clock (docs/16 R23).
+  // Who did it, scanned or not, the phone's clock (docs/16 R23); the process's own fields (R31).
   ...captureFields,
+  ...processDataField,
   lines: z
     .array(
       z.object({
@@ -700,9 +706,12 @@ export const workSchema = z.object({
         rejected: pcs.default(0),
         rework: pcs.default(0),
         bGrade: pcs.default(0),
+        /** Not there when counted at the step: held short there until found or written off (docs/16 §4.3). */
+        short: pcs.default(0),
         // Why, from Masters → Loss Reasons (docs/16 §4.4): one bundle may be on two lines with different reasons.
         damagedReasonId: lossReasonField,
         rejectedReasonId: lossReasonField,
+        shortReasonId: lossReasonField,
       }),
     )
     .min(1, 'Pick the bundles worked on'),
@@ -731,32 +740,39 @@ export async function recordWork(tx: Tx, moId: string, stepId: string, d: z.infe
       rejected: a.rejected + b.rejected,
       rework: a.rework + b.rework,
       bGrade: a.bGrade + b.bGrade,
+      short: a.short + b.short,
     }),
-    (l) => `${l.bundleId}|${l.damaged ? (l.damagedReasonId ?? '') : ''}|${l.rejected ? (l.rejectedReasonId ?? '') : ''}`,
-  ).filter((l) => l.done + l.damaged + l.rejected + l.rework + l.bGrade > 0)
+    (l) => `${l.bundleId}|${l.damaged ? (l.damagedReasonId ?? '') : ''}|${l.rejected ? (l.rejectedReasonId ?? '') : ''}|${l.short ? (l.shortReasonId ?? '') : ''}`,
+  ).filter((l) => l.done + l.damaged + l.rejected + l.rework + l.bGrade + l.short > 0)
   if (!lines.length) throw new AppError('Enter the pieces worked on.', 400, 'NOTHING_RECORDED')
-  const bad = lines.reduce((s, l) => s + l.damaged + l.rejected, 0)
+  const bad = lines.reduce((s, l) => s + l.damaged + l.rejected + l.short, 0)
   const code = await bundleCodes(tx, lines.map((l) => l.bundleId))
   const why = await checkFloorReasons(
     tx,
     lines.flatMap((l) => [
       { id: l.damagedReasonId, qty: l.damaged, code: code(l.bundleId), what: 'damaged' as const },
       { id: l.rejectedReasonId, qty: l.rejected, code: code(l.bundleId), what: 'rejected' as const },
+      { id: l.shortReasonId, qty: l.short, code: code(l.bundleId), what: 'short' as const },
     ]),
   )
   // With reasons from the master the words are only a note; until it has any, they say why.
-  if (bad > 0 && !why.required && !d.reason?.trim()) throw new AppError('Say what was wrong with the damaged or rejected pieces.', 400, 'NO_REASON')
+  if (bad > 0 && !why.required && !d.reason?.trim()) {
+    throw new AppError(lines.some((l) => l.short) ? 'Say what was wrong with the damaged or rejected pieces, or why pieces are short.' : 'Say what was wrong with the damaged or rejected pieces.', 400, 'NO_REASON')
+  }
   const reworkStep = reworkStepFor(mo, step, d.reworkStepId, lines.some((l) => l.rework > 0))
   const moves = lines.flatMap((l): Move[] => [
-    { stepId: step.id, bundleId: l.bundleId, bucket: 'WIP', qty: -(l.done + l.damaged + l.rejected + l.rework + l.bGrade) },
+    { stepId: step.id, bundleId: l.bundleId, bucket: 'WIP', qty: -(l.done + l.damaged + l.rejected + l.rework + l.bGrade + l.short) },
     { stepId: step.id, bundleId: l.bundleId, bucket: 'DONE', qty: l.done },
     { stepId: step.id, bundleId: l.bundleId, bucket: 'DAMAGED', qty: l.damaged, lossReasonId: l.damaged ? (l.damagedReasonId ?? null) : null },
     { stepId: step.id, bundleId: l.bundleId, bucket: 'REJECTED', qty: l.rejected, lossReasonId: l.rejected ? (l.rejectedReasonId ?? null) : null },
     { stepId: step.id, bundleId: l.bundleId, bucket: 'REWORK', qty: l.rework, reworkStepId: reworkStep?.id ?? step.id },
     { stepId: step.id, bundleId: l.bundleId, bucket: 'B_GRADE', qty: l.bGrade },
+    { stepId: step.id, bundleId: l.bundleId, bucket: 'SHORT', qty: l.short, lossReasonId: l.short ? (l.shortReasonId ?? null) : null },
   ])
   const event = await postEvent(tx, {
     ...captureOf(d),
+    // Asked in full when pieces were worked; a save of losses alone may leave them out.
+    ...(await processData(tx, step.id, 'work', d.data, { requireFilled: lines.some((l) => l.done > 0) })),
     moId,
     type: 'PROCESS',
     stepId: step.id,
@@ -786,8 +802,8 @@ function reworkStepFor(mo: OpenMo, step: OpenMo['steps'][number], reworkStepId: 
 export const decideSchema = z.object({
   // Who did it, scanned or not, the phone's clock (docs/16 R23).
   ...captureFields,
-  /** Where the pieces are now. */
-  from: z.enum(['DAMAGED', 'REJECTED', 'DONE']),
+  /** Where the pieces are now. SHORT: short when counted at the step (Record work), not on a transfer. */
+  from: z.enum(['DAMAGED', 'REJECTED', 'DONE', 'SHORT']),
   /** What is decided for them. */
   to: z.enum(['REWORK', 'B_GRADE', 'SCRAPPED', 'DONE', 'WIP', 'DAMAGED', 'REJECTED']),
   // lossReasonId: why done pieces were found faulty after all (docs/16 §4.4).
@@ -803,6 +819,24 @@ const DECISIONS: Record<string, string[]> = {
   DAMAGED: ['REWORK', 'B_GRADE', 'SCRAPPED', 'DONE', 'WIP'],
   REJECTED: ['REWORK', 'B_GRADE', 'SCRAPPED', 'DONE', 'WIP'],
   DONE: ['DAMAGED', 'REJECTED'],
+  // Short at the step: found after all, or written off, as a transfer's short is settled (docs/16 §4.3).
+  SHORT: ['WIP', 'SCRAPPED'],
+}
+
+/**
+ * Pieces short at a step that were recorded short there (Record work), bundle
+ * by bundle: what the step holds short less what is still open on transfers
+ * counted in there, which are settled on their transfer.
+ */
+async function houseShort(tx: Tx, moId: string, stepId: string, bundleIds: string[]) {
+  const [held, onTransfers] = await Promise.all([
+    tx.wipEntry.groupBy({ by: ['bundleId'], where: { moId, stepId, bucket: 'SHORT', vendorId: null, bundleId: { in: bundleIds } }, _sum: { qty: true } }),
+    tx.processTransferLine.findMany({ where: { bundleId: { in: bundleIds }, transfer: { moId, toStepId: stepId, status: { not: 'CANCELLED' } } }, select: { bundleId: true, shortQty: true, settledQty: true } }),
+  ])
+  const left = new Map(bundleIds.map((id) => [id, { here: 0, transfers: 0 }]))
+  for (const r of held) left.get(r.bundleId)!.here += r._sum.qty ?? 0
+  for (const l of onTransfers) left.get(l.bundleId)!.transfers += Math.max(0, l.shortQty - l.settledQty)
+  return left
 }
 
 /**
@@ -819,7 +853,7 @@ export async function decide(tx: Tx, moId: string, stepId: string, d: z.infer<ty
   if ((d.to === 'SCRAPPED' || (d.to === 'DONE' && d.from !== 'DONE')) && !by.mayApprove) {
     throw new AppError(d.to === 'SCRAPPED' ? 'Writing pieces off needs a production manager.' : 'Passing rejected or damaged pieces as they are needs a production manager.', 403, 'NEEDS_APPROVAL')
   }
-  if (d.to === 'WIP' && !isCheck(step)) throw new AppError(`Only a check sends pieces back to be checked again; at ${step.name} send them for rework instead.`, 400, 'BAD_DECISION')
+  if (d.to === 'WIP' && d.from !== 'SHORT' && !isCheck(step)) throw new AppError(`Only a check sends pieces back to be checked again; at ${step.name} send them for rework instead.`, 400, 'BAD_DECISION')
   // Done pieces found faulty name why; damaged or rejected ones keep the reason they have.
   const faulted = d.from === 'DONE'
   const lines = byBundle(
@@ -828,6 +862,22 @@ export async function decide(tx: Tx, moId: string, stepId: string, d: z.infer<ty
     (l) => `${l.bundleId}|${faulted ? (l.lossReasonId ?? '') : ''}`,
   )
   if (!lines.length) throw new AppError('Enter how many pieces.', 400, 'NOTHING_DECIDED')
+  if (d.from === 'SHORT') {
+    // A transfer's short is settled on the transfer, where it says whether they were ever sent.
+    const left = await houseShort(tx, mo.id, step.id, lines.map((l) => l.bundleId))
+    const code = await bundleCodes(tx, lines.map((l) => l.bundleId))
+    for (const l of lines) {
+      const at = left.get(l.bundleId)!
+      const free = Math.max(0, at.here - at.transfers)
+      if (l.qty > free) {
+        throw new AppError(
+          `${code(l.bundleId)}: ${free} short recorded at ${step.name}${at.transfers ? `; ${at.transfers} more are short on a transfer, settled on the transfer` : ''}, so ${l.qty} is too many.`,
+          400,
+          'MORE_THAN_SHORT',
+        )
+      }
+    }
+  }
   if (faulted) {
     const code = await bundleCodes(tx, lines.map((l) => l.bundleId))
     await checkFloorReasons(tx, lines.map((l) => ({ id: l.lossReasonId, qty: l.qty, code: code(l.bundleId), what: d.to === 'DAMAGED' ? ('damaged' as const) : ('rejected' as const) })))
@@ -899,8 +949,9 @@ export async function reworkDone(tx: Tx, moId: string, stepId: string, d: z.infe
 // ─── Job work orders ──────────────────────────────────────────
 
 export const vendorReturnSchema = z.object({
-  // Who did it, scanned or not, the phone's clock (docs/16 R23).
+  // Who did it, scanned or not, the phone's clock (docs/16 R23); the process's fields asked when goods come back (R31).
   ...captureFields,
+  ...processDataField,
   lines: z
     .array(
       z.object({
@@ -992,6 +1043,7 @@ export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<ty
   }
   const event = await postEvent(tx, {
     ...captureOf(d),
+    ...(await processData(tx, step.id, 'return', d.data, { requireFilled: lines.some((l) => l.accepted > 0) })),
     moId: mo.id,
     type: 'VENDOR_RETURN',
     stepId: step.id,
@@ -1590,6 +1642,13 @@ export async function undoEvent(tx: Tx, eventId: string, reason: string, userId:
   // A return's charges and debit-note proposals go with it — refused once billed or raised.
   if (ev.type === 'VENDOR_RETURN') await undoChargesOf(tx, { wipEventIds: [eventId] }, 'that return')
   const out = await reverseEvent(tx, eventId, reason, userId)
+  // Work recorded short and written off since: undoing it must not take a transfer's short instead.
+  const shorts = [...new Set(out.event.entries.filter((e) => e.bucket === 'SHORT' && e.qty > 0 && !ev.transferId).map((e) => `${e.stepId}|${e.bundleId}`))]
+  for (const k of shorts) {
+    const [stepId, bundleId] = k.split('|')
+    const at = (await houseShort(tx, ev.moId, stepId, [bundleId])).get(bundleId)!
+    if (at.here < at.transfers) throw new AppError('It cannot be undone: the pieces it recorded short have been found or written off since. Undo that first.', 409, 'NOT_ENOUGH_PIECES')
+  }
   if (ev.type === 'SETTLE' && ev.transferId) {
     // The settled pieces are short again.
     const back = new Map<string, number>()

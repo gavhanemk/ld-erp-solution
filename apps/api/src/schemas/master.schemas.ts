@@ -3,6 +3,7 @@ import { countryCode } from '../lib/phone'
 import { isWashSymbol } from '@ld-erp/shared'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { RETURN_REASONS } from './purchase-return.schemas'
+import { templateSchema } from '../services/sticker/captureFields'
 
 // ─────────────────────────────────────────────────────────────
 // Shared field helpers
@@ -694,6 +695,10 @@ export const createOperationSchema = z.object({
   jobWorkSac: z.string().trim().regex(/^\d{4,8}$/, 'A SAC code is 4 to 8 digits').optional().nullable(),
   /** The expense head this process's job worker bills go to; blank means "Job Work Charges". */
   jobWorkExpenseItemId: z.string().min(1).optional().nullable(),
+  /** The fields recorded at this process (docs/16 R31): washing's recipe, load no., shrinkage. Never the counts. */
+  captureFields: templateSchema
+    .nullish()
+    .transform((v) => (v === null ? [] : v)),
 })
 export const updateOperationSchema = createOperationSchema.partial()
 

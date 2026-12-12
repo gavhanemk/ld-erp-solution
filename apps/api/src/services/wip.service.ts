@@ -192,6 +192,8 @@ export interface EventInput {
   scanned?: boolean
   /** The phone's clock when it was recorded; createdAt is the server's. */
   capturedAt?: Date | null
+  /** The process's own fields, checked and kept with their labels (docs/16 R31; captureFields.ts snapshotOf). */
+  data?: Prisma.InputJsonValue | null
   moves: Move[]
   /** Said instead of the usual "more than there is" when a move cannot be made. */
   shortMessage?: (detail: string) => string
@@ -370,6 +372,7 @@ export async function postEvent(tx: Db, e: EventInput) {
       contractorSource,
       scanned: e.scanned ?? false,
       capturedAt: e.capturedAt ?? null,
+      ...(e.data != null ? { data: e.data } : {}),
       entries: {
         create: parts.map(({ m, sizeId, qty }) => {
           const b = bundleById.get(m.bundleId)!

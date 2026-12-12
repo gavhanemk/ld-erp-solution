@@ -655,13 +655,14 @@ router.post('/orders/:id/steps/:stepId/work', floorOrOwnStep(workStep), async (r
   const out = await prisma.$transaction((tx) => recordWork(tx, req.params.id, req.params.stepId, data, req.user!.id), T)
   if (out.duplicate) return res.json({ success: true, message: 'That was already saved.' })
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'WipEvent', entityId: out.event!.id, after: data })
-  const t = (k: 'done' | 'damaged' | 'rejected' | 'rework' | 'bGrade') => data.lines.reduce((s, l) => s + (l[k] ?? 0), 0)
+  const t = (k: 'done' | 'damaged' | 'rejected' | 'rework' | 'bGrade' | 'short') => data.lines.reduce((s, l) => s + (l[k] ?? 0), 0)
   const parts = [
     t('done') && `${pcs(t('done'))} done`,
     t('rework') && `${pcs(t('rework'))} to rework`,
     t('rejected') && `${pcs(t('rejected'))} rejected`,
     t('damaged') && `${pcs(t('damaged'))} damaged`,
     t('bGrade') && `${pcs(t('bGrade'))} B-grade`,
+    t('short') && `${pcs(t('short'))} short`,
   ].filter(Boolean)
   res.status(201).json({ success: true, message: `Recorded: ${parts.join(', ')}.` })
 })
@@ -672,7 +673,10 @@ router.post('/orders/:id/steps/:stepId/decide', requirePermission(MODULE, 'edit'
   if (out.duplicate) return res.json({ success: true, message: 'That was already saved.' })
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'WipEvent', entityId: out.event!.id, after: data })
   const n = data.lines.reduce((s, l) => s + l.qty, 0)
-  const to = { REWORK: 'sent for rework', B_GRADE: 'set aside as B-grade', SCRAPPED: 'written off', DONE: 'passed as they are', WIP: 'back to be checked again', DAMAGED: 'marked damaged', REJECTED: 'marked rejected' }[data.to]
+  const to =
+    data.from === 'SHORT' && data.to === 'WIP'
+      ? 'found and back in hand'
+      : { REWORK: 'sent for rework', B_GRADE: 'set aside as B-grade', SCRAPPED: 'written off', DONE: 'passed as they are', WIP: 'back to be checked again', DAMAGED: 'marked damaged', REJECTED: 'marked rejected' }[data.to]
   res.status(201).json({ success: true, message: `${pcs(n)} ${n === 1 ? 'piece' : 'pieces'} ${to}.` })
 })
 
