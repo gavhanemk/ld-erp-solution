@@ -55,7 +55,8 @@ export interface Lookups {
   /** Floor contractors, with the processes each one takes. */
   contractors: LookupContractor[]
   /** Outside units a step can go to: every supplier in use, service suppliers first. */
-  jobWorkers: Array<Choice & { code: string; category: string }>
+  /** Suppliers in use; Send out offers the ones ticked Job worker, as Job Work Out does. */
+  jobWorkers: Array<Choice & { code: string; category: string; isJobWorker?: boolean }>
   /** For adding a material the masters do not have yet. */
   itemCategories: Array<Choice & { parentId: string | null; departmentId: string | null }>
   uoms: Array<Choice & { symbol: string }>

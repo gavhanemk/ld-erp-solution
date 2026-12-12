@@ -63,6 +63,7 @@ import {
   restoreSample,
 } from '../services/sampleBin.service'
 import { handoverStanding, handoverWithoutMoney } from '../services/sampleHandover.service'
+import { sampleEWay } from '../services/sampleMaking.service'
 import { routingsFor } from '../services/route.service'
 import { sampleNeeds } from '../services/sampleSourcing.service'
 import { activeSampleStores } from '../lib/sampleStore'
@@ -416,6 +417,14 @@ const COSTS_HIDDEN = 'You need sampling approve or accounts view permission to s
  * store": central stock (never a brand's share) less what is kept aside for
  * requisitions, as the stock writer will count it at the issue.
  */
+// Send out's e-way box: Job Work Out's rule on the job worker and the declared value.
+router.get('/:id/e-way-check', async (req: AuthRequest, res) => {
+  const q = z
+    .object({ jobWorkerId: z.string().trim().min(1).max(100), value: z.coerce.number().min(0).max(1e10).default(0) })
+    .parse(req.query)
+  const data = await prisma.$transaction((tx) => sampleEWay(tx, q.jobWorkerId, q.value))
+  res.json({ success: true, data })
+})
 router.get('/:id/store-stock', async (req: AuthRequest, res) => {
   const { itemId } = z.object({ itemId: z.string().trim().min(1).max(100) }).parse(req.query)
   const data = await prisma.$transaction(async (tx) => {

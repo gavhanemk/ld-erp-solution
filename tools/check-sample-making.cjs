@@ -677,6 +677,70 @@ async function main() {
   await act('MATERIAL', { materialId: doc.rounds[0].materials[0].id, kind: 'USE', qty: 10, reason: 'Made into the sample' })
   await act('CANCEL', 'Step done check complete')
 
+  // ── Send out like Job Work Out: its job workers, dispatch details and e-way bill ──
+  doc = await newRequest('Send out check')
+  await act('LINK_STYLE', { styleId: 'sample-style' })
+  await act('RELEASE', spec)
+  const [cut3, emb3] = stages()
+  await buyAndIssue(doc.rounds[0].materials[0], 10)
+  await stepDone(cut3)
+  // A job worker in another state (Gujarat), and a supplier who is neither a job worker nor the route's unit.
+  const far = await db.supplier.create({
+    data: { code: 'EX-FAR-' + stamp, name: 'Far Embroidery ' + stamp, category: 'SERVICE', stateCode: '24', gstin: '24EXFAR0001A1Z9', isJobWorker: true },
+  })
+  const send3 = (vendorId, cells, extra = {}) => ({ stageId: emb3.id, vendorId, cells, sentBy: 'Test manager', expectedBack: null, ...extra })
+  const whiteM = [{ colour: 'White', sizeId: M, qty: 2 }]
+  const rest = [
+    { colour: 'White', sizeId: L, qty: 1 },
+    { colour: 'Blue', sizeId: M, qty: 1 },
+  ]
+  const farCheck = await call('GET', `/sampling/${doc.id}/e-way-check?jobWorkerId=${far.id}&value=500`)
+  const nearCheck = await call('GET', `/sampling/${doc.id}/e-way-check?jobWorkerId=sample-embroidery-unit&value=400`)
+  check('the e-way box asks Job Work Out’s rule: another state needs one at any value', () => {
+    expect(farCheck, 200)
+    assert.equal(farCheck.body.data.required, true)
+    assert.equal(farCheck.body.data.blocks, true)
+    assert.match(farCheck.body.data.reason, /another state/)
+    expect(nearCheck, 200)
+    assert.equal(nearCheck.body.data.required, false)
+    assert.match(nearCheck.body.data.reason, /^Not needed: within the state, value ₹400/)
+  })
+  const notJobWorker = await act('JOB_SEND', send3('sample-fabric-mill', whiteM), 400)
+  const noEWay = await act('JOB_SEND', send3(far.id, whiteM, { declaredValue: 500 }), 400)
+  const badEWay = await act('JOB_SEND', send3(far.id, whiteM, { declaredValue: 500, eWayBillNo: '12345' }), 400)
+  check('sent like Job Work Out: a job worker or the route’s own unit, and the e-way bill where it is needed', () => {
+    assert.equal(notJobWorker.body.code, 'NOT_JOB_WORKER')
+    assert.match(notJobWorker.body.message, /not marked as a job worker/)
+    assert.equal(noEWay.body.code, 'EWAY_REQUIRED')
+    assert.equal(badEWay.body.code, 'EWAY_NO_BAD')
+  })
+  await act(
+    'JOB_SEND',
+    send3('sample-embroidery-unit', whiteM, {
+      declaredValue: 400,
+      vehicleNo: 'MH12AB1234',
+      transporter: 'Example Transport',
+      lrNumber: 'LR-77',
+      lrDate: today,
+    })
+  )
+  await act('JOB_SEND', send3(far.id, rest, { declaredValue: 500, eWayBillNo: '1234 5678 9012', eWayBillDate: today }))
+  const [nearJob, farJob] = doc.rounds[0].jobWorks.slice(-2)
+  check('a sample challan keeps its dispatch details and the e-way answer, frozen', () => {
+    assert.equal(nearJob.transporter, 'Example Transport')
+    assert.equal(nearJob.lrNumber, 'LR-77')
+    assert.equal(String(nearJob.lrDate).slice(0, 10), today)
+    assert.equal(nearJob.eWayRequired, false)
+    assert.match(nearJob.eWayReason, /^Not needed: within the state/)
+    assert.equal(farJob.eWayBillNo, '123456789012')
+    assert.equal(farJob.eWayRequired, true)
+    assert.match(farJob.eWayReason, /another state/)
+  })
+  for (const j of [nearJob, farJob]) await act('MAKING_UNDO', { kind: 'JOB_SEND', id: j.id, reason: 'Send out check done' })
+  await act('MATERIAL', { materialId: doc.rounds[0].materials[0].id, kind: 'USE', qty: 10, reason: 'Made into the sample' })
+  await act('CANCEL', 'Send out check complete')
+  await db.supplier.update({ where: { id: far.id }, data: { isActive: false } })
+
   await db.operation.update({ where: { id: pressOp.id }, data: { isActive: false } })
   console.log(`\n${passed} making checks passed on local lderp_sampling. Shared database never accessed.`)
 }

@@ -2275,7 +2275,7 @@ export async function sampleLookups(tx: Tx) {
       // allow; service suppliers (embroidery, washing units) are listed first.
       tx.supplier.findMany({
         where: { isActive: true },
-        select: { id: true, code: true, name: true, category: true },
+        select: { id: true, code: true, name: true, category: true, isJobWorker: true },
         orderBy: { name: 'asc' },
       }),
       // For adding a material that is not in the masters yet.

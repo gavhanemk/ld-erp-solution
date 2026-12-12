@@ -356,6 +356,12 @@ export const sampleJobSendSchema = z
     sentOn: day,
     expectedBack: z.string().date('Give the date as a date').nullable().default(null),
     vehicleNo: note(30),
+    // The dispatch details a Job Work Out challan carries.
+    transporter: note(100),
+    lrNumber: note(50),
+    lrDate: z.string().date('Give the date as a date').nullable().default(null),
+    eWayBillNo: note(30),
+    eWayBillDate: z.string().date('Give the date as a date').nullable().default(null),
     declaredValue: money.nullable().default(null),
     notes: note(500),
   })

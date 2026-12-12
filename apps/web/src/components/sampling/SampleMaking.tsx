@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { ChevronDown, Clock3, Factory, Printer, type LucideIcon } from 'lucide-react'
+import { ChevronDown, Clock3, Factory, Layers, Printer, Send, Truck, type LucideIcon } from 'lucide-react'
 import {
   cellKey,
   jobOutstanding,
@@ -9,7 +9,7 @@ import {
   type MakingFigures,
   type MakingStep,
 } from '@ld-erp/shared'
-import { apiErrorMessage, currentUser } from '@/lib/api'
+import { api, apiErrorMessage, currentUser } from '@/lib/api'
 import { cn, formatDate, formatRupees } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -168,8 +168,9 @@ export function SampleMaking({
         const i = round.stages.findIndex((s) => s.id === open.stageId)
         return (
           <JobSendWindow
+            requestId={request.id}
+            forText={`Sample ${request.number} · Round ${round.revision}`}
             stage={round.stages[i]}
-            before={round.stages[i - 1]}
             step={steps[i]}
             lookups={lookups}
             cellName={cellName}
@@ -1161,17 +1162,47 @@ function ReceiveWindow({
   )
 }
 
+type EWay = { required: boolean; blocks: boolean; reason: string }
+/** Whether an e-way bill is needed and why, in Job Work Out's words. */
+function EWayBox({ eWay, asked }: { eWay: EWay | null; asked: boolean }) {
+  if (!asked) return <p className="text-muted-foreground text-sm">Pick the job worker to see whether an e-way bill is needed.</p>
+  if (!eWay) return <p className="text-muted-foreground text-sm">Checking whether an e-way bill is needed…</p>
+  return (
+    <p
+      className={cn(
+        'border-border rounded-lg border px-3 py-2 text-sm',
+        eWay.blocks ? 'text-destructive' : eWay.required ? 'warn-text' : 'text-muted-foreground'
+      )}
+    >
+      {eWay.blocks
+        ? `${eWay.reason}. Send out is stopped without the number.`
+        : eWay.required
+          ? `${eWay.reason}. Add the number before the goods leave.`
+          : eWay.reason}
+    </p>
+  )
+}
+const shown = 'form-input bg-muted/40 block cursor-default'
+
+/**
+ * Send out for job work, laid out as Job Work Out's own window (owner, 12 Dec
+ * 2026): the job worker, the process and what it is for; the pieces with their
+ * value; the dispatch details and the e-way bill, by Job Work Out's rule.
+ */
 function JobSendWindow({
+  requestId,
+  forText,
   stage,
-  before,
   step,
   lookups,
   cellName,
   onClose,
   save,
 }: {
+  requestId: string
+  /** "Sample SMP-2627-0006 · Round 1". */
+  forText: string
   stage: SampleStage
-  before: SampleStage | undefined
   step: MakingStep
   lookups: Lookups
   cellName: (c: MakingCellKey) => string
@@ -1179,95 +1210,211 @@ function JobSendWindow({
   save: (d: unknown) => Promise<void>
 }) {
   const cells = step.cells.filter((c) => c.toSend > 0)
-  const grid = useGrid(Object.fromEntries(cells.map((c) => [cellKey(c), { qty: String(c.toSend) }])))
-  // The route's unit, while it is still in use; otherwise one is picked.
-  const [vendorId, setVendorId] = useState(
-    lookups.jobWorkers.some((v) => v.id === stage.vendorId) ? (stage.vendorId ?? '') : ''
-  )
-  const [by, setBy] = useState(me)
-  const [on, setOn] = useState(today())
+  const grid = useGrid(Object.fromEntries(cells.map((c) => [cellKey(c), { qty: String(c.toSend), value: '' }])))
+  // As Job Work Out sends: to a job worker; the unit the route names stays offered.
+  const units = lookups.jobWorkers.filter((v) => v.isJobWorker || v.id === stage.vendorId)
+  const [vendorId, setVendorId] = useState(units.some((v) => v.id === stage.vendorId) ? (stage.vendorId ?? '') : '')
   const [due, setDue] = useState('')
   const [vehicle, setVehicle] = useState('')
-  const [value, setValue] = useState('')
+  const [transporter, setTransporter] = useState('')
+  const [lrNumber, setLrNumber] = useState('')
+  const [lrDate, setLrDate] = useState('')
+  const [eWayNo, setEWayNo] = useState('')
+  const [eWayDate, setEWayDate] = useState('')
   const [notes, setNotes] = useState('')
   const s = useSave()
-  const rows = cells.map((c) => ({ c, qty: num(grid.values[cellKey(c)]?.qty) }))
+  const rows = cells.map((c) => {
+    const v = grid.values[cellKey(c)] ?? {}
+    return { c, qty: num(v.qty), value: v.value ?? '' }
+  })
+  const lineValue = (r: (typeof rows)[number]) =>
+    r.value === '' ? 0 : Math.round(r.qty * Number(r.value) * 100) / 100
+  const total = Math.round(rows.reduce((t, r) => t + lineValue(r), 0) * 100) / 100
+  const valued = rows.some((r) => r.qty > 0 && r.value !== '')
+  const sending = rows.reduce((t, r) => t + r.qty, 0)
+  // Asked again as the job worker or the value changes.
+  const [eWay, setEWay] = useState<EWay | null>(null)
+  useEffect(() => {
+    setEWay(null)
+    if (!vendorId) return
+    let live = true
+    const t = setTimeout(() => {
+      api
+        .get<{ data: EWay }>(
+          `/sampling/${requestId}/e-way-check?jobWorkerId=${encodeURIComponent(vendorId)}&value=${total}`
+        )
+        .then((res) => live && setEWay(res.data))
+        .catch(() => live && setEWay(null))
+    }, 400)
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
+  }, [requestId, vendorId, total])
+  const cleanNo = eWayNo.replace(/\s+/g, '')
+  const over = rows.find((r) => r.qty > r.c.toSend)
   const submit = () =>
     s.run(
       !vendorId
-        ? 'Pick the outside unit.'
+        ? 'Pick the job worker.'
         : rows.some((r) => !whole(r.qty))
           ? 'Pieces are whole numbers.'
-          : rows.find((r) => r.qty > r.c.toSend)
-            ? `Only ${rows.find((r) => r.qty > r.c.toSend)!.c.toSend} of ${cellName(rows.find((r) => r.qty > r.c.toSend)!.c)} can go out.`
-            : !rows.some((r) => r.qty > 0)
+          : over
+            ? `Only ${over.c.toSend} of ${cellName(over.c)} can go out.`
+            : !sending
               ? 'Say how many pieces go out.'
-              : !by.trim()
-                ? 'Say who is sending them.'
-                : due && due < on
+              : rows.some((r) => r.value !== '' && !(Number(r.value) >= 0))
+                ? 'The value per piece is a sum in rupees.'
+                : due && due < today()
                   ? 'The day it is due back is before it goes out.'
-                  : value !== '' && !(Number(value) >= 0)
-                    ? 'The declared value is a sum in rupees.'
-                    : '',
+                  : cleanNo && !/^\d{12}$/.test(cleanNo)
+                    ? `${cleanNo} is not an e-way bill number: it is 12 digits.`
+                    : eWay?.required && eWay.blocks && !cleanNo
+                      ? `${eWay.reason}. Type the e-way bill number to send it out.`
+                      : '',
       () =>
         save({
           stageId: stage.id,
           vendorId,
           cells: rows.filter((r) => r.qty > 0).map((r) => ({ colour: r.c.colour, sizeId: r.c.sizeId, qty: r.qty })),
-          sentBy: by.trim(),
-          sentOn: on || undefined,
+          sentBy: me() || 'Sampling',
           expectedBack: due || null,
           vehicleNo: vehicle.trim(),
-          declaredValue: value === '' ? null : Math.round(Number(value) * 100) / 100,
+          transporter: transporter.trim(),
+          lrNumber: lrNumber.trim(),
+          lrDate: lrDate || null,
+          eWayBillNo: cleanNo,
+          eWayBillDate: eWayDate || null,
+          declaredValue: valued ? total : null,
           notes: notes.trim(),
         })
     )
   return (
     <MakingWindow
       id="sample-job-send-form"
-      title={`Send out for ${stage.name}`}
-      subtitle={before ? `Done at ${before.name}: ${pieces(step.total.toSend)}` : `${pieces(step.total.toSend)} to go out`}
-      submit="Send on a challan"
+      icon={Send}
+      title="Send out for job work"
+      subtitle={`${stage.name} · ${forText}`}
+      submit="Send out"
+      note={`${pieces(sending)} · ${valued ? formatRupees(total) : 'no commercial value'}`}
       busy={s.busy}
       error={s.error}
       onClose={onClose}
       onSubmit={() => void submit()}
-      width="max-w-4xl"
+      width="max-w-5xl"
+      sections
     >
-      <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
-        <Field label="Outside unit" required>
-          <SmartSelect className="form-input" value={vendorId} autoFocus onChange={(e) => setVendorId(e.target.value)}>
-            <option value="">Pick the unit</option>
-            {lookups.jobWorkers.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.name}
-              </option>
-            ))}
-          </SmartSelect>
-        </Field>
-        <Field label="Sent by" required>
-          <input className="form-input" maxLength={100} value={by} onChange={(e) => setBy(e.target.value)} />
-        </Field>
-        <DateField label="Date sent" value={on} onChange={setOn} />
-        <Field label="Due back">
-          <input className="form-input" type="date" min={on} value={due} onChange={(e) => setDue(e.target.value)} />
-        </Field>
-        <Field label="Vehicle no.">
-          <input className="form-input" maxLength={30} value={vehicle} onChange={(e) => setVehicle(e.target.value)} />
-        </Field>
-        <Field label="Declared value, ₹" hint="Empty: no commercial value.">
-          <StepInput className="form-input" decimals value={value} onValueChange={setValue} />
-        </Field>
-      </div>
-      <CellInputs
-        rows={cells.map((c) => ({ key: cellKey(c), label: cellName(c), hint: `${c.toSend} can go`, max: c.toSend }))}
-        columns={[{ key: 'qty', head: 'Pieces' }]}
-        values={grid.values}
-        onChange={grid.set}
-      />
-      <Field label="Note">
-        <input className="form-input" maxLength={500} value={notes} onChange={(e) => setNotes(e.target.value)} />
-      </Field>
+      <Section icon={Factory} title="Job worker">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2 lg:grid-cols-4">
+          <Field label="Job worker" required>
+            {units.length ? (
+              <SmartSelect className="form-input" value={vendorId} autoFocus onChange={(e) => setVendorId(e.target.value)}>
+                <option value="">Pick the job worker</option>
+                {units.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </SmartSelect>
+            ) : (
+              <p className="warn-text text-sm">
+                No job workers yet: switch on “Job worker” for a supplier in Masters → Suppliers.
+              </p>
+            )}
+          </Field>
+          <Field label="Process">
+            <span className={shown}>{stepFacts(stage, lookups).process || stage.name}</span>
+          </Field>
+          <Field label="For">
+            <span className={shown}>{forText}</span>
+          </Field>
+          <Field label="Due back" hint="As agreed with the job worker.">
+            <input className="form-input" type="date" min={today()} value={due} onChange={(e) => setDue(e.target.value)} />
+          </Field>
+        </div>
+      </Section>
+      <Section icon={Layers} title="Pieces">
+        <div className="overflow-x-auto">
+          <table className="data-table w-full">
+            <thead>
+              <tr>
+                <th>Colour · size</th>
+                <th className="text-right">Can go</th>
+                <th className="text-right">Send now</th>
+                <th className="text-right">Value per piece, ₹</th>
+                <th className="text-right">Value</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={cellKey(r.c)}>
+                  <td className="font-medium">{cellName(r.c)}</td>
+                  <td className="text-right tabular-nums">{r.c.toSend}</td>
+                  <td className="w-32">
+                    <StepInput
+                      className="form-input h-9 text-right"
+                      aria-label={`Send now, ${cellName(r.c)}`}
+                      max={r.c.toSend}
+                      value={grid.values[cellKey(r.c)]?.qty ?? ''}
+                      onValueChange={(v) => grid.set(cellKey(r.c), 'qty', v)}
+                    />
+                  </td>
+                  <td className="w-36 min-w-[6.5rem]">
+                    <StepInput
+                      className="form-input h-9 text-right"
+                      aria-label={`Value per piece, ${cellName(r.c)}`}
+                      decimals
+                      value={r.value}
+                      onValueChange={(v) => grid.set(cellKey(r.c), 'value', v)}
+                    />
+                  </td>
+                  <td className="text-right tabular-nums">{r.value === '' ? '—' : formatRupees(lineValue(r))}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="table-totals">
+                <td>Total</td>
+                <td />
+                <td className="text-right tabular-nums">{sending}</td>
+                <td />
+                <td className="text-right tabular-nums">{valued ? formatRupees(total) : '—'}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <p className="text-muted-foreground mt-2 text-xs">Value left empty: no commercial value.</p>
+      </Section>
+      <Section icon={Truck} title="Dispatch">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2 lg:grid-cols-4">
+          <Field label="Vehicle number">
+            <input className="form-input" maxLength={30} value={vehicle} onChange={(e) => setVehicle(e.target.value)} />
+          </Field>
+          <Field label="Transporter">
+            <input className="form-input" maxLength={100} value={transporter} onChange={(e) => setTransporter(e.target.value)} />
+          </Field>
+          <Field label="LR number">
+            <input className="form-input" maxLength={50} value={lrNumber} onChange={(e) => setLrNumber(e.target.value)} />
+          </Field>
+          <Field label="LR date">
+            <input className="form-input" type="date" max={today()} value={lrDate} onChange={(e) => setLrDate(e.target.value)} />
+          </Field>
+          <div className="md:col-span-2 lg:col-span-4">
+            <EWayBox eWay={eWay} asked={!!vendorId} />
+          </div>
+          <Field label="E-way bill no." hint="12 digits">
+            <input className="form-input" maxLength={30} value={eWayNo} onChange={(e) => setEWayNo(e.target.value)} />
+          </Field>
+          <Field label="E-way bill date">
+            <input className="form-input" type="date" max={today()} value={eWayDate} onChange={(e) => setEWayDate(e.target.value)} />
+          </Field>
+          <div className="md:col-span-2">
+            <Field label="Note">
+              <input className="form-input" maxLength={500} value={notes} onChange={(e) => setNotes(e.target.value)} />
+            </Field>
+          </div>
+        </div>
+      </Section>
     </MakingWindow>
   )
 }

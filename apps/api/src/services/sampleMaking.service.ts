@@ -15,6 +15,7 @@ import type { Prisma } from '@prisma/client'
 import type { z } from 'zod'
 import { AppError } from '../middleware/errorHandler'
 import { nextDocumentNumber } from '../lib/docNumber'
+import { cleanEWayNo, eWayFor } from './jobWork/eway'
 import {
   cellKey,
   gridCells,
@@ -129,6 +130,20 @@ const inputOf = (round: MakingRound): MakingInput => ({
 })
 /** Where the round's pieces stand at each step, as every making action reads them. */
 export const makingSteps = (round: MakingRound) => makingLedger(inputOf(round))
+/**
+ * Whether a sample's pieces going to a job worker need an e-way bill: Job Work
+ * Out's own rule (eWayFor) on the declared value, with the distance of the job
+ * worker's store when they have one. Sample pieces are semi-finished, so the
+ * 50 km exemption for hank, yarn, fabric and garments does not cover them
+ * (owner, 11 Dec 2026: cut panels take the stricter rule until the CA says so).
+ */
+export async function sampleEWay(tx: Tx, jobWorkerId: string, value: number) {
+  const store = await tx.warehouse.findFirst({
+    where: { kind: 'JOB_WORK', jobWorkerId, isActive: true },
+    select: { id: true },
+  })
+  return eWayFor(tx, { jobWorkerId, toWarehouseId: store?.id ?? null, value, itemIds: [] })
+}
 
 /** Today as it is in the mill, and a day as text, for comparing dates. */
 export const dayText = (d: Date) =>
@@ -476,9 +491,16 @@ export async function actOnMaking(tx: Tx, action: MakingAction, ctx: MakingConte
       if (stage.wholeStep) fail(`${stage.name} was recorded whole; nothing more is recorded on it.`)
       const vendor = await tx.supplier.findFirst({
         where: { id: d.vendorId, isActive: true },
-        select: { id: true, name: true },
+        select: { id: true, name: true, isJobWorker: true },
       })
       if (!vendor) fail('Pick an active outside unit.', 'BAD_VENDOR')
+      // As Job Work Out sends: to a job worker, or to the unit the route names.
+      if (!vendor!.isJobWorker && vendor!.id !== stage.vendorId)
+        throw new AppError(
+          `${vendor!.name} is not marked as a job worker. Switch on "Job worker" for them in Masters → Suppliers first.`,
+          400,
+          'NOT_JOB_WORKER'
+        )
       const cells = onGrid(d.cells).filter((c) => c.qty > 0)
       if (!cells.length) fail('Say how many pieces go out.', 'NO_PIECES')
       const step = stepAt(ledger, stage.id)
@@ -499,6 +521,13 @@ export async function actOnMaking(tx: Tx, action: MakingAction, ctx: MakingConte
       const sentOn = dayOf(d.sentOn, round.releasedAt, 'dispatch')
       if (d.expectedBack && d.expectedBack < dayText(sentOn))
         fail('The day it is due back is before it goes out.', 'BAD_DATE')
+      // The e-way bill check (Job Work Out's R12), on the declared value, frozen on the challan.
+      const eWay = await sampleEWay(tx, vendor!.id, d.declaredValue ?? 0)
+      const eWayNo = cleanEWayNo(d.eWayBillNo)
+      if (eWayNo && !/^\d{12}$/.test(eWayNo))
+        throw new AppError(`${eWayNo} is not an e-way bill number: it is 12 digits.`, 400, 'EWAY_NO_BAD')
+      if (eWay.required && eWay.blocks && !eWayNo)
+        throw new AppError(`${eWay.reason}. Type the e-way bill number to send it out.`, 400, 'EWAY_REQUIRED')
       await settle(
         tx,
         round,
@@ -524,6 +553,13 @@ export async function actOnMaking(tx: Tx, action: MakingAction, ctx: MakingConte
           sentOn,
           expectedBack: d.expectedBack ? new Date(`${d.expectedBack}T00:00:00.000Z`) : null,
           vehicleNo: d.vehicleNo || null,
+          transporter: d.transporter || null,
+          lrNumber: d.lrNumber || null,
+          lrDate: d.lrDate ? new Date(`${d.lrDate}T00:00:00.000Z`) : null,
+          eWayBillNo: eWayNo,
+          eWayBillDate: d.eWayBillDate ? new Date(`${d.eWayBillDate}T00:00:00.000Z`) : null,
+          eWayRequired: eWay.required,
+          eWayReason: eWay.reason,
           declaredValue: d.declaredValue,
           notes: d.notes || null,
           createdById: actor.id,
