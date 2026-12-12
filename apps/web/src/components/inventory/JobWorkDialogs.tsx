@@ -462,7 +462,8 @@ export function SendJobWorkDialog({
     if (!jobWorkerId) return
     let cancelled = false
     api
-      .get<{ data: Sending }>(`/inventory/job-work/orders/sending?jobWorkerId=${jobWorkerId}`, { fresh: true })
+      // The order it was opened from (or picked) comes along even when it is not among the newest.
+      .get<{ data: Sending }>(`/inventory/job-work/orders/sending?jobWorkerId=${jobWorkerId}${opened?.id || (orderPick && orderPick !== QUICK) ? `&orderId=${opened?.id ?? orderPick}` : ''}`, { fresh: true })
       .then((res) => {
         if (cancelled) return
         const open = res.data.orders

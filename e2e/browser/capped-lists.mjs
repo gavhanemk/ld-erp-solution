@@ -79,6 +79,24 @@ try {
       check(`B1: saved through the window, the line is still the customer's (${past.moNumber} is past the first 200)`, after?.lines?.[0]?.ownership === 'CUSTOMER_OWNED' && after?.lines?.[0]?.ownerCustomer?.id === past.customerId, after?.lines?.[0])
     }
   }
+
+  // ── B2: Send out from an order's page, when the order is not among the job worker's newest 100 open ones ──
+  console.log('\nB2 — Send out from an order past the job worker\'s newest 100')
+  const newest = new Set(((await call('GET', `/inventory/job-work/orders/sending?jobWorkerId=${worker.id}`)).body?.data?.orders ?? []).map((o) => o.id))
+  const older = (
+    await q(`SELECT id, "orderNumber" FROM job_work_orders WHERE "vendorId" = $1 AND source::text = 'STORE' AND status::text IN ('RELEASED','IN_PROGRESS') ORDER BY "createdAt" ASC LIMIT 300`, [worker.id])
+  ).find((o) => !newest.has(o.id))
+  check('Unit A has an open order past its newest 100', !!older && newest.size === 100, { found: older?.orderNumber, newest: newest.size })
+  if (older) {
+    const viaApi = ((await call('GET', `/inventory/job-work/orders/sending?jobWorkerId=${worker.id}&orderId=${older.id}`)).body?.data?.orders ?? []).some((o) => o.id === older.id)
+    check(`the Send out list brings ${older.orderNumber} along when asked for it`, viaApi)
+    await page.goto(`${WEB}/inventory/job-work/orders/${older.id}`, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: 'Send out' }).first().click({ timeout: 180000 })
+    await page.waitForTimeout(5000)
+    const shown = await page.getByRole('dialog').last().innerText().catch(() => '')
+    check(`B2: Send out opened from ${older.orderNumber} keeps it picked`, shown.includes(older.orderNumber) && !/not open|no longer open|Pick the order/i.test(shown), shown.slice(0, 300))
+    await page.keyboard.press('Escape')
+  }
 } finally {
   for (const t of tidy.reverse()) await t().catch(() => undefined)
   await browser.close()

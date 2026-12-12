@@ -139,7 +139,9 @@ router.get('/rate-preview', requirePermission(MODULE, 'view'), async (req: AuthR
  */
 router.get('/sending', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const jobWorkerId = z.string().min(1, 'Pick the job worker').parse(req.query.jobWorkerId)
-  const [stores, open, held, oldest] = await Promise.all([
+  // The order the window was opened from, or picked: always on the list, even past the newest 100 (§16.5 #4).
+  const wanted = typeof req.query.orderId === 'string' && req.query.orderId ? req.query.orderId : null
+  const [stores, newest, held, oldest] = await Promise.all([
     prisma.warehouse.findMany({ where: { jobWorkerId, kind: 'JOB_WORK', isActive: true }, orderBy: { code: 'asc' }, select: { id: true, name: true, distanceKm: true } }),
     prisma.jobWorkOrder.findMany({ where: { vendorId: jobWorkerId, source: 'STORE', status: { in: ['RELEASED', 'IN_PROGRESS'] } }, include: orderInclude, orderBy: { createdAt: 'desc' }, take: 100 }),
     prisma.$queryRaw<Array<{ unit: string | null; qty: number }>>`
@@ -153,6 +155,11 @@ router.get('/sending', requirePermission(MODULE, 'view'), async (req: AuthReques
       HAVING SUM(s."inQty" - s."outQty") > 0.0005`,
     prisma.jobWorkChallan.findFirst({ where: { jobWorkerId, status: { in: ['SENT', 'PARTLY_BACK'] } }, orderBy: { challanDate: 'asc' }, select: { challanDate: true } }),
   ])
+  const extra =
+    wanted && !newest.some((o) => o.id === wanted)
+      ? await prisma.jobWorkOrder.findFirst({ where: { id: wanted, vendorId: jobWorkerId, source: 'STORE', status: { in: ['RELEASED', 'IN_PROGRESS'] } }, include: orderInclude })
+      : null
+  const open = extra ? [...newest, extra] : newest
   const sent = await sentByLine(prisma, open.map((o) => o.id))
   const money = seesMoney(req)
   res.json({
