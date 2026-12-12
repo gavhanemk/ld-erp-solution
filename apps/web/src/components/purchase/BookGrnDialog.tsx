@@ -544,7 +544,6 @@ export function BookGrnDialog({
     if (!delivery.challanDate) out.push('Pick the challan date')
     if (challanTaken) out.push(challanTaken)
     if (closingRest.length && !closeRestReason.trim()) out.push('Write the reason for closing the balance')
-    if (!editing && attachmentCount === 0) out.push('Attach the challan or delivery paperwork')
     if (editing && editReason.trim().length < 5) out.push('Say why this receipt is being corrected')
     return out
   }, [supplierId, ticked, orders, entries, allStores, delivery, challanTaken, closingRest.length, closeRestReason, attachmentCount, editing, editReason, qtyRules])

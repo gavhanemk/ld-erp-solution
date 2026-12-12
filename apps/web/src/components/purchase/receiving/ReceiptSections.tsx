@@ -856,8 +856,8 @@ export function ShortLinesSection({
 }
 
 /**
- * Note and attachments, side by side under the lines. A new receipt needs at
- * least one file, the challan or delivery paperwork (owner, 11 Dec 2026).
+ * Note and attachments, side by side under the lines. Both optional (owner,
+ * 12 Dec 2026 — a file is no longer needed to save a receipt).
  */
 export function NoteAndAttachments({
   notes,
@@ -891,9 +891,9 @@ export function NoteAndAttachments({
         <div className="mb-1.5 flex items-center gap-2">
           <Paperclip size={14} className="text-muted-foreground" />
           <span className="form-label mb-0">
-            Attachments{editing ? '' : '*'}{' '}
+            Attachments{' '}
             <span className="text-muted-foreground font-normal normal-case">
-              — {attachmentCount ? `${attachmentCount} file${attachmentCount === 1 ? '' : 's'}` : editing ? 'optional' : 'required: the challan or delivery paperwork'}
+              — {attachmentCount ? `${attachmentCount} file${attachmentCount === 1 ? '' : 's'}` : 'optional'}
             </span>
           </span>
         </div>

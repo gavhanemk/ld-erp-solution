@@ -770,15 +770,7 @@ export function ReceiveGoodsDialog({
       )
     }
 
-    /*
-     * A new receipt keeps its paperwork (owner, 11 Dec 2026): at least one file,
-     * the challan or delivery paperwork. Said and scrolled to, never a Save that
-     * does nothing. A correction does not ask again.
-     */
-    if (!editing && !((attachmentsRef.current?.fileCount ?? attachmentCount) > 0)) {
-      document.querySelector('[data-attachments]')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-      return setError('Attach the challan or delivery paperwork: at least one file is needed to save a receipt.')
-    }
+    // Attachments are optional (owner, 12 Dec 2026 — the 11 Dec rule asking for one file is dropped).
 
     if (editing && !editReason.trim()) {
       return setError('Say why this receipt is being corrected — one line is enough.')
