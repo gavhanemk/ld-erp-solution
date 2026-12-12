@@ -69,6 +69,10 @@ import { activeSampleStores } from '../lib/sampleStore'
 import { assertPoolsHold, lockRequests, requestsOfGrnLines } from '../services/samplePool.service'
 import { samplingEnabled } from '../lib/pilot'
 import { lockRow } from '../lib/lockRow'
+import { createOnce, requestIdOf } from '../lib/onceFor'
+import { GRN_ORDER_SELECT, ordersOfReceipt, poNumbersText } from '../lib/grnOrders'
+import { assertChallanFree, findChallanBooking, loadReceiptOrders, syncReceiptOrders } from '../services/grnOrders.service'
+import { lotsForReceipt } from '../services/grnLots.service'
 import { rateFor, sectionTermsOn, tdsOn } from '../services/tds.service'
 import { withHsnRates } from '../lib/hsn'
 import { qcSummaryOf, refuseIfInspected } from '../services/grnQc.service'
@@ -2894,6 +2898,8 @@ const grnInclude = {
       supplier: { select: { id: true, name: true, code: true } },
     },
   },
+  // The receipt's own supplier: the same for one PO or several (Book GRN, 11 Dec 2026).
+  supplier: { select: { id: true, name: true, code: true } },
   createdBy: { select: { id: true, name: true } },
   // A count, not the rows — the list only needs to say whether a receipt has
   // paperwork attached, and the dialog that shows the files fetches them
@@ -2914,6 +2920,8 @@ const grnInclude = {
       warehouse: { select: { id: true, name: true } },
       // The pack the order was placed in (a box of 20 pcs), for showing it.
       uom: { select: { id: true, symbol: true } },
+      // The PO each line came on: a Book GRN receipt holds several.
+      poLine: { select: { id: true, po: { select: GRN_ORDER_SELECT } } },
       // What has already been claimed against each receipt line, so the list
       // can say which receipts are still waiting on a supplier's bill. A
       // cancelled bill claims nothing, so it is filtered out of the sum rather
@@ -3775,18 +3783,41 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
  * up: a receipt saved in between takes them, and saving then gives the next.
  */
 router.get('/grn/next-numbers', requirePermission(MODULE, 'view'), async (req, res) => {
-  const poId = typeof req.query.poId === 'string' ? req.query.poId : ''
+  // One PO (Receive goods) or the POs ticked in Book GRN: ?poIds=a,b (owner, 11 Dec 2026).
+  const ids = (typeof req.query.poIds === 'string' ? req.query.poIds.split(',') : typeof req.query.poId === 'string' ? [req.query.poId] : []).filter(Boolean)
   const date = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? new Date(`${req.query.date}T12:00:00`) : new Date()
-  const po = await prisma.purchaseOrder.findUnique({ where: { id: poId }, select: { poNumber: true, deletedAt: true } })
-  if (!po || po.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
+  const pos = (await prisma.purchaseOrder.findMany({ where: { id: { in: ids }, deletedAt: null }, select: { id: true, poNumber: true } })).sort((a, b) =>
+    a.poNumber.localeCompare(b.poNumber, 'en', { numeric: true }),
+  )
+  if (!ids.length || pos.length !== new Set(ids).size) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
   const data = await prisma.$transaction(async (tx) => {
     const grnNumber = await peekDocumentNumber(tx, 'GRN', date)
     // No GRN numbering set up for that year yet: nothing to show (saving sets it up).
     if (!grnNumber) return null
-    const receiptLot = await peekReceiptLot(tx, { poNumber: po.poNumber, grnNumber, date })
-    return { grnNumber, receiptLot }
+    // The lot each PO's goods will get: the next numbers of the company-wide lot count, in PO order.
+    const first = await peekReceiptLot(tx, { poNumber: pos[0].poNumber, grnNumber, date })
+    const next = Number(first.match(/-L(\d+)-/)?.[1] ?? 0)
+    const lots = pos.map((po, i) => ({
+      poId: po.id,
+      poNumber: po.poNumber,
+      receiptLot: i === 0 ? first : first.replace(/^P\d+/, `P${String(Number(po.poNumber.match(/(\d+)\D*$/)?.[1] ?? 0)).padStart(3, '0')}`).replace(/-L\d+-/, `-L${String(next + i).padStart(3, '0')}-`),
+    }))
+    return { grnNumber, receiptLot: lots[0].receiptLot, lots }
   })
   res.json({ success: true, data })
+})
+
+/**
+ * Whether this supplier's challan is already on a live receipt — for Receive
+ * goods and Book GRN to say so before Preview (owner, 11 Dec 2026: one challan
+ * = one GRN). The save checks again; this only says it early.
+ */
+router.get('/grn/challan-check', requirePermission(MODULE, 'view'), async (req, res) => {
+  const supplierId = typeof req.query.supplierId === 'string' ? req.query.supplierId : ''
+  const challanNo = typeof req.query.challanNo === 'string' ? req.query.challanNo : ''
+  const exceptGrnId = typeof req.query.exceptGrnId === 'string' ? req.query.exceptGrnId : null
+  const booked = supplierId && challanNo.trim() ? await findChallanBooking(prisma, { supplierId, challanNo, exceptGrnId }) : null
+  res.json({ success: true, data: booked ? { grnNumber: booked.grnNumber, grnDate: booked.grnDate, challanNo: booked.challanNo } : null })
 })
 
 /**
@@ -3963,207 +3994,202 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
   if (data.closeRest?.length) assertMayCloseShort(req)
   let closedRest = 0
 
-  const grn = await prisma.$transaction(async (tx) => {
-    const po = await tx.purchaseOrder.findUnique({
-      where: { id: data.poId },
-      include: {
-        lines: { include: { item: { select: { name: true, ...ITEM_SHADE } } } },
-        deliveryWarehouse: { select: { id: true, name: true, address: true } },
-      },
-    })
-    if (!po || po.deletedAt)
-      throw new AppError('That purchase order does not exist', 404, 'NOT_FOUND')
-
-    if (po.isService) {
-      throw new AppError(
-        `${po.poNumber} is a service order. A service is not received at the gate — bill it from Expenses.`,
-        400,
-        'PO_IS_SERVICE'
-      )
-    }
-    if (po.status === 'DRAFT') {
-      throw new AppError(
-        `${po.poNumber} has not been sent to the supplier yet. Send it first, then receive against it.`,
-        400,
-        'PO_NOT_SENT'
-      )
-    }
-    if (po.status === 'CANCELLED') {
-      throw new AppError(
-        `${po.poNumber} was cancelled, so nothing can be received against it.`,
-        400,
-        'PO_CANCELLED'
-      )
-    }
-    if (po.status === 'COMPLETED') {
-      throw new AppError(
-        `${po.poNumber} is complete — everything on it has either been received or closed short. Reopen a line first if more is expected.`,
-        400,
-        'PO_DONE'
-      )
-    }
-
-    const poLines = new Map(po.lines.map((l) => [l.id, l]))
-    const packRule = await packDefaults(po.lines.map((l) => l.itemId))
-
-    const { prepared } = prepareGrnLines(poLines, data.lines, undefined, (id) => packRule.get(id)?.tracked !== false)
-
-    await assertWarehousesUsable(tx, [...new Set(prepared.map((p) => p.warehouseId))])
-    await assertGrnSampleStores(tx, prepared)
-    // Multi-brand phase 5: the share each line's goods go into — the PO's brand,
-    // else its indent's MO brand, else its style's; anything else is central.
-    const shareOf = await grnShares(tx, prepared.map((p) => ({ poLineId: p.poLine.id, warehouseId: p.warehouseId })))
-
-    const grnNumber = await nextDocumentNumber(tx, 'GRN', when)
-
-    // One lot for the receipt, and under it one for each material on it,
-    // numbered here and never typed (lib/lotNumber): P001-G004-L004-26-27,
-    // its buttons P001-G004-L004-01-26-27. Whatever was sent is ignored.
-    const receiptLot = await nextReceiptLot(tx, { poNumber: po.poNumber, grnNumber, date: when })
-    const { lots, lastSeq: lotSeq } = materialLots(
-      prepared.map((p) => ({ itemId: p.poLine.itemId, accepted: p.accepted })),
-      receiptLot,
-      0
-    )
-    prepared.forEach((p, i) => (p.batchNumber = lots[i]))
-
-    // The vehicle it came on, kept for this supplier and offered next time (owner, 10 Dec 2026).
-    await rememberVehicle(tx, po.supplierId, data.vehicleNo, req.user?.id ?? null)
-
-    /*
-     * The address this delivery's own paperwork is checked against.
-     *
-     * The order's own address by default — that is where it was ordered
-     * from and is right most of the time. Only recomputed when this receipt
-     * names a different one of the supplier's addresses, the same helper and
-     * the same validation the order itself uses: an id that does not belong
-     * to this supplier is refused rather than silently printing somebody
-     * else's premises on the receipt.
-     */
-    const supplierAddress = data.supplierAddressId
-      ? await supplierBillingAddress(tx, po.supplierId, data.supplierAddressId)
-      : (po.supplierAddress ?? null)
-
-    const shippingAddress = data.shippingWarehouseId
-      ? await shippingAddressFor(tx, data.shippingWarehouseId)
-      : (po.deliveryWarehouse?.address ?? null)
-
-    const created = await tx.gRN.create({
-      data: {
-        grnNumber,
-        lotNo: receiptLot,
-        lotSeq,
-        poId: po.id,
-        grnDate: when,
-        vehicleNo: data.vehicleNo ?? null,
-        supplierAddress,
-        shippingAddress,
-        // The goods are on the rack the moment this saves. Any other status
-        // would be a receipt claiming stock the ledger does not have.
-        status: 'ACCEPTED',
-        notes: data.notes ?? null,
-        // Nothing forces this any more. It is kept because a store keeper who
-        // wants to note why a delivery ran over should have somewhere to put
-        // it — not because anybody is stopped until they do.
-        overReceiptReason: data.overReceiptReason?.trim() || null,
-
-        // The delivery's own paperwork, exactly as it was handed over.
-        gateEntryNo: data.gateEntryNo ?? null,
-        gateEntryDate: data.gateEntryDate ?? null,
-        challanNo: data.challanNo ?? null,
-        challanDate: data.challanDate ?? null,
-        supplierBillNo: data.supplierBillNo ?? null,
-        supplierInvoiceNo: data.supplierInvoiceNo ?? null,
-        supplierInvoiceDate: data.supplierInvoiceDate ?? null,
-        packageCount: data.packageCount ?? null,
-        driverName: data.driverName ?? null,
-        formNo: data.formNo ?? null,
-        clientName: data.clientName ?? null,
-        orderedBy: data.orderedBy ?? null,
-        referenceNo: data.referenceNo ?? null,
-
-        // Prints as "Prepared By" on the note. Taken from the session rather
-        // than typed, because a signature line somebody can fill in with
-        // anybody's name is not a signature line.
-        createdById: req.user?.id ?? null,
-        lines: {
-          create: prepared.map((p) => ({
-            poLineId: p.poLine.id,
-            itemId: p.poLine.itemId,
-            warehouseId: p.warehouseId,
-            brandId: shareOf(p.poLine.id, p.warehouseId),
-            orderedQty: p.orderedQty,
-            receivedQty: p.received,
-            rejectedQty: p.rejected,
-            acceptedQty: p.accepted,
-            batchNumber: p.batchNumber,
-            packType: p.packType,
-            packUnit: p.packUnit,
-            packQtys: p.packQtys,
-            packNotes: p.packNotes,
-            overReceiptReason: p.overReason,
-            uomId: p.uomId,
-            uomFactor: p.uomFactor,
-            unitRate: p.unitRate,
-            amount: p.value,
-          })),
-        },
-      },
-    })
-
-    // Each material's lot record and its numbered rolls (services/purchaseRolls).
-    await saveGrnRolls(tx, created, await rollsOfLines(tx, created.id, prepared.map((p) => ({ p, old: null }))), req.user?.id ?? null)
-
-    // Only what was accepted becomes stock. Rejected goods never reach the
-    // ledger — they are standing at the gate waiting to go back, and booking
-    // them in would put stock on the books that nobody can find.
-    for (const p of prepared) {
-      if (p.accepted <= 0) continue
-
-      await recordMovement(tx, {
-        brandId: shareOf(p.poLine.id, p.warehouseId),
-        itemId: p.poLine.itemId,
-        warehouseId: p.warehouseId,
-        transactionType: 'PURCHASE',
-        direction: 'IN',
-        qty: p.accepted,
-        unitRate: p.stockRate,
-        batchNumber: p.batchNumber,
-        referenceType: 'GRN',
-        referenceId: created.id,
-        transactionDate: when,
-        notes: `${grnNumber} against ${po.poNumber}`,
+  /*
+   * One receipt for one PO (Receive goods) or for the POs ticked in Book GRN
+   * (owner, 11 Dec 2026): every line keeps the PO line it receives, so each
+   * PO's received and pending stay its own. Saved once per window: a double
+   * press or a retry with the same requestId gets the first receipt back.
+   */
+  const { doc: grn, repeat } = await createOnce({
+    requestId: requestIdOf(req.body),
+    kind: 'GRN',
+    userId: req.user?.id ?? null,
+    load: (id) => prisma.gRN.findUniqueOrThrow({ where: { id }, include: grnInclude }),
+    make: async (tx) => {
+      // Locked, loaded and checked together: same supplier, goods orders still open,
+      // one GST type, every ticked PO bringing something (services/grnOrders).
+      const { orders, poLines, supplierId, singlePoId } = await loadReceiptOrders(tx, {
+        poId: data.poId,
+        poIds: data.poIds,
+        lines: data.lines,
       })
-    }
+      const first = orders[0]
+      // One delivery challan = one GRN (owner, 11 Dec 2026).
+      await assertChallanFree(tx, { supplierId, challanNo: data.challanNo })
 
-    await syncOrderFromReceipts(tx, po.id)
+      const packRule = await packDefaults([...poLines.values()].map((l) => l.itemId))
 
-    // "Close the rest": what is still due on those lines is not coming. A
-    // line with nothing left (or not on this order) is skipped; cancelling
-    // this receipt reopens what it closed.
-    if (data.closeRest?.length) {
-      const toClose = await tx.purchaseOrderLine.findMany({
-        where: { id: { in: data.closeRest }, poId: po.id, shortClosed: false, pendingQty: { gt: 0 } },
-        select: { id: true },
+      const { prepared } = prepareGrnLines(poLines, data.lines, undefined, (id) => packRule.get(id)?.tracked !== false)
+
+      await assertWarehousesUsable(tx, [...new Set(prepared.map((p) => p.warehouseId))])
+      await assertGrnSampleStores(tx, prepared)
+      // Multi-brand phase 5: the share each line's goods go into — the PO's brand,
+      // else its indent's MO brand, else its style's; anything else is central.
+      const shareOf = await grnShares(tx, prepared.map((p) => ({ poLineId: p.poLine.id, warehouseId: p.warehouseId })))
+
+      const grnNumber = await nextDocumentNumber(tx, 'GRN', when)
+
+      // One receipt lot per PO on the receipt, and under it one for each material,
+      // numbered here and never typed (services/grnLots): P001-G004-L004-26-27, its
+      // buttons P001-G004-L004-01-26-27. Whatever was sent is ignored.
+      const poNumberOf = new Map(orders.map((o) => [o.id, o.poNumber]))
+      const { lots, poLots } = await lotsForReceipt(tx, {
+        grn: { grnNumber, grnDate: when },
+        rows: prepared.map((p) => ({ itemId: p.poLine.itemId, poId: poLines.get(p.poLine.id)!.poId, poNumber: poNumberOf.get(poLines.get(p.poLine.id)!.poId)!, accepted: p.accepted })),
       })
-      if (toClose.length) {
-        await tx.purchaseOrderLine.updateMany({
-          where: { id: { in: toClose.map((l) => l.id) } },
-          data: {
-            shortClosed: true,
-            shortCloseReason: data.closeRestReason!.trim(),
-            shortClosedAt: new Date(),
-            shortClosedById: req.user!.id,
-            shortCloseGrnId: created.id,
+      prepared.forEach((p, i) => (p.batchNumber = lots[i]))
+      // A single-PO receipt keeps its one lot on the receipt as well, as it always has.
+      const ownLot = singlePoId ? poLots.find((l) => l.poId === singlePoId) : undefined
+
+      // The vehicle it came on, kept for this supplier and offered next time (owner, 10 Dec 2026).
+      await rememberVehicle(tx, supplierId, data.vehicleNo, req.user?.id ?? null)
+
+      /*
+       * The address this delivery's own paperwork is checked against.
+       *
+       * The order's own address by default when there is one order — that is
+       * where it was ordered from and is right most of the time; against several,
+       * the supplier's billing address. Only recomputed when this receipt names a
+       * different one of the supplier's addresses, the same helper and the same
+       * validation the order itself uses: an id that does not belong to this
+       * supplier is refused rather than silently printing somebody else's premises.
+       */
+      const supplierAddress = data.supplierAddressId
+        ? await supplierBillingAddress(tx, supplierId, data.supplierAddressId)
+        : singlePoId
+          ? (first.supplierAddress ?? null)
+          : await supplierBillingAddress(tx, supplierId)
+
+      const shippingAddress = data.shippingWarehouseId
+        ? await shippingAddressFor(tx, data.shippingWarehouseId)
+        : (first.deliveryWarehouse?.address ?? null)
+
+      const created = await tx.gRN.create({
+        data: {
+          grnNumber,
+          lotNo: ownLot?.lotNo ?? null,
+          lotSeq: ownLot?.lotSeq ?? 0,
+          poId: singlePoId,
+          supplierId,
+          poLots: { create: poLots.map((l) => ({ poId: l.poId, lotNo: l.lotNo, lotSeq: l.lotSeq })) },
+          grnDate: when,
+          vehicleNo: data.vehicleNo ?? null,
+          supplierAddress,
+          shippingAddress,
+          // The goods are on the rack the moment this saves. Any other status
+          // would be a receipt claiming stock the ledger does not have.
+          status: 'ACCEPTED',
+          notes: data.notes ?? null,
+          // Nothing forces this any more. It is kept because a store keeper who
+          // wants to note why a delivery ran over should have somewhere to put
+          // it — not because anybody is stopped until they do.
+          overReceiptReason: data.overReceiptReason?.trim() || null,
+
+          // The delivery's own paperwork, exactly as it was handed over.
+          gateEntryNo: data.gateEntryNo ?? null,
+          gateEntryDate: data.gateEntryDate ?? null,
+          challanNo: data.challanNo ?? null,
+          challanDate: data.challanDate ?? null,
+          supplierBillNo: data.supplierBillNo ?? null,
+          supplierInvoiceNo: data.supplierInvoiceNo ?? null,
+          supplierInvoiceDate: data.supplierInvoiceDate ?? null,
+          packageCount: data.packageCount ?? null,
+          driverName: data.driverName ?? null,
+          formNo: data.formNo ?? null,
+          clientName: data.clientName ?? null,
+          orderedBy: data.orderedBy ?? null,
+          referenceNo: data.referenceNo ?? null,
+
+          // Prints as "Prepared By" on the note. Taken from the session rather
+          // than typed, because a signature line somebody can fill in with
+          // anybody's name is not a signature line.
+          createdById: req.user?.id ?? null,
+          lines: {
+            create: prepared.map((p) => ({
+              poLineId: p.poLine.id,
+              itemId: p.poLine.itemId,
+              warehouseId: p.warehouseId,
+              brandId: shareOf(p.poLine.id, p.warehouseId),
+              orderedQty: p.orderedQty,
+              receivedQty: p.received,
+              rejectedQty: p.rejected,
+              acceptedQty: p.accepted,
+              batchNumber: p.batchNumber,
+              packType: p.packType,
+              packUnit: p.packUnit,
+              packQtys: p.packQtys,
+              packNotes: p.packNotes,
+              overReceiptReason: p.overReason,
+              uomId: p.uomId,
+              uomFactor: p.uomFactor,
+              unitRate: p.unitRate,
+              amount: p.value,
+            })),
           },
-        })
-        closedRest = toClose.length
-        await syncOrderFromReceipts(tx, po.id)
-      }
-    }
+        },
+      })
 
-    return tx.gRN.findUniqueOrThrow({ where: { id: created.id }, include: grnInclude })
+      // Each material's lot record and its numbered rolls (services/purchaseRolls).
+      await saveGrnRolls(tx, created, await rollsOfLines(tx, created.id, prepared.map((p) => ({ p, old: null }))), req.user?.id ?? null)
+
+      // Only what was accepted becomes stock. Rejected goods never reach the
+      // ledger — they are standing at the gate waiting to go back, and booking
+      // them in would put stock on the books that nobody can find.
+      for (const p of prepared) {
+        if (p.accepted <= 0) continue
+
+        await recordMovement(tx, {
+          brandId: shareOf(p.poLine.id, p.warehouseId),
+          itemId: p.poLine.itemId,
+          warehouseId: p.warehouseId,
+          transactionType: 'PURCHASE',
+          direction: 'IN',
+          qty: p.accepted,
+          unitRate: p.stockRate,
+          batchNumber: p.batchNumber,
+          referenceType: 'GRN',
+          referenceId: created.id,
+          transactionDate: when,
+          notes: `${grnNumber} against ${poNumbersText(orders)}`,
+        })
+      }
+
+      // Every PO on the receipt, each from its own lines.
+      await syncReceiptOrders(tx, orders.map((o) => o.id))
+
+      // "Close the rest": what is still due on those lines is not coming. A
+      // line with nothing left (or on none of this receipt's POs) is skipped;
+      // cancelling this receipt reopens what it closed.
+      if (data.closeRest?.length) {
+        const toClose = await tx.purchaseOrderLine.findMany({
+          where: { id: { in: data.closeRest }, poId: { in: orders.map((o) => o.id) }, shortClosed: false, pendingQty: { gt: 0 } },
+          select: { id: true },
+        })
+        if (toClose.length) {
+          await tx.purchaseOrderLine.updateMany({
+            where: { id: { in: toClose.map((l) => l.id) } },
+            data: {
+              shortClosed: true,
+              shortCloseReason: data.closeRestReason!.trim(),
+              shortClosedAt: new Date(),
+              shortClosedById: req.user!.id,
+              shortCloseGrnId: created.id,
+            },
+          })
+          closedRest = toClose.length
+          await syncReceiptOrders(tx, orders.map((o) => o.id))
+        }
+      }
+
+      return tx.gRN.findUniqueOrThrow({ where: { id: created.id }, include: grnInclude })
+    },
   })
+
+  // A repeat of a request already saved: the first receipt, nothing done twice.
+  if (repeat) {
+    res.status(201).json({ success: true, message: `${grn.grnNumber} was already saved.`, data: { ...grn, orders: ordersOfReceipt(grn) }, made: { count: 0 } })
+    return
+  }
 
   await writeAuditLog(req, {
     module: MODULE,
@@ -4187,7 +4213,7 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
         : `${grn.grnNumber} saved and the stock is in.`) +
       (closedRest ? ` The rest of ${closedRest === 1 ? 'one line is' : `${closedRest} lines are`} closed — not coming.` : '') +
       stickersNote(made.count),
-    data: grn,
+    data: { ...grn, orders: ordersOfReceipt(grn) },
     made,
   })
 })

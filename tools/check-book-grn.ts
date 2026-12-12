@@ -92,6 +92,230 @@ async function schemaSection() {
   } catch (e) { check('every GRN with a lotNo has a grn_po_lots row with that lotNo and its poId and lotSeq', false, String(e).slice(0, 200)) }
 }
 
+// ── shared test data ─────────────────────────────────────────────────────────
+
+const okay = (r: Res) => r.status >= 200 && r.status < 300
+const stamp = Date.now().toString().slice(-6)
+const today = new Date().toISOString().slice(0, 10)
+const pad3 = (s: string) => String(Number(String(s).match(/(\d+)\D*$/)?.[1] ?? 0)).padStart(3, '0')
+let ctx: { s1: string; s2: string; storeId: string; mtr: string; nos: string; fabricId: string; expensesId: string }
+let itemNo = 0
+let challanNo = 0
+/** A challan number no other receipt in this run uses (one challan = one GRN, owner 11 Dec 2026). */
+const nextChallan = () => `ZZBG-${stamp}-${++challanNo}`
+
+async function setup() {
+  const units = (await call('GET', '/masters/uoms?limit=100')).body.data as Array<{ id: string; symbol: string }>
+  const unit = (s: RegExp) => units.find((x) => s.test(x.symbol))?.id ?? ''
+  const cats = (await call('GET', '/masters/item-categories?limit=300')).body.data as Array<{ id: string; name: string; parentId: string | null; itemGroup?: string; isActive?: boolean }>
+  const fabric = cats.find((c) => c.parentId && c.isActive !== false && (c.itemGroup ?? 'RAW_MATERIALS') === 'RAW_MATERIALS' && /fabric/i.test(c.name))
+  const expenses = cats.find((c) => !c.parentId && /expense/i.test(c.name))
+  if (!fabric || !expenses) throw new Error('The test copy needs a Fabric category and an Expenses category.')
+  const store = ((await call('GET', '/masters/warehouses?limit=50')).body.data as Array<{ id: string; name: string }>).find((w) => w.name === 'Store')!
+  const suppliers = (await call('GET', '/masters/suppliers?limit=5')).body.data as Array<{ id: string }>
+  if (suppliers.length < 2) throw new Error('The test copy needs two suppliers.')
+  ctx = { s1: suppliers[0].id, s2: suppliers[1].id, storeId: store.id, mtr: unit(/^mtr$/), nos: unit(/^(nos|no|pcs)$/i), fabricId: fabric.id, expensesId: expenses.id }
+}
+
+async function makeItem(label = 'Book GRN') {
+  itemNo++
+  const made = await call('POST', '/masters/items', { name: `ZZTEST ${label} ${stamp}-${itemNo}`, type: 'RAW_MATERIAL', categoryId: ctx.fabricId, uomId: ctx.mtr })
+  if (!okay(made)) throw new Error(`item: ${JSON.stringify(made.body)}`)
+  return made.body.data.id as string
+}
+
+type Order = { id: string; poNumber: string; lineIds: string[]; itemIds: string[] }
+/** A sent goods PO of `supplierId`, one line per qty (each its own new item unless `items` says which). */
+async function makeOrder(qtys: number[], opts: { supplierId?: string; items?: Array<string | undefined> } = {}): Promise<Order> {
+  const itemIds: string[] = []
+  for (let i = 0; i < qtys.length; i++) itemIds.push(opts.items?.[i] ?? (await makeItem()))
+  const po = await call('POST', '/purchase/orders', {
+    supplierId: opts.supplierId ?? ctx.s1,
+    deliveryWarehouseId: ctx.storeId,
+    lines: qtys.map((q, i) => ({ itemId: itemIds[i], qty: q, unitRate: 100, gstRate: 5 })),
+  })
+  if (!okay(po)) throw new Error(`order: ${JSON.stringify(po.body)}`)
+  const sent = await call('PATCH', `/purchase/orders/${po.body.data.id}/send`)
+  if (!okay(sent)) throw new Error(`send: ${JSON.stringify(sent.body)}`)
+  return { id: po.body.data.id, poNumber: po.body.data.poNumber, lineIds: (po.body.data.lines as Array<{ id: string }>).map((l) => l.id), itemIds }
+}
+
+type Line = { poLineId: string; qty: number }
+const wire = (lines: Line[]) => lines.map((l) => ({ poLineId: l.poLineId, warehouseId: ctx.storeId, receivedQty: l.qty }))
+/** Book GRN: one receipt against the ticked POs. */
+const bookGrn = (poIds: string[], lines: Line[], extra: Record<string, unknown> = {}) =>
+  call('POST', '/purchase/grn', { poIds, challanNo: nextChallan(), challanDate: today, lines: wire(lines), ...extra })
+/** Receive goods, as today: one PO. */
+const receive = (poId: string, lines: Line[], extra: Record<string, unknown> = {}) =>
+  call('POST', '/purchase/grn', { poId, challanNo: nextChallan(), challanDate: today, lines: wire(lines), ...extra })
+const orderNow = async (id: string) => (await call('GET', `/purchase/orders/${id}`)).body.data as { status: string; lines: Array<{ id: string; receivedQty: unknown; pendingQty: unknown; shortClosed?: boolean }> }
+const lineOf = (o: { lines: Array<{ id: string; receivedQty: unknown; pendingQty: unknown }> }, id: string) => {
+  const l = o.lines.find((x) => x.id === id)
+  return { rec: Number(l?.receivedQty ?? NaN), pend: Number(l?.pendingQty ?? NaN) }
+}
+
+// ── create: one receipt against several POs (Task 2) ─────────────────────────
+
+async function createSection() {
+  console.log('\n── create')
+  const A = await makeOrder([100, 50])
+  const B = await makeOrder([40])
+  const made = await bookGrn([A.id, B.id], [{ poLineId: A.lineIds[0], qty: 60 }, { poLineId: A.lineIds[1], qty: 50 }, { poLineId: B.lineIds[0], qty: 40 }])
+  const g = made.body?.data
+  const orders = (g?.orders ?? []).map((o: { poNumber: string }) => o.poNumber)
+  check('two POs on one receipt: saved once, poId empty, supplier its own, orders [A, B]',
+    made.status === 201 && g?.poId === null && g?.supplierId === ctx.s1 && JSON.stringify(orders) === JSON.stringify([A.poNumber, B.poNumber].sort((x, y) => x.localeCompare(y, 'en', { numeric: true }))),
+    { status: made.status, poId: g?.poId, supplierId: g?.supplierId, orders, body: made.status >= 300 ? made.body : undefined })
+  const a = await orderNow(A.id), b = await orderNow(B.id)
+  check('…each PO line counts only its own (A 60/40 and 50/0, B 40/0)',
+    lineOf(a, A.lineIds[0]).rec === 60 && lineOf(a, A.lineIds[0]).pend === 40 && lineOf(a, A.lineIds[1]).pend === 0 && lineOf(b, B.lineIds[0]).rec === 40 && lineOf(b, B.lineIds[0]).pend === 0,
+    { a: a.lines, b: b.lines })
+  check('…A part received, B completed', a.status === 'PARTIALLY_RECEIVED' && b.status === 'COMPLETED', { a: a.status, b: b.status })
+
+  const later = await bookGrn([A.id], [{ poLineId: A.lineIds[0], qty: 40 }])
+  check('a second receipt on the same PO later: A completed', okay(later) && (await orderNow(A.id)).status === 'COMPLETED', later.body)
+
+  const C = await makeOrder([10])
+  const one = await bookGrn([C.id], [{ poLineId: C.lineIds[0], qty: 5 }])
+  check('one PO via poIds sets poId', okay(one) && one.body.data.poId === C.id && one.body.data.supplierId === ctx.s1, one.body)
+  const old = await receive(C.id, [{ poLineId: C.lineIds[0], qty: 2 }])
+  check('the old payload {poId} still works', okay(old) && old.body.data.poId === C.id && old.body.data.supplierId === ctx.s1, old.body)
+
+  const D = await makeOrder([10]), E = await makeOrder([10], { supplierId: ctx.s2 })
+  const mixed = await bookGrn([D.id, E.id], [{ poLineId: D.lineIds[0], qty: 1 }, { poLineId: E.lineIds[0], qty: 1 }])
+  check('mixed suppliers refused (PO_MIXED_SUPPLIERS)', mixed.body?.code === 'PO_MIXED_SUPPLIERS', mixed)
+
+  const F = await makeOrder([10]), G = await makeOrder([10])
+  const empty = await bookGrn([F.id, G.id], [{ poLineId: F.lineIds[0], qty: 3 }, { poLineId: G.lineIds[0], qty: 0 }])
+  check('a ticked PO with nothing received refused, naming it (PO_NOTHING_RECEIVED)',
+    empty.body?.code === 'PO_NOTHING_RECEIVED' && String(empty.body?.message ?? '').includes(G.poNumber), empty)
+  check('…and nothing saved for the other PO', lineOf(await orderNow(F.id), F.lineIds[0]).rec === 0)
+
+  const head = await call('POST', '/masters/items', { name: `ZZTEST Job charges ${stamp}`, type: 'CONSUMABLE', categoryId: ctx.expensesId, uomId: ctx.nos })
+  const svc = await call('POST', '/purchase/orders', { supplierId: ctx.s1, deliveryWarehouseId: ctx.storeId, isService: true, lines: [{ itemId: head.body.data.id, qty: 1, unitRate: 500, gstRate: 18 }] })
+  await call('PATCH', `/purchase/orders/${svc.body.data.id}/send`)
+  const H = await makeOrder([10])
+  const withSvc = await bookGrn([H.id, svc.body.data.id], [{ poLineId: H.lineIds[0], qty: 1 }, { poLineId: svc.body.data.lines[0].id, qty: 1 }])
+  check('a service order refused (PO_IS_SERVICE)', withSvc.body?.code === 'PO_IS_SERVICE', withSvc)
+
+  const many = await call('POST', '/purchase/grn', { poIds: Array.from({ length: 21 }, (_, i) => `zz-${i}`), challanNo: nextChallan(), challanDate: today, lines: wire([{ poLineId: H.lineIds[0], qty: 1 }]) })
+  check('21 POs refused', many.status === 400, many)
+
+  const I = await makeOrder([10]), J = await makeOrder([10])
+  const stray = await bookGrn([I.id], [{ poLineId: I.lineIds[0], qty: 1 }, { poLineId: J.lineIds[0], qty: 1 }])
+  check('a line not on the ticked POs refused (LINE_NOT_ON_ORDER)', stray.body?.code === 'LINE_NOT_ON_ORDER', stray)
+
+  const K = await makeOrder([10]), L = await makeOrder([10])
+  await receive(L.id, [{ poLineId: L.lineIds[0], qty: 10 }])
+  const done = await bookGrn([K.id, L.id], [{ poLineId: K.lineIds[0], qty: 4 }, { poLineId: L.lineIds[0], qty: 1 }])
+  check('a PO completed meanwhile refused, naming it (PO_DONE)', done.body?.code === 'PO_DONE' && String(done.body?.message ?? '').includes(L.poNumber), done)
+  check('…and nothing saved for the other PO', lineOf(await orderNow(K.id), K.lineIds[0]).rec === 0)
+
+  const M = await makeOrder([10]), N = await makeOrder([10])
+  const closed = await bookGrn([M.id, N.id], [{ poLineId: M.lineIds[0], qty: 10 }, { poLineId: N.lineIds[0], qty: 6 }], { closeRest: [N.lineIds[0]], closeRestReason: 'ZZTEST rest not coming' })
+  const nNow = await orderNow(N.id)
+  check("close-rest works on the second PO's line", okay(closed) && nNow.status === 'COMPLETED' && lineOf(nNow, N.lineIds[0]).pend === 0 && nNow.lines[0].shortClosed === true, { closed: closed.status >= 300 ? closed.body : 'ok', n: nNow })
+}
+
+// ── lots: one receipt lot per PO (Task 2) ────────────────────────────────────
+
+async function lotsOf(grnId: string) {
+  const lines = await prisma.gRNLine.findMany({ where: { grnId }, select: { poLineId: true, itemId: true, batchNumber: true } })
+  const poLots = await prisma.$queryRawUnsafe<Array<{ poId: string; lotNo: string; lotSeq: number }>>(`SELECT "poId", "lotNo", "lotSeq" FROM ld_erp.grn_po_lots WHERE "grnId" = $1`, grnId)
+  const grn = (await prisma.$queryRawUnsafe<Array<{ lotNo: string | null; grnNumber: string }>>(`SELECT "lotNo", "grnNumber" FROM ld_erp.grn WHERE id = $1`, grnId))[0]
+  return { lines, poLots, grn }
+}
+
+async function lotsSection() {
+  console.log('\n── lots')
+  const shared = await makeItem('Twill')
+  const A = await makeOrder([30, 20, 10], { items: [undefined, undefined, shared] })
+  const B = await makeOrder([15, 5], { items: [shared, undefined] })
+  const made = await bookGrn([A.id, B.id], [
+    { poLineId: A.lineIds[0], qty: 30 }, { poLineId: A.lineIds[1], qty: 20 }, { poLineId: A.lineIds[2], qty: 10 },
+    { poLineId: B.lineIds[0], qty: 15 }, { poLineId: B.lineIds[1], qty: 5 },
+  ])
+  if (!okay(made)) { check('lots: the two-PO receipt saved', false, made.body); return }
+  const { lines, poLots, grn } = await lotsOf(made.body.data.id)
+  const lot = (poLineId: string) => lines.find((l) => l.poLineId === poLineId)?.batchNumber ?? ''
+  const G = pad3(grn.grnNumber)
+  const rA = new RegExp(`^P${pad3(A.poNumber)}-G${G}-L(\\d+)-(\\d{2})-\\d{2}-\\d{2}$`)
+  const rB = new RegExp(`^P${pad3(B.poNumber)}-G${G}-L(\\d+)-(\\d{2})-\\d{2}-\\d{2}$`)
+  const mA = A.lineIds.map((id) => lot(id).match(rA)), mB = B.lineIds.map((id) => lot(id).match(rB))
+  check('two-PO receipt gets two receipt lots P{A}-G{n}-L{x} and P{B}-G{n}-L{x+1}',
+    mA.every(Boolean) && mB.every(Boolean) && poLots.length === 2 && Number(mB[0]![1]) === Number(mA[0]![1]) + 1,
+    { lots: lines.map((l) => l.batchNumber), poLots })
+  check('materials -01,-02 restart under each PO lot', mA.map((m) => m?.[2]).join() === '01,02,03' && mB.map((m) => m?.[2]).join() === '01,02', lines.map((l) => l.batchNumber))
+  check('the same fabric on both POs gets two different lots', lot(A.lineIds[2]) !== lot(B.lineIds[0]) && !!lot(B.lineIds[0]), [lot(A.lineIds[2]), lot(B.lineIds[0])])
+  check('a multi-PO receipt keeps grn.lotNo empty', grn.lotNo === null, grn)
+
+  const twice = await makeItem('Twice')
+  const C = await makeOrder([10, 10], { items: [twice, twice] })
+  const D = await makeOrder([5])
+  const both = await bookGrn([C.id, D.id], [{ poLineId: C.lineIds[0], qty: 10 }, { poLineId: C.lineIds[1], qty: 4 }, { poLineId: D.lineIds[0], qty: 5 }])
+  if (!okay(both)) { check('lots: same item twice on one PO saved', false, both.body); return }
+  const t = await lotsOf(both.body.data.id)
+  const l0 = t.lines.find((l) => l.poLineId === C.lineIds[0])?.batchNumber, l1 = t.lines.find((l) => l.poLineId === C.lineIds[1])?.batchNumber
+  check('the same item twice on one PO shares one lot', !!l0 && l0 === l1, [l0, l1])
+  const cNow = await orderNow(C.id)
+  check('…and each of its lines keeps its own pending (0 and 6)', lineOf(cNow, C.lineIds[0]).pend === 0 && lineOf(cNow, C.lineIds[1]).pend === 6, cNow.lines)
+
+  const E = await makeOrder([8])
+  const single = await receive(E.id, [{ poLineId: E.lineIds[0], qty: 8 }])
+  const s = await lotsOf(single.body.data.id)
+  const material = s.lines[0]?.batchNumber ?? ''
+  check('a single-PO receipt mirrors its one lot on grn.lotNo, in today\'s format',
+    s.poLots.length === 1 && s.grn.lotNo === s.poLots[0].lotNo && material === s.grn.lotNo?.replace(/(-\d{2}-\d{2})$/, '-01$1'),
+    { grn: s.grn, poLots: s.poLots, material })
+}
+
+// ── challan: one challan = one GRN (Task 2) ──────────────────────────────────
+
+const ddmmyyyy = (d: Date) => new Date(d.getTime() + 330 * 60000).toISOString().slice(0, 10).split('-').reverse().join('-')
+
+async function challanSection() {
+  console.log('\n── challan')
+  const A = await makeOrder([10]), B = await makeOrder([10])
+  const no = `ZZCH-${stamp}`
+  const first = await receive(A.id, [{ poLineId: A.lineIds[0], qty: 2 }], { challanNo: no })
+  if (!okay(first)) { check('challan: first receipt saved', false, first.body); return }
+  const firstNo = first.body.data.grnNumber as string
+  const firstDate = ddmmyyyy(new Date(first.body.data.grnDate))
+  const again = await receive(B.id, [{ poLineId: B.lineIds[0], qty: 2 }], { challanNo: no })
+  const want = `Challan ${no} from this supplier is already booked on ${firstNo} (${firstDate}). One challan is booked on one GRN — if it covers more POs, cancel ${firstNo} (while unbilled) and book the whole challan with Book GRN.`
+  check('the same challan from the same supplier refused, with the exact message', again.status === 409 && again.body?.code === 'CHALLAN_ALREADY_BOOKED' && again.body?.message === want, { got: again.body?.message, want })
+  const viaBook = await bookGrn([B.id], [{ poLineId: B.lineIds[0], qty: 2 }], { challanNo: no })
+  check('…through Book GRN too', viaBook.body?.code === 'CHALLAN_ALREADY_BOOKED', viaBook)
+  const firstSpaced = await receive(A.id, [{ poLineId: A.lineIds[0], qty: 1 }], { challanNo: `ZZCH${stamp}X` })
+  const spacedAgain = await receive(B.id, [{ poLineId: B.lineIds[0], qty: 1 }], { challanNo: ` zzch ${stamp}x` })
+  check('" zzch 123x" matches "ZZCH123X" (capitals and spaces ignored)', okay(firstSpaced) && spacedAgain.body?.code === 'CHALLAN_ALREADY_BOOKED', { firstSpaced: firstSpaced.status, spacedAgain })
+  const check1 = await call('GET', `/purchase/grn/challan-check?supplierId=${ctx.s1}&challanNo=${encodeURIComponent(no)}`)
+  check('challan-check reports the first GRN', check1.body?.data?.grnNumber === firstNo, check1)
+  const other = await makeOrder([10], { supplierId: ctx.s2 })
+  const otherSup = await receive(other.id, [{ poLineId: other.lineIds[0], qty: 2 }], { challanNo: no })
+  check('the same challan from another supplier is allowed', okay(otherSup), otherSup.body)
+  const cancel = await call('PATCH', `/purchase/grn/${first.body.data.id}/cancel`, { reason: 'ZZTEST wrong challan' })
+  const afterCancel = await receive(B.id, [{ poLineId: B.lineIds[0], qty: 2 }], { challanNo: no })
+  check('after the first GRN is cancelled the challan is free again', okay(cancel) && okay(afterCancel), { cancel: cancel.body, afterCancel: afterCancel.body })
+}
+
+// ── once: a double press saves one receipt (Task 2) ──────────────────────────
+
+async function onceSection() {
+  console.log('\n── once')
+  const A = await makeOrder([100])
+  const requestId = `zztest-${stamp}-once-1`
+  const body = { poIds: [A.id], challanNo: nextChallan(), challanDate: today, lines: wire([{ poLineId: A.lineIds[0], qty: 10 }]), requestId }
+  const [r1, r2] = await Promise.all([call('POST', '/purchase/grn', body), call('POST', '/purchase/grn', body)])
+  const r3 = await call('POST', '/purchase/grn', body)
+  const ids = [r1, r2, r3].map((r) => r.body?.data?.id)
+  check('the same requestId three times → one GRN, every answer the same receipt', [r1, r2, r3].every(okay) && new Set(ids).size === 1 && lineOf(await orderNow(A.id), A.lineIds[0]).rec === 10, { ids, s: [r1.status, r2.status, r3.status], b: [r1, r2, r3].filter((r) => !okay(r)).map((r) => r.body) })
+  const B = await makeOrder([100])
+  const par = await Promise.all([1, 2, 3].map(() => bookGrn([B.id], [{ poLineId: B.lineIds[0], qty: 7 }])))
+  const bNow = lineOf(await orderNow(B.id), B.lineIds[0])
+  check('three different receipts at once on one PO: all saved, pending exact (79)', par.every(okay) && bNow.rec === 21 && bNow.pend === 79, { s: par.map((r) => r.status), b: bNow, bodies: par.filter((r) => !okay(r)).map((r) => r.body) })
+}
+
 async function main() {
   const db = process.env.DATABASE_URL ?? ''
   if (!/localhost:5433\/lderp_register\b/.test(db)) { console.error('Refusing to run: DATABASE_URL is not the private test copy lderp_register.'); process.exitCode = 2; return }
@@ -100,6 +324,11 @@ async function main() {
   if (!token) throw new Error('login failed')
 
   if (runs('schema')) await schemaSection()
+  await setup()
+  if (runs('create')) await createSection()
+  if (runs('lots')) await lotsSection()
+  if (runs('challan')) await challanSection()
+  if (runs('once')) await onceSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1

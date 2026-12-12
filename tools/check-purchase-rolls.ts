@@ -131,12 +131,12 @@ const lineBody = (poLineId: string, l: LineIn) => ({
 })
 
 async function receive(poId: string, poLineId: string, lines: LineIn[]) {
-  return call('POST', '/purchase/grn', { poId, challanNo: `ZZ-${stamp}`, challanDate: today, lines: lines.map((l) => lineBody(poLineId, l)) })
+  return call('POST', '/purchase/grn', { poId, challanNo: `ZZ-${stamp}-${Math.random().toString(36).slice(2, 7)}`, challanDate: today, lines: lines.map((l) => lineBody(poLineId, l)) })
 }
 
 async function correct(grnId: string, poLineId: string, lines: LineIn[], extra: Record<string, unknown> = {}) {
   return call('PATCH', `/purchase/grn/${grnId}`, {
-    challanNo: `ZZ-${stamp}`,
+    challanNo: `ZZ-${stamp}-${Math.random().toString(36).slice(2, 7)}`,
     challanDate: today,
     editReason: 'ZZTEST rolls check',
     lines: lines.map((l) => ({ ...lineBody(poLineId, l), inStockUnit: true })),
@@ -577,7 +577,7 @@ async function reviewSection() {
   await call('PATCH', `/purchase/orders/${po.body.data.id}/send`)
   const [la, lb] = po.body.data.lines as Array<{ id: string; itemId: string }>
   const two = await call('POST', '/purchase/grn', {
-    poId: po.body.data.id, challanNo: `ZZ-${stamp}`, challanDate: today,
+    poId: po.body.data.id, challanNo: `ZZ-${stamp}-${Math.random().toString(36).slice(2, 7)}`, challanDate: today,
     lines: [la, lb].map((l) => ({ poLineId: l.id, warehouseId: ctx.storeId, receivedQty: 200, packType: 'ROLL', rolls: [{ qty: 100, note: 'A1' }, { qty: 100, note: 'A2' }] })),
   })
   check('a receipt of two tracked items saves', okay(two), two.body)

@@ -130,7 +130,7 @@ export async function makeOrder(lines: Array<{ qty: number; rate: number; packOf
 export async function receive(poId: string, lines: Array<{ poLineId: string; qty: number; rejected?: number }>, extra: Record<string, unknown> = {}) {
   return call('POST', '/purchase/grn', {
     poId,
-    challanNo: `ZZ-${stamp}`,
+    challanNo: `ZZ-${stamp}-${Math.random().toString(36).slice(2, 7)}`,
     challanDate: today,
     lines: lines.map((l) => ({ poLineId: l.poLineId, warehouseId: ctx.storeId, receivedQty: l.qty, ...(l.rejected ? { rejectedQty: l.rejected } : {}) })),
     ...extra,
@@ -430,7 +430,7 @@ async function noteSection() {
 async function correctGrn(grnId: string, poId: string, qty?: number) {
   const ls = await grnLines(grnId)
   return call('PATCH', `/purchase/grn/${grnId}`, {
-    challanNo: `ZZ-${stamp}`,
+    challanNo: `ZZ-${stamp}-${Math.random().toString(36).slice(2, 7)}`,
     challanDate: today,
     vehicleNo: 'MH01ZZ1234',
     editReason: 'ZZTEST vehicle number',
@@ -666,7 +666,7 @@ async function overSection() {
   const o = await makeOrder([{ qty: 50, rate: 100 }, { qty: 50, rate: 100 }, { qty: 50, rate: 100 }])
   const g = await call('POST', '/purchase/grn', {
     poId: o.poId,
-    challanNo: `ZZ-${stamp}-over`,
+    challanNo: `ZZ-${stamp}-over-${Math.random().toString(36).slice(2, 7)}`,
     challanDate: today,
     lines: [
       { poLineId: o.lineIds[0], warehouseId: ctx.storeId, receivedQty: 100, overReason: 'supplier sent the full roll' },
@@ -682,7 +682,7 @@ async function overSection() {
 
   const lines = await grnLines(g.body.data.id)
   const fixed = await call('PATCH', `/purchase/grn/${g.body.data.id}`, {
-    challanNo: `ZZ-${stamp}-over`,
+    challanNo: `ZZ-${stamp}-over-${Math.random().toString(36).slice(2, 7)}`,
     challanDate: today,
     editReason: 'ZZTEST reasons',
     lines: lines.map((l) => ({

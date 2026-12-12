@@ -231,7 +231,15 @@ function refineGrnFields(data: { lines: z.infer<typeof lineSchema>[] }, ctx: z.R
 
 export const createGrnSchema = z
   .object({
-    poId: z.string().min(1, 'Pick the purchase order these goods came against'),
+    // Receive goods sends its one PO; Book GRN sends the POs ticked (owner, 11 Dec 2026).
+    poId: z.string().min(1, 'Pick the purchase order these goods came against').optional(),
+    poIds: z
+      .array(z.string().min(1))
+      .min(1, 'Tick the POs these goods came against')
+      .max(20, 'One GRN holds at most 20 POs')
+      .optional(),
+    // One per open window: a double press or a retry saves one receipt (lib/onceFor).
+    requestId: z.string().optional(),
     ...grnFields,
     /*
      * "Close the rest": order lines whose balance after this receipt is not
@@ -243,6 +251,12 @@ export const createGrnSchema = z
   })
   .superRefine(refineGrnFields)
   .superRefine((data, ctx) => {
+    if (!data.poId && !data.poIds?.length) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['poId'], message: 'Pick the purchase order these goods came against' })
+    }
+    if (data.poId && data.poIds?.length) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['poIds'], message: 'Send one PO or the ticked POs, not both' })
+    }
     // Required, any length (owner, 9 Dec 2026).
     if (data.closeRest?.length && !data.closeRestReason?.trim()) {
       ctx.addIssue({
