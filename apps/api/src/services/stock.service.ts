@@ -49,6 +49,24 @@ const round3 = (n: number) => Math.round(n * 1000) / 1000
 /** Money to two. */
 const round2 = (n: number) => Math.round(n * 100) / 100
 
+/**
+ * A quantity coming in at exactly a value, with rates to the paisa as the
+ * ledger keeps them: one rate for all, or — when the value does not divide
+ * evenly — all but one at that rate and the last one carrying the remainder,
+ * as a movement out does. 300 panels for ₹8,000: 299 at ₹26.67 and 1 at
+ * ₹25.67, ₹8,000.00 exactly. Pass as `parts` on a movement in.
+ */
+export function partsForValue(qty: number, value: number): Array<{ qty: number; unitRate: number }> {
+  const q = round3(qty)
+  const v = round2(Math.max(0, value))
+  if (!(q > 0)) return []
+  const rate = round2(v / q)
+  const rest = round2(v - q * rate)
+  if (Math.abs(rest) < 0.005 || q <= 1) return [{ qty: q, unitRate: rate }]
+  const last = round2(rate + rest)
+  return last >= 0 ? [{ qty: round3(q - 1), unitRate: rate }, { qty: 1, unitRate: last }] : [{ qty: q, unitRate: rate }]
+}
+
 /** Which balance a movement belongs to. Our own cloth and a customer's never mix. */
 export interface StockKey {
   itemId: string

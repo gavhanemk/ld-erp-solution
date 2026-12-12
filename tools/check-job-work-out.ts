@@ -57,6 +57,7 @@ const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOStrin
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const round3 = (n: number) => Math.round(n * 1000) / 1000
 const round2 = (n: number) => Math.round(n * 100) / 100
+const round4 = (n: number) => Math.round(n * 10_000) / 10_000
 
 async function login(email: string, password: string): Promise<string | null> {
   const r = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) })
@@ -984,6 +985,8 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const panel = await itemNamed('ZZTEST Front Panel', rawCat.id, pcs.id)
   const cloth = await itemNamed('ZZTEST Cutting Fabric', fabricCat.id, mtr.id)
   const cutSet = await itemNamed('ZZTEST Cut Set', rawCat.id, pcs.id)
+  // The review's example: 40 m at ₹200 (₹8,000) cut into 300 panels. Its own fabric, so ₹200 stays ₹200.
+  const panelFabric = await itemNamed('ZZTEST Panel Fabric', fabricCat.id, mtr.id)
   // The loss check's own item: a loss puts the value of what was lost on what came back (R25),
   // which would move the front panel's average rate that S1 sends at.
   const washPanel = await itemNamed('ZZTEST Wash Panel', rawCat.id, pcs.id)
@@ -995,6 +998,7 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   }
   await countUp(panel, 700, 38)
   await countUp(cloth, 1100, 180)
+  await countUp(panelFabric, 40, 200)
   // The check's own loss reasons (Masters → Loss Reasons, shared with sticker tracking): made on the
   // demo by name, switched off again when the run ends. One fabric-only and one switched off, to be refused.
   const reasonNamed = (name: string, paidBy: 'SUPPLIER' | 'CONTRACTOR' | 'VENDOR' | 'US', appliesTo: 'FABRIC' | 'PIECES' | 'BOTH', isActive = true) =>
@@ -1081,10 +1085,14 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const ret1 = r1.body.data.receipts[0].id as string
   const line1 = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: ret1 } })
   check('it waits for inspection: 590 in the hold as grade Q, not usable', (await bal(panel, store, 'Q')) - qBefore === 590 && line1.inspectionStatus === 'TO_INSPECT', { q: (await bal(panel, store, 'Q')) - qBefore, status: line1.inspectionStatus })
-  // The rate the 590 left the unit's floor at (the running average there): nothing lost, so each piece carries it.
-  const usedAt = async (returnId: string) =>
-    Number((await prisma.stockLedger.findFirstOrThrow({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: returnId, warehouseId: A.store.id, outQty: { gt: 0 } }, select: { unitRate: true } })).unitRate)
-  const sentAt = round2(await usedAt(ret1))
+  // What the input left the unit's floor at (the running average there), from every part of the movement out.
+  const usedAt = async (returnId: string) => {
+    const rows = await prisma.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: returnId, warehouseId: A.store.id, outQty: { gt: 0 } }, select: { outQty: true, unitRate: true } })
+    const qty = rows.reduce((t, r) => t + Number(r.outQty), 0)
+    return qty > 0 ? rows.reduce((t, r) => t + Number(r.outQty) * Number(r.unitRate), 0) / qty : 0
+  }
+  // Nothing lost: each of the 590 carries what was used for it, to four places.
+  const sentAt = round4(round2(590 * (await usedAt(ret1))) / 590)
   check(`R25: its value per piece is frozen at what was used for it (₹${sentAt})`, sentAt > 0 && Number(line1.valuePerUnit) === sentAt, [line1.valuePerUnit, sentAt])
   check('10 are still out on the order line', (await pendingOf(ol1))?.pending === 10, (await pendingOf(ol1))?.pending)
   check('the message says it waits to be inspected', /inspected/.test(r1.body?.message ?? ''), r1.body?.message)
@@ -1210,7 +1218,7 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
     q: qMid - (await bal(panel, store, 'Q')),
   })
   const damagedRow = await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q1.body.data.id, itemId: panel, outQty: { gt: 0 }, transactionType: 'ADJUSTMENT' } })
-  check(`the 2 damaged leave stock at their value, ₹${sentAt} each`, damagedRow != null && Number(damagedRow.outQty) === 2 && Number(damagedRow.unitRate) === sentAt, damagedRow && { qty: damagedRow.outQty, rate: damagedRow.unitRate })
+  check(`the 2 damaged leave stock at their value, ₹${round2(sentAt)} each (the ledger keeps rates to the paisa)`, damagedRow != null && Number(damagedRow.outQty) === 2 && Math.abs(Number(damagedRow.unitRate) - sentAt) < 0.01, damagedRow && { qty: damagedRow.outQty, rate: damagedRow.unitRate })
   check('the receipt line is inspected', (await prisma.jobWorkReturnLine.findUniqueOrThrow({ where: { id: line1.id } })).inspectionStatus === 'INSPECTED')
   const e23 = await call('PATCH', `${JW}/returns/${ret1}/cancel`, { reason: 'ZZTEST should be refused' })
   check('E23: a receipt that has been inspected cannot be cancelled', e23.status === 409 && e23.body?.code === 'INSPECTED', [e23.status, e23.body?.code])
@@ -1298,19 +1306,45 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   check('S3: 610 sets + 18 m unworked + 6 m loss settle all 1,000 m', r3.status === 201 && r3.body?.data?.receipts?.[0]?.challanStatus === 'CLOSED', [r3.status, r3.body?.message])
   if (!okay(r3)) return
   const line3 = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: r3.body.data.receipts[0].id } })
-  check('S3: each set is worth (976 + 6) × ₹180 ÷ 610 = ₹289.77', Number(line3.valuePerUnit) === 289.77, line3.valuePerUnit)
+  check('S3: each set is worth (976 + 6) × ₹180 ÷ 610 = ₹289.7705 (four places)', Number(line3.valuePerUnit) === 289.7705, line3.valuePerUnit)
+  const in3 = await prisma.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: r3.body.data.receipts[0].id, itemId: cutSet, inQty: { gt: 0 } }, select: { inQty: true, unitRate: true } })
+  const in3Value = round2(in3.reduce((t, r) => t + Number(r.inQty) * Number(r.unitRate), 0))
+  check('…and the 610 sets come into stock at exactly (976 + 6) × ₹180 = ₹1,76,760.00', in3Value === 176760, { in3Value, rows: in3.map((r) => `${r.inQty} @ ${r.unitRate}`) })
   check('…the 18 m unworked are back in the store as fabric', round3((await bal(cloth, store, 'A')) - clothBefore) === 18, round3((await bal(cloth, store, 'A')) - clothBefore))
   const inspect3 = (requestId = rid()) => call('POST', `${RCV}/inspections`, { returnId: r3.body.data.receipts[0].id, requestId, lines: [{ returnLineId: line3.id, inspectedQty: 610, passedQty: 608, damagedQty: 2, damagedReasonId: unitDamage.id }] })
   const q3 = await inspect3()
   check('S3: inspected — 608 passed, 2 damaged', q3.status === 201, [q3.status, q3.body?.message])
   if (okay(q3)) {
     const dmg = await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q3.body.data.id, transactionType: 'ADJUSTMENT', outQty: { gt: 0 } } })
-    check('D1: the 2 damaged sets leave at ₹289.77 each (₹579.54), not at the metre rate', dmg != null && Number(dmg.unitRate) === 289.77 && round2(Number(dmg.outQty) * Number(dmg.unitRate)) === 579.54, dmg && { rate: dmg.unitRate })
+    // At the set's value, not the metre rate. Taken out of the hold last, they carry the paisa
+    // remainder of the 610 (₹1,76,760.00 exactly): ₹289.92, against ₹289.7705 frozen for the debit note.
+    check(
+      `D1: the 2 damaged sets leave at the set's value (₹${Number(dmg?.unitRate ?? 0)}; frozen ₹289.7705), not at the ₹180 metre rate`,
+      dmg != null && Number(dmg.outQty) === 2 && Math.abs(Number(dmg.unitRate) - 289.7705) < 0.5,
+      dmg && { rate: dmg.unitRate },
+    )
     const undo = await call('PATCH', `${RCV}/inspections/${q3.body.data.id}/cancel`, { reason: 'ZZTEST counted wrong' })
     check('R31: an inspection whose goods have not moved on can be cancelled: back in the hold', okay(undo) && (await prisma.jobWorkReturnLine.findUniqueOrThrow({ where: { id: line3.id } })).inspectionStatus === 'TO_INSPECT', [undo.status, undo.body?.message])
     const again = await inspect3()
     check('…and inspected again', again.status === 201, [again.status, again.body?.message])
   }
+
+  // ── The review's example: 300 panels from ₹8,000 of fabric add up to ₹8,000 ──
+  const o300 = await order({ operationId: cut.id, lossNormPct: 1, lines: [{ inputItemId: panelFabric, plannedQty: 40, outputItemId: cutSet, yieldPerInput: 7.5 }] })
+  await send(o300.id, panelFabric, 40)
+  const r300 = await receive([{ orderLineId: o300.lines[0].id, receivedQty: 300, warehouseId: store }])
+  if (okay(r300)) {
+    const l300 = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: r300.body.data.receipts[0].id }, select: { id: true, valuePerUnit: true } })
+    const in300 = await prisma.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: r300.body.data.receipts[0].id, itemId: cutSet, inQty: { gt: 0 } }, select: { inQty: true, unitRate: true } })
+    const value300 = round2(in300.reduce((t, r) => t + Number(r.inQty) * Number(r.unitRate), 0))
+    check(
+      `300 panels from 40 m at ₹200: ₹26.6667 each (four places), and in stock at ₹8,000.00 exactly (${in300.map((r) => `${Number(r.inQty)} at ₹${Number(r.unitRate)}`).join(' + ')})`,
+      Number(l300.valuePerUnit) === 26.6667 && value300 === 8000,
+      { each: l300.valuePerUnit, value300 },
+    )
+    // Tidy: they pass.
+    await call('POST', `${RCV}/inspections`, { returnId: r300.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: l300.id, inspectedQty: 300, passedQty: 300 }] })
+  } else check('300 panels back from 40 m', false, [r300.status, r300.body?.message])
 
   // ── E1, E2, E27: several challans, oldest first; their count; two clerks at once ──
   console.log('\nSeveral challans, their count, and two receipts at once (E1, E2, E27)')
@@ -1390,7 +1424,7 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   )
   if (line8) {
     const rate8 = await usedAt(line8.returnId)
-    const each8 = round2(round2(96 * rate8) / 95)
+    const each8 = round4(round2(96 * rate8) / 95)
     check(`…each of the 95 carries the 1 lost within the allowance, not the 4 excess: 96 × ₹${round2(rate8)} ÷ 95 = ₹${each8}`, Number(line8.valuePerUnit) === each8, [line8.valuePerUnit, each8])
     // Its value, frozen on the receipt for Phase 4's debit note, and per job worker in the pending report.
     const excess8 = round2(4 * rate8)
