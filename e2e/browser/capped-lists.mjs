@@ -304,6 +304,25 @@ try {
     check(`M3: ${oldPo.poNumber}, open and past the first page of open orders, is still on the Goods Receipt queue`, body3.includes(oldPo.poNumber), body3.slice(0, 200))
     await page.unroute('**/purchase/orders?*')
   } else check('M3: the demo has an open PO', false)
+  // ── M1 (capped-lists audit): "Expenses" past the first page of categories — the expense heads still show ──
+  console.log('\nM1 — the Expenses category past the first page of categories')
+  const cats = (await call('GET', '/masters/item-categories?limit=200')).body?.data ?? []
+  const expensesCat = cats.find((c) => !c.parentId && /^expenses?$/i.test(c.name) && c.isActive !== false) ?? cats.find((c) => /expense/i.test(c.name))
+  if (expensesCat) {
+    await page.route('**/masters/item-categories?*', async (route) => {
+      const url = new URL(route.request().url())
+      const res = await route.fetch()
+      const body = await res.json()
+      if (url.searchParams.get('page') === '2') return route.fulfill({ response: res, json: { ...body, data: [expensesCat], pagination: { ...(body.pagination ?? {}), page: 2, pages: 2 } } })
+      const rows = (body.data ?? []).filter((c) => c.id !== expensesCat.id)
+      return route.fulfill({ response: res, json: { ...body, data: rows, pagination: { ...(body.pagination ?? {}), total: rows.length + 1, pages: 2 } } })
+    })
+    await page.goto(`${WEB}/masters/expense-heads`, { waitUntil: 'domcontentloaded' })
+    await page.waitForTimeout(8000)
+    const text1 = await page.locator('body').innerText()
+    check(`M1: with "${expensesCat.name}" off the first page of categories, Expense Heads still lists the heads, not "Add the first one"`, !/Add the first one/.test(text1), text1.slice(0, 200))
+    await page.unroute('**/masters/item-categories?*')
+  } else check('M1: the demo has an Expenses category', false)
 } finally {
   for (const t of tidy.reverse()) await t().catch(() => undefined)
   await browser.close()
