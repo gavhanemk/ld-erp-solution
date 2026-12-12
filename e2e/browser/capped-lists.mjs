@@ -173,6 +173,37 @@ try {
       await page.keyboard.press('Escape')
     } else check('B4: a test challan from the store', false, [o4.status, o4.body?.message, c4?.status, c4?.body?.message])
   } else check('B4: setup (ZZTEST P4 Panel in Fabric Warehouse)', false)
+
+  // ── B5: a job worker's store past the first page of stores still shows on their supplier record ──
+  console.log("\nB5 — a job worker's store past the first page")
+  const ownStore = (await q(`SELECT id, name FROM warehouses WHERE "jobWorkerId" = $1 AND "isActive" ORDER BY code LIMIT 1`, [worker.id]))[0]
+  if (ownStore) {
+    const every = (await call('GET', '/masters/warehouses?limit=200&active=true')).body?.data ?? []
+    const theirs = every.find((w) => w.id === ownStore.id)
+    await page.route('**/masters/warehouses?*', async (route) => {
+      const url = new URL(route.request().url())
+      const res = await route.fetch()
+      const body = await res.json()
+      if (url.searchParams.get('page') === '2') return route.fulfill({ response: res, json: { ...body, data: theirs ? [theirs] : [], pagination: { ...(body.pagination ?? {}), page: 2, pages: 2 } } })
+      const rows = (body.data ?? []).filter((w) => w.id !== ownStore.id)
+      return route.fulfill({ response: res, json: { ...body, data: rows, pagination: { ...(body.pagination ?? {}), total: rows.length + 1, pages: 2 } } })
+    })
+    await page.goto(`${WEB}/masters/suppliers`, { waitUntil: 'domcontentloaded' })
+    const search = page.getByPlaceholder(/Search/i).first()
+    await search.waitFor({ timeout: 180000 })
+    await search.fill('ZZTEST JW Unit A')
+    await page.waitForTimeout(2500)
+    const row = page.locator('tbody tr').filter({ hasText: 'ZZTEST JW Unit A' }).first()
+    await row.waitFor({ timeout: 60000 })
+    const editInRow = row.getByRole('button', { name: /Edit/i })
+    if (await editInRow.count()) await editInRow.first().click()
+    else await row.click()
+    await page.waitForTimeout(4000)
+    const text = await page.locator('body').innerText()
+    check(`B5: ${ownStore.name} shows as their store, not "no store yet" (it is off the first page of stores)`, text.includes(ownStore.name) && !/They have no store yet/.test(text), text.match(/.{0,80}(no store yet|job work\)).{0,80}/)?.[0] ?? text.slice(0, 200))
+    await page.unroute('**/masters/warehouses?*')
+    await page.keyboard.press('Escape')
+  } else check('B5: setup (ZZTEST JW Unit A has a store)', false)
 } finally {
   for (const t of tidy.reverse()) await t().catch(() => undefined)
   await browser.close()

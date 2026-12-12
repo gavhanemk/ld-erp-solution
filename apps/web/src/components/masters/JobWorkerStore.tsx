@@ -2,7 +2,8 @@
 
 import { useEffect, useId, useRef, useState } from 'react'
 import { Loader2, Plus, Warehouse } from 'lucide-react'
-import { api, apiErrorMessage, type Paginated, type Single } from '@/lib/api'
+import { api, apiErrorMessage, type Single } from '@/lib/api'
+import { fetchEveryPage } from '@/lib/export'
 import { StepInput } from '@/components/ui/StepInput'
 
 interface Store {
@@ -38,10 +39,10 @@ export function JobWorkerStore({ record }: { record: Record<string, unknown> | n
   useEffect(() => {
     if (!supplierId) return
     let live = true
-    // Stores are few, so the whole list is read and theirs picked out here.
-    api
-      .get<Paginated<Store>>('/masters/warehouses?limit=200&active=true', { fresh: true })
-      .then((r) => live && setStores(r.data.filter((w) => w.jobWorkerId === supplierId)))
+    // Stores are few, so every page is read and theirs picked out here: their store past the
+    // first page must not look missing, or making one is refused as HAS_STORE (docs/16 §16.5 #7).
+    fetchEveryPage<Store>((page) => `/masters/warehouses?limit=200&active=true&page=${page}`)
+      .then((r) => live && setStores(r.rows.filter((w) => w.jobWorkerId === supplierId)))
       .catch((err) => live && setProblem(apiErrorMessage(err, 'Could not load the stores. Is the API running?')))
     return () => {
       live = false
