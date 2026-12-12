@@ -21,6 +21,7 @@ import { garmentTemplate } from '../services/openingStock.service'
 import { breakupOf, cancelCutting, createCutting, cuttingPrep, cuttingSchema, cutterIssueDetailsSchema, piecesBeingSaved, updateCutterIssue } from '../services/cutting.service'
 import { applyRouting, routingProblem, stylesOfMo } from '../services/route.service'
 import floorRoutes from './productionFloor.routes'
+import washLotRoutes from './washLots.routes'
 import { assertNotCancelling } from '../services/orderCancel.service'
 import { moChanges, moHistory } from '../services/moHistory.service'
 import { laySchema, previewLay, saveLay, undoLay } from '../services/sticker/lay.service'
@@ -1794,5 +1795,7 @@ router.get('/qc', requirePermission(MODULE, 'view'), async (req, res) => {
 
 // The floor: routes, transfer cards, work at each step, job work, desk queues.
 router.use(floorRoutes)
+// Wash lots and bundle splits (docs/16 Phase 5).
+router.use(washLotRoutes)
 
 export default router

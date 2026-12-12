@@ -28,6 +28,7 @@ const EVENT: Record<WipEventType, { title: string; phase: Phase; minor?: boolean
   SPLIT: { title: 'Split', phase: 'production' },
   SIZE_CHANGE: { title: 'Size changed', phase: 'production' },
   REVERSAL: { title: 'Undone', phase: 'production', minor: true },
+  REGROUP: { title: 'Re-bundled after the wash', phase: 'production' },
 }
 
 const pcs = (n: number) => `${n} ${n === 1 ? 'pc' : 'pcs'}`
@@ -106,6 +107,37 @@ export async function bundleStory(db: Db, bundleId: string): Promise<Step[]> {
     })
   }
   return steps.sort((a, b) => a.at.getTime() - b.at.getTime())
+}
+
+/** A wash lot's history (docs/16 R25, R26): started, washed, counted out, and every floor event on its bundles while in it. */
+export async function washLotStory(db: Db, lotId: string): Promise<{ steps: Step[]; bundles: Array<{ code: string; size: string | null; qty: number }> }> {
+  const l = await db.washLot.findUniqueOrThrow({
+    where: { id: lotId },
+    select: { code: true, status: true, startedAt: true, washedAt: true, closedAt: true, updatedAt: true, recipe: true, regroupReason: true, notes: true, createdBy: { select: { name: true } }, vendor: { select: { name: true } } },
+  })
+  const links = await db.traceLink.findMany({ where: { childKind: 'WASH_LOT', childCode: l.code, reversedAt: null }, select: { parentCode: true, qty: true } })
+  const bundles = await db.productionBundle.findMany({ where: { code: { in: links.map((x) => x.parentCode) } }, select: { id: true, code: true, size: { select: { code: true } } }, orderBy: { bundleNo: 'asc' } })
+  const inOf = new Map(links.map((x) => [x.parentCode, Number(x.qty)]))
+  // Bundles made out of it, when the washer mixed them.
+  const made = await db.productionBundle.findMany({ where: { washLotId: lotId }, select: { id: true } })
+  const steps: Step[] = [
+    {
+      at: l.startedAt,
+      phase: 'production',
+      title: l.vendor ? `Into the wash at ${l.vendor.name}` : 'Into the wash',
+      detail: [`${bundles.length} ${bundles.length === 1 ? 'bundle' : 'bundles'}`, l.recipe ? `recipe ${l.recipe}` : null].filter(Boolean).join(' · '),
+      ref: l.code,
+      by: l.createdBy?.name ?? null,
+    },
+    ...(l.washedAt && l.status !== 'CANCELLED' ? [{ at: l.washedAt, phase: 'production' as Phase, title: 'Washed', detail: null, ref: l.code, by: null }] : []),
+    // What happened to its bundles from the wash on, and to any made out of it.
+    ...(await floorSteps(db, [...bundles.map((b) => b.id), ...made.map((b) => b.id)], false)).filter((s) => s.at >= l.startedAt),
+  ]
+  if (l.status === 'CANCELLED') steps.push({ at: l.updatedAt, phase: 'production', title: 'Wash lot cancelled', detail: l.notes, ref: l.code, by: null })
+  return {
+    steps: steps.sort((a, b) => a.at.getTime() - b.at.getTime()),
+    bundles: bundles.map((b) => ({ code: b.code, size: b.size?.code ?? null, qty: inOf.get(b.code) ?? 0 })),
+  }
 }
 
 /** A lay's history: issued to the cutter, cut into bundles, and what became of them. */

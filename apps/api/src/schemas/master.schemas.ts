@@ -699,6 +699,8 @@ export const createOperationSchema = z.object({
   captureFields: templateSchema
     .nullish()
     .transform((v) => (v === null ? [] : v)),
+  /** Bundles go through it in lots, a wash lot each (docs/16 R25). */
+  worksInLots: z.boolean().optional(),
 })
 export const updateOperationSchema = createOperationSchema.partial()
 

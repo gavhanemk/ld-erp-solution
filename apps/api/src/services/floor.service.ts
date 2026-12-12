@@ -75,7 +75,7 @@ async function floorOrderHead(tx: Tx, jobWorkOrderId: string) {
 }
 
 /** The order, locked, with its route — refused when nothing may move on it. */
-async function openMo(tx: Tx, moId: string) {
+export async function openMo(tx: Tx, moId: string) {
   await lockMo(tx, moId)
   const mo = await tx.manufacturingOrder.findUniqueOrThrow({
     where: { id: moId },
@@ -100,7 +100,7 @@ async function openMo(tx: Tx, moId: string) {
 }
 
 type OpenMo = Awaited<ReturnType<typeof openMo>>
-const stepOf = (mo: OpenMo, stepId: string) => {
+export const stepOf = (mo: OpenMo, stepId: string) => {
   const s = mo.steps.find((x) => x.id === stepId)
   if (!s) throw new AppError('That step is not on this order’s route.', 404, 'NOT_FOUND')
   return s

@@ -742,6 +742,7 @@ export async function jobCardDetail(db: Db, id: string) {
             ...CONTRACTOR_SELECT,
             reason: true,
             data: true,
+            washLot: { select: { code: true } },
             transfer: { select: { transferNumber: true } },
             cuttingOrder: { select: { cutOrderNumber: true } },
             jobWorkOrder: { select: { orderNumber: true } },
@@ -829,7 +830,7 @@ export async function jobCardDetail(db: Db, id: string) {
       reason: e.event.reason,
       // The process's fields as they read when saved (docs/16 R31).
       fields: dataWords(e.event.data),
-      document: e.event.transfer?.transferNumber ?? e.event.cuttingOrder?.cutOrderNumber ?? e.event.jobWorkOrder?.orderNumber ?? e.event.fgReceipt?.fgrNumber ?? null,
+      document: e.event.transfer?.transferNumber ?? e.event.washLot?.code ?? e.event.cuttingOrder?.cutOrderNumber ?? e.event.jobWorkOrder?.orderNumber ?? e.event.fgReceipt?.fgrNumber ?? null,
       stepId: e.stepId,
       bundleId: e.bundleId,
       sizeId: e.sizeId,

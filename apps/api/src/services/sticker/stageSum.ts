@@ -27,6 +27,8 @@ export interface StageSum {
 
 /** Received at a step: counted in, an excess, a short found on its transfer, or straight into a unit's hands. */
 const RECEIVED: WipEventType[] = ['RECEIVE', 'EXCESS', 'SETTLE', 'DISPATCH']
+/** Pieces handed from one bundle to another where they lie: a split, a wash lot's re-bundling (docs/16 R24, §4.2). */
+const HANDED: WipEventType[] = ['SPLIT', 'REGROUP']
 /** What takes pieces out of hand into an outcome: work recorded, a unit's return. */
 const WORKED: WipEventType[] = ['PROCESS', 'VENDOR_RETURN']
 /** Sent on, or packed, straight from in hand: done there too. */
@@ -58,11 +60,22 @@ export async function bundleStageSums(db: Db, moId: string, moLineId?: string): 
   for (const r of ins) {
     const qty = r._sum.qty ?? 0
     if (r.bucket === 'WIP' && RECEIVED.includes(r.eventType)) at(r.bundleId, r.stepId).received += qty
+    if (HANDED.includes(r.eventType)) {
+      // Handed over in hand: received by the new bundle; handed over done: done by it.
+      if (r.bucket === 'WIP') at(r.bundleId, r.stepId).received += qty
+      else if (r.bucket === 'DONE') at(r.bundleId, r.stepId).done += qty
+    }
     const k = OUTCOME[r.bucket]
     if (k && WORKED.includes(r.eventType)) at(r.bundleId, r.stepId)[k] += qty
   }
   for (const r of outs) {
-    if (r.bucket === 'WIP' && STRAIGHT_ON.includes(r.eventType)) at(r.bundleId, r.stepId).done += Math.abs(r._sum.qty ?? 0)
+    const qty = Math.abs(r._sum.qty ?? 0)
+    if (r.bucket === 'WIP' && STRAIGHT_ON.includes(r.eventType)) at(r.bundleId, r.stepId).done += qty
+    if (HANDED.includes(r.eventType)) {
+      // The bundle that gave them: they were never its to account for here.
+      if (r.bucket === 'WIP') at(r.bundleId, r.stepId).received -= qty
+      else if (r.bucket === 'DONE') at(r.bundleId, r.stepId).done -= qty
+    }
   }
   return new Map([...sums].map(([id, bySteps]) => [id, [...bySteps.values()]]))
 }

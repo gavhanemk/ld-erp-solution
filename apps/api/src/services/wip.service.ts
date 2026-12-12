@@ -194,6 +194,8 @@ export interface EventInput {
   capturedAt?: Date | null
   /** The process's own fields, checked and kept with their labels (docs/16 R31; captureFields.ts snapshotOf). */
   data?: Prisma.InputJsonValue | null
+  /** The wash lot it is recorded for (docs/16 §4): required on a REGROUP. */
+  washLotId?: string | null
   moves: Move[]
   /** Said instead of the usual "more than there is" when a move cannot be made. */
   shortMessage?: (detail: string) => string
@@ -217,6 +219,9 @@ export async function postEvent(tx: Db, e: EventInput) {
   // no piece at all: in its own bundle and where they lie, pieces go out of
   // the size they were cut in and into the one they are made as.
   const splits = e.type === 'SPLIT'
+  // A re-bundling of a wash lot's mixed bundles (docs/16 §4.2): like a split, every place keeps its count.
+  const regroup = e.type === 'REGROUP'
+  if (regroup && !e.washLotId) throw new AppError('A re-bundling names its wash lot.', 500, 'UNBALANCED')
   if (e.type === 'CUT') {
     if (moves.some((m) => m.qty < 0)) throw new AppError('A cutting only adds pieces.', 500, 'UNBALANCED')
   } else if (e.type === 'SIZE_CHANGE') {
@@ -224,14 +229,14 @@ export async function postEvent(tx: Db, e: EventInput) {
     const place = new Map<string, number>()
     for (const m of moves) place.set(keyOf(m), (place.get(keyOf(m)) ?? 0) + m.qty)
     if ([...place.values()].some((q) => q !== 0)) throw new AppError('A size change keeps every piece in its bundle and where it is.', 500, 'UNBALANCED')
-  } else if (splits) {
+  } else if (splits || regroup) {
     // A split hands pieces over where they lie: every place keeps its count.
     const place = new Map<string, number>()
     for (const m of moves) {
       const k = `${m.stepId}|${m.vendorId ?? ''}|${m.bucket}|${m.reworkStepId ?? ''}`
       place.set(k, (place.get(k) ?? 0) + m.qty)
     }
-    if ([...place.values()].some((q) => q !== 0)) throw new AppError('A split must keep every piece where it is.', 500, 'UNBALANCED')
+    if ([...place.values()].some((q) => q !== 0)) throw new AppError(regroup ? 'A re-bundling must keep every piece where it is.' : 'A split must keep every piece where it is.', 500, 'UNBALANCED')
   } else if (e.type !== 'REVERSAL') {
     const net = new Map<string, number>()
     for (const m of moves) net.set(m.bundleId, (net.get(m.bundleId) ?? 0) + m.qty)
@@ -241,7 +246,7 @@ export async function postEvent(tx: Db, e: EventInput) {
   const bundleIds = [...new Set(moves.map((m) => m.bundleId))]
   const bundles = await tx.productionBundle.findMany({
     where: { id: { in: bundleIds } },
-    select: { id: true, code: true, moId: true, moLineId: true, sizeId: true, parentId: true },
+    select: { id: true, code: true, moId: true, moLineId: true, sizeId: true, parentId: true, washLotId: true },
   })
   const bundleById = new Map(bundles.map((b) => [b.id, b]))
   for (const id of bundleIds) {
@@ -258,6 +263,18 @@ export async function postEvent(tx: Db, e: EventInput) {
       if (giving.has(id) || !b.parentId || !giving.has(b.parentId)) throw new AppError('A split hands pieces only to a new bundle made from the one giving them.', 500, 'UNBALANCED')
     }
     if (await tx.wipEntry.count({ where: { bundleId: { in: taking } } })) throw new AppError('A split hands pieces only to a new bundle.', 500, 'UNBALANCED')
+  }
+  if (regroup) {
+    // Pieces leave the lot's own bundles and go only into brand-new bundles made out of the lot.
+    const giving = [...new Set(moves.filter((m) => m.qty < 0).map((m) => m.bundleId))]
+    const taking = [...new Set(moves.filter((m) => m.qty > 0).map((m) => m.bundleId))]
+    if (giving.some((id) => taking.includes(id))) throw new AppError('A re-bundling cannot give and take in one bundle.', 500, 'UNBALANCED')
+    const lot = await tx.washLot.findUniqueOrThrow({ where: { id: e.washLotId! }, select: { code: true } })
+    const inLot = await tx.traceLink.findMany({ where: { parentKind: 'BUNDLE', childKind: 'WASH_LOT', childCode: lot.code, reversedAt: null }, select: { parentCode: true } })
+    const lotCodes = new Set(inLot.map((l) => l.parentCode))
+    if (giving.some((id) => !lotCodes.has(bundleById.get(id)!.code))) throw new AppError(`A re-bundling takes pieces only from the bundles in ${lot.code}.`, 500, 'UNBALANCED')
+    if (taking.some((id) => bundleById.get(id)!.washLotId !== e.washLotId)) throw new AppError(`A re-bundling puts pieces only into bundles made out of ${lot.code}.`, 500, 'UNBALANCED')
+    if (await tx.wipEntry.count({ where: { bundleId: { in: taking } } })) throw new AppError('A re-bundling puts pieces only into new bundles.', 500, 'UNBALANCED')
   }
 
   // Bundles that hold, or held, two sizes since a size change: their pieces are counted size by size.
@@ -336,6 +353,16 @@ export async function postEvent(tx: Db, e: EventInput) {
     }
   }
 
+  if (regroup) {
+    // Sizes do not change in a wash (R26): at each place, each colour line and size nets to zero.
+    const net = new Map<string, number>()
+    for (const { m, sizeId, qty } of parts) {
+      const k = `${m.stepId}|${m.vendorId ?? ''}|${m.bucket}|${m.reworkStepId ?? ''}|${bundleById.get(m.bundleId)!.moLineId}|${sizeId ?? ''}`
+      net.set(k, (net.get(k) ?? 0) + qty)
+    }
+    if ([...net.values()].some((q) => q !== 0)) throw new AppError('A re-bundling keeps each size and colour: pieces cannot change size in a wash.', 400, 'SIZE_CHANGED')
+  }
+
   // Who did it, and how that was settled (R23, owner 12 Dec 2026): a contractor's own login
   // records itself and nobody else, whatever the request said; a contractor named on the
   // request was picked by a supervisor; with nobody named, the step's planned contractor —
@@ -373,6 +400,7 @@ export async function postEvent(tx: Db, e: EventInput) {
       scanned: e.scanned ?? false,
       capturedAt: e.capturedAt ?? null,
       ...(e.data != null ? { data: e.data } : {}),
+      washLotId: e.washLotId ?? null,
       entries: {
         create: parts.map(({ m, sizeId, qty }) => {
           const b = bundleById.get(m.bundleId)!
@@ -416,6 +444,7 @@ export async function reverseEvent(tx: Db, eventId: string, reason: string, user
     cuttingOrderId: full.cuttingOrderId,
     fgReceiptId: full.fgReceiptId,
     vendorId: full.vendorId,
+    washLotId: full.washLotId,
     reversalOfId: full.id,
     reason,
     createdById: userId,
