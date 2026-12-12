@@ -566,16 +566,24 @@ export default function SupplierPaymentsPage() {
     setTo('')
   }
 
-  const visibleBills = bills.filter(
-    (b) =>
-      (!term ||
-        b.supplier.name.toLowerCase().includes(term) ||
-        b.billNumber.toLowerCase().includes(term) ||
-        (b.supplierInvoiceNo ?? '').toLowerCase().includes(term)) &&
-      (!supplierId || b.supplier.id === supplierId) &&
-      (!bucket || b.bucket === bucket) &&
-      inRange(b.billDate)
-  )
+  // Latest bills on top (owner, 12 Dec 2026): by due date a bill just booked sat far down the list,
+  // under older ones, and was taken for missing. Book Payment still offers a supplier's oldest due first.
+  const visibleBills = bills
+    .filter(
+      (b) =>
+        (!term ||
+          b.supplier.name.toLowerCase().includes(term) ||
+          b.billNumber.toLowerCase().includes(term) ||
+          (b.supplierInvoiceNo ?? '').toLowerCase().includes(term)) &&
+        (!supplierId || b.supplier.id === supplierId) &&
+        (!bucket || b.bucket === bucket) &&
+        inRange(b.billDate)
+    )
+    .sort(
+      (a, b) =>
+        new Date(b.billDate ?? 0).getTime() - new Date(a.billDate ?? 0).getTime() ||
+        b.billNumber.localeCompare(a.billNumber, 'en', { numeric: true })
+    )
 
   const visiblePayments = payments.filter(
     (p) =>
