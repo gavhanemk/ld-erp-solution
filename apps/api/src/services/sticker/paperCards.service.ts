@@ -830,7 +830,8 @@ export async function undoEntry(tx: Tx, entryId: string, reason: string, userId:
         throw err
       }
       const back = new Map<string, number>()
-      for (const x of out.event.entries) if (x.bucket === 'WIP' && x.qty < 0) back.set(x.bundleId, (back.get(x.bundleId) ?? 0) - x.qty)
+      // The count-in as it was made: what it put in hand is what comes off the line's count.
+      for (const x of out.event.entries) if (x.bucket === 'WIP' && x.qty > 0) back.set(x.bundleId, (back.get(x.bundleId) ?? 0) + x.qty)
       for (const [bundleId, n] of back) await tx.processTransferLine.updateMany({ where: { transferId: ev.transferId!, bundleId }, data: { receivedQty: { decrement: n } } })
       const after = await tx.processTransferLine.findMany({ where: { transferId: ev.transferId! } })
       const none = after.every((l) => l.receivedQty === 0 && l.shortQty === 0)

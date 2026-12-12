@@ -162,7 +162,7 @@ export async function plannedLinks(db: Pick<Prisma.TransactionClient, '$queryRaw
   }
 
   // End-bit → bundle: a damaged panel recut from it (docs/16 §22, P12), with the fabric it used; undone when it was.
-  const recuts = await prisma.$queryRawUnsafe<Row[]>(
+  const recuts = await db.$queryRawUnsafe<Row[]>(
     `SELECT p.code, m."referenceNumber", m."referenceId", -m.qty AS qty, COALESCE(u.symbol, 'm') AS symbol, e."reversedAt"
        FROM ld_erp.stock_package_moves m
        JOIN ld_erp.stock_packages p ON p.id = m."packageId"
