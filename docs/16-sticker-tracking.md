@@ -1639,6 +1639,25 @@ For the owner, who ships them one at a time, in order. Each branch is stacked on
 
 **Order with Job Work Out Phase 5** (the owner, 12 Dec 2026). Job Work Out Phase 5 also changes `floor.service.ts`: send to a unit, floor challans and a unit's return. Sticker Phase 3 goes first, and Job Work Out Phase 5 is rebased onto it afterwards. Phase 4 changes the same file in the same places: `dispatch` (fields asked when sent on), `vendorReturn` (fields asked on a unit's return), `recordWork` and `decide`. Whichever of sticker Phase 4 and Job Work Out Phase 5 goes up second is rebased onto the other and its checks run again; if Job Work Out goes first, I rebase Phases 4–7 onto it. Phase 5 changes one line there (`floorOrderHead`); Phases 6 and 7 do not touch it.
 
+**No pull request that conflicts** (the owner, 12 Dec 2026). Before any of these branches goes up, and at the start of each working day:
+
+1. Fetch `main` and rebase the branch onto it, resolving every conflict on this side, so the pull request merges into `main` with none.
+2. Test it against every other session's open branch with `git merge-tree` (it changes no branch and no files). An open branch is one that `main` does not already hold and that merges into `main` cleanly. A branch that conflicts with `main` itself is out of date and is left out: its own session rebases it first.
+3. For each overlap, the pull request names the other branch, the file and who rebases. Under the agreed order, the branch that goes second rebases.
+4. Run every check again (the table above) on the rebased branch.
+
+Overlaps found on 12 Dec 2026 (`main` at `16869a0d`). Each is one or two places where both sides added lines at the same spot, and both are kept:
+
+| Other branch (session) | With | Files (places) |
+|---|---|---|
+| `feat/jwo-3-receive-inspect`, with `fix/grn-store-past-cap`, `fix/capped-lists-money-stock`, `feat/jwo-4-settle-bill-value` stacked on it (Job Work Out) | Phase 3 | `inspect.service.ts`: one import line each (1) |
+| the same chain | Phase 5 | `tools/backfill-trace-links.ts` (1) and `tools/check-sticker-tracking.ts` (1): Job Work Out tidied these two sticker tools; Phase 5 adds splits and wash lots to them |
+| `feat/jwo-5-floor` (Job Work Out) | Phase 3 | `productionFloor.routes.ts` (1), `SendOnDialog.tsx` (2), `MIGRATION-NOTES.md` (1), and the chain's `inspect.service.ts` line |
+| `feat/bom-fixes-costing` (BOM) | Phase 3 | `accessCatalog.ts` (1) and `Sidebar.tsx` (1): My Work and Style Costing added at the same place |
+| `feat/book-grn` (purchase; out of date with `main`, so it rebases first anyway) | Phase 3 | `lockRow.ts` (1), `MIGRATION-NOTES.md` (1) |
+
+No overlap with `feat/sampling-cleanup`, `feat/sampling-materials-tabs`, `feat/ldcm-style-code`, `fix/po-same-item` or `fix/jw-in-stickers-scroll`. `fix/first-page-lookups` overlaps no open branch.
+
 Other branches waiting for "create PR", not part of this chain: `fix/first-page-lookups`. It is rebased onto `main` at `16869a0d` (12 Dec 2026), has no migration and nothing to set up, and its tests pass again: FIFO 31, first-page lookups 16, bill terms 18 and 6. It can go at any point; it touches no sticker code.
 
 **A local safety copy** of every sticker branch and `fix/first-page-lookups` is in `Desktop/LD ERP Backups/ld-erp-sticker-branches-2026-12-12.bundle` (a git bundle: `git clone <file>` or `git fetch <file> <branch>` brings any branch back). It is never pushed anywhere.
