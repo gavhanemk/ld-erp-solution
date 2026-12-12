@@ -1292,3 +1292,21 @@ On `feat/jwo-6-reports`, on top of Phase 5. No migration: the settings live in t
 ### 17.3 Checks
 
 `tools/check-job-work-out.ts` gains Phase 6: R17 pure cases; S2 end to end (400 to Unit A, 400 on to Unit B, 398 + 2 back — in Table 5B against Unit A's challan, not in 5A; the onward challan not in Table 4; on the Sent-on list); the figures route for both orders; Stock at job workers, Orders pending and overdue, GST register and Table 5A agreeing with R17 on the same line; Process loss, Performance, Deemed supply, Charges and MSME due running; the GST warning moved to 365 days in Settings turning the line "near" in both reports; the overdue alert, and the notifications reaching each manager once a day.
+
+## 18. Phase 7 (optional): scrap from process loss, and ITC-04 Table 5C (12 Dec 2026)
+
+On `feat/jwo-7-scrap-5c`, on top of Phase 6. Migration `20261214130000_job_work_scrap` (a new table and enum; nothing existing changed). Applied on demo.
+
+### 18.1 As built
+
+- **What became of a receipt line's process loss** (R51, section 143(5)), recorded after the receipt, on the order page → **Scrap from process loss** (`job_work_scrap`, `services/jobWork/scrap.service.ts`):
+  - **Came back as scrap**: into a scrap store, as a scrap item picked by the clerk (fabric waste, say) and how much of it, **at nothing** — the loss is already counted, so it carries no value. My call: not as the goods themselves, since stock is kept at average cost and scrap at ₹0 would pull down the value of rejected stock already in the scrap store.
+  - **Sold at the unit by the job worker**: only a registered one, who pays the tax on their own invoice (refused for an unregistered job worker: it goes on our invoice).
+  - **Sold from the unit on our own invoice**: its number, date and taxable value — **ITC-04 Table 5C**, "supplied from the premises of the job worker".
+  - Never more than the line's process loss; a customer's material is theirs, settled with them, not here. Taking an entry back moves scrap out of the scrap store again (refused once it has been used).
+- **ITC-04 Table 5C** (`itc04-supplied`, the fourth tab of GST ITC-04): our sales from a job worker's premises in the period, against the original challan, with the job worker's GSTIN or state. The job worker's own sales are theirs to declare and are not in it. The CA confirms 5C before the first filing.
+- Routes: `POST /api/inventory/job-work/orders/scrap`, `POST …/orders/scrap/:id/cancel`, `GET …/orders/:id/scrap`.
+
+### 18.2 Checks
+
+`tools/check-job-work-out.ts` gains Phase 7: 20 panels to Unit B, 17 back with 3 process loss; selling at the unit refused while Unit B is unregistered; 1 back as 0.5 of scrap into the scrap store at nothing; our sale refused without an invoice, then 1 sold on our invoice; 0.5 sold by the (registered) job worker; 1 more refused (only 0.5 left); Table 5C shows our sale with its value against the original challan, and not the job worker's; the order lists the line with three entries; taking back the scrap moves it out of the scrap store and frees the loss.

@@ -19,6 +19,7 @@ import { stockCountVariance } from './stock-count-variance'
 import { stockReconciliation } from './stock-reconciliation'
 import { itc04Sent } from './itc04-sent'
 import { itc04Received, itc04ReceivedOther } from './itc04-received'
+import { itc04Supplied } from './itc04-supplied'
 import { jobWorkChargesReport, jobWorkDeemedSupply, jobWorkGstRegister, jobWorkMsmeDue, jobWorkOrdersDue, jobWorkPerformance, jobWorkProcessLoss } from './job-work-out'
 import { itc04Onward } from './itc04-onward'
 
@@ -155,12 +156,13 @@ export const itc04Report = withSections(
     module: 'inventory',
     title: 'GST ITC-04',
     description:
-      "The job-work return, table by table, in the GST form's own column order: inputs sent to job workers, received back from the job worker first sent to (5A), and received back from another one (5B).",
+      "The job-work return, table by table, in the GST form's own column order: inputs sent to job workers, received back from the job worker first sent to (5A), received back from another one (5B), and supplied from a job worker's premises (5C).",
   },
   [
     { key: 'table-4', label: 'Table 4: Sent', report: itc04Sent },
     { key: 'table-5a', label: 'Table 5A: Received back', report: itc04Received },
     { key: 'table-5b', label: 'Table 5B: Back from another job worker', report: itc04ReceivedOther },
+    { key: 'table-5c', label: 'Table 5C: Supplied from the job worker', report: itc04Supplied },
   ],
 )
 

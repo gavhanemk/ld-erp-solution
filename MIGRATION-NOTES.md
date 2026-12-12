@@ -44,6 +44,22 @@ a supplier, none whose supplier differs from its PO's, and `grn_po_lots` = recei
 
 ---
 
+## 12 Dec 2026 — Job Work Out, Phase 7: scrap from process loss, ITC-04 Table 5C
+
+**Migration:** `20261214130000_job_work_scrap`, on branch `feat/jwo-7-scrap-5c` (on top of Phase 6, which has no migration, on Phase 5). Applied on demo. **Not on live.** It goes on live after Phase 5's two, before this branch is merged.
+
+Design: `docs/15-job-work-out.md` §18.
+
+**What it changes.** Adds only: the enum `JobWorkScrapDisposal` and the empty table `job_work_scrap` (what became of a receipt line's process loss).
+
+### What you have to do
+
+- Pull, then `pnpm --filter @ld-erp/database exec prisma generate` with your API stopped.
+- On your own database: `migrate deploy` only.
+- On live, before scrap is recorded: a scrap store (Masters → Warehouses) and a scrap item (fabric waste, say).
+
+---
+
 ## 12 Dec 2026 — Job Work Out, Phase 5: the floor joins
 
 **Migrations:** `20261214120000_job_work_floor`, `20261214120100_job_work_order_default` and `20261214120200_floor_challan_values` (a floor challan's value when there is no approved BOM, approved before it goes), on branch `feat/jwo-5-floor` (on top of Phase 4). Applied on demo. **Not on live.** They go on live together, after Phase 4's two, right before this branch is merged — with no floor send to an outside unit until the deploy is done.

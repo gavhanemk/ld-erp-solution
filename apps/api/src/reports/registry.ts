@@ -84,6 +84,7 @@ const FOLDED_INTO: Record<string, { id: string; section?: string; params?: Repor
   // Not a table of ITC-04 since Job Work Out Phase 6 (D3): a working list in the job work report.
   'itc04-onward': { id: 'job-work-reconciliation', section: 'sent-on' },
   'itc04-received-other': { id: 'itc04', section: 'table-5b' },
+  'itc04-supplied': { id: 'itc04', section: 'table-5c' },
   'job-work-orders-due': { id: 'job-work-reconciliation', section: 'orders' },
   'job-work-gst-register': { id: 'job-work-reconciliation', section: 'gst' },
   'job-work-deemed-supply': { id: 'job-work-reconciliation', section: 'deemed' },

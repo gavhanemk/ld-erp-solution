@@ -7,6 +7,7 @@ import { AppError } from '../middleware/errorHandler'
 import { writeAuditLog } from '../lib/audit'
 import { createOnce, requestIdOf } from '../lib/onceFor'
 import { jobWorkThresholds } from '../services/jobWork/thresholds'
+import { cancelScrap, recordScrap, recordScrapSchema, scrapView } from '../services/jobWork/scrap.service'
 import { jobWorkAlerts, notifyJobWorkAlerts } from '../services/jobWork/alerts.service'
 import { floorOrderFigures, orderLineFigures } from '../services/jobWork/lineFigures.service'
 import { getPrintHeader } from '../lib/printData'
@@ -120,6 +121,30 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
  * job worker, process, MO and items are picked: rate and where it comes from,
  * loss norm, inspection, mode and due back.
  */
+/**
+ * Scrap from process loss (docs/15 §18, Phase 7; R51): back as scrap into a
+ * scrap store, sold at the unit by a registered job worker, or sold from the
+ * unit on our own invoice (ITC-04 Table 5C).
+ */
+router.post('/scrap', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = recordScrapSchema.parse(req.body)
+  const s = await run((tx) => recordScrap(tx, data, req.user!.id))
+  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'JobWorkScrap', entityId: s.id, after: s })
+  res.status(201).json({ success: true, data: s, message: 'Recorded.' })
+})
+
+router.post('/scrap/:scrapId/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const { reason } = z.object({ reason: z.string().trim().min(5, 'Say why, in a few words').max(300) }).parse(req.body ?? {})
+  const s = await run((tx) => cancelScrap(tx, req.params.scrapId, reason, req.user!.id))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkScrap', entityId: s.id, after: s })
+  res.json({ success: true, data: s, message: 'Taken back.' })
+})
+
+/** GET /:id/scrap — the order's receipt lines with process loss, and what became of it. */
+router.get('/:id/scrap', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await run((tx) => scrapView(tx, req.params.id)) })
+})
+
 /** GET /thresholds — the job work settings the hub dashboard bands and flags by (docs/15 §17, D13). */
 router.get('/thresholds', requirePermission(MODULE, 'view'), async (_req, res) => {
   res.json({ success: true, data: await jobWorkThresholds() })

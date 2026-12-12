@@ -357,6 +357,7 @@ async function main() {
   await phaseThree({ call, approverCall, A, B, fabric })
   await phaseFour({ call, approverCall, A, fabric })
   await phaseSix({ call, approverCall, A, B, fabric })
+  await phaseSeven({ call, B, fabric })
 }
 
 /**
@@ -2283,4 +2284,77 @@ async function phaseSix(ctx: { call: Call; approverCall: Call; A: Unit; B: Unit;
   const today = new Date(`${new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })}T00:00:00+05:30`)
   const bells = await prisma.notification.count({ where: { type: 'JOB_WORK_ALERT', createdAt: { gte: today }, user: { role: { name: { in: ['Store Manager', 'Production Manager'] } } } } })
   check('alerts reach the store and production managers’ bells, each once a day', okay(notify1) && okay(notify2) && notify2.body?.data?.sent === 0 && (managers === 0 || bells >= managers), { first: notify1.body?.data, second: notify2.body?.data, managers, bells })
+}
+
+/**
+ * Phase 7: what became of process loss (docs/15 §18; R51, section 143(5)) —
+ * back as scrap into a scrap store at nothing, sold at the unit by a registered
+ * job worker, or sold from the unit on our own invoice (ITC-04 Table 5C).
+ */
+async function phaseSeven(ctx: { call: Call; B: Unit; fabric: { itemId: string; warehouseId: string } }) {
+  const { call, B } = ctx
+  const ORD = '/inventory/job-work/orders'
+  const store = ctx.fabric.warehouseId
+  const rid = () => `zz-p7-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  console.log('\nPhase 7 — scrap from process loss, and ITC-04 Table 5C')
+
+  const panel = (await prisma.item.findFirstOrThrow({ where: { name: 'ZZTEST P6 Panel' }, select: { id: true } })).id
+  const emb = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWEMB' } })
+  const rawCat = await prisma.itemCategory.findFirstOrThrow({ where: { isActive: true, itemGroup: 'RAW_MATERIALS', parentId: { not: null }, name: { not: { contains: 'Fabric' } } }, select: { id: true } })
+  const pcsUom = await prisma.uOM.findFirstOrThrow({ where: { symbol: { in: ['pcs', 'PCS', 'Pcs'] } }, select: { id: true } })
+  const scrapItem =
+    (await prisma.item.findFirst({ where: { name: 'ZZTEST JW Scrap' }, select: { id: true } }))?.id ??
+    ((await call('POST', '/masters/items', { name: 'ZZTEST JW Scrap', categoryId: rawCat.id, uomId: pcsUom.id })).body?.data?.id as string)
+  const scrapStore = await prisma.warehouse.findFirst({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, orderBy: { code: 'asc' }, select: { id: true, name: true } })
+  if (!scrapStore) {
+    check('a scrap store exists on the demo', false)
+    return
+  }
+  const inScrap = async () =>
+    (await prisma.$queryRaw<{ qty: number; value: number }[]>`select coalesce(sum("inQty" - "outQty"), 0)::float8 qty, coalesce(sum(("inQty" - "outQty") * coalesce("unitRate", 0)), 0)::float8 value from ld_erp.stock_ledger where "itemId" = ${scrapItem} and "warehouseId" = ${scrapStore.id}`)[0]
+
+  // 20 panels to Unit B; 17 back, 3 lost in the process.
+  const o = await call('POST', ORD, { jobWorkerId: B.supplier.id, operationId: emb.id, inspectionRequired: false, release: true, lines: [{ inputItemId: panel, plannedQty: 20 }] })
+  const sent = okay(o) ? await call('POST', '/inventory/job-work', { jobWorkerId: B.supplier.id, orderId: o.body.data.id, fromWarehouseId: store, lines: [{ itemId: panel, qty: 20 }] }) : o
+  const back = okay(sent)
+    ? await call('POST', '/inventory/job-work/receipts', { jobWorkerId: B.supplier.id, theirChallanNo: `ZZ-P7-${Date.now().toString().slice(-6)}`, requestId: rid(), lines: [{ orderLineId: o.body.data.lines[0].id, receivedQty: 17, processLossQty: 3, warehouseId: store }] })
+    : sent
+  check('20 panels to Unit B, 17 back with 3 process loss', okay(back), [back.status, back.body?.message])
+  if (!okay(back)) return
+  const line = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: back.body.data.receipts[0].id }, select: { id: true } })
+  const record = (body: Record<string, unknown>) => call('POST', `${ORD}/scrap`, { returnLineId: line.id, ...body })
+
+  // An unregistered job worker cannot sell it at the unit.
+  const before = await prisma.supplier.findUniqueOrThrow({ where: { id: B.supplier.id }, select: { gstin: true } })
+  await prisma.supplier.update({ where: { id: B.supplier.id }, data: { gstin: null } })
+  const unreg = await record({ disposal: 'SOLD_BY_JOB_WORKER', qty: 1 })
+  check('R51: an unregistered job worker cannot sell it at the unit — it goes on our own invoice', unreg.status === 400 && unreg.body?.code === 'NOT_REGISTERED', [unreg.status, unreg.body?.code])
+  await prisma.supplier.update({ where: { id: B.supplier.id }, data: { gstin: before.gstin ?? '27ZZTSB1234Z1Z5' } })
+
+  const scrapBefore = await inScrap()
+  const back1 = await record({ disposal: 'SCRAP_BACK', qty: 1, scrapItemId: scrapItem, scrapQty: 0.5 })
+  const scrapAfter = await inScrap()
+  check(`1 of the loss comes back as 0.5 of scrap into ${scrapStore.name}, at nothing`, okay(back1) && Math.abs(scrapAfter.qty - scrapBefore.qty - 0.5) < 0.0005 && Math.abs(scrapAfter.value - scrapBefore.value) < 0.005, { r: [back1.status, back1.body?.message], qty: scrapAfter.qty - scrapBefore.qty, value: scrapAfter.value - scrapBefore.value })
+  const invoice = `ZZ-INV-${Date.now().toString().slice(-6)}`
+  const noInvoice = await record({ disposal: 'SOLD_BY_US', qty: 1 })
+  check('sold on our invoice needs its number, date and value', noInvoice.status === 400, [noInvoice.status, noInvoice.body?.message])
+  const sold = await record({ disposal: 'SOLD_BY_US', qty: 1, invoiceNo: invoice, invoiceDate: new Date().toISOString(), value: 50 })
+  check('1 is sold from the unit on our invoice', okay(sold), [sold.status, sold.body?.message])
+  const theirs = await record({ disposal: 'SOLD_BY_JOB_WORKER', qty: 0.5, invoiceNo: 'THEIRS-1' })
+  check('0.5 is sold at the unit by the registered job worker, on their invoice', okay(theirs), [theirs.status, theirs.body?.message])
+  const over = await record({ disposal: 'SCRAP_BACK', qty: 1, scrapItemId: scrapItem, scrapQty: 1 })
+  check('never more than the process loss: 0.5 is left, 1 is refused', over.status === 400 && over.body?.code === 'OVER_LOSS', [over.status, over.body?.code, over.body?.message])
+
+  const t5c = await call('GET', '/reports/itc04-supplied/run')
+  const row = (t5c.body?.data?.rows ?? []).find((x: Record<string, unknown>) => x.invoiceNo === invoice)
+  check('ITC-04 Table 5C shows the sale on our invoice, against the original challan, with its value', okay(t5c) && !!row && row.qty === 1 && row.value === 50 && row.jobWorker === B.supplier.name && row.originalChallan === sent.body.data.challanNumber, row ?? [t5c.status, t5c.body?.message])
+  check('…and not what the job worker sold on their own invoice', okay(t5c) && !(t5c.body?.data?.rows ?? []).some((x: Record<string, unknown>) => x.invoiceNo === 'THEIRS-1'))
+
+  const view = await call('GET', `${ORD}/${o.body.data.id}/scrap`)
+  const vline = (view.body?.data ?? []).find((x: { returnLineId: string }) => x.returnLineId === line.id)
+  check('the order lists the line: 3 process loss, 0.5 left, three entries', okay(view) && vline?.processLoss === 3 && Math.abs(vline?.left - 0.5) < 0.0005 && vline?.entries?.length === 3, vline)
+  const undo = await call('POST', `${ORD}/scrap/${back1.body.data.id}/cancel`, { reason: 'ZZTEST weighed wrong' })
+  const scrapUndone = await inScrap()
+  check('taken back, the scrap leaves the scrap store again and its loss is free again', okay(undo) && Math.abs(scrapUndone.qty - scrapBefore.qty) < 0.0005 && Math.abs(((await call('GET', `${ORD}/${o.body.data.id}/scrap`)).body?.data ?? []).find((x: { returnLineId: string }) => x.returnLineId === line.id)?.left - 1.5) < 0.0005, { qty: scrapUndone.qty - scrapBefore.qty, r: [undo.status, undo.body?.message] })
+  await prisma.supplier.update({ where: { id: B.supplier.id }, data: { gstin: before.gstin } })
 }
