@@ -276,6 +276,34 @@ try {
     await page.unroute('**/masters/warehouses?*')
     await page.keyboard.press('Escape')
   } else check('M4: the demo has a debit note naming a godown', false)
+
+  // ── M3 (capped-lists audit): an open PO past the first page of open orders stays on the Goods Receipt queue ──
+  console.log('\nM3 — an open PO past the first page of open orders')
+  // The open PO that heads the queue, as the list itself gives it.
+  const oldPo = ((await call('GET', '/purchase/orders?status=SENT&limit=100')).body?.data ?? [])[0]
+  if (oldPo) {
+    // The PO as the list gives it, kept from the first answer and served on a second page.
+    let kept = null
+    await page.route('**/purchase/orders?*', async (route) => {
+      const url = new URL(route.request().url())
+      if (url.searchParams.get('status') !== 'SENT') return route.continue()
+      const res = await route.fetch()
+      const body = await res.json()
+      if (url.searchParams.get('page') === '2') {
+        return route.fulfill({ response: res, json: { ...body, data: kept ? [kept] : [], pagination: { ...(body.pagination ?? {}), page: 2, pages: 2 } } })
+      }
+      kept = (body.data ?? []).find((o) => o.id === oldPo.id) ?? kept
+      const rows = (body.data ?? []).filter((o) => o.id !== oldPo.id)
+      return route.fulfill({ response: res, json: { ...body, data: rows, pagination: { ...(body.pagination ?? {}), total: rows.length + 1, pages: 2 } } })
+    })
+    await page.goto(`${WEB}/purchase/grn`, { waitUntil: 'domcontentloaded' })
+    await page.getByText(/Waiting|Still due|Due to arrive|still due/i).first().waitFor({ timeout: 180000 }).catch(() => undefined)
+    await page.waitForTimeout(6000)
+    await page.screenshot({ path: 'shots/capped-m3.png' })
+    const body3 = await page.locator('body').innerText()
+    check(`M3: ${oldPo.poNumber}, open and past the first page of open orders, is still on the Goods Receipt queue`, body3.includes(oldPo.poNumber), body3.slice(0, 200))
+    await page.unroute('**/purchase/orders?*')
+  } else check('M3: the demo has an open PO', false)
 } finally {
   for (const t of tidy.reverse()) await t().catch(() => undefined)
   await browser.close()

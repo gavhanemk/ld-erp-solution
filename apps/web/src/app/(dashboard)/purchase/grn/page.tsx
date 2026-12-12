@@ -900,9 +900,11 @@ export default function GoodsReceiptPage() {
   const loadWaiting = useCallback(async () => {
     setWaitingError(false)
     try {
+      // Every page of each: an older open order past the first 100 must not drop off and look closed
+      // (capped-lists audit M3).
       const [sent, partly] = await Promise.all([
-        api.get<Paginated<WaitingOrder>>('/purchase/orders?status=SENT&limit=100'),
-        api.get<Paginated<WaitingOrder>>('/purchase/orders?status=PARTIALLY_RECEIVED&limit=100'),
+        fetchEveryPage<WaitingOrder>((page) => `/purchase/orders?status=SENT&limit=100&page=${page}`).then((r) => ({ data: r.rows })),
+        fetchEveryPage<WaitingOrder>((page) => `/purchase/orders?status=PARTIALLY_RECEIVED&limit=100&page=${page}`).then((r) => ({ data: r.rows })),
       ])
       /*
        * One list, the latest created PO on top with the latest PO number

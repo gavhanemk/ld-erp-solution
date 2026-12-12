@@ -279,12 +279,10 @@ export function ReceiveGoodsDialog({
           fetchEveryPage<Store>((page) => `/masters/warehouses?limit=200&page=${page}`).then((r) => ({ data: r.rows })),
           editing
             ? null
-            : api.get<Paginated<OrderOption>>('/purchase/orders?status=SENT&limit=100&view=picker'),
+            : fetchEveryPage<OrderOption>((page) => `/purchase/orders?status=SENT&limit=100&view=picker&page=${page}`).then((r) => ({ data: r.rows })),
           editing
             ? null
-            : api.get<Paginated<OrderOption>>(
-                '/purchase/orders?status=PARTIALLY_RECEIVED&limit=100&view=picker'
-              ),
+            : fetchEveryPage<OrderOption>((page) => `/purchase/orders?status=PARTIALLY_RECEIVED&limit=100&view=picker&page=${page}`).then((r) => ({ data: r.rows })),
         ])
         if (cancelled) return
         setOrders([...(sent?.data ?? []), ...(partly?.data ?? [])])
