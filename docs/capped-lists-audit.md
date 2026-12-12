@@ -21,7 +21,11 @@
 | G2 | Medium | Goods Receipt → correct a receipt | `ReceiveGoodsDialog.tsx` (same 100 stores) | The receipt's saved address not matched; saving rewrites `shippingAddress` | The same fix as G1 | `fix/grn-store-past-cap` |
 | — | — | Production floor, FG In, Settings (sticker session) | `jobCard.service.ts`, `SendOnDialog.tsx`, `FinishedGoodsDialog.tsx`, `ContractorLoginDialog.tsx` | — | Fixed by the sticker session (`f690245f` and §16.5) | sticker Phase 3 branch |
 
-## To fix next (money or stock)
+## Fixed next (money or stock) — branch `fix/capped-lists-money-stock`
+
+M1 (`20ce50f1`, check `53d1c51a`), M2, M3 (`c31f67f2`) and M4 (`a074d1f2`) below are fixed on that branch, each with a check past the cap in `e2e/browser/capped-lists.mjs` that fails on the old screen. M5 and M6 are left for later with the display-only ones.
+
+## Money or stock
 
 | # | Risk | Screen | File | Past the cap | Fix |
 |---|---|---|---|---|---|

@@ -340,6 +340,31 @@ try {
     )
     await page.unroute('**/masters/item-categories?*')
   } else check('M1: the demo has an Expenses category', false)
+  // ── M2 (capped-lists audit): a credit note opened for an invoice past the newest 200 has it picked ──
+  console.log('\nM2 — a credit note for an invoice past the first page of invoices')
+  const invs = ((await call('GET', '/sales/invoices?limit=200')).body?.data ?? []).filter((i) => i.status !== 'CANCELLED')
+  const inv = invs[Math.min(5, invs.length - 1)]
+  if (inv) {
+    let rest2 = []
+    await page.route('**/sales/invoices?*', async (route) => {
+      const url = new URL(route.request().url())
+      const res = await route.fetch()
+      const body = await res.json()
+      if (url.searchParams.get('page') === '2') return route.fulfill({ response: res, json: { ...body, data: rest2, pagination: { ...(body.pagination ?? {}), page: 2, pages: 2 } } })
+      const all = body.data ?? []
+      const at = all.findIndex((i) => i.id === inv.id)
+      rest2 = at >= 0 ? all.slice(at) : []
+      return route.fulfill({ response: res, json: { ...body, data: at >= 0 ? all.slice(0, at) : all, pagination: { ...(body.pagination ?? {}), total: all.length, pages: 2 } } })
+    })
+    await page.goto(`${WEB}/sales/returns?invoice=${inv.id}`, { waitUntil: 'domcontentloaded' })
+    const pick = page.locator('#cn-invoice')
+    await pick.waitFor({ timeout: 180000 })
+    await page.waitForTimeout(6000)
+    const shown2 = ((await pick.textContent()) ?? '').trim()
+    check(`M2: the credit note opened for ${inv.invoiceNumber} (past the first page of invoices) has it picked`, shown2.includes(inv.invoiceNumber) && !/Choose the invoice/.test(shown2), shown2)
+    await page.unroute('**/sales/invoices?*')
+    await page.keyboard.press('Escape')
+  } else check('M2: the demo has sales invoices', false)
 } finally {
   for (const t of tidy.reverse()) await t().catch(() => undefined)
   await browser.close()
