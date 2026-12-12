@@ -4,7 +4,7 @@
  * damaged, rejected, short or lost on our floor or on a roll, and who pays.
  * One payer a reason: a fault that can happen at an outside unit or on our
  * floor has one reason for each place. Job Work Out's own reasons are in
- * jobWorkLossReasons.ts, unchanged; the two lists together are the one list
+ * jobWorkLossReasons.ts, changed only by that session; the two lists together are the one list
  * Masters → Loss Reasons shows.
  *
  * Live gets its reasons by hand in Masters → Loss Reasons, never from here.
@@ -31,6 +31,7 @@ export const FLOOR_LOSS_REASONS = [
 /**
  * Older demo reasons no longer on the list: switched off by the demo seed, not
  * deleted (rows that name one keep it). "Unit damage" is now "Damage at
- * outside unit"; "Workmanship" is Job Work's "Stitching or workmanship fault".
+ * outside unit"; "Workmanship" is Job Work's "Workmanship fault at outside
+ * unit" (renamed from "Stitching or workmanship fault" in jobWorkLossReasons.ts).
  */
 export const RETIRED_DEMO_LOSS_REASONS = ['Unit damage', 'Workmanship'] as const

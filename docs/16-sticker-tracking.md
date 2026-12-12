@@ -1253,7 +1253,7 @@ Built after Job Work Out Phase 3 (#158) was merged. The branch was rebased onto 
 
 ### 16.2a Loss reasons: the list (decided by the owner, 12 Dec 2026)
 
-One list in Masters → Loss Reasons, shared by Job Work and the floor. Each reason has one payer, copied onto every row that names it. It is in the demo seed only: `packages/database/prisma/lossReasons.ts` for the floor and rolls, beside Job Work's own `jobWorkLossReasons.ts`, unchanged. **Live gets it by hand, from the owner, never from a seed.** The owner's seven are in bold.
+One list in Masters → Loss Reasons, shared by Job Work and the floor. Each reason has one payer, copied onto every row that names it. It is in the demo seed only: `packages/database/prisma/lossReasons.ts` for the floor and rolls, beside Job Work's own `jobWorkLossReasons.ts`, which only the Job Work Out session changes. **Live gets it by hand, from the owner, never from a seed.** The owner's seven are in bold.
 
 | Reason | Who pays | For | Where it is used |
 |---|---|---|---|
@@ -1266,7 +1266,7 @@ One list in Masters → Loss Reasons, shared by Job Work and the floor. Each rea
 | Burn, hole or stain on our floor | Contractor | Both | Record work, Decide |
 | Lost on our floor | Contractor | Both | Shorts written off on the floor |
 | **Damage at outside unit** | Outside unit | Both | A unit's return, a wash lot at a unit |
-| Stitching or workmanship fault (Job Work's) | Outside unit | Pieces | Job Work inspection |
+| Workmanship fault at outside unit (Job Work's; was "Stitching or workmanship fault") | Outside unit | Pieces | Job Work inspection |
 | Embroidery or print wrong or misplaced (Job Work's) | Outside unit | Pieces | Job Work inspection |
 | Damaged in washing (Job Work's) | Outside unit | Both | Job Work, a unit's return |
 | Burn, hole or stain at job worker (Job Work's) | Outside unit | Both | Job Work |
@@ -1281,13 +1281,13 @@ One list in Masters → Loss Reasons, shared by Job Work and the floor. Each rea
 
 **The three questions, with the answers the owner confirmed:**
 
-1. **One reason for each place, or one reason with the payer worked out from where it was found?** One for each place, each with one payer, as the master and both builds work today. No code change: "Stitching damage" (our floor, the contractor) and "Damage at outside unit" or Job Work's "Stitching or workmanship fault" (the unit) are separate reasons.
-2. **Rename Job Work's "Stitching or workmanship fault" to say "at job worker"?** Not now. It is the Job Work Out session's list, and their screens and checks use it as it is. On the floor, "Stitching damage" is the one for our own work. The risk: a supervisor could pick Job Work's reason for floor work and charge a unit. If the owner wants the rename, the Job Work Out session makes it in its own file.
-3. **Switch off my older demo reasons?** Five of the seven are on the owner's list and stay. The demo seed switches off the other two: "Unit damage", now "Damage at outside unit", and "Workmanship", which is Job Work's "Stitching or workmanship fault". It never deletes them, since rows may name them.
+1. **One reason for each place, or one reason with the payer worked out from where it was found?** One for each place, each with one payer, as the master and both builds work today. No code change: "Stitching damage" (our floor, the contractor) and "Damage at outside unit" or Job Work's "Workmanship fault at outside unit" (the unit) are separate reasons.
+2. **Rename Job Work's "Stitching or workmanship fault" to say where it happened?** Yes (the owner, 12 Dec 2026, replacing the first answer "not now"). It becomes **"Workmanship fault at outside unit"**, so nobody picks it for work on our own floor, where "Stitching damage" is the reason. The Job Work Out session makes the change in its own file, `jobWorkLossReasons.ts`; this build does not touch that file. A row already in a database is renamed in place, not added again, so the rows that name it keep it.
+3. **Switch off my older demo reasons?** Five of the seven are on the owner's list and stay. The demo seed switches off the other two: "Unit damage", now "Damage at outside unit", and "Workmanship", now Job Work's "Workmanship fault at outside unit". It never deletes them, since rows may name them.
 
 Nothing was run on the shared demo database. The seed brings a demo to this list the next time it is seeded.
 
-**Decided, 12 Dec 2026:** the owner confirmed the list above and all three answers. Job Work's names stay as they are, and nothing changes in code. On live the reasons are entered by hand in Masters → Loss Reasons once Phase 3 is live (§21), never from a seed. The first active reason for pieces makes reasons required on the floor.
+**Decided, 12 Dec 2026:** the owner confirmed the list above and its answers, with one change to answer 2: Job Work's workmanship reason is renamed "Workmanship fault at outside unit", by the Job Work Out session. Nothing changes in this build's code. On live the reasons are entered by hand in Masters → Loss Reasons once Phase 3 is live (§21), never from a seed. The first active reason for pieces makes reasons required on the floor.
 
 ### 16.3 Migrations (local only)
 
