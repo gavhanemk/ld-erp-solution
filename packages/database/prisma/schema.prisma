@@ -825,6 +825,9 @@ model User {
   jobWorkProposalsDecided   JobWorkProposal[]    @relation("JobWorkProposalDecidedBy")
   jobWorkBillRequestsMade   JobWorkBillRequest[] @relation("JobWorkBillRequestedBy")
   jobWorkBillRequestsDecided JobWorkBillRequest[] @relation("JobWorkBillDecidedBy")
+  floorValuesAsked    FloorChallanValue[] @relation("FloorValueAskedBy")
+  floorValuesApproved FloorChallanValue[] @relation("FloorValueApprovedBy")
+  floorValuesRejected FloorChallanValue[] @relation("FloorValueRejectedBy")
   @@index([email])
   @@index([roleId])
   stockReservations   StockReservation[] @relation("ReservationBy")
@@ -5248,6 +5251,7 @@ model MOLine {
   /// Pieces made as another size than planned (size jumps at stitching).
   sizeChanges   SizeChange[]
 
+  challanValues FloorChallanValue[]
   @@index([soLineId])
   @@map("mo_lines")
 }
@@ -5600,6 +5604,7 @@ model MOStep {
   bundlesMadeHere ProductionBundle[] @relation("BundleSplitStep")
   sizeChanges     SizeChange[]
 
+  challanValues FloorChallanValue[]
   @@unique([moId, sequence])
   @@map("mo_steps")
 }
@@ -9281,4 +9286,32 @@ model SupplierVehicle {
   @@unique([supplierId, vehicleKey])
   @@index([supplierId, lastUsedAt])
   @@map("supplier_vehicles")
+}
+
+/// A value per piece for a floor challan when the style has no approved BOM
+/// (Job Work Out Phase 5, R56): typed by the sender, approved by someone with
+/// inventory approval who did not type it — before the challan goes, since it
+/// decides the e-way bill and the challan's GST value. One MO line, leaving one
+/// step; once approved it stands for every send of that line from that step.
+model FloorChallanValue {
+  id            String    @id @default(cuid())
+  moLineId      String
+  moLine        MOLine    @relation(fields: [moLineId], references: [id], onDelete: Restrict)
+  fromStepId    String
+  fromStep      MOStep    @relation(fields: [fromStepId], references: [id], onDelete: Restrict)
+  valuePerPiece Decimal   @db.Decimal(14, 4)
+  note          String?
+  askedById     String
+  askedBy       User      @relation("FloorValueAskedBy", fields: [askedById], references: [id])
+  askedAt       DateTime  @default(now())
+  approvedById  String?
+  approvedBy    User?     @relation("FloorValueApprovedBy", fields: [approvedById], references: [id])
+  approvedAt    DateTime?
+  rejectedById  String?
+  rejectedBy    User?     @relation("FloorValueRejectedBy", fields: [rejectedById], references: [id])
+  rejectedAt    DateTime?
+  rejectReason  String?
+
+  @@index([moLineId, fromStepId])
+  @@map("floor_challan_values")
 }

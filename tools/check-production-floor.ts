@@ -50,7 +50,7 @@ import { flowSummary } from '../apps/api/src/services/floorView.service'
 import { stageSheets } from '../apps/api/src/services/jobCard.service'
 import { balancesOf } from '../apps/api/src/services/wip.service'
 import { balanceOf } from '../apps/api/src/services/stock.service'
-import { approveTransferValue } from '../apps/api/src/services/jobWork/floorOrder.service'
+import { approveChallanValue, askChallanValue, askValueSchema } from '../apps/api/src/services/jobWork/floorOrder.service'
 import { bookJobWorkBill, jobWorkBillSchema } from '../apps/api/src/services/jobWork/bill.service'
 import { moCostSheet } from '../apps/api/src/services/moCostSheet.service'
 import type { Prisma } from '@prisma/client'
@@ -494,20 +494,21 @@ async function main() {
         })
         await tx.mOLine.updateMany({ where: { moId: moB.id }, data: { bomId: bom.id } })
 
-        // No approved BOM at all for the colour: the challan needs a typed value (R56).
+        // No approved BOM at all for the colour: the value is typed, and approved by someone else BEFORE the challan goes (R56; owner, 12 Dec).
         const approved = await tx.bOM.findMany({ where: { styleId: style.id, status: 'APPROVED', OR: [{ color: null }, { color }, { colors: { has: color } }] }, select: { id: true } })
         await tx.bOM.updateMany({ where: { id: { in: approved.map((b) => b.id) } }, data: { status: 'DRAFT' } })
-        await refuses('no approved BOM and no value typed: the challan is refused', () => dispatch(tx, moB.id, dispatchSchema.parse({ fromStepId: bSTI, vendorId: washer, lines: bB.map((b) => ({ bundleId: b.id, qty: 20 })) }), user.id), 'NO_CHALLAN_VALUE')
+        await refuses('no approved BOM and no value asked for: the challan is refused', () => dispatch(tx, moB.id, dispatchSchema.parse({ fromStepId: bSTI, vendorId: washer, lines: bB.map((b) => ({ bundleId: b.id, qty: 20 })) }), user.id), 'NO_CHALLAN_VALUE')
+        const asked = await askChallanValue(tx, moB.id, askValueSchema.parse({ bundleId: bB[0].id, fromStepId: bSTI, valuePerPiece: 150 }), user.id)
+        await refuses('…nor while the value asked for waits for approval', () => dispatch(tx, moB.id, dispatchSchema.parse({ fromStepId: bSTI, vendorId: washer, lines: bB.map((b) => ({ bundleId: b.id, qty: 20 })) }), user.id), 'NO_CHALLAN_VALUE')
+        await refuses('the person who asked for a value does not approve it', () => approveChallanValue(tx, asked.id, user.id), 'SAME_PERSON')
+        await approveChallanValue(tx, asked.id, user2.id)
         const jwBefore = (await tx.numberSeries.findFirstOrThrow({ where: { docType: 'JW' } })).lastNumber
-        const { transfer: wash } = await dispatch(tx, moB.id, dispatchSchema.parse({ fromStepId: bSTI, vendorId: washer, valuePerPiece: 150, lines: bB.map((b) => ({ bundleId: b.id, qty: 20 })) }), user.id)
+        const { transfer: wash } = await dispatch(tx, moB.id, dispatchSchema.parse({ fromStepId: bSTI, vendorId: washer, lines: bB.map((b) => ({ bundleId: b.id, qty: 20 })) }), user.id)
         await tx.bOM.updateMany({ where: { id: { in: approved.map((b) => b.id) } }, data: { status: 'APPROVED' } })
         const jwo = await tx.jobWorkOrder.findFirstOrThrow({ where: { moId: moB.id, stepId: bWSH } })
         check('to the washer on a job-work challan (JW series) under a job work order', (await tx.numberSeries.findFirstOrThrow({ where: { docType: 'JW' } })).lastNumber === jwBefore + 1 && wash.jobWorkOrderId === jwo.id && jwo.orderNumber === `${moB.moNumber}-JW1`)
         check('S9: the order is made by the shared rules — floor, in progress, its process, the rate from the card', jwo.source === 'FLOOR' && jwo.status === 'IN_PROGRESS' && jwo.operationId === washOp && Number(jwo.rate) === 6 && (jwo.rateSource ?? '').startsWith('Rate card') && !!jwo.releasedAt, JSON.stringify({ s: jwo.status, r: jwo.rate, src: jwo.rateSource }))
-        check('typed: the challan carries ₹150 a piece, waiting for approval', Number(wash.valuePerPiece) === 150 && wash.valueTypedById === user.id && !wash.valueApprovedById)
-        await refuses('the person who typed a value does not approve it', () => approveTransferValue(tx, wash.id, user.id), 'SAME_PERSON')
-        await approveTransferValue(tx, wash.id, user2.id)
-        check('…approved by someone else', !!(await tx.processTransfer.findUniqueOrThrow({ where: { id: wash.id } })).valueApprovedAt)
+        check('approved before it went: the challan carries ₹150 a piece, typed by one person and approved by another', Number(wash.valuePerPiece) === 150 && wash.valueTypedById === user.id && wash.valueApprovedById === user2.id && !!wash.valueApprovedAt, { v: wash.valuePerPiece, source: wash.valueSource })
         let FB = await figures(moB.id)
         check('200 held by the washer, not in our stores', FB('Washing').atVendor === 200 && FB('Washing').inHand === 0)
         await refuses('the unit cannot return more than it holds', () => vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ lines: [{ bundleId: bB[0].id, accepted: 21 }] }), user.id), 'NOT_ENOUGH_PIECES')

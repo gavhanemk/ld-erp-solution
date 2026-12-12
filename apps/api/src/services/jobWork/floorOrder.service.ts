@@ -1,4 +1,5 @@
 import type { Prisma, RateBasis } from '@prisma/client'
+import { z } from 'zod'
 import { AppError } from '../../middleware/errorHandler'
 import { getNumericPreference } from '../../lib/preferences'
 import { jobWorkerOf, rateFor } from './order.service'
@@ -153,15 +154,72 @@ export async function bomValueUpTo(tx: Tx, a: { moLineId: string; route: RouteSt
   }
 }
 
-/** Approve a value typed on a floor challan (R56): someone with inventory approval who did not type it. */
-export async function approveTransferValue(tx: Tx, transferId: string, userId: string) {
-  const t = await tx.processTransfer.findUnique({
-    where: { id: transferId },
-    select: { id: true, transferNumber: true, valuePerPiece: true, valueTypedById: true, valueApprovedById: true, status: true },
-  })
-  if (!t) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
-  if (!t.valueTypedById) throw new AppError(`${t.transferNumber}'s value came from the BOM: there is nothing to approve.`, 409, 'NOT_TYPED')
-  if (t.valueApprovedById) throw new AppError(`${t.transferNumber}'s value is already approved.`, 409, 'ALREADY_APPROVED')
-  if (t.valueTypedById === userId) throw new AppError(`You typed ${t.transferNumber}'s value. Someone else with inventory approval approves it.`, 403, 'SAME_PERSON')
-  return tx.processTransfer.update({ where: { id: t.id }, data: { valueApprovedById: userId, valueApprovedAt: new Date() }, select: { id: true, transferNumber: true, valuePerPiece: true, valueApprovedAt: true } })
+// ─── A typed value, approved before the challan goes (R56; owner, 12 Dec 2026) ───
+//
+// With no approved BOM the sender types the value of one piece as it leaves,
+// and someone with inventory approval who did not type it approves it BEFORE
+// the challan goes: the value decides the e-way bill (₹1 lakh) and the
+// challan's GST value. One MO line leaving one step; once approved it stands
+// for every send of that line from that step. Rejected, it can be asked again.
+
+export const askValueSchema = z.object({
+  /** Any bundle of the MO line the value is for. */
+  bundleId: z.string().min(1, 'Pick the bundles going'),
+  fromStepId: z.string().min(1, 'Say which step the pieces leave'),
+  valuePerPiece: z.number({ invalid_type_error: 'The value has to be a number' }).positive('A value is more than zero').max(1_000_000, 'That value looks like a typo'),
+  note: z.string().trim().max(300).optional().nullable(),
+})
+
+const valueSelect = {
+  id: true,
+  valuePerPiece: true,
+  note: true,
+  askedAt: true,
+  askedById: true,
+  approvedAt: true,
+  askedBy: { select: { name: true } },
+  approvedBy: { select: { name: true } },
+} satisfies Prisma.FloorChallanValueSelect
+
+/** The value asked for, or approved, for this MO line leaving this step (not a rejected one). */
+export function challanValueFor(db: Tx, moLineId: string, fromStepId: string) {
+  return db.floorChallanValue.findFirst({ where: { moLineId, fromStepId, rejectedAt: null }, orderBy: { askedAt: 'desc' }, select: valueSelect })
+}
+
+/** Ask for a value to be approved: a new one, or a new figure for one still waiting. */
+export async function askChallanValue(tx: Tx, moId: string, d: z.infer<typeof askValueSchema>, userId: string) {
+  const bundle = await tx.productionBundle.findFirst({ where: { id: d.bundleId, moId }, select: { moLineId: true } })
+  if (!bundle) throw new AppError('That bundle is not on this order.', 400, 'BAD_BUNDLE')
+  const route = await tx.mOStep.findMany({ where: { moId, skippedAt: null }, orderBy: { sequence: 'asc' }, select: { id: true, sequence: true, departmentId: true, name: true } })
+  if (!route.some((s) => s.id === d.fromStepId)) throw new AppError('That step is not on this order’s route.', 404, 'NOT_FOUND')
+  if (await bomValueUpTo(tx, { moLineId: bundle.moLineId, route, fromStepId: d.fromStepId })) {
+    throw new AppError('The style has an approved BOM: the challan’s value comes from it, with nothing to approve.', 409, 'VALUE_FROM_BOM')
+  }
+  const live = await challanValueFor(tx, bundle.moLineId, d.fromStepId)
+  if (live?.approvedAt) {
+    throw new AppError(`₹${Number(live.valuePerPiece)} a piece is already approved for these pieces (by ${live.approvedBy?.name ?? 'a manager'}). To change it, someone with inventory approval rejects it first.`, 409, 'ALREADY_APPROVED')
+  }
+  const value = Math.round(d.valuePerPiece * 10000) / 10000
+  if (live) {
+    return tx.floorChallanValue.update({ where: { id: live.id }, data: { valuePerPiece: value, note: d.note ?? null, askedById: userId, askedAt: new Date() }, select: valueSelect })
+  }
+  return tx.floorChallanValue.create({ data: { moLineId: bundle.moLineId, fromStepId: d.fromStepId, valuePerPiece: value, note: d.note ?? null, askedById: userId }, select: valueSelect })
+}
+
+/** Approve it: someone with inventory approval who did not ask. */
+export async function approveChallanValue(tx: Tx, id: string, userId: string) {
+  const v = await tx.floorChallanValue.findUnique({ where: { id }, select: { id: true, askedById: true, approvedAt: true, rejectedAt: true } })
+  if (!v) throw new AppError('That value does not exist', 404, 'NOT_FOUND')
+  if (v.rejectedAt) throw new AppError('It was rejected: ask for a value again.', 409, 'REJECTED')
+  if (v.approvedAt) throw new AppError('It is already approved.', 409, 'ALREADY_APPROVED')
+  if (v.askedById === userId) throw new AppError('You asked for this value. Someone else with inventory approval approves it.', 403, 'SAME_PERSON')
+  return tx.floorChallanValue.update({ where: { id }, data: { approvedById: userId, approvedAt: new Date() }, select: valueSelect })
+}
+
+/** Reject it, with a reason: a new value can then be asked for. An approved one too, before a challan goes on it again. */
+export async function rejectChallanValue(tx: Tx, id: string, reason: string, userId: string) {
+  const v = await tx.floorChallanValue.findUnique({ where: { id }, select: { id: true, rejectedAt: true } })
+  if (!v) throw new AppError('That value does not exist', 404, 'NOT_FOUND')
+  if (v.rejectedAt) throw new AppError('It is already rejected.', 409, 'REJECTED')
+  return tx.floorChallanValue.update({ where: { id }, data: { rejectedById: userId, rejectedAt: new Date(), rejectReason: reason }, select: valueSelect })
 }

@@ -161,7 +161,7 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
             billDate: true,
             reason: true,
             reversedAt: true,
-            transfer: { select: { id: true, transferNumber: true, isRework: true, jobCardId: true, valuePerPiece: true, valueTypedById: true, valueApprovedById: true } },
+            transfer: { select: { id: true, transferNumber: true, isRework: true, jobCardId: true, valuePerPiece: true } },
             entries: { where: ofLine, select: { bucket: true, qty: true, vendorId: true } },
             // What the return charged, and how much of it a bill has taken (Phase 5).
             jobWorkCharges: { select: { qty: true, amount: true, billings: { where: { purchaseInvoice: { status: { not: 'CANCELLED' } } }, select: { qty: true } } } },
@@ -325,7 +325,6 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
           date: e.eventDate,
           cancelled: !!e.reversedAt,
           valuePerPiece: e.transfer!.valuePerPiece == null ? null : Number(e.transfer!.valuePerPiece),
-          valueToApprove: !!e.transfer!.valueTypedById && !e.transfer!.valueApprovedById,
         })),
       returns,
     }

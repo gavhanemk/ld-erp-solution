@@ -46,7 +46,7 @@ a supplier, none whose supplier differs from its PO's, and `grn_po_lots` = recei
 
 ## 12 Dec 2026 — Job Work Out, Phase 5: the floor joins
 
-**Migrations:** `20261214120000_job_work_floor` and `20261214120100_job_work_order_default`, on branch `feat/jwo-5-floor` (on top of Phase 4). Applied on demo. **Not on live.** They go on live together, after Phase 4's two, right before this branch is merged — with no floor send to an outside unit until the deploy is done.
+**Migrations:** `20261214120000_job_work_floor`, `20261214120100_job_work_order_default` and `20261214120200_floor_challan_values` (a floor challan's value when there is no approved BOM, approved before it goes), on branch `feat/jwo-5-floor` (on top of Phase 4). Applied on demo. **Not on live.** They go on live together, after Phase 4's two, right before this branch is merged — with no floor send to an outside unit until the deploy is done.
 
 Design: `docs/15-job-work-out.md` §16.
 
@@ -55,6 +55,7 @@ Design: `docs/15-job-work-out.md` §16.
 - `JobWorkChargeSource` gains `FLOOR_RETURN`.
 - `process_transfers`: `valuePerPiece`, `valueSource`, `valueTypedById`, `valueApprovedById`, `valueApprovedAt` — a floor challan's value per piece.
 - `job_work_charges.wipEventId`; `job_work_proposals`: `wipEventId`, `itemId`, `sizeId` — a floor return's charges and proposals.
+- New table `floor_challan_values`, empty.
 - `job_work_orders.status` now defaults to `DRAFT` (was `OPEN`). The new code sets the status itself on every order.
 
 ### What you have to do

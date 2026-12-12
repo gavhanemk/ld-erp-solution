@@ -48,7 +48,7 @@ import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cu
 import { boardCards, ensureJobCards, fillJobCardBlanks, jobCardDetail, jobCardSchema, listJobCards, stageSheets, stageTabs, STAGES, updateJobCard, type Stage } from '../services/jobCard.service'
 import { orderBrand } from '../lib/orderBrand'
 import { FLOOR_LIVE, FLOOR_ORDERS, stepIdsOf } from '../services/jobWork/floorOrders'
-import { approveTransferValue, bomValueUpTo, floorTerms } from '../services/jobWork/floorOrder.service'
+import { approveChallanValue, askChallanValue, askValueSchema, bomValueUpTo, challanValueFor, floorTerms, rejectChallanValue } from '../services/jobWork/floorOrder.service'
 
 /**
  * The floor: an order's stages, its job cards and their department sheets
@@ -519,7 +519,27 @@ router.get('/orders/:id/transfer-terms', requirePermission(MODULE, 'view'), asyn
   }
   const moLineId = bundleId ? (await prisma.productionBundle.findUnique({ where: { id: bundleId }, select: { moLineId: true } }))?.moLineId : mo.lines[0]?.id
   const value = moLineId ? await bomValueUpTo(prisma, { moLineId, route: mo.steps.filter((s) => !s.skippedAt), fromStepId }) : null
-  res.json({ success: true, data: { order, rate, value: value ? { perPiece: value.value, source: value.source } : null } })
+  // No approved BOM: the value asked for, and whether it is approved yet (before the pieces go).
+  const asked = !value && moLineId ? await challanValueFor(prisma, moLineId, fromStepId) : null
+  res.json({
+    success: true,
+    data: {
+      order,
+      rate,
+      value: value ? { perPiece: value.value, source: value.source } : null,
+      asked: asked
+        ? {
+            id: asked.id,
+            perPiece: Number(asked.valuePerPiece),
+            note: asked.note,
+            askedBy: asked.askedBy.name,
+            mine: asked.askedById === (req as AuthRequest).user?.id,
+            approved: !!asked.approvedAt,
+            approvedBy: asked.approvedBy?.name ?? null,
+          }
+        : null,
+    },
+  })
 })
 
 router.post('/orders/:id/transfers', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
@@ -573,13 +593,28 @@ router.post('/transfers/:id/settle', requirePermission(MODULE, 'edit'), async (r
 })
 
 /**
- * POST /transfers/:id/approve-value — a value typed on a challan to a unit (no
- * approved BOM, R56), approved by someone with inventory approval who did not type it.
+ * A floor challan's value per piece when the style has no approved BOM (R56):
+ * asked for by the sender, approved by someone with inventory approval who did
+ * not ask — before the challan goes (owner, 12 Dec 2026).
  */
-router.post('/transfers/:id/approve-value', requirePermission('inventory', 'approve'), async (req: AuthRequest, res) => {
-  const t = await prisma.$transaction((tx) => approveTransferValue(tx, req.params.id, req.user!.id), T)
-  await writeAuditLog(req, { module: MODULE, action: 'APPROVE', entityType: 'ProcessTransfer', entityId: t.id, after: { valuePerPiece: Number(t.valuePerPiece) } })
-  res.json({ success: true, data: t, message: `${t.transferNumber}: value of ₹${Number(t.valuePerPiece)} a piece approved.` })
+router.post('/orders/:id/challan-values', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = askValueSchema.parse(req.body)
+  const v = await prisma.$transaction((tx) => askChallanValue(tx, req.params.id, data, req.user!.id), T)
+  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'FloorChallanValue', entityId: v.id, after: { valuePerPiece: Number(v.valuePerPiece) } })
+  res.status(201).json({ success: true, data: v, message: `₹${Number(v.valuePerPiece)} a piece asked for: someone with inventory approval, other than you, approves it before the pieces go.` })
+})
+
+router.post('/challan-values/:id/approve', requirePermission('inventory', 'approve'), async (req: AuthRequest, res) => {
+  const v = await prisma.$transaction((tx) => approveChallanValue(tx, req.params.id, req.user!.id), T)
+  await writeAuditLog(req, { module: MODULE, action: 'APPROVE', entityType: 'FloorChallanValue', entityId: v.id, after: { valuePerPiece: Number(v.valuePerPiece) } })
+  res.json({ success: true, data: v, message: `₹${Number(v.valuePerPiece)} a piece approved: the pieces can go.` })
+})
+
+router.post('/challan-values/:id/reject', requirePermission('inventory', 'approve'), async (req: AuthRequest, res) => {
+  const { reason } = reasonSchema.parse(req.body)
+  const v = await prisma.$transaction((tx) => rejectChallanValue(tx, req.params.id, reason, req.user!.id), T)
+  await writeAuditLog(req, { module: MODULE, action: 'REJECT', entityType: 'FloorChallanValue', entityId: v.id, after: { reason } })
+  res.json({ success: true, data: v, message: 'Rejected: a new value can be asked for.' })
 })
 
 router.post('/transfers/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {

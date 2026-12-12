@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowRight, Boxes, Factory, Info, Loader2, MapPin, Send, Truck } from 'lucide-react'
-import { api, ApiError, masterResource, type Paginated } from '@/lib/api'
+import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { fetchEveryPage } from '@/lib/export'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
@@ -44,11 +44,16 @@ interface Supplier {
   name: string
 }
 
-/** What a send to a unit goes at: the order it joins, its rate (from the card), and the challan's value per piece. */
+/**
+ * What a send to a unit goes at: the order it joins, its rate (from the card),
+ * and the challan's value per piece — from the BOM, or, with no approved BOM,
+ * typed and approved by someone else before the pieces go (`asked`).
+ */
 interface Terms {
   order: { id: string; orderNumber: string } | null
   rate: { rate: number | null; basis: string; source: string | null } | null
   value: { perPiece: number; source: string } | null
+  asked: { id: string; perPiece: number; note: string | null; askedBy: string; mine: boolean; approved: boolean; approvedBy: string | null } | null
 }
 
 export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flow; fromStepId: string; onClose: () => void; onSaved: (message: string, transferId: string) => void }) {
@@ -62,6 +67,9 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
   const [vendorId, setVendorId] = useState('')
   const [terms, setTerms] = useState<Terms | null>(null)
   const [typedValue, setTypedValue] = useState('')
+  const [valueBusy, setValueBusy] = useState(false)
+  // Read again after the value is asked for, approved or rejected.
+  const [termsKey, setTermsKey] = useState(0)
   const [expectedBy, setExpectedBy] = useState('')
   const [issuedBy, setIssuedBy] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
@@ -142,8 +150,24 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
     return () => {
       alive = false
     }
-  }, [outside, to, vendorId, flow.mo.id, from.id, firstBundle])
+  }, [outside, to, vendorId, flow.mo.id, from.id, firstBundle, termsKey])
+  // No approved BOM: the value must be typed and approved by someone else before the pieces go.
   const needsValue = outside && !!terms && !terms.value
+  const valueReady = !needsValue || !!terms?.asked?.approved
+  const mayApproveValue = can('inventory', 'approve') && !!terms?.asked && !terms.asked.mine && !terms.asked.approved
+  const valueAction = async (path: string, body: unknown) => {
+    setValueBusy(true)
+    setError(null)
+    try {
+      await api.post(path, body)
+      setTermsKey((k) => k + 1)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not save the value.')
+    } finally {
+      setValueBusy(false)
+    }
+  }
+  const askValue = () => void valueAction(`/production/orders/${flow.mo.id}/challan-values`, { bundleId: firstBundle, fromStepId: from.id, valuePerPiece: Number(typedValue) })
 
   const chosen = rows.map((r) => ({ bundleId: r.id, qty: Number(values[r.id]?.qty) || 0 })).filter((l) => l.qty > 0)
   const total = chosen.reduce((s, l) => s + l.qty, 0)
@@ -162,8 +186,10 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
           ? 'Say which unit they go to.'
           : outside && !terms
             ? 'Reading the rate and value for this unit…'
-            : needsValue && !(Number(typedValue) > 0)
-              ? 'Type the value of one piece: the style has no approved BOM.'
+            : !valueReady
+              ? terms?.asked
+                ? `The value of ₹${terms.asked.perPiece} a piece waits for approval by someone other than ${terms.asked.mine ? 'you' : terms.asked.askedBy}.`
+                : 'The style has no approved BOM: type the value of one piece and ask for it to be approved.'
               : null
 
   const save = async () => {
@@ -175,7 +201,6 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
         fromStepId: from.id,
         toStepId: to.id,
         vendorId: outside ? vendorId : null,
-        valuePerPiece: needsValue ? Number(typedValue) : null,
         expectedBy: outside && expectedBy ? expectedBy : null,
         lines: chosen,
         issuedBy: issuedBy.trim() || null,
@@ -335,16 +360,48 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
                 <p className="text-muted-foreground">
                   Value on the challan: <span className="text-foreground tabular-nums font-medium">₹{terms.value.perPiece}</span> a piece — {terms.value.source}
                 </p>
+              ) : terms.asked?.approved ? (
+                <p className="text-muted-foreground">
+                  Value on the challan: <span className="text-foreground tabular-nums font-medium">₹{terms.asked.perPiece}</span> a piece — typed by {terms.asked.askedBy}, approved by{' '}
+                  {terms.asked.approvedBy}: the style has no approved BOM.
+                </p>
+              ) : terms.asked ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="warn-text">
+                    ₹{terms.asked.perPiece} a piece, asked for by {terms.asked.mine ? 'you' : terms.asked.askedBy}, waits for approval by someone with inventory approval other than{' '}
+                    {terms.asked.mine ? 'you' : terms.asked.askedBy}. It decides the e-way bill and the challan&apos;s GST value, so the pieces go once it is approved.
+                  </span>
+                  {mayApproveValue && (
+                    <>
+                      <button type="button" className="btn-primary h-7 px-2.5 text-xs" disabled={valueBusy} onClick={() => void valueAction(`/production/challan-values/${terms.asked!.id}/approve`, {})}>
+                        Approve ₹{terms.asked.perPiece}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-ghost h-7 px-2 text-xs"
+                        disabled={valueBusy}
+                        onClick={() => void valueAction(`/production/challan-values/${terms.asked!.id}/reject`, { reason: 'Not the value of one piece as it leaves' })}
+                      >
+                        Reject
+                      </button>
+                    </>
+                  )}
+                </div>
               ) : (
                 <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-4">
                   <label className="block">
                     <span className="form-label">Value per piece (₹)</span>
                     <StepInput decimals className="form-input text-right tabular-nums" value={typedValue} placeholder="0" onValueChange={setTypedValue} aria-label="Value per piece" />
                   </label>
-                  <p className="warn-text self-end sm:col-span-3">
-                    The style has no approved BOM, so type the value of one piece as it leaves, for the challan&apos;s GST papers. The challan goes now; the value waits for a manager&apos;s
-                    approval.
-                  </p>
+                  <div className="self-end sm:col-span-3">
+                    <button type="button" className="btn-secondary h-9 px-3 text-xs" disabled={valueBusy || !(Number(typedValue) > 0) || !firstBundle} onClick={askValue}>
+                      Ask for approval
+                    </button>
+                    <p className="warn-text mt-1">
+                      The style has no approved BOM: type the value of one piece as it leaves. Someone with inventory approval, other than you, approves it before the pieces go — it
+                      decides the e-way bill and the challan&apos;s GST value.
+                    </p>
+                  </div>
                 </div>
               )}
             </div>

@@ -662,16 +662,6 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
                           {c.cancelled ? ' (cancelled)' : ''}
                         </button>
                         {c.valuePerPiece != null && <span className="tabular-nums">₹{c.valuePerPiece}/pc</span>}
-                        {/* A value typed with no approved BOM waits for someone with inventory approval who did not type it (R56). */}
-                        {c.valueToApprove && !c.cancelled && (
-                          can('inventory', 'approve') ? (
-                            <button type="button" className="badge-warning hover:underline" disabled={busy} onClick={() => void post(`/production/transfers/${c.id}/approve-value`, {}, 'Value approved.')}>
-                              Approve value
-                            </button>
-                          ) : (
-                            <span className="badge-warning">Value to approve</span>
-                          )
-                        )}
                       </span>
                     ))}
                   </p>

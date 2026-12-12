@@ -6,7 +6,7 @@ import { nextDocumentNumber } from '../lib/docNumber'
 import { balancesOf, flowsOf, keyOf, lockMo, postEvent, reverseEvent, sizeBalancesOf, type BalanceRow, type Move } from './wip.service'
 import { destinationsFrom, isCheck, isLastStep, nextStepAfter, passedBy, type RouteStep } from './route.service'
 import { nextChallanNo } from './challanNo'
-import { bomValueUpTo, floorOrderFor } from './jobWork/floorOrder.service'
+import { bomValueUpTo, challanValueFor, floorOrderFor } from './jobWork/floorOrder.service'
 import { isFloorLive } from './jobWork/floorOrders'
 import { dropCharges, orderChargeTerms, propose, recordCharge, undoChargesOf } from './jobWork/charges.service'
 
@@ -125,11 +125,6 @@ export const dispatchSchema = z.object({
   toStepId: z.string().optional().nullable(),
   /** The outside unit, when the next step is done outside. Its rate comes from the rate card (R55), never from here. */
   vendorId: z.string().optional().nullable(),
-  /**
-   * Out to a unit with no approved BOM for the style (R56): the value of one
-   * piece as it leaves, typed. The challan goes; the value waits for approval.
-   */
-  valuePerPiece: z.number().positive('A value is more than zero').max(1_000_000, 'That value looks like a typo').optional().nullable(),
   expectedBy: z.coerce.date().optional().nullable(),
   lines: z.array(z.object({ bundleId: z.string().min(1), qty: pcs })).min(1, 'Pick the bundles going'),
   issuedBy: person,
@@ -296,11 +291,11 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
   if (to.execution === 'OUTSOURCED' && !vendorId) throw new AppError(`${to.name} is done outside: say which unit the pieces go to.`, 400, 'NO_VENDOR')
   const when = d.dispatchDate ?? new Date()
   let jobWorkOrderId: string | null = null
-  let value: { valuePerPiece: number; valueSource: string; valueTypedById?: string } | null = null
+  let value: { valuePerPiece: number; valueSource: string; valueTypedById?: string; valueApprovedById?: string; valueApprovedAt?: Date } | null = null
   if (vendorId) {
     // The order, by the same rules as a store order: rate from the card (R55).
     jobWorkOrderId = (await floorOrderFor(tx, { mo, step: to, vendorId, expectedBy: d.expectedBy ?? null, on: when, userId })).id
-    value = await challanValue(tx, { mo, moLineId: bundles[0].moLineId, fromStepId: from.id, typed: d.valuePerPiece ?? null, userId })
+    value = await challanValue(tx, { mo, moLineId: bundles[0].moLineId, fromStepId: from.id })
   }
 
   // Pieces leaving a working step straight from in hand were worked on there.
@@ -375,22 +370,33 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
 
 /**
  * The value a challan to a unit carries per piece (R56): the BOM's material
- * up to the step the pieces leave. With no approved BOM, the value typed on
- * the send — the challan goes, and the value waits for someone with inventory
- * approval who did not type it. Neither: refused, saying what to do.
+ * up to the step the pieces leave. With no approved BOM, a typed value already
+ * approved by someone other than the one who typed it (owner, 12 Dec 2026: it
+ * decides the e-way bill and the challan's GST value, so it is approved before
+ * the challan goes). Neither: refused, saying what to do.
  */
-async function challanValue(tx: Tx, a: { mo: OpenMo; moLineId: string; fromStepId: string; typed: number | null; userId: string }) {
+async function challanValue(tx: Tx, a: { mo: OpenMo; moLineId: string; fromStepId: string }) {
   const route = a.mo.steps.filter((s) => !s.skippedAt)
   const bom = await bomValueUpTo(tx, { moLineId: a.moLineId, route, fromStepId: a.fromStepId })
   if (bom) return { valuePerPiece: bom.value, valueSource: bom.source }
-  if (a.typed != null && a.typed > 0) {
-    const who = await tx.user.findUnique({ where: { id: a.userId }, select: { name: true } })
-    return { valuePerPiece: Math.round(a.typed * 10000) / 10000, valueSource: `Typed by ${who?.name ?? 'the sender'}: no approved BOM`, valueTypedById: a.userId }
+  const asked = await challanValueFor(tx, a.moLineId, a.fromStepId)
+  if (asked?.approvedAt) {
+    const day = asked.approvedAt.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })
+    return {
+      valuePerPiece: Number(asked.valuePerPiece),
+      valueSource: `Typed by ${asked.askedBy.name}, approved by ${asked.approvedBy?.name ?? 'a manager'} on ${day}: no approved BOM`,
+      valueTypedById: asked.askedById,
+      valueApprovedById: (await tx.floorChallanValue.findUniqueOrThrow({ where: { id: asked.id }, select: { approvedById: true } })).approvedById ?? undefined,
+      valueApprovedAt: asked.approvedAt,
+    }
   }
   const line = await tx.mOLine.findUnique({ where: { id: a.moLineId }, select: { color: true, style: { select: { code: true } } } })
+  const what = `${line?.style.code ?? 'This style'}${line?.color ? ` ${line.color}` : ''}`
   throw new AppError(
-    `${line?.style.code ?? 'This style'}${line?.color ? ` ${line.color}` : ''} has no approved BOM, so the challan has no value per piece for its GST papers. Type the value of one piece as it leaves — it then waits for a manager's approval — or approve the style's BOM first.`,
-    400,
+    asked
+      ? `${what} has no approved BOM, and the value of ₹${Number(asked.valuePerPiece)} a piece asked for by ${asked.askedBy.name} still waits for approval. Someone with inventory approval, other than ${asked.askedBy.name}, approves it; then the pieces can go.`
+      : `${what} has no approved BOM, so the challan has no value per piece for its e-way bill and GST. Type the value of one piece as it leaves and ask for it to be approved — by someone with inventory approval other than you — or approve the style's BOM first.`,
+    409,
     'NO_CHALLAN_VALUE',
   )
 }
