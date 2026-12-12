@@ -89,9 +89,11 @@ export function NewTransferDialog({ onClose, onSaved }: { onClose: () => void; o
           onUnknown={(b) => {
             setScanNote(null)
             if (!b.jobCard) return { tone: 'warn', text: `${b.code} has no job card yet. ${b.where}` }
-            if (!cards.some((c) => c.id === b.jobCard!.id)) return { tone: 'warn', text: `${b.jobCard.jobCardNumber}, ${b.code}'s job card, is closed. ${b.where}` }
+            // The pick list holds the first 200 open cards: the scanned one joins it if it is not there.
+            const card = b.jobCard
+            setCards((cs) => (cs.some((c) => c.id === card.id) ? cs : [{ id: card.id, jobCardNumber: card.jobCardNumber, moLine: { color: b.color, style: { code: b.style } }, mo: { moNumber: b.moNumber } }, ...cs]))
             setScannedBundle(b)
-            setJobCardId(b.jobCard.id)
+            setJobCardId(card.id)
             return { tone: 'info', text: `${b.code}: opening ${b.jobCard.jobCardNumber}…` }
           }}
         />
