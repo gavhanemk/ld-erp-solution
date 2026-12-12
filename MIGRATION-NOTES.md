@@ -46,7 +46,7 @@ a supplier, none whose supplier differs from its PO's, and `grn_po_lots` = recei
 
 ## 12 Dec 2026 — Job Work Out, Phase 7: scrap from process loss, ITC-04 Table 5C
 
-**Migration:** `20261214130000_job_work_scrap`, on branch `feat/jwo-7-scrap-5c` (on top of Phase 6, which has no migration, on Phase 5). Applied on demo. **Not on live.** It goes on live after Phase 5's two, before this branch is merged.
+**Migration:** `20261214130000_job_work_scrap`, on branch `feat/jwo-7-scrap-5c` (on top of Phase 6, which has no migration, on Phase 5). Applied on demo. **Not on live.** It goes on live after Phase 5's three, before this branch is merged.
 
 Design: `docs/15-job-work-out.md` §18.
 
