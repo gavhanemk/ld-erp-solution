@@ -23,6 +23,8 @@ const TABLES = {
   floorReturn: 'floor_returns',
   jobWorkOrder: 'job_work_orders',
   jobWorkInspection: 'job_work_inspections',
+  purchaseOrder: 'purchase_orders',
+  supplier: 'suppliers',
 } as const
 
 /**
