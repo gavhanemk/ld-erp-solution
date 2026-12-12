@@ -41,7 +41,9 @@ const said = (r: SheetRow, check: boolean, last: boolean) =>
     r.out ? `${last ? 'Into finished goods' : 'Out'} ${pcs(r.out)}` : '',
     r.damaged + r.rejected ? `${check ? 'Failed / damaged' : 'Damaged'} ${pcs(r.damaged + r.rejected)}` : '',
     r.rework ? `Rework ${pcs(r.rework)}` : '',
+    r.short ? `Short ${pcs(r.short)}` : '',
     r.sizeIn || r.sizeOut ? (r.sizeNote ?? 'Size changed') : '',
+    r.fields ?? '',
   ]
     .filter(Boolean)
     .join(' · ')

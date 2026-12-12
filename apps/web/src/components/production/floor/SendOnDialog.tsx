@@ -10,8 +10,10 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { allScanned, BundleQtyTable, capturedNow, overRows, type QtyValues } from './BundleQtyTable'
 import { ContractorField } from './FloorPicks'
+import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { bundleRows, sendsFromHand } from './useFlow'
 import { newClientKey, pcs, type Flow } from './types'
+import { fieldData, fieldProblem, fieldsAt, type FieldValues } from '@/lib/processFields'
 
 /**
  * The process transfer: bundles from one step sent on to the next step of the
@@ -98,6 +100,9 @@ export function SendOnDialog({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
+  // What the sending process asks when its pieces go on (docs/16 R31).
+  const closeFields = fieldsAt(from.captureFields, 'close')
+  const [fieldValues, setFieldValues] = useState<FieldValues>({})
   // Within one department nothing changes hands: no count-in, no card.
   const sameDept = !!to && !outside && to.departmentId === from.departmentId
 
@@ -221,7 +226,7 @@ export function SendOnDialog({
               ? terms?.asked
                 ? `The value of ₹${terms.asked.perPiece} a piece waits for approval by someone other than ${terms.asked.mine ? 'you' : terms.asked.askedBy}.`
                 : 'The style has no approved BOM: type the value of one piece and ask for it to be approved.'
-              : null
+              : fieldProblem(closeFields, fieldValues, true)
 
   const save = async () => {
     if (blocker || !to) return
@@ -238,6 +243,7 @@ export function SendOnDialog({
         vehicleNo: outside ? vehicleNo.trim() || null : null,
         notes: notes.trim() || null,
         dispatchDate: date,
+        data: fieldData(closeFields, fieldValues),
         clientKey,
         contractorId: contractorId || undefined,
         scanned: allScanned(chosen, scanned),
@@ -442,6 +448,11 @@ export function SendOnDialog({
             </div>
           )}
           {to.instructions && <p className="text-muted-foreground mt-2 text-xs">For {to.name}: {to.instructions}</p>}
+        </Section>
+      )}
+      {closeFields.length > 0 && (
+        <Section icon={Boxes} title={`${from.name} records`}>
+          <ProcessFieldsForm fields={closeFields} values={fieldValues} onChange={(k, x) => setFieldValues((f) => ({ ...f, [k]: x }))} idPrefix="close" />
         </Section>
       )}
       <Section icon={Boxes} title={to ? `Bundles ready at ${from.name} that can go to ${to.name}` : `Bundles ready at ${from.name}`}>

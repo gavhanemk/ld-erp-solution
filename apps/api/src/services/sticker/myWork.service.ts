@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { getNumericPreference } from '../../lib/preferences'
 import { holderNames } from './custody.service'
 import { PLACE, TERMINAL } from '../wip.service'
+import { fieldsAt, readTemplate } from './captureFields'
 
 /*
  * A contractor's home on a phone (docs/16 §8.3): what is on its way to them,
@@ -79,7 +80,9 @@ export async function myWork(db: Db, contractorId: string) {
           select: { id: true, code: true, size: { select: { code: true } }, moLine: { select: { color: true, style: { select: { code: true } } } }, mo: { select: { id: true, moNumber: true } } },
         })
       : [],
-    stepIds.length ? db.mOStep.findMany({ where: { id: { in: stepIds } }, select: { id: true, name: true, kind: true, isQcStep: true } }) : [],
+    stepIds.length
+      ? db.mOStep.findMany({ where: { id: { in: stepIds } }, select: { id: true, name: true, kind: true, isQcStep: true, operation: { select: { captureFields: true } } } })
+      : [],
   ])
   const bundleOf = new Map(bundles.map((b) => [b.id, b]))
   const stepById = new Map(steps.map((s) => [s.id, s]))
@@ -100,6 +103,8 @@ export async function myWork(db: Db, contractorId: string) {
       bucket: r.bucket,
       /** A check: its work is passed or failed, not done or damaged. */
       check: !!s && (s.isQcStep || s.kind === 'QC'),
+      /** What the step's process records when work is recorded (docs/16 R31). */
+      fields: s ? fieldsAt(readTemplate(s.operation.captureFields), 'work') : [],
       where: `${PLACE[r.bucket]} ${stepOf.get(r.stepId) ?? ''}`.trim(),
       since: r._max.createdAt,
       days: held,

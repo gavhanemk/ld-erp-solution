@@ -55,7 +55,7 @@ type Open =
   | { kind: 'settle'; transfer: FlowTransfer }
   | { kind: 'work' }
   | { kind: 'send' }
-  | { kind: 'decide' }
+  | { kind: 'decide'; from?: 'SHORT' }
   | { kind: 'rework' }
   | { kind: 'return'; jwoId: string }
   | { kind: 'sendBack'; jwoId: string }
@@ -83,6 +83,10 @@ export interface SheetRow {
   damaged: number
   rejected: number
   rework: number
+  /** Short when counted at the stage (Record work), docs/16 §4.3. */
+  short: number
+  /** The process's fields as they read when saved (docs/16 R31). */
+  fields: string | null
   /** Pieces made as another size here (out of this bundle) or arriving as this bundle's size (in), with a note saying from or to which bundle. */
   sizeIn: number
   sizeOut: number
@@ -116,13 +120,14 @@ export function sheetRows(d: JobCardDetail, step: FlowStep): SheetRow[] {
       damaged: sum((e) => e.qty > 0 && e.bucket === 'DAMAGED'),
       rejected: sum((e) => e.qty > 0 && e.bucket === 'REJECTED'),
       rework: sum((e) => e.qty > 0 && e.bucket === 'REWORK'),
+      short: sum((e) => e.qty > 0 && e.bucket === 'SHORT' && e.type === 'PROCESS'),
       sizeIn: sum((e) => e.type === 'SIZE_CHANGE' && e.qty > 0),
       sizeOut: sum((e) => e.type === 'SIZE_CHANGE' && e.qty < 0),
     }
     const change = list.filter((e) => !TERMINAL.includes(e.bucket)).reduce((s, e) => s + e.qty, 0)
     const bal = (balance.get(e0.bundleId) ?? 0) + change
     balance.set(e0.bundleId, bal)
-    if (!row.in && !row.processed && !row.out && !row.damaged && !row.rejected && !row.rework && !row.sizeIn && !row.sizeOut) continue
+    if (!row.in && !row.processed && !row.out && !row.damaged && !row.rejected && !row.rework && !row.short && !row.sizeIn && !row.sizeOut) continue
     const b = bundleOf.get(e0.bundleId)
     // A size change: its pieces made as another size in this bundle (since 12 Nov 2026), which new
     // bundles took this one's pieces, or which bundle this one was made from.
@@ -149,6 +154,7 @@ export function sheetRows(d: JobCardDetail, step: FlowStep): SheetRow[] {
       size: b?.size?.code ?? null,
       sizeId: e0.sizeId,
       ...row,
+      fields: e0.fields ?? null,
       sizeNote,
       balance: bal,
       // The contractor first: "planned, not confirmed" when nobody named them (docs/16 R23).
@@ -234,6 +240,8 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
   const outgoing = d.transfers.filter((t) => t.fromStep.id === step.id && t.status !== 'CANCELLED' && !t.isRework)
   const jwos = d.jobWorkOrders.filter((j) => j.step.id === step.id)
   const toDecide = (f?.damagedNow ?? 0) + (f?.rejectedNow ?? 0)
+  // Short when counted here at Record work (docs/16 §4.3): a transfer's short is settled on the transfer.
+  const houseShort = Math.max(0, (f?.short ?? 0) - short.flatMap((t) => t.lines).reduce((s, l) => s + Math.max(0, l.shortQty - l.settledQty), 0))
   const canSend = (f?.waiting ?? 0) + (fromHand ? f?.inHand ?? 0 : 0) > 0
   // Size jumps: only at stitching on our own floor, on pieces in hand or done here.
   const sizeStep = step.kind === 'STITCHING' && !outside
@@ -368,6 +376,14 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
         ...(mayEdit ? [{ label: 'Decide', icon: Gavel, onClick: () => setOpen({ kind: 'decide' }) }] : []),
         ...(mayCreate && jwos.some((j) => j.status === 'OPEN') ? [{ label: 'Back to the unit', icon: Undo2, onClick: () => setOpen({ kind: 'sendBack', jwoId: jwos.find((j) => j.status === 'OPEN')!.id }) }] : []),
       ],
+    })
+  }
+  if (houseShort > 0) {
+    steps.push({
+      key: 'short-here',
+      tone: 'warn',
+      text: `${pcs(houseShort)} pcs short when counted here — found, or written off`,
+      actions: mayEdit ? [{ label: 'Decide', icon: Gavel, onClick: () => setOpen({ kind: 'decide', from: 'SHORT' }) }] : [],
     })
   }
   if ((f?.inRework ?? 0) > 0) {
@@ -569,11 +585,14 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
                     <td className="text-right text-xs tabular-nums">{r.in ? pcs(r.in) : ''}</td>
                     <td className="text-right text-xs tabular-nums">{r.processed ? pcs(r.processed) : ''}</td>
                     <td className="text-right text-xs tabular-nums">{r.out ? pcs(r.out) : ''}</td>
-                    <td className="warn-text text-right text-xs tabular-nums">{r.damaged + r.rejected ? pcs(r.damaged + r.rejected) : ''}{r.rework ? <span className="text-muted-foreground"> ({pcs(r.rework)} rework)</span> : null}</td>
+                    <td className="warn-text text-right text-xs tabular-nums">{r.damaged + r.rejected ? pcs(r.damaged + r.rejected) : ''}{r.rework ? <span className="text-muted-foreground"> ({pcs(r.rework)} rework)</span> : null}{r.short ? <span> ({pcs(r.short)} short)</span> : null}</td>
                     {sizeStep && <td className="text-primary text-xs">{r.sizeNote ?? ''}</td>}
                     <td className="text-right text-xs font-medium tabular-nums">{pcs(r.balance)}</td>
                     <td className="text-muted-foreground text-xs">{r.sign}</td>
-                    <td className="text-muted-foreground font-mono text-[11px]">{r.document ?? ''}</td>
+                    <td className="text-muted-foreground text-[11px]">
+                      <span className="font-mono">{r.document ?? ''}</span>
+                      {r.fields && <div className="text-foreground text-xs">{r.fields}</div>}
+                    </td>
                     <td className="w-8">
                       {mayEdit && UNDOABLE.includes(r.type) && (
                         <button
@@ -748,7 +767,7 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
           }}
         />
       )}
-      {open?.kind === 'decide' && <DecideDialog flow={d} stepId={step.id} onClose={() => setOpen(null)} onSaved={done} />}
+      {open?.kind === 'decide' && <DecideDialog flow={d} stepId={step.id} start={open.from} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'rework' && <ReworkDoneDialog flow={d} stepId={step.id} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'return' && <VendorReturnDialog flow={d} jobWorkOrderId={open.jwoId} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'sendBack' && (

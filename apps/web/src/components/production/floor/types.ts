@@ -1,6 +1,7 @@
 /** The production picture of one order, as GET /production/orders/:id/flow returns it. */
 
 import { itemShade, type ShadeFields } from '@/lib/items'
+import type { CaptureField } from '@/lib/processFields'
 
 export type Bucket = 'TRANSIT' | 'WIP' | 'DONE' | 'REWORK' | 'DAMAGED' | 'REJECTED' | 'SHORT' | 'B_GRADE' | 'SCRAPPED' | 'PACKED' | 'PACKED_B'
 
@@ -52,6 +53,8 @@ export interface FlowStep {
   workstation: { id: string; name: string; type: string; supplier: { id: string; name: string } | null } | null
   /** Who normally does it, from the routing. */
   contractor?: { id: string; name: string } | null
+  /** What its process records: when work is recorded, when goods come back, when sent on (docs/16 R31). */
+  captureFields?: CaptureField[]
   next: { id: string; name: string; execution: 'IN_HOUSE' | 'OUTSOURCED' } | null
   last: boolean
   lastActivity: string | null
@@ -87,6 +90,19 @@ export interface FlowBundle {
   /** Pieces of it made as another size, in it (since 12 Nov 2026); the rest are the size it was cut in. */
   madeAs?: Array<{ sizeId: string; size: string; qty: number }>
   places: Place[]
+  /** At each step it has reached: what came in and what became of it there (docs/16 R32). */
+  stages?: StageSum[]
+}
+
+export interface StageSum {
+  stepId: string
+  received: number
+  done: number
+  damaged: number
+  rejected: number
+  rework: number
+  bGrade: number
+  short: number
 }
 
 
@@ -171,6 +187,8 @@ export interface FlowEvent {
   document: string | null
   reason: string | null
   notes: string | null
+  /** The process's fields as they read when saved: "Recipe: Stone · Load no.: L-17". */
+  fields?: string | null
   undone: boolean
   isUndo: boolean
   pieces: number
@@ -243,6 +261,8 @@ export interface LogEntry {
   contractor?: string | null
   by: string
   reason: string | null
+  /** The process's fields as they read when saved (docs/16 R31). */
+  fields?: string | null
   document: string | null
   stepId: string
   bundleId: string

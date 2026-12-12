@@ -88,6 +88,9 @@ export const fieldsAt = (fields: CaptureField[], at: AppliesAt) => fields.filter
 export const valuesField = z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).optional().nullable()
 export type Values = z.infer<typeof valuesField>
 
+/** "Fill in Load no." — not "Load no..". */
+const stop = (s: string) => (s.endsWith('.') ? s : `${s}.`)
+
 const rangeWords = (f: CaptureField) => {
   const u = f.unit ? ` ${f.unit}` : ''
   if (f.min != null && f.max != null) return `${f.min} to ${f.max}${u}`
@@ -103,7 +106,7 @@ function valueSchema(f: CaptureField, requireFilled: boolean) {
       ctx.addIssue({ code: 'custom', message })
       return z.NEVER
     }
-    if (empty(v)) return f.required && requireFilled ? fail(`Fill in ${f.label}.`) : undefined
+    if (empty(v)) return f.required && requireFilled ? fail(`Fill in ${stop(f.label)}`) : undefined
     switch (f.type) {
       case 'number': {
         const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, '').trim())

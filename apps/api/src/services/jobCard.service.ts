@@ -8,6 +8,7 @@ import { flowSummary } from './floorView.service'
 import { sizeChangeHistory } from './sizeChanges.service'
 import { isCheck, nextStepAfter, passedBy } from './route.service'
 import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
+import { dataWords } from './sticker/captureFields'
 
 /**
  * Job cards: one per line of a manufacturing order — a style in one colour or
@@ -740,6 +741,7 @@ export async function jobCardDetail(db: Db, id: string) {
             personName: true,
             ...CONTRACTOR_SELECT,
             reason: true,
+            data: true,
             transfer: { select: { transferNumber: true } },
             cuttingOrder: { select: { cutOrderNumber: true } },
             jobWorkOrder: { select: { orderNumber: true } },
@@ -825,6 +827,8 @@ export async function jobCardDetail(db: Db, id: string) {
       contractor: contractorLabel(e.event),
       by: e.event.createdBy.name,
       reason: e.event.reason,
+      // The process's fields as they read when saved (docs/16 R31).
+      fields: dataWords(e.event.data),
       document: e.event.transfer?.transferNumber ?? e.event.cuttingOrder?.cutOrderNumber ?? e.event.jobWorkOrder?.orderNumber ?? e.event.fgReceipt?.fgrNumber ?? null,
       stepId: e.stepId,
       bundleId: e.bundleId,

@@ -8,7 +8,9 @@ import { Section } from '@/components/purchase/Section'
 import { StepInput } from '@/components/ui/StepInput'
 import { allScanned, BundleQtyTable, capturedNow, overRows, type QtyColumn, type QtyValues } from './BundleQtyTable'
 import { ContractorField, ReasonPick, useLossReasons } from './FloorPicks'
+import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { newClientKey, pcs, type Flow } from './types'
+import { fieldData, fieldProblem, fieldsAt, type FieldValues } from '@/lib/processFields'
 
 /**
  * Pieces back from an outside unit on a job work order, counted by bundle.
@@ -62,6 +64,9 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
   const [scanned, setScanned] = useState<Set<string>>(new Set())
   const loss = useLossReasons()
   const [why, setWhy] = useState<Record<string, { damaged?: string; rejected?: string }>>({})
+  // What the process asks when goods come back from a unit (docs/16 R31).
+  const backFields = fieldsAt(step.captureFields, 'return')
+  const [fieldValues, setFieldValues] = useState<FieldValues>({})
 
   const v = (id: string, k: string) => Number(values[id]?.[k]) || 0
   const lines = rows
@@ -92,7 +97,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
           }.`
         : bad && !loss.required && reason.trim().length < 3
           ? 'Say what was wrong with the failed or damaged pieces.'
-          : null
+          : fieldProblem(backFields, fieldValues, lines.some((l) => l.accepted > 0))
 
   const save = async () => {
     if (blocker) return
@@ -108,6 +113,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
         billDate: billDate || null,
         reason: reason.trim() || null,
         personName: personName.trim() || null,
+        data: fieldData(backFields, fieldValues),
         clientKey,
         contractorId: contractorId || undefined,
         scanned: allScanned(lines, scanned),
@@ -161,6 +167,11 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
           <ContractorField operationId={step.operationId} planned={step.contractor} value={contractorId} onChange={setContractorId} label="Contractor (our side)" />
         </div>
       </Section>
+      {backFields.length > 0 && (
+        <Section icon={PackageOpen} title={`${step.name} records`}>
+          <ProcessFieldsForm fields={backFields} values={fieldValues} onChange={(k, x) => setFieldValues((f) => ({ ...f, [k]: x }))} requireFilled={lines.some((l) => l.accepted > 0)} idPrefix="back" />
+        </Section>
+      )}
       <Section icon={PackageOpen} title="Counted back, bundle by bundle">
         <BundleQtyTable
           rows={rows}

@@ -14,23 +14,56 @@ import { isCheck, newClientKey, pcs, type Bucket, type Flow } from './types'
 /**
  * A decision on pieces at a step: damaged or failed ones put right, set aside
  * as B-grade, written off, passed as they are, or checked again — or done ones
- * found faulty after all. Writing off and passing as they are need a
- * production manager. Every decision carries a reason.
+ * found faulty after all — or pieces short when counted here found, or
+ * written off (docs/16 §4.3). Writing off and passing as they are need a
+ * production manager. Every decision carries a reason. A transfer's short is
+ * settled on the transfer, not here.
  */
 
-type From = 'DAMAGED' | 'REJECTED' | 'DONE'
+type From = 'DAMAGED' | 'REJECTED' | 'DONE' | 'SHORT'
 type To = 'REWORK' | 'B_GRADE' | 'SCRAPPED' | 'DONE' | 'WIP' | 'DAMAGED' | 'REJECTED'
 
-const FROM_LABEL: Record<From, string> = { DAMAGED: 'Damaged', REJECTED: 'Failed the check', DONE: 'Done, found faulty after all' }
+const FROM_LABEL: Record<From, string> = { DAMAGED: 'Damaged', REJECTED: 'Failed the check', DONE: 'Done, found faulty after all', SHORT: 'Short when counted here' }
+const FROMS: From[] = ['DAMAGED', 'REJECTED', 'SHORT', 'DONE']
 
-export function DecideDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; stepId: string; onClose: () => void; onSaved: (message: string) => void }) {
+export function DecideDialog({
+  flow,
+  stepId,
+  start,
+  onClose,
+  onSaved,
+}: {
+  flow: Flow
+  stepId: string
+  /** The pieces it opens on: the short, from the stage's "short when counted here". */
+  start?: From
+  onClose: () => void
+  onSaved: (message: string) => void
+}) {
   const step = flow.steps.find((s) => s.id === stepId)!
   const manager = can('production', 'approve')
-  const held = (bucket: Bucket) => bundleRows(flow.bundles, { stepId, bucket }).reduce((s, r) => s + r.available, 0)
-  const fromOptions = (['DAMAGED', 'REJECTED', 'DONE'] as From[]).filter((f) => held(f) > 0)
-  const [from, setFrom] = useState<From>(fromOptions[0] ?? 'DAMAGED')
+  // Short here: what the step holds short, less what is still open on transfers counted in here.
+  const onTransfers = useMemo(() => {
+    const open = new Map<string, number>()
+    for (const t of flow.transfers.filter((x) => x.toStep.id === stepId && x.status !== 'CANCELLED')) {
+      for (const l of t.lines) open.set(l.bundle.id, (open.get(l.bundle.id) ?? 0) + Math.max(0, l.shortQty - l.settledQty))
+    }
+    return open
+  }, [flow, stepId])
+  const rowsOf = (bucket: Bucket) => {
+    const all = bundleRows(flow.bundles, { stepId, bucket })
+    return bucket === 'SHORT' ? all.map((r) => ({ ...r, available: r.available - (onTransfers.get(r.id) ?? 0) })).filter((r) => r.available > 0) : all
+  }
+  const held = (bucket: Bucket) => rowsOf(bucket).reduce((s, r) => s + r.available, 0)
+  const fromOptions = FROMS.filter((f) => held(f) > 0)
+  const [from, setFrom] = useState<From>(start && fromOptions.includes(start) ? start : (fromOptions[0] ?? 'DAMAGED'))
   const toOptions: Array<{ value: To; label: string; manager?: boolean }> =
-    from === 'DONE'
+    from === 'SHORT'
+      ? [
+          { value: 'WIP', label: 'Found: back in hand' },
+          { value: 'SCRAPPED', label: 'Write them off', manager: true },
+        ]
+      : from === 'DONE'
       ? [
           { value: 'DAMAGED', label: 'Damaged' },
           ...(isCheck(step) ? [{ value: 'REJECTED' as To, label: 'Failed the check' }] : []),
@@ -57,7 +90,8 @@ export function DecideDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; s
   const [why, setWhy] = useState<Record<string, string>>({})
   const faulted = from === 'DONE'
 
-  const rows = useMemo(() => bundleRows(flow.bundles, { stepId, bucket: from }), [flow, stepId, from])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const rows = useMemo(() => rowsOf(from), [flow, stepId, from, onTransfers])
   const columns = [{ key: 'qty', label: 'Pieces' }]
   const lines = rows
     .map((r) => ({ bundleId: r.id, qty: Number(values[r.id]?.qty) || 0, lossReasonId: faulted ? why[r.id] || null : null }))
@@ -135,10 +169,10 @@ export function DecideDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; s
                 const f = e.target.value as From
                 setFrom(f)
                 setValues({})
-                setTo(f === 'DONE' ? 'DAMAGED' : 'REWORK')
+                setTo(f === 'DONE' ? 'DAMAGED' : f === 'SHORT' ? 'WIP' : 'REWORK')
               }}
             >
-              {(['DAMAGED', 'REJECTED', 'DONE'] as From[]).map((f) => (
+              {FROMS.map((f) => (
                 <option key={f} value={f} disabled={!held(f)} data-sub={`${pcs(held(f))} here`}>
                   {FROM_LABEL[f]}
                 </option>
@@ -171,7 +205,7 @@ export function DecideDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; s
           <ContractorField operationId={step.operationId} planned={step.contractor} value={contractorId} onChange={setContractorId} />
           <label className="block sm:col-span-2">
             <span className="form-label">Why</span>
-            <input className="form-input" value={reason} maxLength={500} placeholder={to === 'SCRAPPED' ? 'Torn beyond repair' : to === 'B_GRADE' ? 'Small stain, sell as seconds' : 'Seam can be re-stitched'} onChange={(e) => setReason(e.target.value)} />
+            <input className="form-input" value={reason} maxLength={500} placeholder={from === 'SHORT' ? (to === 'WIP' ? 'Found under the table' : 'Not found anywhere') : to === 'SCRAPPED' ? 'Torn beyond repair' : to === 'B_GRADE' ? 'Small stain, sell as seconds' : 'Seam can be re-stitched'} onChange={(e) => setReason(e.target.value)} />
           </label>
         </div>
       </Section>

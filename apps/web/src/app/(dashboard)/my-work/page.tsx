@@ -11,6 +11,8 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { Scanner } from '@/components/packages/Scanner'
 import { ReasonPick, useLossReasons, type LossReasons } from '@/components/production/floor/FloorPicks'
+import { ProcessFieldsForm } from '@/components/production/floor/ProcessFieldsForm'
+import { fieldData, fieldProblem, type CaptureField, type FieldValues } from '@/lib/processFields'
 
 /*
  * My Work (docs/16 §8.3): a contractor's home on a phone. What is on its way
@@ -51,6 +53,8 @@ interface Bundle {
   bucket: string
   /** A check: passed or failed, not done or damaged. */
   check: boolean
+  /** What the step's process records with the work: washing's recipe, load no. (docs/16 R31). */
+  fields?: CaptureField[]
   where: string
   since: string | null
   days: number | null
@@ -399,10 +403,12 @@ function WorkBundle({
   const [bad, setBad] = useState('')
   const [why, setWhy] = useState('')
   const [note, setNote] = useState('')
+  const [fieldValues, setFieldValues] = useState<FieldValues>({})
   const [busy, setBusy] = useState(false)
   const [clientKey] = useState(newRequestId)
   const d = Number(done) || 0
   const x = Number(bad) || 0
+  const fields = b.fields ?? []
   const badWord = b.check ? 'failed' : 'damaged'
   const problem =
     d + x <= 0
@@ -413,7 +419,7 @@ function WorkBundle({
           ? `Say why the ${x} ${x === 1 ? 'piece' : 'pieces'} ${b.check ? 'failed' : x === 1 ? 'is damaged' : 'are damaged'}.`
           : x > 0 && !loss.required && note.trim().length < 3
             ? `Say what was wrong with the ${badWord} pieces.`
-            : null
+            : fieldProblem(fields, fieldValues, d > 0)
   const save = async () => {
     if (problem) return
     setBusy(true)
@@ -427,6 +433,7 @@ function WorkBundle({
           },
         ],
         reason: note.trim() || null,
+        data: fieldData(fields, fieldValues),
         clientKey,
         contractorId,
         scanned,
@@ -485,6 +492,9 @@ function WorkBundle({
               <span className="form-label">{loss.required ? 'A note (optional)' : 'What was wrong'}</span>
               <input className="form-input min-h-[44px]" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} aria-label={`${b.code} what was wrong`} />
             </label>
+          )}
+          {fields.length > 0 && (
+            <ProcessFieldsForm fields={fields} values={fieldValues} onChange={(k, v) => setFieldValues((f) => ({ ...f, [k]: v }))} requireFilled={d > 0} phone idPrefix={`mw-${b.code}`} />
           )}
           {problem && d + x > 0 && <p className="warn-text text-xs">{problem}</p>}
           <div className="flex gap-2">

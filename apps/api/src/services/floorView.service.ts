@@ -6,7 +6,8 @@ import { isFloorLive } from './jobWork/floorOrders'
 import { stepFigures } from './floor.service'
 import { netSizeChanges } from './sizeChanges.service'
 import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
-import { readTemplate } from './sticker/captureFields'
+import { dataWords, readTemplate } from './sticker/captureFields'
+import { bundleStageSums } from './sticker/stageSum'
 
 /**
  * What the floor screens show, read off the production ledger: an order's
@@ -83,7 +84,7 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
   const planned = moLineId ? mo.lines.find((l) => l.id === moLineId)?.totalQty ?? 0 : mo.totalPlannedQty
   const ofLine = moLineId ? { moLineId } : {}
 
-  const [figures, held, bundles, transfers, jobWorkOrders, events, lastAt, changed] = await Promise.all([
+  const [figures, held, bundles, transfers, jobWorkOrders, events, lastAt, changed, stageSums] = await Promise.all([
     mo.steps.length ? stepFigures(db, mo.id, mo.steps, planned, moLineId) : Promise.resolve([]),
     balancesOf(db as Prisma.TransactionClient, mo.id, moLineId),
     db.productionBundle.findMany({
@@ -197,10 +198,13 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         fgReceipt: { select: { fgrNumber: true } },
         createdBy: { select: { name: true } },
         entries: { where: ofLine, select: { qty: true, bucket: true } },
+        data: true,
       },
     }),
     db.wipEntry.groupBy({ by: ['stepId'], where: { moId: mo.id, ...ofLine }, _max: { createdAt: true } }),
     netSizeChanges(db, { moId: mo.id }),
+    // Each bundle's stage sum (docs/16 R32), for the stage forms.
+    bundleStageSums(db, mo.id, moLineId),
   ])
 
   const lastActivity = new Map(lastAt.map((r) => [r.stepId, r._max.createdAt]))
@@ -268,6 +272,7 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         /** Pieces of it made as another size, in it (since 12 Nov 2026): the rest are the size it was cut in. */
         madeAs: madeAsOf.get(b.id) ?? [],
         places: placesOf.get(b.id) ?? [],
+        stages: stageSums.get(b.id) ?? [],
       }
     })
     .filter((b) => (!b.cancelled && !b.undone) || b.places.length)
@@ -381,6 +386,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
       document: e.transfer?.transferNumber ?? e.jobWorkOrder?.orderNumber ?? e.cuttingOrder?.cutOrderNumber ?? e.fgReceipt?.fgrNumber ?? null,
       reason: e.reason,
       notes: e.notes,
+      // The process's fields as they read when saved (docs/16 R31).
+      fields: dataWords(e.data),
       undone: !!e.reversedAt,
       isUndo: !!e.reversalOfId,
       pieces: e.entries.filter((x) => x.qty > 0).reduce((t, x) => t + x.qty, 0),
