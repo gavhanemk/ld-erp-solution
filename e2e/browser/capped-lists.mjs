@@ -309,18 +309,35 @@ try {
   const cats = (await call('GET', '/masters/item-categories?limit=200')).body?.data ?? []
   const expensesCat = cats.find((c) => !c.parentId && /^expenses?$/i.test(c.name) && c.isActive !== false) ?? cats.find((c) => /expense/i.test(c.name))
   if (expensesCat) {
+    // As a real cap would: the list, in its own order, cut just before "Expenses" — it and all after it on a second page.
+    let after1 = []
     await page.route('**/masters/item-categories?*', async (route) => {
       const url = new URL(route.request().url())
       const res = await route.fetch()
       const body = await res.json()
-      if (url.searchParams.get('page') === '2') return route.fulfill({ response: res, json: { ...body, data: [expensesCat], pagination: { ...(body.pagination ?? {}), page: 2, pages: 2 } } })
-      const rows = (body.data ?? []).filter((c) => c.id !== expensesCat.id)
-      return route.fulfill({ response: res, json: { ...body, data: rows, pagination: { ...(body.pagination ?? {}), total: rows.length + 1, pages: 2 } } })
+      if (url.searchParams.get('page') === '2') return route.fulfill({ response: res, json: { ...body, data: after1, pagination: { ...(body.pagination ?? {}), page: 2, pages: 2 } } })
+      const all = body.data ?? []
+      const at = all.findIndex((c) => c.id === expensesCat.id)
+      after1 = at >= 0 ? all.slice(at) : []
+      const rows = at >= 0 ? all.slice(0, at) : all
+      return route.fulfill({ response: res, json: { ...body, data: rows, pagination: { ...(body.pagination ?? {}), total: all.length, pages: 2 } } })
     })
+    // Which category the page lists the heads of: it must be "Expenses" itself, found on the second page.
+    const askedFor = new Set()
+    const listen = (req) => {
+      const u = new URL(req.url())
+      if (u.pathname.endsWith('/masters/items') && u.searchParams.get('categoryId')) askedFor.add(u.searchParams.get('categoryId'))
+    }
+    page.on('request', listen)
     await page.goto(`${WEB}/masters/expense-heads`, { waitUntil: 'domcontentloaded' })
     await page.waitForTimeout(8000)
+    page.off('request', listen)
     const text1 = await page.locator('body').innerText()
-    check(`M1: with "${expensesCat.name}" off the first page of categories, Expense Heads still lists the heads, not "Add the first one"`, !/Add the first one/.test(text1), text1.slice(0, 200))
+    check(
+      `M1: with "${expensesCat.name}" off the first page of categories, Expense Heads lists the heads of "${expensesCat.name}" itself`,
+      askedFor.has(expensesCat.id) && !/Add the first one/.test(text1),
+      { askedFor: [...askedFor], expenses: expensesCat.id },
+    )
     await page.unroute('**/masters/item-categories?*')
   } else check('M1: the demo has an Expenses category', false)
 } finally {
