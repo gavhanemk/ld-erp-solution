@@ -1148,3 +1148,37 @@ Owner's answers, 12 Dec 2026:
 | 5 | One lock order on every challan path, with a receive-and-cancel check | §14.1 |
 | — | Damaged at inspection to the scrap store as grade R at the frozen value; leave the hold damaged → rejected → B-grade → passed; ledger stays at two places (open item §9 G) | §14.2 |
 
+
+---
+
+## 15. Phase 4 design: settle, charges, bills, value (owner, 12 Dec 2026)
+
+Branch `feat/jwo-4-settle-bill-value`, on top of the second Phase 3 PR. Accept when S1, S3 and S6 pass end to end, with E8–E12 and E19–E22, and D1, D2, D4, D8 and D11 (notes) fixed, each with a check.
+
+### 15.1 The owner's decisions
+
+1. **Who earns the charge.** The job worker earns it on every piece they worked on — passed, B-grade, rejected and damaged — unless the piece's loss reason says the job worker (`VENDOR`) pays. A deduction can be made on the bill, with a reason.
+2. **When.** On an inspected order, at pass (inspection save); on an order with no inspection, at receipt, for the good pieces. The charge goes into the stock value of those pieces at the order's rate. A bill at a different rate changes the expense, not stock value. An order with no rate: the charge waits as **rate missing** and billing is blocked until a manager sets the rate; then the charge goes into the value of the pieces still in stock, and for pieces already used, to the expense.
+3. **Pieces the job worker pays for** (damaged or rejected, `VENDOR`): when the debit note is raised they leave at their frozen value as recovered from the job worker, and stay in their store at ₹0, so the count still matches the floor. Selling them later is scrap income.
+4. **Debit notes** use the receipt line's `valuePerUnit` (D1), with `createOnce` and a row lock (D11). The GST % on a job work debit note is a setting with no default: the first note is refused until it is set ("ask your CA").
+5. **Close by hand** puts what is still out into a new **lost** quantity with a loss reason, never into wasted (D2). It needs `inventory:approve`, and not by the person who made the challan.
+6. **Bills** come only from unbilled charges, never for more pieces than passed (D8). A higher rate needs `purchase:approve`, not by the person booking the bill. Expense head and SAC come from the process; when the process has none, a default Job Work Charges head chosen in Settings (never hard-coded, never seeded by name). The GST rate comes from the SAC in the HSN/SAC master. TDS comes from the supplier's section, with the single-bill and yearly limits.
+7. **MSME due date**, worked out on the server: micro and small only; 15 days, or up to 45 with a written agreement; counted from the date the pieces passed, not the bill date.
+8. **Floor vendor returns** stay as they are until Phase 5.
+
+### 15.2 Calls made in building (open to correction)
+
+- **Charge quantity by basis.** Per piece: the pieces. Per dozen: pieces ÷ 12. Per metre or kg: the input the pieces used (pieces ÷ the line's yield), so cutting at ₹/m charges the 976 m behind 610 sets and dyeing at ₹/m charges the metres. Lump sum: once, when the order completes, spread into the value of what is still in stock, the rest to the expense — the same as a rate set late.
+- **Rate:** the order line's own rate when set, else the order's.
+- **Value of a piece** that earned a charge = its frozen material value + its share of the charge, so a rejected or damaged piece we pay for also carries the charge into the scrap or reject store.
+- **Rate changed after charges** (E22): only unbilled charges take the new rate; stock value already booked stays (as a bill's rate difference does). Only a rate set on a "rate missing" order adds value to stock.
+- **Lower rate on a bill** is the deduction: allowed, with a reason on the line. **Higher rate:** the bill waits as a request until someone else with `purchase:approve` approves it, then it is booked (bills have no waiting state of their own, so the request is its own record, as a challan waits for approval).
+- **TDS limits:** TDS is taken on this bill when it is above the section's single-bill limit, or when the year's bills with this job worker under the section, this one included, go above the yearly limit. Earlier bills of the year that went under the limit are named in the save message, for the accountant (open item for the CA: catching up TDS on them).
+- **MSME:** a bill for pieces that passed on several days counts from the earliest. Micro or small without a written agreement: 15 days. With one: the supplier's credit days, at most 45 (45 when none are set). Others: bill date + the supplier's credit days.
+- **Proposals** (the Settle list) are made when the thing happens: receipt (damaged and not returned, job worker pays; excess loss), inspection (rejected or damaged, job worker pays), close by hand (lost, job worker pays). The others are recorded only. One debit note can take several proposals of one job worker. Cancelling the receipt or inspection removes its open proposals, and is refused once a note is raised from one, as it is once a charge is billed.
+- **Rejected pieces later:** on the Settle tab a rejected batch can be accepted as B-grade (it then earns the charge, and its proposal is dismissed) or scrapped (to the scrap store; its proposal stays). Rework stays at inspection.
+- **Lost write-off value limit:** §8 Q4's default — up to ₹25,000 by anyone with `inventory:approve`; above that, Admin or Super Admin (a setting).
+- **Waive a charge:** `purchase:approve`, with a reason, audit-logged.
+- **Close the order:** COMPLETED + every charge billed or waived + every proposal decided → CLOSED. With pieces still out: close by hand first (lost) → SHORT_CLOSED → CLOSED.
+- **Old challans with no order** have no charges: their bills are ordinary expense bills. The challan row's hand-typed "Book the job worker's bill" goes; bills are booked from charges.
+- **Reports:** "Job work bill rate variance" (S6) and "Goods lost at job workers — ITC to review" (R36, Q8). Received-not-billed per job worker on the hub.
