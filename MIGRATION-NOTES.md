@@ -163,6 +163,16 @@ On the shared demo, the test contractor logins get a stand-in `@example.com` add
 
 ---
 
+## 12 Dec 2026 — For the Job Work Out session: your check can fail by 1–2 paise on the shared demo
+
+`tools/check-job-work-out.ts`, "the 2 damaged leave stock at their value, ₹38.19 each", failed on two of three runs on the shared demo (`lderp_demo`): it got ₹38.21, then ₹38.20, and passed (265/0) on the third.
+
+**Why:** the inspection takes damaged goods out of the hold at the hold's average rate. Each run of the check leaves goods in that hold, and the leftovers move the average a little from run to run. The check expects the hold to hold only its own receipt. It is not a database change and not caused by sticker tracking, which writes no stock.
+
+**What to do (your call):** have the check empty its hold first, or use a hold of its own; or compare to the paise with a tolerance. If damaged goods should leave at the line's frozen value instead of the hold's average, that is a change to the inspection, not to the check.
+
+---
+
 ## 12 Dec 2026 — Sticker tracking, Phase 3: contractor logins, floor capture, loss reasons per row
 
 **Migrations**, on branch `feat/sticker-tracking-phase-3`. All four are local only; none is on live. They go on live together, with the whole of Phase 3, and only after "APPROVED FOR LIVE".
@@ -183,7 +193,7 @@ Design: `docs/16-sticker-tracking.md` §2.7, §4.4, §5.2, §15 and §16.
 
 **What they change.** They are additive. New columns are nullable or have defaults, and no existing row is changed. Old code keeps working: it never writes the new columns, and the email column only became optional.
 
-**Order on live:** after Job Work Out Phase 3's six migrations (`20261212120000` … `20261212170000`; by its own rule they ran on live before #158 was merged, so check `migrate status` lists none of them as pending), then these four in name order.
+**Order on live:** after Job Work Out Phase 3's six migrations (`20261212120000` … `20261212170000`), which are on live (the owner, 12 Dec 2026); then these four in name order. `migrate status` first, as always.
 
 **What you have to do:**
 

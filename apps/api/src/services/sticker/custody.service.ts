@@ -3,6 +3,7 @@ import { AppError } from '../../middleware/errorHandler'
 import { getNumericPreference } from '../../lib/preferences'
 import { createPackages, lockPackage, recordPackageMove, round3, type Splittable } from '../package.service'
 import { reverseLinks, writeLinks } from './traceLinks.service'
+import { kindOf, namedReasons } from '../jobWork/lossReasons'
 
 /*
  * Who has a roll once it leaves the store (docs/16 R1–R7, R15).
@@ -30,6 +31,9 @@ export const SETTLE_REF = 'PACKAGE_HANDOVER'
 export const JOB_WORK_REF = 'JOB_WORK_CHALLAN'
 /** The trace link from a roll to the job-work challan it went out on. */
 export const JOB_WORK_OUT_EVENT = 'JOB_WORK_OUT'
+/** A roll back from an outside unit on a Job Work receipt (Receive back), and what the unit used of it. */
+export const JOB_WORK_BACK_REF = 'JOB_WORK_RETURN'
+export const JOB_WORK_BACK_EVENT = 'JOB_WORK_BACK'
 
 export type Holder = { kind: HolderKind; id: string }
 
@@ -801,4 +805,209 @@ export async function afterChallanRollsBack(tx: Db, a: { challanId: string; user
   await tx.packageHandover.updateMany({ where: { id: { in: open.map((h) => h.id) } }, data: { status: 'CANCELLED' } })
   await reverseLinks(tx, JOB_WORK_OUT_EVENT, open.map((h) => h.id), { parentKind: 'PACKAGE' })
   return open.length
+}
+
+/** One roll back on a Job Work receipt: what the unit used, lost, and sent back measured. */
+export interface RollBack {
+  packageId: string
+  /** What the unit used of it (converted into what came back): CONSUMED. */
+  usedQty: number
+  /** Process loss, damage not returned: each a LOSS with its reason from Masters → Loss Reasons. */
+  losses?: Array<{ qty: number; lossReasonId: string }>
+  /** Unworked, back under the same code, as measured. 0 when nothing of it came back. */
+  backQty: number
+  /** The store it comes back into; needed when something came back. */
+  warehouseId?: string | null
+  rack?: string | null
+  scanned?: boolean
+}
+
+/**
+ * Rolls back from an outside unit on a Job Work receipt (agreed 12 Dec 2026,
+ * docs/16 §7 rule 8): the third function, called by Job Work Out's Receive
+ * back after it has written the stock, once per receipt (one challan). Each
+ * roll named must have gone out on that challan and still be at the unit.
+ *
+ * - What the unit used is CONSUMED; each loss is a LOSS with its reason.
+ * - Unworked back: the SAME sticker returns to the store, holding what was
+ *   measured. A difference from what should have been left is, as for an
+ *   end-bit (R15, E9), held against the unit on the hand-over back, unless it
+ *   is within the count-in tolerance. Nothing back: the sticker is used up.
+ * - The hand-over to the unit closes: they had all of it.
+ * - A trace link goes from the roll to the receipt, for what was used.
+ *
+ * Writes the stickers' own records only, never stock. A roll that went out
+ * without a hand-over (its category is not kept tracking) still comes back
+ * under its code, with no hand-overs.
+ */
+export async function afterChallanRollsReturned(
+  tx: Db,
+  a: { returnId: string; returnNumber: string; challanId: string; jobWorkerId: string; userId: string | null; rolls: RollBack[] },
+) {
+  if (!a.rolls.length) return []
+  const c = await tx.jobWorkChallan.findUnique({ where: { id: a.challanId }, select: { challanNumber: true, sentById: true } })
+  if (!c) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
+  const by = a.userId ?? c.sentById
+  if (!by) throw new AppError('Say who received it back.', 400, 'NO_USER')
+  const sent = new Set(await rollsSentOn(tx, a.challanId))
+  const unitName = await holderName(tx, 'VENDOR', a.jobWorkerId)
+  const ref = { referenceType: JOB_WORK_BACK_REF, referenceId: a.returnId, referenceNumber: a.returnNumber }
+  const { check } = await namedReasons(
+    tx,
+    a.rolls.flatMap((r) => (r.losses ?? []).map((l) => l.lossReasonId)),
+  )
+  const out: Array<{ code: string; back: number; message: string }> = []
+  for (const r of a.rolls) {
+    const pkg = await lockPackage(tx, r.packageId)
+    const unit = pkg.item.uom?.symbol ?? ''
+    if (!sent.has(pkg.id)) throw new AppError(`${pkg.code} did not go out on ${c.challanNumber}, so it cannot come back on it.`, 400, 'NOT_ON_CHALLAN')
+    if (pkg.status !== 'IN_STOCK') throw new AppError(`${pkg.code} is not at ${unitName}: it is ${pkg.status.toLowerCase().replace(/_/g, ' ')}.`, 409, 'NOT_AT_UNIT')
+    const item = await tx.item.findUniqueOrThrow({ where: { id: pkg.itemId }, select: { category: { select: { name: true, parent: { select: { name: true } } } } } })
+    const used = round3(r.usedQty)
+    const back = round3(r.backQty)
+    const losses = (r.losses ?? []).filter((l) => l.qty > 0)
+    for (const l of losses) {
+      if (!l.lossReasonId) throw new AppError(`${pkg.code}: say why ${qtyWords(l.qty, unit)} was lost.`, 400, 'NO_LOSS_REASON')
+      check(l.lossReasonId, pkg.code, kindOf(item), 'loss')
+    }
+    if (used < 0 || back < 0 || losses.some((l) => l.qty < 0)) throw new AppError(`${pkg.code}: quantities cannot be below nought.`, 400, 'BAD_QTY')
+    if (back > 0 && !r.warehouseId) throw new AppError(`${pkg.code}: say which store it comes back into.`, 400, 'NO_STORE')
+    const held = round3(Number(pkg.qty))
+    const lost = round3(losses.reduce((s, l) => s + l.qty, 0))
+    const left = round3(held - used - lost)
+    if (left < -((await tolerance(held)) + 1e-9)) {
+      throw new AppError(`${pkg.code}: ${qtyWords(used, unit)} used + ${qtyWords(lost, unit)} lost is more than the ${qtyWords(held, unit)} it held.`, 400, 'OVER_ROLL')
+    }
+    const moveBase = { packageId: pkg.id, warehouseId: pkg.warehouseId, ...ref, userId: by, holderKind: 'VENDOR' as const, holderId: a.jobWorkerId }
+    let balance = held
+    if (used > 0) {
+      balance = round3(balance - used)
+      await recordPackageMove(tx, { ...moveBase, type: 'CONSUMED', qty: -used, balanceAfter: balance, notes: `Used at ${unitName}: ${qtyWords(used, unit)}` })
+    }
+    for (const l of losses) {
+      balance = round3(balance - l.qty)
+      await recordPackageMove(tx, { ...moveBase, type: 'LOSS', qty: -l.qty, balanceAfter: Math.max(0, balance), notes: `Lost at ${unitName}: ${qtyWords(l.qty, unit)}`, lossReasonId: l.lossReasonId })
+    }
+    // The way out closes: the unit had all of it.
+    const outward = await tx.packageHandover.findFirst({ where: { packageId: pkg.id, toKind: 'VENDOR', toId: a.jobWorkerId, status: 'IN_TRANSIT', referenceType: JOB_WORK_REF } })
+    if (outward) await tx.packageHandover.update({ where: { id: outward.id }, data: { status: 'COUNTED', receivedQty: outward.sentQty, receivedAt: new Date(), receivedById: by } })
+    const expected = Math.max(0, left)
+    const diff = round3(back - expected)
+    const within = Math.abs(diff) <= (await tolerance(expected)) + 1e-9
+    if (back > 0) {
+      const store = await tx.warehouse.findUniqueOrThrow({ where: { id: r.warehouseId! }, select: { name: true } })
+      // The way back: what was measured against what should have been left, held against the unit (R15, E9).
+      if (outward) {
+        await tx.packageHandover.create({
+          data: {
+            packageId: pkg.id,
+            fromKind: 'VENDOR',
+            fromId: a.jobWorkerId,
+            toKind: 'STORE',
+            toId: r.warehouseId!,
+            moId: outward.moId,
+            sentQty: expected,
+            receivedQty: back,
+            shortQty: diff < 0 ? -diff : 0,
+            excessQty: diff > 0 ? diff : 0,
+            settledQty: within ? Math.abs(diff) : 0,
+            status: 'COUNTED',
+            ...ref,
+            sentById: by,
+            receivedAt: new Date(),
+            receivedById: by,
+            scanned: r.scanned ?? false,
+          },
+        })
+      }
+      await tx.stockPackage.update({ where: { id: pkg.id }, data: { status: 'IN_STOCK', qty: back, warehouseId: r.warehouseId!, rack: r.rack ?? null } })
+      await recordPackageMove(tx, {
+        ...moveBase,
+        type: 'RETURNED',
+        qty: round3(back - balance),
+        balanceAfter: back,
+        toWarehouseId: r.warehouseId!,
+        notes:
+          diff === 0
+            ? `Back from ${unitName} into ${store.name}, unworked: ${qtyWords(back, unit)}`
+            : `Back from ${unitName} into ${store.name}, unworked: ${qtyWords(back, unit)} measured against ${qtyWords(expected, unit)} left — ${qtyWords(Math.abs(diff), unit)} ${diff < 0 ? 'short' : 'over'}${within || !outward ? '' : ', held to settle'}`,
+      })
+    } else {
+      // Nothing of it back: used up. All of it must be accounted for, as on a lay (R11): a loss names why.
+      if (!within) {
+        throw new AppError(
+          `${pkg.code}: ${qtyWords(held, unit)} went to ${unitName}; ${qtyWords(used, unit)} used + ${qtyWords(lost, unit)} lost leaves ${qtyWords(expected, unit)}, and nothing came back. Say what came back, or put the rest as a loss with its reason.`,
+          400,
+          'ROLL_NOT_ACCOUNTED',
+        )
+      }
+      await tx.stockPackage.update({ where: { id: pkg.id }, data: { status: 'EMPTY', qty: 0, rack: null } })
+      await recordPackageMove(tx, { ...moveBase, type: 'CORRECTED', qty: round3(-balance), balanceAfter: 0, notes: `Used up at ${unitName}` })
+    }
+    if (used > 0) {
+      await writeLinks(tx, [
+        { parentKind: 'PACKAGE', parentCode: pkg.code, childKind: 'DOCUMENT', childCode: a.returnNumber, qty: used, uom: unit, eventType: JOB_WORK_BACK_EVENT, eventId: `${a.returnId}:${pkg.id}` },
+      ])
+    }
+    out.push({
+      code: pkg.code,
+      back,
+      message:
+        back > 0
+          ? `${pkg.code} is back in store with ${qtyWords(back, unit)}${diff !== 0 && !within ? `, ${qtyWords(Math.abs(diff), unit)} ${diff < 0 ? 'short' : 'over'} against ${unitName}` : ''}.`
+          : `${pkg.code} was used up at ${unitName}.`,
+    })
+  }
+  return out
+}
+
+/**
+ * A Job Work receipt cancelled (Job Work Out's receipt cancel): each roll it
+ * brought back goes back to the unit as it was, the hand-over to the unit
+ * opens again, the hand-over back is cancelled and the receipt's links are
+ * marked reversed (R41). Refused once a roll has moved since it came back.
+ */
+export async function undoChallanRollsReturned(tx: Db, a: { returnId: string; returnNumber?: string | null; userId: string | null }) {
+  const moves = await tx.stockPackageMove.findMany({ where: { referenceType: JOB_WORK_BACK_REF, referenceId: a.returnId }, orderBy: { createdAt: 'asc' } })
+  if (!moves.length) return 0
+  const byPkg = new Map<string, typeof moves>()
+  for (const m of moves) byPkg.set(m.packageId, [...(byPkg.get(m.packageId) ?? []), m])
+  for (const [packageId, mine] of byPkg) {
+    const pkg = await lockPackage(tx, packageId)
+    const unit = pkg.item.uom?.symbol ?? ''
+    const lastAt = new Date(Math.max(...mine.map((m) => m.createdAt.getTime())))
+    // Any move since that is not this receipt's (a move with no reference is one too).
+    const later = (await tx.stockPackageMove.findMany({ where: { packageId, createdAt: { gt: lastAt } }, select: { referenceType: true, referenceId: true, referenceNumber: true } })).find(
+      (m) => !(m.referenceType === JOB_WORK_BACK_REF && m.referenceId === a.returnId),
+    )
+    if (later) {
+      throw new AppError(`${pkg.code} has moved since it came back${later.referenceNumber ? ` (${later.referenceNumber})` : ''}, so the receipt cannot be cancelled. Undo that first.`, 409, 'ROLL_MOVED_SINCE')
+    }
+    // What it held at the unit: what it holds now, with the receipt's moves taken back.
+    const before = round3(Number(pkg.qty) - mine.reduce((s, m) => s + Number(m.qty), 0))
+    const unitStore = mine[0].warehouseId
+    const jobWorkerId = mine[0].holderId
+    await tx.stockPackage.update({ where: { id: pkg.id }, data: { status: 'IN_STOCK', qty: before, warehouseId: unitStore, rack: null } })
+    await recordPackageMove(tx, {
+      packageId: pkg.id,
+      type: 'CORRECTED',
+      qty: round3(before - Number(pkg.qty)),
+      balanceAfter: before,
+      warehouseId: pkg.warehouseId,
+      toWarehouseId: unitStore,
+      referenceType: `${JOB_WORK_BACK_REF}_CANCELLED`,
+      referenceId: a.returnId,
+      referenceNumber: a.returnNumber ?? mine[0].referenceNumber,
+      notes: `${a.returnNumber ?? mine[0].referenceNumber ?? 'The receipt'} cancelled: back at the unit with ${qtyWords(before, unit)}`,
+      userId: a.userId,
+      holderKind: 'VENDOR',
+      holderId: jobWorkerId,
+    })
+    // The way back is cancelled; the way out is open again.
+    await tx.packageHandover.updateMany({ where: { packageId, referenceType: JOB_WORK_BACK_REF, referenceId: a.returnId }, data: { status: 'CANCELLED' } })
+    const outward = await tx.packageHandover.findFirst({ where: { packageId, toKind: 'VENDOR', toId: jobWorkerId ?? undefined, status: 'COUNTED', referenceType: JOB_WORK_REF }, orderBy: { receivedAt: 'desc' } })
+    if (outward) await tx.packageHandover.update({ where: { id: outward.id }, data: { status: 'IN_TRANSIT', receivedQty: null, receivedAt: null, receivedById: null } })
+  }
+  await reverseLinks(tx, JOB_WORK_BACK_EVENT, [...byPkg.keys()].map((id) => `${a.returnId}:${id}`), { parentKind: 'PACKAGE' })
+  return byPkg.size
 }

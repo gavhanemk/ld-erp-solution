@@ -730,7 +730,23 @@ It also adds fields to `Operation`, `Supplier`, `Warehouse` and `Item`, and new 
      - `afterChallanRollsSent(tx, { challanId, challanNumber, jobWorkerId, packageIds, userId })`. Job Work Out calls it at the end of `dispatchJobWorkChallan` (next to `markOrderSent`) and at the end of `sendForRework`.
      - `afterChallanRollsBack(tx, { challanId, userId })`, called in the challan cancel route.
      - Both write hand-overs and trace links only, never stock.
-     - Job Work Out adds the two calls once the functions are on `main`, with the owner's OK.
+     - Job Work Out adds the two calls once the functions are on `main`, with the owner's OK. (In the event, this build wired them, in Phase 3: §16.)
+   - **Phase 3, a third function: rolls back from an outside unit (the owner's decision, 12 Dec 2026).** Written by this build in `custody.service.ts`; Job Work Out calls it from Receive back.
+     - `afterChallanRollsReturned(tx, { returnId, returnNumber, challanId, jobWorkerId, userId, rolls })`, once per receipt (a Receive back writes one receipt per challan), at the end, after its own stock moves, in the same transaction. Each roll: `{ packageId, usedQty, losses: [{ qty, lossReasonId }], backQty, warehouseId, rack?, scanned? }`.
+     - **Used** is a `CONSUMED` move on the roll.
+     - **Each loss** (process loss, damaged not returned) is a `LOSS` move with its reason from Masters → Loss Reasons, checked as Job Work's own reasons are (active, for fabric or pieces as the item is). Refused without one.
+     - **Unworked back** returns the **same** sticker to the store named, holding the measured quantity. A difference from what should have been left (held − used − lost) is held against the unit on the hand-over back, as for an end-bit (R15, E9), unless it is within the count-in tolerance.
+     - **Nothing back:** the sticker is used up, and all of it must be accounted for (used + lost = held, within the count-in tolerance), as on a lay (R11). Otherwise refused with the figures.
+     - **The hand-over to the unit closes** (counted: they had all of it). Rolls that went out without one (their category is not kept tracking, decision 3) still come back under their code, with no hand-overs.
+     - A trace link goes from the roll to the receipt, for what was used.
+     - A roll that did not go out on that challan, or is no longer at the unit, is refused. Stock is never written.
+   - **And its undo: `undoChallanRollsReturned(tx, { returnId, returnNumber, userId })`**, called by Job Work Out's receipt cancel, once per receipt cancelled, in the same transaction. Each roll goes back to the unit as it was; the hand-over to the unit opens again; the hand-over back is cancelled; the receipt's links are marked reversed (R41). Refused once a roll has moved since it came back.
+   - **What Job Work Out adds on its side:**
+     1. **Receive back, per roll.** On a line whose challan line carried rolls (`job_work_challan_rolls` with a sticker), list those rolls; for each, scan or pick the sticker and enter used, unworked back (measured) with the store and rack, and each loss with its reason. The line's own figures are the sums over its rolls (input used, unworked back, process loss, damaged not returned); refused when they differ.
+     2. **Process loss names a reason** on a roll (today the line's process loss has none), from the agreed loss list.
+     3. **The unworked rolls' stock** moves with `stickers: 'caller'`, so the stock ledger does not move or relabel the stickers itself.
+     4. **The calls:** `afterChallanRollsReturned` at the end of `receiveBack` (and of the older receive-by-challan route), and `undoChallanRollsReturned` in the receipt cancel. A refusal from either stops their save.
+     5. **Its check:** a roll out on a challan, back partly used with a process loss, the same sticker in store with the measured metres; the receipt cancelled and the roll back at the unit.
    - **Loss reasons are one list** (the owner's instruction, 11 Dec 2026). Job Work Out's inspection rejects and damage use `loss_reasons`, recording the reason and its `paidBy` on each line. `paidBy` means:
      - `VENDOR`: the outside unit (the job worker).
      - `CONTRACTOR`: a person from the Contractors master working on our floor.
@@ -1223,9 +1239,17 @@ Built after Job Work Out Phase 3 (#158) was merged. The branch was rebased onto 
 ### 16.2 Where it departs from this note or the prompt
 
 - **Reasons are required once the master has any.** §4.4 says a damaged, rejected or short line must name its reason. It does, as soon as Masters → Loss Reasons has an active reason for pieces. With none (as live may be until the owner adds them), the floor works as before: the words say why. Otherwise the floor would stop on the day of the deploy.
-- **"Counted in on return" (E35) has no hook yet.** Job Work Out's Receive back does not move roll stickers today, and the agreement has two functions, not three. So a roll's hand-over to a unit stays in transit until the unit has a login (not in this phase), it is sent on, or its challan is cancelled. To agree with the Job Work Out session when roll stickers come back on receipts.
+- **"Counted in on return" (E35): a third function.** Job Work Out's Receive back does not move roll stickers today. The owner decided (12 Dec 2026) on a third function, called from Receive back, with its undo for the receipt cancel: §7 rule 8. This build's side is written and checked; the calls are Job Work Out's to add. Until they are, a roll's hand-over to a unit stays in transit until it is sent on or its challan is cancelled.
 - **Only rolls kept tracking after issue** get a hand-over at a unit, as at a requisition issue (R2). With "Keep tracking after issue" off everywhere (live today), nothing is written.
 - **`scanned` is all-or-nothing per save**, as the event holds one flag.
+
+**The owner's decisions on these (12 Dec 2026), Phase 3 accepted:**
+1. Loss reasons required only once an active reason for pieces exists: agreed.
+2. Rolls back from an outside unit: a third function with the Job Work Out session, called from their Receive back. Unworked back returns the same sticker to the store with the measured quantity; what the unit used is `CONSUMED`; process loss is a `LOSS` with a reason; the hand-over closes. Built on this side (§7 rule 8), with its undo for the receipt cancel.
+3. Only tracked categories hand over to a unit: agreed.
+4. An unnamed transfer goes to the sending step's contractor: agreed.
+
+**Lists read only to their first page.** New transfer took a job card missing from its first 200 to be closed. The same pattern was looked for across the code and fixed where it is this build's or the floor's: §16.5.
 
 ### 16.3 Migrations (local only)
 
@@ -1236,7 +1260,7 @@ Phase 3 now has four, all local, none on live: `20261213100000_users_email_optio
 | Check | Result |
 |---|---|
 | `tools/check-floor-reasons.ts` (new): reasons on count-in, settle, Record work, Decide, a unit's return; one row per reason; refusals (none, fabric-only, switched off, not a loss bucket); undo nets by reason; capture on return and send-back; FG In packs the scanned bundle first; with no reasons, the words as before | 23 / 0 |
-| `tools/check-challan-rolls.ts` (new): E35 through the two functions — hand-over, link, tracked only, once only, sticker page, sent on, cancelled, moves read back, nobody to sign | 14 / 0 |
+| `tools/check-challan-rolls.ts` (new): E35 through the functions — hand-over, link, tracked only, once only, sticker page, sent on, cancelled, moves read back, nobody to sign; back from the unit — refusals (not on the challan, a loss with no reason, more than held, not accounted for), the same sticker back with the measured metres, used and lost, the hand-over closed, a short held against the unit, the receipt link, the receipt cancelled and refused once the roll moved, an untracked roll used up | 29 / 0 |
 | `e2e/api/contractor-bundles-test.mjs` (new): My Work bundles; S5 count-in own and refused for another's; E28; reasons on own work; another's step refused; Decide and the bundle scan stay the office's; E18; E29; E30; the bundle scan's sentence, a phone link (E27) and a code that is no bundle | 23 / 0 |
 | `e2e/browser/floor-scan.mjs` (new): count-in scan refuses another order's bundle and adds one once; Record work refuses one on its way and fills one in hand, asks why; the contractor pick; New transfer from a scan; on a phone, the camera button, a scanned bundle counted in and worked on from My Work; dark and light, 360 px | 24 / 0 |
 | `tools/check-floor-capture.ts`: + a send with nobody named takes the sending step's contractor | 9 / 0 |

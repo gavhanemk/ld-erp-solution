@@ -16,7 +16,15 @@
  * nothing is written with nobody to sign for it.
  */
 import { prisma } from '../packages/database/src/index'
-import { afterChallanRollsBack, afterChallanRollsSent, JOB_WORK_OUT_EVENT, onFloorRules, rollsSentOn } from '../apps/api/src/services/sticker/custody.service'
+import {
+  afterChallanRollsBack,
+  afterChallanRollsReturned,
+  afterChallanRollsSent,
+  JOB_WORK_OUT_EVENT,
+  onFloorRules,
+  rollsSentOn,
+  undoChallanRollsReturned,
+} from '../apps/api/src/services/sticker/custody.service'
 import { findSticker } from '../apps/api/src/services/sticker/lookup'
 
 let pass = 0, fail = 0
@@ -120,6 +128,74 @@ async function main() {
         const c3 = await challan('C', { jobWorkerId: unitA.id, sentById: null })
         const none = await afterChallanRollsSent(tx, { challanId: c3.id, challanNumber: c3.challanNumber, jobWorkerId: unitA.id, packageIds: [tracked.id], userId: null })
         check('with nobody to sign for it, nothing is written', none.length === 0 && (await tx.packageHandover.count({ where: { referenceId: c3.id } })) === 0)
+
+        // ── Back from the unit on a receipt (the third function, agreed 12 Dec 2026) ──
+        // A refused call runs in a savepoint, as its own request would be rolled back.
+        const refusal = async (run: () => Promise<unknown>) => {
+          await tx.$executeRawUnsafe('SAVEPOINT refused')
+          try {
+            await run()
+            await tx.$executeRawUnsafe('RELEASE SAVEPOINT refused')
+            return null
+          } catch (e) {
+            await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT refused')
+            return (e as { code?: string }).code ?? 'ERROR'
+          }
+        }
+        const why = await tx.lossReason.create({ data: { name: `ZZ Process loss ${stamp}`, paidBy: 'VENDOR', appliesTo: 'BOTH' } })
+        await tx.stockPackage.update({ where: { id: tracked.id }, data: { qty: 40, status: 'IN_STOCK', warehouseId: unitStore.id } })
+        const c4 = await challan('D', { jobWorkerId: unitA.id })
+        await tx.stockPackageMove.create({
+          data: { packageId: tracked.id, type: 'TRANSFERRED', qty: 40, balanceAfter: 40, warehouseId: store.id, toWarehouseId: unitStore.id, referenceType: 'JOB_WORK_CHALLAN', referenceId: c4.id, referenceNumber: c4.challanNumber, createdById: user.id },
+        })
+        await afterChallanRollsSent(tx, { challanId: c4.id, challanNumber: c4.challanNumber, jobWorkerId: unitA.id, packageIds: [tracked.id], userId: user.id })
+        const back = (n: string, rolls: Parameters<typeof afterChallanRollsReturned>[1]['rolls'], challanId = c4.id) =>
+          afterChallanRollsReturned(tx, { returnId: `zz-ret-${n}-${stamp}`, returnNumber: `ZZ-JWR-${n}-${stamp}`, challanId, jobWorkerId: unitA.id, userId: user.id, rolls })
+        check('a roll that did not go out on the challan is refused', (await refusal(() => back('X', [{ packageId: plain.id, usedQty: 1, backQty: 0 }]))) === 'NOT_ON_CHALLAN')
+        check('a loss with no reason is refused', (await refusal(() => back('X', [{ packageId: tracked.id, usedQty: 30, losses: [{ qty: 1.2, lossReasonId: '' }], backQty: 8.8, warehouseId: store.id }]))) === 'NO_LOSS_REASON')
+        check('used and lost more than the roll held is refused', (await refusal(() => back('X', [{ packageId: tracked.id, usedQty: 41, backQty: 0 }]))) === 'OVER_ROLL')
+        check('nothing back with metres not accounted for is refused, as on a lay', (await refusal(() => back('X', [{ packageId: tracked.id, usedQty: 30, losses: [{ qty: 1.2, lossReasonId: why.id }], backQty: 0 }]))) === 'ROLL_NOT_ACCOUNTED')
+
+        // 40 out: 30 used, 1.2 lost (process loss), 8.5 back measured where 8.8 should be left.
+        const r1 = `zz-ret-R1-${stamp}`
+        await back('R1', [{ packageId: tracked.id, usedQty: 30, losses: [{ qty: 1.2, lossReasonId: why.id }], backQty: 8.5, warehouseId: store.id, rack: 'B2' }])
+        const pkgBack = await tx.stockPackage.findUniqueOrThrow({ where: { id: tracked.id } })
+        check('unworked back: the SAME sticker returns to the store with the measured 8.5', pkgBack.status === 'IN_STOCK' && pkgBack.warehouseId === store.id && Number(pkgBack.qty) === 8.5 && pkgBack.rack === 'B2', pkgBack)
+        const backMoves = await tx.stockPackageMove.findMany({ where: { packageId: tracked.id, referenceId: r1 } })
+        check(
+          'what the unit used is CONSUMED (30), the process loss a LOSS with its reason (1.2)',
+          backMoves.some((m) => m.type === 'CONSUMED' && Number(m.qty) === -30) && backMoves.some((m) => m.type === 'LOSS' && Number(m.qty) === -1.2 && m.lossReasonId === why.id),
+          backMoves,
+        )
+        const out4 = await tx.packageHandover.findFirstOrThrow({ where: { packageId: tracked.id, referenceId: c4.id } })
+        check('the hand-over to the unit closes: they had all 40', out4.status === 'COUNTED' && Number(out4.receivedQty) === 40, out4)
+        const way = await tx.packageHandover.findFirstOrThrow({ where: { packageId: tracked.id, referenceType: 'JOB_WORK_RETURN', referenceId: r1 } })
+        check('the 0.3 short on what came back is held against the unit on the hand-over back', way.fromKind === 'VENDOR' && way.fromId === unitA.id && Number(way.sentQty) === 8.8 && Number(way.receivedQty) === 8.5 && Number(way.shortQty) === 0.3, way)
+        const usedLink = await tx.traceLink.findFirst({ where: { parentCode: tracked.code, childCode: `ZZ-JWR-R1-${stamp}`, reversedAt: null } })
+        check("the roll's story goes on to the receipt, for the 30 used", Number(usedLink?.qty) === 30, usedLink)
+        check('the sticker page reads it as in store again, not at the unit', (await findSticker(tx, tracked.code))?.status !== 'At an outside unit')
+
+        // The receipt cancelled: back at the unit as it was.
+        await undoChallanRollsReturned(tx, { returnId: r1, returnNumber: `ZZ-JWR-R1-${stamp}`, userId: user.id })
+        const undone = await tx.stockPackage.findUniqueOrThrow({ where: { id: tracked.id } })
+        check('a receipt cancelled puts the roll back at the unit with its 40', undone.status === 'IN_STOCK' && undone.warehouseId === unitStore.id && Number(undone.qty) === 40, undone)
+        check(
+          '…opens the hand-over to the unit again and cancels the one back',
+          (await tx.packageHandover.findUniqueOrThrow({ where: { id: out4.id } })).status === 'IN_TRANSIT' && (await tx.packageHandover.findUniqueOrThrow({ where: { id: way.id } })).status === 'CANCELLED',
+        )
+        check("…and marks the receipt's trace link reversed", (await tx.traceLink.findFirst({ where: { parentCode: tracked.code, childCode: `ZZ-JWR-R1-${stamp}` } }))?.reversedAt != null)
+
+        // Back again, then moved on: the receipt can no longer be cancelled.
+        const r2 = `zz-ret-R2-${stamp}`
+        await back('R2', [{ packageId: tracked.id, usedQty: 30, losses: [{ qty: 1.2, lossReasonId: why.id }], backQty: 8.8, warehouseId: store.id }])
+        await tx.stockPackageMove.create({ data: { packageId: tracked.id, type: 'RACKED', qty: 0, balanceAfter: 8.8, warehouseId: store.id, notes: 'ZZ moved on', createdById: user.id, createdAt: new Date(Date.now() + 60_000) } })
+        check('once the roll has moved since, the receipt cannot be cancelled', (await refusal(() => undoChallanRollsReturned(tx, { returnId: r2, userId: user.id }))) === 'ROLL_MOVED_SINCE')
+
+        // A roll of a category not kept tracking, used up at the unit: its sticker is used up, no hand-overs.
+        await tx.stockPackage.update({ where: { id: plain.id }, data: { qty: 10, status: 'IN_STOCK', warehouseId: unitStore.id } })
+        await back('R3', [{ packageId: plain.id, usedQty: 9.5, losses: [{ qty: 0.5, lossReasonId: why.id }], backQty: 0 }], c1.id)
+        const usedUp = await tx.stockPackage.findUniqueOrThrow({ where: { id: plain.id } })
+        check('a roll used up at the unit is used up on its sticker; untracked, it has no hand-overs', usedUp.status === 'EMPTY' && Number(usedUp.qty) === 0 && (await tx.packageHandover.count({ where: { packageId: plain.id } })) === 0, usedUp)
         throw ROLLBACK
       },
       { timeout: 120_000, maxWait: 20_000 },
