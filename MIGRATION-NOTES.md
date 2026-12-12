@@ -44,6 +44,27 @@ a supplier, none whose supplier differs from its PO's, and `grn_po_lots` = recei
 
 ---
 
+## 12 Dec 2026 — Job Work Out, Phase 5: the floor joins
+
+**Migrations:** `20261214120000_job_work_floor` and `20261214120100_job_work_order_default`, on branch `feat/jwo-5-floor` (on top of Phase 4). Applied on demo. **Not on live.** They go on live together, after Phase 4's two, right before this branch is merged — with no floor send to an outside unit until the deploy is done.
+
+Design: `docs/15-job-work-out.md` §16.
+
+**What it changes.** Adds only, and one default.
+
+- `JobWorkChargeSource` gains `FLOOR_RETURN`.
+- `process_transfers`: `valuePerPiece`, `valueSource`, `valueTypedById`, `valueApprovedById`, `valueApprovedAt` — a floor challan's value per piece.
+- `job_work_charges.wipEventId`; `job_work_proposals`: `wipEventId`, `itemId`, `sizeId` — a floor return's charges and proposals.
+- `job_work_orders.status` now defaults to `DRAFT` (was `OPEN`). The new code sets the status itself on every order.
+
+### What you have to do
+
+- Pull, then `pnpm --filter @ld-erp/database exec prisma generate` with your API stopped.
+- On your own database: `migrate deploy` only.
+- On live, after the deploy: data step 1 (`tools/job-work-backfill.ts --apply --step-1`, dry run first), then mark the floor's outside units **Job worker** in Masters → Suppliers.
+
+---
+
 ## 12 Dec 2026 — Job Work Out, Phase 4: settle, charges, bills, value
 
 **Migrations:** `20261213120000_job_work_settle_bill` and `20261213130000_pending_tds` (one table: TDS still to deduct from a supplier), on branch `feat/jwo-4-settle-bill-value` (on top of the second Phase 3 PR). Applied on demo. **On live since 14 Dec 2026**, applied before this branch was merged (backup first: `LD ERP Backups/live-before-jwo-phase4-migrations-2026-12-14.json`).

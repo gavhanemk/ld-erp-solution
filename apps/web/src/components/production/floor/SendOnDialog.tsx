@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowRight, Boxes, Factory, Info, Loader2, MapPin, Send, Truck } from 'lucide-react'
 import { api, ApiError, masterResource, type Paginated } from '@/lib/api'
+import { fetchEveryPage } from '@/lib/export'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -16,8 +17,9 @@ import { newClientKey, pcs, type Flow } from './types'
  * order's route. Nobody picks where they go — the route's order decides, so no
  * stage is passed by; the form says plainly where they are going and who takes
  * them there. The receiving desk counts them in. To an outside unit it goes on
- * the step's job work order (made the first time) as a job-work challan, and
- * the unit holds the pieces until they come back.
+ * the step's job work order (made the first time, at the rate card's rate) as a
+ * job-work challan carrying a value per piece, and the unit holds the pieces
+ * until they come back.
  */
 
 /** Where pieces at a step go next, with how many of each bundle. */
@@ -42,6 +44,13 @@ interface Supplier {
   name: string
 }
 
+/** What a send to a unit goes at: the order it joins, its rate (from the card), and the challan's value per piece. */
+interface Terms {
+  order: { id: string; orderNumber: string } | null
+  rate: { rate: number | null; basis: string; source: string | null } | null
+  value: { perPiece: number; source: string } | null
+}
+
 export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flow; fromStepId: string; onClose: () => void; onSaved: (message: string, transferId: string) => void }) {
   const from = flow.steps.find((s) => s.id === fromStepId)!
   const [dests, setDests] = useState<Destination[] | null>(null)
@@ -51,7 +60,8 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
   const to = toId ? (flow.steps.find((s) => s.id === toId) ?? null) : null
   const [outside, setOutside] = useState(false)
   const [vendorId, setVendorId] = useState('')
-  const [rate, setRate] = useState('')
+  const [terms, setTerms] = useState<Terms | null>(null)
+  const [typedValue, setTypedValue] = useState('')
   const [expectedBy, setExpectedBy] = useState('')
   const [issuedBy, setIssuedBy] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
@@ -91,7 +101,6 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
     if (!to) return
     setOutside(to.execution === 'OUTSOURCED')
     setVendorId(to.workstation?.supplier?.id ?? '')
-    setRate(to.ratePerPiece != null ? String(to.ratePerPiece) : '')
     setValues({})
     // Only when the destination changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -100,11 +109,15 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
   useEffect(() => {
     if (!outside) return
     let alive = true
-    void Promise.all([masterResource<Unit>('workstations').list({ limit: 300, active: true }), masterResource<Supplier>('suppliers').list({ limit: 500, active: true })])
+    // Job workers only (the order needs one), every page of them.
+    void Promise.all([
+      masterResource<Unit>('workstations').list({ limit: 300, active: true }),
+      fetchEveryPage<Supplier>((page) => `/masters/suppliers?active=true&isJobWorker=true&limit=200&page=${page}`),
+    ])
       .then(([w, s]) => {
         if (!alive) return
         setUnits((w as Paginated<Unit>).data)
-        setSuppliers((s as Paginated<Supplier>).data)
+        setSuppliers(s.rows)
       })
       .catch(() => alive && setError('Could not load the outside units.'))
     return () => {
@@ -115,7 +128,22 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
   // The units that do this department's work outside come first in the list.
   const theirs = new Set(units.filter((u) => u.type === 'JOB_WORK' && u.departmentId === to?.departmentId && u.supplierId).map((u) => u.supplierId!))
   const vendorOptions = [...suppliers].sort((a, b) => Number(theirs.has(b.id)) - Number(theirs.has(a.id)) || a.name.localeCompare(b.name))
-  const openOrder = flow.jobWorkOrders.find((j) => j.status === 'OPEN' && j.step.id === to?.id && j.vendor.id === vendorId)
+
+  // The rate and the challan's value, read fresh for this unit and these bundles.
+  const firstBundle = rows[0]?.id ?? ''
+  useEffect(() => {
+    setTerms(null)
+    if (!outside || !to || !vendorId) return
+    let alive = true
+    api
+      .get<{ data: Terms }>(`/production/orders/${flow.mo.id}/transfer-terms?fromStepId=${from.id}&toStepId=${to.id}&vendorId=${vendorId}${firstBundle ? `&bundleId=${firstBundle}` : ''}`)
+      .then((r) => alive && setTerms(r.data))
+      .catch(() => alive && setError('Could not read the rate and value for this unit.'))
+    return () => {
+      alive = false
+    }
+  }, [outside, to, vendorId, flow.mo.id, from.id, firstBundle])
+  const needsValue = outside && !!terms && !terms.value
 
   const chosen = rows.map((r) => ({ bundleId: r.id, qty: Number(values[r.id]?.qty) || 0 })).filter((l) => l.qty > 0)
   const total = chosen.reduce((s, l) => s + l.qty, 0)
@@ -132,7 +160,11 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
         ? `${over[0].code} has only ${over[0].available} ready.`
         : outside && !vendorId
           ? 'Say which unit they go to.'
-          : null
+          : outside && !terms
+            ? 'Reading the rate and value for this unit…'
+            : needsValue && !(Number(typedValue) > 0)
+              ? 'Type the value of one piece: the style has no approved BOM.'
+              : null
 
   const save = async () => {
     if (blocker || !to) return
@@ -143,7 +175,7 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
         fromStepId: from.id,
         toStepId: to.id,
         vendorId: outside ? vendorId : null,
-        rate: outside && !openOrder && rate !== '' ? Number(rate) : null,
+        valuePerPiece: needsValue ? Number(typedValue) : null,
         expectedBy: outside && expectedBy ? expectedBy : null,
         lines: chosen,
         issuedBy: issuedBy.trim() || null,
@@ -263,14 +295,12 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
                     ))}
                   </SmartSelect>
                 </label>
-                <label className="block">
-                  <span className="form-label">Rate per piece (₹)</span>
-                  {openOrder ? (
-                    <div className="form-input text-muted-foreground tabular-nums">₹{openOrder.rate} on {openOrder.orderNumber}</div>
-                  ) : (
-                    <StepInput decimals className="form-input text-right tabular-nums" value={rate} placeholder="0" onValueChange={setRate} aria-label="Rate per piece" />
-                  )}
-                </label>
+                <div className="block">
+                  <span className="form-label">Rate</span>
+                  <div className="form-input text-muted-foreground tabular-nums" title={terms?.rate?.source ?? undefined}>
+                    {!vendorId ? '—' : !terms ? 'Reading…' : terms.rate?.rate != null ? `₹${terms.rate.rate} ${terms.rate.basis === 'PER_DOZEN' ? 'a dozen' : 'a piece'}` : 'Not set yet'}
+                  </div>
+                </div>
                 <label className="block">
                   <span className="form-label">Due back</span>
                   <input type="date" className="form-input" value={expectedBy} min={date} onChange={(e) => setExpectedBy(e.target.value)} />
@@ -294,6 +324,31 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
               <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} />
             </label>
           </div>
+          {outside && terms && (
+            <div className="mt-3 space-y-2 text-xs">
+              <p className="text-muted-foreground">
+                {terms.order ? `Goes on ${terms.order.orderNumber}. ` : 'A new job work order is made for this unit. '}
+                {terms.rate?.source ?? ''}
+                {terms.rate?.rate == null ? ' — the pieces are charged once a rate is set under Job Work Out.' : ''}
+              </p>
+              {terms.value ? (
+                <p className="text-muted-foreground">
+                  Value on the challan: <span className="text-foreground tabular-nums font-medium">₹{terms.value.perPiece}</span> a piece — {terms.value.source}
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-4">
+                  <label className="block">
+                    <span className="form-label">Value per piece (₹)</span>
+                    <StepInput decimals className="form-input text-right tabular-nums" value={typedValue} placeholder="0" onValueChange={setTypedValue} aria-label="Value per piece" />
+                  </label>
+                  <p className="warn-text self-end sm:col-span-3">
+                    The style has no approved BOM, so type the value of one piece as it leaves, for the challan&apos;s GST papers. The challan goes now; the value waits for a manager&apos;s
+                    approval.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
           {to.instructions && <p className="text-muted-foreground mt-2 text-xs">For {to.name}: {to.instructions}</p>}
         </Section>
       )}

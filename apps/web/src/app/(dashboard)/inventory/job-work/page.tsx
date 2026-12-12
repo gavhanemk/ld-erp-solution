@@ -252,6 +252,14 @@ function JobWorkScreen() {
   // The job worker's processing bill being booked for a challan.
   // The Settle tab opened for one job worker (from a challan's row), or for all.
   const [settleWorker, setSettleWorker] = useState<string | null>(null)
+  // …or for one order: the Production Floor's "Settle & bills" link (?view=settle&order=…).
+  const settleOrder = view === 'settle' ? params.get('order') : null
+  const showAllSettle = () => {
+    setSettleWorker(null)
+    const next = new URLSearchParams(params.toString())
+    next.delete('order')
+    router.replace(`${pathname}?${next.toString()}`, { scroll: false })
+  }
 
   const [search, setSearch] = useState('')
   const [picked, setPicked] = useState<Partial<Record<FilterKey, string[]>>>({})
@@ -1112,15 +1120,15 @@ function JobWorkScreen() {
 
       {view === 'settle' && (
         <>
-          {settleWorker && (
+          {(settleWorker || settleOrder) && (
             <p className="text-muted-foreground text-xs">
-              Showing one job worker.{' '}
-              <button type="button" className="text-foreground underline" onClick={() => setSettleWorker(null)}>
+              Showing {settleOrder ? 'one order' : 'one job worker'}.{' '}
+              <button type="button" className="text-foreground underline" onClick={showAllSettle}>
                 Show all
               </button>
             </p>
           )}
-          <SettleTab jobWorkerId={settleWorker} onChanged={() => void load()} />
+          <SettleTab key={settleOrder ?? 'all'} orderId={settleOrder ?? undefined} jobWorkerId={settleOrder ? null : settleWorker} onChanged={() => void load()} />
         </>
       )}
 

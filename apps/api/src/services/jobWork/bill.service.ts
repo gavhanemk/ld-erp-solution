@@ -80,6 +80,7 @@ export async function unbilledCharges(db: Tx, jobWorkerId: string) {
       orderId: true,
       order: { select: { orderNumber: true, operation: { select: { name: true } } } },
       returnLine: { select: { item: { select: { code: true, name: true, uom: { select: { symbol: true } } } }, jobWorkReturn: { select: { returnNumber: true, receiveNumber: true } } } },
+      wipEvent: { select: { theirChallanNo: true } },
       inspectionLine: { select: { inspection: { select: { inspectionNumber: true } } } },
     },
   })
@@ -95,7 +96,7 @@ export async function unbilledCharges(db: Tx, jobWorkerId: string) {
         orderNumber: c.order.orderNumber,
         process: c.order.operation?.name ?? null,
         item: c.returnLine?.item ?? null,
-        receipt: c.returnLine?.jobWorkReturn.receiveNumber ?? c.returnLine?.jobWorkReturn.returnNumber ?? null,
+        receipt: c.returnLine?.jobWorkReturn.receiveNumber ?? c.returnLine?.jobWorkReturn.returnNumber ?? (c.wipEvent ? `Floor return${c.wipEvent.theirChallanNo ? ` (their ${c.wipEvent.theirChallanNo})` : ''}` : null),
         inspection: c.inspectionLine?.inspection.inspectionNumber ?? null,
         pieces: Number(c.pieces),
         qty: Number(c.qty),

@@ -6,6 +6,9 @@ import { nextDocumentNumber } from '../lib/docNumber'
 import { balancesOf, flowsOf, keyOf, lockMo, postEvent, reverseEvent, sizeBalancesOf, type BalanceRow, type Move } from './wip.service'
 import { destinationsFrom, isCheck, isLastStep, nextStepAfter, passedBy, type RouteStep } from './route.service'
 import { nextChallanNo } from './challanNo'
+import { bomValueUpTo, floorOrderFor } from './jobWork/floorOrder.service'
+import { isFloorLive } from './jobWork/floorOrders'
+import { dropCharges, orderChargeTerms, propose, recordCharge, undoChargesOf } from './jobWork/charges.service'
 
 /**
  * The floor: what happens to an order's pieces between cutting and packing.
@@ -52,6 +55,7 @@ const stepSelect = {
   departmentId: true,
   workstationId: true,
   ratePerPiece: true,
+  operationId: true,
 } satisfies Prisma.MOStepSelect
 
 /**
@@ -119,10 +123,13 @@ export const dispatchSchema = z.object({
   fromStepId: z.string().min(1, 'Say which step it leaves'),
   /** The next step of the route; refused when it names any other. Taken as the next one when not said. */
   toStepId: z.string().optional().nullable(),
-  /** The outside unit, when the next step is done outside. */
+  /** The outside unit, when the next step is done outside. Its rate comes from the rate card (R55), never from here. */
   vendorId: z.string().optional().nullable(),
-  /** Per piece, for a unit given this step for the first time on this order. */
-  rate: z.number().min(0).max(100_000).optional().nullable(),
+  /**
+   * Out to a unit with no approved BOM for the style (R56): the value of one
+   * piece as it leaves, typed. The challan goes; the value waits for approval.
+   */
+  valuePerPiece: z.number().positive('A value is more than zero').max(1_000_000, 'That value looks like a typo').optional().nullable(),
   expectedBy: z.coerce.date().optional().nullable(),
   lines: z.array(z.object({ bundleId: z.string().min(1), qty: pcs })).min(1, 'Pick the bundles going'),
   issuedBy: person,
@@ -287,14 +294,15 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
 
   const vendorId = d.vendorId || null
   if (to.execution === 'OUTSOURCED' && !vendorId) throw new AppError(`${to.name} is done outside: say which unit the pieces go to.`, 400, 'NO_VENDOR')
+  const when = d.dispatchDate ?? new Date()
   let jobWorkOrderId: string | null = null
+  let value: { valuePerPiece: number; valueSource: string; valueTypedById?: string } | null = null
   if (vendorId) {
-    const vendor = await tx.supplier.findUnique({ where: { id: vendorId }, select: { name: true, isActive: true } })
-    if (!vendor?.isActive) throw new AppError('That unit is not an active supplier.', 400, 'BAD_VENDOR')
-    jobWorkOrderId = (await jobWorkOrderFor(tx, mo, to, vendorId, d.rate ?? null, d.expectedBy ?? null, userId)).id
+    // The order, by the same rules as a store order: rate from the card (R55).
+    jobWorkOrderId = (await floorOrderFor(tx, { mo, step: to, vendorId, expectedBy: d.expectedBy ?? null, on: when, userId })).id
+    value = await challanValue(tx, { mo, moLineId: bundles[0].moLineId, fromStepId: from.id, typed: d.valuePerPiece ?? null, userId })
   }
 
-  const when = d.dispatchDate ?? new Date()
   // Pieces leaving a working step straight from in hand were worked on there.
   // Record that first, as the step's own work, so its sheet, its report and
   // its piece-rate wages count them — not "sent on, never processed".
@@ -327,6 +335,7 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
       toStepId: to.id,
       vendorId,
       jobWorkOrderId,
+      ...(value ?? {}),
       jobCardId: jobCard?.id ?? null,
       dispatchDate: when,
       issuedBy: d.issuedBy ?? null,
@@ -364,27 +373,50 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
   return { transfer, duplicate: false }
 }
 
-/** The open job work order for this step and unit, made the first time pieces go to it. */
-async function jobWorkOrderFor(tx: Tx, mo: OpenMo, step: OpenMo['steps'][number], vendorId: string, rate: number | null, expectedBy: Date | null, userId: string) {
-  const open = await tx.jobWorkOrder.findFirst({ where: { moId: mo.id, stepId: step.id, vendorId, status: 'OPEN' } })
-  if (open) return open
-  const [count, unit] = await Promise.all([
-    // JW1, JW2… count the floor's own; a Job Work Out order for this MO takes none of them.
-    tx.jobWorkOrder.count({ where: { moId: mo.id, source: 'FLOOR' } }),
-    step.workstationId ? tx.workstation.findUnique({ where: { id: step.workstationId }, select: { id: true, supplierId: true } }) : null,
-  ])
-  return tx.jobWorkOrder.create({
-    data: {
-      orderNumber: `${mo.moNumber}-JW${count + 1}`,
-      moId: mo.id,
-      stepId: step.id,
-      vendorId,
-      workstationId: unit?.supplierId === vendorId ? unit.id : null,
-      rate: rate ?? Number(step.ratePerPiece ?? 0),
-      expectedBy,
-      createdById: userId,
-    },
+/**
+ * The value a challan to a unit carries per piece (R56): the BOM's material
+ * up to the step the pieces leave. With no approved BOM, the value typed on
+ * the send — the challan goes, and the value waits for someone with inventory
+ * approval who did not type it. Neither: refused, saying what to do.
+ */
+async function challanValue(tx: Tx, a: { mo: OpenMo; moLineId: string; fromStepId: string; typed: number | null; userId: string }) {
+  const route = a.mo.steps.filter((s) => !s.skippedAt)
+  const bom = await bomValueUpTo(tx, { moLineId: a.moLineId, route, fromStepId: a.fromStepId })
+  if (bom) return { valuePerPiece: bom.value, valueSource: bom.source }
+  if (a.typed != null && a.typed > 0) {
+    const who = await tx.user.findUnique({ where: { id: a.userId }, select: { name: true } })
+    return { valuePerPiece: Math.round(a.typed * 10000) / 10000, valueSource: `Typed by ${who?.name ?? 'the sender'}: no approved BOM`, valueTypedById: a.userId }
+  }
+  const line = await tx.mOLine.findUnique({ where: { id: a.moLineId }, select: { color: true, style: { select: { code: true } } } })
+  throw new AppError(
+    `${line?.style.code ?? 'This style'}${line?.color ? ` ${line.color}` : ''} has no approved BOM, so the challan has no value per piece for its GST papers. Type the value of one piece as it leaves — it then waits for a manager's approval — or approve the style's BOM first.`,
+    400,
+    'NO_CHALLAN_VALUE',
+  )
+}
+
+/** The value per piece a bundle went out to the unit at, on this order: its latest challan's. */
+async function sentValueOf(tx: Tx, jobWorkOrderId: string, bundleId: string) {
+  const l = await tx.processTransferLine.findFirst({
+    where: { bundleId, transfer: { jobWorkOrderId, status: { not: 'CANCELLED' }, valuePerPiece: { not: null } } },
+    orderBy: { transfer: { dispatchDate: 'desc' } },
+    select: { transfer: { select: { valuePerPiece: true, transferNumber: true } } },
   })
+  return l?.transfer.valuePerPiece != null ? { value: Number(l.transfer.valuePerPiece), challan: l.transfer.transferNumber } : null
+}
+
+/** The item a bundle's pieces are, for a debit note: its sales order line's, else its style's in that colour, else its style's. */
+async function pieceItemOf(tx: Tx, bundleId: string) {
+  const b = await tx.productionBundle.findUnique({ where: { id: bundleId }, select: { sizeId: true, moLine: { select: { styleId: true, color: true, soLine: { select: { itemId: true } } } } } })
+  if (!b) return null
+  // As the challan print finds it: a finished good of the style with no variants of its own.
+  const own = { type: 'FINISHED_GOOD' as const, variants: { none: {} }, styleId: b.moLine.styleId }
+  const itemId =
+    b.moLine.soLine?.itemId ??
+    (await tx.item.findFirst({ where: { ...own, color: { equals: b.moLine.color.trim(), mode: 'insensitive' } }, select: { id: true }, orderBy: { createdAt: 'asc' } }))?.id ??
+    (await tx.item.findFirst({ where: own, select: { id: true }, orderBy: { createdAt: 'asc' } }))?.id ??
+    null
+  return itemId ? { itemId, sizeId: b.sizeId } : null
 }
 
 export const receiveSchema = z.object({
@@ -836,7 +868,19 @@ export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<ty
   const mo = await openMo(tx, head.moId)
   if (await seen(tx, d.clientKey)) return { duplicate: true }
   const j = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: jobWorkOrderId }, include: { vendor: { select: { name: true } } } })
-  if (j.status !== 'OPEN') throw new AppError(`${j.orderNumber} is ${j.status.toLowerCase()}.`, 409, 'NOT_OPEN')
+  if (!isFloorLive(j.status)) throw new AppError(`${j.orderNumber} is ${j.status.toLowerCase().replace('_', ' ')}.`, 409, 'NOT_OPEN')
+  const rate = j.rate != null ? Number(j.rate) : null
+  // The charge is at the order's rate (R57). Their bill at another rate is booked
+  // under Job Work Out → Settle & bills, where a higher one needs approval.
+  if (d.rate != null && d.rate !== rate) {
+    throw new AppError(
+      rate == null
+        ? `${j.orderNumber} has no rate yet: set it under Inventory → Job Work Out (an approved change). The pieces are charged when it is set.`
+        : `${j.orderNumber} is at ₹${rate} a piece. Leave the rate as it is: their bill at another rate is booked under Job Work Out → Settle & bills.`,
+      400,
+      'RATE_IS_THE_ORDERS',
+    )
+  }
   const step = stepOf(mo, head.stepId)
   const lines = byBundle(d.lines, (a, b) => ({ bundleId: a.bundleId, accepted: a.accepted + b.accepted, rejected: a.rejected + b.rejected, damaged: a.damaged + b.damaged })).filter(
     (l) => l.accepted + l.rejected + l.damaged > 0,
@@ -870,7 +914,7 @@ export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<ty
     jobWorkOrderId: j.id,
     theirChallanNo: d.theirChallanNo ?? null,
     chargeQty: d.chargeQty ?? fresh,
-    chargeRate: d.rate ?? Number(j.rate),
+    chargeRate: rate,
     billNo: d.billNo ?? null,
     billDate: d.billDate ?? null,
     reason: d.reason ?? null,
@@ -882,9 +926,25 @@ export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<ty
     moves,
     shortMessage: (detail) => `${j.vendor.name} does not hold that many: ${detail}.`,
   })
+  // What we owe the unit: the passed pieces, at the order's rate (R57). The
+  // floor's pieces are not in stock, so none of it goes into stock value; the
+  // MO's cost sheet carries it.
+  const terms = await orderChargeTerms(tx, j.id)
+  await recordCharge(tx, { terms, source: 'FLOOR_RETURN', pieces: d.chargeQty ?? fresh, wipEventId: event.id, chargeDate: event.eventDate, valueAdded: 0 })
+  // What the unit owes us: damaged pieces, at the value they went out at (R57, D1).
+  const unpriced: string[] = []
+  for (const l of lines.filter((x) => x.damaged > 0)) {
+    const sent = await sentValueOf(tx, j.id, l.bundleId)
+    const piece = await pieceItemOf(tx, l.bundleId)
+    if (!sent || !piece) {
+      unpriced.push(l.bundleId)
+      continue
+    }
+    await propose(tx, { terms, kind: 'DAMAGED', qty: l.damaged, valuePerUnit: sent.value, wipEventId: event.id, itemId: piece.itemId, sizeId: piece.sizeId })
+  }
   await syncChallans(tx, j.id)
   await syncProgress(tx, mo.id)
-  return { event, duplicate: false }
+  return { event, duplicate: false, ...(unpriced.length ? { warning: `${unpriced.length} bundle${unpriced.length === 1 ? '' : 's'} of damaged pieces went out before challans carried a value, so no debit note is proposed for them. Raise one by hand if the unit pays.` } : {}) }
 }
 
 export const sendBackSchema = z.object({
@@ -905,7 +965,7 @@ export async function sendBack(tx: Tx, jobWorkOrderId: string, d: z.infer<typeof
   const mo = await openMo(tx, head.moId)
   if (await seen(tx, d.clientKey)) return { transfer: await tx.processTransfer.findUniqueOrThrow({ where: { clientKey: d.clientKey! } }), duplicate: true }
   const j = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: jobWorkOrderId } })
-  if (j.status !== 'OPEN') throw new AppError(`${j.orderNumber} is ${j.status.toLowerCase()}.`, 409, 'NOT_OPEN')
+  if (!isFloorLive(j.status)) throw new AppError(`${j.orderNumber} is ${j.status.toLowerCase().replace('_', ' ')}.`, 409, 'NOT_OPEN')
   const lines = byBundle(
     d.lines.filter((l) => l.qty > 0),
     (a, b) => ({ ...a, qty: a.qty + b.qty }),
@@ -915,6 +975,8 @@ export async function sendBack(tx: Tx, jobWorkOrderId: string, d: z.infer<typeof
   if (bundles.length !== lines.length) throw new AppError('One of those bundles is not on this order.', 400, 'BAD_BUNDLE')
   const sizeOf = new Map(bundles.map((b) => [b.id, b.sizeId]))
   const when = d.dispatchDate ?? new Date()
+  // The same pieces, back for rework: the value they first went out at.
+  const before = await sentValueOf(tx, j.id, lines[0].bundleId)
   const transfer = await tx.processTransfer.create({
     data: {
       transferNumber: await nextDocumentNumber(tx, 'JW', when),
@@ -923,6 +985,7 @@ export async function sendBack(tx: Tx, jobWorkOrderId: string, d: z.infer<typeof
       toStepId: stepId,
       vendorId: j.vendorId,
       jobWorkOrderId: j.id,
+      ...(before ? { valuePerPiece: before.value, valueSource: `As sent on ${before.challan}: back for rework` } : {}),
       isRework: true,
       dispatchDate: when,
       issuedBy: d.issuedBy ?? null,
@@ -996,7 +1059,7 @@ export async function closeJobWorkOrder(tx: Tx, jobWorkOrderId: string) {
   const head = await floorOrderHead(tx, jobWorkOrderId)
   await lockMo(tx, head.moId)
   const j = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: jobWorkOrderId }, include: { vendor: { select: { name: true } } } })
-  if (j.status !== 'OPEN') throw new AppError(`${j.orderNumber} is already ${j.status.toLowerCase()}.`, 409, 'NOT_OPEN')
+  if (!isFloorLive(j.status)) throw new AppError(`${j.orderNumber} is already ${j.status.toLowerCase().replace('_', ' ')}.`, 409, 'NOT_OPEN')
   const held = (await balancesOf(tx, head.moId)).filter((r) => r.stepId === head.stepId && r.vendorId === j.vendorId).reduce((s, r) => s + r.qty, 0)
   if (held > 0) throw new AppError(`${j.vendor.name} still holds ${held} pieces of ${j.orderNumber}. Record them back (damaged, if they are lost) first.`, 409, 'STILL_HELD')
   return tx.jobWorkOrder.update({ where: { id: j.id }, data: { status: 'CLOSED', closedAt: new Date() } })
@@ -1011,16 +1074,25 @@ export const billSchema = z.object({
 
 /** Their bill for a return, when it comes: which return it charges for, and at what. */
 export async function setReturnBill(tx: Tx, eventId: string, d: z.infer<typeof billSchema>) {
-  const ev = await tx.wipEvent.findUnique({ where: { id: eventId }, select: { id: true, type: true, reversedAt: true } })
+  const ev = await tx.wipEvent.findUnique({ where: { id: eventId }, select: { id: true, type: true, reversedAt: true, chargeRate: true, jobWorkOrderId: true } })
   if (!ev || ev.type !== 'VENDOR_RETURN') throw new AppError('That return was not found.', 404, 'NOT_FOUND')
   if (ev.reversedAt) throw new AppError('That return has been undone.', 409, 'UNDONE')
+  if (d.rate != null && d.rate !== (ev.chargeRate == null ? null : Number(ev.chargeRate))) {
+    throw new AppError('The rate is the order\'s. Their bill at another rate is booked under Job Work Out → Settle & bills, where a higher one needs approval.', 400, 'RATE_IS_THE_ORDERS')
+  }
+  // Fewer or more pieces charged: the return's charge follows, while no bill has it.
+  if (d.chargeQty != null) {
+    const billed = await tx.jobWorkChargeBilling.findFirst({ where: { charge: { wipEventId: ev.id }, purchaseInvoice: { status: { not: 'CANCELLED' } } }, select: { purchaseInvoice: { select: { billNumber: true } } } })
+    if (billed) throw new AppError(`That return's charge is billed on ${billed.purchaseInvoice.billNumber}. Cancel that bill first.`, 409, 'CHARGES_BILLED')
+    await dropCharges(tx, { wipEventId: ev.id })
+    if (ev.jobWorkOrderId) await recordCharge(tx, { terms: await orderChargeTerms(tx, ev.jobWorkOrderId), source: 'FLOOR_RETURN', pieces: d.chargeQty, wipEventId: ev.id, valueAdded: 0 })
+  }
   return tx.wipEvent.update({
     where: { id: ev.id },
     data: {
       billNo: d.billNo,
       billDate: d.billDate ?? null,
       ...(d.chargeQty != null ? { chargeQty: d.chargeQty } : {}),
-      ...(d.rate != null ? { chargeRate: d.rate } : {}),
     },
   })
 }
@@ -1410,6 +1482,8 @@ export async function undoEvent(tx: Tx, eventId: string, reason: string, userId:
   if (!UNDOABLE.includes(ev.type)) {
     throw new AppError('Take that back on its own document: cancel the transfer, the cutting, or the finished-goods receipt.', 400, 'UNDO_ON_DOCUMENT')
   }
+  // A return's charges and debit-note proposals go with it — refused once billed or raised.
+  if (ev.type === 'VENDOR_RETURN') await undoChargesOf(tx, { wipEventIds: [eventId] }, 'that return')
   const out = await reverseEvent(tx, eventId, reason, userId)
   if (ev.type === 'SETTLE' && ev.transferId) {
     // The settled pieces are short again.

@@ -1057,9 +1057,11 @@ async function phaseOne(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
   if (floor) {
     const floorCancel = await call('POST', `${ORD}/${floor.id}/cancel`, { reason: 'ZZTEST should be refused' })
     check('a floor order is not changed from Job Work Out', floorCancel.status === 409 && floorCancel.body?.code === 'NOT_STORE_ORDER', [floorCancel.status, floorCancel.body?.code])
+    // Since Phase 5 (R58) the list shows both by default, the floor's marked as theirs, with a link to the floor.
     const listed = await call('GET', `${ORD}?q=${encodeURIComponent(floor.orderNumber)}`)
-    const listedAll = await call('GET', `${ORD}?source=ALL&q=${encodeURIComponent(floor.orderNumber)}`)
-    check("the orders list is Job Work Out's by default; the floor's show with source=ALL", listed.body?.data?.length === 0 && listedAll.body?.data?.length === 1, [listed.body?.data?.length, listedAll.body?.data?.length])
+    const storeOnly = await call('GET', `${ORD}?source=STORE&q=${encodeURIComponent(floor.orderNumber)}`)
+    const row = listed.body?.data?.[0]
+    check("the orders list shows the floor's beside Job Work Out's by default, marked and linked to the floor; source=STORE leaves them out", listed.body?.data?.length === 1 && row?.source === 'FLOOR' && String(row?.floorLink ?? '').startsWith('/production/floor') && storeOnly.body?.data?.length === 0, [listed.body?.data?.length, row?.source, row?.floorLink, storeOnly.body?.data?.length])
   }
   const floorClose = await call('POST', `/production/job-work-orders/${o4.body?.data?.id}/close`, {})
   check("the floor's own close refuses a Job Work Out order", floorClose.status === 409 && floorClose.body?.code === 'NOT_FLOOR', [floorClose.status, floorClose.body?.code])

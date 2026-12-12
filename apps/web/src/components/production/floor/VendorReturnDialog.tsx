@@ -49,7 +49,6 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
   const [theirChallanNo, setTheirChallanNo] = useState('')
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
   const [chargeQty, setChargeQty] = useState<string | null>(null)
-  const [rate, setRate] = useState(String(jwo.rate))
   const [billNo, setBillNo] = useState('')
   const [billDate, setBillDate] = useState('')
   const [reason, setReason] = useState('')
@@ -83,7 +82,6 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
         theirChallanNo: theirChallanNo.trim() || null,
         eventDate: date,
         chargeQty: charge,
-        rate: rate === '' ? null : Number(rate),
         billNo: billNo.trim() || null,
         billDate: billDate || null,
         reason: reason.trim() || null,
@@ -115,7 +113,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
           Cancel
         </button>
       }
-      footerNote={blocker ? <span className="warn-text">{blocker}</span> : `Charge ${pcs(charge)} × ₹${rate || 0} = ₹${(charge * (Number(rate) || 0)).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`}
+      footerNote={blocker ? <span className="warn-text">{blocker}</span> : jwo.rate == null ? `Charge ${pcs(charge)} — ${jwo.orderNumber} has no rate yet, so the charge waits for one` : `Charge ${pcs(charge)} × ₹${jwo.rate} = ₹${(charge * jwo.rate).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`}
       error={error}
       onClose={onClose}
       busy={saving}
@@ -153,10 +151,10 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
             <span className="form-label">Pieces charged</span>
             <StepInput className="form-input text-right tabular-nums" value={chargeQty ?? String(freshGood)} onValueChange={setChargeQty} aria-label="Pieces charged" />
           </label>
-          <label className="block">
-            <span className="form-label">Rate per piece (₹)</span>
-            <StepInput decimals className="form-input text-right tabular-nums" value={rate} onValueChange={setRate} aria-label="Rate per piece" />
-          </label>
+          <div className="block">
+            <span className="form-label">Rate (the order&apos;s)</span>
+            <div className="form-input text-muted-foreground tabular-nums">{jwo.rate == null ? 'Not set yet' : `₹${jwo.rate} a piece`}</div>
+          </div>
           <label className="block">
             <span className="form-label">Their bill no.</span>
             <input className="form-input" value={billNo} maxLength={60} placeholder="When it comes" onChange={(e) => setBillNo(e.target.value)} />
@@ -166,7 +164,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
             <input type="date" className="form-input" value={billDate} onChange={(e) => setBillDate(e.target.value)} />
           </label>
         </div>
-        <p className="text-muted-foreground mt-2 text-xs">Pieces charged starts at the good ones from fresh work; pieces sent back to put right are not paid for again. The bill can be noted later.</p>
+        <p className="text-muted-foreground mt-2 text-xs">Pieces charged starts at the good ones from fresh work; pieces sent back to put right are not paid for again. Their bill is booked from this charge under Inventory → Job Work Out → Settle &amp; bills; damaged pieces are proposed there as a debit note to them.</p>
       </Section>
     </FormFrame>
   )

@@ -138,7 +138,8 @@ export interface FlowJobWorkOrder {
   id: string
   orderNumber: string
   status: 'OPEN' | 'CLOSED' | 'CANCELLED'
-  rate: number
+  /** Empty: no rate on the card, the step or the process yet — set under Job Work Out before billing. */
+  rate: number | null
   expectedBy: string | null
   notes: string | null
   createdAt: string
@@ -152,7 +153,8 @@ export interface FlowJobWorkOrder {
   held: number
   charged: number
   billed: number
-  challans: Array<{ id: string; number: string; isRework: boolean; date: string; cancelled: boolean }>
+  /** valueToApprove: a value typed with no approved BOM, waiting for a manager (Phase 5, R56). */
+  challans: Array<{ id: string; number: string; isRework: boolean; date: string; cancelled: boolean; valuePerPiece: number | null; valueToApprove: boolean }>
   returns: JobWorkReturn[]
 }
 

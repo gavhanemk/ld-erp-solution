@@ -616,7 +616,8 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
                     <p>
                       <span className="text-foreground font-medium">{j.vendor.name}</span>{' '}
                       <span className="text-muted-foreground text-xs">
-                        · {j.orderNumber} at ₹{j.rate}/pc{j.expectedBy ? ` · due ${formatDate(j.expectedBy)}` : ''}
+                        · {j.orderNumber} {j.rate == null ? '(rate not set yet)' : `at ₹${j.rate}/pc`}
+                        {j.expectedBy ? ` · due ${formatDate(j.expectedBy)}` : ''}
                       </span>{' '}
                       <span className={j.status === 'OPEN' ? 'badge-info' : 'badge-neutral'}>{j.status === 'OPEN' ? 'Open' : 'Closed'}</span>
                     </p>
@@ -626,6 +627,10 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
                       {j.rejected ? ` · failed ${pcs(j.rejected)}` : ''}
                       {j.damaged ? ` · damaged ${pcs(j.damaged)}` : ''} · <span className={j.held ? 'text-foreground font-medium' : ''}>they hold {pcs(j.held)}</span> · charged ₹
                       {j.charged.toLocaleString('en-IN')}
+                      {j.billed ? ` · billed ₹${j.billed.toLocaleString('en-IN')}` : ''} ·{' '}
+                      <a className="text-primary hover:underline" href={`/inventory/job-work?view=settle&order=${j.id}`}>
+                        Settle &amp; bills
+                      </a>
                     </p>
                   </div>
                   <span className="flex items-center gap-1">
@@ -650,11 +655,24 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
                   <p className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2 text-[11px]">
                     Challans:
                     {j.challans.map((c) => (
-                      <button key={c.id} type="button" className="text-primary font-mono hover:underline" onClick={() => openWindow(`/print/transfer/${c.id}`)}>
-                        {c.number}
-                        {c.isRework ? ' (rework)' : ''}
-                        {c.cancelled ? ' (cancelled)' : ''}
-                      </button>
+                      <span key={c.id} className="inline-flex items-center gap-1">
+                        <button type="button" className="text-primary font-mono hover:underline" onClick={() => openWindow(`/print/transfer/${c.id}`)}>
+                          {c.number}
+                          {c.isRework ? ' (rework)' : ''}
+                          {c.cancelled ? ' (cancelled)' : ''}
+                        </button>
+                        {c.valuePerPiece != null && <span className="tabular-nums">₹{c.valuePerPiece}/pc</span>}
+                        {/* A value typed with no approved BOM waits for someone with inventory approval who did not type it (R56). */}
+                        {c.valueToApprove && !c.cancelled && (
+                          can('inventory', 'approve') ? (
+                            <button type="button" className="badge-warning hover:underline" disabled={busy} onClick={() => void post(`/production/transfers/${c.id}/approve-value`, {}, 'Value approved.')}>
+                              Approve value
+                            </button>
+                          ) : (
+                            <span className="badge-warning">Value to approve</span>
+                          )
+                        )}
+                      </span>
                     ))}
                   </p>
                 )}

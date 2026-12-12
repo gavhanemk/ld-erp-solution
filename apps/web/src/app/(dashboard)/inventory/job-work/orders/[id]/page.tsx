@@ -2,7 +2,7 @@
 
 import { use, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { AlertCircle, ArrowLeft, Ban, CheckCircle2, ClipboardCheck, Loader2, PackageCheck, Pencil, PencilLine, Printer, RefreshCw, Send, X } from 'lucide-react'
+import { AlertCircle, ArrowLeft, Ban, CheckCircle2, ClipboardCheck, Factory, Loader2, PackageCheck, Pencil, PencilLine, Printer, RefreshCw, Send, X } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { JobWorkOrderDialog } from '@/components/inventory/jobWorkOrders/JobWorkOrderDialog'
@@ -131,7 +131,10 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   }
 
   const s = order ? ORDER_STATUS[order.status] : null
-  const open = order && ['RELEASED', 'IN_PROGRESS'].includes(order.status)
+  // A Production Floor order (R58): its bundles go out and come back on the floor; here it is amended, settled and billed.
+  const floor = order?.source === 'FLOOR'
+  const open = order && !floor && ['RELEASED', 'IN_PROGRESS'].includes(order.status)
+  const floorOpen = floor && ['IN_PROGRESS', 'OPEN'].includes(order.status)
   const closeOrder = async () => {
     if (!order) return
     setClosing(true)
@@ -181,10 +184,20 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
           <button className="btn-ghost" onClick={() => void load()} disabled={loading} title="Refresh">
             <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </button>
-          {order && (
+          {order && !floor && (
             <Link href={`/print/job-work-order/${order.id}`} target="_blank" className="btn-secondary">
               <Printer size={15} /> Print order
             </Link>
+          )}
+          {floor && order.floorLink && (
+            <Link href={order.floorLink} className="btn-secondary">
+              <Factory size={15} /> On the Production Floor
+            </Link>
+          )}
+          {floorOpen && can('purchase', 'approve') && (
+            <button className="btn-secondary" onClick={() => setDialog('amend')} title="The rate (an approved change) and the due date">
+              <PencilLine size={15} /> Amend
+            </button>
           )}
           {order?.status === 'DRAFT' && mayEdit && (
             <>
@@ -212,7 +225,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
             </>
           )}
           {/* Closed once nothing is out, everything is billed or waived, and every proposal decided (R38). */}
-          {order && ['RELEASED', 'IN_PROGRESS', 'COMPLETED', 'OPEN'].includes(order.status) && can('inventory', 'approve') && (
+          {order && !floor && ['RELEASED', 'IN_PROGRESS', 'COMPLETED', 'OPEN'].includes(order.status) && can('inventory', 'approve') && (
             <button className="btn-secondary" onClick={() => void closeOrder()} disabled={closing} title="Closes it once nothing is still out, every charge is billed or waived and every item on Settle is decided">
               {closing ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Close order
             </button>
@@ -306,6 +319,14 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
             )}
           </div>
 
+          {floor && (
+            <p className="glass-card text-muted-foreground p-3 text-sm">
+              Bundles of {order.mo?.moNumber ?? 'the MO'}
+              {order.step ? ` for ${order.step.name}` : ''} go to {order.jobWorker.name} and come back on the Production Floor, on that stage&apos;s sheet. What they are owed
+              for the pieces passed, and what they pay for damaged ones, is settled and billed below.
+            </p>
+          )}
+          {!floor && (
           <div className="glass-card overflow-x-auto">
             <table className="data-table">
               <thead>
@@ -355,7 +376,9 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               </tbody>
             </table>
           </div>
+          )}
 
+          {!floor && (
           <div className="glass-card overflow-x-auto">
             <h2 className="px-4 pt-4 text-sm font-semibold">Challans</h2>
             {(order.challans ?? []).length === 0 ? (
@@ -401,7 +424,9 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               </table>
             )}
           </div>
+          )}
 
+          {!floor && (
           <div className="glass-card overflow-x-auto p-0">
             <h2 className="px-4 pt-4 text-sm font-semibold">Receipts</h2>
             {(order.receipts ?? []).length === 0 ? (
@@ -422,6 +447,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               </div>
             )}
           </div>
+          )}
 
           <div className="glass-card p-4">
             <h2 className="mb-2 text-sm font-semibold">History</h2>

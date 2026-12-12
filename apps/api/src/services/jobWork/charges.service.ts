@@ -60,7 +60,24 @@ export async function chargeTerms(tx: Tx, orderLineId: string) {
     yieldPerInput: Number(ol.yieldPerInput),
   }
 }
-export type ChargeTerms = Awaited<ReturnType<typeof chargeTerms>>
+/**
+ * A Production Floor order's terms (Phase 5): the floor's orders have no lines —
+ * their challans carry bundles — so the order's own rate, counted in pieces.
+ */
+export async function orderChargeTerms(tx: Tx, orderId: string) {
+  const o = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: orderId }, select: { id: true, orderNumber: true, vendorId: true, rate: true, rateBasis: true } })
+  return {
+    orderId: o.id,
+    orderNumber: o.orderNumber,
+    orderLineId: null as string | null,
+    jobWorkerId: o.vendorId,
+    basis: o.rateBasis,
+    rate: o.rate != null ? Number(o.rate) : null,
+    yieldPerInput: 1,
+  }
+}
+
+export type ChargeTerms = Omit<Awaited<ReturnType<typeof chargeTerms>>, 'orderLineId'> & { orderLineId: string | null }
 
 /**
  * What a charge on these pieces would be: its quantity in the order's basis and
@@ -88,6 +105,8 @@ export async function recordCharge(
     pieces: number
     returnLineId?: string | null
     inspectionLineId?: string | null
+    /** A Production Floor vendor return (source FLOOR_RETURN). */
+    wipEventId?: string | null
     warehouseId?: string | null
     grade?: string | null
     chargeDate?: Date
@@ -104,6 +123,7 @@ export async function recordCharge(
       source: a.source,
       returnLineId: a.returnLineId ?? null,
       inspectionLineId: a.inspectionLineId ?? null,
+      wipEventId: a.wipEventId ?? null,
       chargeDate: a.chargeDate ?? new Date(),
       pieces: c.pieces,
       qty: c.qty,
@@ -133,6 +153,10 @@ export async function propose(
     reasonId?: string | null
     warehouseId?: string | null
     grade?: string | null
+    /** A Production Floor vendor return, and the piece it is (it has no receipt line). */
+    wipEventId?: string | null
+    itemId?: string | null
+    sizeId?: string | null
   },
 ) {
   if (!(a.qty > 0)) return null
@@ -150,6 +174,9 @@ export async function propose(
       reasonId: a.reasonId ?? null,
       warehouseId: a.warehouseId ?? null,
       grade: a.grade ?? null,
+      wipEventId: a.wipEventId ?? null,
+      itemId: a.itemId ?? null,
+      sizeId: a.sizeId ?? null,
     },
     select: { id: true, amount: true },
   })
@@ -161,10 +188,11 @@ export async function propose(
  * its undecided proposals (a dismissed one goes with it: the thing it was about
  * is gone).
  */
-export async function undoChargesOf(tx: Tx, where: { returnLineIds?: string[]; inspectionLineIds?: string[] }, label: string) {
+export async function undoChargesOf(tx: Tx, where: { returnLineIds?: string[]; inspectionLineIds?: string[]; wipEventIds?: string[] }, label: string) {
   const or: Prisma.JobWorkChargeWhereInput[] = []
   if (where.returnLineIds?.length) or.push({ returnLineId: { in: where.returnLineIds } })
   if (where.inspectionLineIds?.length) or.push({ inspectionLineId: { in: where.inspectionLineIds } })
+  if (where.wipEventIds?.length) or.push({ wipEventId: { in: where.wipEventIds } })
   if (!or.length) return
   const billed = await tx.jobWorkChargeBilling.findFirst({
     where: { charge: { OR: or }, purchaseInvoice: { status: { not: 'CANCELLED' } } },
@@ -187,7 +215,17 @@ export async function undoChargesOf(tx: Tx, where: { returnLineIds?: string[]; i
     throw new AppError(`A debit note (${raised.note?.noteNumber ?? 'raised'}) charges the job worker for pieces on ${label}. Cancel that note first.`, 409, 'NOTE_RAISED')
   }
   await tx.jobWorkProposal.deleteMany({ where: { status: { not: 'RAISED' }, OR: or as Prisma.JobWorkProposalWhereInput[] } })
-  await tx.jobWorkCharge.deleteMany({ where: { OR: or } })
+  await dropCharges(tx, { OR: or })
+}
+
+/**
+ * Removes charges nothing live has billed. What a cancelled bill had taken of
+ * them goes first: it holds the charge in place, and the cancelled bill keeps
+ * its own lines.
+ */
+export async function dropCharges(tx: Tx, where: Prisma.JobWorkChargeWhereInput) {
+  await tx.jobWorkChargeBilling.deleteMany({ where: { charge: where, purchaseInvoice: { status: 'CANCELLED' } } })
+  await tx.jobWorkCharge.deleteMany({ where })
 }
 
 /**

@@ -64,13 +64,13 @@ const STATUSES: JobWorkOrderStatus[] = ['DRAFT', 'RELEASED', 'IN_PROGRESS', 'COM
 /** An order as the screens get it, with what has gone out on each line. */
 const shaped = async (o: LoadedOrder, req: AuthRequest) => shapeOrder(o, seesMoney(req), await sentByLine(prisma, [o.id]))
 
-/** GET / — the orders, newest first. ?source=STORE (default) | FLOOR | ALL; status, jobWorkerId, operationId, q. */
+/** GET / — the orders, newest first. ?source=ALL (default, since Phase 5: the floor's beside the store's, R58) | STORE | FLOOR; status, jobWorkerId, operationId, q. */
 router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1)
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 25))
   const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
   const and: Prisma.JobWorkOrderWhereInput[] = []
-  const source = text(req.query.source) ?? 'STORE'
+  const source = text(req.query.source) ?? 'ALL'
   if (source !== 'ALL') {
     if (source !== 'STORE' && source !== 'FLOOR') throw new AppError(`Unknown source '${source}'`, 400, 'BAD_SOURCE')
     and.push({ source })
@@ -78,7 +78,8 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
   const status = text(req.query.status)
   if (status) {
     if (!STATUSES.includes(status as JobWorkOrderStatus)) throw new AppError(`Unknown status '${status}'`, 400, 'BAD_STATUS')
-    and.push({ status: status as JobWorkOrderStatus })
+    // In progress takes in the floor's older word for it, OPEN (data step 1 turns those over).
+    and.push(status === 'IN_PROGRESS' ? { status: { in: ['IN_PROGRESS', 'OPEN'] } } : { status: status as JobWorkOrderStatus })
   }
   const jobWorkerId = text(req.query.jobWorkerId)
   if (jobWorkerId) and.push({ vendorId: jobWorkerId })

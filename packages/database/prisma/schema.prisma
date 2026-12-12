@@ -864,6 +864,8 @@ model User {
   sizeChangesUndone    SizeChange[]           @relation("SizeChangeUndoneBy")
   transfersMade        ProcessTransfer[]      @relation("TransferCreatedBy")
   transfersCancelled   ProcessTransfer[]      @relation("TransferCancelledBy")
+  transferValuesTyped    ProcessTransfer[]    @relation("TransferValueTypedBy")
+  transferValuesApproved ProcessTransfer[]    @relation("TransferValueApprovedBy")
   jobWorkOrdersMade    JobWorkOrder[]         @relation("JobWorkOrderCreatedBy")
   jobCardsMade         JobCard[]              @relation("JobCardCreatedBy")
   packageMoves StockPackageMove[] @relation("PackageMovesBy")
@@ -1439,6 +1441,7 @@ model Item {
   customerReturnLines CustomerMaterialReturnLine[] @relation("CustomerReturnLines")
   jobWorkChallanLines JobWorkChallanLine[] @relation("JobWorkChallanLines")
   jobWorkReturnLines  JobWorkReturnLine[]  @relation("JobWorkReturnLines")
+  jobWorkFloorProposals JobWorkProposal[]  @relation("JobWorkProposalItem")
   fgReceiptLines      FinishedGoodsReceiptLine[] @relation("FGRLineItem")
   challanLines        DeliveryChallanLine[]      @relation("DCLineItem")
   quoteLines          SalesQuotationLine[]       @relation("QuoteLineItem")
@@ -4803,6 +4806,7 @@ enum JobWorkChargeSource {
   INSPECTION // pieces that ended an inspection the job worker earns on
   RECEIPT    // good pieces received on an order with no inspection
   LUMP_SUM   // a lump-sum order, once, when it completes
+  FLOOR_RETURN // pieces passed on a Production Floor vendor return (Phase 5)
 }
 
 /// A debit-note proposal on the Settle list (R37): what the job worker pays for.
@@ -4864,6 +4868,9 @@ model JobWorkCharge {
   waivedBy         User?                  @relation("JobWorkChargeWaivedBy", fields: [waivedById], references: [id])
   waivedAt         DateTime?
   waiveReason      String?
+  /// The Production Floor vendor return it came from (source FLOOR_RETURN).
+  wipEventId       String?
+  wipEvent         WipEvent?              @relation("JobWorkChargeFloorReturn", fields: [wipEventId], references: [id], onDelete: Restrict)
   createdAt        DateTime               @default(now())
 
   billings JobWorkChargeBilling[]
@@ -4872,6 +4879,7 @@ model JobWorkCharge {
   @@index([orderId])
   @@index([returnLineId])
   @@index([inspectionLineId])
+  @@index([wipEventId])
   @@map("job_work_charges")
 }
 
@@ -4925,6 +4933,13 @@ model JobWorkProposal {
   noteId           String?
   note             PurchaseNote?          @relation("JobWorkProposalNote", fields: [noteId], references: [id], onDelete: Restrict)
   dismissReason    String?
+  /// A Production Floor vendor return's damaged pieces (Phase 5): the return, and the piece.
+  wipEventId       String?
+  wipEvent         WipEvent?              @relation("JobWorkProposalFloorReturn", fields: [wipEventId], references: [id], onDelete: Restrict)
+  itemId           String?
+  item             Item?                  @relation("JobWorkProposalItem", fields: [itemId], references: [id], onDelete: Restrict)
+  sizeId           String?
+  size             Size?                  @relation("JobWorkProposalSize", fields: [sizeId], references: [id], onDelete: Restrict)
   decidedById      String?
   decidedBy        User?                  @relation("JobWorkProposalDecidedBy", fields: [decidedById], references: [id])
   decidedAt        DateTime?
@@ -4934,6 +4949,7 @@ model JobWorkProposal {
   @@index([jobWorkerId, status])
   @@index([returnLineId])
   @@index([inspectionLineId])
+  @@index([wipEventId])
   @@map("job_work_proposals")
 }
 
@@ -5684,6 +5700,8 @@ model WipEvent {
   createdAt      DateTime              @default(now())
 
   entries        WipEntry[]
+  jobWorkCharges   JobWorkCharge[]   @relation("JobWorkChargeFloorReturn")
+  jobWorkProposals JobWorkProposal[] @relation("JobWorkProposalFloorReturn")
   sizeChanges    SizeChange[]
 
   @@index([moId, createdAt])
@@ -5808,6 +5826,17 @@ model ProcessTransfer {
   vehicleNo      String?
   notes          String?
   status         TransferStatus     @default(DISPATCHED)
+  /// Out to a unit (Phase 5, R56): the value of one piece as it leaves — the BOM's
+  /// material up to this step, or typed when there is no approved BOM.
+  valuePerPiece     Decimal?        @db.Decimal(14, 4)
+  /// Where the value came from, in words, frozen with the challan.
+  valueSource       String?
+  /// Typed by hand: who typed it, and who approved it (not the same person).
+  valueTypedById    String?
+  valueTypedBy      User?           @relation("TransferValueTypedBy", fields: [valueTypedById], references: [id])
+  valueApprovedById String?
+  valueApprovedBy   User?           @relation("TransferValueApprovedBy", fields: [valueApprovedById], references: [id])
+  valueApprovedAt   DateTime?
   createdById    String
   createdBy      User               @relation("TransferCreatedBy", fields: [createdById], references: [id])
   cancelledAt    DateTime?
@@ -5876,7 +5905,8 @@ model JobWorkOrder {
   plannedQty    Int?
   /// "Due back".
   expectedBy    DateTime?
-  status        JobWorkOrderStatus  @default(OPEN)
+  /// Set by the code on every new order (Phase 5); OPEN is the floor's old word for IN_PROGRESS.
+  status        JobWorkOrderStatus  @default(DRAFT)
   notes         String?
   createdById   String
   createdBy     User                @relation("JobWorkOrderCreatedBy", fields: [createdById], references: [id])
@@ -7034,6 +7064,7 @@ model Size {
   garments Garment[] @relation("GarmentSize")
   barcodes RetailBarcode[] @relation("SizeBarcodes")
   cartonLines FgCartonLine[] @relation("FgCartonLineSize")
+  jobWorkFloorProposals JobWorkProposal[] @relation("JobWorkProposalSize")
 }
 
 model SalesOrderLineSize {

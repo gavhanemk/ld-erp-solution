@@ -182,7 +182,8 @@ A customer's job-work garment goes in at ₹0. The rate is written on the receip
 | 3 | `20261212170000_job_work_receipt_damage_reasons` | Owner's answers (12 Dec): receipt lines' `damagedReasonId` (FK to `loss_reasons`) and `damagedPaidBy`, for damaged-not-returned. Needs sticker tracking Phase 2's migrations first. **Applied on demo, 12 Dec.** |
 | 4 | `…_job_work_note_reasons` | Adds `LOST_AT_JOB_WORKER`, `EXCESS_PROCESS_LOSS`, `REJECTED_WORKMANSHIP` to `PurchaseNoteReason`. |
 | 4 | `…_job_work_charges` | New tables `job_work_charges`, `job_work_charge_billings`, `job_work_proposals`. `purchase_notes.jobWorkOrderId`. |
-| 5 | `…_job_work_order_default` | Changes the `job_work_orders.status` default from `OPEN` to `DRAFT`. **The one exception to "before the merge":** it goes on live just after the Phase 5 deploy, together with data step 1, because today's floor code relies on new orders starting as `OPEN`. |
+| 5 | `20261214120000_job_work_floor` | `JobWorkChargeSource` gains `FLOOR_RETURN`. `process_transfers`: `valuePerPiece`, `valueSource`, `valueTypedById`, `valueApprovedById`, `valueApprovedAt` (R56). `job_work_charges.wipEventId`; `job_work_proposals`: `wipEventId`, `itemId`, `sizeId` (R57). Adds only. **Applied on demo, 12 Dec.** |
+| 5 | `20261214120100_job_work_order_default` | Changes the `job_work_orders.status` default from `OPEN` to `DRAFT`. Planned to go on live after the Phase 5 deploy; **as built it goes with the other one, before the merge** — the Render guard (#154) refuses to build an API whose repository holds a migration the database lacks. The window between it and the deploy must have no floor send to an outside unit (the old code writes no status and looks for `OPEN`); data step 1 turns any floor order made in it to `IN_PROGRESS` and lists a second one (§16.6). **Applied on demo, 12 Dec.** |
 
 ### 5.3 Data steps (spec §14)
 
@@ -1215,3 +1216,53 @@ Branch `feat/jwo-4-settle-bill-value`, on top of the second Phase 3 PR. Accept w
 | 3 | Write-off limit a setting; above it a named permission, not "admin" | `jobWorkLostLimit` (Settings → Preferences → Job work); above it `inventory.job-work-write-off:approve`, **Write off large job work losses**, an explicit permission (an Inventory-wide grant does not include it). Checked with a role that approves stock without it (refused), then with it (allowed). |
 | 4 | The ledger a recovery is credited to, chosen in Settings | `jobWorkRecoveryLedgerId` (a new "ledger" setting type). Raising a job work debit note is refused until it is set; posting a job worker's debit note credits it instead of Purchase Returns (`planPurchaseNote`). Checked by posting in a rolled-back transaction. |
 | 5 | TDS catch-up | When a bill takes the year past the section's yearly limit, its TDS = this bill's + the catch-up on the year's earlier bills with none, written in the bill's notes. A bill carries no more TDS than it comes to: the rest is **pending TDS** on the supplier (owner, 12 Dec: not a note) — table `pending_tds` (+ carried, − taken; migration `20261213130000_pending_tds`). Every purchase bill booked for that supplier takes what it has room for (`bookBill`), a payment takes it from what it leaves unpaid on its bill (`recordPayment`; a payment of the whole bill leaves it for the next), each written on the document; cancelling the bill or reversing the payment puts it back (refused when what a bill carried was deducted since). TDS Register → Pending tab. CA list: §9 H. |
+
+## 16. Phase 5: the floor joins (12 Dec 2026)
+
+The owner's instruction (12 Dec): build Phases 5, 6 and 7 in one go, committed locally, no pull request. Phase 5 is on `feat/jwo-5-floor`, on top of Phase 4.
+
+### 16.1 Two calls made without asking (open to correction)
+
+1. **Built now, not after the sticker session's Phase 3.** That session's unmerged work also changes `floor.service.ts`. Phase 5 is built on today's floor code, and the clash is sorted out when either merges, whichever is second.
+2. **No approved BOM (R56): a typed value with approval, not a block.** The challan goes out with the value the sender types, and the value waits for someone with inventory approval who did not type it. A live floor is never stopped for a missing BOM. With neither a BOM nor a typed value the send is refused, saying both ways out.
+
+### 16.2 Floor orders through the shared service (R55)
+
+- `floorOrderFor` (`services/jobWork/floorOrder.service.ts`) replaces the floor's silent `jobWorkOrderFor`. The order still taking pieces for that MO step and unit is reused; otherwise a new one is made: `source FLOOR`, `IN_PROGRESS` and released as it is made (the pieces leave now), the step's process, the MO's sales order, numbered on its MO as before (`MO-2627-0001-JW1`), no inspection (the floor's own count of what comes back is its inspection).
+- The unit must be marked **Job worker** (Masters → Suppliers), as for a store order. The floor's unit picker lists job workers only, every page of them.
+- **The rate** (`floorTerms`): the rate card first (a line for the unit, the style, or any order of the process); else the MO step's own rate, from its routing; else the process's job-work rate. A card line by the metre or kilo is passed over (the floor counts pieces) and the order's rate source says so. Nothing found: no rate, the charges wait, and the rate is set by **Amend** under Job Work Out (purchase approval, not the order's maker) — which prices the waiting charges.
+- The send window no longer takes a rate: it shows the order it joins (or the rate a new one takes, and where from), read from `GET /production/orders/:id/transfer-terms`.
+- `OPEN` and `IN_PROGRESS` are read alike everywhere (`FLOOR_LIVE`, `isFloorLive`); the floor's screens still say "Open".
+
+### 16.3 Floor challans carry a value (R56)
+
+- Per piece, frozen on the challan (`process_transfers.valuePerPiece`, with `valueSource` in words): the BOM's material that is in the piece by the step it leaves. A BOM line counts when it names no department (fabric), a department at or before that step on the route, or a department not on the route at all (when it goes on is not known). A line of a later step's department is not in yet. At the base size, one value for the challan. Customer-supplied lines count (it is the goods' value on the challan).
+- The BOM is the MO line's own once approved (it stays its BOM if made obsolete later), else the approved one of its style and colour.
+- No approved BOM: the typed value, `valueTypedById`; **Approve value** on the stage sheet's challan list (inventory approval, not the typer: `POST /production/transfers/:id/approve-value`). The print shows the frozen value.
+- A rework send-back carries the value the pieces first went out at.
+
+### 16.4 Floor returns make charges and proposals (R57)
+
+- **Passed pieces** (the pieces charged — the accepted ones from fresh work, as before): a `JobWorkCharge`, source `FLOOR_RETURN`, tied to the return (`wipEventId`), at the order's rate (none yet: waits for it). None of it goes into stock value — the floor's pieces are not stock — so it is the MO cost sheet that carries it.
+- **Damaged pieces**: a `DAMAGED` proposal on the Settle list, at the value per piece the bundle went out at, for the shirt's item (its sales order line's, else its style's finished good in that colour). Pieces that went out before challans carried a value get no proposal, and the return says so.
+- **Failed pieces**: the floor's decide flow, as before.
+- A return at another rate is refused: the rate is the order's, and their bill at another rate is booked under Job Work Out → Settle & bills, where a higher one needs approval. "Note their bill" on the floor notes the number; fewer pieces charged there re-make the charge while no bill has it.
+- Undoing a return takes its charge and open proposals with it; refused once the charge is billed or a debit note raised.
+
+### 16.5 The hub, and the MO cost sheet
+
+- **Hub (R58):** the Orders tab lists store and floor orders (`?source=ALL` is the default; a filter picks one), a floor order marked **Floor**, its menu leading to the floor ("On the Production Floor"). Its order page shows no lines, challans or receipts (those are the floor's), Amend for the rate and due date, and the Settle section. Settle & bills, debit notes and bills are the shared ones; the floor's job work panel links to the order's Settle list (`?view=settle&order=…`) and shows what is billed.
+- **MO cost sheet** (`GET /production/orders/:id/cost-sheet`, MO list → "Cost sheet — BOM against actual", for those who may see purchase costs), §8.1 decision 1: BOM against actual by heading — fabric, trims and other material, each process done outside, in-house work and overheads — with the difference in ₹ and %. Actual = material issued on the MO's requisitions at stock value (less returns) + the floor's job work charges; a store job work charge is never added again (R46). In-house work has no actual in the ERP and shows the BOM only. Customer-supplied BOM lines are on neither side. Flagged: a floor charge for a process the BOM has no labour line for (matched by the process's department or name), a line with no approved BOM, and charges waiting for a rate. Finished goods stay at the BOM cost.
+
+### 16.6 Going live
+
+1. Back up live (read-only), `migrate status`, then `migrate deploy` both Phase 5 migrations in one window right before the merge (after Phase 4's two). **No floor send to an outside unit from the migration to the deploy.**
+2. Merge; the deploy runs.
+3. Data step 1, dry run, then `--apply --step-1` (`tools/job-work-backfill.ts`): floor orders `OPEN` (and any `DRAFT` made in the window) → `IN_PROGRESS`, a process for each from its MO step; two live orders for one step and unit are listed for a person. On demo (12 Dec): one floor order, `OPEN`.
+4. Mark the floor's outside units **Job worker**; put the floor's rates on the rate card (or leave them on the routings).
+
+### 16.7 Checks
+
+- `tools/check-production-floor.ts`: 114 (was 91). New: S9 — the washer's order made by the shared rules with the rate from the card; a send refused with no BOM and no value, then a typed value, refused approval by its typer, approved by another; the 190 passed a ₹1,140 charge with nothing into stock; the 4 damaged a ₹600 proposal at the challan value for the shirt; a return at another rate refused; rework carries the first value and is not charged; fewer pieces on their bill re-make the charge, another rate refused; their bill booked from the charge (₹1,140); a billed return cannot be undone; once that bill is cancelled the charge is re-made (a cancelled bill's hold on a charge is dropped first — this also fixes Phase 4's undo of a receipt or inspection whose bill was cancelled); embroidery's challan valued from the BOM at ₹128 (fabric, stitching's and washing's trims, the off-route one, not embroidery's); an unbilled return undone takes its charge; the cost sheet's fabric and trims, washing's ₹1,140 flagged with no BOM line, then ₹1,000 against ₹1,140 (+14%) once it has one; a customer's fabric cut on their direct job-work MO and refused on their direct MO that is not job work.
+- `tools/check-job-work-out.ts`: 342 — the orders list now shows the floor's by default (R58), marked and linked; `source=STORE` leaves them out.
+- The check's two stage-sheet reads now ask for its own MO only: the shared demo holds other sessions' orders with event types this branch does not know (sticker tracking's unmerged `REGROUP`).

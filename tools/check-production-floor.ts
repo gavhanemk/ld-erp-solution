@@ -50,6 +50,9 @@ import { flowSummary } from '../apps/api/src/services/floorView.service'
 import { stageSheets } from '../apps/api/src/services/jobCard.service'
 import { balancesOf } from '../apps/api/src/services/wip.service'
 import { balanceOf } from '../apps/api/src/services/stock.service'
+import { approveTransferValue } from '../apps/api/src/services/jobWork/floorOrder.service'
+import { bookJobWorkBill, jobWorkBillSchema } from '../apps/api/src/services/jobWork/bill.service'
+import { moCostSheet } from '../apps/api/src/services/moCostSheet.service'
 import type { Prisma } from '@prisma/client'
 
 let pass = 0
@@ -88,13 +91,17 @@ async function main() {
   const fgTemplate = await prisma.item.findUnique({ where: { code: 'FG-SHRT-001' } })
   const store = await prisma.warehouse.findFirst({ where: { isActive: true }, select: { id: true } })
   const user = await prisma.user.findFirst({ select: { id: true } })
+  // Someone else, to approve a value the first typed (Job Work Out Phase 5, R56).
+  const user2 = user ? await prisma.user.findFirst({ where: { id: { not: user.id } }, select: { id: true } }) : null
+  const trim = await prisma.item.findFirst({ where: { isActive: true, type: 'TRIM' }, select: { id: true } })
+  const expenseHead = await prisma.item.findFirst({ where: { isActive: true, category: { OR: [{ parentId: null, itemGroup: 'EXPENSES' }, { parent: { itemGroup: 'EXPENSES' } }] } }, select: { id: true } })
   const style = await prisma.style.findUnique({ where: { code: 'LD-SH-2601' }, include: { sizeGroup: { include: { sizes: true } } } })
   const ops = new Map((await prisma.operation.findMany({ select: { id: true, code: true, kind: true, departmentId: true } })).map((o) => [o.code, o]))
   const units = await prisma.workstation.findMany({ where: { type: 'JOB_WORK', supplierId: { not: null } }, select: { supplierId: true, department: { select: { name: true } } } })
   const washer = units.find((u) => u.department.name === 'Washing')?.supplierId
   const embroiderer = units.find((u) => u.department.name === 'Embroidery')?.supplierId
   const otherStyle = await prisma.style.findFirst({ where: { code: { not: 'LD-SH-2601' } }, select: { id: true } })
-  if (!cust || !brand || !fabric || !fgTemplate || !store || !user || !style?.sizeGroup || !washer || !embroiderer || !otherStyle) throw new Error('test data missing')
+  if (!cust || !brand || !fabric || !fgTemplate || !store || !user || !style?.sizeGroup || !washer || !embroiderer || !otherStyle || !user2 || !trim || !expenseHead) throw new Error('test data missing')
   const [S1, S2] = [...style.sizeGroup.sizes].sort((a, b) => a.sequence - b.sequence)
   const op = (code: string) => ops.get(code)!
   const seriesBefore = JSON.stringify(await prisma.numberSeries.findMany({ select: { docType: true, lastNumber: true }, orderBy: { docType: 'asc' } }))
@@ -437,7 +444,8 @@ async function main() {
         await refuses('a batch whose bundles moved on cannot be cancelled', () => cancelCutting(tx, c1.id, 'mistake', user.id), 'MOVED_ON')
 
         // ── The stitching sheet ──
-        const sheet = (await stageSheets(tx, { stage: 'STITCHING', show: 'all', page: 1, limit: 500 })).data.find((r) => r.card.mo.id === mo.id)
+        // Its own MO only: the shared demo holds other sessions' orders, some with event types this branch does not know.
+        const sheet = (await stageSheets(tx, { stage: 'STITCHING', q: mo.moNumber, show: 'all', page: 1, limit: 500 })).data.find((r) => r.card.mo.id === mo.id)
         check("stitching's sheet: 38 in hand, 150 done waiting, 10 damaged", !!sheet && sheet.figures.inHand === 38 && sheet.figures.waiting === 150 && sheet.figures.damagedNow === 10, JSON.stringify(sheet?.figures))
 
         // ── Every bundle's pieces add up to what was cut into it ──
@@ -462,14 +470,49 @@ async function main() {
         await recordWork(tx, moB.id, bSTI, workSchema.parse({ lines: bB.map((b) => ({ bundleId: b.id, done: 20 })) }), user.id)
 
         await refuses('an outside step needs the unit', () => dispatch(tx, moB.id, dispatchSchema.parse({ fromStepId: bSTI, lines: [{ bundleId: bB[0].id, qty: 20 }] }), user.id), 'NO_VENDOR')
+
+        // ── Job Work Out Phase 5 (docs/15 §16): the units are job workers, the washer's rate is on the
+        // card, and the test colour has an approved BOM whose material goes in step by step.
+        const route = await tx.mOStep.findMany({ where: { moId: moB.id }, orderBy: { sequence: 'asc' }, select: { id: true, operationId: true, departmentId: true, operation: { select: { name: true } } } })
+        const [, dSTI, dWSH, dEMB] = route.map((r) => r.departmentId)
+        const washOp = route[2].operationId
+        await tx.supplier.updateMany({ where: { id: { in: [washer, embroiderer] } }, data: { isJobWorker: true } })
+        await tx.jobWorkRate.create({ data: { operationId: washOp, jobWorkerId: washer, basis: 'PER_PIECE', rate: 6, effectiveFrom: new Date(Date.now() - 86_400_000) } })
+        const offRoute = await tx.department.findFirstOrThrow({ where: { id: { notIn: route.map((r) => r.departmentId) } }, select: { id: true } })
+        const bomLine = (componentItemId: string, departmentId: string | null, cost: number, sortOrder: number) => ({ componentItemId, departmentId, qtyPerUnit: 1, effectiveQty: 1, unitCost: cost, totalCost: cost, sortOrder })
+        const bom = await tx.bOM.create({
+          data: {
+            styleId: style.id,
+            color,
+            colors: [color],
+            version: `ZZ-${stamp}`,
+            status: 'APPROVED',
+            totalCost: 135,
+            // Fabric (no department) 100, stitching's trim 20, washing's 5, embroidery's 7, a trim of a department not on the route 3.
+            lines: { create: [bomLine(fabric.id, null, 100, 0), bomLine(trim.id, dSTI, 20, 1), bomLine(trim.id, dWSH, 5, 2), bomLine(trim.id, dEMB, 7, 3), bomLine(trim.id, offRoute.id, 3, 4)] },
+          },
+        })
+        await tx.mOLine.updateMany({ where: { moId: moB.id }, data: { bomId: bom.id } })
+
+        // No approved BOM at all for the colour: the challan needs a typed value (R56).
+        const approved = await tx.bOM.findMany({ where: { styleId: style.id, status: 'APPROVED', OR: [{ color: null }, { color }, { colors: { has: color } }] }, select: { id: true } })
+        await tx.bOM.updateMany({ where: { id: { in: approved.map((b) => b.id) } }, data: { status: 'DRAFT' } })
+        await refuses('no approved BOM and no value typed: the challan is refused', () => dispatch(tx, moB.id, dispatchSchema.parse({ fromStepId: bSTI, vendorId: washer, lines: bB.map((b) => ({ bundleId: b.id, qty: 20 })) }), user.id), 'NO_CHALLAN_VALUE')
         const jwBefore = (await tx.numberSeries.findFirstOrThrow({ where: { docType: 'JW' } })).lastNumber
-        const { transfer: wash } = await dispatch(tx, moB.id, dispatchSchema.parse({ fromStepId: bSTI, vendorId: washer, rate: 6, lines: bB.map((b) => ({ bundleId: b.id, qty: 20 })) }), user.id)
+        const { transfer: wash } = await dispatch(tx, moB.id, dispatchSchema.parse({ fromStepId: bSTI, vendorId: washer, valuePerPiece: 150, lines: bB.map((b) => ({ bundleId: b.id, qty: 20 })) }), user.id)
+        await tx.bOM.updateMany({ where: { id: { in: approved.map((b) => b.id) } }, data: { status: 'APPROVED' } })
         const jwo = await tx.jobWorkOrder.findFirstOrThrow({ where: { moId: moB.id, stepId: bWSH } })
-        check('to the washer on a job-work challan (JW series) under a job work order', (await tx.numberSeries.findFirstOrThrow({ where: { docType: 'JW' } })).lastNumber === jwBefore + 1 && wash.jobWorkOrderId === jwo.id && jwo.orderNumber === `${moB.moNumber}-JW1` && Number(jwo.rate) === 6)
+        check('to the washer on a job-work challan (JW series) under a job work order', (await tx.numberSeries.findFirstOrThrow({ where: { docType: 'JW' } })).lastNumber === jwBefore + 1 && wash.jobWorkOrderId === jwo.id && jwo.orderNumber === `${moB.moNumber}-JW1`)
+        check('S9: the order is made by the shared rules — floor, in progress, its process, the rate from the card', jwo.source === 'FLOOR' && jwo.status === 'IN_PROGRESS' && jwo.operationId === washOp && Number(jwo.rate) === 6 && (jwo.rateSource ?? '').startsWith('Rate card') && !!jwo.releasedAt, JSON.stringify({ s: jwo.status, r: jwo.rate, src: jwo.rateSource }))
+        check('typed: the challan carries ₹150 a piece, waiting for approval', Number(wash.valuePerPiece) === 150 && wash.valueTypedById === user.id && !wash.valueApprovedById)
+        await refuses('the person who typed a value does not approve it', () => approveTransferValue(tx, wash.id, user.id), 'SAME_PERSON')
+        await approveTransferValue(tx, wash.id, user2.id)
+        check('…approved by someone else', !!(await tx.processTransfer.findUniqueOrThrow({ where: { id: wash.id } })).valueApprovedAt)
         let FB = await figures(moB.id)
         check('200 held by the washer, not in our stores', FB('Washing').atVendor === 200 && FB('Washing').inHand === 0)
         await refuses('the unit cannot return more than it holds', () => vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ lines: [{ bundleId: bB[0].id, accepted: 21 }] }), user.id), 'NOT_ENOUGH_PIECES')
         await refuses('rejected or damaged need a reason', () => vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ lines: [{ bundleId: bB[0].id, accepted: 18, damaged: 2 }] }), user.id), 'NO_REASON')
+        await refuses("a return at another rate is refused: the rate is the order's", () => vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ rate: 7, lines: [{ bundleId: bB[0].id, accepted: 1 }] }), user.id), 'RATE_IS_THE_ORDERS')
         await vendorReturn(
           tx,
           jwo.id,
@@ -482,31 +525,85 @@ async function main() {
         )
         const ret1 = await tx.wipEvent.findFirstOrThrow({ where: { jobWorkOrderId: jwo.id, type: 'VENDOR_RETURN' } })
         check('charged for the 190 accepted at ₹6', ret1.chargeQty === 190 && Number(ret1.chargeRate) === 6)
+        const ch1 = await tx.jobWorkCharge.findMany({ where: { wipEventId: ret1.id } })
+        check('S9: the 190 passed are a job work charge of ₹1,140, none of it into stock (R57)', ch1.length === 1 && ch1[0].source === 'FLOOR_RETURN' && Number(ch1[0].pieces) === 190 && Number(ch1[0].amount) === 1140 && Number(ch1[0].valueAdded) === 0 && ch1[0].orderId === jwo.id, JSON.stringify(ch1))
+        const pr1 = await tx.jobWorkProposal.findMany({ where: { wipEventId: ret1.id } })
+        check('the 4 damaged are a debit-note proposal at the challan value, ₹600, for the shirt', pr1.length === 1 && pr1[0].kind === 'DAMAGED' && Number(pr1[0].qty) === 4 && Number(pr1[0].valuePerUnit) === 150 && Number(pr1[0].amount) === 600 && pr1[0].itemId === fg.id && pr1[0].status === 'OPEN', JSON.stringify(pr1))
         FB = await figures(moB.id)
         check('washing: 190 done, 6 rejected, 4 damaged, nothing left with the unit', FB('Washing').completed === 190 && FB('Washing').rejected === 6 && FB('Washing').damaged === 4 && FB('Washing').atVendor === 0)
-        await sendBack(tx, jwo.id, sendBackSchema.parse({ from: 'REJECTED', lines: [{ bundleId: bB[0].id, qty: 6 }], reason: 'rewash these' }), user.id)
+        const { transfer: back } = await sendBack(tx, jwo.id, sendBackSchema.parse({ from: 'REJECTED', lines: [{ bundleId: bB[0].id, qty: 6 }], reason: 'rewash these' }), user.id)
+        check('back for rework at the value they first went out at', Number(back.valuePerPiece) === 150)
         FB = await figures(moB.id)
         check('6 back with the washer for rework', FB('Washing').atVendor === 6)
         await refuses('a unit holding pieces cannot be closed', () => closeJobWorkOrder(tx, jwo.id), 'STILL_HELD')
         await vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ lines: [{ bundleId: bB[0].id, accepted: 6 }] }), user.id)
         const ret2 = await tx.wipEvent.findFirstOrThrow({ where: { jobWorkOrderId: jwo.id, type: 'VENDOR_RETURN' }, orderBy: { createdAt: 'desc' } })
-        check('rework is not charged again', ret2.chargeQty === 0)
+        check('rework is not charged again', ret2.chargeQty === 0 && (await tx.jobWorkCharge.count({ where: { wipEventId: ret2.id } })) === 0)
         await decide(tx, moB.id, bWSH, decideSchema.parse({ from: 'DAMAGED', to: 'SCRAPPED', lines: [{ bundleId: bB[0].id, qty: 4 }], reason: 'torn, charged to the washer' }), { userId: user.id, mayApprove: true })
         await closeJobWorkOrder(tx, jwo.id)
-        await setReturnBill(tx, ret1.id, billSchema.parse({ billNo: 'CW/B/91' }))
+        // Fewer pieces on their bill: the charge follows, while no bill has it; the rate stays the order's.
+        await setReturnBill(tx, ret1.id, billSchema.parse({ billNo: 'CW/B/91', chargeQty: 188 }))
+        check('their bill notes 188: the charge follows', Number((await tx.jobWorkCharge.findFirstOrThrow({ where: { wipEventId: ret1.id } })).amount) === 1128)
+        await refuses("a bill noted at another rate is refused: the rate is the order's", () => setReturnBill(tx, ret1.id, billSchema.parse({ billNo: 'CW/B/91', rate: 7 })), 'RATE_IS_THE_ORDERS')
+        await setReturnBill(tx, ret1.id, billSchema.parse({ billNo: 'CW/B/91', chargeQty: 190 }))
+        // S9: their bill is booked from the floor charge, by Job Work Out's bill service.
+        await tx.operation.update({ where: { id: washOp }, data: { jobWorkExpenseItemId: expenseHead.id } })
+        const charge = await tx.jobWorkCharge.findFirstOrThrow({ where: { wipEventId: ret1.id } })
+        const booked = await bookJobWorkBill(tx, jobWorkBillSchema.parse({ jobWorkerId: washer, supplierInvoiceNo: `CW/B/${stamp}`, supplierInvoiceDate: new Date(), lines: [{ chargeId: charge.id, qty: 190, rate: 6 }] }), { id: user.id })
+        check('S9: their bill is booked from the floor charge — ₹1,140', booked.kind === 'BILL' && booked.total === 1140)
+        await refuses('a return whose charge is billed cannot be undone', () => undoEvent(tx, ret1.id, 'typed wrong', user.id), 'CHARGES_BILLED')
+        // Their bill cancelled: the charge is free again, and can be re-made (the cancelled bill's hold on it goes).
+        if (booked.kind === 'BILL') await tx.purchaseInvoice.update({ where: { id: booked.bill.id }, data: { status: 'CANCELLED' } })
+        await setReturnBill(tx, ret1.id, billSchema.parse({ billNo: 'CW/B/91', chargeQty: 190 }))
+        check("after their bill is cancelled, the return's charge is re-made, unbilled", (await tx.jobWorkCharge.count({ where: { wipEventId: ret1.id, billings: { none: {} } } })) === 1)
         flow = await flowSummary(tx, moB.id)
         const j = flow.jobWorkOrders[0]
         check('the job work order: 200 sent, 196 accepted, 4 damaged, charged ₹1,140, billed', j.sent === 200 && j.accepted === 196 && j.damaged === 4 && j.held === 0 && j.charged === 1140 && j.billed === 1140 && j.status === 'CLOSED', JSON.stringify(j))
 
         // Embroidery at another unit; its queue shows what it holds.
         const washed = await sorted(moB.id, await at(moB.id, bWSH, 'DONE'))
-        await dispatch(tx, moB.id, dispatchSchema.parse({ fromStepId: bWSH, vendorId: embroiderer, rate: 4, lines: washed }), user.id)
-        const emb = (await stageSheets(tx, { stage: 'OTHER', show: 'all', page: 1, limit: 500 })).data.find((r) => r.card.mo.id === moB.id && r.step.id === bEMB)
+        const { transfer: embSent } = await dispatch(tx, moB.id, dispatchSchema.parse({ fromStepId: bWSH, vendorId: embroiderer, lines: washed }), user.id)
+        check("from the BOM: ₹128 a piece in it by washing (fabric, stitching's and washing's trims, the off-route one; not embroidery's)", Number(embSent.valuePerPiece) === 128 && (embSent.valueSource ?? '').startsWith('BOM') && !embSent.valueTypedById, `${embSent.valuePerPiece} ${embSent.valueSource}`)
+        const emb = (await stageSheets(tx, { stage: 'OTHER', q: moB.moNumber, show: 'all', page: 1, limit: 500 })).data.find((r) => r.card.mo.id === moB.id && r.step.id === bEMB)
         check("the embroidery sheet shows the 196 the unit holds", emb?.figures.atVendor === 196)
         const jwo2 = await tx.jobWorkOrder.findFirstOrThrow({ where: { moId: moB.id, stepId: bEMB } })
-        await vendorReturn(tx, jwo2.id, vendorReturnSchema.parse({ lines: washed.map((r) => ({ bundleId: r.bundleId, accepted: r.qty })) }), user.id)
+        check('the embroiderer\'s order: floor, in progress, its rate and where it came from frozen', jwo2.source === 'FLOOR' && jwo2.status === 'IN_PROGRESS' && !!jwo2.rateSource, JSON.stringify({ r: jwo2.rate, src: jwo2.rateSource }))
+        const embBack = () => vendorReturn(tx, jwo2.id, vendorReturnSchema.parse({ lines: washed.map((r) => ({ bundleId: r.bundleId, accepted: r.qty })) }), user.id)
+        const first = await embBack()
+        const firstId = 'event' in first ? first.event.id : ''
+        check('a charge for the 196 back from embroidery', (await tx.jobWorkCharge.count({ where: { wipEventId: firstId } })) === 1)
+        await undoEvent(tx, firstId, 'counted on the wrong order', user.id)
+        check('undone before billing: its charge goes with it', (await tx.jobWorkCharge.count({ where: { wipEventId: firstId } })) === 0)
+        await embBack()
         FB = await figures(moB.id)
         check('embroidery: 196 back and done', FB('Embroidery').completed === 196 && FB('Embroidery').atVendor === 0)
+
+        // ── S9: the MO's cost sheet carries the floor's job work charges (docs/15 §8.1 decision 1) ──
+        let costs = await moCostSheet(tx, moB.id)
+        let washRow = costs.rows.find((r) => r.key === `JW:${washOp}`)
+        check('cost sheet: fabric ₹20,000 and trims ₹7,000 on the BOM side (200 pieces)', costs.rows.find((r) => r.kind === 'FABRIC')?.bom === 20000 && costs.rows.find((r) => r.kind === 'TRIMS')?.bom === 7000, JSON.stringify(costs.rows))
+        check('S9: washing\'s ₹1,140 is in the actual, flagged: the BOM has no line for it', washRow?.actual === 1140 && washRow.bom === 0 && costs.flags.some((f) => f.startsWith(`${route[2].operation.name}:`)), JSON.stringify({ washRow, flags: costs.flags }))
+        await tx.bOMCostLine.create({ data: { bomId: bom.id, kind: 'LABOUR', name: route[2].operation.name, departmentId: dWSH, basis: 'PER_PIECE', value: 5, amount: 5 } })
+        costs = await moCostSheet(tx, moB.id)
+        washRow = costs.rows.find((r) => r.key === `JW:${washOp}`)
+        check('with a washing line on the BOM: ₹1,000 against ₹1,140, ₹140 (14%) over, no flag', washRow?.bom === 1000 && washRow.actual === 1140 && washRow.difference === 140 && washRow.differencePct === 14 && !costs.flags.some((f) => f.startsWith(`${route[2].operation.name}:`)), JSON.stringify(washRow))
+
+        // ── A customer's fabric is cut on their direct job-work MO, and refused on a direct MO that is not job work ──
+        const cutDept = await tx.department.findFirstOrThrow({ where: { name: 'Cutting' } })
+        const direct = (isJobWork: boolean) =>
+          createMo(tx, createMoSchema.parse({ brandId: style.brandId ?? brand.id, purpose: 'CUSTOMER', customerId: cust.id, isJobWork, routingId: RB.id, release: true, lines: [{ styleId: style.id, color, sizes: [{ sizeId: S1.id, qty: 10 }, { sizeId: S2.id, qty: 10 }] }] }), user.id)
+        const issueTheirs = (moId: string) =>
+          tx.materialRequisition.create({
+            data: { mrNumber: `ZZ-MR-${stamp}-${Math.random().toString(36).slice(2, 7)}`, moId, departmentId: cutDept.id, status: 'APPROVED', lines: { create: [{ itemId: fabric.id, requestedQty: 30, issuedQty: 30, warehouseId: store.id, ownership: 'CUSTOMER_OWNED', ownerCustomerId: cust.id }] } },
+          })
+        const cutTheirs = (moId: string) => createCutting(tx, moId, cuttingSchema.parse({ fabricItemId: fabric.id, fabricUsed: 25, sizes: [{ sizeId: S1.id, qty: 10 }, { sizeId: S2.id, qty: 10 }], bundleSize: 10 }), user.id)
+        const theirMo = await direct(true)
+        await issueTheirs(theirMo.id)
+        const theirCut = await cutTheirs(theirMo.id)
+        check("their fabric is cut on their direct job-work MO", !!theirCut?.id && (await tx.productionBundle.count({ where: { cuttingOrderId: theirCut.id } })) === 2)
+        const notTheirs = await direct(false)
+        await issueTheirs(notTheirs.id)
+        await refuses('…and refused on a direct MO for them that is not job work', () => cutTheirs(notTheirs.id), 'WRONG_OWNER')
 
         // ── Closing an order releases what was asked of the store for it ──
         const soC = await mkOrder(10)

@@ -6,7 +6,7 @@ import { getPreference } from '../../lib/preferences'
 import { partsForValue, recordMovement, sharesOf } from '../stock.service'
 import { createPurchaseNoteIn } from '../../routes/purchase-notes.routes'
 import { createNoteSchema } from '../../schemas/purchase-note.schemas'
-import { addLateValue, chargeFor, chargeTerms, recordCharge } from './charges.service'
+import { addLateValue, chargeFor, chargeTerms, orderChargeTerms, recordCharge } from './charges.service'
 import { lockChallans } from './locks'
 import { stillOut } from '../../routes/inventory.routes'
 
@@ -83,6 +83,10 @@ const proposalSelect = {
   reason: { select: { name: true } },
   jobWorker: { select: { name: true } },
   order: { select: { orderNumber: true, operation: { select: { name: true } } } },
+  // A Production Floor return's damaged pieces (Phase 5): no receipt line, the piece's item instead.
+  itemId: true,
+  item: { select: { name: true, hsnCode: true } },
+  wipEvent: { select: { theirChallanNo: true, eventDate: true } },
   returnLine: {
     select: {
       id: true,
@@ -167,6 +171,18 @@ export async function raiseDebitNote(tx: Tx, data: z.infer<typeof raiseSchema>, 
   const worker = ps[0].jobWorker.name
   const orders = [...new Set(ps.map((p) => p.order.orderNumber))]
   const lines = ps.map((p) => {
+    const qtyOf = Number(p.qty)
+    if (!p.returnLine && p.itemId && p.item) {
+      // Damaged on a Production Floor return: the piece itself, at the value it went out at.
+      return {
+        itemId: p.itemId,
+        description: `Damaged at ${worker}${p.order.operation ? ` (${p.order.operation.name})` : ''} — ${p.order.orderNumber}, back from the unit${p.wipEvent?.theirChallanNo ? ` on their challan ${p.wipEvent.theirChallanNo}` : ''}`.slice(0, 500),
+        hsnCode: p.item.hsnCode ?? null,
+        qty: qtyOf,
+        unitPrice: Math.round((Number(p.amount) / qtyOf) * 10000) / 10000,
+        gstRate,
+      }
+    }
     // Output pieces for damaged and rejected; the input (what went out) for lost and excess loss.
     const input = kind === 'LOST' || kind === 'EXCESS_LOSS'
     const itemId = input ? p.returnLine?.challanLine.itemId : p.returnLine?.itemId
@@ -315,8 +331,9 @@ export async function rerateOrder(tx: Tx, orderId: string, byWhom: string) {
   let filled = 0
   let moved = 0
   for (const c of charges) {
-    if (c.billings.length || !c.orderLineId) continue
-    const terms = await chargeTerms(tx, c.orderLineId)
+    if (c.billings.length) continue
+    // A floor order's charges have no line: the order's own rate (Phase 5).
+    const terms = c.orderLineId ? await chargeTerms(tx, c.orderLineId) : await orderChargeTerms(tx, orderId)
     if (terms.rate == null) continue
     if (c.rate != null && Number(c.rate) === terms.rate) continue
     await tx.jobWorkCharge.update({ where: { id: c.id }, data: { rate: terms.rate, amount: round2(Number(c.qty) * terms.rate) } })
@@ -477,6 +494,7 @@ export async function settleView(db: Tx, q: { orderId?: string; jobWorkerId?: st
         order: { select: { orderNumber: true, operation: { select: { name: true } } } },
         warehouse: { select: { name: true } },
         returnLine: { select: { item: { select: { code: true, name: true, uom: { select: { symbol: true } } } }, jobWorkReturn: { select: { returnNumber: true, receiveNumber: true } } } },
+        wipEvent: { select: { theirChallanNo: true } },
         inspectionLine: { select: { inspection: { select: { inspectionNumber: true } } } },
         billings: { where: { purchaseInvoice: { status: { not: 'CANCELLED' } } }, select: { qty: true, rate: true, amount: true, reason: true, purchaseInvoice: { select: { id: true, billNumber: true, supplierInvoiceNo: true } } } },
       },
@@ -495,8 +513,8 @@ export async function settleView(db: Tx, q: { orderId?: string; jobWorkerId?: st
       process: p.order.operation?.name ?? null,
       jobWorker: { id: p.jobWorkerId, name: p.jobWorker.name },
       reason: p.reason?.name ?? null,
-      item: p.returnLine ? (p.kind === 'LOST' || p.kind === 'EXCESS_LOSS' ? p.returnLine.challanLine.item.name : p.returnLine.item.name) : null,
-      receipt: p.returnLine?.jobWorkReturn.returnNumber ?? null,
+      item: p.returnLine ? (p.kind === 'LOST' || p.kind === 'EXCESS_LOSS' ? p.returnLine.challanLine.item.name : p.returnLine.item.name) : (p.item?.name ?? null),
+      receipt: p.returnLine?.jobWorkReturn.returnNumber ?? (p.wipEvent ? `Floor return${p.wipEvent.theirChallanNo ? ` (their ${p.wipEvent.theirChallanNo})` : ''}` : null),
       challan: p.returnLine?.jobWorkReturn.challan.challanNumber ?? null,
       store: p.warehouse?.name ?? null,
       note: p.note,
@@ -517,7 +535,7 @@ export async function settleView(db: Tx, q: { orderId?: string; jobWorkerId?: st
         process: c.order.operation?.name ?? null,
         jobWorker: c.jobWorker,
         item: c.returnLine?.item ?? null,
-        receipt: c.returnLine?.jobWorkReturn.receiveNumber ?? c.returnLine?.jobWorkReturn.returnNumber ?? null,
+        receipt: c.returnLine?.jobWorkReturn.receiveNumber ?? c.returnLine?.jobWorkReturn.returnNumber ?? (c.wipEvent ? `Floor return${c.wipEvent.theirChallanNo ? ` (their ${c.wipEvent.theirChallanNo})` : ''}` : null),
         inspection: c.inspectionLine?.inspection.inspectionNumber ?? null,
         pieces: Number(c.pieces),
         qty: Number(c.qty),

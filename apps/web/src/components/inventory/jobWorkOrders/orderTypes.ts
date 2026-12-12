@@ -42,6 +42,9 @@ export interface JobWorkOrder {
   process: { id: string; code: string; name: string } | null
   mode: JobWorkMode
   mo: { id: string; moNumber: string } | null
+  /** A Production Floor order's MO step, and where its sends and returns are done (R58). */
+  step: { id: string; name: string } | null
+  floorLink: string | null
   so: { id: string; soNumber: string; customer: string } | null
   /** Null for anyone who may not see purchase money — never zero. */
   rate: number | null
