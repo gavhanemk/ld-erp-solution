@@ -104,14 +104,15 @@ export const itc04Received: ReportDefinition = {
           // Back with us, passed or held as rejected.
           qty: r3(Number(l.receivedQty) + Number(l.rejectedQty)),
           lossUqc: uqcOf(l.challanLine.item.uom?.symbol),
-          // Only the process loss within the order's allowance is a loss here; above it is excess loss (Phase 4).
-          lossQty: r3(Number(l.wastedQty) - Number(l.excessLossQty) + Number(l.damagedQty)),
+          // Every loss is a loss here, excess too, so sent = received + losses + still out holds;
+          // the excess is named in "To check" for the job worker's bill (its GST treatment: docs/15 §9 F).
+          lossQty: r3(Number(l.wastedQty) + Number(l.damagedQty)),
           ourReceipt: l.jobWorkReturn.returnNumber,
           source: 'Store challan',
           check: [
             !p.gstin && !p.stateLabel ? 'Job worker has no GSTIN or state' : '',
             !theirNo ? "Their challan no. missing: ask the job worker" : '',
-            Number(l.excessLossQty) > 0 ? `Excess loss ${r3(Number(l.excessLossQty))} ${l.challanLine.item.uom?.symbol ?? ''} above the allowed %: not in losses; for the job worker's bill` : '',
+            Number(l.excessLossQty) > 0 ? `Of the losses, ${r3(Number(l.excessLossQty))} ${l.challanLine.item.uom?.symbol ?? ''} is excess loss, for the job worker's bill` : '',
           ]
             .filter(Boolean)
             .join('; '),

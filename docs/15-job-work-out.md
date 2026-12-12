@@ -857,6 +857,9 @@ The demo will use ₹1,00,000 and "textile job work within 50 km exempt" for Mah
 
 - **My default for live:** ₹50,000 with no exemption until your CA confirms the Maharashtra values. That is the stricter choice: it may ask for an e-way bill that wasn't needed, but never lets a challan go without one that was.
 
+**F. For the CA: excess loss recovered from the job worker (added 12 Dec 2026; open).**
+Process loss above the order's allowed % is the job worker's to pay (Phase 4 charges it on a debit note, at the value frozen at receipt). For GST, is that recovery still a **loss or waste** of our inputs (ITC-04 Table 5A, losses and wastes), or a **supply to the job worker** of the inputs they lost — a tax invoice, and ITC-04 Table 5C? **Until the CA answers, ITC-04 shows it with the losses** (so sent = received back + losses + still out holds in the return) and names it in "To check" as excess loss, for the job worker's bill.
+
 **E. For the CA: the GST date of goods sent back for rework (added 11 Dec 2026; open).**
 Goods that came back and go out again for rework (R32): does the one year of section 143 run from when they first left us, or start again on the rework challan? **Until the CA answers, a rework challan keeps the original challan's GST start and return-by dates** (the stricter reading: never later than the first send), and prints "Rework of <original challan no.>".
 
@@ -1066,7 +1069,7 @@ Branch `feat/jwo-3-receive-inspect`, rebased on main after sticker tracking Phas
 - **Oldest challan first** (R20): a line is spread over the challans it went out on, oldest first, unless one is picked; pieces stay whole. **One receipt is saved per challan** (each its own JWR number, the same "their challan"), so every receipt still settles one challan as reports, ITC-04 and the debit note read them. This keeps `challanId` required (§5.2 planned it optional).
 - **Their count** (R23, E2): a difference from what was counted is kept on the line (`theirQty`) and said in the save message, never written over.
 - **Value** (R25): what one piece is worth is frozen on the line (`valuePerUnit`) — the input consumed, at the rate it left the unit's floor (unworked and excess loss left out) ÷ (received + damaged-not-returned). S3: (976 + 6) × ₹180 ÷ 610 = ₹289.77. Loss within the allowance is absorbed into the good pieces; excess loss takes its own value out, as damaged pieces do — it is the job worker's to pay (Phase 4).
-- **Excess loss** (review item 2): the order's allowed loss % (the process's own, on the Processes master, or the order's) of the input worked on — used + lost + spoiled there, in the input's own unit, rounded down to whole pieces where it is counted whole. Loss above it is saved on the line as `excessLossQty`, flagged in the save message, shown on the order page and the receive print, and left out of ITC-04's losses (named in its "To check"). Loss within it is ITC-04's loss.
+- **Excess loss** (review item 2): the order's allowed loss % (the process's own, on the Processes master, or the order's) of the input worked on — used + lost + spoiled there, in the input's own unit, rounded down to whole pieces where it is counted whole. Loss above it is saved on the line as `excessLossQty`, flagged in the save message and shown on the order page and the receive print. **In ITC-04 it stays in the losses column** (code review, 12 Dec 2026: sent = received + losses + still out must hold), named in "To check" as excess loss, for the job worker's bill — until the CA answers §9 F.
 - **Excess loss value** (owner, 12 Dec 2026): the excess quantity at the rate the input left the job worker's floor, frozen on the line (`excessLossValue`) so Phase 4's debit note charges that figure. On the receipt (save message, order page, receive print) and in the job work pending report: per challan line, a panel by job worker, and one line saying who owes how much.
 - **Damaged, not returned** (owner, 12 Dec 2026): names a reason from Masters → Loss Reasons and records who pays (`damagedReasonId`, `damagedPaidBy`), exactly as inspection does — refused without one, switched off, or for the other kind (fabric / pieces, as what comes back is).
 - **One receive number** (review item 5): the receipts one Receive back makes share a `JWB` number — one print (`/print/job-work-receive/<number>`, "JOB WORK GOODS RECEIVED"), one look-up (`GET /receipts/receive/<number>`, by the receive number or any of its receipts'), and cancelled together (below). Receipts made before stand alone.
@@ -1134,6 +1137,7 @@ Owner's answers, 12 Dec 2026:
 |---|---|---|
 | 1 | Dropping the reject-reason column is fine; note the exception | §5.1 |
 | 2 | Excess loss valuation agreed; show its value per job worker on the receipt and in the pending report | §14.1; migration `…160000` |
+| — | Code review: excess loss stays in ITC-04's losses, with its note; sent = received + losses + still out | §14.1, §9 F |
 | 3 | Damaged, not returned takes a loss reason and who pays | §14.1; migration `…170000` |
 | 4 | Seed the demo with the owner's eight loss reasons | §14.2; `tools/seed-job-work-loss-reasons.ts` run on demo |
 | 5 | One lock order on every challan path, with a receive-and-cancel check | §14.1 |

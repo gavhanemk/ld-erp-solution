@@ -35,6 +35,7 @@ import { lossAgainstNorm, settleFigures, spreadOverChallans } from '../apps/api/
 import { recordMovement } from '../apps/api/src/services/stock.service'
 import { inventoryValue } from '../apps/api/src/services/accounts/finalAccounts.service'
 import { itc04Received } from '../apps/api/src/reports/definitions/itc04-received'
+import { itc04Sent } from '../apps/api/src/reports/definitions/itc04-sent'
 import { jobWorkPending } from '../apps/api/src/reports/definitions/job-work-pending'
 // @ts-expect-error a plain .mjs shared with check-job-work.mjs; tsx runs it as is
 import { makeJobWorkMo } from './zztest-job-work-mo.mjs'
@@ -1386,8 +1387,15 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
     )
   }
   const itc = await prisma.$transaction((tx) => itc04Received.run({ prisma, tx, params: {}, rowCap: 1_000_000 }), { timeout: 120_000 })
-  const itcRow = (itc.rows as any[]).find((r) => r.ourReceipt === r8.body?.data?.receipts?.[0]?.returnNumber)
-  check('ITC-04 Table 5A shows only the 1 within the allowance as loss, and names the 4 excess to check', itcRow?.lossQty === 1 && /Excess loss 4 pcs/.test(itcRow?.check ?? ''), itcRow && { loss: itcRow.lossQty, check: itcRow.check })
+  const itcRows = (itc.rows as any[]).filter((r) => r.originalChallan === c8.challanNumber)
+  const itcRow = itcRows.find((r) => r.ourReceipt === r8.body?.data?.receipts?.[0]?.returnNumber)
+  check('ITC-04 Table 5A keeps all 5 lost in losses, and says 4 of them are excess loss, for the job worker\'s bill', itcRow?.lossQty === 5 && /Of the losses, 4 pcs is excess loss, for the job worker's bill/.test(itcRow?.check ?? ''), itcRow && { loss: itcRow.lossQty, check: itcRow.check })
+  const itcSent = await prisma.$transaction((tx) => itc04Sent.run({ prisma, tx, params: {}, rowCap: 1_000_000 }), { timeout: 120_000 })
+  const sent8 = (itcSent.rows as any[]).filter((r) => r.challanNumber === c8.challanNumber).reduce((s, r) => s + Number(r.qty), 0)
+  const back8 = itcRows.reduce((s, r) => s + Number(r.qty), 0)
+  const lost8 = itcRows.reduce((s, r) => s + Number(r.lossQty), 0)
+  const out8 = (await pendingOf(o8.lines[0].id))?.pending ?? 0
+  check(`ITC-04 adds up: sent ${sent8} (Table 4) = received ${back8} + losses ${lost8} (Table 5A) + still out ${out8}`, sent8 === 100 && round3(back8 + lost8 + out8) === sent8, { sent8, back8, lost8, out8 })
 
   // ── Damaged there and not returned names its loss reason, and who pays (owner, 12 Dec 2026) ──
   console.log('\nDamaged, not returned: a loss reason and who pays, as at inspection')
