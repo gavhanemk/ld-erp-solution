@@ -1,0 +1,88 @@
+// A picked record past the first page of a capped list (docs/16 §16.5, Job Work Out B1–B5; 12 Dec 2026),
+// in Chrome, on the DEMO web (E2E_WEB) → DEMO API (E2E_API) → lderp_demo. Each case uses a record that sorts
+// past the cap — a real one where the demo has enough, else the list's answer is cut to the cap in the
+// browser with the record left off (the screen's request is the same; the demo needs no 200 dummy stores).
+// What it makes it cancels at the end.
+//
+//   E2E_WEB=http://localhost:3314 E2E_API=http://localhost:5114/api E2E_EMAIL=… E2E_PASSWORD=… node browser/capped-lists.mjs
+import { createRequire } from 'node:module'
+import { API, WEB, demoDb, adminLogin, exit } from '../lib/demo.mjs'
+const require = createRequire(import.meta.url)
+const { chromium } = require('playwright')
+
+const db = await demoDb()
+const token = await adminLogin(db)
+const session = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: process.env.E2E_EMAIL, password: process.env.E2E_PASSWORD }) }).then((r) => r.json())
+const q = async (sql, p = []) => (await db.query(sql, p)).rows
+const call = async (method, path, body) => {
+  const r = await fetch(`${API}${path}`, { method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body) })
+  return { status: r.status, body: await r.json().catch(() => null) }
+}
+let pass = 0
+let fail = 0
+const check = (n, ok, extra) => {
+  ok ? pass++ : fail++
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}${!ok && extra !== undefined ? `  — ${JSON.stringify(extra).slice(0, 300)}` : ''}`)
+}
+const tidy = []
+const errors = []
+const browser = await chromium.launch({ channel: 'chrome', headless: true })
+const page = await browser.newPage({ viewport: { width: 1640, height: 950 } })
+page.on('pageerror', (e) => errors.push(e.message))
+await page.addInitScript((d) => {
+  localStorage.setItem('access_token', d.accessToken)
+  localStorage.setItem('refresh_token', d.refreshToken)
+  localStorage.setItem('user', JSON.stringify(d.user))
+  localStorage.setItem('theme', 'light')
+}, session)
+
+const worker = (await q(`SELECT id FROM suppliers WHERE name = 'ZZTEST JW Unit A'`))[0]
+const emb = (await q(`SELECT id FROM operations WHERE code = 'ZZJWEMB'`))[0]
+if (!worker || !emb) {
+  console.log('setup failed: run tools/check-job-work-out.ts once first (it makes ZZTEST JW Unit A and ZZJWEMB)')
+  await exit(1)
+}
+
+try {
+  // ── B1: a draft job work order whose MO is past the first 200 open MOs keeps the customer's material theirs ──
+  console.log('\nB1 — a draft whose MO is past the first 200')
+  const first = new Set(((await call('GET', '/production/orders?open=1&limit=200')).body?.data ?? []).map((m) => m.id))
+  const past = (
+    await q(`SELECT m.id, m."moNumber", m."customerId" FROM manufacturing_orders m
+             WHERE m."isJobWork" AND m."customerId" IS NOT NULL AND m.status::text IN ('DRAFT','RELEASED','IN_PROGRESS','ON_HOLD','PLANNED')
+             ORDER BY m."createdAt" ASC LIMIT 400`)
+  ).find((m) => !first.has(m.id))
+  check('the demo has an open job-work MO past the first 200 open MOs', !!past && first.size === 200, { found: past?.moNumber, firstPage: first.size })
+  if (past) {
+    const item = (await q(`SELECT id FROM items WHERE name = 'ZZTEST P4 Panel' OR name = 'ZZTEST Front Panel' ORDER BY name LIMIT 1`))[0]
+    const made = await call('POST', '/inventory/job-work/orders', {
+      jobWorkerId: worker.id,
+      operationId: emb.id,
+      moId: past.id,
+      lines: [{ inputItemId: item.id, plannedQty: 5, ownership: 'CUSTOMER_OWNED', ownerCustomerId: past.customerId }],
+    })
+    check(`a draft for ${past.moNumber}, the customer's material`, made.status === 201 && made.body?.data?.lines?.[0]?.ownership === 'CUSTOMER_OWNED', [made.status, made.body?.message])
+    if (made.status === 201) {
+      const id = made.body.data.id
+      tidy.push(() => call('POST', `/inventory/job-work/orders/${id}/cancel`, { reason: 'ZZTEST capped-list check' }))
+      await page.goto(`${WEB}/inventory/job-work/orders/${id}`, { waitUntil: 'domcontentloaded' })
+      await page.getByRole('button', { name: 'Change' }).first().click({ timeout: 180000 })
+      const save = page.getByRole('button', { name: /Save changes/ }).last()
+      await save.waitFor({ timeout: 60000 }).catch(async () => {
+        await page.screenshot({ path: 'shots/capped-b1.png' })
+        throw new Error('The Change window did not open (see shots/capped-b1.png)')
+      })
+      await page.waitForTimeout(3000)
+      await save.click()
+      await page.waitForTimeout(3000)
+      const after = (await call('GET', `/inventory/job-work/orders/${id}`)).body?.data
+      check(`B1: saved through the window, the line is still the customer's (${past.moNumber} is past the first 200)`, after?.lines?.[0]?.ownership === 'CUSTOMER_OWNED' && after?.lines?.[0]?.ownerCustomer?.id === past.customerId, after?.lines?.[0])
+    }
+  }
+} finally {
+  for (const t of tidy.reverse()) await t().catch(() => undefined)
+  await browser.close()
+}
+if (errors.length) console.log('page errors:', errors.slice(0, 5).join(' | '))
+console.log(`\n${pass} passed, ${fail} failed`)
+await exit(fail ? 1 : 0)

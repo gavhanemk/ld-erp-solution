@@ -369,6 +369,9 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
     and.push({ status: status as MOStatus })
   }
   if (req.query.open === '1') and.push({ status: { in: ['DRAFT', ...LIVE] } })
+  // One order by its id, in the list's own shape: a screen's saved pick that is not on its first page.
+  const oneId = text(req.query.id)
+  if (oneId) and.push({ id: oneId })
   const brandId = text(req.query.brandId)
   if (brandId) and.push({ brandId })
   const soId = text(req.query.soId)
