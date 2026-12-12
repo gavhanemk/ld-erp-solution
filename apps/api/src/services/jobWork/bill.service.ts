@@ -5,7 +5,7 @@ import { lockRow } from '../../lib/lockRow'
 import { getPreference } from '../../lib/preferences'
 import { bookBill } from '../../routes/purchase.routes'
 import { createBillSchema } from '../../schemas/bill.schemas'
-import { billedThisYear, sectionTermsOn } from '../tds.service'
+import { billedThisYear, rateFor, sectionTermsOn, tdsOn } from '../tds.service'
 
 /**
  * A job worker's bill (docs/15 §15, Phase 4; R39–R45, D8).
@@ -234,24 +234,61 @@ async function prepare(tx: Tx, data: JobWorkBillIn) {
   return { lines, higher }
 }
 
-/** TDS on this bill, by the job worker's section and its limits (owner, 12 Dec 2026). */
-async function tdsFor(tx: Tx, supplier: { id: string; tdsSectionId: string | null }, billDate: Date, taxable: number) {
-  if (!supplier.tdsSectionId) return { tdsSectionId: null as string | null, note: null as string | null }
+/**
+ * TDS on this bill, by the job worker's section and its limits (owner, 12 Dec 2026). When this
+ * bill takes the year's total past the yearly limit, its TDS also covers the year's earlier bills
+ * that went without (the catch-up), shown on the bill. The CA confirms the catch-up (docs/15 §9).
+ */
+async function tdsFor(tx: Tx, supplier: { id: string; tdsSectionId: string | null; pan: string | null }, billDate: Date, taxable: number, payable: number) {
+  if (!supplier.tdsSectionId) return { tdsSectionId: null as string | null, amount: null as number | null, catchUp: 0, note: null as string | null }
   const terms = await sectionTermsOn(tx, supplier.tdsSectionId, billDate)
   const year = await billedThisYear(tx, { supplierId: supplier.id, sectionId: supplier.tdsSectionId, date: billDate })
   const single = terms.singleLimit
   const yearly = terms.yearlyLimit
   const over = (single == null && yearly == null) || (single != null && taxable > single) || (yearly != null && year.taxable + taxable > yearly)
-  if (over) {
-    const caught = yearly != null && year.taxable <= yearly && year.taxable + taxable > yearly && year.taxable > 0
+  if (!over) {
     return {
-      tdsSectionId: supplier.tdsSectionId,
-      note: caught ? `TDS ${terms.section} taken: this bill takes the year's total past ₹${yearly!.toLocaleString('en-IN')}. Their earlier bills this year (₹${year.taxable.toLocaleString('en-IN')}) went without it — ask your accountant about deducting on those.` : null,
+      tdsSectionId: null,
+      amount: null,
+      catchUp: 0,
+      note: `No TDS: under ${terms.section}'s limits (₹${(single ?? 0).toLocaleString('en-IN')} a bill, ₹${(yearly ?? 0).toLocaleString('en-IN')} a year; ₹${year.taxable.toLocaleString('en-IN')} billed this year before this one).`,
     }
   }
+  const rate = rateFor(terms, Boolean(supplier.pan?.trim()))
+  const own = tdsOn(taxable, rate)
+  // Crossing the yearly limit with this bill: the year's earlier bills without TDS are caught up on it.
+  const crossing = yearly != null && year.taxable <= yearly && year.taxable + taxable > yearly
+  let catchUp = 0
+  let earlier = 0
+  if (crossing) {
+    const { financialYear } = await import('../tds.service')
+    const fy = financialYear(billDate)
+    earlier = round2(
+      Number(
+        (
+          await tx.purchaseInvoice.aggregate({
+            where: { supplierId: supplier.id, status: { not: 'CANCELLED' }, billDate: { gte: fy.start, lt: fy.end }, tdsAmount: 0 },
+            _sum: { taxableAmount: true },
+          })
+        )._sum.taxableAmount ?? 0,
+      ),
+    )
+    catchUp = tdsOn(earlier, rate)
+  }
+  // A bill cannot carry more TDS than it is for: the catch-up it cannot bear is named for the next payment.
+  const room = Math.max(0, Math.floor(payable) - own)
+  const left = Math.max(0, catchUp - room)
+  if (left > 0) catchUp = room
   return {
-    tdsSectionId: null,
-    note: `No TDS: under ${terms.section}'s limits (₹${(single ?? 0).toLocaleString('en-IN')} a bill, ₹${(yearly ?? 0).toLocaleString('en-IN')} a year; ₹${year.taxable.toLocaleString('en-IN')} billed this year before this one).`,
+    tdsSectionId: supplier.tdsSectionId,
+    amount: catchUp > 0 ? own + catchUp : null,
+    catchUp,
+    note:
+      catchUp > 0
+        ? `TDS ${terms.section} ₹${(own + catchUp).toLocaleString('en-IN')}: ₹${own.toLocaleString('en-IN')} on this bill + ₹${catchUp.toLocaleString('en-IN')} catch-up on this year's earlier bills without TDS (₹${earlier.toLocaleString('en-IN')}), as this bill takes the year past ₹${yearly!.toLocaleString('en-IN')}.${left > 0 ? ` ₹${left.toLocaleString('en-IN')} more catch-up than this bill can carry: deduct it from the next payment (ask your accountant).` : ''}`
+        : left > 0
+          ? `TDS ${terms.section}: this bill takes the year past ₹${yearly!.toLocaleString('en-IN')}; the catch-up on earlier bills (₹${left.toLocaleString('en-IN')}) is more than it can carry — deduct it from the next payment (ask your accountant).`
+          : null,
   }
 }
 
@@ -279,12 +316,14 @@ export async function bookJobWorkBill(tx: Tx, data: JobWorkBillIn, user: { id: s
   }
   const supplier = await tx.supplier.findUniqueOrThrow({
     where: { id: data.jobWorkerId },
-    select: { id: true, name: true, creditDays: true, isMsme: true, msmeCategory: true, msmeWrittenAgreement: true, tdsSectionId: true },
+    select: { id: true, name: true, creditDays: true, isMsme: true, msmeCategory: true, msmeWrittenAgreement: true, tdsSectionId: true, pan: true },
   })
   const passed = new Date(Math.min(...lines.map((l) => l.passedOn.getTime())))
   const due = dueDateFor(supplier, passed, data.supplierInvoiceDate)
   const billDate = new Date()
-  const tds = await tdsFor(tx, supplier, billDate, total)
+  // What the bill comes to with GST, so the TDS never exceeds it.
+  const payable = round2(total + lines.reduce((t, l) => t + round2((l.amount * l.gstRate) / 100), 0))
+  const tds = await tdsFor(tx, supplier, billDate, total, payable)
   const { bill } = await bookBill(
     tx,
     createBillSchema.parse({
@@ -294,8 +333,10 @@ export async function bookJobWorkBill(tx: Tx, data: JobWorkBillIn, user: { id: s
       billDate,
       dueDate: due.due < data.supplierInvoiceDate ? data.supplierInvoiceDate : due.due,
       tdsSectionId: tds.tdsSectionId,
-      tdsAuto: true,
-      notes: [data.notes, approval ? 'Rate above the order approved.' : null].filter(Boolean).join(' · ') || null,
+      // With a catch-up the amount is this bill's TDS + the catch-up, written on the bill; otherwise worked out as usual.
+      tdsAuto: tds.amount == null,
+      ...(tds.amount != null ? { tdsAmount: tds.amount } : {}),
+      notes: [data.notes, approval ? 'Rate above the order approved.' : null, tds.note && /catch-up/.test(tds.note) ? tds.note : null].filter(Boolean).join(' · ') || null,
       lines: lines.map((l) => ({ itemId: l.itemId, description: l.description, qty: l.qty, unitPrice: l.rate, gstRate: l.gstRate, departmentId: l.departmentId })),
     }),
     user.id,
@@ -309,7 +350,7 @@ export async function bookJobWorkBill(tx: Tx, data: JobWorkBillIn, user: { id: s
   if (approval) {
     await tx.jobWorkBillRequest.update({ where: { id: approval.requestId }, data: { status: 'APPROVED', decidedById: approval.approvedById, decidedAt: new Date(), purchaseInvoiceId: bill.id } })
   }
-  return { kind: 'BILL' as const, bill, total, dueWhy: due.why, tdsNote: tds.note }
+  return { kind: 'BILL' as const, bill, total, dueWhy: due.why, tdsNote: tds.note, tdsCatchUp: tds.catchUp }
 }
 
 /** Approve a bill waiting for its rate (R39): by someone who approves purchases, not the person who keyed it. */

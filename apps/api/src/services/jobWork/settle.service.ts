@@ -158,6 +158,11 @@ export async function raiseDebitNote(tx: Tx, data: z.infer<typeof raiseSchema>, 
   if (new Set(ps.map((p) => p.jobWorkerId)).size > 1) throw new AppError('One debit note is for one job worker. Pick proposals of one job worker.', 400, 'MIXED_JOB_WORKERS')
   if (new Set(ps.map((p) => p.kind)).size > 1) throw new AppError('One debit note is for one kind — damaged, rejected, lost or excess loss. Raise each kind on its own note.', 400, 'MIXED_KINDS')
   const gstRate = await debitNoteGst()
+  // The ledger the recovery is credited to: chosen in Settings, never assumed (owner, 12 Dec 2026).
+  const ledgerId = String((await getPreference('jobWorkRecoveryLedgerId', '')) ?? '').trim()
+  if (!ledgerId || !(await tx.ledger.findFirst({ where: { id: ledgerId, isActive: true }, select: { id: true } }))) {
+    throw new AppError('Pick the ledger job work recoveries are credited to first: Settings → Preferences → Job work.', 400, 'RECOVERY_LEDGER_NOT_SET')
+  }
   const kind = ps[0].kind
   const worker = ps[0].jobWorker.name
   const orders = [...new Set(ps.map((p) => p.order.orderNumber))]
@@ -304,7 +309,7 @@ export async function waiveCharge(tx: Tx, id: string, reason: string, userId: st
  */
 export async function rerateOrder(tx: Tx, orderId: string, byWhom: string) {
   const charges = await tx.jobWorkCharge.findMany({
-    where: { orderId, waived: false, source: { not: 'LUMP_SUM' } },
+    where: { orderId, waived: false, source: { not: 'LUMP_SUM' }, basis: { not: 'LUMP_SUM' } },
     select: { id: true, rate: true, qty: true, orderLineId: true, billings: { where: { purchaseInvoice: { status: { not: 'CANCELLED' } } }, select: { id: true }, take: 1 } },
   })
   let filled = 0
@@ -320,7 +325,39 @@ export async function rerateOrder(tx: Tx, orderId: string, byWhom: string) {
       await addLateValue(tx, c.id, `${terms.orderNumber}: rate set by ${byWhom} — the job work charge goes into what is still in stock`)
     } else moved++
   }
+  // A lump sum that waited for its rate: it takes it now, spread as when it was charged.
+  const lump = await tx.jobWorkCharge.findFirst({ where: { orderId, source: 'LUMP_SUM', rate: null, waived: false }, select: { id: true } })
+  const o = await tx.jobWorkOrder.findUnique({ where: { id: orderId }, select: { rate: true } })
+  if (lump && o?.rate != null) {
+    await tx.jobWorkCharge.update({ where: { id: lump.id }, data: { rate: o.rate, amount: round2(Number(o.rate)) } })
+    await spreadLumpSum(tx, lump.id)
+    filled++
+  }
   return { filled, moved }
+}
+
+/**
+ * A lump sum, spread over the order's pieces as a late rate is (owner, 12 Dec 2026): each
+ * piece's share goes into its value where it still is in stock, the rest to the expense only.
+ */
+async function spreadLumpSum(tx: Tx, lumpId: string) {
+  const lump = await tx.jobWorkCharge.findUniqueOrThrow({ where: { id: lumpId }, select: { id: true, orderId: true, amount: true, order: { select: { orderNumber: true } } } })
+  const amount = Number(lump.amount ?? 0)
+  if (!(amount > 0)) return 0
+  const carriers = await tx.jobWorkCharge.findMany({ where: { orderId: lump.orderId, basis: 'LUMP_SUM', source: { not: 'LUMP_SUM' } }, orderBy: { createdAt: 'asc' }, select: { id: true, pieces: true } })
+  const total = carriers.reduce((t, c) => t + Number(c.pieces), 0)
+  if (!(total > 0)) return 0
+  let given = 0
+  let added = 0
+  for (const [k, c] of carriers.entries()) {
+    const share = k === carriers.length - 1 ? round2(amount - given) : round2((amount * Number(c.pieces)) / total)
+    given = round2(given + share)
+    // The share is this row's amount (it is never billed: its quantity is nothing; the lump is billed once).
+    await tx.jobWorkCharge.update({ where: { id: c.id }, data: { amount: share } })
+    added = round2(added + (await addLateValue(tx, c.id, `${lump.order.orderNumber}: lump sum spread — its share goes into what is still in stock`)))
+  }
+  await tx.jobWorkCharge.update({ where: { id: lump.id }, data: { valueAdded: added } })
+  return added
 }
 
 /** What is still out on an order's challans, and what of it waits for inspection. */
@@ -334,7 +371,7 @@ async function openOn(tx: Tx, orderId: string) {
 
 /**
  * A lump-sum order charges once, when nothing is out and nothing waits for
- * inspection (R30). It is expense only: by then the pieces have moved on.
+ * inspection (R30), and the lump is spread over its pieces as a late rate is.
  */
 export async function chargeLumpSumIfDone(tx: Tx, orderId: string) {
   const o = await tx.jobWorkOrder.findUnique({ where: { id: orderId }, select: { id: true, rateBasis: true, rate: true, vendorId: true, source: true, lines: { select: { id: true }, take: 1 } } })
@@ -344,7 +381,7 @@ export async function chargeLumpSumIfDone(tx: Tx, orderId: string) {
   if (!sent) return null
   const open = await openOn(tx, orderId)
   if (open.out > 0 || open.toInspect > 0) return null
-  return tx.jobWorkCharge.create({
+  const lump = await tx.jobWorkCharge.create({
     data: {
       orderId,
       orderLineId: o.lines[0]?.id ?? null,
@@ -358,6 +395,9 @@ export async function chargeLumpSumIfDone(tx: Tx, orderId: string) {
       valueAdded: 0,
     },
   })
+  // Spread over the pieces as a late rate is: what is still in stock takes its share (owner, 12 Dec 2026).
+  if (o.rate != null) await spreadLumpSum(tx, lump.id)
+  return lump
 }
 
 /**

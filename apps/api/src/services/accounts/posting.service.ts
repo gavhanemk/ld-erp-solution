@@ -644,7 +644,17 @@ async function planPurchaseNote(tx: Tx, id: string): Promise<Plan | null> {
   // Against a bill it takes the bill lines' brands and departments, spread as the bill's value was.
   const returned = -sign * r2(n(note.taxableAmount) + n(note.otherCharges) - n(note.discountAmount) + (counts ? 0 : gst))
   const billShares = note.bill ? (await billLines(tx, note.bill.id)).map((l) => ({ weight: l.value, tags: l.tags })) : []
-  L.spread(await keyedLedgerId(tx, 'PURCHASE_RETURNS'), returned, billShares)
+  // A job worker's debit note (Job Work Out Phase 4): the recovery goes to the ledger chosen in
+  // Settings → Preferences → Job work, never to one named in code (owner, 12 Dec 2026).
+  const jobWork = await tx.jobWorkProposal.findFirst({ where: { noteId: id }, select: { id: true } })
+  let creditTo: string
+  if (jobWork) {
+    const { getPreference } = await import('../../lib/preferences')
+    const chosen = String((await getPreference('jobWorkRecoveryLedgerId', '')) ?? '').trim()
+    if (!chosen) throw new AppError(`${note.noteNumber} is a job worker's debit note: pick the ledger job work recoveries are credited to in Settings → Preferences → Job work before posting it.`, 400, 'RECOVERY_LEDGER_NOT_SET')
+    creditTo = chosen
+  } else creditTo = await keyedLedgerId(tx, 'PURCHASE_RETURNS')
+  L.spread(creditTo, returned, billShares)
   if (counts) {
     L.add(await keyedLedgerId(tx, 'INPUT_CGST'), -sign * n(note.cgst))
     L.add(await keyedLedgerId(tx, 'INPUT_SGST'), -sign * n(note.sgst))

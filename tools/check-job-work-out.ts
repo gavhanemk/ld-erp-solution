@@ -34,6 +34,7 @@ import { assertStoresOffer, offeredSql, storeOffers } from '../apps/api/src/serv
 import { lossAgainstNorm, settleFigures, spreadOverChallans } from '../apps/api/src/services/jobWork/figures'
 import { chargeQty } from '../apps/api/src/services/jobWork/charges.service'
 import { jobWorkBillRates, jobWorkLost } from '../apps/api/src/reports/definitions/job-work-settle'
+import { postDocument } from '../apps/api/src/services/accounts/posting.service'
 import { recordMovement } from '../apps/api/src/services/stock.service'
 import { inventoryValue } from '../apps/api/src/services/accounts/finalAccounts.service'
 import { itc04Received } from '../apps/api/src/reports/definitions/itc04-received'
@@ -403,6 +404,9 @@ async function phaseFour(ctx: { call: Call; approverCall: Call; A: Unit; fabric:
     (await prisma.hsnCode.findFirst({ where: { code: sac }, select: { gstRate: true, isActive: true } })) ??
     (await prisma.hsnCode.create({ data: { code: sac, description: 'ZZTEST textile job work', kind: 'SERVICES', gstRate: 5 }, select: { gstRate: true, isActive: true } }))
   if (!sacRow.isActive) await prisma.hsnCode.update({ where: { code: sac }, data: { isActive: true } })
+  // 9988 too: a process with no SAC of its own bills under it (washing here).
+  if (!(await prisma.hsnCode.findFirst({ where: { code: '9988' } }))) await prisma.hsnCode.create({ data: { code: '9988', description: 'ZZTEST job work on goods of others', kind: 'SERVICES', gstRate: 5 } })
+  await prisma.hsnCode.update({ where: { code: '9988' }, data: { isActive: true } })
   const gstPct = Number(sacRow.gstRate)
   // Settings this section changes, put back at the end.
   const prefsBefore = (await call('GET', '/settings/preferences')).body?.data ?? {}
@@ -493,7 +497,11 @@ async function phaseFour(ctx: { call: Call; approverCall: Call; A: Unit; fabric:
   await setPref({ jobWorkDebitNoteGstPct: '' })
   const noGst = await call('POST', `${ORD}/settle/raise`, { proposalIds: [rej1!.id], requestId: rid() })
   check('the first job work debit note is refused until its GST % is set ("ask your CA")', noGst.status === 400 && noGst.body?.code === 'DEBIT_NOTE_GST_NOT_SET', [noGst.status, noGst.body?.code])
-  await setPref({ jobWorkDebitNoteGstPct: '0' })
+  await setPref({ jobWorkDebitNoteGstPct: '0', jobWorkRecoveryLedgerId: '' })
+  const noLedger = await call('POST', `${ORD}/settle/raise`, { proposalIds: [rej1!.id], requestId: rid() })
+  check('…and until the ledger recoveries are credited to is picked in Settings (owner, 12 Dec)', noLedger.status === 400 && noLedger.body?.code === 'RECOVERY_LEDGER_NOT_SET', [noLedger.status, noLedger.body?.code])
+  const recovery = await prisma.ledger.findFirstOrThrow({ where: { partyType: null, isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } })
+  await setPref({ jobWorkRecoveryLedgerId: recovery.id })
   const mixed = await call('POST', `${ORD}/settle/raise`, { proposalIds: [rej1!.id, dmg1!.id], requestId: rid() })
   check('one debit note is one kind: rejected and damaged together are refused', mixed.status === 400 && mixed.body?.code === 'MIXED_KINDS', [mixed.status, mixed.body?.code])
   const rBefore = await valueIn(panel, store, 'R')
@@ -505,6 +513,17 @@ async function phaseFour(ctx: { call: Call; approverCall: Call; A: Unit; fabric:
   check(`S1: the rejected 6 raise a debit note of ₹${Number(rej1!.amount)} (GST 0% as set)`, okay(dn1) && Math.abs(Number(dn1.body?.data?.totalAmount) - Number(rej1!.amount)) <= 0.5, [dn1.status, dn1.body?.message, dn1.body?.data?.totalAmount])
   check('D11: the same request again makes no second note; another request is refused — already on a note', dn1Again.body?.repeat === true && dn1Again.body?.data?.id === dn1.body?.data?.id && dn1Other.status === 409 && dn1Other.body?.code === 'ALREADY_DECIDED', [dn1Again.body?.repeat, dn1Other.status, dn1Other.body?.code])
   check(`owner, 12 Dec: their value leaves stock as recovered (₹${Number(rej1!.amount)}), the 6 pieces stay where they are at ₹0`, round3(rAfter.qty - rBefore.qty) === 0 && money(rBefore.value - rAfter.value) === Number(rej1!.amount), { qty: rAfter.qty - rBefore.qty, value: money(rBefore.value - rAfter.value) })
+  // Posted (in a transaction rolled back, so the demo keeps its draft): the recovery is credited to the chosen ledger.
+  let credited: string[] = []
+  await prisma
+    .$transaction(async (tx) => {
+      await tx.purchaseNote.update({ where: { id: dn1.body.data.id }, data: { status: 'POSTED', postedAt: new Date() } })
+      await postDocument(tx, 'PURCHASE_NOTE', dn1.body.data.id, null)
+      credited = (await tx.voucherLine.findMany({ where: { voucher: { sourceType: 'PURCHASE_NOTE', sourceId: dn1.body.data.id }, credit: { gt: 0 } }, select: { ledgerId: true } })).map((l) => l.ledgerId)
+      throw new Error('ROLL_BACK')
+    })
+    .catch((e) => (e.message === 'ROLL_BACK' ? null : (credited = [`error: ${e.message}`])))
+  check(`owner, 12 Dec: posted, the note credits the ledger picked in Settings (${recovery.name}), not one named in code`, credited.length > 0 && credited.every((l) => l === recovery.id), credited)
   const dn2 = await call('POST', `${ORD}/settle/raise`, { proposalIds: [dmg1!.id], requestId: rid() })
   const dn3 = await call('POST', `${ORD}/settle/raise`, { proposalIds: [lost1!.id], requestId: rid() })
   check('S1: the damaged and the lost are raised too, at their frozen amounts', okay(dn2) && okay(dn3) && Math.abs(Number(dn2.body?.data?.totalAmount) - Number(dmg1!.amount)) <= 0.5 && Math.abs(Number(dn3.body?.data?.totalAmount) - Number(lost1!.amount)) <= 0.5, [dn2.body?.data?.totalAmount, dn3.body?.data?.totalAmount])
@@ -606,14 +625,94 @@ async function phaseFour(ctx: { call: Call; approverCall: Call; A: Unit; fabric:
     const after3 = await valueIn(panel, passStore.id, 'A')
     const expected = money(Number(ch3b.qty) * 2)
     const material3 = money(8 * Number((await lineOfReceipt(r3.body.data.receipts[0].id)).valuePerUnit))
+    // TDS catch-up (owner, 12 Dec): a section whose yearly limit this bill crosses — its TDS also covers the year's earlier bills without.
+    const fy = new Date().getMonth() >= 3 ? new Date(new Date().getFullYear(), 3, 1) : new Date(new Date().getFullYear() - 1, 3, 1)
+    const yearBefore = Number((await prisma.purchaseInvoice.aggregate({ where: { supplierId: A.supplier.id, status: { not: 'CANCELLED' }, billDate: { gte: fy } }, _sum: { taxableAmount: true } }))._sum.taxableAmount ?? 0)
+    const untaxed = Number((await prisma.purchaseInvoice.aggregate({ where: { supplierId: A.supplier.id, status: { not: 'CANCELLED' }, billDate: { gte: fy }, tdsAmount: 0 }, _sum: { taxableAmount: true } }))._sum.taxableAmount ?? 0)
+    const companyId = (await prisma.company.findFirstOrThrow({ select: { id: true } })).id
+    const section = await prisma.tdsSection.create({
+      data: { companyId, section: '194C', label: `ZZTEST JW contractor ${Date.now().toString().slice(-6)}`, rate: 1, isActive: true, rates: { create: { effectiveFrom: fy, rate: 1, singleLimit: 10_000_000, yearlyLimit: Math.ceil(yearBefore) } } },
+    })
+    const tdsBefore = await prisma.supplier.findUniqueOrThrow({ where: { id: A.supplier.id }, select: { tdsSectionId: true } })
+    await prisma.supplier.update({ where: { id: A.supplier.id }, data: { tdsSectionId: section.id } })
+    const tdsBill = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch3b.id, qty: Number(ch3b.qty), rate: 2 }], `ZZ-P4T-${Date.now().toString().slice(-7)}`))
+    const tb = okay(tdsBill) ? await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: tdsBill.body.data.id }, select: { tdsAmount: true, notes: true, taxableAmount: true, cgst: true, sgst: true, igst: true } }) : null
+    const own = Math.round(Number(tb?.taxableAmount ?? 0) * 0.01)
+    const catchUp = Math.round(untaxed * 0.01)
+    // A bill carries no more TDS than it is for: the rest of the catch-up is named for the next payment.
+    const carried = Math.min(own + catchUp, Math.floor(Number(tb?.taxableAmount ?? 0) + Number(tb?.cgst ?? 0) + Number(tb?.sgst ?? 0) + Number(tb?.igst ?? 0)))
+    check(
+      `TDS catch-up: the bill takes the year past the limit — TDS ₹${own} on it + catch-up on this year's earlier bills without (₹${untaxed}, ₹${catchUp}), as much as the bill can carry (₹${carried}), the rest named; shown on the bill`,
+      !!tb && Number(tb.tdsAmount) === carried && catchUp > 0 && /catch-up/.test(tb.notes ?? '') && (carried === own + catchUp || /next payment/.test(tb.notes ?? '')),
+      tb ? { tds: tb.tdsAmount, notes: tb.notes, said: tdsBill.body?.message } : [tdsBill.status, tdsBill.body?.code, tdsBill.body?.message],
+    )
+    await prisma.supplier.update({ where: { id: A.supplier.id }, data: { tdsSectionId: tdsBefore.tdsSectionId } })
+    await prisma.tdsSection.update({ where: { id: section.id }, data: { isActive: false } })
     check(`…set at ₹2: the charge takes it (₹${expected}), and its value goes into the 8 still in stock`, okay(set3) && Number(ch3b.amount) === expected && Number(ch3b.valueAdded) === expected && Math.abs(money(after3.value - before3p.value - material3) - expected) <= 0.01, { amount: ch3b.amount, added: ch3b.valueAdded, stockUp: money(after3.value - before3p.value), material3 })
   } else {
     check('rate missing: (skipped — the washing process found a rate on this demo)', true, o3Row.rate)
   }
 
+  // ── Above the write-off limit: "Write off large job work losses", by name (owner, 12 Dec) ──
+  const permRow = async (module: string, action: string) => prisma.permission.upsert({ where: { module_action: { module, action } }, create: { module, action }, update: {} })
+  const role = (await prisma.role.findFirst({ where: { name: 'ZZTEST JW Stock Approver' } })) ?? (await prisma.role.create({ data: { name: 'ZZTEST JW Stock Approver', description: 'ZZTEST: approves stock, no large write-offs' } }))
+  for (const action of ['view', 'create', 'edit', 'approve']) {
+    const perm = await permRow('inventory', action)
+    await prisma.rolePermission.upsert({ where: { roleId_permissionId: { roleId: role.id, permissionId: perm.id } }, create: { roleId: role.id, permissionId: perm.id }, update: {} })
+  }
+  const named = await permRow('inventory.job-work-write-off', 'approve')
+  await prisma.rolePermission.deleteMany({ where: { roleId: role.id, permissionId: named.id } })
+  const stockLogin = { email: 'zztest.jw.stockapprover@example.com', pw: 'ZZtest#Stock1' }
+  let stockToken = await (async () => {
+    const r = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: stockLogin.email, password: stockLogin.pw }) })
+    return ((await r.json().catch(() => null)) as any)?.accessToken ?? null
+  })()
+  if (!stockToken) {
+    const existing = await prisma.user.findFirst({ where: { email: stockLogin.email } })
+    if (existing) await call('POST', `/settings/users/${existing.id}/reset-password`, { password: stockLogin.pw })
+    else await call('POST', '/settings/users', { name: 'ZZTEST JW Stock Approver', email: stockLogin.email, password: stockLogin.pw, roleId: role.id })
+    const r = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: stockLogin.email, password: stockLogin.pw }) })
+    stockToken = ((await r.json().catch(() => null)) as any)?.accessToken ?? null
+  }
+  if (stockToken) {
+    const stockCall = caller(stockToken)
+    await setPref({ jobWorkLostLimit: 1 })
+    const o5 = await order({ operationId: emb.id, lossNormPct: 0.5, inspectionRequired: true, lines: [{ inputItemId: panel, plannedQty: 2 }] })
+    await setRate(o5.id, 4.5)
+    const c5 = await send(o5.id, 2)
+    const refusedBig = await stockCall('POST', `${JW}/${c5.id}/close`, { reason: 'ZZTEST unit lost both', lossReasonId: ourMaterial.id })
+    check('above the write-off limit, someone who approves stock without "Write off large job work losses" is refused', refusedBig.status === 403 && refusedBig.body?.code === 'LOST_LIMIT', [refusedBig.status, refusedBig.body?.code])
+    await prisma.rolePermission.create({ data: { roleId: role.id, permissionId: named.id } })
+    // Who may do what is read again after 30 seconds (lib/access.ts); a role edited on the Roles screen clears it at once.
+    await new Promise((r) => setTimeout(r, 31_000))
+    const allowedBig = await stockCall('POST', `${JW}/${c5.id}/close`, { reason: 'ZZTEST unit lost both', lossReasonId: ourMaterial.id })
+    check('…given it by name, the same person may write it off', okay(allowedBig), [allowedBig.status, allowedBig.body?.message])
+    await prisma.rolePermission.deleteMany({ where: { roleId: role.id, permissionId: named.id } })
+    await setPref({ jobWorkLostLimit: Number(prefsBefore.jobWorkLostLimit ?? 25000) })
+  } else check('above the write-off limit: (the test login could not be made)', false)
+
+  // ── Lump sum (owner, 12 Dec): charged once when nothing is out, spread into what is still in stock ──
+  const o6 = await order({ operationId: wash.id, inspectionRequired: false, lines: [{ inputItemId: panel, plannedQty: 6 }] })
+  await prisma.jobWorkOrder.update({ where: { id: o6.id }, data: { rateBasis: 'LUMP_SUM' } })
+  await setRate(o6.id, 100)
+  await send(o6.id, 6)
+  const lumpBefore = await valueIn(panel, passStore.id, 'A')
+  const r6 = await receive([{ orderLineId: o6.lines[0].id, receivedQty: 6, warehouseId: passStore.id }])
+  const lumpAfter = await valueIn(panel, passStore.id, 'A')
+  const ch6 = await chargesOf(o6.id)
+  const lump = ch6.find((c) => c.source === 'LUMP_SUM')
+  const material6 = okay(r6) ? money(6 * Number((await lineOfReceipt(r6.body.data.receipts[0].id)).valuePerUnit)) : 0
+  check(
+    'lump sum: nothing out, so the ₹100 is charged once — and spread into the 6 pieces still in stock',
+    okay(r6) && !!lump && Number(lump.amount) === 100 && Number(lump.valueAdded) === 100 && Math.abs(money(lumpAfter.value - lumpBefore.value - material6) - 100) <= 0.01,
+    { lump: lump && { amount: lump.amount, added: lump.valueAdded }, stockUp: money(lumpAfter.value - lumpBefore.value), material6 },
+  )
+  const lumpBillable = ((await call('GET', `${ORD}/bills/unbilled?jobWorkerId=${A.supplier.id}`)).body?.data ?? []).filter((c: any) => c.orderId === o6.id)
+  check('…it is billed once, as one lump (the pieces are not billed on their own)', lumpBillable.length === 1 && lumpBillable[0].unbilled === 1 && lumpBillable[0].rate === 100, lumpBillable.map((c: any) => ({ unbilled: c.unbilled, rate: c.rate })))
+
   // Put back what this section changed.
   await prisma.supplier.update({ where: { id: A.supplier.id }, data: supplierBefore })
-  await setPref({ jobWorkDebitNoteGstPct: String(prefsBefore.jobWorkDebitNoteGstPct ?? ''), jobWorkChargesHeadId: String(prefsBefore.jobWorkChargesHeadId ?? '') })
+  await setPref({ jobWorkDebitNoteGstPct: String(prefsBefore.jobWorkDebitNoteGstPct ?? ''), jobWorkChargesHeadId: String(prefsBefore.jobWorkChargesHeadId ?? ''), jobWorkRecoveryLedgerId: String(prefsBefore.jobWorkRecoveryLedgerId ?? '') })
 }
 
 type Call = ReturnType<typeof caller>

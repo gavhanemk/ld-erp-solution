@@ -68,7 +68,10 @@ export type ChargeTerms = Awaited<ReturnType<typeof chargeTerms>>
  * when it completes, so nothing per piece.
  */
 export function chargeFor(terms: ChargeTerms, pieces: number) {
-  if (terms.basis === 'LUMP_SUM' || !(pieces > 0)) return null
+  if (!(pieces > 0)) return null
+  // A lump-sum order: a row that only records the pieces and where they went (nothing to bill on its own);
+  // the lump is charged once when the order is done and spread over these, as a late rate is.
+  if (terms.basis === 'LUMP_SUM') return { pieces: round3(pieces), qty: 0, amount: 0 }
   const qty = chargeQty(terms.basis, pieces, terms.yieldPerInput)
   return { pieces: round3(pieces), qty, amount: terms.rate == null ? null : round2(qty * terms.rate) }
 }
@@ -105,7 +108,7 @@ export async function recordCharge(
       pieces: c.pieces,
       qty: c.qty,
       basis: a.terms.basis,
-      rate: a.terms.rate,
+      rate: a.terms.basis === 'LUMP_SUM' ? 0 : a.terms.rate,
       amount: c.amount,
       warehouseId: a.warehouseId ?? null,
       grade: a.grade ?? null,

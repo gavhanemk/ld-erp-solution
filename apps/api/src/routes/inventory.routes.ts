@@ -7492,9 +7492,10 @@ router.post('/job-work/:id/close', requirePermission(MODULE, 'approve'), async (
           WHERE "referenceType" = 'JOB_WORK_RETURN' AND "referenceId" = ${written.returnId} AND "outQty" > 0`)[0]?.v ?? 0,
       )
       const limit = await getNumericPreference('jobWorkLostLimit', 25000)
-      if (lostValue > limit + 0.005 && !isAdmin(req.user)) {
+      // Above the limit (a setting), only someone given "Write off large job work losses" by name (owner, 12 Dec 2026).
+      if (lostValue > limit + 0.005 && !userCan(req.user, 'inventory.job-work-write-off', 'approve')) {
         throw new AppError(
-          `What is still out on ${c.challanNumber} is worth ₹${lostValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, above the ₹${limit.toLocaleString('en-IN')} anyone who approves stock may write off as lost. An Admin or Super Admin has to do it (Settings → Preferences → Job work).`,
+          `What is still out on ${c.challanNumber} is worth ₹${lostValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, above the ₹${limit.toLocaleString('en-IN')} limit in Settings → Preferences → Job work. It needs someone with "Write off large job work losses" (Settings → People → Roles).`,
           403,
           'LOST_LIMIT',
         )

@@ -125,7 +125,7 @@ export interface PreferenceDefinition {
   help: string
   group: string
   /** 'expenseHead': one of Masters → Expense Heads, by id. */
-  type: 'boolean' | 'select' | 'number' | 'expenseHead'
+  type: 'boolean' | 'select' | 'number' | 'expenseHead' | 'ledger'
   default: boolean | string | number
   options?: { value: string; label: string }[]
   min?: number

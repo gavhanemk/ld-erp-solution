@@ -182,7 +182,7 @@ export interface PreferenceDefinition {
   help: string
   group: string
   /** 'expenseHead': one of Masters → Expense Heads, by id ('' for none); the screen lists them. */
-  type: 'boolean' | 'select' | 'number' | 'expenseHead'
+  type: 'boolean' | 'select' | 'number' | 'expenseHead' | 'ledger'
   default: boolean | string | number
   options?: { value: string; label: string }[]
   min?: number
@@ -417,6 +417,15 @@ export const PREFERENCES: PreferenceDefinition[] = [
     affects: "Book job worker's bill",
   },
   {
+    key: 'jobWorkRecoveryLedgerId',
+    label: 'Ledger job work recoveries are credited to',
+    help: "A debit note to a job worker — for pieces they damaged, rejected, lost or spoiled beyond the allowance — debits them and credits this ledger. Pick it once; until it is set, no job work debit note is raised.",
+    group: 'Job work',
+    type: 'ledger',
+    default: '',
+    affects: 'Settle → Raise debit note, and its posting',
+  },
+  {
     key: 'jobWorkDebitNoteGstPct',
     label: 'GST % on a job work debit note',
     help: 'The GST charged on a debit note to a job worker — for pieces they damaged, lost or spoiled beyond the allowance. Ask your CA which rate applies: until it is set, no job work debit note can be raised.',
@@ -435,7 +444,7 @@ export const PREFERENCES: PreferenceDefinition[] = [
   {
     key: 'jobWorkLostLimit',
     label: 'Write off as lost: value limit (₹)',
-    help: 'Closing a challan by hand writes what is still out off as lost. Up to this value anyone who approves stock may do it (not the person who sent the challan); above it, only an Admin or Super Admin.',
+    help: 'Closing a challan by hand writes what is still out off as lost. Up to this value anyone who approves stock may do it (not the person who sent the challan); above it, only someone given "Write off large job work losses" in Settings → People → Roles.',
     group: 'Job work',
     type: 'number',
     default: 25000,
@@ -482,6 +491,10 @@ export const preferencesPatchSchema = z
         } else if (def.max !== undefined && n > def.max) {
           ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `Cannot be above ${def.max}` })
         }
+      }
+
+      if (def.type === 'ledger' && typeof value !== 'string') {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'Pick a ledger' })
       }
 
       if (def.type === 'expenseHead' && typeof value !== 'string') {
