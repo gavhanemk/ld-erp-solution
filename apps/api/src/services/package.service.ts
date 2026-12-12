@@ -908,7 +908,10 @@ export async function olderPackage(
       qty: { gt: 0 },
       createdAt: { lt: pkg.createdAt },
       id: { notIn: [pkg.id, ...exclude] },
-      ...(pkg.sourceId ? { NOT: { sourceId: pkg.sourceId } } : {}),
+      // Not one off the same inward document. A sticker with no source is older stock like any
+      // other (12 Dec 2026): `NOT: { sourceId }` alone left it out, as SQL reads "not equal" to a
+      // blank as unknown, so it never held up a newer sticker.
+      ...(pkg.sourceId ? { AND: [{ OR: [{ sourceId: null }, { sourceId: { not: pkg.sourceId } }] }] } : {}),
       // Another brand's earmarked roll is not this issue's to take, so it is not first in line either.
       ...(shares
         ? {
