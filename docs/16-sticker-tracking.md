@@ -705,7 +705,7 @@ It also adds fields to `Operation`, `Supplier`, `Warehouse` and `Item`, and new 
 | 2 | No: packages, requisition issue, `cutting.service.ts`, floor returns in `inventory.routes.ts` |
 | 3 | Yes: two lines in each floor function for contractor, scanned, phone time |
 | 4 | Yes: `data` and `short` on `recordWork`; as built (§17.2) also the fields on `dispatch` and `vendorReturn` (two lines each), `SHORT` on `decide`, and a guard on `undoEvent` |
-| 5 | No direct change: the new `washLot.service.ts` calls `dispatch`, `recordWork` and `vendorReturn`; `REGROUP` lives in `wip.service.ts` |
+| 5 | As built (§18): `openMo` and `stepOf` exported; `washLot.service.ts` calls `recordWork`, `vendorReturn` and `syncChallans`; `REGROUP` lives in `wip.service.ts` |
 
 **Rules, so neither build overwrites the other:**
 
@@ -1444,3 +1444,84 @@ It appears in Record work, Back from a unit, Send on, and My Work's Record work 
 | `tools/check-job-work-out.ts` (Job Work Out's) | 264 / 1: "the 2 damaged leave stock at their value" expected ₹62.50, got ₹61.20. The shared demo's hold-average drift noted in MIGRATION-NOTES, now larger as leftovers pile up. Job Work Out's code and check are unchanged here. |
 | Type checks, API and web | clean |
 | `migrate diff` against the clean copy | only the five old drift lines |
+
+
+---
+
+## 18. Phase 5 as built: wash lots and bundle split (12 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-5`, stacked on Phase 4. Local only: not pushed, no pull request, nothing on live. Before it, Phases 3 and 4 were rebased onto `main` (#159 moved the API's app out of `index.ts` into `app.ts`): the one conflict, `index.ts`, was resolved by keeping main's file and putting Phase 3's three additions (the My Work routes, the PIN rate limit, `/api/my-work`) into `app.ts`. Type check clean; contractor login 43 / 0 after it.
+
+### 18.1 What is built
+
+**Built to the owner's decision of 12 Dec 2026 (§4.0): a bundle keeps its sticker through the wash.**
+
+**A process says whether bundles go through it in lots.** Masters → Processes has "Bundles go through it in lots (wash lots)" (`Operation.worksInLots`). Its stage then shows a **Wash lots** panel.
+
+**Start wash lot (R25).** Scan or tick the bundles in hand at the washing step (`StartWashLotDialog`):
+- all of one order (E22: another order's bundle is refused, naming it);
+- each whole;
+- none already in a lot not yet closed;
+- all on our floor, or all with one wash unit.
+
+A bundle not there is refused with where it is, in the scan box's own sentence. The lot gets its code from the new `WL` series (WL-2627-0001), a link from each bundle with its pieces, the step's contractor or the one picked, the recipe and a note. Nothing moves on the floor. Its tag opens to print.
+
+**Washed**: the lot is out of the machine and waits to be counted out.
+
+**Count out (R26), the usual way: bundle by bundle, under their own stickers.**
+- Every piece of each bundle comes out, or is damaged, rejected (a shade-off) or short, each loss with its reason. Refused otherwise, naming the bundle: "B002: 11 pieces in the wash, but 10 accounted for (10 out)".
+- On our floor it is one Record work; at a wash unit, the unit's return on its open job work order. A piece lost at the unit is damaged at the unit (chargeable to it), on a line of its own with its reason.
+- The process's fields are asked as Phase 4 set: with the work on our floor, when goods come back at a unit.
+- The event carries the lot's id.
+
+**When the washer mixed the bundles** (a box on the same window, with how they were mixed, required): counted out size by size instead.
+- Per size: in = out + damaged + rejected + short. More out than in is refused (E23), as is a size not in the lot.
+- One `REGROUP` event moves every piece in the lot into new bundles made out of the lot, numbered on from the order's last (`ProductionBundle.washLotId`).
+  - The new bundles are made by what comes out, in the cutting's bundle size, and a size's losses go on its last new bundle.
+  - A new bundle's own count (its sticker) is the pieces that come out in it.
+- The work is then recorded on the new bundles, with links from the lot to each. Their stickers open to print; the window shows them before the save.
+
+**The ledger's rule for `REGROUP` (§4.2)**, in `postEvent`:
+- it names its lot;
+- every place, colour line and size nets to nothing;
+- pieces come only from bundles linked into the lot and go only into brand-new bundles made out of it, never a bundle that does both.
+
+**Undo count-out** (production edit) takes back the work and then the re-bundling, while the pieces are still where they were put. New bundles stay on file, empty, their links undone. The lot is washed again.
+
+**Cancel** (a lot not counted out): its links are undone and its bundles are free for another lot.
+
+**Bundle split (R24, E21).** "Split a bundle" on the stage's bundles tab, for a production manager (`SplitBundleDialog`):
+- It splits a bundle where its pieces lie, in hand or done at the step, on our floor or with a unit.
+- The pieces going ahead get a new bundle numbered on from the order's last, made from it (`parentId`, `splitAtStepId`, its plies). The `SPLIT` event and a link carry them.
+- Both stickers open to print.
+- Refused for a bundle holding pieces made as another size, and for all of it ("send it on whole"). Undone while the pieces are still where they were put.
+
+**Where it shows:**
+- **The wash lot's sticker page** (`/s/WL-…`): what it is, where it stands (In the wash, Washed, Counted out, Cancelled), its bundles and pieces, the unit or contractor, the order, and its history (into the wash, washed, and every floor event on its bundles and on bundles made out of it from then on).
+- **The tag** (`/print/wash-lots`, 75 × 50 mm): its code as a QR with the sticker link and as bars, the order, the step and unit, the recipe, the bundles that went in with their pieces. A reprint keeps the code and is audited.
+- **The stage's day-by-day log and the order's events** name the lot. Pieces handed on by a split or a re-bundling count once in the stage sum (R32): received by the new bundle, not by the one that gave them.
+
+### 18.2 Where it departs from this note or the prompt
+
+- **Start takes bundles already in hand at the washing step.** §4.3 had a bundle still done at the step before sent with the lot, in the same transaction. That would leave it on its way, not countable. It is refused instead, saying where it is, so the transfer card stays the record of the move.
+- **`Operation.worksInLots`** is new (not in §2's diff). Nothing in code may name washing, so a process says it works in lots.
+- **New bundles in a re-bundling follow what comes out**, in the cutting's bundle size, the losses on the last of each size. With S4's figures, a bundle size of 21 or more gives one bundle of 21 out and 1 rejected; the check uses a bundle size of 11, so 22 in becomes 11 + 11.
+- **At a wash unit there is no "short"**: a unit's return has none. Pieces lost there are damaged at the unit, chargeable to it, each with its reason.
+- **Contractors on their own phones** do not start or count out lots yet: the office or a supervisor does (Q1's default: supervisor mode first). Their logins are refused by the existing scope.
+- **Track & trace** opens a wash lot through its sticker page; its own search reaches it through the order.
+
+### 18.3 Migrations (local only)
+
+- `20261213100500_sticker_regroup_enums`: `REGROUP` and `WashLotStatus`, alone, as Postgres needs.
+- `20261213100600_sticker_wash_lots`: the `wash_lots` table; `washLotId` on bundles and floor events; `operations.worksInLots` (default off); the `WL` series for every company. Also in `seed-core.ts` and Settings' series labels.
+
+Both are additive. They were applied with `migrate deploy` to the demo, clean and both live-copy databases, and `migrate diff` shows only the old drift. On live they go after Phases 3 and 4's five, with "APPROVED FOR LIVE".
+
+### 18.4 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-wash-lots.ts` (new), rolled back. Start: only where the process works in lots; a bundle not there, with where it is; E22; a bundle in another open lot; the WL code and links. Count out: unaccounted and too many refused, a shade-off with no reason refused; bundle by bundle under their own codes; E24 shade-off on its own bundle with its reason and payer; the short; undo; cancel. S4 (mixed): E23, a size not in the lot, new bundles numbered on (11 + 10, 10), nets to nothing size by size, the reject on the last new bundle, links, the lineage up through the lot to the bundles and the lay, the stage sum for a new bundle and the giver; the ledger's own refusals; undo leaves the new bundles empty. A wash unit's lot through its return, a lost piece damaged at the unit with its reason. E21 split: manager only, not all of it, numbered on from where it lay, its link, undo. E34: a garment from a bundle on two rolls traces to both with their plies. The lot's sticker and story | 40 / 0 |
+| `e2e/browser/wash-lots.mjs` (new), data from `tools/e2e-wash-lots-setup.ts` (ZZTEST, demo only). Process Master's box; start by scan and "All of them", the tag printed; washed; counted out bundle by bundle with a reject's reason; undo; mixed, by size, with the preview and how, the new stickers printed; the lot on its sticker page with its history; a manager's split with both stickers printed; the panel on a 360 px phone, dark and light | 24 / 0 |
+| Floor checks after the server part: production floor 91, floor reasons 23, process fields 56, floor capture 9, sticker tracking 102, lay figures 28, sticker resolve 43 | all passed |
+| Type checks, API and web | clean |

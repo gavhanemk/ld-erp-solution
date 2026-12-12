@@ -143,6 +143,14 @@ export const processFormFields: FormField[] = [
     sendWhenHidden: () => true,
     help: 'Separate each with a comma; up to 20',
   },
+  {
+    name: 'worksInLots',
+    label: 'Lots',
+    type: 'checkbox',
+    placeholder: 'Bundles go through it in lots (wash lots)',
+    section: 'How it is recorded',
+    help: 'Its stage then offers Start wash lot: the bundles washed together, each counted out under its own sticker',
+  },
   /*
    * What the floor records at this process besides the counts (docs/16 R31):
    * asked on the stage forms and phones, kept with each entry as it read then.

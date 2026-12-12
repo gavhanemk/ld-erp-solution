@@ -14,6 +14,7 @@ import {
   Printer,
   Receipt,
   Scale,
+  Scissors,
   Send,
   Undo2,
   Wrench,
@@ -34,6 +35,8 @@ import { VendorReturnDialog } from './VendorReturnDialog'
 import { SendBackDialog } from './SendBackDialog'
 import { ReturnBillDialog } from './ReturnBillDialog'
 import { SizeChangeDialog } from './SizeChangeDialog'
+import { WashLotsPanel } from './WashLotsPanel'
+import { SplitBundleDialog } from './SplitBundleDialog'
 import { sendsFromHand } from './useFlow'
 import { transferStatus } from './transferStatus'
 import { bundleShort, isCheck, pcs, revisedQty, sizeMovesText, type FlowStep, type FlowTransfer, type JobCardDetail, type JobWorkReturn, type LogEntry } from './types'
@@ -64,6 +67,7 @@ type Open =
   | { kind: 'cancelTransfer'; transfer: FlowTransfer }
   | { kind: 'sizes' }
   | { kind: 'undoSize'; eventId: string; label: string }
+  | { kind: 'split' }
 
 const openWindow = (url: string) => window.open(url, '_blank', 'noopener')
 const TERMINAL = ['SCRAPPED', 'PACKED', 'PACKED_B']
@@ -114,9 +118,9 @@ export function sheetRows(d: JobCardDetail, step: FlowStep): SheetRow[] {
     const sum = (f: (e: LogEntry) => boolean) => list.filter(f).reduce((s, e) => s + Math.abs(e.qty), 0)
     const sent = (e: LogEntry) => (e.type === 'DISPATCH' || e.type === 'EXCESS') && e.qty < 0 && (e.bucket === 'DONE' || e.bucket === 'WIP') && !e.vendorId
     const row = {
-      in: sum((e) => e.qty > 0 && e.bucket === 'WIP' && (['RECEIVE', 'EXCESS', 'SETTLE'].includes(e.type) || (e.type === 'DISPATCH' && !!e.vendorId))),
+      in: sum((e) => e.qty > 0 && (e.bucket === 'WIP' || e.bucket === 'DONE') && (['RECEIVE', 'EXCESS', 'SETTLE', 'SPLIT', 'REGROUP'].includes(e.type) || (e.type === 'DISPATCH' && !!e.vendorId)) && !(e.bucket === 'DONE' && ['RECEIVE', 'EXCESS', 'SETTLE'].includes(e.type))),
       processed: sum((e) => (e.qty > 0 && e.bucket === 'DONE' && ['PROCESS', 'REWORK_DONE', 'VENDOR_RETURN', 'DECIDE'].includes(e.type)) || (e.qty < 0 && e.bucket === 'WIP' && ['DISPATCH', 'EXCESS', 'PACK'].includes(e.type) && !e.vendorId)),
-      out: sum((e) => sent(e) || (e.type === 'PACK' && e.qty < 0)),
+      out: sum((e) => sent(e) || (e.type === 'PACK' && e.qty < 0) || (['SPLIT', 'REGROUP'].includes(e.type) && e.qty < 0)),
       damaged: sum((e) => e.qty > 0 && e.bucket === 'DAMAGED'),
       rejected: sum((e) => e.qty > 0 && e.bucket === 'REJECTED'),
       rework: sum((e) => e.qty > 0 && e.bucket === 'REWORK'),
@@ -178,6 +182,8 @@ const EVENT_LABEL: Record<string, string> = {
   DISPATCH: 'Transferred',
   PACK: 'Into finished goods',
   SIZE_CHANGE: 'Size change',
+  SPLIT: 'Split',
+  REGROUP: 'Re-bundled after the wash',
 }
 
 export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: FlowStep; onChanged: (message: string) => void }) {
@@ -414,6 +420,9 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
 
       <NextSteps items={steps} idle={idle} />
 
+      {/* A washing stage's wash lots (docs/16 R25, R26). */}
+      <WashLotsPanel d={d} step={step} onChanged={onChanged} />
+
       <Section
         icon={ClipboardCheck}
         title="Size details"
@@ -521,6 +530,11 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
               {label}
             </button>
           ))}
+          {tab === 'bundles' && can('production', 'approve') && workable && (
+            <button type="button" className="btn-ghost mb-1 h-7 px-2 text-xs" onClick={() => setOpen({ kind: 'split' })} title="Part of a bundle goes ahead: a production manager splits it">
+              <Scissors size={13} /> Split a bundle
+            </button>
+          )}
           {sizes.length > 1 && (tab === 'bundles' || tab === 'pieces' || tab === 'log') && (
             <div className="ml-auto flex flex-wrap items-center gap-1 pb-1">
               <button type="button" className={`h-7 rounded-md px-2 text-xs ${!sizeId ? 'bg-primary/10 text-primary font-semibold' : 'btn-ghost'}`} onClick={() => setSizeId('')}>
@@ -801,6 +815,17 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
           onSaved={(m, bundleIds) => {
             done(m)
             if (bundleIds.length) openWindow(`/print/bundles?mo=${d.mo.id}&ids=${bundleIds.join(',')}`)
+          }}
+        />
+      )}
+      {open?.kind === 'split' && (
+        <SplitBundleDialog
+          flow={d}
+          step={step}
+          onClose={() => setOpen(null)}
+          onSaved={(m, ids) => {
+            done(m)
+            openWindow(`/print/bundles?mo=${d.mo.id}&ids=${ids.join(',')}`)
           }}
         />
       )}

@@ -55,6 +55,8 @@ export interface FlowStep {
   contractor?: { id: string; name: string } | null
   /** What its process records: when work is recorded, when goods come back, when sent on (docs/16 R31). */
   captureFields?: CaptureField[]
+  /** Bundles go through it in lots, a wash lot each (docs/16 R25). */
+  worksInLots?: boolean
   next: { id: string; name: string; execution: 'IN_HOUSE' | 'OUTSOURCED' } | null
   last: boolean
   lastActivity: string | null
@@ -92,6 +94,29 @@ export interface FlowBundle {
   places: Place[]
   /** At each step it has reached: what came in and what became of it there (docs/16 R32). */
   stages?: StageSum[]
+}
+
+/** Bundles of one order washed together (docs/16 R25, R26). */
+export interface FlowWashLot {
+  id: string
+  code: string
+  stepId: string
+  status: 'OPEN' | 'WASHED' | 'CLOSED' | 'CANCELLED'
+  recipe: string | null
+  startedAt: string
+  washedAt: string | null
+  closedAt: string | null
+  /** Why the washer's mixed bundles were re-bundled, when they were. */
+  regroupReason: string | null
+  notes: string | null
+  printCount: number
+  vendor: { id: string; name: string } | null
+  contractor: { id: string; code: string; name: string } | null
+  /** The bundles that went in, with the pieces each took in. */
+  bundles: Array<{ id: string | null; code: string; in: number }>
+  pieces: number
+  /** Bundles made out of it, when the washer mixed them. */
+  made: Array<{ id: string | null; code: string; qty: number }>
 }
 
 export interface StageSum {
@@ -220,6 +245,8 @@ export interface Flow {
   }>
   steps: FlowStep[]
   bundles: FlowBundle[]
+  /** The order's wash lots (docs/16 R25). */
+  washLots?: FlowWashLot[]
   transfers: FlowTransfer[]
   jobWorkOrders: FlowJobWorkOrder[]
   events: FlowEvent[]

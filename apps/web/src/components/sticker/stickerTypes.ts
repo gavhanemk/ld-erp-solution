@@ -1,6 +1,6 @@
 /** What one scan resolves to (GET /api/scan/:code) — the API's services/sticker/lookup.ts. */
 
-export type StickerKind = 'PACKAGE' | 'GARMENT' | 'CARTON' | 'BUNDLE' | 'LAY' | 'DOCUMENT' | 'RETAIL'
+export type StickerKind = 'PACKAGE' | 'GARMENT' | 'CARTON' | 'BUNDLE' | 'LAY' | 'WASH_LOT' | 'DOCUMENT' | 'RETAIL'
 export type TraceKind = 'DOCUMENT' | 'PACKAGE' | 'LAY' | 'BUNDLE' | 'WASH_LOT' | 'GARMENT' | 'CARTON'
 export type Tone = 'success' | 'info' | 'warning' | 'neutral' | 'danger'
 
@@ -67,4 +67,5 @@ export const PRINT_PAGE: Partial<Record<StickerKind, (id: string) => string>> = 
   PACKAGE: (id) => `/print/packages?ids=${id}`,
   GARMENT: (id) => `/print/garments?ids=${id}`,
   CARTON: (id) => `/print/fg-cartons?ids=${id}`,
+  WASH_LOT: (id) => `/print/wash-lots?ids=${id}`,
 }

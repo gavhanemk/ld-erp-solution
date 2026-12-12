@@ -145,6 +145,31 @@ Design: `docs/15-job-work-out.md` §15.
 
 ---
 
+## 12 Dec 2026 — Sticker tracking, Phase 5: wash lots
+
+**Migrations**, on branch `feat/sticker-tracking-phase-5` (stacked on Phases 3 and 4). Local only; not on live. They go on live after Phases 3 and 4's five, and only after "APPROVED FOR LIVE".
+
+- `20261213100500_sticker_regroup_enums`: `WipEventType` gains `REGROUP`; the new enum `WashLotStatus`. In a migration of their own, as Postgres needs.
+- `20261213100600_sticker_wash_lots`:
+  - the `wash_lots` table;
+  - `production_bundles.washLotId` and `wip_events.washLotId` (nullable, indexed, restrict);
+  - `operations.worksInLots` (default false);
+  - the `WL` number series for every company that has none.
+
+Design: `docs/16-sticker-tracking.md` §4.0, §18.
+
+**What they change.** Additive: no existing row changes, apart from one new `number_series` row per company. Old code never writes them.
+
+**What you have to do:**
+
+1. On your own database: `pnpm db:migrate`.
+2. On live, only with "APPROVED FOR LIVE": the docs/16 §13.5 order, after Phases 3 and 4.
+3. To use wash lots, tick "Bundles go through it in lots" on the washing process in Masters → Processes.
+
+**For other sessions:** `floor.service.ts` now exports `openMo` and `stepOf` (the `export` keyword only), and `WipEventType` has `REGROUP`. A `Record<WipEventType, …>` in your code needs it added.
+
+---
+
 ## 12 Dec 2026 — Sticker tracking, Phase 4: process fields
 
 **Migration**, on branch `feat/sticker-tracking-phase-4` (stacked on Phase 3). Local only; not on live. It goes on live after Phase 3's four, and only after "APPROVED FOR LIVE".
