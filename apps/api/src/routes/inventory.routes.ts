@@ -6145,12 +6145,20 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
     include: {
       jobWorker: { select: { id: true, name: true, code: true, city: true } },
       fromJobWorker: { select: { id: true, name: true } },
+      // What it went against: its job work order (and that order's MO or sales order), the
+      // receipt a rework challan sent back, and the challans goods were sent on from.
+      order: { select: { id: true, orderNumber: true } },
+      mo: { select: { moNumber: true } },
+      so: { select: { soNumber: true } },
+      reworkOfReturn: { select: { returnNumber: true, challan: { select: { challanNumber: true } } } },
       processingBills: { where: { status: { not: 'CANCELLED' } }, select: { id: true, billNumber: true, totalAmount: true } },
       fromWarehouse: { select: { id: true, name: true } },
       toWarehouse: { select: { id: true, name: true } },
       sentBy: { select: { id: true, name: true } },
       lines: {
         include: {
+          // Sent on from another job worker's floor: the challans it came off.
+          sources: { select: { parentLine: { select: { challan: { select: { challanNumber: true } } } } } },
           // Sent on from here to another job worker, once it has left.
           sentOnward: {
             where: { line: { challan: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> } } } },
@@ -6202,6 +6210,15 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
         challanDate: c.challanDate,
         process: c.process,
         status: c.status,
+        // What the challan went against (the Challans list's "Against").
+        orderId: c.order?.id ?? null,
+        orderNumber: c.order?.orderNumber ?? null,
+        moNumber: c.mo?.moNumber ?? null,
+        soNumber: c.so?.soNumber ?? null,
+        purpose: c.purpose,
+        reworkOf: c.reworkOfReturn ? { challanNumber: c.reworkOfReturn.challan.challanNumber, returnNumber: c.reworkOfReturn.returnNumber } : null,
+        sentOnFrom: [...new Set(c.lines.flatMap((x) => x.sources.map((s) => s.parentLine.challan.challanNumber)))],
+        reworkRound: l.reworkRound,
         cancelReason: c.cancelReason,
         expectedBackOn: c.expectedBackOn,
         vehicleNo: c.vehicleNo,
