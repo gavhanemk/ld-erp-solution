@@ -240,6 +240,9 @@ export default function StyleCostingPage() {
   // The difference means something only once an MO is done: an open one has not used all it will yet.
   const done = orders.filter((o) => !OPEN.has(o.status))
   const doneTotals = done.reduce((t, o) => ({ estimate: t.estimate + o.estimate, actual: t.actual + o.actual }), { estimate: 0, actual: 0 })
+  // A material planned for an MO that the store never issued: its actual cost leaves that material out.
+  const notIssued = new Map<string, number>()
+  for (const m of data?.materials ?? []) if (m.planned > 0 && Math.abs(m.issued) < 0.0005) notIssued.set(m.moId, (notIssued.get(m.moId) ?? 0) + 1)
   const filtered = Boolean(moQuery.trim() || customerKey || from || to)
 
   // Material use and wastage: the MOs above (as filtered), completed ones by default, summed item by item.
@@ -804,6 +807,11 @@ export default function StyleCostingPage() {
                           <td className="text-right font-semibold tabular-nums">{money(o.actual)}</td>
                           <td className="whitespace-nowrap text-right text-xs tabular-nums">
                             {OPEN.has(o.status) ? <span className="text-muted-foreground" title="Compared once the MO is completed">in progress</span> : gapCell(o.actual, o.estimate)}
+                            {!OPEN.has(o.status) && notIssued.has(o.id) && (
+                              <span className="block text-[11px] text-amber-500" title="See Material use & wastage: the store issued none of these, so the actual leaves them out">
+                                {notIssued.get(o.id)} material{notIssued.get(o.id) === 1 ? '' : 's'} never issued
+                              </span>
+                            )}
                           </td>
                           <td className="whitespace-nowrap text-right tabular-nums">
                             {per == null ? '—' : money(per)}
@@ -896,6 +904,10 @@ export default function StyleCostingPage() {
                             <td className="whitespace-nowrap text-right text-xs tabular-nums">
                               {r.diff === 0 ? (
                                 <span className="text-muted-foreground">as planned</span>
+                              ) : !soFar && r.planned > 0 && Math.abs(r.issued) < 0.0005 ? (
+                                <span className="text-amber-500" title="The store issued none of it to these MOs: the actual cost leaves it out">
+                                  none issued
+                                </span>
                               ) : !over && soFar ? (
                                 <span className="text-muted-foreground" title="The MO is still in production">
                                   {qty(-r.diff, r.item.places)}
@@ -918,7 +930,7 @@ export default function StyleCostingPage() {
                             </td>
                             <td className="text-right tabular-nums">{r.ownership === 'CUSTOMER_OWNED' && r.value === 0 ? <span className="text-muted-foreground">—</span> : money(r.value)}</td>
                             <td className="whitespace-nowrap text-right tabular-nums">
-                              {r.diffValue == null || r.diff === 0 || (!over && soFar) ? (
+                              {r.diffValue == null || r.diff === 0 || (!over && soFar) || Math.abs(r.issued) < 0.0005 ? (
                                 <span className="text-muted-foreground">—</span>
                               ) : (
                                 <span className={over ? 'text-destructive' : 'text-emerald-500'}>
@@ -964,7 +976,8 @@ export default function StyleCostingPage() {
               <p className="border-border text-muted-foreground border-t px-4 py-2.5 text-[11px]">
                 Planned = the MO&rsquo;s material plan, the one its requisitions are raised from (the BOM by size, after any size changes). Issued = what the
                 store handed over less what came back from the floor; extra approved for an MO is in what was issued, not in the plan. The difference is
-                valued at the rate the material was issued at; a customer&rsquo;s material on job work has no value to us. An MO that makes other styles or
+                valued at the rate the material was issued at; a customer&rsquo;s material on job work has no value to us. &ldquo;None issued&rdquo; on a
+                completed MO means the store never issued that material to it, so its actual cost leaves it out. An MO that makes other styles or
                 colours too is shared by pieces planned.
               </p>
             </div>
