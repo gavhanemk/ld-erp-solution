@@ -2,10 +2,9 @@ import type { ReportDefinition, ReportParams } from '../types'
 import type { Prisma } from '@prisma/client'
 import { ITEM_SHADE } from '../../lib/fabric'
 import { itemLabel } from './shared'
-import { party, periodFilter, periodOf, uqcOf } from './itc04-shared'
+import { itc04Period, party, periodFilter, uqcOf } from './itc04-shared'
 import { hasMoAndStep } from '../../services/jobWork/floorOrders'
 import { splitByWeight } from '../../services/jobWork/figures'
-import { jobWorkThresholds } from '../../services/jobWork/thresholds'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -296,7 +295,7 @@ function receivedTable(table: '5A' | '5B'): ReportDefinition {
     },
 
     async run({ tx, params, rowCap }: { tx: Tx; params: ReportParams; rowCap: number }) {
-      const period = periodOf(params, (await jobWorkThresholds()).itc04HalfYearly)
+      const period = await itc04Period(params)
       const store = await storeRows(tx, period, table)
       const floor = a ? await floorRows(tx, period) : { rows: [] as Row[], theirOrders: 0 }
       const all = [...store.rows, ...floor.rows].sort((x, y) => x.theirDate.getTime() - y.theirDate.getTime())

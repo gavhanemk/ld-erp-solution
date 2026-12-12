@@ -48,7 +48,8 @@ export const itc04Onward: ReportDefinition = {
   },
 
   async run({ tx, params, rowCap }) {
-    const period = periodOf(params, (await jobWorkThresholds()).itc04HalfYearly)
+    // A working list, not a table of ITC-04: by the filing frequency when it is set, else the half-year.
+    const period = periodOf(params, (await jobWorkThresholds()).itc04Frequency !== 'YEARLY')
     const sources = await tx.jobWorkChallanSource.findMany({
       where: {
         line: {

@@ -5,7 +5,8 @@ import { jobWorkThresholds } from './thresholds'
 /**
  * Job work alerts (docs/15 §17; spec §9 and R19): worked out from the same
  * figures as the reports, whenever asked — the hub shows them — and sent once
- * a day as bell notifications to the store and production managers.
+ * a day as bell notifications to the store and production managers, by a
+ * Vercel Cron at 08:30 IST (apps/api/vercel.json → GET /api/cron/job-work-alerts).
  *
  *   due tomorrow · overdue · out past each ageing band · near the GST
  *   return-by date · inspection waiting · received and not billed · MSME
@@ -126,22 +127,3 @@ export async function notifyJobWorkAlerts(db: Db, now = new Date()) {
   return { alerts: alerts.length, sent: data.length }
 }
 
-/**
- * The daily send, while the API runs: two minutes after it starts, then every
- * six hours (each alert still reaches a person once a day). Off with
- * JOB_WORK_ALERTS=off. A host that sleeps or runs no timers calls
- * POST /api/inventory/job-work/orders/alerts/notify from its own scheduler instead.
- */
-export function startJobWorkAlerts(db: PrismaClient, log: { info: (m: string) => void; warn: (m: string) => void }) {
-  if (process.env.JOB_WORK_ALERTS === 'off') return
-  const run = async () => {
-    try {
-      const r = await notifyJobWorkAlerts(db)
-      if (r.sent) log.info(`Job work alerts: ${r.alerts} alerts, ${r.sent} notifications sent`)
-    } catch (err) {
-      log.warn(`Job work alerts could not be sent — ${(err as Error).message}`)
-    }
-  }
-  setTimeout(run, 2 * 60_000).unref()
-  setInterval(run, 6 * 3600_000).unref()
-}

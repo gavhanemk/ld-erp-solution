@@ -1,4 +1,6 @@
 import type { ReportFilter, ReportParams } from '../types'
+import { AppError } from '../../middleware/errorHandler'
+import { jobWorkThresholds } from '../../services/jobWork/thresholds'
 
 /**
  * What both ITC-04 tables share: the return period, the GST unit codes, and
@@ -36,7 +38,7 @@ export const periodFilter: ReportFilter = {
   options: periodOptions(),
   emptyLabel: 'The period we are in',
   wide: true,
-  help: 'Half-yearly when last year’s turnover was above ₹5 crore, yearly otherwise (Settings → Preferences → Job work). Empty: the period we are in.',
+  help: 'Half-yearly or yearly, as set in Settings → Preferences → Job work ("ITC-04 is filed"). Empty: the period we are in.',
 }
 
 const ist = (y: number, m: number, d: number, end = false) =>
@@ -63,6 +65,22 @@ export function periodOf(params: ReportParams, halfYearly = true) {
   const label =
     kind === 'H1' ? `Apr – Sep ${y}` : kind === 'H2' ? `Oct ${y} – Mar ${y + 1}` : `Apr ${y} – Mar ${y + 1}`
   return { from, to, label, due, kind, chosen: !!params.period }
+}
+
+/**
+ * ITC-04's period, by how often it is filed — which has no default (owner, 12 Dec
+ * 2026): until it is set in Settings the report asks for it instead of guessing.
+ */
+export async function itc04Period(params: ReportParams) {
+  const { itc04Frequency } = await jobWorkThresholds()
+  if (!itc04Frequency) {
+    throw new AppError(
+      'How often is ITC-04 filed? Set it first in Settings → Preferences → Job work → "ITC-04 is filed": half-yearly when last year’s turnover was above ₹5 crore, yearly otherwise. Ask your CA.',
+      400,
+      'ITC04_FREQUENCY_NOT_SET',
+    )
+  }
+  return periodOf(params, itc04Frequency === 'HALF_YEARLY')
 }
 
 /**

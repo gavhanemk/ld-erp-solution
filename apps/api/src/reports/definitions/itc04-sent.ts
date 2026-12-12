@@ -3,8 +3,7 @@ import { findHsn, gstRateFor, loadHsnIndex, splitGstRate } from '../../lib/hsn'
 import { ITEM_SHADE } from '../../lib/fabric'
 import { itemLabel, round2 } from './shared'
 import { rupees } from './inventory-shared'
-import { party, periodFilter, periodOf, uqcOf } from './itc04-shared'
-import { jobWorkThresholds } from '../../services/jobWork/thresholds'
+import { itc04Period, party, periodFilter, uqcOf } from './itc04-shared'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -68,7 +67,7 @@ export const itc04Sent: ReportDefinition = {
   },
 
   async run({ tx, params, rowCap }) {
-    const period = periodOf(params, (await jobWorkThresholds()).itc04HalfYearly)
+    const period = await itc04Period(params)
     const company = await tx.company.findFirst({ select: { stateCode: true, gstin: true } })
     const ourState = company?.stateCode || company?.gstin?.slice(0, 2) || null
     const hsnIndex = await loadHsnIndex(tx)
@@ -145,8 +144,6 @@ export const itc04Sent: ReportDefinition = {
         mo: { select: { moNumber: true, isJobWork: true, lines: { select: { style: { select: { name: true } } } } } },
         lines: { select: { dispatchedQty: true } },
         valuePerPiece: true,
-        valueTypedById: true,
-        valueApprovedById: true,
       },
     })
     const theirPieces = transfers.filter((t) => t.mo.isJobWork).length
@@ -178,7 +175,7 @@ export const itc04Sent: ReportDefinition = {
           source: 'Production',
           check: [
             !p.gstin && !p.stateLabel ? 'Job worker has no GSTIN or state' : '',
-            value == null ? 'Value to fill: sent before challans carried a value' : t.valueTypedById && !t.valueApprovedById ? 'Value typed on the challan, still waiting for approval' : '',
+            value == null ? 'Value to fill: sent before challans carried a value' : '',
             'Tax rate to fill: the garment’s',
           ]
             .filter(Boolean)

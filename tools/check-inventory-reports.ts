@@ -54,7 +54,20 @@ async function main() {
     await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) }).then((r) => r.json())
   ).accessToken
   if (!token) throw new Error('login failed')
+  // ITC-04 asks how often it is filed until that is set (no default): yearly for this run, put back after.
+  const prefs = (body: Record<string, unknown>) => fetch(`${API}/settings/preferences`, { method: 'PATCH', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body) })
+  const itc04Before = String((await get('/settings/preferences')).body?.data?.itc04Frequency ?? '')
+  await prefs({ itc04Frequency: 'YEARLY' })
+  try {
+    await reportsChecks()
+  } finally {
+    await prefs({ itc04Frequency: itc04Before })
+  }
+  console.log(`\n${pass} passed, ${fail} failed`)
+  if (fail) process.exitCode = 1
+}
 
+async function reportsChecks() {
   // ── Nine reports, and the old addresses ──────────────────────────────────
   const list = (await get('/reports')).body
   const inventory = (list?.data ?? []).filter((r: any) => r.module === 'inventory').map((r: any) => r.id).sort()
@@ -150,9 +163,6 @@ async function main() {
   check('ledger document numbers open printed copies', links.length > 0 && links.every((r: any) => String(r.documentLink).startsWith('/print/')), links.length)
   const exp = await get('/reports/stock-audit/export?section=checks&format=xlsx')
   check('a tab exports under the report and tab name', exp.status === 200 && /stock-audit-checks/.test(exp.headers.get('content-disposition') ?? ''), [exp.status, exp.headers.get('content-disposition')])
-
-  console.log(`\n${pass} passed, ${fail} failed`)
-  if (fail) process.exitCode = 1
 }
 
 main()

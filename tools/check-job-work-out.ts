@@ -97,6 +97,9 @@ async function unit(companyId: string, letter: 'A' | 'B', call: Call) {
   return { supplier, store: await prisma.warehouse.findUniqueOrThrow({ where: { id: store.id } }) }
 }
 
+/** ITC-04's filing frequency as it was before the run: put back at the end, whatever happens. */
+let restoreItc04: (() => Promise<unknown>) | null = null
+
 async function main() {
   const email = process.env.E2E_EMAIL
   const password = process.env.E2E_PASSWORD
@@ -107,6 +110,10 @@ async function main() {
   const senderToken = await login(email, password)
   if (!senderToken) throw new Error('login failed')
   const call = caller(senderToken)
+  // ITC-04's filing frequency has no default (owner, 12 Dec 2026): yearly for this run, put back after.
+  const itc04Before = String((await call('GET', '/settings/preferences')).body?.data?.itc04Frequency ?? '')
+  await call('PATCH', '/settings/preferences', { itc04Frequency: 'YEARLY' })
+  restoreItc04 = () => call('PATCH', '/settings/preferences', { itc04Frequency: itc04Before })
 
   // ── Two more people, made on the demo the first time ──
   // The approver: a second Super Admin, so "never the sender" is satisfied.
@@ -2090,6 +2097,7 @@ main()
     console.error('FAIL  the run stopped:', e?.message ?? e)
   })
   .finally(async () => {
+    await restoreItc04?.().catch(() => undefined)
     await prisma.lossReason.updateMany({ where: { name: { startsWith: 'ZZTEST JW ' } }, data: { isActive: false } }).catch(() => undefined)
     console.log(`\n${pass} passed, ${fail} failed`)
     if (fail) process.exitCode = 1
@@ -2245,6 +2253,14 @@ async function phaseSix(ctx: { call: Call; approverCall: Call; A: Unit; B: Unit;
     const r = await run(id)
     check(`${id} runs`, r.ok, [r.status, r.message])
   }
+
+  // ── ITC-04 asks how often it is filed until that is set: no default (owner, 12 Dec 2026) ──
+  await call('PATCH', '/settings/preferences', { itc04Frequency: '' })
+  const asks = await call('GET', '/reports/itc04-sent/run')
+  const asksWorking = await call('GET', '/reports/itc04-onward/run')
+  check('ITC-04 with no filing frequency set asks for it, and runs nothing', asks.status === 400 && asks.body?.code === 'ITC04_FREQUENCY_NOT_SET', [asks.status, asks.body?.code, asks.body?.message])
+  check('…while "Sent on between job workers", a working list, still runs', okay(asksWorking), [asksWorking.status, asksWorking.body?.message])
+  await call('PATCH', '/settings/preferences', { itc04Frequency: 'YEARLY' })
 
   // ── D13: the GST warning and ageing from Settings ──
   const before = (await call('GET', '/settings/preferences')).body?.data ?? {}

@@ -4,7 +4,6 @@ import { Server as SocketIO } from 'socket.io'
 import app from './app'
 import { logger } from './utils/logger'
 import { keepAwake } from './lib/keepAwake'
-import { startJobWorkAlerts } from './services/jobWork/alerts.service'
 import { apiListenHost } from './lib/pilot'
 
 /**
@@ -34,8 +33,6 @@ httpServer.listen(Number(PORT), apiListenHost(), () => {
   logger.info(`🚀 LD ERP Solution API → http://localhost:${PORT}`)
   logger.info(`📡 Socket.io ready | 🌍 ${process.env.NODE_ENV}`)
   keepAwake()
-  // Job work alerts to the store and production managers' bells, once a day each (docs/15 §17).
-  startJobWorkAlerts(prisma, logger)
 })
 
 export default app

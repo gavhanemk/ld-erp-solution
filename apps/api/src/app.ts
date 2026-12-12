@@ -28,6 +28,7 @@ import purchaseReturnRoutes from './routes/purchase-returns.routes'
 import grnQcRoutes from './routes/grn-qc.routes'
 import purchaseDashboardRoutes from './routes/purchase-dashboard.routes'
 import purchaseTdsRoutes from './routes/purchase-tds.routes'
+import cronRoutes from './routes/cron.routes'
 import reportsRoutes from './routes/reports.routes'
 import inventoryRoutes from './routes/inventory.routes'
 import jobWorkOrderRoutes from './routes/jobWorkOrders.routes'
@@ -292,6 +293,8 @@ app.get('/health', async (_, res) => {
 app.post('/api/auth/login', addressLimit, accountLimit)
 app.use('/api/auth', authRoutes)
 app.use('/api/webhooks', webhookRoutes)
+// Vercel Cron (apps/api/vercel.json): no user session, its own secret (CRON_SECRET).
+app.use('/api/cron', cronRoutes)
 
 // Protected Routes
 app.use('/api/dashboard', authMiddleware, dashboardRoutes)
