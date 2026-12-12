@@ -1519,12 +1519,18 @@ export function PurchaseBillDialog({
             // produced "already billed".
             (g.billing == null || Number(g.billing.pendingQty) > 0)))
     )
+    // The ones on the bill first, then newest first — like the Goods Receipt list (owner, 12 Dec 2026:
+    // oldest first put a receipt booked today last, under the fold, where nobody found it).
     return [...mine].sort(
       (a, b) =>
         Number(billedSet.has(b.grnNumber)) - Number(billedSet.has(a.grnNumber)) ||
-        a.grnNumber.localeCompare(b.grnNumber)
+        new Date(b.grnDate ?? 0).getTime() - new Date(a.grnDate ?? 0).getTime() ||
+        b.grnNumber.localeCompare(a.grnNumber, 'en', { numeric: true })
     )
   }, [grns, supplierId, billedSet])
+
+  /** Receipts on this bill that hold several POs (Book GRN): said under the list, so nobody takes their lines for a second bill. */
+  const multiPoOnBill = useMemo(() => receiptChoices.filter((g) => billedSet.has(g.grnNumber) && ordersOf(g).length > 1), [receiptChoices, billedSet])
 
   /*
    * ── The three filters over the delivery list ─────────────────────────────
@@ -3060,7 +3066,18 @@ export function PurchaseBillDialog({
                                         />
                                       </td>
                                       <td className="text-foreground px-2 py-1.5 font-mono">
-                                        {poNumbersOf(g) || '—'}
+                                        {ordersOf(g).length > 1 ? (
+                                          <>
+                                            {ordersOf(g).map((o) => (
+                                              <span key={o.id} className="block">
+                                                {o.poNumber}
+                                              </span>
+                                            ))}
+                                            <span className="badge-info mt-0.5 inline-block font-sans text-[10px]">One receipt · {ordersOf(g).length} POs</span>
+                                          </>
+                                        ) : (
+                                          poNumbersOf(g) || '—'
+                                        )}
                                         {/* Only while the bill has no supplier
                                           — until then the list spans all of
                                           them and a receipt number says
@@ -3130,6 +3147,16 @@ export function PurchaseBillDialog({
                     )}
 
                     <div className="text-muted-foreground mt-1.5 space-y-1 text-[11px]">
+                      {multiPoOnBill.map((g) => (
+                        <p key={g.id} className="text-foreground flex items-start gap-1.5">
+                          <Info size={12} className="text-primary mt-px shrink-0" />
+                          <span>
+                            <span className="font-mono font-medium">{g.grnNumber}</span> covers {ordersOf(g).length} POs ({poNumbersOf(g)}): its
+                            unbilled lines from each are below, each showing its PO. Remove any line this invoice does not cover — a
+                            line is never billed twice.
+                          </span>
+                        </p>
+                      ))}
                       <p className="flex items-center gap-1.5">
                         {pulling ? (
                           <>
