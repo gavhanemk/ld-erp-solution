@@ -57,10 +57,10 @@ const round3 = (n: number) => Math.round(n * 1000) / 1000
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 const PASSED: Check = { ok: true, qty: '', why: '' }
 
-/** Our own stores, never a job worker's: passed goods come into one of ours. */
+/** Our own stores, never a job worker's or a transit store: passed goods come into one of ours (the server checks too). */
 async function ourStores(): Promise<Store[]> {
   const res = await masterResource<Store>('warehouses').list({ limit: 100, active: true })
-  return res.data.filter((w) => w.kind !== 'JOB_WORK')
+  return res.data.filter((w) => w.kind !== 'JOB_WORK' && w.kind !== 'TRANSIT')
 }
 
 /** What each receipt now holds for rework, one group a receipt (a rework challan is one receipt's). */

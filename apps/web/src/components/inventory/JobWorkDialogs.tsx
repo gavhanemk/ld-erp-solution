@@ -1659,7 +1659,7 @@ export function ReceiveJobWorkDialog({
         if (cancelled) return
         // The job worker it was opened for stays on the list even if no longer marked one.
         setWorkers(own && !s.data.some((x) => x.id === own.id) ? [...s.data, own] : s.data)
-        setStores(w.data.filter((x) => x.kind !== 'JOB_WORK'))
+        setStores(w.data.filter((x) => x.kind !== 'JOB_WORK' && x.kind !== 'TRANSIT'))
         const pct = Number(prefs?.data?.jobWorkOverReceiptPct)
         if (prefs && Number.isFinite(pct)) setOverPct({ pct, known: true })
       } catch {

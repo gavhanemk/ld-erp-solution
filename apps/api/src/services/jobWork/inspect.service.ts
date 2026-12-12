@@ -9,6 +9,7 @@ import { cutOffForMove, recordPackageMove, takeFromPackage } from '../package.se
 import { cleanEWayNo, eWayFor } from './eway'
 import { firstChallanOf, unitStoreFor } from './sendOut'
 import { kindOf, namedReasons } from './lossReasons'
+import { assertOurStore } from './ourStore'
 
 /**
  * Inspection of what came back, and rework (docs/15 Phase 3, R27–R33).
@@ -335,11 +336,7 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
         throw new AppError(`${line.item.name}: "${c.check}" failed — say on how many pieces, and why.`, 400, 'CHECK_FAILURE_REASON')
       }
     }
-    if (l.passedWarehouseId && l.passedQty > 0) {
-      const w = await tx.warehouse.findUnique({ where: { id: l.passedWarehouseId }, select: { isActive: true, kind: true, name: true } })
-      if (!w?.isActive) throw new AppError('That store is not in use.', 400, 'BAD_WAREHOUSE')
-      if (w.kind === 'JOB_WORK') throw new AppError(`${w.name} is a job worker's store. Passed goods come into one of ours.`, 400, 'BAD_WAREHOUSE')
-    }
+    if (l.passedWarehouseId && l.passedQty > 0) await assertOurStore(tx, l.passedWarehouseId, 'Passed goods')
   }
 
   const when = data.inspectionDate ?? new Date()

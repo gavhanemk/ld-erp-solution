@@ -1057,6 +1057,19 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   check("E5: a receipt from Unit B cannot settle Unit A's order", other.status === 400 && other.body?.code === 'WRONG_JOB_WORKER', [other.status, other.body?.code])
   const wrongItem = await receive([{ orderLineId: ol1, cameBackItemId: cloth, receivedQty: 10, warehouseId: store }])
   check('E4: another item or size back on a same-item line is refused', wrongItem.status === 400 && wrongItem.body?.code === 'ITEM_DIFFERS', [wrongItem.status, wrongItem.body?.code])
+  // Each line's store is checked on the server (code review): in use, ours, not a job worker's, not transit.
+  const intoUnit = await receive([{ orderLineId: ol1, receivedQty: 10, warehouseId: A.store.id }])
+  check("goods back cannot come into a job worker's store", intoUnit.status === 400 && intoUnit.body?.code === 'BAD_WAREHOUSE', [intoUnit.status, intoUnit.body?.code])
+  const transitStore = await prisma.warehouse.findFirst({ where: { kind: 'TRANSIT', isActive: true }, select: { id: true, name: true } })
+  if (transitStore) {
+    const intoTransit = await receive([{ orderLineId: ol1, receivedQty: 10, warehouseId: transitStore.id }])
+    check(`…nor into a transit store (${transitStore.name})`, intoTransit.status === 400 && intoTransit.body?.code === 'BAD_WAREHOUSE', [intoTransit.status, intoTransit.body?.code])
+  } else console.log('SKIP  no transit store on the demo (not counted)')
+  const unusedStore = await prisma.warehouse.findFirst({ where: { isActive: false, kind: { notIn: ['JOB_WORK', 'TRANSIT'] }, jobWorkerId: null }, select: { id: true, name: true } })
+  if (unusedStore) {
+    const intoUnused = await receive([{ orderLineId: ol1, receivedQty: 10, warehouseId: unusedStore.id }])
+    check(`…nor into a store no longer in use (${unusedStore.name})`, intoUnused.status === 400 && intoUnused.body?.code === 'BAD_WAREHOUSE', [intoUnused.status, intoUnused.body?.code])
+  } else console.log('SKIP  no store switched off on the demo (not counted)')
   const tooMuch = await receive([{ orderLineId: ol1, receivedQty: 595, processLossQty: 10, warehouseId: store }])
   check('settling more than is out (605 of 600) is refused', tooMuch.status === 400 && tooMuch.body?.code === 'OVER_RETURN', [tooMuch.status, tooMuch.body?.code])
   const twiceId = rid()
@@ -1153,6 +1166,12 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   check('a reason for fabric only cannot be picked for pieces', wrongKind.status === 400 && wrongKind.body?.code === 'REASON_KIND', [wrongKind.status, wrongKind.body?.code])
   const offReason = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 588, damagedQty: 2, damagedReasonId: switchedOff.id, checks: checksOk }])
   check('a reason switched off in the master cannot be picked', offReason.status === 400 && offReason.body?.code === 'REASON_OFF', [offReason.status, offReason.body?.code])
+  const passedIntoUnit = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 590, passedWarehouseId: A.store.id, checks: checksOk }])
+  check("passed goods cannot go into a job worker's store either", passedIntoUnit.status === 400 && passedIntoUnit.body?.code === 'BAD_WAREHOUSE', [passedIntoUnit.status, passedIntoUnit.body?.code])
+  if (transitStore) {
+    const passedIntoTransit = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 590, passedWarehouseId: transitStore.id, checks: checksOk }])
+    check('…nor into a transit store', passedIntoTransit.status === 400 && passedIntoTransit.body?.code === 'BAD_WAREHOUSE', [passedIntoTransit.status, passedIntoTransit.body?.code])
+  }
   const offered = (await call('GET', `${RCV}/loss-reasons?kind=PIECES`)).body?.data ?? []
   check(
     'the picker offers active reasons for pieces (and both), never fabric-only or switched-off ones',
@@ -1359,7 +1378,7 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   check("the customer's 4 come back as the customer's stock", theirsRow?.ownership === 'CUSTOMER_OWNED' && theirsRow?.ownerCustomerId === own.customer.id, [theirsBack.status, theirsBack.body?.message, theirsRow])
 
   // ── Excess loss: above the order's allowed loss % (the process's own), in what went out ──
-  console.log('\nExcess loss: above the allowed process loss, for Phase 4; within it, ITC-04 loss')
+  console.log('\nExcess loss: above the allowed process loss, for Phase 4; ITC-04 keeps it in losses')
   const o8 = await order({ operationId: wash.id, lossNormPct: 1, lines: [{ inputItemId: washPanel, plannedQty: 100 }] })
   const c8 = await send(o8.id, washPanel, 100)
   const r8 = await receive([{ orderLineId: o8.lines[0].id, receivedQty: 95, processLossQty: 5, warehouseId: store }])

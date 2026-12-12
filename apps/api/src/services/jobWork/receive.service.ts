@@ -8,6 +8,7 @@ import { lockChallans } from './locks'
 import { placesOfItems } from '../unitQuantity.service'
 import { lossAgainstNorm, settleFigures, splitByWeight, spreadOverChallans } from './figures'
 import { kindOf, namedReasons } from './lossReasons'
+import { assertOurStore } from './ourStore'
 
 /**
  * Receive back, by job worker (docs/15 Phase 3, R20–R26).
@@ -146,6 +147,9 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
   const worker = await tx.supplier.findUnique({ where: { id: data.jobWorkerId }, select: { id: true, name: true } })
   if (!worker) throw new AppError('That job worker does not exist', 404, 'NOT_FOUND')
   const overPct = await getNumericPreference('jobWorkOverReceiptPct', 2)
+
+  // Each line's store: in use, ours, not a job worker's, not transit — as inspection's passed store.
+  for (const id of [...new Set(data.lines.map((l) => l.warehouseId))]) await assertOurStore(tx, id, 'Goods back from job work')
 
   // Each line's order line, and the challan lines it is out on.
   const read = []
