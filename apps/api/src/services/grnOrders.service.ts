@@ -37,7 +37,13 @@ const gstTypeOf = (po: { igst: Prisma.Decimal | number; cgst: Prisma.Decimal | n
  */
 export async function loadReceiptOrders(
   tx: Prisma.TransactionClient,
-  args: { poId?: string | null; poIds?: string[] | null; lines: Array<{ poLineId: string; receivedQty: number }> },
+  args: {
+    poId?: string | null
+    poIds?: string[] | null
+    lines: Array<{ poLineId: string; receivedQty: number }>
+    /** Correcting a receipt already booked: its POs are fixed, and only a deleted or cancelled one stops it. */
+    correcting?: boolean
+  },
 ): Promise<{ orders: ReceiptOrder[]; poLines: Map<string, ReceiptPoLine>; supplierId: string; singlePoId: string | null }> {
   const ids = [...new Set(args.poIds?.length ? args.poIds : args.poId ? [args.poId] : [])]
   if (!ids.length) throw new AppError('Pick the purchase order these goods came against', 400, 'NO_PO')
@@ -51,10 +57,11 @@ export async function loadReceiptOrders(
 
   const orders = (await tx.purchaseOrder.findMany({ where: { id: { in: ids } }, include: orderInclude })).sort(byNumber)
   if (orders.length !== ids.length || orders.some((o) => o.deletedAt)) {
+    if (args.correcting) throw new AppError('The purchase order this receipt is against no longer exists', 404, 'NOT_FOUND')
     throw new AppError(ids.length > 1 ? 'One of those purchase orders does not exist' : 'That purchase order does not exist', 404, 'NOT_FOUND')
   }
 
-  for (const po of orders) {
+  for (const po of args.correcting ? [] : orders) {
     if (po.isService) {
       throw new AppError(`${po.poNumber} is a service order. A service is not received at the gate — bill it from Expenses.`, 400, 'PO_IS_SERVICE')
     }
@@ -71,6 +78,11 @@ export async function loadReceiptOrders(
         'PO_DONE',
       )
     }
+  }
+
+  const gone = args.correcting ? orders.find((o) => o.status === 'CANCELLED') : undefined
+  if (gone) {
+    throw new AppError(`${gone.poNumber} was cancelled — this receipt can no longer be corrected against it.`, 400, 'PO_CANCELLED')
   }
 
   if (new Set(orders.map((o) => o.supplierId)).size > 1) {
@@ -99,6 +111,16 @@ export async function loadReceiptOrders(
   }
 
   return { orders, poLines, supplierId: orders[0].supplierId, singlePoId: orders.length === 1 ? orders[0].id : null }
+}
+
+/** The POs a booked receipt is against: its own PO, and the PO of every line (a Book GRN receipt has several). */
+export async function receiptOrderIds(
+  tx: Prisma.TransactionClient,
+  grn: { poId: string | null; lines: Array<{ poLineId: string | null }> },
+): Promise<string[]> {
+  const lineIds = [...new Set(grn.lines.map((l) => l.poLineId).filter((id): id is string => !!id))]
+  const rows = lineIds.length ? await tx.purchaseOrderLine.findMany({ where: { id: { in: lineIds } }, select: { poId: true } }) : []
+  return [...new Set([...(grn.poId ? [grn.poId] : []), ...rows.map((r) => r.poId)])]
 }
 
 /** A challan number as compared: capitals and spaces ignored ("ch 1872" = "CH1872"). */

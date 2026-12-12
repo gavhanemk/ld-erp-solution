@@ -316,6 +316,72 @@ async function onceSection() {
   check('three different receipts at once on one PO: all saved, pending exact (79)', par.every(okay) && bNow.rec === 21 && bNow.pend === 79, { s: par.map((r) => r.status), b: bNow, bodies: par.filter((r) => !okay(r)).map((r) => r.body) })
 }
 
+// ── correct: correct, cancel, delete a receipt across its POs (Task 3) ───────
+
+const fixGrn = (id: string, challan: string, lines: Line[], extra: Record<string, unknown> = {}) =>
+  call('PATCH', `/purchase/grn/${id}`, { challanNo: challan, challanDate: today, editReason: 'ZZTEST recount', lines: wire(lines), ...extra })
+
+async function correctSection() {
+  console.log('\n── correct')
+  const A = await makeOrder([100, 50]), B = await makeOrder([40])
+  const made = await bookGrn([A.id, B.id], [{ poLineId: A.lineIds[0], qty: 60 }, { poLineId: A.lineIds[1], qty: 50 }, { poLineId: B.lineIds[0], qty: 40 }])
+  if (!okay(made)) { check('correct: the two-PO receipt saved', false, made.body); return }
+  const id = made.body.data.id as string, challan = made.body.data.challanNo as string
+
+  const ed = (await call('GET', `/purchase/grn/${id}?view=editing`)).body?.data
+  const edOrders = (ed?.orders ?? []) as Array<{ id: string; lines: Array<{ id: string }> }>
+  check('editing view lists both POs and their lines',
+    edOrders.length === 2 && edOrders.some((o) => o.id === A.id && o.lines.length === 2) && edOrders.some((o) => o.id === B.id && o.lines.length === 1),
+    edOrders.map((o) => ({ id: o.id, lines: o.lines?.length })))
+
+  const fix = await fixGrn(id, challan, [{ poLineId: A.lineIds[0], qty: 70 }, { poLineId: A.lineIds[1], qty: 50 }, { poLineId: B.lineIds[0], qty: 30 }])
+  const a = await orderNow(A.id), b = await orderNow(B.id)
+  check('correct quantities on both POs → both POs\' pending exact (A 70/30, B 30/10)',
+    okay(fix) && lineOf(a, A.lineIds[0]).rec === 70 && lineOf(a, A.lineIds[0]).pend === 30 && lineOf(b, B.lineIds[0]).rec === 30 && lineOf(b, B.lineIds[0]).pend === 10 && b.status === 'PARTIALLY_RECEIVED',
+    { fix: okay(fix) ? 'ok' : fix.body, a: a.lines.map((l) => [l.receivedQty, l.pendingQty]), b: [b.status, b.lines.map((l) => [l.receivedQty, l.pendingQty])] })
+  check('a correction keeps its own challan', okay(fix), fix.body)
+
+  const empty = await fixGrn(id, challan, [{ poLineId: A.lineIds[0], qty: 70 }, { poLineId: A.lineIds[1], qty: 50 }, { poLineId: B.lineIds[0], qty: 0 }])
+  check('emptying a PO refused (PO_NOTHING_RECEIVED), naming it', empty.body?.code === 'PO_NOTHING_RECEIVED' && String(empty.body?.message ?? '').includes(B.poNumber), empty)
+  check('…and its pending is untouched (10)', lineOf(await orderNow(B.id), B.lineIds[0]).pend === 10)
+
+  const C = await makeOrder([5])
+  const stray = await fixGrn(id, challan, [{ poLineId: A.lineIds[0], qty: 70 }, { poLineId: A.lineIds[1], qty: 50 }, { poLineId: B.lineIds[0], qty: 30 }, { poLineId: C.lineIds[0], qty: 1 }])
+  check('a line of a PO not on the receipt refused (LINE_NOT_ON_ORDER)', stray.body?.code === 'LINE_NOT_ON_ORDER', stray)
+
+  const D = await makeOrder([5])
+  const elsewhere = await receive(D.id, [{ poLineId: D.lineIds[0], qty: 1 }])
+  const moved = await fixGrn(id, elsewhere.body?.data?.challanNo, [{ poLineId: A.lineIds[0], qty: 70 }, { poLineId: A.lineIds[1], qty: 50 }, { poLineId: B.lineIds[0], qty: 30 }])
+  check('a correction to a challan booked on another GRN refused', moved.body?.code === 'CHALLAN_ALREADY_BOOKED', moved)
+
+  // Lots: a material taken off and put back never gets a number given before.
+  const E = await makeOrder([10, 10]), F = await makeOrder([10])
+  const g2 = await bookGrn([E.id, F.id], [{ poLineId: E.lineIds[0], qty: 10 }, { poLineId: E.lineIds[1], qty: 10 }, { poLineId: F.lineIds[0], qty: 10 }])
+  const c2 = g2.body?.data?.challanNo as string
+  const off = await fixGrn(g2.body.data.id, c2, [{ poLineId: E.lineIds[0], qty: 10 }, { poLineId: F.lineIds[0], qty: 10 }])
+  const back = await fixGrn(g2.body.data.id, c2, [{ poLineId: E.lineIds[0], qty: 10 }, { poLineId: E.lineIds[1], qty: 10 }, { poLineId: F.lineIds[0], qty: 10 }])
+  const l2 = await lotsOf(g2.body.data.id)
+  const e1 = l2.lines.find((l) => l.poLineId === E.lineIds[1])?.batchNumber ?? ''
+  check('a material taken off and put back gets a new number (-03), never -02 again', okay(off) && okay(back) && /-03-\d{2}-\d{2}$/.test(e1), { off: off.status, back: okay(back) ? 'ok' : back.body, e1 })
+
+  const cancel = await call('PATCH', `/purchase/grn/${id}/cancel`, { reason: 'ZZTEST wrong delivery' })
+  const a2 = await orderNow(A.id), b2 = await orderNow(B.id)
+  check('cancel → both POs\' pending restored and back to sent',
+    okay(cancel) && lineOf(a2, A.lineIds[0]).rec === 0 && lineOf(b2, B.lineIds[0]).pend === 40 && a2.status === 'SENT' && b2.status === 'SENT',
+    { cancel: okay(cancel) ? 'ok' : cancel.body, a: a2.status, b: b2.status })
+
+  const reopen = await call('PATCH', `/purchase/orders/${B.id}/reopen`, { reason: 'ZZTEST' })
+  check('PO reopen refused while a multi-PO receipt (even cancelled) holds its line', reopen.status >= 400 && /goods receipt/.test(String(reopen.body?.message ?? '')), reopen)
+
+  const G = await makeOrder([10]), H = await makeOrder([10])
+  const g3 = await bookGrn([G.id, H.id], [{ poLineId: G.lineIds[0], qty: 4 }, { poLineId: H.lineIds[0], qty: 6 }])
+  const del = await call('DELETE', `/purchase/grn/${g3.body?.data?.id}`, { reason: 'ZZTEST' })
+  const g = await orderNow(G.id), h = await orderNow(H.id)
+  check('delete (never billed) → both POs synced back to sent',
+    okay(del) && lineOf(g, G.lineIds[0]).rec === 0 && lineOf(h, H.lineIds[0]).rec === 0 && g.status === 'SENT' && h.status === 'SENT',
+    { del: okay(del) ? 'ok' : del.body, g: g.status, h: h.status })
+}
+
 async function main() {
   const db = process.env.DATABASE_URL ?? ''
   if (!/localhost:5433\/lderp_register\b/.test(db)) { console.error('Refusing to run: DATABASE_URL is not the private test copy lderp_register.'); process.exitCode = 2; return }
@@ -329,6 +395,7 @@ async function main() {
   if (runs('lots')) await lotsSection()
   if (runs('challan')) await challanSection()
   if (runs('once')) await onceSection()
+  if (runs('correct')) await correctSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1

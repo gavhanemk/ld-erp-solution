@@ -70,8 +70,8 @@ import { assertPoolsHold, lockRequests, requestsOfGrnLines } from '../services/s
 import { samplingEnabled } from '../lib/pilot'
 import { lockRow } from '../lib/lockRow'
 import { createOnce, requestIdOf } from '../lib/onceFor'
-import { GRN_ORDER_SELECT, ordersOfReceipt, poNumbersText } from '../lib/grnOrders'
-import { assertChallanFree, findChallanBooking, loadReceiptOrders, syncReceiptOrders } from '../services/grnOrders.service'
+import { GRN_ORDER_SELECT, ordersOfReceipt, poNumbersText, receiptOnOrder } from '../lib/grnOrders'
+import { assertChallanFree, findChallanBooking, loadReceiptOrders, receiptOrderIds, syncReceiptOrders } from '../services/grnOrders.service'
 import { lotsForReceipt } from '../services/grnLots.service'
 import { rateFor, sectionTermsOn, tdsOn } from '../services/tds.service'
 import { withHsnRates } from '../lib/hsn'
@@ -2332,11 +2332,13 @@ router.patch(
   '/orders/:id/reopen',
   requirePermission(MODULE, 'edit'),
   async (req: AuthRequest, res) => {
-    const order = await prisma.purchaseOrder.findUnique({
+    const found = await prisma.purchaseOrder.findUnique({
       where: { id: req.params.id },
       include: { _count: { select: { grns: true, invoices: true } } },
     })
-    if (!order || order.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
+    if (!found || found.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
+    // Its receipts include Book GRN receipts it is on through their lines (owner, 11 Dec 2026).
+    const order = { ...found, _count: { ...found._count, grns: await prisma.gRN.count({ where: receiptOnOrder(found.id) }) } }
 
     if (order.status === 'DRAFT') {
       throw new AppError(
@@ -3942,13 +3944,15 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
     if (!grn) throw new AppError('That goods receipt does not exist', 404, 'NOT_FOUND')
     const lockedRolls = await usedRolls(prisma as unknown as Prisma.TransactionClient, grn.lines.flatMap((l) => l.rolls.map((r) => r.id)))
 
-    const po = await prisma.purchaseOrder.findUnique({
-      where: { id: grn.poId },
-      include: poReceivingInclude,
-    })
+    // Every PO the receipt is against — one, or several booked with Book GRN (owner, 11 Dec 2026).
+    const orderIds = await receiptOrderIds(prisma as unknown as Prisma.TransactionClient, grn)
+    const orders = (await prisma.purchaseOrder.findMany({ where: { id: { in: orderIds } }, include: poReceivingInclude })).sort((a, b) =>
+      a.poNumber.localeCompare(b.poNumber, 'en', { numeric: true }),
+    )
+    const po = grn.poId ? (orders.find((o) => o.id === grn.poId) ?? null) : null
     const receivedElsewhere = await receivedByPoLine(
       prisma,
-      (po?.lines ?? []).map((l) => l.id)
+      orders.flatMap((o) => o.lines.map((l) => l.id))
     )
     for (const line of grn.lines) {
       if (!line.poLineId) continue
@@ -3964,6 +3968,7 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
         // A roll already used in the store is shown locked in the grid, with why.
         lines: grn.lines.map((l) => ({ ...l, rolls: l.rolls.map((r) => ({ ...r, locked: lockedRolls.get(r.id) ?? null })) })),
         po: po && (await withPackDefaults(po)),
+        orders: await Promise.all(orders.map((o) => withPackDefaults(o))),
         otherReceived: Object.fromEntries(receivedElsewhere),
       },
     })
@@ -4271,29 +4276,17 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
      * comes off before the receipt changes under it.
      */
     await refuseIfInspected(tx, before, 'corrected')
-    const po = await tx.purchaseOrder.findUnique({
-      where: { id: before.poId },
-      include: {
-        lines: { include: { item: { select: { name: true, ...ITEM_SHADE } } } },
-        deliveryWarehouse: { select: { id: true, name: true, address: true } },
-      },
+    // The receipt's POs are fixed by the receipt — one, or several booked with Book GRN
+    // (owner, 11 Dec 2026). Locked and checked as at saving; a deleted or cancelled PO stops it,
+    // and a PO left with nothing received is refused, as when booking.
+    const { orders, poLines, singlePoId } = await loadReceiptOrders(tx, {
+      poIds: await receiptOrderIds(tx, before),
+      lines: data.lines,
+      correcting: true,
     })
-    if (!po || po.deletedAt) {
-      throw new AppError(
-        'The purchase order this receipt is against no longer exists',
-        404,
-        'NOT_FOUND'
-      )
-    }
-    if (po.status === 'CANCELLED') {
-      throw new AppError(
-        `${po.poNumber} was cancelled — this receipt can no longer be corrected against it.`,
-        400,
-        'PO_CANCELLED'
-      )
-    }
-
-    const poLines = new Map(po.lines.map((l) => [l.id, l]))
+    const first = orders[0]
+    // A correction keeps its own challan, never takes another receipt's (one challan = one GRN).
+    await assertChallanFree(tx, { supplierId: before.supplierId, challanNo: data.challanNo, exceptGrnId: before.id })
 
     // What this receipt booked on each order line before the correction, so a
     // correction that adds nothing to a closed line is not taken as more goods.
@@ -4303,7 +4296,7 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       ownReceived.set(line.poLineId, round3((ownReceived.get(line.poLineId) ?? 0) + Number(line.receivedQty)))
     }
 
-    const packRule = await packDefaults(po.lines.map((l) => l.itemId))
+    const packRule = await packDefaults([...poLines.values()].map((l) => l.itemId))
     const { prepared } = prepareGrnLines(
       poLines,
       data.lines,
@@ -4358,11 +4351,13 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
     await assertGrnSampleStores(tx, prepared)
 
     const supplierAddress = data.supplierAddressId
-      ? await supplierBillingAddress(tx, po.supplierId, data.supplierAddressId)
-      : (po.supplierAddress ?? null)
+      ? await supplierBillingAddress(tx, before.supplierId, data.supplierAddressId)
+      : singlePoId
+        ? (first.supplierAddress ?? null)
+        : (before.supplierAddress ?? null)
     const shippingAddress = data.shippingWarehouseId
       ? await shippingAddressFor(tx, data.shippingWarehouseId)
-      : (po.deliveryWarehouse?.address ?? null)
+      : (first.deliveryWarehouse?.address ?? null)
 
     /*
      * Diffed rather than replaced outright.
@@ -4398,23 +4393,29 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 
     /*
      * Lots are never changed (lib/lotNumber). A material the receipt already
-     * has keeps its lot, on every row of it; one new to the receipt gets the
-     * next number under the receipt's lot. A receipt from before lots were
-     * numbered gets its own lot only when a new material needs one under it.
+     * has on a PO keeps its lot, on every row of it; one new to it gets the next
+     * number under that PO's lot on the receipt (services/grnLots) — never a
+     * number given before, even to a line since taken off. A receipt from before
+     * lots were numbered gets its own lot only when a new material needs one.
      * Whatever was sent is ignored.
      */
+    const poLotsBefore = await tx.grnPoLot.findMany({ where: { grnId: before.id }, select: { poId: true, lotNo: true, lotSeq: true } })
     const keptLots = new Map<string, string>()
     for (const l of before.lines) {
-      if (l.batchNumber && Number(l.acceptedQty) > 0 && !keptLots.has(l.itemId)) keptLots.set(l.itemId, l.batchNumber)
+      const linePo = l.poLineId ? poLines.get(l.poLineId)?.poId : undefined
+      if (linePo && l.batchNumber && Number(l.acceptedQty) > 0 && !keptLots.has(`${linePo}|${l.itemId}`)) keptLots.set(`${linePo}|${l.itemId}`, l.batchNumber)
     }
-    const lotRows = prepared.map((p) => ({ itemId: p.poLine.itemId, accepted: p.accepted }))
-    const receiptLot =
-      before.lotNo ??
-      (lotRows.some((r) => r.accepted > 0 && !keptLots.has(r.itemId))
-        ? await nextReceiptLot(tx, { poNumber: po.poNumber, grnNumber: before.grnNumber, date: before.grnDate })
-        : null)
-    const { lots, lastSeq: lotSeq } = materialLots(lotRows, receiptLot, before.lotSeq, keptLots)
+    const poNumberOf = new Map(orders.map((o) => [o.id, o.poNumber]))
+    const { lots, poLots } = await lotsForReceipt(tx, {
+      grn: { grnNumber: before.grnNumber, grnDate: before.grnDate },
+      rows: prepared.map((p) => {
+        const linePo = poLines.get(p.poLine.id)!.poId
+        return { itemId: p.poLine.itemId, poId: linePo, poNumber: poNumberOf.get(linePo)!, accepted: p.accepted }
+      }),
+      existing: { poLots: poLotsBefore, kept: keptLots },
+    })
     prepared.forEach((p, i) => (p.batchNumber = lots[i]))
+    const ownLot = singlePoId ? poLots.find((l) => l.poId === singlePoId) : undefined
 
     /*
      * What a live claim will not allow, line by line.
@@ -4541,14 +4542,24 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 
     // A vehicle number corrected to another vehicle: that one is kept for the supplier too.
     if (data.vehicleNo && vehicleKeyOf(data.vehicleNo) !== vehicleKeyOf(before.vehicleNo ?? '')) {
-      await rememberVehicle(tx, po.supplierId, data.vehicleNo, req.user?.id ?? null)
+      await rememberVehicle(tx, before.supplierId, data.vehicleNo, req.user?.id ?? null)
+    }
+
+    // Each PO's lot on the receipt, with the last material number it has given.
+    for (const l of poLots) {
+      await tx.grnPoLot.upsert({
+        where: { grnId_poId: { grnId: before.id, poId: l.poId } },
+        update: { lotSeq: l.lotSeq },
+        create: { grnId: before.id, poId: l.poId, lotNo: l.lotNo, lotSeq: l.lotSeq },
+      })
     }
 
     await tx.gRN.update({
       where: { id: before.id },
       data: {
-        lotNo: receiptLot,
-        lotSeq,
+        // A single-PO receipt keeps its one lot on the receipt too, as it always has.
+        lotNo: ownLot?.lotNo ?? before.lotNo,
+        lotSeq: ownLot?.lotSeq ?? before.lotSeq,
         grnDate: when,
         vehicleNo: data.vehicleNo ?? null,
         supplierAddress,
@@ -4636,12 +4647,12 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
         referenceType: 'GRN',
         referenceId: before.id,
         transactionDate: when,
-        notes: `${before.grnNumber} against ${po.poNumber} (corrected)`,
+        notes: `${before.grnNumber} against ${poNumbersText(orders)} (corrected)`,
         earlierDate: 'move-up',
       })
     }
 
-    await syncOrderFromReceipts(tx, po.id)
+    await syncReceiptOrders(tx, orders.map((o) => o.id))
     // No line keeps stickers for more than it now brought in, and a line
     // packed differently has its stickers made again from its packages.
     await trimGrnStickers(tx, before, req.user?.id ?? null)
@@ -4699,6 +4710,8 @@ router.delete('/grn/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
     await lockRow(tx, 'grn', req.params.id)
     const grn = await tx.gRN.findUnique({ where: { id: req.params.id }, include: { lines: true } })
     if (!grn) throw new AppError('That goods receipt does not exist', 404, 'NOT_FOUND')
+    // Its POs, found before its lines go (a Book GRN receipt has several).
+    const orderIds = await receiptOrderIds(tx, grn)
     // Found before its lines go: a sample that issued them keeps them (samplePool).
     const sampleRequests = await requestsOfGrnLines(tx, grn.lines.map((l) => l.id))
     await lockRequests(tx, sampleRequests)
@@ -4763,7 +4776,7 @@ router.delete('/grn/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
       throw err
     }
 
-    await syncOrderFromReceipts(tx, grn.poId)
+    await syncReceiptOrders(tx, orderIds)
     await assertPoolsHold(tx, sampleRequests, `Deleting ${grn.grnNumber}`)
 
     return grn
@@ -4996,7 +5009,7 @@ router.patch(
 
       // Lines it closed with "Close the rest" are waited for again.
       reopened = await reopenLinesClosedBy(tx, { grnId: before.id })
-      await syncOrderFromReceipts(tx, before.poId)
+      await syncReceiptOrders(tx, await receiptOrderIds(tx, before))
       await assertPoolsHold(tx, sampleRequests, `Cancelling ${before.grnNumber}`)
 
       return cancelled
