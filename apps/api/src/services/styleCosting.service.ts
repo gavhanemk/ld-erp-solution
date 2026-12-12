@@ -1,7 +1,10 @@
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { bomColourless, bomColoursOf, bomCovers } from '../lib/bomColours'
-import { jobWorkBilledByMo, materialIssuedByMo } from '../lib/moCost'
+import { jobWorkBilledByMo, materialIssuedByMo, materialIssuedByMoItem } from '../lib/moCost'
+import { qtyPlaces } from '@ld-erp/shared'
+import { ITEM_SHADE } from '../lib/fabric'
+import { materialPlan } from './manufacturing.service'
 
 /**
  * Production → Style Costing (12 Dec 2026, the owner): one style's costing in
@@ -11,6 +14,7 @@ import { jobWorkBilledByMo, materialIssuedByMo } from '../lib/moCost'
 
 const num = (v: unknown) => (v == null ? null : Number(v))
 const round2 = (n: number) => Math.round(n * 100) / 100
+const round3 = (n: number) => Math.round(n * 1000) / 1000
 
 /** The styles that can be costed: in production, with at least one BOM; matched by code or name. */
 export async function costingStyles(q: string) {
@@ -128,7 +132,7 @@ export async function styleCosting(styleId: string, colour?: string | null) {
   })
 
   return {
-    ...(await styleOrders(styleId, wanted)),
+    ...(await styleOrders(styleId, style.code, wanted)),
     style: {
       id: style.id,
       code: style.code,
@@ -150,7 +154,7 @@ export async function styleCosting(styleId: string, colour?: string | null) {
  * by customer. Made is what came into finished goods against the MO, less
  * cancelled receipts. Read as it is; nothing stored.
  */
-async function styleOrders(styleId: string, colour: string | null) {
+async function styleOrders(styleId: string, styleCode: string, colour: string | null) {
   const ck = (c: string | null | undefined) => (c ?? '').trim().toLowerCase()
   const lines = await prisma.mOLine.findMany({
     where: { styleId },
@@ -278,5 +282,95 @@ async function styleOrders(styleId: string, colour: string | null) {
     c.estimate = round2(c.estimate + o.estimate)
     byCustomer.set(key, c)
   }
-  return { orders, customers: [...byCustomer.values()].sort((a, b) => b.planned - a.planned) }
+  return {
+    orders,
+    customers: [...byCustomer.values()].sort((a, b) => b.planned - a.planned),
+    materials: await styleMaterials(styleCode, [...byMo.values()]),
+  }
+}
+
+/**
+ * Step 4: each MO's material, item by item. Planned is the MO's material plan
+ * — the one its requisitions are raised from: the BOM by size, after any size
+ * jumps — and issued is what the store handed over less what came back from
+ * the floor, with its value at stock cost (lib/moCost, as Estimated vs actual
+ * counts it). An MO that makes other styles or colours too is shared by
+ * pieces planned, as its cost is.
+ */
+async function styleMaterials(styleCode: string, mos: Array<{ id: string; share: number }>) {
+  const ids = mos.map((m) => m.id)
+  if (!ids.length) return []
+  const issued = await materialIssuedByMoItem(prisma as never, ids)
+  // A few orders at a time: each plan reads the BOMs, requisitions and stock.
+  const plans: Array<Awaited<ReturnType<typeof materialPlan>>> = []
+  for (let i = 0; i < ids.length; i += 5) plans.push(...(await Promise.all(ids.slice(i, i + 5).map((id) => materialPlan(prisma, id)))))
+
+  type Item = { id: string; code: string; name: string; designNo: string | null; color: string | null; uom: string | null; places: number; category: string }
+  type Mat = { moId: string; item: Item; ownership: string; planned: number; extra: number; issued: number; value: number; mine: boolean }
+  const out = new Map<string, Mat>()
+  for (const [i, plan] of plans.entries()) {
+    for (const r of plan.rows) {
+      const k = `${ids[i]}|${r.item.id}|${r.ownership}`
+      const m = out.get(k) ?? { moId: ids[i], item: r.item, ownership: r.ownership, planned: 0, extra: 0, issued: 0, value: 0, mine: false }
+      m.planned += r.required
+      m.extra += r.extra
+      // This style's material, or extra approved for the MO; a material only another style on it uses is left out.
+      if (r.styles.includes(styleCode) || r.extraOnly) m.mine = true
+      out.set(k, m)
+    }
+  }
+  // What was issued that the plan never called for: its item as it is now.
+  const unplanned = issued.filter((x) => !out.has(`${x.moId}|${x.itemId}|${x.ownership}`))
+  const items = unplanned.length
+    ? await prisma.item.findMany({
+        where: { id: { in: [...new Set(unplanned.map((x) => x.itemId))] } },
+        select: { id: true, code: true, name: true, ...ITEM_SHADE, decimalPlaces: true, uom: { select: { symbol: true, decimalPlaces: true } }, category: { select: { name: true, parent: { select: { name: true } } } } },
+      })
+    : []
+  for (const x of issued) {
+    const k = `${x.moId}|${x.itemId}|${x.ownership}`
+    let m = out.get(k)
+    if (!m) {
+      const it = items.find((i) => i.id === x.itemId)
+      if (!it) continue
+      m = {
+        moId: x.moId,
+        item: {
+          id: it.id,
+          code: it.code,
+          name: it.name,
+          designNo: it.designNo,
+          color: it.color,
+          uom: it.uom?.symbol ?? null,
+          places: qtyPlaces(it),
+          category: [it.category?.parent?.name, it.category?.name].filter(Boolean).join(' › '),
+        },
+        ownership: x.ownership,
+        planned: 0,
+        extra: 0,
+        issued: 0,
+        value: 0,
+        mine: true,
+      }
+      out.set(k, m)
+    }
+    m.issued += Number(x.qty)
+    m.value += Number(x.value)
+  }
+
+  const shareOf = new Map(mos.map((m) => [m.id, m.share]))
+  return [...out.values()]
+    .filter((m) => m.mine && (m.planned > 0 || m.extra > 0 || Math.abs(m.issued) > 0.0005))
+    .map((m) => {
+      const share = shareOf.get(m.moId) ?? 1
+      return {
+        moId: m.moId,
+        item: m.item,
+        ownership: m.ownership,
+        planned: round3(m.planned * share),
+        extra: round3(m.extra * share),
+        issued: round3(m.issued * share),
+        value: round2(m.value * share),
+      }
+    })
 }

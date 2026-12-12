@@ -37,3 +37,21 @@ export async function jobWorkBilledByMo(tx: Db, moIds: string[]): Promise<Array<
     WHERE o."moId" IN (${Prisma.join(moIds)}) AND pi.status::text <> 'CANCELLED'
     GROUP BY o."moId"`
 }
+
+/**
+ * The same material issued less floor returns, item by item for each order
+ * and whose it is (ours, or a customer's on job work): quantity, and value at
+ * the cost it left the store at.
+ */
+export async function materialIssuedByMoItem(
+  tx: Db,
+  moIds: string[],
+): Promise<Array<{ moId: string; itemId: string; ownership: string; qty: number; value: number }>> {
+  if (!moIds.length) return []
+  return tx.$queryRaw<Array<{ moId: string; itemId: string; ownership: string; qty: number; value: number }>>`
+    SELECT mr."moId", s."itemId", s.ownership::text AS ownership, SUM(s."outQty" - s."inQty")::float8 AS qty, SUM((s."outQty" - s."inQty") * COALESCE(s."unitRate", 0))::float8 AS value
+    FROM ld_erp.stock_ledger s
+    JOIN ld_erp.material_requisitions mr ON mr.id = s."referenceId"
+    WHERE s."referenceType" IN ('MATERIAL_REQUISITION', 'MR_RETURN', 'MR_RETURN_CANCELLED') AND mr."moId" IN (${Prisma.join(moIds)})
+    GROUP BY mr."moId", s."itemId", s.ownership`
+}

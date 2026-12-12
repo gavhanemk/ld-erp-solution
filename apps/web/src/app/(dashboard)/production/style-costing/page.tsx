@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, ArrowDownRight, ArrowUpRight, Calculator, Factory, History, Layers, RefreshCw, Scale, Search, Shirt, Tag, Users } from 'lucide-react'
+import { AlertCircle, ArrowDownRight, ArrowUpRight, Boxes, Calculator, Factory, History, Layers, RefreshCw, Scale, Search, Shirt, Tag, Users } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -75,11 +75,26 @@ interface OrderRow {
   actual: number
 }
 
+/** One material on one MO: planned from its material plan, and issued less returns (this style's share). */
+interface MaterialRow {
+  moId: string
+  item: { id: string; code: string; name: string; designNo: string | null; color: string | null; uom: string | null; places: number; category: string }
+  /** OWNED, or CUSTOMER_OWNED: a job-work customer's material, at no value to us. */
+  ownership: string
+  planned: number
+  /** Extra approved for the MO on top of the BOM: it is in what was issued, not in what was planned. */
+  extra: number
+  issued: number
+  /** What was issued less returns, at the cost it left the store at (₹). */
+  value: number
+}
+
 interface Costing {
   style: { id: string; code: string; name: string; garment: string | null; brand: string | null; sizeRun: string | null; colours: string[] }
   colours: ColourCosting[]
   versions: VersionRow[]
   orders: OrderRow[]
+  materials: MaterialRow[]
 }
 
 const STATUS: Record<VersionRow['status'], { label: string; cls: string }> = {
@@ -102,6 +117,8 @@ const MO_STATUS: Record<string, string> = {
 const pcs = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 2 })
 const money = (n: number | null | undefined) => (n == null ? '—' : n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))
 const pct = (n: number | null | undefined) => (n == null ? '—' : `${n.toLocaleString('en-IN', { maximumFractionDigits: 1 })}%`)
+/** A material's quantity, to as many places as its unit carries. */
+const qty = (n: number, places: number) => n.toLocaleString('en-IN', { maximumFractionDigits: Math.max(0, places) })
 
 /**
  * Production → Style Costing (12 Dec 2026, the owner): one style's costing in
@@ -120,6 +137,8 @@ export default function StyleCostingPage() {
   const [customerKey, setCustomerKey] = useState('')
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
+  // Material use: 'done' (completed MOs), 'all' (so far), or one MO's id; empty: completed when there are any.
+  const [matScope, setMatScope] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -220,6 +239,36 @@ export default function StyleCostingPage() {
   const done = orders.filter((o) => !OPEN.has(o.status))
   const doneTotals = done.reduce((t, o) => ({ estimate: t.estimate + o.estimate, actual: t.actual + o.actual }), { estimate: 0, actual: 0 })
   const filtered = Boolean(moQuery.trim() || customerKey || from || to)
+
+  // Material use and wastage: the MOs above (as filtered), completed ones by default, summed item by item.
+  const scope = matScope === 'all' || (matScope === 'done' && done.length) || orders.some((o) => o.id === matScope) ? matScope : done.length ? 'done' : 'all'
+  const scopeMos = scope === 'all' ? orders : scope === 'done' ? done : orders.filter((o) => o.id === scope)
+  // An MO still in production has not drawn all its material: short of plan is not a saving yet.
+  const soFar = scopeMos.some((o) => OPEN.has(o.status))
+  const inScope = new Set(scopeMos.map((o) => o.id))
+  const matSum = new Map<string, Omit<MaterialRow, 'moId'> & { key: string }>()
+  for (const m of data?.materials ?? []) {
+    if (!inScope.has(m.moId)) continue
+    const key = `${m.item.id}|${m.ownership}`
+    const a = matSum.get(key) ?? { key, item: m.item, ownership: m.ownership, planned: 0, extra: 0, issued: 0, value: 0 }
+    a.planned += m.planned
+    a.extra += m.extra
+    a.issued += m.issued
+    a.value += m.value
+    matSum.set(key, a)
+  }
+  const matRows = [...matSum.values()]
+    .map((a) => {
+      const diff = Math.abs(a.issued - a.planned) < 0.0005 ? 0 : a.issued - a.planned
+      // The difference valued at the rate it was issued at; nothing issued, no rate.
+      const rate = a.issued > 0.0005 ? a.value / a.issued : null
+      return { ...a, diff, diffPct: a.planned > 0 ? (diff / a.planned) * 100 : null, diffValue: rate == null ? null : diff * rate }
+    })
+    .sort((x, y) => (y.diffValue ?? 0) - (x.diffValue ?? 0) || x.item.code.localeCompare(y.item.code))
+  const matTotals = matRows.reduce(
+    (t, r) => ({ value: t.value + r.value, over: t.over + Math.max(0, r.diffValue ?? 0), net: t.net + (r.diffValue ?? 0) }),
+    { value: 0, over: 0, net: 0 },
+  )
   const costed = useMemo(() => (data?.colours ?? []).filter((c) => c.bom), [data])
   const range = (pick: (c: ColourCosting) => number | null | undefined) => {
     const vals = costed.map(pick).filter((v): v is number => v != null)
@@ -603,6 +652,135 @@ export default function StyleCostingPage() {
                 Actual = material issued to the MO less what came back from the floor, at stock cost, plus job workers&rsquo; bills (before GST), plus the
                 BOM&rsquo;s labour and overhead (no actual labour is recorded yet). An MO still in production shows its cost so far; the difference is shown once it is completed. An MO that makes other
                 styles too is shared by pieces planned.
+              </p>
+            </div>
+          )}
+
+          {/* Material planned for the MOs against what was issued, item by item: where it went over. */}
+          {orders.length > 0 && (
+            <div className="glass-card overflow-hidden p-0">
+              <div className="border-border flex flex-wrap items-center gap-2 border-b px-4 py-3">
+                <Boxes size={15} className="text-primary" />
+                <h2 className="mr-auto text-sm font-semibold">Material use &amp; wastage</h2>
+                <SmartSelect className="form-input h-9 w-full sm:w-64" value={scope} onChange={(e) => setMatScope(e.target.value)} aria-label="Which MOs">
+                  {done.length > 0 && <option value="done">Completed MOs ({done.length})</option>}
+                  <option value="all">All MOs, so far ({orders.length})</option>
+                  {orders.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.moNumber} · {MO_STATUS[o.status] ?? o.status}
+                    </option>
+                  ))}
+                </SmartSelect>
+              </div>
+              {matRows.length === 0 ? (
+                <p className="text-muted-foreground px-4 py-8 text-center text-sm">No material planned or issued for {scopeMos.length === 1 ? 'this MO' : 'these MOs'} yet.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="data-table table-compact table-totals w-full min-w-[960px]">
+                    <thead>
+                      <tr className="bg-secondary">
+                        <th>Material</th>
+                        <th className="text-right">Planned (BOM)</th>
+                        <th className="text-right">Issued less returns</th>
+                        <th className="text-right">Difference</th>
+                        <th className="text-right">Issued value (₹)</th>
+                        <th className="text-right">Difference (₹)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {matRows.map((r) => {
+                        const unit = r.item.uom ? ` ${r.item.uom}` : ''
+                        const shade = [r.item.designNo, r.item.color].filter(Boolean).join(' · ')
+                        const over = r.diff > 0
+                        return (
+                          <tr key={r.key}>
+                            <td>
+                              <span className="font-mono text-xs">{r.item.code}</span>
+                              {r.ownership === 'CUSTOMER_OWNED' && <span className="badge-neutral ml-1.5">customer&rsquo;s</span>}
+                              <span className="block text-xs">{r.item.name}</span>
+                              {(shade || r.item.category) && <span className="text-muted-foreground block text-[11px]">{[shade, r.item.category].filter(Boolean).join(' · ')}</span>}
+                            </td>
+                            <td className="whitespace-nowrap text-right tabular-nums">
+                              {r.planned > 0 ? `${qty(r.planned, r.item.places)}${unit}` : <span className="text-muted-foreground">not in BOM</span>}
+                            </td>
+                            <td className="whitespace-nowrap text-right tabular-nums">
+                              {qty(r.issued, r.item.places)}
+                              {unit}
+                              {r.extra > 0 && <span className="text-muted-foreground block text-[11px]">incl. up to {qty(r.extra, r.item.places)} extra approved</span>}
+                            </td>
+                            <td className="whitespace-nowrap text-right text-xs tabular-nums">
+                              {r.diff === 0 ? (
+                                <span className="text-muted-foreground">as planned</span>
+                              ) : !over && soFar ? (
+                                <span className="text-muted-foreground" title="The MO is still in production">
+                                  {qty(-r.diff, r.item.places)}
+                                  {unit} not issued yet
+                                </span>
+                              ) : (
+                                <span className={`inline-flex items-center gap-0.5 ${over ? 'text-destructive' : 'text-emerald-500'}`}>
+                                  {over ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
+                                  {over ? '+' : '−'}
+                                  {qty(Math.abs(r.diff), r.item.places)}
+                                  {unit}
+                                  {r.diffPct != null && (
+                                    <span className="text-muted-foreground ml-1">
+                                      ({over ? '+' : '−'}
+                                      {Math.abs(r.diffPct).toFixed(1)}%)
+                                    </span>
+                                  )}
+                                </span>
+                              )}
+                            </td>
+                            <td className="text-right tabular-nums">{r.ownership === 'CUSTOMER_OWNED' && r.value === 0 ? <span className="text-muted-foreground">—</span> : money(r.value)}</td>
+                            <td className="whitespace-nowrap text-right tabular-nums">
+                              {r.diffValue == null || r.diff === 0 || (!over && soFar) ? (
+                                <span className="text-muted-foreground">—</span>
+                              ) : (
+                                <span className={over ? 'text-destructive' : 'text-emerald-500'}>
+                                  {over ? '+' : '−'}
+                                  {money(Math.abs(r.diffValue))}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr className="font-semibold">
+                        <td colSpan={4}>
+                          {matRows.length} material{matRows.length === 1 ? '' : 's'} · {scopeMos.length} MO{scopeMos.length === 1 ? '' : 's'}
+                          {soFar ? ', so far' : ''}
+                        </td>
+                        <td className="text-right tabular-nums">{money(matTotals.value)}</td>
+                        <td className="whitespace-nowrap text-right tabular-nums">
+                          {soFar ? (
+                            <>
+                              <span className={matTotals.over > 0.005 ? 'text-destructive' : 'text-muted-foreground'}>{matTotals.over > 0.005 ? `+${money(matTotals.over)}` : 'none'}</span>
+                              <span className="text-muted-foreground block text-[10px] font-normal">over plan so far</span>
+                            </>
+                          ) : Math.abs(matTotals.net) < 0.005 ? (
+                            <span className="text-muted-foreground">as planned</span>
+                          ) : (
+                            <>
+                              <span className={matTotals.net > 0 ? 'text-destructive' : 'text-emerald-500'}>
+                                {matTotals.net > 0 ? '+' : '−'}
+                                {money(Math.abs(matTotals.net))}
+                              </span>
+                              <span className="text-muted-foreground block text-[10px] font-normal">{matTotals.net > 0 ? 'over plan' : 'under plan'}</span>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              )}
+              <p className="border-border text-muted-foreground border-t px-4 py-2.5 text-[11px]">
+                Planned = the MO&rsquo;s material plan, the one its requisitions are raised from (the BOM by size, after any size changes). Issued = what the
+                store handed over less what came back from the floor; extra approved for an MO is in what was issued, not in the plan. The difference is
+                valued at the rate the material was issued at; a customer&rsquo;s material on job work has no value to us. An MO that makes other styles or
+                colours too is shared by pieces planned.
               </p>
             </div>
           )}
