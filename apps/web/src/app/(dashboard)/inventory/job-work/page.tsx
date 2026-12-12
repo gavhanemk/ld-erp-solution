@@ -201,6 +201,8 @@ const PRESETS = [
 ]
 
 const PAGE = 50
+/** The sideways scrollbar under the Challans list: thicker, on a track, easy to catch (as Goods Receipt). */
+const EASY_SIDEWAYS_BAR = '[&::-webkit-scrollbar]:h-3 [&::-webkit-scrollbar-track]:bg-secondary [&::-webkit-scrollbar-track]:rounded-full'
 
 type View = 'orders' | 'challans' | 'inspect' | 'dashboard'
 
@@ -1211,7 +1213,7 @@ function JobWorkScreen() {
             ) : (
               <div className={`transition-opacity ${loading ? 'opacity-60' : ''}`}>
                 {/* A size container, so "What went" can be exactly as wide as the list on screen (100cqw). */}
-                <ScrollableTable className="[container-type:inline-size]">
+                <ScrollableTable fitScreen={72} className={`[container-type:inline-size] ${EASY_SIDEWAYS_BAR}`}>
                 <table className="data-table table-compact min-w-full">
                   <thead>
                     <tr className="bg-secondary">
@@ -1223,7 +1225,7 @@ function JobWorkScreen() {
                       <th className="whitespace-nowrap">Item Name</th>
                       <th className="leading-tight" style={{ textAlign: 'right', minWidth: 72 }}>Quantity Sent</th>
                       <th className="leading-tight" style={{ textAlign: 'right', minWidth: 84 }}>Quantity Received</th>
-                      <th className="leading-tight" style={{ textAlign: 'right', minWidth: 84 }}>Pending with Vendor</th>
+                      <th className="leading-tight" style={{ textAlign: 'right', minWidth: 108 }}>Pending with Vendor</th>
                       <th className="leading-tight" style={{ minWidth: 96 }}>Expected Return Date</th>
                       <th className="leading-tight" style={{ minWidth: 84 }} title="Section 143: goods sent for job work must come back within a year, or tax falls due">
                         GST Return Deadline
@@ -1399,8 +1401,8 @@ function JobWorkScreen() {
                               )}
                             </td>
                             <td className="whitespace-nowrap text-xs">
-                              {r.expectedBackOn ? formatDate(r.expectedBackOn) : <span className="text-muted-foreground">Not set</span>}
-                              {f.out && (
+                              {r.expectedBackOn ? formatDate(r.expectedBackOn) : <span className="text-muted-foreground">—</span>}
+                              {f.out && (f.due === 'overdue' || f.due === 'soon') && (
                                 <div className={`text-[11px] ${f.due === 'overdue' ? 'font-semibold text-rose-500' : f.due === 'soon' ? 'warn-text font-medium' : 'text-muted-foreground'}`}>
                                   {f.due === 'overdue'
                                     ? `${f.daysLate} ${f.daysLate === 1 ? 'day' : 'days'} late`
@@ -1408,10 +1410,9 @@ function JobWorkScreen() {
                                       ? f.daysLate === 0
                                         ? 'due today'
                                         : `due in ${-f.daysLate} ${f.daysLate === -1 ? 'day' : 'days'}`
-                                      : `out ${f.daysOut} ${f.daysOut === 1 ? 'day' : 'days'}`}
+                                      : null}
                                 </div>
                               )}
-                              {!f.out && r.status !== 'CANCELLED' && r.status !== 'PENDING_APPROVAL' && <div className="text-[11px] text-muted-foreground">Returned in {f.daysOut} {f.daysOut === 1 ? 'day' : 'days'}</div>}
                             </td>
                             <td className="whitespace-nowrap text-xs tabular-nums" title="Section 143: back within a year of first going out, or tax falls due">
                               {f.out ? (
@@ -1540,7 +1541,7 @@ function JobWorkScreen() {
                                               ) : l.status === 'CANCELLED' || l.status === 'PENDING_APPROVAL' ? (
                                                 <span className="text-muted-foreground">—</span>
                                               ) : (
-                                                <span className="badge-success whitespace-nowrap">All back</span>
+                                                <span className="text-muted-foreground">0</span>
                                               )}
                                             </td>
                                             <td className="whitespace-nowrap text-xs">
