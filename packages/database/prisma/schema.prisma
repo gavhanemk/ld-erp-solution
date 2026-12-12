@@ -5831,12 +5831,16 @@ model WipEntry {
   qty          Int
   /// For rework: the step whose people are putting it right.
   reworkStepId String?
+  /// Why the pieces are damaged, rejected or short (docs/16 §4.4): only on those buckets.
+  lossReasonId String?
+  lossReason   LossReason?      @relation(fields: [lossReasonId], references: [id], onDelete: Restrict)
   createdAt    DateTime         @default(now())
 
   @@index([moId, stepId, bucket])
   @@index([bundleId])
   @@index([eventId])
   @@index([vendorId, bucket])
+  @@index([lossReasonId])
   @@map("wip_entries")
 }
 
@@ -8760,6 +8764,8 @@ model LossReason {
   jobWorkDamages JobWorkInspectionLine[] @relation("JobWorkDamageReason")
   /// Receive back lines damaged at the job worker and not returned, for this reason.
   jobWorkReturnDamages JobWorkReturnLine[] @relation("JobWorkReturnDamageReason")
+  /// Floor ledger rows of pieces damaged, rejected or short for this reason (docs/16 §4.4).
+  wipEntries           WipEntry[]
 
   jobWorkLostLines JobWorkReturnLine[] @relation("JobWorkReturnLostReason")
   jobWorkProposals JobWorkProposal[]   @relation("JobWorkProposalReason")

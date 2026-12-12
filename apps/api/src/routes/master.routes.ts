@@ -3430,6 +3430,8 @@ router.use(
       jobWorkRejects: { one: 'job work inspection rejection', many: 'job work inspection rejections', then: 'refuse' },
       jobWorkDamages: { one: 'job work inspection damage', many: 'job work inspection damages', then: 'refuse' },
       jobWorkReturnDamages: { one: 'job work receipt damage', many: 'job work receipt damages', then: 'refuse' },
+      // The floor (docs/16 §4.4): pieces damaged, rejected or short for this reason.
+      wipEntries: { one: 'floor entry', many: 'floor entries', then: 'refuse' },
     },
   }),
 )

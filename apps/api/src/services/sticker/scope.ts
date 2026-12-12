@@ -19,6 +19,11 @@ const ALLOWED: Array<[method: string, path: RegExp]> = [
   ['GET', /^\/api\/scan\/[^/]+(\/lineage|\/story)?$/],
   // Their own rolls arriving: counted in only when the hand-over is to them (checked in the route).
   ['POST', /^\/api\/packages\/handovers\/[^/]+\/count-in$/],
+  // Their own bundles (Phase 3): a transfer counted in, and work recorded, only at a step the
+  // order names them on (checked in the route); and the loss reasons to say why pieces are damaged.
+  ['POST', /^\/api\/production\/transfers\/[^/]+\/receive$/],
+  ['POST', /^\/api\/production\/orders\/[^/]+\/steps\/[^/]+\/work$/],
+  ['GET', /^\/api\/production\/loss-reasons$/],
   // Their own notifications, as every signed-in person has.
   ['GET', /^\/api\/notifications(\/.*)?$/],
   ['PATCH', /^\/api\/notifications(\/.*)?$/],
@@ -33,6 +38,7 @@ export function contractorMayCall(method: string, originalUrl: string) {
 
 export const NOT_FOR_CONTRACTORS = 'This is for the office. Your login shows your own work: open My Work, or scan one of your stickers.'
 export const NOT_YOURS = 'That sticker is not with you or on its way to you, so it is not shown here.'
+export const NOT_YOUR_STEP = 'That work is at a step that is not yours, so it cannot be recorded on your login. Ask the floor supervisor.'
 
 /**
  * Whether a contractor may open a sticker (R36): a roll they hold or that is

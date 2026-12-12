@@ -2,7 +2,7 @@ import type { HolderKind, PackageHandover, Prisma } from '@prisma/client'
 import { AppError } from '../../middleware/errorHandler'
 import { getNumericPreference } from '../../lib/preferences'
 import { createPackages, lockPackage, recordPackageMove, round3, type Splittable } from '../package.service'
-import { writeLinks } from './traceLinks.service'
+import { reverseLinks, writeLinks } from './traceLinks.service'
 
 /*
  * Who has a roll once it leaves the store (docs/16 R1–R7, R15).
@@ -26,6 +26,10 @@ export const HAND_ON_REF = 'HAND_ON'
 export const RETURN_REF = 'FLOOR_RETURN'
 export const WASTE_REF = 'DECLARED_WASTE'
 export const SETTLE_REF = 'PACKAGE_HANDOVER'
+/** A roll sent to an outside unit on a job-work challan (docs/16 §7 rule 8, E35). */
+export const JOB_WORK_REF = 'JOB_WORK_CHALLAN'
+/** The trace link from a roll to the job-work challan it went out on. */
+export const JOB_WORK_OUT_EVENT = 'JOB_WORK_OUT'
 
 export type Holder = { kind: HolderKind; id: string }
 
@@ -712,4 +716,89 @@ export async function floorState(
       }
     }),
   }
+}
+
+/*
+ * Rolls on job-work challans (docs/16 §7 rule 8, E35; agreed with Job Work
+ * Out, 11 Dec 2026). Job Work Out moves the stock and the stickers; these
+ * write only the hand-over to the outside unit and the trace link, never
+ * stock. A roll of a category kept tracking after issue (R2) is the unit's
+ * from the challan (R1): in transit to them until it is counted in on the
+ * unit's login, or comes back.
+ */
+
+/**
+ * At the end of a challan's dispatch, and of a send back for rework: each
+ * tracked roll that went is handed over to the job worker, from the store it
+ * left (or from the unit it was sent on from, whose own hand-over is then
+ * counted: they had it to send on).
+ */
+export async function afterChallanRollsSent(
+  tx: Db,
+  a: { challanId: string; challanNumber: string; jobWorkerId: string; packageIds: string[]; userId: string | null },
+) {
+  const ids = [...new Set(a.packageIds.filter(Boolean))]
+  if (!ids.length) return []
+  const c = await tx.jobWorkChallan.findUnique({ where: { id: a.challanId }, select: { fromWarehouseId: true, fromJobWorkerId: true, moId: true, sentById: true } })
+  const by = a.userId ?? c?.sentById ?? null
+  // Nobody to sign for it: nothing is written rather than a hand-over with no sender.
+  if (!c || !by) return []
+  const tracked = await onFloorRules(tx)
+  const pkgs = await tx.stockPackage.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, code: true, qty: true, item: { select: { categoryId: true, uom: { select: { symbol: true } } } } },
+    orderBy: { code: 'asc' },
+  })
+  const from: Holder = c.fromJobWorkerId ? { kind: 'VENDOR', id: c.fromJobWorkerId } : { kind: 'STORE', id: c.fromWarehouseId }
+  const made: PackageHandover[] = []
+  for (const p of pkgs) {
+    if (!tracked(p.item.categoryId)) continue
+    const open = await tx.packageHandover.findMany({ where: { packageId: p.id, toKind: 'VENDOR', status: 'IN_TRANSIT', referenceType: JOB_WORK_REF } })
+    // Already handed over on this challan: once only.
+    if (open.some((h) => h.referenceId === a.challanId)) continue
+    // Sent on from another unit: that unit had it.
+    const earlier = open
+    for (const h of earlier) {
+      await tx.packageHandover.update({ where: { id: h.id }, data: { status: 'COUNTED', receivedQty: h.sentQty, receivedAt: new Date(), receivedById: by } })
+    }
+    const h = await tx.packageHandover.create({
+      data: {
+        packageId: p.id,
+        fromKind: from.kind,
+        fromId: from.id,
+        toKind: 'VENDOR',
+        toId: a.jobWorkerId,
+        moId: c.moId,
+        sentQty: p.qty,
+        referenceType: JOB_WORK_REF,
+        referenceId: a.challanId,
+        referenceNumber: a.challanNumber,
+        sentById: by,
+      },
+    })
+    await writeLinks(tx, [
+      { parentKind: 'PACKAGE', parentCode: p.code, childKind: 'DOCUMENT', childCode: a.challanNumber, qty: Number(p.qty), uom: p.item.uom?.symbol ?? '', eventType: JOB_WORK_OUT_EVENT, eventId: h.id },
+    ])
+    made.push(h)
+  }
+  return made
+}
+
+/** The stickers a challan took out of a store: what its dispatch or rework moved, whole or cut off. */
+export async function rollsSentOn(tx: Db, challanId: string) {
+  const moves = await tx.stockPackageMove.findMany({ where: { referenceType: JOB_WORK_REF, referenceId: challanId, type: 'TRANSFERRED' }, select: { packageId: true } })
+  return [...new Set(moves.map((m) => m.packageId))]
+}
+
+/**
+ * A challan cancelled, its rolls back where they left from: its hand-overs
+ * still in transit are cancelled and their trace links marked reversed. One
+ * the unit has counted in stands, as any count does.
+ */
+export async function afterChallanRollsBack(tx: Db, a: { challanId: string; userId: string | null }) {
+  const open = await tx.packageHandover.findMany({ where: { referenceType: JOB_WORK_REF, referenceId: a.challanId, status: 'IN_TRANSIT' }, select: { id: true, packageId: true } })
+  if (!open.length) return 0
+  await tx.packageHandover.updateMany({ where: { id: { in: open.map((h) => h.id) } }, data: { status: 'CANCELLED' } })
+  await reverseLinks(tx, JOB_WORK_OUT_EVENT, open.map((h) => h.id), { parentKind: 'PACKAGE' })
+  return open.length
 }

@@ -83,7 +83,7 @@ import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { assertAutoAllowed, assertOwnBrand, autoForIssue, ownShare, returnShares, shareFree, shareName } from '../services/brandStock.service'
 import { assertWithinPermitted } from '../services/materialExtra.service'
 import { assertNoVariantParents } from '../lib/variants'
-import { assertNoRollsOnFloor, onFloorRules, undoEndBitReturns } from '../services/sticker/custody.service'
+import { afterChallanRollsBack, afterChallanRollsSent, assertNoRollsOnFloor, onFloorRules, rollsSentOn, undoEndBitReturns } from '../services/sticker/custody.service'
 import { assertNoExpenseItems } from '../services/itemGroups.service'
 
 /**
@@ -5556,6 +5556,8 @@ async function dispatchJobWorkChallan(
   for (const parent of await parentChallansOf(tx, c.id)) await settleStatus(tx, parent)
   // The first goods have left on its order: released → in progress.
   if (c.orderId) await markOrderSent(tx, c.orderId)
+  // Sticker tracking (docs/16 §7 rule 8, E35): the tracked rolls that went are the job worker's now.
+  await afterChallanRollsSent(tx, { challanId: c.id, challanNumber: c.challanNumber, jobWorkerId: c.jobWorkerId, packageIds: await rollsSentOn(tx, c.id), userId: by.user?.id ?? null })
 }
 
 /** The database half of the route below, so it can run inside any transaction (and a rolled-back test). */
@@ -7351,6 +7353,8 @@ router.patch(
       for (const parent of await parentChallansOf(tx, before.id)) await settleStatus(tx, parent)
       // Nothing else out on its order: back to released.
       if (before.orderId) await markOrderUnsent(tx, before.orderId)
+      // Sticker tracking (docs/16 §7 rule 8): its rolls' hand-overs to the job worker are cancelled.
+      await afterChallanRollsBack(tx, { challanId: before.id, userId: req.user?.id ?? null })
       return { ...updated, neverLeft: before.status === 'PENDING_APPROVAL' }
     })
 

@@ -49,6 +49,11 @@ import { boardCards, ensureJobCards, fillJobCardBlanks, jobCardDetail, jobCardSc
 import { orderBrand } from '../lib/orderBrand'
 import { FLOOR_LIVE, FLOOR_ORDERS, stepIdsOf } from '../services/jobWork/floorOrders'
 import { approveChallanValue, askChallanValue, askValueSchema, bomValueUpTo, challanValueFor, floorTerms, rejectChallanValue } from '../services/jobWork/floorOrder.service'
+import { lossReasonsFor } from '../services/jobWork/lossReasons'
+import { reasonsRequired } from '../services/sticker/floorReasons'
+import { bundleWhere } from '../services/sticker/bundleScan'
+import { NOT_YOUR_STEP } from '../services/sticker/scope'
+import type { NextFunction, Response } from 'express'
 
 /**
  * The floor: an order's stages, its job cards and their department sheets
@@ -72,6 +77,24 @@ const reasonSchema = z.object({ reason: z.string().trim().min(5, 'Say why, in a 
 const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 const mayApprove = (req: AuthRequest) => userCan(req.user, MODULE, 'approve')
 const pcs = (n: number) => n.toLocaleString('en-IN')
+
+/**
+ * The floor desks (production:create), or a contractor on their own login for
+ * work at a step the order names them on (docs/16 R36, S5, E28): counting in a
+ * transfer to that step, recording work there. Anybody else's step is refused.
+ */
+const floorOrOwnStep = (stepOf: (req: AuthRequest) => Promise<string | null>) => (req: AuthRequest, res: Response, next: NextFunction) => {
+  const mine = req.user?.contractorId
+  if (!mine) return requirePermission(MODULE, 'create')(req, res, next)
+  stepOf(req)
+    .then((stepId) => (stepId ? prisma.mOStep.findUnique({ where: { id: stepId }, select: { contractorId: true } }) : null))
+    .then((s) => (s?.contractorId === mine ? next() : res.status(403).json({ success: false, message: NOT_YOUR_STEP, code: 'NOT_YOURS' })))
+    .catch(next)
+}
+const transferStep = async (req: AuthRequest) =>
+  (await prisma.processTransfer.findUnique({ where: { id: req.params.id }, select: { toStepId: true, vendorId: true } }).then((t) => (t && !t.vendorId ? t.toStepId : null))) ?? null
+const workStep = async (req: AuthRequest) =>
+  (await prisma.mOStep.findFirst({ where: { id: req.params.stepId, moId: req.params.id }, select: { id: true } }))?.id ?? null
 
 // ─── Route ────────────────────────────────────────────────────
 
@@ -561,7 +584,7 @@ router.post('/orders/:id/transfers', requirePermission(MODULE, 'create'), async 
   })
 })
 
-router.post('/transfers/:id/receive', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+router.post('/transfers/:id/receive', floorOrOwnStep(transferStep), async (req: AuthRequest, res) => {
   const data = receiveSchema.parse(req.body)
   // Counted in, and any pieces made as another size there, in one transaction.
   const out = await prisma.$transaction((tx) => receiveWithSizes(tx, req.params.id, data, req.user!.id), T)
@@ -579,7 +602,8 @@ router.post('/transfers/:id/receive', requirePermission(MODULE, 'create'), async
         }${
           out.sizes?.moves?.length ? ` Sizes changed: ${sizeMoves(out.sizes.moves)}, in their own bundles.${wholeNote(out.sizes.whole)}` : ''
         }`,
-    data: t,
+    // A contractor's login gets the words only: never another step's record (R36).
+    data: req.user?.contractorId ? undefined : t,
   })
 })
 
@@ -626,7 +650,7 @@ router.post('/transfers/:id/cancel', requirePermission(MODULE, 'edit'), async (r
 
 // ─── Work at a step ───────────────────────────────────────────
 
-router.post('/orders/:id/steps/:stepId/work', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+router.post('/orders/:id/steps/:stepId/work', floorOrOwnStep(workStep), async (req: AuthRequest, res) => {
   const data = workSchema.parse(req.body)
   const out = await prisma.$transaction((tx) => recordWork(tx, req.params.id, req.params.stepId, data, req.user!.id), T)
   if (out.duplicate) return res.json({ success: true, message: 'That was already saved.' })
@@ -940,11 +964,43 @@ router.get('/cutting-contractors', requirePermission(MODULE, 'view'), async (_re
   res.json({ success: true, data: await cuttingContractors(prisma) })
 })
 
-/** GET /contractors?operationId= — the Contractors master's people for one process, for "Done by". */
+/**
+ * GET /bundles/scan?code= — a scanned bundle and where its pieces are (docs/16 R20–R22), for a
+ * floor window to add it when it is where the window works, or refuse it with where it is (R21).
+ */
+router.get('/bundles/scan', requirePermission(MODULE, 'view'), async (req, res) => {
+  const code = text(req.query.code)
+  if (!code) throw new AppError('Scan or type a bundle number.', 400, 'NO_CODE')
+  const b = await bundleWhere(prisma, code)
+  if (!b) throw new AppError(`${code.trim().toUpperCase()} is not a bundle sticker. Scan the bundle's own sticker.`, 404, 'NOT_A_BUNDLE')
+  res.json({ success: true, data: b })
+})
+
+/**
+ * GET /loss-reasons — why pieces can be damaged, rejected, short or written off (docs/16 §4.4),
+ * from Masters → Loss Reasons, and whether a floor save must name one (once the master has any).
+ * Read-only, names only: a contractor's own login reads it too, to record its own work.
+ */
+router.get(
+  '/loss-reasons',
+  (req: AuthRequest, res: Response, next: NextFunction) => (req.user?.contractorId ? next() : requirePermission(MODULE, 'view')(req, res, next)),
+  async (_req, res) => {
+    const [reasons, required] = await Promise.all([lossReasonsFor(prisma as unknown as Prisma.TransactionClient, 'PIECES'), reasonsRequired(prisma as unknown as Prisma.TransactionClient)])
+    res.json({ success: true, data: reasons.map((r) => ({ id: r.id, name: r.name })), required })
+  },
+)
+
+/**
+ * GET /contractors?operationId= (or ?stepId=) — the Contractors master's people for one process, for
+ * "Done by" and the floor windows' contractor pick (docs/16 R37). By step, also the routing's own
+ * contractor for it (`planned`).
+ */
 router.get('/contractors', requirePermission(MODULE, 'view'), async (req, res) => {
-  const operationId = text(req.query.operationId)
+  const stepId = text(req.query.stepId)
+  const step = stepId ? await prisma.mOStep.findUnique({ where: { id: stepId }, select: { operationId: true, contractor: { select: { id: true, name: true } } } }) : null
+  const operationId = text(req.query.operationId) ?? step?.operationId
   if (!operationId) throw new AppError('Say which process', 400, 'NO_PROCESS')
-  res.json({ success: true, data: await contractorsFor(prisma, operationId) })
+  res.json({ success: true, data: await contractorsFor(prisma, operationId), planned: step?.contractor ?? null })
 })
 
 /** POST /orders/:id/cutting-issues — sizes issued to a cutting contractor, on the cutting sheet. */

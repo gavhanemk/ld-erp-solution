@@ -33,7 +33,16 @@ export interface Move {
    * sizes since a size change, shared over the sizes it has at that place.
    */
   sizeId?: string | null
+  /**
+   * Why the pieces are damaged, rejected or short (docs/16 §4.4), from Masters →
+   * Loss Reasons. Only on a move into or out of those buckets; it never splits a
+   * balance, which is kept by place alone.
+   */
+  lossReasonId?: string | null
 }
+
+/** The buckets a move may name a loss reason on. */
+export const LOSS_BUCKETS: WipBucket[] = ['DAMAGED', 'REJECTED', 'SHORT']
 
 export interface BalanceRow {
   stepId: string
@@ -83,14 +92,14 @@ export async function balancesOf(tx: Db, moId: string, moLineId?: string): Promi
     .filter((r) => r.qty !== 0)
 }
 
-/** Moves to the same place (and, where it is said, of the same size) are one move. */
+/** Moves to the same place (and, where it is said, of the same size and for the same loss reason) are one move. */
 function merge(moves: Move[]): Move[] {
   const out = new Map<string, Move>()
   for (const m of moves) {
-    const k = `${keyOf(m)}|${m.sizeId ?? ''}`
+    const k = `${keyOf(m)}|${m.sizeId ?? ''}|${m.lossReasonId ?? ''}`
     const had = out.get(k)
     if (had) had.qty += m.qty
-    else out.set(k, { ...m, vendorId: m.vendorId ?? null, reworkStepId: m.reworkStepId ?? null })
+    else out.set(k, { ...m, vendorId: m.vendorId ?? null, reworkStepId: m.reworkStepId ?? null, lossReasonId: m.lossReasonId ?? null })
   }
   return [...out.values()].filter((m) => m.qty !== 0)
 }
@@ -174,6 +183,11 @@ export interface EventInput {
    * picked. Left out, the step's own contractor; null, nobody named.
    */
   contractorId?: string | null
+  /**
+   * The step whose planned contractor stands in when nobody is named, when it is not the
+   * event's own: a send is filed under the step it goes to, but it is the sending step's work.
+   */
+  plannedStepId?: string | null
   /** The bundle was scanned, not picked or typed. */
   scanned?: boolean
   /** The phone's clock when it was recorded; createdAt is the server's. */
@@ -193,6 +207,7 @@ export async function postEvent(tx: Db, e: EventInput) {
   if (!moves.length) throw new AppError('Nothing to record: every quantity is nought.', 400, 'NOTHING_TO_RECORD')
   for (const m of moves) {
     if (!Number.isInteger(m.qty)) throw new AppError('Pieces are whole numbers.', 400, 'NOT_WHOLE')
+    if (m.lossReasonId && !LOSS_BUCKETS.includes(m.bucket)) throw new AppError('A loss reason goes only on damaged, rejected or short pieces.', 500, 'REASON_NOT_A_LOSS')
   }
   // Pieces move, they do not appear: every bundle's moves net to nothing,
   // except where a cutting makes them, a split hands them to a new bundle, or
@@ -260,9 +275,13 @@ export async function postEvent(tx: Db, e: EventInput) {
       const detail = `${bundleById.get(m.bundleId)!.code}: ${held} ${PLACE[m.bucket]} ${step?.name ?? 'that step'}${vendor ? ` (${vendor.name})` : ''}`
       return new AppError(e.shortMessage ? e.shortMessage(detail) : `${detail}, so ${-m.qty} is more than there is.`, 409, 'NOT_ENOUGH_PIECES')
     }
+    // Moves out of one place for two reasons are two moves: they take from it together.
+    const taking = new Map<string, number>()
     for (const m of outs) {
       const held = have.get(keyOf(m)) ?? 0
-      if (held + m.qty < 0) throw await sayShort(m, held)
+      const took = (taking.get(keyOf(m)) ?? 0) - m.qty
+      taking.set(keyOf(m), took)
+      if (held - took < 0) throw await sayShort({ ...m, qty: -took }, held)
     }
     // Where a move says its size, that size must hold the pieces: a size change takes only pieces
     // still in the size they were cut in, and an undo only what is still where the entry put it.
@@ -320,7 +339,8 @@ export async function postEvent(tx: Db, e: EventInput) {
   // request was picked by a supervisor; with nobody named, the step's planned contractor —
   // which nobody has confirmed, and reports say so.
   const signedIn = currentContractorLogin()
-  const planned = signedIn || e.contractorId !== undefined || !e.stepId ? null : ((await tx.mOStep.findUnique({ where: { id: e.stepId }, select: { contractorId: true } }))?.contractorId ?? null)
+  const plannedAt = e.plannedStepId ?? e.stepId
+  const planned = signedIn || e.contractorId !== undefined || !plannedAt ? null : ((await tx.mOStep.findUnique({ where: { id: plannedAt }, select: { contractorId: true } }))?.contractorId ?? null)
   const contractorId = signedIn ?? (e.contractorId !== undefined ? e.contractorId : planned)
   const contractorSource = !contractorId ? null : signedIn ? ('SIGNED_IN' as const) : e.contractorId !== undefined ? ('PICKED' as const) : ('PLANNED' as const)
   return tx.wipEvent.create({
@@ -364,6 +384,7 @@ export async function postEvent(tx: Db, e: EventInput) {
             bucket: m.bucket,
             qty,
             reworkStepId: m.reworkStepId ?? null,
+            lossReasonId: m.lossReasonId ?? null,
           }
         }),
       },
@@ -395,8 +416,9 @@ export async function reverseEvent(tx: Db, eventId: string, reason: string, user
     reversalOfId: full.id,
     reason,
     createdById: userId,
-    // Each entry taken back in its own size, so a bundle holding two sizes gets back exactly what it gave.
-    moves: full.entries.map((x) => ({ stepId: x.stepId, bundleId: x.bundleId, bucket: x.bucket, qty: -x.qty, vendorId: x.vendorId, reworkStepId: x.reworkStepId, sizeId: x.sizeId })),
+    // Each entry taken back in its own size, so a bundle holding two sizes gets back exactly what it gave,
+    // and with its own loss reason, so the undo nets the same rows (docs/16 §4.4).
+    moves: full.entries.map((x) => ({ stepId: x.stepId, bundleId: x.bundleId, bucket: x.bucket, qty: -x.qty, vendorId: x.vendorId, reworkStepId: x.reworkStepId, sizeId: x.sizeId, lossReasonId: x.lossReasonId })),
     shortMessage: (detail) => `It cannot be undone: some of those pieces have moved on since (${detail}). Undo what came after it first.`,
   })
   await tx.wipEvent.update({ where: { id: full.id }, data: { reversedAt: new Date() } })

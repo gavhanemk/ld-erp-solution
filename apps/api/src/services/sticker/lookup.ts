@@ -89,11 +89,15 @@ async function packageOf(db: Db, r: Resolved): Promise<Sticker | null> {
       heldSince: true,
       heldForMo: { select: { id: true, moNumber: true } },
       openHandover: { select: { toKind: true, toId: true, sentAt: true } },
+      // Sent to an outside unit on a job-work challan (E35): the unit holds it from the challan.
+      handovers: { where: { status: 'IN_TRANSIT', toKind: 'VENDOR' }, orderBy: { sentAt: 'desc' }, take: 1, select: { toId: true, sentAt: true, referenceNumber: true } },
     },
     orderBy: { code: 'asc' },
   })
   if (!p) return null
-  const inStore = p.status === 'IN_STOCK'
+  const atUnit = p.status === 'IN_STOCK' ? p.handovers[0] : undefined
+  const unitName = atUnit ? await holderNames(db as Prisma.TransactionClient, [{ kind: 'VENDOR', id: atUnit.toId }]) : null
+  const inStore = p.status === 'IN_STOCK' && !atUnit
   // On the floor (docs/16 Phase 2): who has it, or whom it is on its way to.
   const onFloor = p.status === 'ON_FLOOR'
   const name = onFloor
@@ -121,10 +125,20 @@ async function packageOf(db: Db, r: Resolved): Promise<Sticker | null> {
       p.ownership === 'CUSTOMER_OWNED' && p.ownerCustomer ? `${p.ownerCustomer.name}'s` : null,
     ].filter((x): x is string => !!x),
     status:
-      p.status === 'MERGED' && p.mergedInto ? `Put into ${p.mergedInto.code}` : onFloor && p.openHandover ? 'In transit' : (PACKAGE_STATUS[p.status] ?? words(p.status)),
-    tone: onFloor && p.openHandover ? 'warning' : (PACKAGE_TONE[p.status] ?? 'neutral'),
+      p.status === 'MERGED' && p.mergedInto
+        ? `Put into ${p.mergedInto.code}`
+        : onFloor && p.openHandover
+          ? 'In transit'
+          : atUnit
+            ? 'At an outside unit'
+            : (PACKAGE_STATUS[p.status] ?? words(p.status)),
+    tone: onFloor && p.openHandover ? 'warning' : atUnit ? 'info' : (PACKAGE_TONE[p.status] ?? 'neutral'),
     left: { qty: n(p.qty), unit: p.item.uom.symbol },
-    holder: inStore ? { name: `${p.warehouse.name}${p.rack ? `, rack ${p.rack}` : ''}`, since: p.moves[0]?.createdAt ?? p.createdAt } : floorHolder,
+    holder: atUnit
+      ? { name: `${unitName!({ kind: 'VENDOR', id: atUnit.toId })}, sent on ${atUnit.referenceNumber ?? 'a job-work challan'}`, since: atUnit.sentAt }
+      : inStore
+        ? { name: `${p.warehouse.name}${p.rack ? `, rack ${p.rack}` : ''}`, since: p.moves[0]?.createdAt ?? p.createdAt }
+        : floorHolder,
     order: onFloor && p.heldForMo ? { kind: 'mo', id: p.heldForMo.id, number: p.heldForMo.moNumber } : null,
     module: 'inventory',
     trace: `p=${p.id}`,

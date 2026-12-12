@@ -13,6 +13,7 @@ import { assertStockUnused, recordMovement } from '../services/stock.service'
 import { lockRow } from '../lib/lockRow'
 import { syncMoPacked } from '../services/manufacturing.service'
 import { packForReceipt, unpackForReceipt } from '../services/floor.service'
+import { captureFields, captureOf } from '../services/sticker/floorCapture'
 import { voidForCancelledReceipt } from '../services/garment.service'
 import { ownShare } from '../services/brandStock.service'
 import { bomColourless, bomCovers } from '../lib/bomColours'
@@ -54,6 +55,10 @@ export const createSchema = z
     moId: z.string().optional().nullable(),
     notes: z.string().max(500).optional().nullable(),
     lines: z.array(lineSchema).min(1, 'Add at least one item'),
+    // Who packed, whether the bundles were scanned, the phone's clock: on the floor's PACK entry (docs/16 R23).
+    ...captureFields,
+    /** Bundles scanned in (R20): their pieces are packed first. */
+    bundleIds: z.array(z.string().min(1)).max(500).optional().nullable(),
   })
   .superRefine((r, ctx) => {
     const seen = new Set<string>()
@@ -451,6 +456,8 @@ export async function createFgReceipt(tx: Prisma.TransactionClient, data: z.infe
       lines: created.lines.map((l) => ({ itemId: l.itemId, sizeId: l.sizeId, qty: Number(l.qty), grade: l.grade })),
       userId,
       date: receiptDate,
+      capture: captureOf(data),
+      bundleIds: data.bundleIds ?? null,
     })
   }
   if (created.moId) await syncMoPacked(tx, created.moId)
