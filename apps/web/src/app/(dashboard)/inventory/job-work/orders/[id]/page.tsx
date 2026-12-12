@@ -13,6 +13,7 @@ import { StickersReady } from '@/components/packages/StickersReady'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import {
   ORDER_STATUS,
+  PAID_BY,
   itemLabel,
   qty,
   rateText,
@@ -564,6 +565,12 @@ function Receipt({
                     {l.damagedNotReturned ? (
                       <>
                         {qty(l.damagedNotReturned)} <span className="text-muted-foreground text-xs">{l.unit}</span>
+                        {l.damagedReason && (
+                          <span className="text-muted-foreground block text-[11px]" title={l.damagedPaidBy ? PAID_BY[l.damagedPaidBy] : undefined}>
+                            {l.damagedReason}
+                            {l.damagedPaidBy ? ` · ${PAID_BY[l.damagedPaidBy].toLowerCase()}` : ''}
+                          </span>
+                        )}
                       </>
                     ) : (
                       <span className="text-muted-foreground">—</span>

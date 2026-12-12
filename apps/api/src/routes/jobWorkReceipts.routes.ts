@@ -8,7 +8,8 @@ import { onceFor, requestIdOf } from '../lib/onceFor'
 import { getPrintHeader } from '../lib/printData'
 import { autoStickers } from '../services/stickers.service'
 import { pendingFor, receiveBack, receiveBackSchema, receiveOf } from '../services/jobWork/receive.service'
-import { cancelInspection, cancelInspectionSchema, inspect, inspectSchema, lossReasonsFor, reworkHeld, reworkSchema, sendForRework, toInspect } from '../services/jobWork/inspect.service'
+import { cancelInspection, cancelInspectionSchema, inspect, inspectSchema, reworkHeld, reworkSchema, sendForRework, toInspect } from '../services/jobWork/inspect.service'
+import { lossReasonsFor } from '../services/jobWork/lossReasons'
 
 /**
  * Receive back, inspection and rework (docs/15 Phase 3):
@@ -35,9 +36,9 @@ router.get('/to-inspect', requirePermission(MODULE, 'view'), async (req, res) =>
 })
 
 /**
- * GET /loss-reasons?kind=FABRIC|PIECES — the reasons an inspection may pick for
- * rejected or damaged pieces, and who pays for each. Read-only: Masters → Loss
- * Reasons keeps them; an inspector need not see the masters to pick one.
+ * GET /loss-reasons?kind=FABRIC|PIECES — the reasons an inspection or a Receive
+ * back may pick for rejected or damaged pieces, and who pays for each. Read-only:
+ * Masters → Loss Reasons keeps them; a storekeeper need not see the masters to pick one.
  */
 router.get('/loss-reasons', requirePermission(MODULE, 'view'), async (req, res) => {
   const kind = z.enum(['FABRIC', 'PIECES']).optional().parse(text(req.query.kind) ?? undefined)

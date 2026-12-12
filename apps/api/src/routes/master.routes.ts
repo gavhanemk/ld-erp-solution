@@ -3425,6 +3425,7 @@ router.use(
       // Job work inspections (docs/15 Phase 3): pieces rejected or damaged for this reason.
       jobWorkRejects: { one: 'job work inspection rejection', many: 'job work inspection rejections', then: 'refuse' },
       jobWorkDamages: { one: 'job work inspection damage', many: 'job work inspection damages', then: 'refuse' },
+      jobWorkReturnDamages: { one: 'job work receipt damage', many: 'job work receipt damages', then: 'refuse' },
     },
   }),
 )

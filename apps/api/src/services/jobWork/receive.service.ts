@@ -7,6 +7,7 @@ import { createJobWorkReturn, stillOut } from '../../routes/inventory.routes'
 import { lockChallans } from './locks'
 import { placesOfItems } from '../unitQuantity.service'
 import { lossAgainstNorm, settleFigures, splitByWeight, spreadOverChallans } from './figures'
+import { kindOf, namedReasons } from './lossReasons'
 
 /**
  * Receive back, by job worker (docs/15 Phase 3, R20–R26).
@@ -55,6 +56,8 @@ export const receiveBackSchema = z
           unworkedQty: qty.optional(),
           processLossQty: qty.optional(),
           damagedNotReturnedQty: qty.optional(),
+          /** Why damaged there and not returned: a reason from Masters → Loss Reasons; who pays comes with it. */
+          damagedReasonId: z.string().min(1).optional().nullable(),
           /** Input used, typed instead of worked out from the yield — with a reason. */
           actualUseQty: z.number().positive('Input used is more than nothing').max(9_999_999).optional().nullable(),
           actualUseReason: z.string().trim().max(300).optional().nullable(),
@@ -78,7 +81,7 @@ export const receiveBackSchema = z
     })
   })
 
-const item = { select: { id: true, code: true, name: true, color: true, uom: { select: { symbol: true } } } } as const
+const item = { select: { id: true, code: true, name: true, color: true, uom: { select: { symbol: true } }, category: { select: { name: true, parent: { select: { name: true } } } } } } as const
 
 /**
  * What is still out with a job worker, by order line — for Receive back: the
@@ -123,8 +126,10 @@ export async function pendingFor(db: Tx, jobWorkerId: string) {
     return {
       orderLineId: ol.id,
       order: { id: ol.order.id, orderNumber: ol.order.orderNumber, process: ol.order.operation?.name ?? null, mode: ol.order.mode, inspectionRequired: ol.order.inspectionRequired, lossNormPct: Number(ol.order.lossNormPct) },
-      inputItem: ol.inputItem,
-      outputItem: ol.outputItem,
+      inputItem: { id: ol.inputItem.id, code: ol.inputItem.code, name: ol.inputItem.name, color: ol.inputItem.color, uom: ol.inputItem.uom },
+      outputItem: { id: ol.outputItem.id, code: ol.outputItem.code, name: ol.outputItem.name, color: ol.outputItem.color, uom: ol.outputItem.uom },
+      /** What comes back is fabric or pieces: which loss reasons apply to damage on it. */
+      kind: kindOf(ol.order.mode === 'CONVERTS' ? ol.outputItem : ol.inputItem),
       whose: ol.ownership === 'CUSTOMER_OWNED' ? `${ol.ownerCustomer?.name ?? 'Customer'}'s` : 'Ours',
       yieldPerInput: y,
       /** Still out, in what went out. */
@@ -152,8 +157,8 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
         yieldPerInput: true,
         inputItemId: true,
         outputItemId: true,
-        inputItem: { select: { name: true } },
-        outputItem: { select: { name: true } },
+        inputItem: { select: { name: true, category: { select: { name: true, parent: { select: { name: true } } } } } },
+        outputItem: { select: { name: true, category: { select: { name: true, parent: { select: { name: true } } } } } },
         order: { select: { id: true, orderNumber: true, vendorId: true, source: true, status: true, mode: true, lossNormPct: true, vendor: { select: { name: true } } } },
       },
     })
@@ -183,6 +188,8 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
   const challanOf = new Map(read.flatMap((r) => r.challanLines.map((c) => [c.id, c.challanId] as const)))
   // The places each input is counted in: the loss allowance is rounded down to them (whole pieces).
   const places = await placesOfItems(tx, [...new Set(read.map((r) => r.ol.inputItemId))])
+  // Damaged there and not returned says why, and so who pays (Loss Reasons), as at inspection.
+  const { reasons, check: reasonFor } = await namedReasons(tx, read.map((r) => ((r.l.damagedNotReturnedQty ?? 0) > 0 ? r.l.damagedReasonId : null)))
   const taken = new Map<string, number>()
   const byChallan = new Map<string, Array<Parameters<typeof createJobWorkReturn>[1]['lines'][number]>>()
   const flags: string[] = []
@@ -206,6 +213,14 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
     const unworked = l.unworkedQty ?? 0
     const processLoss = l.processLossQty ?? 0
     const damagedNotReturned = l.damagedNotReturnedQty ?? 0
+    const damageReason =
+      damagedNotReturned > 0
+        ? l.damagedReasonId
+          ? reasonFor(l.damagedReasonId, `${name} on ${ol.order.orderNumber}`, kindOf(ol.order.mode === 'CONVERTS' ? ol.outputItem : ol.inputItem), 'damage')
+          : (() => {
+              throw new AppError(`${name} on ${ol.order.orderNumber}: say why ${damagedNotReturned} were damaged and not returned — pick a loss reason.`, 400, 'DAMAGE_REASON')
+            })()
+        : null
     const f = settleFigures({ mode: ol.order.mode, yieldPerInput: Number(ol.yieldPerInput), pending, received, unworked, processLoss, damagedNotReturned, actualUse: l.actualUseQty ?? null, overReceiptPct: overPct })
     if (f.problem) throw new AppError(`${name} on ${ol.order.orderNumber}: ${f.problem.message}`, 400, f.problem.code)
     if (f.betterYield) flags.push(`Better yield on ${name} (${ol.order.orderNumber})`)
@@ -235,6 +250,8 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
         wastedQty: p.processLoss,
         excessLossQty: excessOf[k],
         damagedQty: p.damagedNotReturned,
+        damagedReasonId: p.damagedNotReturned > 0 && damageReason ? damageReason.id : null,
+        damagedPaidBy: p.damagedNotReturned > 0 && damageReason ? damageReason.paidBy : null,
         rejectedQty: 0,
         unworkedQty: p.unworked,
         // Their count on the first part carries the whole difference; the others match.
@@ -328,6 +345,8 @@ export async function receiveOf(db: Tx, number: string) {
           excessLossQty: true,
           excessLossValue: true,
           damagedQty: true,
+          damagedPaidBy: true,
+          damagedReason: { select: { name: true } },
           inspectionStatus: true,
           item: { select: { code: true, name: true, hsnCode: true, uom: { select: { symbol: true } } } },
           warehouse: { select: { name: true } },
@@ -368,6 +387,8 @@ export async function receiveOf(db: Tx, number: string) {
         excessLoss: Number(l.excessLossQty),
         excessLossValue: Number(l.excessLossValue),
         damaged: Number(l.damagedQty),
+        damagedReason: l.damagedReason?.name ?? null,
+        damagedPaidBy: l.damagedPaidBy,
         inspectionStatus: l.inspectionStatus,
       })),
     })),

@@ -1371,6 +1371,23 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const itcRow = (itc.rows as any[]).find((r) => r.ourReceipt === r8.body?.data?.receipts?.[0]?.returnNumber)
   check('ITC-04 Table 5A shows only the 1 within the allowance as loss, and names the 4 excess to check', itcRow?.lossQty === 1 && /Excess loss 4 pcs/.test(itcRow?.check ?? ''), itcRow && { loss: itcRow.lossQty, check: itcRow.check })
 
+  // ── Damaged there and not returned names its loss reason, and who pays (owner, 12 Dec 2026) ──
+  console.log('\nDamaged, not returned: a loss reason and who pays, as at inspection')
+  const oD = await order({ operationId: wash.id, lines: [{ inputItemId: panel, plannedQty: 10 }] })
+  await send(oD.id, panel, 10)
+  const olD = oD.lines[0].id
+  const dNoReason = await receive([{ orderLineId: olD, receivedQty: 8, damagedNotReturnedQty: 2, warehouseId: store }])
+  check('2 damaged and not returned with no reason is refused', dNoReason.status === 400 && dNoReason.body?.code === 'DAMAGE_REASON', [dNoReason.status, dNoReason.body?.code])
+  const dWrongKind = await receive([{ orderLineId: olD, receivedQty: 8, damagedNotReturnedQty: 2, damagedReasonId: fabricOnly.id, warehouseId: store }])
+  check('…and a fabric-only reason for pieces is refused', dWrongKind.status === 400 && dWrongKind.body?.code === 'REASON_KIND', [dWrongKind.status, dWrongKind.body?.code])
+  const dOk = await receive([{ orderLineId: olD, receivedQty: 8, damagedNotReturnedQty: 2, damagedReasonId: unitDamage.id, warehouseId: store }])
+  const dLine = okay(dOk) ? await prisma.jobWorkReturnLine.findFirst({ where: { returnId: dOk.body.data.receipts[0].id }, select: { damagedQty: true, damagedReasonId: true, damagedPaidBy: true } }) : null
+  check(
+    '8 back and 2 damaged there for "Unit damage": the receipt line records the reason and that the job worker pays',
+    dLine != null && Number(dLine.damagedQty) === 2 && dLine.damagedReasonId === unitDamage.id && dLine.damagedPaidBy === 'VENDOR',
+    [dOk.status, dOk.body?.message, dLine],
+  )
+
   // ── One Receive back, one receive number: one print, one look-up, cancelled together ──
   console.log('\nOne Receive back, one receive number (one print, one look-up, cancelled together)')
   const n4 = r4.body?.data?.receiveNumber as string | undefined

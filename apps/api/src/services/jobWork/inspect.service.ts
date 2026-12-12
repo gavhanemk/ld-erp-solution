@@ -4,11 +4,11 @@ import { AppError } from '../../middleware/errorHandler'
 import { nextDocumentNumber } from '../../lib/docNumber'
 import { lockRow } from '../../lib/lockRow'
 import { getNumericPreference } from '../../lib/preferences'
-import { isFabricCategory } from '../../lib/fabric'
 import { recordMovement, transferStock } from '../stock.service'
 import { cutOffForMove, recordPackageMove, takeFromPackage } from '../package.service'
 import { cleanEWayNo, eWayFor } from './eway'
 import { firstChallanOf, unitStoreFor } from './sendOut'
+import { kindOf, namedReasons } from './lossReasons'
 
 /**
  * Inspection of what came back, and rework (docs/15 Phase 3, R27–R33).
@@ -170,21 +170,6 @@ async function reworkSentOf(db: Tx, returnId: string) {
  * What waits for inspection, and what is held for rework, line by line —
  * with the process's checklist and whether the rework rounds allow another.
  */
-/** Fabric or pieces, for the loss reasons that apply (appliesTo FABRIC / PIECES / BOTH). */
-const kindOf = (item: { category: { name: string; parent: { name: string } | null } | null }) => (isFabricCategory(item.category) ? 'FABRIC' : 'PIECES') as 'FABRIC' | 'PIECES'
-
-/**
- * The loss reasons a job work inspection may pick (read-only; the master screen
- * keeps them): active, for fabric or pieces, in the master's order.
- */
-export async function lossReasonsFor(db: Tx, kind?: 'FABRIC' | 'PIECES' | null) {
-  return db.lossReason.findMany({
-    where: { isActive: true, ...(kind ? { appliesTo: { in: [kind, 'BOTH'] } } : {}) },
-    orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-    select: { id: true, name: true, paidBy: true, appliesTo: true },
-  })
-}
-
 export async function toInspect(db: Tx, q: { jobWorkerId?: string | null }) {
   const limit = await getNumericPreference('jobWorkReworkRounds', 2)
   const lines = await db.jobWorkReturnLine.findMany({
@@ -303,19 +288,10 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
   const { inspected } = await inspectedOf(tx, r.lines.map((l) => l.id))
   const asked = new Map<string, number>()
   // The loss reasons named, read once: who pays is copied from each when saved.
-  const reasonIds = [...new Set(data.lines.flatMap((l) => [l.rejectedQty > 0 ? l.rejectReasonId : null, l.damagedQty > 0 ? l.damagedReasonId : null]).filter((x): x is string => !!x))]
-  const reasons = new Map(
-    (await tx.lossReason.findMany({ where: { id: { in: reasonIds } }, select: { id: true, name: true, paidBy: true, appliesTo: true, isActive: true } })).map((x) => [x.id, x]),
+  const { reasons, check: reasonFor } = await namedReasons(
+    tx,
+    data.lines.flatMap((l) => [l.rejectedQty > 0 ? l.rejectReasonId : null, l.damagedQty > 0 ? l.damagedReasonId : null]),
   )
-  const reasonFor = (id: string | null | undefined, itemName: string, kind: 'FABRIC' | 'PIECES', what: string) => {
-    const x = id ? reasons.get(id) : undefined
-    if (!x) throw new AppError(`${itemName}: that reason for the ${what} is not in Masters → Loss Reasons.`, 404, 'NOT_FOUND')
-    if (!x.isActive) throw new AppError(`${itemName}: "${x.name}" is switched off in Masters → Loss Reasons. Pick another.`, 400, 'REASON_OFF')
-    if (x.appliesTo !== 'BOTH' && x.appliesTo !== kind) {
-      throw new AppError(`${itemName}: "${x.name}" is a loss reason for ${x.appliesTo === 'FABRIC' ? 'fabric' : 'pieces'}, and this is ${kind === 'FABRIC' ? 'fabric' : 'pieces'}.`, 400, 'REASON_KIND')
-    }
-    return x
-  }
 
   for (const l of data.lines) {
     const line = r.lines.find((x) => x.id === l.returnLineId)

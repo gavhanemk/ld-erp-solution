@@ -129,7 +129,8 @@ the floor joins (Phase 5), after that deploy.
 
 **Migrations:** `20261212120000_job_work_receipts`, then the review's own:
 `20261212130000_job_work_receive_number`, `20261212140000_job_work_excess_loss`,
-`20261212150000_job_work_inspection_loss_reasons` and `20261212160000_job_work_excess_loss_value` (below)
+`20261212150000_job_work_inspection_loss_reasons`, `20261212160000_job_work_excess_loss_value` and
+`20261212170000_job_work_receipt_damage_reasons` (below)
 **Branch:** `feat/jwo-3-receive-inspect` (rebased on main after #157; design: `docs/15-job-work-out.md`)
 **What it changes** (all additive; no existing row is changed except one fill):
 - New enums `InspectionStatus` (`TO_INSPECT`, `INSPECTED`, `NOT_REQUIRED`) and
@@ -160,6 +161,9 @@ the floor joins (Phase 5), after that deploy.
   enters them in Masters → Loss Reasons.
 - `20261212160000_job_work_excess_loss_value` (owner's answers, 12 Dec): `job_work_return_lines.excessLossValue`
   (default 0): what a line's excess loss was worth when it came back, frozen for Phase 4's debit note.
+- `20261212170000_job_work_receipt_damage_reasons` (owner's answers, 12 Dec): receipt lines' damaged-not-returned
+  names a loss reason and who pays (`damagedReasonId` FK to `loss_reasons` ON DELETE RESTRICT, `damagedPaidBy`),
+  as inspection does. Needs `loss_reasons` (sticker tracking Phase 2) first.
 
 ### What you have to do
 - `prisma migrate deploy` (never `migrate dev`), then `prisma generate` with the API stopped.

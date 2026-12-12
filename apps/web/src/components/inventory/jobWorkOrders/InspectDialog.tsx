@@ -93,7 +93,7 @@ const figuresOf = (r: InspRow) => {
 }
 
 /** A loss reason for rejected or damaged pieces, from Masters → Loss Reasons, with who pays under each. */
-function ReasonSelect({ reasons, kind, value, onChange, label }: { reasons: LossReason[]; kind: 'FABRIC' | 'PIECES'; value: string; onChange: (v: string) => void; label: string }) {
+export function ReasonSelect({ reasons, kind, value, onChange, label }: { reasons: LossReason[]; kind: 'FABRIC' | 'PIECES'; value: string; onChange: (v: string) => void; label: string }) {
   const fits = reasons.filter((x) => x.appliesTo === 'BOTH' || x.appliesTo === kind)
   return (
     <SmartSelect className={`form-input ${!value ? 'border-amber-500/60' : ''}`} value={value} onChange={(e) => onChange(e.target.value)} aria-label={label}>

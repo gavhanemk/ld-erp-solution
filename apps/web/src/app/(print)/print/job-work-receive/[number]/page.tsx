@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
+import { PAID_BY } from '@/components/inventory/jobWorkOrders/orderTypes'
 import { StoreSheet, Dash, Note, PartyLine, TotalsBox, WordsAndTotals, qty, money, longDate, shortDate, CODE, INK, MUTED, NUM, type SheetColumn } from '@/components/print/StoreSheet'
 
 interface Party {
@@ -28,6 +29,8 @@ interface Line {
   excessLoss: number
   excessLossValue: number
   damaged: number
+  damagedReason: string | null
+  damagedPaidBy: 'SUPPLIER' | 'CONTRACTOR' | 'VENDOR' | 'US' | null
   inspectionStatus: 'TO_INSPECT' | 'INSPECTED' | 'NOT_REQUIRED'
 }
 
@@ -152,7 +155,17 @@ export default function PrintJobWorkReceive() {
               )}
             </span>
           ),
-          damaged: <span style={NUM}>{cell(l.damaged)}</span>,
+          damaged: (
+            <span style={NUM}>
+              {cell(l.damaged)}
+              {l.damaged > 0 && l.damagedReason && (
+                <div style={{ fontSize: '8.5px' }}>
+                  {l.damagedReason}
+                  {l.damagedPaidBy ? ` · ${PAID_BY[l.damagedPaidBy].toLowerCase()}` : ''}
+                </div>
+              )}
+            </span>
+          ),
           unworked: <span style={NUM}>{cell(l.unworked)}</span>,
           state: INSPECTION[l.inspectionStatus],
         },

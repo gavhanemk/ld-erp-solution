@@ -11,9 +11,9 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import type { OutwardRef } from '@/components/packages/packageTypes'
-import { ORDER_STATUS, itemLabel, type JobWorkMode, type JobWorkOrder, type PendingLine, type Sending } from './jobWorkOrders/orderTypes'
+import { ORDER_STATUS, itemLabel, type JobWorkMode, type JobWorkOrder, type LossReason, type PendingLine, type Sending } from './jobWorkOrders/orderTypes'
 import { settleFigures } from './jobWorkOrders/settle'
-import { InspectDialog } from './jobWorkOrders/InspectDialog'
+import { InspectDialog, ReasonSelect } from './jobWorkOrders/InspectDialog'
 
 /**
  * Sending material out to a job worker, and receiving it back.
@@ -1541,6 +1541,8 @@ interface BackRow {
   unworked: string
   /** Spoiled there and not returned, in what comes back. */
   damaged: string
+  /** Why damaged: a loss reason's id (Masters → Loss Reasons). */
+  damagedReason: string
   /** '' is the store it went out from, else the first general store. */
   warehouseId: string
   more: boolean
@@ -1551,7 +1553,7 @@ interface BackRow {
   challanLineId: string
 }
 
-const emptyBack = (): BackRow => ({ received: '', their: null, loss: '', unworked: '', damaged: '', warehouseId: '', more: false, actualUse: '', actualUseReason: '', challanLineId: '' })
+const emptyBack = (): BackRow => ({ received: '', their: null, loss: '', unworked: '', damaged: '', damagedReason: '', warehouseId: '', more: false, actualUse: '', actualUseReason: '', challanLineId: '' })
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
 /** What Receive back saved: the receipts (one per challan settled), and how much waits for inspection. */
@@ -1603,6 +1605,22 @@ export function ReceiveJobWorkDialog({
   // Better yield allowed (Settings → Preferences → Job work): read where the rights allow, else its default.
   const [overPct, setOverPct] = useState<{ pct: number; known: boolean }>({ pct: 2, known: false })
   const [loadingLists, setLoadingLists] = useState(true)
+  // Masters → Loss Reasons, active: why pieces were damaged and not returned, and who pays.
+  const [reasons, setReasons] = useState<LossReason[]>([])
+  useEffect(() => {
+    let cancelled = false
+    api
+      .get<{ data: LossReason[] }>('/inventory/job-work/receipts/loss-reasons', { fresh: true })
+      .then((res) => {
+        if (!cancelled) setReasons(res.data)
+      })
+      .catch(() => {
+        if (!cancelled) setReasons([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const [jobWorkerId, setJobWorkerId] = useState(own?.id ?? '')
   const [pending, setPending] = useState<PendingLine[] | null>(null)
@@ -1750,6 +1768,7 @@ export function ReceiveJobWorkDialog({
       // Better yield rests on a setting not every role can read: when it is not known here, the server decides.
       if (f.problem && (f.problem.code !== 'OVER_YIELD' || overPct.known)) return setError(`${name}: ${f.problem.message}`)
       if (converts(p) && num(r.actualUse) > 0 && r.actualUseReason.trim().length < 5) return setError(`${name}: say why the input used differs from the yield — one line is enough.`)
+      if (num(r.damaged) > 0 && !r.damagedReason) return setError(`${name}: say why ${fmt(num(r.damaged))} were damaged and not returned — pick a loss reason.`)
     }
 
     setSaving(true)
@@ -1776,6 +1795,7 @@ export function ReceiveJobWorkDialog({
             ...(converts(p) ? { unworkedQty: num(r.unworked) } : {}),
             processLossQty: num(r.loss),
             damagedNotReturnedQty: num(r.damaged),
+            damagedReasonId: num(r.damaged) > 0 ? r.damagedReason : null,
             ...(converts(p) && num(r.actualUse) > 0 ? { actualUseQty: num(r.actualUse), actualUseReason: r.actualUseReason.trim() } : {}),
             warehouseId: storeOf(p, r),
           }
@@ -2022,10 +2042,23 @@ export function ReceiveJobWorkDialog({
                     const bad = Boolean(f?.problem)
                     const hiddenSet = !r.more && ((!conv && num(r.damaged) > 0) || num(r.actualUse) > 0 || Boolean(r.challanLineId))
                     const damagedBox = (
-                      <label className="block min-w-0">
-                        <span className="form-label">Damaged, not returned</span>
-                        {qtyBox(r.damaged, (v) => setRow(p.orderLineId, { damaged: v }), `Damaged, not returned: ${backName(p)}`, outUom(p))}
-                      </label>
+                      <div className="block min-w-0">
+                        <label className="block min-w-0">
+                          <span className="form-label">Damaged, not returned</span>
+                          {qtyBox(r.damaged, (v) => setRow(p.orderLineId, { damaged: v }), `Damaged, not returned: ${backName(p)}`, outUom(p))}
+                        </label>
+                        {num(r.damaged) > 0 && (
+                          <div className="mt-1.5">
+                            <ReasonSelect
+                              reasons={reasons}
+                              kind={p.kind}
+                              value={r.damagedReason}
+                              onChange={(v) => setRow(p.orderLineId, { damagedReason: v })}
+                              label={`Why ${backName(p)} was damaged and not returned`}
+                            />
+                          </div>
+                        )}
+                      </div>
                     )
                     return (
                       <div key={p.orderLineId} className={`rounded-lg border p-3 ${bad ? 'border-red-500/40' : 'border-border'}`}>

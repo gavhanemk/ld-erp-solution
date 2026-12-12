@@ -4778,6 +4778,11 @@ model JobWorkReturnLine {
   /// What that excess loss was worth when it came back: the quantity at the rate the input
   /// left the job worker's floor. Frozen, so Phase 4's debit note charges this figure.
   excessLossValue Decimal          @default(0) @db.Decimal(14, 2)
+  /// Damaged there and not returned (damagedQty): why, from Masters → Loss Reasons, and who
+  /// pays — copied from the reason when saved, as at inspection (owner, 12 Dec 2026).
+  damagedReasonId String?
+  damagedReason   LossReason?      @relation("JobWorkReturnDamageReason", fields: [damagedReasonId], references: [id], onDelete: Restrict)
+  damagedPaidBy   LossPaidBy?
   /// Which of our stores it landed in.
   warehouseId   String
   warehouse     Warehouse          @relation("JobWorkReturnLines", fields: [warehouseId], references: [id])
@@ -4807,6 +4812,7 @@ model JobWorkReturnLine {
   inspectionStatus InspectionStatus  @default(NOT_REQUIRED)
   inspectionLines  JobWorkInspectionLine[]
   @@index([orderLineId])
+  @@index([damagedReasonId])
   @@map("job_work_return_lines")
 }
 
@@ -8366,6 +8372,8 @@ model LossReason {
   /// Job work inspection lines that name it (docs/15 Phase 3): rejected, damaged.
   jobWorkRejects JobWorkInspectionLine[] @relation("JobWorkRejectReason")
   jobWorkDamages JobWorkInspectionLine[] @relation("JobWorkDamageReason")
+  /// Receive back lines damaged at the job worker and not returned, for this reason.
+  jobWorkReturnDamages JobWorkReturnLine[] @relation("JobWorkReturnDamageReason")
 
   @@map("loss_reasons")
 }

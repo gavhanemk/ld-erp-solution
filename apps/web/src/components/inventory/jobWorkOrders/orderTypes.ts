@@ -107,6 +107,9 @@ export interface OrderReceipt {
     /** What that excess loss was worth when it came back, frozen for the debit note. */
     excessLossValue: number
     damagedNotReturned: number
+    /** Why, from Masters → Loss Reasons, and who pays. */
+    damagedReason: string | null
+    damagedPaidBy: LossReason['paidBy'] | null
     unworked: number
     inspectionStatus: InspectionStatus
   }>
@@ -148,6 +151,8 @@ export interface PendingLine {
   order: { id: string; orderNumber: string; process: string | null; mode: JobWorkMode; inspectionRequired: boolean; lossNormPct: number }
   inputItem: BackItem
   outputItem: BackItem
+  /** What comes back is fabric or pieces: which loss reasons apply to damage on it. */
+  kind: 'FABRIC' | 'PIECES'
   /** "Ours", or "Raymond's". */
   whose: string
   yieldPerInput: number

@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import type { z } from 'zod'
 import { prisma, Prisma } from '@ld-erp/database'
-import type { ItemType, MOStatus } from '@prisma/client'
+import type { ItemType, LossPaidBy, MOStatus } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
@@ -6395,7 +6395,7 @@ async function parentChallansOf(tx: Prisma.TransactionClient, challanId: string)
 
 /** A receipt as the route's body says it, and what Receive back adds that no body may: each line's excess loss. */
 type JobWorkReturnIn = Omit<z.infer<typeof createJobWorkReturnSchema>, 'lines'> & {
-  lines: Array<z.infer<typeof createJobWorkReturnSchema>['lines'][number] & { excessLossQty?: number }>
+  lines: Array<z.infer<typeof createJobWorkReturnSchema>['lines'][number] & { excessLossQty?: number; damagedReasonId?: string | null; damagedPaidBy?: LossPaidBy | null }>
 }
 
 /** The database half of the route below, so it can run inside any transaction (and a rolled-back test). */
@@ -6493,6 +6493,8 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
           wastedQty: l.wastedQty ?? 0,
           excessLossQty: l.excessLossQty ?? 0,
           damagedQty: l.damagedQty ?? 0,
+          damagedReasonId: l.damagedReasonId ?? null,
+          damagedPaidBy: l.damagedPaidBy ?? null,
           rejectedQty: l.rejectedQty ?? 0,
           warehouseId: l.warehouseId,
           notes: l.notes ?? null,
