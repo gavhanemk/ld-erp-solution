@@ -689,7 +689,6 @@ check('the editor keeps a saved round exactly as the server has it', () => {
     measurements: false,
     materials: false,
     route: false,
-    review: false,
   })
 })
 check('a round with no colours yet starts with the whole size run switched on', () => {
@@ -953,20 +952,23 @@ check('picking a process fills the step from the Operation master', () => {
     ['IN_HOUSE', null, null]
   )
 })
-check('each gap opens the tab that fixes it', () => {
+check('each gap opens the part that fixes it, on one page of four parts', () => {
   const sections = ['style', 'details', 'colours', 'measurements', 'materials', 'route']
   assert.deepEqual(
     sections.map((s) => spec2.GAP_TAB[s]),
     ['style', 'style', 'style', 'measurements', 'materials', 'route']
   )
   assert.deepEqual(
-    spec2.SPEC_TABS.map((t) => t.title),
-    ['Style & colours', 'Measurements', 'Materials', 'Route', 'Review & release']
+    spec2.SPEC_PARTS.map((t) => t.title),
+    ['Style & colours', 'Measurements', 'Materials', 'Route']
   )
   const empty = shared.normaliseSpec({})
   const byTab = spec2.gapsByTab(spec2.releaseGaps(empty, ctxOf()))
   assert.ok(byTab.style.length && byTab.materials.length && byTab.route.length)
-  assert.equal(byTab.review.length, 0)
+  assert.equal('review' in byTab, false)
+  // A draft opens with the parts still to finish unfolded, the finished ones folded.
+  assert.deepEqual(spec2.openParts(byTab), ['style', 'materials', 'route'])
+  assert.deepEqual(spec2.openParts(spec2.gapsByTab([])), [])
 })
 check('a complete round has nothing left; release gaps add the cutting rule', () => {
   assert.deepEqual(spec2.releaseGaps(sample(), ctxOf()), [])
@@ -999,7 +1001,6 @@ check('a change shows on its own tab only', () => {
     measurements: false,
     materials: false,
     route: true,
-    review: false,
   })
   assert.deepEqual(spec2.moveRow([1, 2, 3], 0, -1), [1, 2, 3])
   assert.deepEqual(spec2.moveRow([1, 2, 3], 2, -1), [1, 3, 2])
@@ -2920,6 +2921,12 @@ check('Step done: what one click takes in, works and hands on at each step', () 
   assert.deepEqual(now(3), { takeIn: 2, work: 2, handOn: 0, to: '' })
   // A step recorded whole takes nothing more.
   assert.equal(flow.stepDoneNow({ ...set, stages: set.stages.map((s, i) => (i === 3 ? { ...s, wholeStep: true } : s)) }, flow.makingOf(set), 3), null)
+})
+check('a finished step folds to one line; one with pieces still to go on stays open', () => {
+  assert.deepEqual(
+    ['Done', 'Recorded whole', 'Done, to hand on', 'In progress', 'Not started'].map(flow.stepFolds),
+    [true, true, false, false, false]
+  )
 })
 check('Step done: its caption says what the click records', () => {
   assert.equal(

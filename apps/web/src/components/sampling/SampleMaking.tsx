@@ -1,6 +1,6 @@
 'use client'
-import { useState } from 'react'
-import { Clock3, Factory, Printer, type LucideIcon } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ChevronDown, Clock3, Factory, Printer, type LucideIcon } from 'lucide-react'
 import {
   cellKey,
   jobOutstanding,
@@ -10,7 +10,7 @@ import {
   type MakingStep,
 } from '@ld-erp/shared'
 import { apiErrorMessage, currentUser } from '@/lib/api'
-import { formatDate, formatRupees } from '@/lib/utils'
+import { cn, formatDate, formatRupees } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
@@ -24,6 +24,7 @@ import {
   stepDoneMessage,
   stepDoneNow,
   stepDoneText,
+  stepFolds,
   stepStatus,
   type StepDoneResult,
 } from './samplingFlow'
@@ -321,6 +322,13 @@ function StepCard({
   const next = round.stages[index + 1]
   const status = stepStatus(step, !!next)
   const t = step.total
+  // Finished: one line with what it came to; its name opens it again.
+  const folds = stepFolds(status)
+  const [unfolded, setUnfolded] = useState(!folds)
+  useEffect(() => setUnfolded(!folds), [folds])
+  const doneLine = step.wholeStep
+    ? `Recorded whole: ${stage.doneQty ?? 0} done · ${stage.rejectedQty ?? 0} rejected${stage.completedAt ? ` · ${formatDate(stage.completedAt)}` : ''}`
+    : `Done: ${pieces(t.done)}${t.rejected ? `, ${t.rejected} rejected` : ''}${next ? `, handed on to ${next.name}.` : ', ready for QC.'}${stage.completedAt ? ` ${formatDate(stage.completedAt)}.` : ''}`
   const incoming = round.transfers.filter((x) => x.toStageId === stage.id && !x.undoneAt && !x.receivedOn)
   const jobs = round.jobWorks.filter((j) => j.stageId === stage.id)
   const charges = jobs
@@ -381,123 +389,146 @@ function StepCard({
   return (
     <div className="glass-card space-y-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">
-          {stage.sequence}. {stage.name}
-        </h2>
+        {folds ? (
+          <h2 className="font-semibold">
+            <button
+              type="button"
+              aria-expanded={unfolded}
+              onClick={() => setUnfolded((u) => !u)}
+              className="flex items-center gap-2 text-left"
+            >
+              <ChevronDown
+                size={16}
+                className={cn('text-muted-foreground shrink-0 transition-transform', !unfolded && '-rotate-90')}
+              />
+              {stage.sequence}. {stage.name}
+            </button>
+          </h2>
+        ) : (
+          <h2 className="font-semibold">
+            {stage.sequence}. {stage.name}
+          </h2>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <span className={f.outside ? 'badge-purple' : 'badge-neutral'}>{f.doneAt}</span>
           <span className={STATUS_BADGE[status]}>{status}</span>
         </div>
       </div>
-      {f.process ? (
-        <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Fact label="Process" value={f.process} />
-          <Fact label="Department" value={f.department || 'Not set'} />
-          <Fact label={f.outside ? 'Outside unit' : 'Contractor'} value={f.who} />
-          {labour}
-          {f.instructions && (
-            <div className="sm:col-span-2 lg:col-span-4">
-              <Fact label="Instructions" value={f.instructions} />
-            </div>
-          )}
-        </dl>
+      {folds && !unfolded ? (
+        <p className="text-muted-foreground text-sm">{doneLine}</p>
       ) : (
         <>
-          <p className="text-muted-foreground text-xs">
-            Released before routes named a process: the step’s name is its record.
-          </p>
-          {labour && <dl>{labour}</dl>}
+          {f.process ? (
+            <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <Fact label="Process" value={f.process} />
+              <Fact label="Department" value={f.department || 'Not set'} />
+              <Fact label={f.outside ? 'Outside unit' : 'Contractor'} value={f.who} />
+              {labour}
+              {f.instructions && (
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <Fact label="Instructions" value={f.instructions} />
+                </div>
+              )}
+            </dl>
+          ) : (
+            <>
+              <p className="text-muted-foreground text-xs">
+                Released before routes named a process: the step’s name is its record.
+              </p>
+              {labour && <dl>{labour}</dl>}
+            </>
+          )}
+
+          {step.wholeStep ? (
+            <p className="text-sm">
+              Recorded whole before work was recorded by colour and size: {stage.doneQty ?? 0} done ·{' '}
+              {stage.rejectedQty ?? 0} rejected
+              {stage.responsible ? ` · ${stage.responsible}` : ''}
+              {stage.completedAt ? ` · ${formatDate(stage.completedAt)}` : ''}
+              {stage.notes ? ` · ${stage.notes}` : ''}
+            </p>
+          ) : step.started || step.total.toSend > 0 ? (
+            <CellTable step={step} cellName={cellName} />
+          ) : (
+            <p className="text-muted-foreground text-sm">
+              {index === 0 ? 'Nothing recorded yet.' : `Waiting for pieces from ${round.stages[index - 1].name}.`}
+            </p>
+          )}
+
+          {step.complete && !step.wholeStep && (
+            <p className="text-muted-foreground text-sm">
+              {!next
+                ? `Done: ${pieces(t.done)} finished${t.rejected ? `, ${t.rejected} rejected` : ''}, ready for QC.`
+                : t.ready > 0
+                  ? `Every piece that reached it is worked: ${t.done} done${t.rejected ? `, ${t.rejected} rejected` : ''}; ${t.ready} still to go on to ${next.name}.`
+                  : `Done: ${pieces(t.done)}${t.rejected ? `, ${t.rejected} rejected` : ''}, handed on to ${next.name}.`}
+              {stage.completedAt && !(next && t.ready > 0) ? ` ${formatDate(stage.completedAt)}.` : ''}
+            </p>
+          )}
+          {making && blocked && (
+            <p className="text-muted-foreground text-xs">
+              Issue the material first, or mark what is not needed.
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            {showDone && (
+              <>
+                <button type="button" className="btn-primary" disabled={finishing} onClick={() => void finish()}>
+                  {finishing ? 'Saving…' : 'Step done'}
+                </button>
+                <span className="text-muted-foreground text-sm">{stepDoneText(now!, doneBy)}</span>
+              </>
+            )}
+            {canRecord && t.ready > 0 && next?.execution === 'OUTSOURCED' && (
+              <button type="button" className="btn-primary" onClick={() => onOpen({ kind: 'JOB_SEND', stageId: next.id })}>
+                Send out for {next.name}
+              </button>
+            )}
+            {(index === 0 ? canWork : canRecord) && step.outside && t.toSend > 0 && (
+              <button type="button" className="btn-primary" onClick={() => onOpen({ kind: 'JOB_SEND', stageId: stage.id })}>
+                Send out to the unit
+              </button>
+            )}
+            {making &&
+              jobs
+                .filter((j) => !j.cancelledAt && jobOutstanding(j).some((c) => c.out > 0))
+                .map((j) => (
+                  <button
+                    key={j.id}
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => onOpen({ kind: 'JOB_RETURN', jobWorkId: j.id })}
+                  >
+                    Receive from {j.vendor?.name ?? 'the unit'} ({j.number})
+                  </button>
+                ))}
+            {costing && showLabour && (
+              <button type="button" className="btn-ghost" onClick={() => onOpen({ kind: 'LABOUR', stageId: stage.id })}>
+                {Number(stage.labourAmount) > 0 ? 'Change labour' : 'Enter labour'}
+              </button>
+            )}
+            {showDone && detail.length > 0 && (
+              <button type="button" className="btn-ghost text-xs" aria-expanded={more} onClick={() => setMore((m) => !m)}>
+                {more ? 'Less' : 'More'}
+              </button>
+            )}
+          </div>
+          {doneError && <p className="text-destructive text-sm">{doneError}</p>}
+          {detail.length > 0 && (!showDone || more) && <div className="flex flex-wrap gap-2">{detail}</div>}
+
+          <StepRecords
+            round={round}
+            stage={stage}
+            jobs={jobs}
+            cellName={cellName}
+            making={making}
+            costing={costing}
+            showCharge={showLabour}
+            onOpen={onOpen}
+          />
         </>
       )}
-
-      {step.wholeStep ? (
-        <p className="text-sm">
-          Recorded whole before work was recorded by colour and size: {stage.doneQty ?? 0} done ·{' '}
-          {stage.rejectedQty ?? 0} rejected
-          {stage.responsible ? ` · ${stage.responsible}` : ''}
-          {stage.completedAt ? ` · ${formatDate(stage.completedAt)}` : ''}
-          {stage.notes ? ` · ${stage.notes}` : ''}
-        </p>
-      ) : step.started || step.total.toSend > 0 ? (
-        <CellTable step={step} cellName={cellName} />
-      ) : (
-        <p className="text-muted-foreground text-sm">
-          {index === 0 ? 'Nothing recorded yet.' : `Waiting for pieces from ${round.stages[index - 1].name}.`}
-        </p>
-      )}
-
-      {step.complete && !step.wholeStep && (
-        <p className="text-muted-foreground text-sm">
-          {!next
-            ? `Done: ${pieces(t.done)} finished${t.rejected ? `, ${t.rejected} rejected` : ''}, ready for QC.`
-            : t.ready > 0
-              ? `Every piece that reached it is worked: ${t.done} done${t.rejected ? `, ${t.rejected} rejected` : ''}; ${t.ready} still to go on to ${next.name}.`
-              : `Done: ${pieces(t.done)}${t.rejected ? `, ${t.rejected} rejected` : ''}, handed on to ${next.name}.`}
-          {stage.completedAt && !(next && t.ready > 0) ? ` ${formatDate(stage.completedAt)}.` : ''}
-        </p>
-      )}
-      {making && blocked && (
-        <p className="text-muted-foreground text-xs">
-          Issue the material first, or mark what is not needed.
-        </p>
-      )}
-
-      <div className="flex flex-wrap items-center gap-2">
-        {showDone && (
-          <>
-            <button type="button" className="btn-primary" disabled={finishing} onClick={() => void finish()}>
-              {finishing ? 'Saving…' : 'Step done'}
-            </button>
-            <span className="text-muted-foreground text-sm">{stepDoneText(now!, doneBy)}</span>
-          </>
-        )}
-        {canRecord && t.ready > 0 && next?.execution === 'OUTSOURCED' && (
-          <button type="button" className="btn-primary" onClick={() => onOpen({ kind: 'JOB_SEND', stageId: next.id })}>
-            Send out for {next.name}
-          </button>
-        )}
-        {(index === 0 ? canWork : canRecord) && step.outside && t.toSend > 0 && (
-          <button type="button" className="btn-primary" onClick={() => onOpen({ kind: 'JOB_SEND', stageId: stage.id })}>
-            Send out to the unit
-          </button>
-        )}
-        {making &&
-          jobs
-            .filter((j) => !j.cancelledAt && jobOutstanding(j).some((c) => c.out > 0))
-            .map((j) => (
-              <button
-                key={j.id}
-                type="button"
-                className="btn-primary"
-                onClick={() => onOpen({ kind: 'JOB_RETURN', jobWorkId: j.id })}
-              >
-                Receive from {j.vendor?.name ?? 'the unit'} ({j.number})
-              </button>
-            ))}
-        {costing && showLabour && (
-          <button type="button" className="btn-ghost" onClick={() => onOpen({ kind: 'LABOUR', stageId: stage.id })}>
-            {Number(stage.labourAmount) > 0 ? 'Change labour' : 'Enter labour'}
-          </button>
-        )}
-        {showDone && detail.length > 0 && (
-          <button type="button" className="btn-ghost text-xs" aria-expanded={more} onClick={() => setMore((m) => !m)}>
-            {more ? 'Less' : 'More'}
-          </button>
-        )}
-      </div>
-      {doneError && <p className="text-destructive text-sm">{doneError}</p>}
-      {detail.length > 0 && (!showDone || more) && <div className="flex flex-wrap gap-2">{detail}</div>}
-
-      <StepRecords
-        round={round}
-        stage={stage}
-        jobs={jobs}
-        cellName={cellName}
-        making={making}
-        costing={costing}
-        showCharge={showLabour}
-        onOpen={onOpen}
-      />
     </div>
   )
 }

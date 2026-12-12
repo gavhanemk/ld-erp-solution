@@ -42,7 +42,7 @@ import type {
   SampleRequest,
   SampleRound,
 } from './types'
-import { gapsByTab, joinAnd, plural, pointsOf, releaseGaps, SPEC_TABS } from './specRules'
+import { gapsByTab, joinAnd, plural, pointsOf, releaseGaps, SPEC_PARTS } from './specRules'
 
 export const SAMPLE_SECTIONS = [
   {
@@ -400,6 +400,8 @@ export function stepStatus(step: MakingStep, hasNext = false) {
   if (step.complete) return hasNext && step.total.ready > 0 ? 'Done, to hand on' : 'Done'
   return step.started ? 'In progress' : 'Not started'
 }
+/** A finished step folds to one line on the Making page; one with pieces still to go on stays open. */
+export const stepFolds = (status: string) => status === 'Done' || status === 'Recorded whole'
 /** The next thing to do on the route: the first step with something waiting on it. */
 export function makingNext(round: MakingRoundView, steps = makingOf(round)) {
   for (let i = 0; i < steps.length; i++) {
@@ -491,7 +493,7 @@ export function sampleFlow(
   } else if (round.state === 'DRAFT' && sizes) {
     // The tabs of the editor that still have something to finish, as its review lists them.
     const byTab = gapsByTab(draftGaps(request, round, sizes))
-    const open = SPEC_TABS.filter((t) => byTab[t.key].length)
+    const open = SPEC_PARTS.filter((t) => byTab[t.key].length)
     if (!open.length) {
       title = `Release round ${round.revision} for sampling`
       description =
