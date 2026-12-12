@@ -339,6 +339,24 @@ export function BookGrnDialog({
     if (!details[poId]) loadOrder(poId, stores).catch((err) => setError(apiErrorMessage(err, 'Could not load that PO.')))
   }
 
+  /** The tick-all box over the tick column (owner, 12 Dec 2026): every PO shown, or none of them. */
+  const allShownTicked = shownPos.length > 0 && shownPos.every((o) => ticked.includes(o.id))
+  const someShownTicked = shownPos.some((o) => ticked.includes(o.id))
+  const tickAllShown = () => {
+    setError(null)
+    if (allShownTicked) {
+      const shownIds = new Set(shownPos.map((o) => o.id))
+      setTicked((prev) => prev.filter((id) => !shownIds.has(id)))
+      return
+    }
+    const adding = shownPos.filter((o) => !ticked.includes(o.id))
+    const taking = adding.slice(0, Math.max(0, MAX_POS - ticked.length))
+    if (taking.length < adding.length) setError(`One GRN holds at most ${MAX_POS} POs, so only the first ${MAX_POS} are ticked.`)
+    if (!taking.length) return
+    setTicked((prev) => [...prev, ...taking.map((o) => o.id)])
+    for (const o of taking) if (!details[o.id]) loadOrder(o.id, stores).catch((err) => setError(apiErrorMessage(err, 'Could not load that PO.')))
+  }
+
   /** The ticked POs in PO-number order, as the receipt and its lots number them. */
   const orders = useMemo(
     () =>
@@ -715,7 +733,23 @@ export function BookGrnDialog({
                 idPrefix="bookgrn"
                 grnNumber={editing ? (editingGrn?.grnNumber ?? '') : (nextNumbers?.grnNumber ?? '')}
                 confirmNote={!editing && Boolean(nextNumbers)}
-                poField={<input className="form-input text-muted-foreground h-9" value={poNumbers} placeholder={editing ? 'Loading…' : 'Tick below'} disabled title={poNumbers || undefined} />}
+                poField={
+                  editing ? (
+                    <input className="form-input text-muted-foreground h-9" value={poNumbers} placeholder="Loading…" disabled title={poNumbers || undefined} />
+                  ) : (
+                    // One box (owner, 12 Dec 2026): typing a PO number here narrows the list below.
+                    <input
+                      id="bookgrn-po-filter"
+                      type="search"
+                      className="form-input h-9"
+                      value={poFilter}
+                      onChange={(e) => setPoFilter(e.target.value)}
+                      placeholder={supplierId ? 'Type to find a PO' : 'Pick the supplier first'}
+                      disabled={!supplierId}
+                      autoComplete="off"
+                    />
+                  )
+                }
                 supplierField={
                   editing ? (
                     <input className="form-input text-muted-foreground h-9" value={supplierName} disabled placeholder="—" />
@@ -743,18 +777,7 @@ export function BookGrnDialog({
               {/* The one thing Receive goods does not have: this supplier's POs, ticked by hand. */}
               {!editing && supplierId && (
                 <div className="mt-3 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    {pos.length > 0 && (
-                      <input
-                        id="bookgrn-po-filter"
-                        type="search"
-                        className="form-input h-9 max-w-xs"
-                        value={poFilter}
-                        onChange={(e) => setPoFilter(e.target.value)}
-                        placeholder="Find a PO number"
-                        aria-label="Find a PO number"
-                      />
-                    )}
+                  <div className="flex justify-end">
                     <span className="text-muted-foreground text-xs">
                       {pos.length} PO{pos.length === 1 ? '' : 's'} waiting · {ticked.length} ticked · tick the ones this challan covers
                     </span>
@@ -764,7 +787,18 @@ export function BookGrnDialog({
                       <thead>
                         <tr className="divide-border/60 divide-x">
                           <th style={{ width: 36 }}>
-                            <span className="sr-only">Tick</span>
+                            <input
+                              type="checkbox"
+                              data-po-all
+                              checked={allShownTicked}
+                              ref={(el) => {
+                                if (el) el.indeterminate = someShownTicked && !allShownTicked
+                              }}
+                              onChange={tickAllShown}
+                              disabled={!shownPos.length}
+                              aria-label="Tick all POs shown"
+                              title="Tick all POs shown"
+                            />
                           </th>
                           <th>PO No</th>
                           <th>PO Date</th>
