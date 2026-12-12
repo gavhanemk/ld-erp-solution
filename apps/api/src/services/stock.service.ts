@@ -105,7 +105,11 @@ export interface Movement extends StockKey {
    * consignment, and two of the same cloth sent at different rates must not
    * blend on the way; nothing else moves stock there, so each leaving at its
    * own rate keeps what is left exactly what is still on the road. Refused for
-   * any other store.
+   * any other store — with one exception: damaged pieces leaving the inspection
+   * hold (grade Q, on a job work inspection) go at the value frozen on their
+   * receipt line for the debit note (owner, 12 Dec 2026); the inspection takes
+   * them out first and the passed pieces last, so the remainder stays with the
+   * good stock.
    */
   atRate?: number
   /**
@@ -482,7 +486,8 @@ export async function recordMovement(
       'TRANSIT_STORE',
     )
   }
-  if (m.atRate !== undefined && (m.direction !== 'OUT' || (store.kind !== 'TRANSIT' && !(m.restoring && m.referenceType === 'STOCK_REALLOCATION')))) {
+  const fromInspectionHold = m.grade === 'Q' && m.referenceType === 'JOB_WORK_INSPECTION'
+  if (m.atRate !== undefined && (m.direction !== 'OUT' || (store.kind !== 'TRANSIT' && !(m.restoring && m.referenceType === 'STOCK_REALLOCATION') && !fromInspectionHold))) {
     throw new AppError('Only goods leaving a transit store go at their own transfer’s rate.', 500, 'RATE_NOT_ALLOWED')
   }
 
@@ -641,9 +646,11 @@ export async function recordMovement(
       throw new AppError(
         m.restoring
           ? `This share carries only ₹${before.value} of this item, less than the ${qty} going back at ₹${unitRate}. Run the Stock Reconciliation report before going on.`
-          : `The transit store carries only ₹${before.value} of this item, less than the ${qty} going out at ₹${unitRate}. Run the Stock Reconciliation report before going on.`,
+          : fromInspectionHold
+            ? `What waits for inspection here carries only ₹${before.value} of this item, less than the ${qty} going out at ₹${unitRate}. Run the Stock Reconciliation report before going on.`
+            : `The transit store carries only ₹${before.value} of this item, less than the ${qty} going out at ₹${unitRate}. Run the Stock Reconciliation report before going on.`,
         409,
-        m.restoring ? 'SHARE_VALUE' : 'TRANSIT_VALUE',
+        m.restoring ? 'SHARE_VALUE' : fromInspectionHold ? 'HOLD_VALUE' : 'TRANSIT_VALUE',
       )
     }
   }

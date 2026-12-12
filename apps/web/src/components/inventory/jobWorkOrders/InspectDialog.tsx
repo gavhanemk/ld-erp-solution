@@ -480,7 +480,7 @@ export function InspectDialog({
                         </QtyBox>
                         <QtyBox label="Rejected" value={r.rejected} onChange={(v) => setRow(l.returnLineId, { rejected: v })} uom={uom} />
                         <QtyBox label="Damaged" value={r.damaged} onChange={(v) => setRow(l.returnLineId, { damaged: v })} uom={uom}>
-                          <span className="text-muted-foreground mt-1 block text-right text-[11px]">beyond repair</span>
+                          <span className="text-muted-foreground mt-1 block text-right text-[11px]">beyond repair: to the scrap store</span>
                         </QtyBox>
                         <QtyBox label="B-grade" value={r.bGrade} onChange={(v) => setRow(l.returnLineId, { bGrade: v })} uom={uom} />
                       </div>

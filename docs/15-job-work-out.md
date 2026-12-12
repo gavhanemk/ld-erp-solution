@@ -857,6 +857,9 @@ The demo will use ₹1,00,000 and "textile job work within 50 km exempt" for Mah
 
 - **My default for live:** ₹50,000 with no exemption until your CA confirms the Maharashtra values. That is the stricter choice: it may ask for an e-way bill that wasn't needed, but never lets a challan go without one that was.
 
+**G. Open item: a ledger rate to two places, and trims priced below a paisa (added 12 Dec 2026; open).**
+The stock ledger keeps rates to the paisa (two places), and when a value does not divide evenly the last piece carries the remainder (owner, 12 Dec 2026: keep both). Check whether that loses or adds value on trims priced below a paisa. Worked through: 1,000 buttons for ₹125 are ₹0.125 each; the rate rounds to ₹0.13, and the last piece would need ₹0.13 − ₹5.00 (below nothing), so they come in at ₹0.13 each — ₹130, ₹5 more than was paid. The same rounding meets them on the way out (issues, job work, inspection). To settle before trims go through job work at volume: buy and hold such trims in a larger unit (a gross, a packet), or widen the ledger rate, or carry the remainder another way.
+
 **F. For the CA: excess loss recovered from the job worker (added 12 Dec 2026; open).**
 Process loss above the order's allowed % is the job worker's to pay (Phase 4 charges it on a debit note, at the value frozen at receipt). For GST, is that recovery still a **loss or waste** of our inputs (ITC-04 Table 5A, losses and wastes), or a **supply to the job worker** of the inputs they lost — a tax invoice, and ITC-04 Table 5C? **Until the CA answers, ITC-04 shows it with the losses** (so sent = received back + losses + still out holds in the return) and names it in "To check" as excess loss, for the job worker's bill.
 
@@ -1081,7 +1084,9 @@ Branch `feat/jwo-3-receive-inspect`, rebased on main after sticker tracking Phas
 
 ### 14.2 Inspection (R27–R29, R31)
 
-- `POST /inventory/job-work/receipts/inspections` (JWQ series): some or all of a receipt line. Every piece ends **passed** (Q → A, in its store or the one picked), **rework** (stays Q), **rejected** (Q → R), **B-grade** (Q → B) or **damaged** (out of stock at its value). They must add up (`INSPECTION_NOT_ACCOUNTED`).
+- `POST /inventory/job-work/receipts/inspections` (JWQ series): some or all of a receipt line. Every piece ends **passed** (Q → A, in its store or the one picked), **rework** (stays Q), **rejected** (Q → R), **B-grade** (Q → B) or **damaged**. They must add up (`INSPECTION_NOT_ACCOUNTED`).
+- **Damaged → the scrap store** (owner, 12 Dec 2026): damaged pieces are not written off; they move to the scrap store (a store of kind Scrap — the first in use, by code) as **grade R, at the value frozen on the receipt line** for the debit note, with their loss reason and who pays. No scrap store: refused, "Create a scrap store in Masters → Stores first" (`NO_SCRAP_STORE`). Disposing of them, or handing them to the job worker who pays, is Phase 4's. Cancelling the inspection brings them, and their stickers, back to the hold.
+- **The order they leave the hold** (owner, 12 Dec 2026): damaged, rejected, B-grade, then passed — each moving in exactly as it moved out — so the paisa remainder of the receipt's value stays with the good stock. S3: 2 damaged at ₹289.77 (₹579.54), 608 passed at ₹1,76,180.46, ₹1,76,760.00 in all, nothing left in the hold. (Damaged pieces leaving at their frozen value is the one rate `recordMovement` takes outside a transit store, besides a share put back.)
 - **Why, and who pays** (review item 1): every rejected and every damaged line names a reason from **Masters → Loss Reasons** — the list sticker tracking keeps (docs/16 R33), not a second one — and records who pays (supplier, contractor, the job worker = `VENDOR`, or us), copied from the reason when saved. Only active reasons for fabric or pieces (as the item is) are offered, through a read-only picker (`GET /receipts/loss-reasons`); a reason named on an inspection can be switched off but not deleted. Recorded only: Phase 4 bills from it. The demo has the owner's list (12 Dec 2026: stitching or workmanship fault, embroidery or print wrong, damaged in washing, burn/hole/stain, lost or short at the job worker — the job worker pays; fabric fault — the supplier; wrong instructions from us, damaged in transit — us), from `packages/database/prisma/jobWorkLossReasons.ts`; live gets its reasons by hand.
 - **Send back for rework, straight away** (review item 8): an inspection saved with pieces for rework asks "Send rework back now?" — Send back for rework opens the rework window for each receipt in turn; Later leaves them under Held for rework on the To inspect tab. (The rework e-way preview waits.)
 - **The checklist** (R28): every check of the process answered; a failure says on how many and why.
@@ -1141,4 +1146,5 @@ Owner's answers, 12 Dec 2026:
 | 3 | Damaged, not returned takes a loss reason and who pays | §14.1; migration `…170000` |
 | 4 | Seed the demo with the owner's eight loss reasons | §14.2; `tools/seed-job-work-loss-reasons.ts` run on demo |
 | 5 | One lock order on every challan path, with a receive-and-cancel check | §14.1 |
+| — | Damaged at inspection to the scrap store as grade R at the frozen value; leave the hold damaged → rejected → B-grade → passed; ledger stays at two places (open item §9 G) | §14.2 |
 

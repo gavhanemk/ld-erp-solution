@@ -1186,8 +1186,31 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
     offered.some((x: any) => x.id === workmanship.id && x.paidBy === 'VENDOR') && offered.some((x: any) => x.id === unitDamage.id) && !offered.some((x: any) => x.id === fabricOnly.id || x.id === switchedOff.id),
     offered.map((x: any) => x.name),
   )
+  // Damaged pieces go to a scrap store (owner, 12 Dec 2026), refused while there is none. Only the
+  // check's own scrap stores are switched off for that, for a moment; a real one there means it is skipped.
+  const activeScraps = await prisma.warehouse.findMany({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, select: { id: true, name: true } })
+  if (activeScraps.every((s) => s.name.startsWith('ZZTEST'))) {
+    await prisma.warehouse.updateMany({ where: { id: { in: activeScraps.map((s) => s.id) } }, data: { isActive: false } })
+    try {
+      const noScrap = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 588, damagedQty: 2, damagedReasonId: unitDamage.id, checks: checksOk }])
+      check(
+        'with no scrap store, damaged pieces are refused: "Create a scrap store in Masters → Stores first"',
+        noScrap.status === 400 && noScrap.body?.code === 'NO_SCRAP_STORE' && /Create a scrap store in Masters → Stores first/.test(noScrap.body?.message ?? ''),
+        [noScrap.status, noScrap.body?.code, noScrap.body?.message],
+      )
+    } finally {
+      await prisma.warehouse.updateMany({ where: { id: { in: activeScraps.map((s) => s.id) } }, data: { isActive: true } })
+    }
+  } else console.log('SKIP  a scrap store of the demo\'s own is in use: the refusal is not tried (not counted)')
+  let scrapStore = await prisma.warehouse.findFirst({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, orderBy: { code: 'asc' }, select: { id: true, name: true } })
+  if (!scrapStore) {
+    const made = await call('POST', '/masters/warehouses', { name: 'ZZTEST Scrap Store', kind: 'SCRAP' })
+    if (!okay(made)) throw new Error(`Could not make the ZZTEST scrap store: ${made.status} ${made.body?.message}`)
+    scrapStore = { id: made.body.data.id as string, name: made.body.data.name as string }
+  }
   const aBefore = await bal(panel, store, 'A')
   const rBefore = await bal(panel, store, 'R')
+  const scrapBefore = await bal(panel, scrapStore.id, 'R')
   const qMid = await bal(panel, store, 'Q')
   const q1 = await inspect([
     {
@@ -1212,13 +1235,23 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   )
   const delReason = await call('DELETE', `/masters/loss-reasons/${workmanship.id}?permanent=true`)
   check('a loss reason named on an inspection cannot be deleted for good: switch it off instead', delReason.status >= 400 && (await prisma.lossReason.count({ where: { id: workmanship.id } })) === 1, [delReason.status, delReason.body?.message])
-  check('R29: 570 into usable stock (grade A), 6 held as rejected (R), 12 stay in the hold, 2 out as damaged', (await bal(panel, store, 'A')) - aBefore === 570 && (await bal(panel, store, 'R')) - rBefore === 6 && qMid - (await bal(panel, store, 'Q')) === 578, {
-    a: (await bal(panel, store, 'A')) - aBefore,
-    r: (await bal(panel, store, 'R')) - rBefore,
-    q: qMid - (await bal(panel, store, 'Q')),
-  })
-  const damagedRow = await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q1.body.data.id, itemId: panel, outQty: { gt: 0 }, transactionType: 'ADJUSTMENT' } })
-  check(`the 2 damaged leave stock at their value, ₹${round2(sentAt)} each (the ledger keeps rates to the paisa)`, damagedRow != null && Number(damagedRow.outQty) === 2 && Math.abs(Number(damagedRow.unitRate) - sentAt) < 0.01, damagedRow && { qty: damagedRow.outQty, rate: damagedRow.unitRate })
+  check(
+    `R29: 570 into usable stock (grade A), 6 held as rejected (R), 12 stay in the hold, 2 to ${scrapStore.name} as rejected (R)`,
+    (await bal(panel, store, 'A')) - aBefore === 570 && (await bal(panel, store, 'R')) - rBefore === 6 && qMid - (await bal(panel, store, 'Q')) === 578 && (await bal(panel, scrapStore.id, 'R')) - scrapBefore === 2,
+    {
+      a: (await bal(panel, store, 'A')) - aBefore,
+      r: (await bal(panel, store, 'R')) - rBefore,
+      q: qMid - (await bal(panel, store, 'Q')),
+      scrap: (await bal(panel, scrapStore.id, 'R')) - scrapBefore,
+    },
+  )
+  const damagedRow = await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q1.body.data.id, itemId: panel, warehouseId: scrapStore.id, inQty: { gt: 0 } } })
+  check(
+    `the 2 damaged go to the scrap store at the value frozen for the debit note, ₹${round2(sentAt)} each, held as rejected`,
+    damagedRow != null && Number(damagedRow.inQty) === 2 && damagedRow.grade === 'R' && Number(damagedRow.unitRate) === round2(Number(line1.valuePerUnit)),
+    damagedRow && { qty: damagedRow.inQty, grade: damagedRow.grade, rate: damagedRow.unitRate, frozen: line1.valuePerUnit },
+  )
+  check('the save message says where the damaged went', new RegExp(`2 damaged, to ${scrapStore.name}`).test(q1.body?.message ?? ''), q1.body?.message)
   check('the receipt line is inspected', (await prisma.jobWorkReturnLine.findUniqueOrThrow({ where: { id: line1.id } })).inspectionStatus === 'INSPECTED')
   const e23 = await call('PATCH', `${JW}/returns/${ret1}/cancel`, { reason: 'ZZTEST should be refused' })
   check('E23: a receipt that has been inspected cannot be cancelled', e23.status === 409 && e23.body?.code === 'INSPECTED', [e23.status, e23.body?.code])
@@ -1315,13 +1348,22 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const q3 = await inspect3()
   check('S3: inspected — 608 passed, 2 damaged', q3.status === 201, [q3.status, q3.body?.message])
   if (okay(q3)) {
-    const dmg = await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q3.body.data.id, transactionType: 'ADJUSTMENT', outQty: { gt: 0 } } })
-    // At the set's value, not the metre rate. Taken out of the hold last, they carry the paisa
-    // remainder of the 610 (₹1,76,760.00 exactly): ₹289.92, against ₹289.7705 frozen for the debit note.
+    const dmg = await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q3.body.data.id, warehouseId: scrapStore.id, inQty: { gt: 0 } } })
+    // Damaged leave the hold first, at the value frozen for the debit note; passed leave last and take the remainder.
     check(
-      `D1: the 2 damaged sets leave at the set's value (₹${Number(dmg?.unitRate ?? 0)}; frozen ₹289.7705), not at the ₹180 metre rate`,
-      dmg != null && Number(dmg.outQty) === 2 && Math.abs(Number(dmg.unitRate) - 289.7705) < 0.5,
+      'D1: the 2 damaged sets go to the scrap store at ₹289.77 each (₹579.54, the frozen ₹289.7705), not at the ₹180 metre rate',
+      dmg != null && Number(dmg.inQty) === 2 && Number(dmg.unitRate) === 289.77 && round2(Number(dmg.inQty) * Number(dmg.unitRate)) === 579.54,
       dmg && { rate: dmg.unitRate },
+    )
+    const [hold3] = await prisma.$queryRaw<{ qty: number; value: number }[]>`
+      select coalesce(sum(s."inQty" - s."outQty"), 0)::float8 qty, coalesce(sum((s."inQty" - s."outQty") * coalesce(s."unitRate", 0)), 0)::float8 value
+      from ld_erp.stock_ledger s where s."itemId" = ${cutSet} and s."warehouseId" = ${store} and s.ownership = 'OWNED' and s.grade = 'Q'`
+    const passed3 = await prisma.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q3.body.data.id, warehouseId: store, grade: 'A', inQty: { gt: 0 } }, select: { inQty: true, unitRate: true } })
+    const passed3Value = round2(passed3.reduce((t, r) => t + Number(r.inQty) * Number(r.unitRate), 0))
+    check(
+      `…the 608 passed leave last and take the paisa remainder: ₹${passed3Value} + ₹579.54 = ₹1,76,760.00, and nothing is left in the hold`,
+      round2(passed3Value + 579.54) === 176760 && Math.abs(hold3.qty) < 0.0005 && Math.abs(hold3.value) < 0.005,
+      { passed3Value, hold3 },
     )
     const undo = await call('PATCH', `${RCV}/inspections/${q3.body.data.id}/cancel`, { reason: 'ZZTEST counted wrong' })
     check('R31: an inspection whose goods have not moved on can be cancelled: back in the hold', okay(undo) && (await prisma.jobWorkReturnLine.findUniqueOrThrow({ where: { id: line3.id } })).inspectionStatus === 'TO_INSPECT', [undo.status, undo.body?.message])
