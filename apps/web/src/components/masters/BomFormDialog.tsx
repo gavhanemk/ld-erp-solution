@@ -1076,15 +1076,9 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
   }
 
   const saveMaterials = (then: 'close' | 'next', similarityReviewed = false) => {
-    // An approved BOM's components are locked, and the server refuses a save
-    // that sends them at all — so only the note goes, which it does allow.
+    // An obsolete BOM is kept as it was: nothing on it is saved.
     if (frozen) {
-      void run(async () => {
-        const res = await api.patch<SaveResponse>(`/masters/bom/${current!.id}`, { notes })
-        setCurrent(res.data)
-        onSaved(res.message)
-        onClose()
-      })
+      onClose()
       return
     }
 
@@ -1133,16 +1127,11 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
       return
     }
 
-    // An approved BOM: materials as they were are not saved again (a changed
-    // note goes on this version); changed ones go into a new version.
+    // An approved BOM is frozen whole (12 Dec 2026): nothing changed, nothing
+    // is saved; any change, the notes too, goes into a new version.
     if (revising) {
-      if (materialsKey(lines, baseSizeId, routingId) === baseline?.materials) {
+      if (materialsKey(lines, baseSizeId, routingId) === baseline?.materials && notes.trim() === (baseline?.notes ?? '').trim()) {
         void run(async () => {
-          if (notes !== (baseline?.notes ?? '')) {
-            const res = await api.patch<SaveResponse>(`/masters/bom/${current!.id}`, { notes })
-            setCurrent(res.data)
-            onSaved(res.message)
-          }
           if (then === 'close') {
             onClose()
             return
@@ -1919,6 +1908,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
           className={field}
           placeholder="Anything the cutting floor or the store should know about this BOM"
           value={notes}
+          disabled={frozen}
           onChange={(e) => setNotes(e.target.value)}
         />
       </Section>
@@ -2447,9 +2437,9 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
         <div className="flex items-start gap-3 rounded-lg border border-primary/30 bg-primary/5 p-3">
           <AlertCircle size={16} className="mt-0.5 shrink-0 text-primary" />
           <p className="text-sm text-foreground">
-            <b>This BOM is approved and in use.</b> Change its materials or costing and the change is saved as a new version, a draft:
+            <b>This BOM is approved and in use.</b> Change its materials, costing or notes and the change is saved as a new version, a draft:
             v{current?.version} stays in use until the new version is approved, and orders and MOs already made keep v{current?.version}.
-            {canCost ? ' Its price and notes change on this version.' : ' Its notes change on this version.'}
+            {canCost ? ' Notes are part of it too. Only the price changes on this version.' : ' Notes are part of it too.'}
           </p>
         </div>
       )}

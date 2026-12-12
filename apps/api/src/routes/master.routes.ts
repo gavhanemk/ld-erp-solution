@@ -4423,20 +4423,24 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
   const before = await prisma.bOM.findUnique({ where: { id: req.params.id }, include: bomInclude })
   if (!before) throw new AppError('BOM not found', 404, 'NOT_FOUND')
 
-  // An approved BOM is what running orders are costed against. Changing its
-  // components or its labour and overhead underneath them is the whole thing the
-  // approval exists to stop; a new version starts from a copy instead. The price
-  // has its own route and stays open. Deactivating is still allowed, because
-  // that is how a master is retired.
+  // An approved BOM is what running orders are costed against, so it is
+  // frozen whole (12 Dec 2026, the owner): components, labour and overhead,
+  // routing, base size, version and notes. A change is made on a new version,
+  // copied from it. The price has its own route and stays open. Deactivating
+  // is still allowed, because that is how a master is made obsolete.
+  const changesNotes = notes !== undefined && (notes ?? '').trim() !== (before.notes ?? '').trim()
   const changesCosting =
     lines !== undefined ||
     costLines !== undefined ||
     routingId !== undefined ||
     baseSizeId !== undefined ||
     version !== undefined
-  if (before.status !== 'DRAFT' && changesCosting) {
+  const changesContent = changesCosting || changesNotes
+  if (before.status !== 'DRAFT' && changesContent) {
     throw new AppError(
-      'This BOM is approved and orders may be costed against it. Copy it to a new version to change the components.',
+      before.status === 'OBSOLETE'
+        ? 'This BOM is obsolete, so it is kept as it was. Restore it as a new version to change it.'
+        : 'This BOM is approved and orders may be costed against it, so it is frozen. Make the change on a new version (Edit makes one), then approve that.',
       409,
       'BOM_NOT_DRAFT',
     )
