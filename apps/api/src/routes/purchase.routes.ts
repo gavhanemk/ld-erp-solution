@@ -3502,11 +3502,11 @@ router.get('/grn', requirePermission(MODULE, 'view'), async (req, res) => {
   const to = text(req.query.to)
   const q = text(req.query.q)
 
-  if (poId) where.poId = poId
+  // A Book GRN receipt is against several POs: it is listed under each (owner, 11 Dec 2026).
+  if (poId) Object.assign(where, receiptOnOrder(poId))
   if (status) where.status = status as Prisma.GRNWhereInput['status']
-  // Through the order, because a receipt has no supplier of its own — it is
-  // whoever the order was placed with.
-  if (supplierId) where.po = { supplierId }
+  // The receipt's own supplier, the same for one PO or several.
+  if (supplierId) where.supplierId = supplierId
   // `some`, not `every`: a receipt of four things is still a receipt of the
   // thread, and whoever asks where the thread came in wants it listed.
   if (itemId) where.lines = { some: { itemId } }
@@ -3525,11 +3525,15 @@ router.get('/grn', requirePermission(MODULE, 'view'), async (req, res) => {
     where.grnDate = range
   }
   if (q) {
-    where.OR = [
-      { grnNumber: { contains: q, mode: 'insensitive' } },
-      { po: { poNumber: { contains: q, mode: 'insensitive' } } },
-      { po: { supplier: { name: { contains: q, mode: 'insensitive' } } } },
-    ]
+    const found: Prisma.GRNWhereInput = {
+      OR: [
+        { grnNumber: { contains: q, mode: 'insensitive' } },
+        { lines: { some: { poLine: { po: { poNumber: { contains: q, mode: 'insensitive' } } } } } },
+        { supplier: { name: { contains: q, mode: 'insensitive' } } },
+      ],
+    }
+    // Alongside the PO filter's own OR, never in place of it.
+    where.AND = [...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []), found]
   }
 
   /*
@@ -3594,6 +3598,8 @@ router.get('/grn', requirePermission(MODULE, 'view'), async (req, res) => {
     // still owed against a receipt.
     data: rows.map(({ qcRecords, ...grn }) => ({
       ...grn,
+      // Every PO the receipt is against, in PO-number order (one, or several from Book GRN).
+      orders: ordersOfReceipt(grn),
       qc: qcSummaryOf(qcRecords),
       billing: billingStateOf(grn),
       bills: [
@@ -3638,7 +3644,7 @@ router.get('/grn', requirePermission(MODULE, 'view'), async (req, res) => {
 router.get('/grn/filter-options', requirePermission(MODULE, 'view'), async (_req, res) => {
   const [suppliers, items] = await Promise.all([
     prisma.supplier.findMany({
-      where: { purchaseOrders: { some: { grns: { some: {} } } } },
+      where: { grns: { some: {} } },
       select: { id: true, name: true },
       orderBy: { name: 'asc' },
     }),
@@ -3664,6 +3670,8 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
           deliveryWarehouse: { select: { id: true, name: true } },
         },
       },
+      // The receipt's own supplier: the same for one PO or several (Book GRN, 11 Dec 2026).
+      supplier: true,
       lines: {
         // In the order they were received, like the correction form.
         orderBy: { id: 'asc' },
@@ -3682,7 +3690,15 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
           uom: { select: { symbol: true } },
           warehouse: { select: { id: true, name: true } },
           poLine: {
-            select: { id: true, discount: true, gstRate: true, hsnCode: true, description: true },
+            select: {
+              id: true,
+              discount: true,
+              gstRate: true,
+              hsnCode: true,
+              description: true,
+              // The PO each line came on, printed beside it on a receipt against several.
+              po: { select: { ...GRN_ORDER_SELECT, igst: true, cgst: true } },
+            },
           },
           // Its rolls (10 Dec 2026), printed under the line, each with its Lot No.
           rolls: { orderBy: { sortOrder: 'asc' }, select: { rollNo: true, rollKey: true, qty: true, note: true } },
@@ -3715,7 +3731,11 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
    * the order's own figures rather than worked out again, so the note and the
    * order can never disagree about what kind of tax this is.
    */
-  const taxMode = Number(grn.po.igst) > 0 ? 'IGST' : Number(grn.po.cgst) > 0 ? 'CGST_SGST' : 'NONE'
+  // A receipt's POs share one GST type (services/grnOrders refuses mixing them), so its first decides.
+  const orders = ordersOfReceipt(grn)
+  // single PO only: the receipt's own PO when it has one, else its lines' — every PO on a receipt has the same GST type
+  const taxOf = grn.po ?? grn.lines.find((l) => l.poLine?.po)?.poLine?.po ?? null
+  const taxMode = Number(taxOf?.igst ?? 0) > 0 ? 'IGST' : Number(taxOf?.cgst ?? 0) > 0 ? 'CGST_SGST' : 'NONE'
 
   const lines = grn.lines.map((l) => {
     // Pieces, at the rate per the order's pack: 20 pcs in boxes of 20 at ₹99 is ₹99.
@@ -3730,6 +3750,8 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
 
     return {
       ...l,
+      // single PO only: the line's own PO first; the receipt's only for a line that names none
+      poNumber: l.poLine?.po?.poNumber ?? grn.po?.poNumber ?? null,
       packs: packsOf(l.id),
       // The material lot, and the rolls in it.
       lot: l.batchNumber,
@@ -3760,7 +3782,7 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
     success: true,
     data: {
       ...header,
-      grn: { ...grn, lines },
+      grn: { ...grn, lines, orders },
       totals: {
         subtotal,
         discount,
@@ -3949,6 +3971,7 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
     const orders = (await prisma.purchaseOrder.findMany({ where: { id: { in: orderIds } }, include: poReceivingInclude })).sort((a, b) =>
       a.poNumber.localeCompare(b.poNumber, 'en', { numeric: true }),
     )
+    // single PO only: Receive goods' editing reads `po`; `orders` carries every PO
     const po = grn.poId ? (orders.find((o) => o.id === grn.poId) ?? null) : null
     const receivedElsewhere = await receivedByPoLine(
       prisma,
@@ -3978,7 +4001,7 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
   const grn = await prisma.gRN.findUnique({ where: { id: req.params.id }, include: grnInclude })
   if (!grn) throw new AppError('That goods receipt does not exist', 404, 'NOT_FOUND')
 
-  res.json({ success: true, data: grn })
+  res.json({ success: true, data: { ...grn, orders: ordersOfReceipt(grn) } })
 })
 
 /**
@@ -4779,7 +4802,8 @@ router.delete('/grn/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
     await syncReceiptOrders(tx, orderIds)
     await assertPoolsHold(tx, sampleRequests, `Deleting ${grn.grnNumber}`)
 
-    return grn
+    // Its POs on the audit record, so each PO's history still shows it was deleted.
+    return { ...grn, orderIds }
   })
 
   await writeAuditLog(req, {
@@ -7032,6 +7056,8 @@ const billTrailSelect = {
       grnLine: {
         select: {
           id: true,
+          // The PO this receipt line came on — a Book GRN receipt has several.
+          poLine: { select: { po: { select: { id: true, poNumber: true } } } },
           grn: {
             select: {
               id: true,

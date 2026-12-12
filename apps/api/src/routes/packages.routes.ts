@@ -261,7 +261,11 @@ async function detail(id: string) {
     positionOf(prisma, spot),
     prisma.warehouse.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     pkg.sourceType === 'GRN' && pkg.sourceId
-      ? prisma.gRN.findUnique({ where: { id: pkg.sourceId }, select: { grnNumber: true, grnDate: true, po: { select: { supplier: { select: { name: true } } } } } })
+      ? prisma.gRN.findUnique({
+          where: { id: pkg.sourceId },
+          // The receipt's own supplier: the same for one PO or several (Book GRN, 11 Dec 2026).
+          select: { grnNumber: true, grnDate: true, po: { select: { supplier: { select: { name: true } } } }, supplier: { select: { name: true } } },
+        })
       : null,
     // Requisitions this package could be issued against: approved, open, and
     // still owed this item from the same owner's stock.
@@ -619,7 +623,7 @@ router.get('/to-label', requirePermission(MODULE, 'view'), async (req, res) => {
       batchNumber: true,
       item: { select: { code: true, name: true, ...ITEM_SHADE, categoryId: true, uom: { select: { symbol: true } } } },
       warehouse: { select: { name: true } },
-      grn: { select: { id: true, grnNumber: true, grnDate: true, po: { select: { supplier: { select: { name: true } } } } } },
+      grn: { select: { id: true, grnNumber: true, grnDate: true, supplier: { select: { name: true } } } },
     },
     orderBy: { grn: { grnDate: 'desc' } },
   })
@@ -699,7 +703,7 @@ router.get('/to-label', requirePermission(MODULE, 'view'), async (req, res) => {
       grnId: l.grn.id,
       grnNumber: l.grn.grnNumber,
       grnDate: l.grn.grnDate,
-      supplier: l.grn.po?.supplier?.name ?? '',
+      supplier: l.grn.supplier?.name ?? '',
       itemId: l.itemId,
       itemCode: l.item.code,
       item: l.item.name,
@@ -747,12 +751,13 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
   const [grns, lines, siblings, openingSiblings] = await Promise.all([
     prisma.gRN.findMany({
       where: { id: { in: grnIds } },
-      select: { id: true, grnNumber: true, grnDate: true, challanNo: true, po: { select: { poNumber: true, supplier: { select: { name: true } } } } },
+      select: { id: true, grnNumber: true, grnDate: true, challanNo: true, po: { select: { poNumber: true } }, supplier: { select: { name: true } } },
     }),
     // The style the goods were bought for, off the order line.
     prisma.gRNLine.findMany({
       where: { id: { in: lineIds } },
-      select: { id: true, poLine: { select: { styleNo: true, style: { select: { code: true } } } } },
+      // With its PO: a sticker prints the PO its own line came on (a Book GRN receipt has several).
+      select: { id: true, poLine: { select: { styleNo: true, style: { select: { code: true } }, po: { select: { poNumber: true } } } } },
     }),
     // "Bundle 2 of 5": every sticker a receipt line was given, in order.
     prisma.stockPackage.findMany({
@@ -769,6 +774,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
   ])
   const grnOf = new Map(grns.map((g) => [g.id, g]))
   const styleOf = new Map(lines.map((l) => [l.id, l.poLine?.style?.code ?? l.poLine?.styleNo ?? null]))
+  const poOfLine = new Map(lines.map((l) => [l.id, l.poLine?.po?.poNumber ?? null]))
   const seqOf = new Map<string, { n: number; of: number }>()
   const byLine = new Map<string, string[]>()
   for (const p of siblings) byLine.set(p.grnLineId!, [...(byLine.get(p.grnLineId!) ?? []), p.id])
@@ -813,10 +819,10 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
           owner: r.ownerCustomer?.name ?? null,
           // The document it came in on: a GRN, or a stock-in, a customer's receipt…
           grnNumber: g?.grnNumber ?? r.sourceRef ?? null,
-          supplier: g?.po?.supplier?.name ?? null,
+          supplier: g?.supplier?.name ?? null,
           date: g?.grnDate ?? r.createdAt,
           challanNo: g?.challanNo ?? null,
-          poNumber: g?.po?.poNumber ?? null,
+          poNumber: (r.grnLineId ? poOfLine.get(r.grnLineId) : null) ?? g?.po?.poNumber ?? null,
           styleNo: r.grnLineId ? (styleOf.get(r.grnLineId) ?? null) : null,
           seq: seqOf.get(r.id) ?? null,
           roll: r.grnRoll?.line.lot ? { ...rollPlace(r.grnRoll.rollNo, r.grnRoll.line.lot), lot: r.grnRoll.line.lot.lotNumber } : null,

@@ -20,7 +20,8 @@ export const GRN_ORDERS_SELECT = {
 
 /** The receipt's POs, each once, in PO-number order; a receipt with no PO lines falls back to its own `po`. */
 export function ordersOfReceipt(grn: {
-  po?: GrnOrderRef | null
+  /** The receipt's own PO, used only when its lines name none (receipts from before lines carried their PO line). */
+  po?: { id?: string; poNumber: string; poDate?: Date } | null
   lines?: Array<{ poLine?: { po?: GrnOrderRef | null } | null }>
 }): GrnOrderRef[] {
   const byId = new Map<string, GrnOrderRef>()
@@ -28,7 +29,10 @@ export function ordersOfReceipt(grn: {
     const po = l.poLine?.po
     if (po) byId.set(po.id, { id: po.id, poNumber: po.poNumber, poDate: po.poDate })
   }
-  if (!byId.size && grn.po) byId.set(grn.po.id, { id: grn.po.id, poNumber: grn.po.poNumber, poDate: grn.po.poDate })
+  // single PO only: a fallback for receipts whose lines name no PO line; every newer receipt's POs come from its lines
+  if (!byId.size && grn.po) {
+    byId.set(grn.po.id ?? grn.po.poNumber, { id: grn.po.id ?? '', poNumber: grn.po.poNumber, poDate: grn.po.poDate as Date })
+  }
   return [...byId.values()].sort((a, b) => a.poNumber.localeCompare(b.poNumber, 'en', { numeric: true }))
 }
 

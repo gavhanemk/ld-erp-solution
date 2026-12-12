@@ -120,6 +120,7 @@ export async function receiptOrderIds(
 ): Promise<string[]> {
   const lineIds = [...new Set(grn.lines.map((l) => l.poLineId).filter((id): id is string => !!id))]
   const rows = lineIds.length ? await tx.purchaseOrderLine.findMany({ where: { id: { in: lineIds } }, select: { poId: true } }) : []
+  // single PO only: the receipt's own PO joins its lines' POs, so no PO is missed
   return [...new Set([...(grn.poId ? [grn.poId] : []), ...rows.map((r) => r.poId)])]
 }
 

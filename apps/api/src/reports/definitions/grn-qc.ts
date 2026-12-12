@@ -17,6 +17,7 @@ import {
 } from './shared'
 import { readQc, QC_RESULT_WORDS } from '../../services/grnQc.service'
 import { REASON_RULES } from '../../services/purchaseNote.service'
+import { GRN_ORDER_SELECT, ordersOfReceipt, poNumbersText } from '../../lib/grnOrders'
 
 const RESULT_TONE: Record<string, Tone> = {
   PASS: 'good',
@@ -46,7 +47,8 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
   // Supplier and item both narrow the receipt, so they share one clause —
   // two `grn` keys spread side by side would leave only the second.
   const grnWhere: Prisma.GRNWhereInput = {
-    ...(params.supplierId ? { po: { supplierId: params.supplierId } } : {}),
+    // The receipt's own supplier, the same for one PO or several (Book GRN, 11 Dec 2026).
+    ...(params.supplierId ? { supplierId: params.supplierId } : {}),
     ...(itemIds ? { lines: { some: { itemId: { in: itemIds } } } } : {}),
   }
   const where: Prisma.InwardQCWhereInput = {
@@ -57,8 +59,8 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
           OR: [
             { grn: { grnNumber: contains(params.q) } },
             { grn: { challanNo: contains(params.q) } },
-            { grn: { po: { poNumber: contains(params.q) } } },
-            { grn: { po: { supplier: { name: contains(params.q) } } } },
+            { grn: { lines: { some: { poLine: { po: { poNumber: contains(params.q) } } } } } },
+            { grn: { supplier: { name: contains(params.q) } } },
           ],
         }
       : {}),
@@ -80,10 +82,13 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
           grnNumber: true,
           grnDate: true,
           challanNo: true,
-          po: { select: { poNumber: true, supplier: { select: { name: true } } } },
+          po: { select: GRN_ORDER_SELECT },
+          supplier: { select: { name: true } },
           lines: {
             select: {
               id: true,
+              // The PO each line came on: a Book GRN receipt has several.
+              poLine: { select: { po: { select: GRN_ORDER_SELECT } } },
               unitRate: true,
               item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
               warehouse: { select: { name: true } },
@@ -149,8 +154,8 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
           qcDate: c.inspectionDate,
           grnNumber: c.grn.grnNumber,
           grnDate: c.grn.grnDate,
-          poNumber: c.grn.po?.poNumber ?? '',
-          supplier: c.grn.po?.supplier?.name ?? '',
+          poNumber: info?.poLine?.po?.poNumber ?? poNumbersText(ordersOfReceipt(c.grn)),
+          supplier: c.grn.supplier?.name ?? '',
           challanNo: c.grn.challanNo ?? '',
           itemCode: info?.item.code ?? '',
           item: info?.item.name ?? '',

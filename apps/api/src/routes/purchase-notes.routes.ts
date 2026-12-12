@@ -1,3 +1,4 @@
+import { GRN_ORDERS_SELECT, ordersOfReceipt } from '../lib/grnOrders'
 import { istDayEnd, istDayStart } from '../reports/definitions/shared'
 import { assertQtyFitsUnits } from '../services/unitQuantity.service'
 import { Router } from 'express'
@@ -404,24 +405,25 @@ router.get('/from-grn/:grnId', requirePermission(MODULE, 'view'), async (req, re
             supplier: { select: { id: true, code: true, name: true, gstin: true } },
           },
         },
+        // The receipt's own supplier and every PO it is against (a Book GRN receipt has several, 11 Dec 2026).
+        supplier: { select: { id: true, code: true, name: true, gstin: true } },
+        ...GRN_ORDERS_SELECT,
       },
     }),
     await adjustableOnGrn(tx, req.params.grnId, exclude),
   ])
 
   if (!grn) throw new AppError('That goods receipt no longer exists', 404, 'NOT_FOUND')
-  if (!grn.po)
-    throw new AppError(
-      'The order this receipt was raised against no longer exists',
-      404,
-      'NOT_FOUND'
-    )
 
   res.json({
     success: true,
     data: {
       grn: { id: grn.id, grnNumber: grn.grnNumber, status: grn.status },
+      // The receipt's one PO, or none when it is against several (then `orders` lists them).
+      // single PO only: kept for the one-PO receipt the note window already reads; `supplier` and `orders` cover every receipt
       po: grn.po,
+      supplier: grn.supplier,
+      orders: ordersOfReceipt(grn),
       lines: matched.lines,
     },
   })
@@ -691,12 +693,13 @@ export async function createPurchaseNoteIn(tx: Prisma.TransactionClient, data: z
 async function supplierFromGrn(tx: Prisma.TransactionClient, grnId: string): Promise<string> {
   const grn = await tx.gRN.findUnique({
     where: { id: grnId },
-    select: { po: { select: { supplierId: true } } },
+    select: { supplierId: true },
   })
-  if (!grn?.po) {
+  if (!grn) {
     throw new AppError('That goods receipt no longer exists', 404, 'NOT_FOUND')
   }
-  return grn.po.supplierId
+  // The receipt's own supplier: the same for one PO or several (Book GRN, 11 Dec 2026).
+  return grn.supplierId
 }
 
 router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {

@@ -27,15 +27,14 @@ export const MOVEMENT_DOC_JOIN = Prisma.sql`
   LEFT JOIN LATERAL (
     SELECT g."grnNumber" AS doc, 'supplier' AS "partyKind", sp.id AS "partyId", sp.name AS "partyName"
       FROM ld_erp.grn g
-      JOIN ld_erp.purchase_orders po ON po.id = g."poId"
-      JOIN ld_erp.suppliers sp ON sp.id = po."supplierId"
+      -- The receipt's own supplier: the same for one PO or several (Book GRN, 11 Dec 2026).
+      JOIN ld_erp.suppliers sp ON sp.id = g."supplierId"
       WHERE s."referenceType" IN ('GRN', 'GRN_EDITED', 'GRN_CANCELLED', 'GRN_DELETED') AND g.id = s."referenceId"
     UNION ALL
     SELECT 'QC of ' || g."grnNumber", 'supplier', sp.id, sp.name
       FROM ld_erp.inward_qc q
       JOIN ld_erp.grn g ON g.id = q."grnId"
-      JOIN ld_erp.purchase_orders po ON po.id = g."poId"
-      JOIN ld_erp.suppliers sp ON sp.id = po."supplierId"
+      JOIN ld_erp.suppliers sp ON sp.id = g."supplierId"
       WHERE s."referenceType" IN ('GRN_QC', 'GRN_QC_CANCELLED', 'GRN_QC_USED') AND q.id = s."referenceId"
     UNION ALL
     SELECT r."returnNumber", 'supplier', sp.id, sp.name

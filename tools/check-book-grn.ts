@@ -382,6 +382,73 @@ async function correctSection() {
     { del: okay(del) ? 'ok' : del.body, g: g.status, h: h.status })
 }
 
+// ── reads: every reader of a receipt shows all its POs and its own supplier (Task 4) ──
+
+const has = (r: Res, ...words: string[]) => okay(r) && words.every((w) => JSON.stringify(r.body).includes(w))
+
+async function readsSection() {
+  console.log('\n── reads')
+  const A = await makeOrder([30]), B = await makeOrder([20])
+  const sup = (await call('GET', `/masters/suppliers/${ctx.s1}`)).body?.data as { name: string }
+  // Packed in rolls so its stickers exist for the sticker and Track & Trace readers.
+  const made = await call('POST', '/purchase/grn', {
+    poIds: [A.id, B.id], challanNo: nextChallan(), challanDate: today,
+    lines: [
+      { poLineId: A.lineIds[0], warehouseId: ctx.storeId, receivedQty: 30, packType: 'ROLL', packQtys: [15, 15] },
+      { poLineId: B.lineIds[0], warehouseId: ctx.storeId, receivedQty: 20, packType: 'ROLL', packQtys: [20] },
+    ],
+  })
+  if (!okay(made)) { check('reads: the two-PO receipt saved', false, made.body); return }
+  const g = made.body.data as { id: string; grnNumber: string }
+  const pa = A.poNumber, pb = B.poNumber
+
+  const byA = await call('GET', `/purchase/grn?poId=${A.id}&limit=20`), byB = await call('GET', `/purchase/grn?poId=${B.id}&limit=20`)
+  check('GRN list ?poId= finds it for either PO', has(byA, g.grnNumber) && has(byB, g.grnNumber), { a: byA.status, b: byB.status })
+  check('GRN list ?supplierId= finds it', has(await call('GET', `/purchase/grn?supplierId=${ctx.s1}&limit=100`), g.grnNumber))
+  check("GRN list search by the second PO's number finds it", has(await call('GET', `/purchase/grn?q=${encodeURIComponent(pb)}&limit=20`), g.grnNumber))
+  const one = await call('GET', `/purchase/grn/${g.id}`)
+  check('GRN detail carries both POs and the supplier', has(one, pa, pb, sup.name) && Array.isArray(one.body?.data?.orders) && one.body.data.orders.length === 2, one.body?.data?.orders)
+  check('filter options include the supplier', has(await call('GET', '/purchase/grn/filter-options'), ctx.s1))
+  check('print carries both POs, a PO per line, and the supplier', has(await call('GET', `/purchase/grn/${g.id}/print`), pa, pb, sup.name))
+
+  const qcView = await call('GET', `/purchase/qc/grn/${g.id}`)
+  check('QC view of the receipt: both POs and the supplier', has(qcView, pa, pb, sup.name), qcView.status >= 300 ? qcView.body : undefined)
+  const lines = await prisma.gRNLine.findMany({ where: { grnId: g.id }, select: { id: true, poLineId: true } })
+  const qc = await call('POST', '/purchase/qc', {
+    grnId: g.id,
+    lines: lines.map((l) => ({ grnLineId: l.id, rejectedQty: l.poLineId === B.lineIds[0] ? 2 : 0, ...(l.poLineId === B.lineIds[0] ? { reasonCode: 'QUALITY_REJECTION' } : {}) })),
+  })
+  // Its answer is the check itself; both POs show on the QC view above and the Rejected Goods row below.
+  check('a QC on the receipt saves', okay(qc), qc.status >= 300 ? qc.body : undefined)
+  const rejected = await call('GET', `/purchase/qc/rejected?q=${encodeURIComponent(g.grnNumber)}`)
+  check('Rejected Goods row shows both POs and the supplier', has(rejected, g.grnNumber, pb, sup.name), rejected.status >= 300 ? rejected.body : undefined)
+
+  check('debit note from the receipt: the supplier and the lines\' POs', has(await call('GET', `/purchase/notes/from-grn/${g.id}`), sup.name, pa, pb))
+  const reg = await call('GET', `/reports/goods-receipt-register/run?supplierId=${ctx.s1}&q=${encodeURIComponent(g.grnNumber)}`)
+  check('goods receipt register: found by supplier, row shows both POs', has(reg, g.grnNumber, pa, pb), reg.status >= 300 ? reg.body : undefined)
+  const qcReg = await call('GET', `/reports/grn-qc-register/run?supplierId=${ctx.s1}&q=${encodeURIComponent(g.grnNumber)}`)
+  check('GRN QC register: found by supplier, row shows both POs', has(qcReg, g.grnNumber, pa, pb), qcReg.status >= 300 ? qcReg.body : undefined)
+  check("global search finds it by the second PO's number", has(await call('GET', `/search?q=${encodeURIComponent(pb)}`), g.grnNumber))
+
+  const lineOfPkg = new Map(lines.map((l) => [l.id, l.poLineId]))
+  const pkgs = await prisma.stockPackage.findMany({ where: { grnLineId: { in: lines.map((l) => l.id) } }, select: { id: true, code: true, grnLineId: true } })
+  const bPkg = pkgs.find((p) => lineOfPkg.get(p.grnLineId ?? '') === B.lineIds[0])
+  check('stickers were made for both lines', pkgs.length >= 3 && !!bPkg, pkgs.length)
+  if (bPkg) {
+    check("sticker search: a sticker of the second PO's line shows its PO and the supplier", has(await call('GET', `/packages/find?q=${encodeURIComponent(bPkg.code)}`), pb, sup.name))
+    check("Track & Trace: the sticker's receipt step names its own PO and the supplier", has(await call('GET', `/trace/package/${bPkg.id}`), `PO ${pb}`, sup.name))
+    // The stickers were made on saving, so "to label" is empty; the printed labels carry the line's PO.
+    const lab = await call('GET', `/packages/labels?ids=${pkgs.map((p) => p.id).join(',')}`)
+    check("printed labels: each sticker its own line's PO, and the supplier", has(lab, pa, pb, sup.name), lab.status >= 300 ? lab.body : undefined)
+  }
+
+  const histA = await call('GET', `/purchase/orders/${A.id}/history`), histB = await call('GET', `/purchase/orders/${B.id}/history`)
+  check('GRN history of each PO lists the receipt', has(histA, g.grnNumber) && has(histB, g.grnNumber), { a: histA.status, b: histB.status })
+
+  const ledger = await call('GET', `/inventory/ledger?itemId=${B.itemIds[0]}&limit=20`)
+  check("stock ledger: the receipt's movement shows the supplier as party", has(ledger, g.grnNumber, sup.name), ledger.status >= 300 ? ledger.body : undefined)
+}
+
 async function main() {
   const db = process.env.DATABASE_URL ?? ''
   if (!/localhost:5433\/lderp_register\b/.test(db)) { console.error('Refusing to run: DATABASE_URL is not the private test copy lderp_register.'); process.exitCode = 2; return }
@@ -396,6 +463,7 @@ async function main() {
   if (runs('challan')) await challanSection()
   if (runs('once')) await onceSection()
   if (runs('correct')) await correctSection()
+  if (runs('reads')) await readsSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1

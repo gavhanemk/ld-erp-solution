@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { prisma } from '@ld-erp/database'
 import { userCan, type AuthRequest } from '../middleware/auth'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
+import { GRN_ORDER_SELECT, GRN_ORDERS_SELECT, ordersOfReceipt, poNumbersText } from '../lib/grnOrders'
 
 /*
  * One search for the Ctrl+K palette: a few letters of a document number, a
@@ -95,13 +96,14 @@ router.get('/', async (req: AuthRequest, res) => {
         .then((rows) => rows.map((r) => ({ kind: 'Purchase order', number: r.poNumber, title: r.supplier.name, sub: `${said(r.status)} · ${day(r.poDate)}`, path: '/purchase/orders', term: r.poNumber }))),
       prisma.gRN
         .findMany({
-          where: { OR: [{ grnNumber: has(q) }, { challanNo: has(q) }, { po: { supplier: { name: has(q) } } }] },
-          select: { grnNumber: true, status: true, grnDate: true, po: { select: { poNumber: true, supplier: { select: { name: true } } } } },
+          // By any of its POs and its own supplier: a Book GRN receipt is against several POs (11 Dec 2026).
+          where: { OR: [{ grnNumber: has(q) }, { challanNo: has(q) }, { supplier: { name: has(q) } }, { lines: { some: { poLine: { po: { poNumber: has(q) } } } } }] },
+          select: { grnNumber: true, status: true, grnDate: true, po: { select: GRN_ORDER_SELECT }, supplier: { select: { name: true } }, ...GRN_ORDERS_SELECT },
           orderBy: newest,
           take: TAKE,
         })
         .then((rows) =>
-          rows.map((r) => ({ kind: 'Goods receipt', number: r.grnNumber, title: r.po.supplier.name, sub: `${said(r.status)} · ${r.po.poNumber} · ${day(r.grnDate)}`, path: '/purchase/grn', term: r.grnNumber })),
+          rows.map((r) => ({ kind: 'Goods receipt', number: r.grnNumber, title: r.supplier.name, sub: `${said(r.status)} · ${poNumbersText(ordersOfReceipt(r))} · ${day(r.grnDate)}`, path: '/purchase/grn', term: r.grnNumber })),
         ),
       prisma.purchaseInvoice
         .findMany({
