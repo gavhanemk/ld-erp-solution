@@ -1216,14 +1216,18 @@ function JobWorkScreen() {
                   <thead>
                     <tr className="bg-secondary">
                       <th style={{ width: 30 }} />
-                      <th className="whitespace-nowrap">Challan</th>
-                      <th className="whitespace-nowrap">Job worker</th>
-                      <th className="whitespace-nowrap">Against</th>
-                      <th className="whitespace-nowrap">Items</th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Sent</th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Back</th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Still out</th>
-                      <th className="whitespace-nowrap">Due back · GST</th>
+                      <th className="whitespace-nowrap">Challan No.</th>
+                      <th className="whitespace-nowrap">Challan Date</th>
+                      <th className="whitespace-nowrap">Job Worker</th>
+                      <th className="leading-tight" style={{ minWidth: 72 }}>Job Work Order</th>
+                      <th className="whitespace-nowrap">Item Name</th>
+                      <th className="leading-tight" style={{ textAlign: 'right', minWidth: 72 }}>Quantity Sent</th>
+                      <th className="leading-tight" style={{ textAlign: 'right', minWidth: 84 }}>Quantity Received</th>
+                      <th className="leading-tight" style={{ textAlign: 'right', minWidth: 84 }}>Pending with Vendor</th>
+                      <th className="leading-tight" style={{ minWidth: 96 }}>Expected Return Date</th>
+                      <th className="leading-tight" style={{ minWidth: 84 }} title="Section 143: goods sent for job work must come back within a year, or tax falls due">
+                        GST Return Deadline
+                      </th>
                       <th className="whitespace-nowrap">Status</th>
                       <th className="border-border bg-secondary sticky right-0 z-10 border-l" style={{ textAlign: 'right' }}>
                         Actions
@@ -1328,15 +1332,15 @@ function JobWorkScreen() {
                                 href={`/print/job-work/${r.challanId}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="font-mono text-xs font-semibold text-teal-400 hover:underline"
+                                className="teal-ink font-mono text-xs hover:underline"
                                 title="Open the printed challan"
                               >
                                 {r.challanNumber}
                               </a>
                               {r.purpose === 'REWORK' && <span className="badge-warning ml-1.5">Rework</span>}
-                              <div className="text-[10px] text-muted-foreground" title={r.sentByName ? `Sent by ${r.sentByName}` : undefined}>
-                                {formatDate(r.challanDate)}
-                              </div>
+                            </td>
+                            <td className="whitespace-nowrap text-sm" title={r.sentByName ? `Sent by ${r.sentByName}` : undefined}>
+                              {formatDate(r.challanDate)}
                             </td>
                             <td className="whitespace-nowrap text-sm" title={`${r.fromJobWorkerName ?? r.fromWarehouseName} → ${r.toWarehouseName}`}>
                               <div className="max-w-[190px] truncate">{r.jobWorkerName}</div>
@@ -1344,25 +1348,25 @@ function JobWorkScreen() {
                             </td>
                             <td className="whitespace-nowrap text-xs">
                               {r.orderNumber ? (
-                                <Link href={`/inventory/job-work/orders/${r.orderId}`} className="font-mono font-semibold text-sky-400 hover:underline" title="Open the job work order">
+                                <Link href={`/inventory/job-work/orders/${r.orderId}`} className="badge-info font-mono hover:underline" title="Open the job work order">
                                   {r.orderNumber}
                                 </Link>
                               ) : (
                                 <span className="text-muted-foreground">No order</span>
                               )}
                               {(r.moNumber || r.soNumber) && (
-                                <div className="max-w-[160px] truncate text-[10px] text-muted-foreground" title={`For ${[r.moNumber, r.soNumber].filter(Boolean).join(' · ')}`}>
-                                  for {[r.moNumber, r.soNumber].filter(Boolean).join(' · ')}
+                                <div className="mt-1 max-w-[170px] truncate text-[11px] text-muted-foreground" title={`For ${[r.moNumber, r.soNumber].filter(Boolean).join(' · ')}`}>
+                                  For {[r.moNumber, r.soNumber].filter(Boolean).join(' · ')}
                                 </div>
                               )}
                               {r.reworkOf && (
-                                <div className="max-w-[160px] truncate text-[10px] text-amber-500" title={`Rework of ${r.reworkOf.challanNumber}: pieces that came back on ${r.reworkOf.returnNumber}`}>
-                                  rework of {r.reworkOf.challanNumber}
+                                <div className="warn-text mt-1 max-w-[170px] truncate text-[11px] font-medium" title={`Rework of ${r.reworkOf.challanNumber}: pieces that came back on ${r.reworkOf.returnNumber}`}>
+                                  Rework of {r.reworkOf.challanNumber}
                                 </div>
                               )}
                               {r.sentOnFrom.length > 0 && (
-                                <div className="max-w-[160px] truncate text-[10px] text-muted-foreground" title={`Sent on from ${r.sentOnFrom.join(', ')}`}>
-                                  sent on from {r.sentOnFrom.join(', ')}
+                                <div className="mt-1 max-w-[170px] truncate text-[11px] text-muted-foreground" title={`Sent on from ${r.sentOnFrom.join(', ')}`}>
+                                  Sent on from {r.sentOnFrom.join(', ')}
                                 </div>
                               )}
                             </td>
@@ -1389,15 +1393,15 @@ function JobWorkScreen() {
                               ) : r.status === 'CANCELLED' ? (
                                 <span className="text-muted-foreground">—</span>
                               ) : r.status === 'PENDING_APPROVAL' ? (
-                                <span className="badge-warning">not left yet</span>
+                                <span className="badge-warning whitespace-nowrap">Not sent yet</span>
                               ) : (
-                                <span className="badge-success">all back</span>
+                                <span className="text-muted-foreground">0</span>
                               )}
                             </td>
                             <td className="whitespace-nowrap text-xs">
-                              {r.expectedBackOn ? formatDate(r.expectedBackOn) : <span className="text-muted-foreground">No date</span>}
+                              {r.expectedBackOn ? formatDate(r.expectedBackOn) : <span className="text-muted-foreground">Not set</span>}
                               {f.out && (
-                                <div className={`text-[10px] ${f.due === 'overdue' ? 'font-semibold text-rose-500' : f.due === 'soon' ? 'text-amber-500' : 'text-muted-foreground'}`}>
+                                <div className={`text-[11px] ${f.due === 'overdue' ? 'font-semibold text-rose-500' : f.due === 'soon' ? 'warn-text font-medium' : 'text-muted-foreground'}`}>
                                   {f.due === 'overdue'
                                     ? `${f.daysLate} ${f.daysLate === 1 ? 'day' : 'days'} late`
                                     : f.due === 'soon'
@@ -1407,14 +1411,15 @@ function JobWorkScreen() {
                                       : `out ${f.daysOut} ${f.daysOut === 1 ? 'day' : 'days'}`}
                                 </div>
                               )}
-                              {!f.out && r.status !== 'CANCELLED' && r.status !== 'PENDING_APPROVAL' && <div className="text-[10px] text-muted-foreground">back in {f.daysOut} days</div>}
-                              {f.out && (
-                                <div
-                                  className={`text-[10px] tabular-nums ${f.gst === 'past' ? 'font-semibold text-rose-500' : f.gst === 'near' ? 'font-semibold text-amber-500' : 'text-muted-foreground'}`}
-                                  title="Section 143: back within a year of first going out, or tax falls due"
-                                >
-                                  GST: {f.gstLeft < 0 ? `${-f.gstLeft} days past` : `${f.gstLeft} days left`}
-                                </div>
+                              {!f.out && r.status !== 'CANCELLED' && r.status !== 'PENDING_APPROVAL' && <div className="text-[11px] text-muted-foreground">Returned in {f.daysOut} {f.daysOut === 1 ? 'day' : 'days'}</div>}
+                            </td>
+                            <td className="whitespace-nowrap text-xs tabular-nums" title="Section 143: back within a year of first going out, or tax falls due">
+                              {f.out ? (
+                                <span className={f.gst === 'past' ? 'font-semibold text-rose-500' : f.gst === 'near' ? 'warn-text font-semibold' : 'text-foreground'}>
+                                  {f.gstLeft < 0 ? `${-f.gstLeft} days past` : `${f.gstLeft} days left`}
+                                </span>
+                              ) : (
+                                <span className="text-muted-foreground">—</span>
                               )}
                             </td>
                             <td className="whitespace-nowrap">
@@ -1435,7 +1440,7 @@ function JobWorkScreen() {
                                 </div>
                               )}
                             </td>
-                            <td className="border-border bg-card sticky right-0 z-10 whitespace-nowrap border-l text-right">
+                            <td className="border-border bg-card sticky right-0 z-[4] whitespace-nowrap border-l text-right">
                               <div className="flex justify-end gap-1.5">
                                 {open && mayReceive && (
                                   <button
@@ -1455,37 +1460,37 @@ function JobWorkScreen() {
 
                           {expanded && (
                             <tr>
-                              <td colSpan={11} className="bg-secondary/40 !p-0">
+                              <td colSpan={13} className="bg-secondary/40 !p-0">
                                 <div className="sticky left-0 px-2 pb-2" style={{ width: '100cqw' }}>
                                   <RowPanel
                                     icon={Truck}
-                                    title="What went"
+                                    title="Items Sent"
                                     note={`${lines.length} ${lines.length === 1 ? 'item' : 'items'} on ${r.challanNumber} · ${r.fromJobWorkerName ?? r.fromWarehouseName} → ${r.toWarehouseName}${r.sentByName ? ` · sent by ${r.sentByName}` : ''}`}
                                   >
                                     <table className="subtable subtable-grid w-full">
                                       <thead className="sticky top-0 z-10">
                                         <tr>
                                           <th className="text-right">#</th>
-                                          <th>Code</th>
-                                          <th>Item</th>
+                                          <th>Item Code</th>
+                                          <th>Item Name</th>
                                           <th>Category</th>
                                           <th>Sub-category</th>
                                           <th>HSN</th>
-                                          <th className="text-right">Sent</th>
+                                          <th className="text-right">Quantity Sent</th>
                                           <th>Unit</th>
                                           <th className="text-right">Value</th>
-                                          <th className="text-right">Back</th>
+                                          <th className="text-right">Quantity Received</th>
                                           <th className="text-right">Wasted</th>
                                           <th className="text-right">Damaged</th>
-                                          <th className="text-right">Still out</th>
-                                          <th>Receipts</th>
+                                          <th className="text-right">Pending with Vendor</th>
+                                          <th>Receipt No.</th>
                                         </tr>
                                       </thead>
                                       <tbody>
                                         {lines.map((l, k) => (
                                           <tr key={l.id}>
                                             <td className="text-right tabular-nums text-muted-foreground">{k + 1}</td>
-                                            <td className="whitespace-nowrap font-mono text-xs text-teal-500">{l.itemCode}</td>
+                                            <td className="teal-ink whitespace-nowrap font-mono text-xs">{l.itemCode}</td>
                                             <td className="min-w-[180px]">
                                               <Link href={`/inventory/stock/${l.itemId}`} className="font-medium text-foreground hover:text-teal-400">
                                                 {l.itemName}
@@ -1502,7 +1507,7 @@ function JobWorkScreen() {
                                             <td className="whitespace-nowrap text-right tabular-nums">
                                               {l.settledQty ? qtyFmt(l.settledQty) : <span className="text-muted-foreground">—</span>}
                                               {l.madeInto.map((m) => (
-                                                <div key={m.itemName} className="text-[10px] text-sky-500">
+                                                <div key={m.itemName} className="text-[11px] text-muted-foreground">
                                                   as {qtyFmt(m.qty)} {m.uom} {m.itemName}
                                                   {itemShade(m) ? ` (${itemShade(m)})` : ''}
                                                 </div>
@@ -1535,7 +1540,7 @@ function JobWorkScreen() {
                                               ) : l.status === 'CANCELLED' || l.status === 'PENDING_APPROVAL' ? (
                                                 <span className="text-muted-foreground">—</span>
                                               ) : (
-                                                <span className="text-emerald-500">all back</span>
+                                                <span className="badge-success whitespace-nowrap">All back</span>
                                               )}
                                             </td>
                                             <td className="whitespace-nowrap text-xs">
@@ -1548,7 +1553,7 @@ function JobWorkScreen() {
                                                         href={`/print/job-work-receive/${x.receiveNumber}`}
                                                         target="_blank"
                                                         rel="noreferrer"
-                                                        className="block font-mono text-[11px] text-teal-400 hover:underline"
+                                                        className="teal-ink block font-mono text-[11px] hover:underline"
                                                         title={`In ${x.receiveNumber}: print the receive`}
                                                       >
                                                         {x.returnNumber}
