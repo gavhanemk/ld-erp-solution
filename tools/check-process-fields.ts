@@ -96,6 +96,8 @@ function pure() {
   check('S8: shrinkage 20 is refused, saying the range', !twenty.ok && twenty.message === 'Shrinkage length is 0 to 15 %, not 20.', twenty)
   const noRecipe = work({ load_no: 'L-17' })
   check('a required field left empty is refused when work is recorded', !noRecipe.ok && noRecipe.message === 'Fill in Recipe.', noRecipe)
+  const noLoad = work({ recipe: 'Stone' })
+  check('…in plain words, one full stop after a name ending in one ("Fill in Load no.")', !noLoad.ok && noLoad.message === 'Fill in Load no.', noLoad)
   const lossOnly = work({}, false)
   check('…but not on a save of losses alone', lossOnly.ok && lossOnly.data === null, lossOnly)
   const good = work({ recipe: 'enzyme', load_no: ' L-17 ', shrink_length: '3.5', shrink_width: 2 })
@@ -290,7 +292,7 @@ async function onDatabase() {
         // ── Return: goods back from the unit ask what is asked then ──
         const jwo = await tx.jobWorkOrder.findFirstOrThrow({ where: { moId: mo.id, stepId: unitWash.id } })
         const noLot = await refused(() => vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ lines: [{ bundleId: B1.id, accepted: 4 }] }), user.id))
-        check("goods back from the unit without the unit's lot no. are refused", noLot.code === 'BAD_PROCESS_FIELD' && /Fill in Unit's lot no\./.test(noLot.message), noLot)
+        check("goods back from the unit without the unit's lot no. are refused", noLot.code === 'BAD_PROCESS_FIELD' && /Fill in Unit's lot no\.$/.test(noLot.message), noLot)
         const workAtReturn = await refused(() => vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ lines: [{ bundleId: B1.id, accepted: 4 }], data: { unit_lot: 'U-9', recipe: 'Stone' } }), user.id))
         check('…and a field asked at work, sent with goods back, is refused', workAtReturn.code === 'BAD_PROCESS_FIELD' && /"recipe"/.test(workAtReturn.message), workAtReturn)
         const back = await eventOf(await vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ lines: [{ bundleId: B1.id, accepted: 4 }], data: { unit_lot: 'U-9' } }), user.id))

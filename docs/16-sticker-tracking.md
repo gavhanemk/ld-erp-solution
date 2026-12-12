@@ -704,7 +704,7 @@ It also adds fields to `Operation`, `Supplier`, `Warehouse` and `Item`, and new 
 | 1 | No: resolver, trace, sticker page, prints |
 | 2 | No: packages, requisition issue, `cutting.service.ts`, floor returns in `inventory.routes.ts` |
 | 3 | Yes: two lines in each floor function for contractor, scanned, phone time |
-| 4 | Yes: `data` and `short` on `recordWork` |
+| 4 | Yes: `data` and `short` on `recordWork`; as built (§17.2) also the fields on `dispatch` and `vendorReturn` (two lines each), `SHORT` on `decide`, and a guard on `undoEvent` |
 | 5 | No direct change: the new `washLot.service.ts` calls `dispatch`, `recordWork` and `vendorReturn`; `REGROUP` lives in `wip.service.ts` |
 
 **Rules, so neither build overwrites the other:**
@@ -1338,3 +1338,109 @@ One fact sits behind several: the masters' list address returns at most 200 rows
 | 10 | Purchase | `purchase/PurchaseNoteDialog.tsx`: suppliers | The print preview loses the supplier's state code. | Low |
 
 Near it, not the same pattern (the record is simply not offered): `/production/plannable` takes 300 orders before filtering; the credit note lists 200 invoices; suppliers and customers past 200 cannot be picked in a new PO, bill or customer receipt; "print group" prints at most 500 stickers.
+
+---
+
+## 17. Phase 4 as built: process fields (12 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-4`, stacked on `feat/sticker-tracking-phase-3` (it builds on Phase 3's Record work). Local only: not pushed, no pull request, nothing on live.
+
+### 17.1 What is built
+
+**Each process keeps the fields recorded at it (R31).** `Operation.captureFields`, a list of `{ key, label, type, unit, options, required, min, max, appliesAt }`:
+- `type` is `number`, `text`, `choice` (pick from a list), `date` or `yesno`;
+- `appliesAt` says when it is asked: `work` (with Record work), `return` (when goods come back from an outside unit) or `close` (when the pieces are sent on from the step).
+
+Process Master's save checks the template (`services/sticker/captureFields.ts`, `templateSchema`):
+- keys unique, lower-case, and kept when the field is renamed;
+- names unique;
+- a count is never a field: a name or key like done, damaged, rejected, rework, short, B-grade, received, pieces or qty is refused, saying the floor keeps it already;
+- a choice needs two options;
+- the lowest is not above the highest;
+- at most 20 fields.
+
+It also tidies the template: a unit, lowest and highest only on a number, options only on a choice.
+
+**The editor (Masters → Processes).** A section "Fields recorded at this process" (`ProcessFieldsEditor`):
+- one card per field: name, kind, when asked, required, and by kind the unit, lowest and highest, or the options;
+- move up or down, remove, add (up to 20);
+- what is wrong with a field shows under it as it is typed;
+- beside the list, the form as a phone shows it, point by point, and it can be filled in to try it;
+- a new field's key follows its name until it is saved, then stays.
+
+The Processes list has a "Fields recorded" column.
+
+**A save checks its values and keeps them as they read (R31).** `WipEvent.data` holds `[{ key, label, unit, value }]`:
+- The values are checked against the step's process for the point the save is at (`services/sticker/processData.ts`). Any other key is refused, including a field asked at another point.
+- Each value is kept in its own form: a number as a number, text trimmed (at most 200 characters), a choice as the option's own spelling, a date as `YYYY-MM-DD`, yes or no as true or false.
+- Each value is kept with the field's label and unit as they are at the save, so renaming or removing a field later never changes how an old entry reads (S8).
+- A refusal names the step and says what is wrong: "Washing: Shrinkage length is 0 to 15 %, not 20."
+
+Where values are asked:
+- **Record work** (`work`). Required fields are asked when pieces were done. A save of damaged, failed or short pieces alone is not asked for them.
+- **Back from a unit** (`return`). Required fields are asked when pieces were accepted.
+- **Send on** (`close`), from the sending step's process, checked before anything is written. They are kept on the send's event, which is filed under the step the pieces go to, as sends are.
+
+The floor (`flowSummary`) gives each step its process's fields, and My Work gives each bundle in hand the fields of its step.
+
+**The forms.** `ProcessFieldsForm` puts one box per field, in the template's order, sized for a phone:
+- a number box (`StepInput`, never capped, so a figure above the highest is said to be out of range rather than quietly lowered);
+- a text box;
+- a pick from the options;
+- a date;
+- Yes and No buttons.
+
+It appears in Record work, Back from a unit, Send on, and My Work's Record work on the phone. The screen says what is missing or wrong in the server's own words (`lib/processFields.ts`) before saving, and the server checks again.
+
+**Where saved fields are read.** In their own words, as saved ("Recipe: Stone · Load no.: L-17 · Shrinkage length: 3 %"):
+- the job card's day-by-day log (beside the document);
+- a bundle's line on the stage;
+- the sticker page's story;
+- the order's event list.
+
+**Short at the step (§4.3).**
+- Record work has a **Short** column, with a reason per line as for damaged (`shortReasonId`), required once the master has reasons for pieces. The pieces go `WIP → SHORT` at the step, with the reason on the row.
+- **Decide** settles them, as a transfer's short is settled:
+  - **found**: back in hand, by anyone who may decide;
+  - **written off**: by a production manager, keeping the reason the short was recorded with.
+- A transfer's short at the same step stays the transfer's. Decide takes only what was recorded short at the step (`houseShort`: short held there, less what is open on transfers counted in there) and says so when asked for more.
+- An undo of Record work is refused once the short it recorded has been found or written off, so it can never take a transfer's short instead.
+- The stage shows "N pcs short when counted here — found, or written off", whose Decide opens on the short.
+- Decide now offers the pieces waiting for a decision first: damaged, failed, short, and then done found faulty after all.
+
+**The stage sum (R32).** Record work has a "Stage sum" column, live per bundle as numbers are typed: "Received 10 = 6 done + 1 short + 3 in hand".
+- It is read off the floor ledger (`services/sticker/stageSum.ts`, `bundleStageSums`):
+  - received: counted in, an excess, a short found on its transfer, or straight into a unit's hands;
+  - against it, what work and a unit's return made of it: done, damaged, rejected, rework, B-grade, short;
+  - plus what went on or was packed straight from hand.
+- Pieces put back in hand to be worked again (rework done at a check, a short found) show as "+ N back again" beside received, so nothing is counted twice.
+- When more is typed than is in hand, the sum shows in the warning tone and the save is refused, so a bundle closes at a step only when the sum holds.
+
+### 17.2 Where it departs from the prompt or this note
+
+- **Required fields are asked when pieces were worked**, not on every save: a save of losses alone is not asked the recipe. Otherwise a damaged piece found before any washing could not be recorded.
+- **`close` is "when sent on".** There is no other moment a bundle closes at a step. The values go on the send's event. At the last step the pieces go into finished goods instead, which asks no fields, so "when sent on" fields of a last step's process are not asked.
+- **The stage sum shows on Record work**, the stage's own form. Count in, Back from a unit and Send on keep their own totals. R32's "will not close a bundle until it holds" is the ledger's rule already: nothing leaves hand that is not there.
+- **B-grade is in the sum.** R32's list leaves it out, but B-grade pieces are an outcome at the step in this ERP.
+- **`floor.service.ts`** (§7): `recordWork` has `data`, `short` and `shortReasonId`, as §7 planned. Beyond that:
+  - two lines each in `dispatch` and `vendorReturn` for the fields (the schema spread and the `postEvent` spread, as §7 rule 1);
+  - `decide` takes `SHORT`, with `houseShort`;
+  - `undoEvent` has the short guard.
+  
+  Job Work Out's follow-up PR may touch `dispatch` and `vendorReturn`, so these are small and in the same shape as Phase 3's.
+
+### 17.3 Migration (local only)
+
+`20261213100400_sticker_process_fields`: `operations.captureFields` and `wip_events.data`, both nullable JSON. Additive: no existing row changes, and old code never writes them. Applied with `migrate deploy` to the demo, clean and both live-copy databases. `migrate diff` shows only the old drift. On live: after Phase 3's four, with "APPROVED FOR LIVE", in the §13.5 order.
+
+### 17.4 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-process-fields.ts` (new). Without a database: the template rules (keys, names, counts refused by name or key, choices, ranges, 20 fields); values (shrinkage 20 refused with the range, required only when work was done, a stray key or one from another point refused, choice in its option's case, numbers from text, yes or no, dates); how a saved entry reads; Process Master's schema. On the demo, rolled back: S8 at washing, refused and saved; the rename leaves the old entry reading "Load no."; a short with no reason refused, then saved with it; a decision cannot take a transfer's short; found, and written off by a manager only; an undo refused once its short was settled; the transfer's own short still settled on the transfer; Send on asks "Dried"; Back from a unit asks the unit's lot no. and refuses a work field; the floor's steps carry their fields | 56 / 0 |
+| `e2e/browser/process-fields.mjs` (new), data from `tools/e2e-process-fields-setup.ts` (ZZTEST, demo only). Process Master: list column, editor, phone preview, a count refused. Record work: fields asked, the live stage sum, a short asks why, the recipe asked, shrinkage 20 refused and Record waiting, saved with labels and units; the API refuses 20 too. The rename saved with its key; the log still reads "Load no.". The short decided as found. Send on asks "Dried". A contractor's phone: My Work asks the fields, records them as theirs under the new name. Dark and light, 360 px, nothing spills sideways | 33 / 0 |
+| Every earlier check: phone 17, floor capture 9, floor reasons 23, challan rolls 29, lay figures 28, sticker resolve 43, production floor 91, packet FIFO 30, cartons 28, garment tags 17, sticker tracking (demo 103, copy of live 99), job work 31, API scan 36, browser sticker pages 26, contractor login 43, contractor screens 17, browser floor 14, email optional 16, contractor bundles 23, floor scan 24 | all passed |
+| Browser sticker pages, in the full run | 18 / 1 once: the scanner-mode burst (C5) timed out waiting for the page to open. Run again on its own: 26 / 0. Nothing it covers was changed in Phase 4. |
+| `tools/check-job-work-out.ts` (Job Work Out's) | 264 / 1: "the 2 damaged leave stock at their value" expected ₹62.50, got ₹61.20. The shared demo's hold-average drift noted in MIGRATION-NOTES, now larger as leftovers pile up. Job Work Out's code and check are unchanged here. |
+| Type checks, API and web | clean |
+| `migrate diff` against the clean copy | only the five old drift lines |

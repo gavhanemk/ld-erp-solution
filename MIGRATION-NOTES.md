@@ -145,6 +145,26 @@ Design: `docs/15-job-work-out.md` §15.
 
 ---
 
+## 12 Dec 2026 — Sticker tracking, Phase 4: process fields
+
+**Migration**, on branch `feat/sticker-tracking-phase-4` (stacked on Phase 3). Local only; not on live. It goes on live after Phase 3's four, and only after "APPROVED FOR LIVE".
+
+- `20261213100400_sticker_process_fields`:
+  - `operations.captureFields` (JSON, nullable): the fields recorded at a process (washing's recipe, load no., shrinkage), set in Masters → Processes;
+  - `wip_events.data` (JSON, nullable): the values a floor save recorded, each with the label and unit it had then.
+
+Design: `docs/16-sticker-tracking.md` §2.7 and §17.
+
+**What it changes.** Additive: two nullable columns, no existing row changed. Old code never writes them. A process with no fields works as before.
+
+**What you have to do:**
+
+1. On your own database: `pnpm db:migrate`.
+2. On live, only with "APPROVED FOR LIVE": the docs/16 §13.5 order (back up, `migrate status`, `migrate deploy`), after Phase 3's four.
+3. Nothing to set. The owner adds fields to a process when wanted; a required field then has to be filled in when work is recorded there.
+
+---
+
 ## 12 Dec 2026 — For every session: `users.email` can be blank — check your code after rebasing
 
 When sticker tracking Phase 3 is merged, **a user may have no email**. A contractor signs in by phone and PIN, and their login has none. Prisma's type becomes `string | null`, so after you rebase:
@@ -166,6 +186,8 @@ On the shared demo, the test contractor logins get a stand-in `@example.com` add
 ## 12 Dec 2026 — For the Job Work Out session: your check can fail by 1–2 paise on the shared demo
 
 `tools/check-job-work-out.ts`, "the 2 damaged leave stock at their value, ₹38.19 each", failed on two of three runs on the shared demo (`lderp_demo`): it got ₹38.21, then ₹38.20, and passed (265/0) on the third.
+
+Later the same day (Phase 4's run, 264/1), the same line expected ₹62.50 and got ₹61.20: the gap grows as leftovers pile up in the hold. Job Work Out's code and check are unchanged on the sticker branches.
 
 **Why:** the inspection takes damaged goods out of the hold at the hold's average rate. Each run of the check leaves goods in that hold, and the leftovers move the average a little from run to run. The check expects the hold to hold only its own receipt. It is not a database change and not caused by sticker tracking, which writes no stock.
 
