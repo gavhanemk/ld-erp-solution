@@ -237,6 +237,45 @@ try {
     await page.unroute('**/masters/warehouses?*')
     await page.keyboard.press('Escape')
   } else check('Goods Receipt: the demo has an open PO with a delivery store', false)
+  // ── M4 (capped-lists audit): a debit note's godown past the first page of stores is named, not "Not taken out of stock" ──
+  console.log('\nM4 — a debit note from a receipt whose store is past the first page')
+  // A draft debit note of the check's own that names a godown (the demo's have none), opened for correction (?review=).
+  const p4panel = (await q(`SELECT id FROM items WHERE name = 'ZZTEST P4 Panel'`))[0]
+  const fabricStore = (await q(`SELECT id, name FROM warehouses WHERE name = 'Fabric Warehouse' AND "isActive"`))[0]
+  const madeNote = p4panel && fabricStore
+    ? await call('POST', '/purchase/notes', {
+        reason: 'PURCHASE_RETURN', issuedBy: 'OUR_COMPANY', docType: 'OUR_DEBIT_NOTE', supplierId: worker.id, warehouseId: fabricStore.id,
+        withoutBillReason: 'ZZTEST capped-list check', noteDate: new Date().toISOString(), lines: [{ itemId: p4panel.id, qty: 1, unitPrice: 38, gstRate: 0 }],
+      })
+    : null
+  if (madeNote && madeNote.status >= 400) console.log('M4 setup:', madeNote.status, madeNote.body?.message)
+  const grn = madeNote?.body?.data?.id ? { grnNumber: madeNote.body.data.noteNumber, storeId: fabricStore.id, store: fabricStore.name } : null
+  if (grn) tidy.push(() => call('DELETE', `/purchase/notes/${madeNote.body.data.id}`))
+  if (grn) {
+    const stores4 = (await call('GET', '/masters/warehouses?limit=200')).body?.data ?? []
+    const its = stores4.find((w) => w.id === grn.storeId)
+    await page.route('**/masters/warehouses?*', async (route) => {
+      const url = new URL(route.request().url())
+      const res = await route.fetch()
+      const body = await res.json()
+      if (url.searchParams.get('page') === '2') return route.fulfill({ response: res, json: { ...body, data: its ? [its] : [], pagination: { ...(body.pagination ?? {}), page: 2, pages: 2 } } })
+      const rows = (body.data ?? []).filter((w) => w.id !== grn.storeId)
+      return route.fulfill({ response: res, json: { ...body, data: rows, pagination: { ...(body.pagination ?? {}), total: rows.length + 1, pages: 2 } } })
+    })
+    await page.goto(`${WEB}/purchase/debit-notes?q=${grn.grnNumber}&review=${grn.grnNumber}`, { waitUntil: 'domcontentloaded' })
+    // The draft opens with its Godown box.
+    const box4 = page.locator('#note-warehouse')
+    await box4.waitFor({ timeout: 90000 }).catch(async () => {
+      await page.screenshot({ path: 'shots/capped-m4.png' })
+      throw new Error(`The note window did not open for ${grn.grnNumber} (see shots/capped-m4.png)`)
+    })
+    for (let t = 0; t < 40 && !((await box4.textContent()) ?? '').trim(); t++) await page.waitForTimeout(500)
+    await page.waitForTimeout(2500)
+    const said = ((await box4.textContent()) ?? '').trim()
+    check(`M4: debit note ${grn.grnNumber} names ${grn.store} as the godown they left (off the first page of stores)`, said.includes(grn.store) && !/Not taken out of stock/.test(said), said)
+    await page.unroute('**/masters/warehouses?*')
+    await page.keyboard.press('Escape')
+  } else check('M4: the demo has a debit note naming a godown', false)
 } finally {
   for (const t of tidy.reverse()) await t().catch(() => undefined)
   await browser.close()
