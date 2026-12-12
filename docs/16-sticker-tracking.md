@@ -1525,3 +1525,51 @@ Both are additive. They were applied with `migrate deploy` to the demo, clean an
 | `e2e/browser/wash-lots.mjs` (new), data from `tools/e2e-wash-lots-setup.ts` (ZZTEST, demo only). Process Master's box; start by scan and "All of them", the tag printed; washed; counted out bundle by bundle with a reject's reason; undo; mixed, by size, with the preview and how, the new stickers printed; the lot on its sticker page with its history; a manager's split with both stickers printed; the panel on a 360 px phone, dark and light | 24 / 0 |
 | Floor checks after the server part: production floor 91, floor reasons 23, process fields 56, floor capture 9, sticker tracking 102, lay figures 28, sticker resolve 43 | all passed |
 | Type checks, API and web | clean |
+
+
+---
+
+## 19. Phase 6 as built: reports (12 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-6`, stacked on Phase 5. Local only: not pushed, no pull request, nothing on live. **No migration**: the reports read what is there.
+
+### 19.1 What is built
+
+The §9 reports, through the report registry like every other: each has its filters, analysis, caveats, Excel (Summary + Data, a Pivot where it helps), CSV and print. They sit under Reports → Production. Following the owner's rule of fewer reports with tabs, the eight subjects are four new reports and a second tab on Roll Reconciliation.
+
+| Report (tab) | What it reads | Reconciles to |
+|---|---|---|
+| **Roll Reconciliation — Rolls** (Phase 2) | Hand-overs, lays' roll rows, declared waste | The package moves |
+| **Roll Reconciliation — Consumption against BOM** (new tab) | Lay by lay: (laid + damaged at the lay) ÷ pieces cut, rejects included; a typed lay's used + wasted. Against the order line's BOM for that fabric, size by size where the BOM gives a size its own quantity, with its wastage. Over / under in the fabric's unit, and % | S1: 1.55 m a piece |
+| **Floor Differences** (R33) | Every difference, newest first: fabric short (or over) at count-in, damaged or short on a lay, declared waste; pieces rejected at a lay (by size); pieces damaged, rejected or short at a stage, including in the wash. Each row: where found, who held it (the sender for a count-in short), the reason, who pays (from the reason), where it stands. For a piece: waiting, or what was decided (reworked, B-grade, written off, passed, checked again, found, never sent). For a short: waiting to be settled, or settled. Totals by unit: metres and pieces never added | One row per +DAMAGED, +REJECTED and +SHORT entry not undone, and per lay reject by size |
+| **Floor Performance — Stage yield** | Order by order and stage by stage: in, done, damaged, rejected, rework, B-grade, short now, in hand, at a unit, done to send on; yield = done ÷ in. Through the same figures the stage sheets show | `balancesOf`: in hand, waiting, short |
+| **Floor Performance — Turnaround** | Bundle by bundle at each stage: days on the way (sent → counted in) and at work (counted in → sent on; at a unit, sent → back), against the job work order's due date outside or the days-held setting on our floor. On time, late, still there (late) | — |
+| **Floor Performance — Scan rate** | Week by week, stage by stage and person by person: entries whose bundles were all scanned, out of all | — |
+| **Contractor Scorecard** | A month (this month when blank). Each contractor's confirmed work: pieces handled, fabric laid, on time, damaged, rejected, short and rework rates, fabric lost on their lays against the cutting norm, pieces and metres they pay for. **Planned, not confirmed is a column of its own and is scored nowhere** (owner, 12 Dec 2026) | The work entries named to contractors that month, confirmed and planned apart |
+| **Live WIP Map** | Every open sticker and who holds it: each bundle place by place (in hand, done and waiting, on its way, damaged, at a unit…) and each roll on the floor, with days held and those held too long (the days-held setting) | The open balances; the packages on the floor |
+
+### 19.2 Where it departs from this note or the prompt
+
+- **Five report entries, not eight**: Consumption against BOM is Roll Reconciliation's second tab (both are fabric on the floor), and Stage yield, Turnaround and Scan rate are the tabs of Floor Performance.
+- **The time norm on our floor is the days-held setting** ("Days held before a sticker shows as old", 7). The prompt names "the process's turnaround setting", which does not exist yet. At a unit it is the job work order's due date.
+- **The scorecard's fabric loss norm** is the cutting process's own loss norm, else the default process loss norm (Settings → Preferences), as job work uses.
+- **A lay's reject has no reason field** (R12 kept it by size), so its row reads "Reason not recorded".
+- **Shares are fractions to the engine** (0.2 prints 20%), as every other report.
+
+### 19.3 Fixes to Phase 5 found here
+
+Running the trace-link backfill check on the demo after the browser tests showed:
+- A manager's split wrote its link as `SPLIT` keyed by the event. The backfill writes `BUNDLE_SPLIT` keyed by the bundle made, so the two disagreed.
+- The backfill did not know bundles made out of a wash lot.
+
+Both are fixed on the Phase 5 branch (its fourth commit): the split writes the backfill's form, the backfill plans lot → bundle links and an undone split, and a bundle's link into a lot (the lot's own record) is not called stray. Two split links my own browser test had written in the old form on the shared demo (ZZTEST, today) were marked undone, and the backfill wrote them again.
+
+### 19.4 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-floor-reports.ts` (new), read only, on the demo: every tab runs with its defaults and builds its workbook; the live WIP map's pieces are the ledger's open balances and its rolls the packages on the floor; stage yield agrees with the balances on 68 stages of 40 open orders; the difference log has a row for every floor loss and lay reject; every row says who pays; the scorecard scores the confirmed pieces (160) and keeps the planned (63) apart | 15 / 0 |
+| S10 in `check-sticker-tracking.ts` (S1's scenario, rolled back): the difference log has the 0.60 m short at count-in (the sender's, the supplier paying), the 1.20 m damaged on the lay (Weaving flaw, the supplier), the 1 rejected size at cutting; consumption 1.55 m a piece; the WIP map's pieces are the ledger's | 107 / 0 (5 new) |
+| S10 in `check-wash-lots.ts`: the shade-off at the wash ("Shade variation", the supplier, waiting a decision); stage yield at the wash against the balances; the WIP map with the new bundles | 43 / 0 (3 new) |
+| `e2e/browser/floor-reports.mjs` (new): Reports → Production lists them; each opens, every tab too; each downloads as Excel; a report fits a 360 px phone, dark and light | 25 / 0 |
+| Type checks, API and web | clean |

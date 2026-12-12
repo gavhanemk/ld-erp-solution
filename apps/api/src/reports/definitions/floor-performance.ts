@@ -1,0 +1,274 @@
+import type { Panel, ReportDefinition } from '../types'
+import { withSections } from '../sections'
+import { dateRangeFilters, istDayEnd, istDayStart, periodLabel } from './shared'
+import { stepFigures, type FigureStep } from '../../services/floor.service'
+import { contractorLabel, CONTRACTOR_SELECT } from '../../services/sticker/floorCapture'
+import { stageTimes, weekOf } from './floor-shared'
+
+/** A share as the report engine takes it: a fraction, 0.2 for 20%; null with nothing to divide by. */
+const pct = (a: number, b: number) => (b > 0 ? Math.round((a / b) * 10000) / 10000 : null)
+
+/**
+ * Stage yield (docs/16 §9): order by order and stage by stage, what came in
+ * and what became of it — done, damaged, rejected, rework, B-grade, short —
+ * with what is still there. Yield is done ÷ in. Read off the floor ledger
+ * through the same figures the stage sheets show, so in hand, waiting and
+ * short agree with the balances.
+ */
+const stageYield: ReportDefinition = {
+  id: 'floor-performance',
+  module: 'production',
+  title: 'Stage Yield',
+  description: 'Order by order and stage by stage: pieces in, done, damaged, rejected, rework, B-grade, short and still there; yield is done ÷ in.',
+  filters: [
+    { key: 'q', label: 'Order', type: 'text', help: 'A manufacturing order number.' },
+    {
+      key: 'which',
+      label: 'Orders',
+      type: 'select',
+      options: [
+        { value: 'open', label: 'Still being made' },
+        { value: 'all', label: 'Every order' },
+      ],
+      emptyLabel: 'Still being made',
+    },
+  ],
+  columns: [
+    { key: 'mo', label: 'MO', type: 'text', width: 16 },
+    { key: 'styles', label: 'Styles', type: 'text', width: 22 },
+    { key: 'stage', label: 'Stage', type: 'text', width: 20 },
+    { key: 'received', label: 'In', type: 'integer', total: 'sum' },
+    { key: 'done', label: 'Done', type: 'integer', total: 'sum' },
+    { key: 'damaged', label: 'Damaged', type: 'integer', total: 'sum' },
+    { key: 'rejected', label: 'Rejected', type: 'integer', total: 'sum' },
+    { key: 'rework', label: 'Rework', type: 'integer', total: 'sum' },
+    { key: 'bGrade', label: 'B-grade', type: 'integer', total: 'sum' },
+    { key: 'short', label: 'Short Now', type: 'integer', total: 'sum' },
+    { key: 'inHand', label: 'In Hand', type: 'integer', total: 'sum' },
+    { key: 'atUnit', label: 'At a Unit', type: 'integer', total: 'sum' },
+    { key: 'waiting', label: 'Done, to Send On', type: 'integer', total: 'sum' },
+    { key: 'yield', label: 'Yield', type: 'percent', total: 'none' },
+  ],
+  pivot: { rows: 'stage', values: ['received', 'done', 'damaged', 'rejected'], note: 'Stages across the orders.' },
+
+  async run({ tx, params, rowCap }) {
+    const q = (params.q ?? '').trim()
+    const mos = await tx.manufacturingOrder.findMany({
+      where: {
+        steps: { some: {} },
+        ...(params.which === 'all' ? {} : { status: { notIn: ['DRAFT', 'COMPLETED', 'CLOSED'] } }),
+        ...(q ? { moNumber: { contains: q, mode: 'insensitive' } } : {}),
+      },
+      take: 300,
+      orderBy: { moNumber: 'asc' },
+      select: {
+        id: true,
+        moNumber: true,
+        totalPlannedQty: true,
+        lines: { select: { style: { select: { code: true } } } },
+        steps: { orderBy: { sequence: 'asc' }, select: { id: true, sequence: true, kind: true, isQcStep: true, skippedAt: true, name: true, execution: true } },
+      },
+    })
+    const rows: Array<Record<string, unknown> & { received: number; done: number; damaged: number; rejected: number }> = []
+    for (const mo of mos) {
+      const figs = await stepFigures(tx, mo.id, mo.steps as FigureStep[], mo.totalPlannedQty)
+      for (const f of figs) {
+        const s = mo.steps.find((x) => x.id === f.stepId)!
+        const g = f
+        rows.push({
+          mo: mo.moNumber,
+          styles: [...new Set(mo.lines.map((l) => l.style.code))].join(', '),
+          stage: s.name,
+          received: g.received,
+          done: g.completed,
+          damaged: g.damaged,
+          rejected: g.rejected,
+          rework: g.rework,
+          bGrade: g.bGrade,
+          short: g.short,
+          inHand: g.inHand,
+          atUnit: g.atVendor,
+          waiting: g.waiting,
+          yield: pct(g.completed, g.received),
+        })
+      }
+      if (rows.length >= rowCap) break
+    }
+    const sum = (k: 'received' | 'done' | 'damaged' | 'rejected') => rows.reduce((s, r) => s + r[k], 0)
+    const worst = [...rows].filter((r) => r.received > 0 && (r.damaged as number) + (r.rejected as number) > 0).sort((a, b) => (b.damaged + b.rejected) / b.received - (a.damaged + a.rejected) / a.received)
+    const byStage = new Map<string, { in: number; bad: number }>()
+    for (const r of rows) {
+      const s = byStage.get(r.stage as string) ?? { in: 0, bad: 0 }
+      s.in += r.received
+      s.bad += r.damaged + r.rejected
+      byStage.set(r.stage as string, s)
+    }
+    const panels: Panel[] = [
+      {
+        title: 'Damaged and rejected by stage (% of what came in)',
+        question: 'ranking',
+        format: 'percent',
+        points: [...byStage.entries()].filter(([, s]) => s.in > 0 && s.bad > 0).map(([label, s]) => ({ label, value: s.bad / s.in, tone: 'warn' as const })).sort((a, b) => b.value - a.value).slice(0, 10),
+      },
+    ]
+    return {
+      rows: rows.slice(0, rowCap),
+      analysis: {
+        headline: rows.length ? `${mos.length} orders, ${rows.length} stages: ${sum('done')} pieces done of ${sum('received')} in.` : 'No order with a route matches.',
+        kpis: [
+          { label: 'Pieces in', value: sum('received'), format: 'integer', basis: 'across every stage of these orders' },
+          { label: 'Done', value: sum('done'), format: 'integer', basis: 'pieces' },
+          { label: 'Damaged and rejected', value: sum('damaged') + sum('rejected'), format: 'integer', basis: 'pieces', tone: sum('damaged') + sum('rejected') ? 'warn' : 'good' },
+          { label: 'Yield', value: pct(sum('done'), sum('received')), format: 'percent', basis: 'done ÷ in, every stage together' },
+        ],
+        panels: panels.filter((p) => p.points.length),
+        insights: worst.slice(0, 5).map((r) => `${r.mo} at ${r.stage}: ${r.damaged + r.rejected} of ${r.received} damaged or rejected.`),
+        caveats: ['A piece is counted in at each stage it reaches: the in column of an order adds up its stages, not its pieces.', 'Rework put right is counted done then — not twice.', 'Cutting’s "in" is what was cut.'],
+      },
+    }
+  },
+}
+
+const STATUS = { ON_TIME: 'On time', LATE: 'Late', OPEN: 'Still there', OPEN_LATE: 'Still there, late' }
+
+/**
+ * Turnaround (docs/16 §9): bundle by bundle at each stage, the time on the
+ * way (sent → counted in) and the work (counted in → sent on; at a unit, sent
+ * → back), against the job work order's due date outside, or the days-held
+ * setting on our floor.
+ */
+const turnaround: ReportDefinition = {
+  id: 'floor-performance-turnaround',
+  module: 'production',
+  title: 'Turnaround',
+  description: 'Bundle by bundle at each stage: days on the way and days at work, against the job work order’s due date at a unit or the days-held setting on our floor.',
+  filters: [...dateRangeFilters, { key: 'q', label: 'Order or bundle', type: 'text' }],
+  columns: [
+    { key: 'status', label: 'Result', type: 'badge', width: 14, badges: STATUS, badgeTones: { ON_TIME: 'good', LATE: 'bad', OPEN: 'info', OPEN_LATE: 'warn' } },
+    { key: 'mo', label: 'MO', type: 'text', width: 16 },
+    { key: 'bundle', label: 'Bundle', type: 'text', width: 20 },
+    { key: 'stage', label: 'Stage', type: 'text', width: 18 },
+    { key: 'unit', label: 'Unit', type: 'text', width: 18 },
+    { key: 'sent', label: 'Sent', type: 'date', width: 12 },
+    { key: 'countedIn', label: 'Counted In', type: 'date', width: 12 },
+    { key: 'done', label: 'Sent On / Back', type: 'date', width: 12 },
+    { key: 'transitDays', label: 'Days on the Way', type: 'qty', total: 'none' },
+    { key: 'workDays', label: 'Days at Work', type: 'qty', total: 'none' },
+    { key: 'due', label: 'Due', type: 'date', width: 12 },
+    { key: 'workedBy', label: 'Worked by', type: 'text', width: 22 },
+  ],
+  pivot: { rows: 'stage', values: ['workDays'], slicers: ['status'], note: 'Days at work, stage by stage.' },
+
+  async run({ tx, params, rowCap }) {
+    const from = params.from ? istDayStart(params.from) : new Date(0)
+    const to = params.to ? istDayEnd(params.to) : new Date()
+    const times = await stageTimes(tx, { from, to, q: (params.q ?? '').trim() || undefined, cap: rowCap })
+    const finished = times.filter((t) => t.status === 'ON_TIME' || t.status === 'LATE')
+    const late = times.filter((t) => t.status === 'LATE' || t.status === 'OPEN_LATE')
+    const avg = (xs: number[]) => (xs.length ? Math.round((xs.reduce((s, x) => s + x, 0) / xs.length) * 10) / 10 : null)
+    const byStage = new Map<string, number[]>()
+    for (const t of finished) byStage.set(t.step, [...(byStage.get(t.step) ?? []), t.workDays ?? 0])
+    return {
+      rows: times.map((t) => ({ ...t, stage: t.step, unit: t.unit ?? '', workedBy: t.workedBy.join(', ') })),
+      analysis: {
+        headline: times.length ? `${times.length} bundle-stages in ${periodLabel(params) || 'everything on record'}: ${late.length} late.` : 'No bundle reached a stage in these dates.',
+        kpis: [
+          { label: 'On time', value: pct(finished.filter((t) => t.status === 'ON_TIME').length, finished.length), format: 'percent', basis: `of ${finished.length} finished at their stage` },
+          { label: 'Days at work', value: avg(finished.map((t) => t.workDays ?? 0)), format: 'days', basis: 'average, finished ones' },
+          { label: 'Days on the way', value: avg(times.map((t) => t.transitDays).filter((x): x is number => x != null)), format: 'days', basis: 'average, sent to counted in, on our floor' },
+          { label: 'Late, still there', value: times.filter((t) => t.status === 'OPEN_LATE').length, format: 'integer', basis: 'bundles past due at their stage', tone: times.some((t) => t.status === 'OPEN_LATE') ? 'bad' : 'good' },
+        ],
+        panels: [
+          {
+            title: 'Average days at work by stage',
+            question: 'ranking',
+            format: 'qty',
+            points: [...byStage.entries()].map(([label, xs]) => ({ label, value: avg(xs) ?? 0 })).sort((a, b) => b.value - a.value).slice(0, 10),
+          },
+        ].filter((p) => p.points.length) as Panel[],
+        insights: late.slice(0, 5).map((t) => `${t.bundle} at ${t.step}${t.unit ? ` (${t.unit})` : ''}: ${t.workDays} days${t.status === 'OPEN_LATE' ? ', still there' : ''}.`),
+        caveats: ['Times run from when each entry was saved, on the server’s clock.', 'On our floor a stage is late after the days-held setting (Settings → Preferences); at a unit, after its job work order’s due date.', 'Undone entries are left out.'],
+      },
+    }
+  },
+}
+
+/**
+ * Scan rate (docs/16 §9): floor entries whose bundles were all scanned, out
+ * of all, week by week, stage by stage and person by person.
+ */
+const scanRate: ReportDefinition = {
+  id: 'floor-performance-scan-rate',
+  module: 'production',
+  title: 'Scan Rate',
+  description: 'Week by week, stage by stage and person by person: floor entries made by scanning the bundle, out of all.',
+  filters: [...dateRangeFilters],
+  columns: [
+    { key: 'week', label: 'Week of', type: 'date', width: 12 },
+    { key: 'stage', label: 'Stage', type: 'text', width: 20 },
+    { key: 'person', label: 'Person', type: 'text', width: 26 },
+    { key: 'entries', label: 'Entries', type: 'integer', total: 'sum' },
+    { key: 'scanned', label: 'Scanned', type: 'integer', total: 'sum' },
+    { key: 'rate', label: 'Scan Rate', type: 'percent', total: 'none' },
+  ],
+  pivot: { rows: ['week', 'stage'], values: ['entries', 'scanned'], note: 'Entries and scans by week and stage.' },
+
+  async run({ tx, params, rowCap }) {
+    const from = params.from ? istDayStart(params.from) : new Date(Date.now() - 90 * 86_400_000)
+    const to = params.to ? istDayEnd(params.to) : new Date()
+    const events = await tx.wipEvent.findMany({
+      where: { createdAt: { gte: from, lte: to }, reversedAt: null, type: { notIn: ['REVERSAL', 'CUT'] } },
+      take: 50_000,
+      select: { createdAt: true, scanned: true, ...CONTRACTOR_SELECT, createdBy: { select: { name: true } }, step: { select: { name: true } } },
+    })
+    const groups = new Map<string, { week: string; stage: string; person: string; entries: number; scanned: number }>()
+    for (const e of events) {
+      const person = contractorLabel(e) ?? e.createdBy.name
+      const k = `${weekOf(e.createdAt)}|${e.step?.name ?? ''}|${person}`
+      const g = groups.get(k) ?? { week: weekOf(e.createdAt), stage: e.step?.name ?? '—', person, entries: 0, scanned: 0 }
+      g.entries++
+      if (e.scanned) g.scanned++
+      groups.set(k, g)
+    }
+    const rows = [...groups.values()].sort((a, b) => b.week.localeCompare(a.week) || a.stage.localeCompare(b.stage) || a.person.localeCompare(b.person)).map((g) => ({ ...g, week: new Date(g.week), rate: pct(g.scanned, g.entries) }))
+    const weeks = [...new Set(rows.map((r) => r.week.toISOString().slice(0, 10)))].sort()
+    const total = events.length
+    const scanned = events.filter((e) => e.scanned).length
+    return {
+      rows: rows.slice(0, rowCap),
+      totalRows: rows.length > rowCap ? rows.length : undefined,
+      analysis: {
+        headline: total ? `${Math.round((scanned / total) * 1000) / 10}% of ${total} floor entries were scanned.` : 'No floor entry in these dates.',
+        kpis: [
+          { label: 'Scan rate', value: pct(scanned, total), format: 'percent', basis: `${scanned} of ${total} entries` },
+          { label: 'Entries', value: total, format: 'integer', basis: periodLabel(params) || 'the last 90 days' },
+        ],
+        trend: weeks.length
+          ? {
+              title: 'Scan rate by week',
+              valueLabel: 'Scanned entries',
+              format: 'integer',
+              points: weeks.map((w) => ({ label: w, value: rows.filter((r) => r.week.toISOString().slice(0, 10) === w).reduce((s, r) => s + r.scanned, 0) })),
+            }
+          : undefined,
+        panels: [],
+        insights: [],
+        caveats: ['An entry counts as scanned when every bundle on it was scanned (docs/16 R23).', 'Cuttings are left out: a lay makes its bundles, it does not scan them.', 'With no dates, the last 90 days.'],
+      },
+    }
+  },
+}
+
+export const floorPerformance = withSections(
+  {
+    id: 'floor-performance',
+    module: 'production',
+    title: 'Floor Performance',
+    description: 'How the floor did: stage yield (done ÷ in, with every loss), turnaround (days on the way and at work against due), and how much of it was scanned.',
+  },
+  [
+    { key: 'yield', label: 'Stage yield', report: stageYield },
+    { key: 'turnaround', label: 'Turnaround', report: turnaround },
+    { key: 'scan-rate', label: 'Scan rate', report: scanRate },
+  ],
+)

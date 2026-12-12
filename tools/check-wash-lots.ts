@@ -30,6 +30,10 @@ import { lineage, writeLinks } from '../apps/api/src/services/sticker/traceLinks
 import { findSticker } from '../apps/api/src/services/sticker/lookup'
 import { washLotStory } from '../apps/api/src/services/sticker/stories'
 import { bundleStageSums } from '../apps/api/src/services/sticker/stageSum'
+import { floorDifferences } from '../apps/api/src/reports/definitions/floor-differences'
+import { floorPerformance } from '../apps/api/src/reports/definitions/floor-performance'
+import { liveWipMap } from '../apps/api/src/reports/definitions/live-wip-map'
+import { balancesOf } from '../apps/api/src/services/wip.service'
 import {
   cancelWashLot,
   closeSchema,
@@ -253,6 +257,22 @@ async function main() {
         check('R32 for a new bundle: received 11 at the wash = 10 done + 1 rejected', sA?.received === 11 && sA.done === 10 && sA.rejected === 1, sA)
         const sB1 = sums.get(B1.id)?.find((x) => x.stepId === wash.id)
         check('…and the bundle that gave its pieces is not counted as having them', (sB1?.received ?? 0) === 0, sB1)
+
+        // S10 (Phase 6): the shade-off at the wash in the difference log; stage yield and the WIP map against the ledger.
+        const diffs = (await floorDifferences.run({ tx, params: { q: mo.moNumber }, rowCap: 500 } as never)).rows as Array<Record<string, unknown>>
+        const shade = diffs.find((d) => d.difference === 'Rejected in the wash')
+        check('S10 the difference log has the shade-off at the wash: "Shade variation", the supplier paying, waiting a decision', !!shade && shade.qty === 1 && shade.reason === rShade.name && shade.paidBy === 'The supplier' && String(shade.status).startsWith('Waiting'), shade)
+        const yieldRows = (await floorPerformance.run({ tx, params: { q: mo.moNumber, which: 'all' }, rowCap: 500 } as never)).rows as Array<Record<string, unknown>>
+        const balances = await balancesOf(tx, mo.id)
+        const at = (stepId: string, bucket: string, vendor: boolean) => balances.filter((b) => b.stepId === stepId && b.bucket === bucket && !!b.vendorId === vendor).reduce((s, b) => s + b.qty, 0)
+        const washRow = yieldRows.find((r) => r.stage === wash.name)
+        check(
+          'S10 stage yield at the wash agrees with the balances: in hand, done to send on, short',
+          !!washRow && washRow.inHand === at(wash.id, 'WIP', false) && washRow.waiting === at(wash.id, 'DONE', false) && washRow.short === at(wash.id, 'SHORT', false) && washRow.received === 32,
+          [washRow, at(wash.id, 'DONE', false)],
+        )
+        const map = (await liveWipMap.run({ tx, params: { q: mo.moNumber }, rowCap: 500 } as never)).rows as Array<Record<string, unknown>>
+        check('S10 the live WIP map lists the new bundles where they are, with the ledger’s pieces', map.filter((r) => r.kind === 'BUNDLE').reduce((s, r) => s + Number(r.qty), 0) === balances.filter((b) => !['SCRAPPED', 'PACKED', 'PACKED_B'].includes(b.bucket)).reduce((s, b) => s + b.qty, 0) && map.some((r) => r.sticker === madeA[0].code), map.length)
 
         // The ledger's own rule for a re-bundling (§4.2).
         const sizeSwap = await refused(() =>
