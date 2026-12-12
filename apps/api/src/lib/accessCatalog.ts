@@ -255,7 +255,7 @@ export const ACCESS_CATALOG: AccessModule[] = [
         'production.floor',
         'Production Floor',
         DOC,
-        ['/production/floor', '/production/job-cards', '/production/transfers', '/production/stages'],
+        ['/production/floor', '/production/job-cards', '/production/transfers', '/production/stages', '/production/cards'],
         [
           '/api/production/transfers',
           '/api/production/job-cards',
@@ -268,6 +268,7 @@ export const ACCESS_CATALOG: AccessModule[] = [
           '/api/production/entries',
           '/api/production/qc',
           '/api/production/events',
+          '/api/production/cards',
         ],
         'Job cards, process transfers, cutting and the stages',
       ),

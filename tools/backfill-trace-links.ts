@@ -161,6 +161,20 @@ export async function plannedLinks(db: Pick<Prisma.TransactionClient, '$queryRaw
     out.push({ parentKind: 'WASH_LOT', parentCode: str(r.lotCode), childKind: 'BUNDLE', childCode: str(r.code), qty: num(r.qty), uom: 'pcs', eventType: 'REGROUP', eventId: str(r.eventId), reversedAt: (r.reversedAt as Date | null) ?? null })
   }
 
+  // End-bit → bundle: a damaged panel recut from it (docs/16 §22, P12), with the fabric it used; undone when it was.
+  const recuts = await prisma.$queryRawUnsafe<Row[]>(
+    `SELECT p.code, m."referenceNumber", m."referenceId", -m.qty AS qty, COALESCE(u.symbol, 'm') AS symbol, e."reversedAt"
+       FROM ld_erp.stock_package_moves m
+       JOIN ld_erp.stock_packages p ON p.id = m."packageId"
+       JOIN ld_erp.items i ON i.id = p."itemId"
+       LEFT JOIN ld_erp.uom u ON u.id = i."uomId"
+       JOIN ld_erp.wip_events e ON e.id = m."referenceId"
+      WHERE m."referenceType" = 'RECUT' AND m.type = 'CONSUMED'`,
+  )
+  for (const r of recuts) {
+    out.push({ parentKind: 'PACKAGE', parentCode: str(r.code), childKind: 'BUNDLE', childCode: str(r.referenceNumber), qty: num(r.qty), uom: str(r.symbol), eventType: 'RECUT', eventId: str(r.referenceId), reversedAt: (r.reversedAt as Date | null) ?? null })
+  }
+
   // Bundle → garment.
   const tags = await db.$queryRawUnsafe<Row[]>(
     `SELECT g.id, g.code, b.code AS "bundleCode" FROM ld_erp.garments g JOIN ld_erp.production_bundles b ON b.id = g."bundleId"`,

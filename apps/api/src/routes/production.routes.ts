@@ -22,6 +22,7 @@ import { breakupOf, cancelCutting, createCutting, cuttingPrep, cuttingSchema, cu
 import { applyRouting, routingProblem, stylesOfMo } from '../services/route.service'
 import floorRoutes from './productionFloor.routes'
 import washLotRoutes from './washLots.routes'
+import paperCardRoutes from './paperCards.routes'
 import { assertNotCancelling } from '../services/orderCancel.service'
 import { moChanges, moHistory } from '../services/moHistory.service'
 import { laySchema, previewLay, saveLay, undoLay } from '../services/sticker/lay.service'
@@ -1797,5 +1798,7 @@ router.get('/qc', requirePermission(MODULE, 'view'), async (req, res) => {
 router.use(floorRoutes)
 // Wash lots and bundle splits (docs/16 Phase 5).
 router.use(washLotRoutes)
+// Paper cards and office entry (docs/16 Phase 8).
+router.use(paperCardRoutes)
 
 export default router

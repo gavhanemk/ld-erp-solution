@@ -20,15 +20,19 @@ export const captureFields = {
 /** What to select of a floor event to say who did it (spread into a select). */
 export const CONTRACTOR_SELECT = { contractor: { select: { code: true, name: true } }, contractorSource: true } as const
 
+/** Contractor sources that somebody confirmed: their own login, a supervisor's pick, a card they signed (docs/16 §22). */
+export const CONFIRMED_SOURCES = ['SIGNED_IN', 'PICKED', 'PAPER'] as const
+
 /**
  * Who did a floor event, as reports and screens show it (owner, 12 Dec 2026): the contractor, and
  * whether anybody confirmed it. The step's planned contractor with nobody named reads
- * "planned, not confirmed"; their own login or a supervisor's pick is a confirmed name.
+ * "planned, not confirmed"; their own login, a supervisor's pick or a paper card they signed is a
+ * confirmed name.
  */
 export function contractorLabel(e: { contractor?: { code: string; name: string } | null; contractorSource?: string | null }): string | null {
   if (!e.contractor) return null
   const name = `${e.contractor.code} ${e.contractor.name}`
-  return e.contractorSource === 'SIGNED_IN' || e.contractorSource === 'PICKED' ? name : `${name} (planned, not confirmed)`
+  return (CONFIRMED_SOURCES as readonly string[]).includes(e.contractorSource ?? '') ? name : `${name} (planned, not confirmed)`
 }
 
 /** Spread into a postEvent call: what the action's input said about who, how and when. */

@@ -29,6 +29,7 @@ const EVENT: Record<WipEventType, { title: string; phase: Phase; minor?: boolean
   SIZE_CHANGE: { title: 'Size changed', phase: 'production' },
   REVERSAL: { title: 'Undone', phase: 'production', minor: true },
   REGROUP: { title: 'Re-bundled after the wash', phase: 'production' },
+  RECUT: { title: 'Recut from an end-bit', phase: 'production' },
 }
 
 const pcs = (n: number) => `${n} ${n === 1 ? 'pc' : 'pcs'}`

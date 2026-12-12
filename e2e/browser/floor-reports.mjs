@@ -34,7 +34,7 @@ const noSideways = (page) => page.evaluate(() => document.documentElement.scroll
 const REPORTS = [
   { id: 'roll-reconciliation', title: 'Roll Reconciliation', tabs: ['Rolls', 'Consumption against BOM'] },
   { id: 'floor-differences', title: 'Floor Differences', tabs: [] },
-  { id: 'floor-performance', title: 'Floor Performance', tabs: ['Stage yield', 'Turnaround', 'Scan rate'] },
+  { id: 'floor-performance', title: 'Floor Performance', tabs: ['Stage yield', 'Turnaround', 'How entries were made'] },
   { id: 'contractor-scorecard', title: 'Contractor Scorecard', tabs: [] },
   { id: 'live-wip-map', title: 'Live WIP Map', tabs: [] },
 ]
@@ -56,7 +56,7 @@ try {
       }
       await shot(page, `p6-${r.id}`)
       for (const t of r.tabs.length ? r.tabs : [null]) {
-        const section = t ? `&section=${encodeURIComponent({ Rolls: 'rolls', 'Consumption against BOM': 'consumption', 'Stage yield': 'yield', Turnaround: 'turnaround', 'Scan rate': 'scan-rate' }[t])}` : ''
+        const section = t ? `&section=${encodeURIComponent({ Rolls: 'rolls', 'Consumption against BOM': 'consumption', 'Stage yield': 'yield', Turnaround: 'turnaround', 'How entries were made': 'entries' }[t])}` : ''
         const res = await fetch(`${API}/reports/${r.id}/export?format=xlsx${section}`, { headers: { authorization: `Bearer ${token}` } })
         const type = res.headers.get('content-type') ?? ''
         const size = (await res.arrayBuffer()).byteLength

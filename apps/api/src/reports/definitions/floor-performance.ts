@@ -3,6 +3,7 @@ import { withSections } from '../sections'
 import { dateRangeFilters, istDayEnd, istDayStart, periodLabel } from './shared'
 import { stepFigures, type FigureStep } from '../../services/floor.service'
 import { contractorLabel, CONTRACTOR_SELECT } from '../../services/sticker/floorCapture'
+import { entryMethod } from '../../services/sticker/paperCards.service'
 import { stageTimes, weekOf } from './floor-shared'
 
 /** A share as the report engine takes it: a fraction, 0.2 for 20%; null with nothing to divide by. */
@@ -205,24 +206,27 @@ const turnaround: ReportDefinition = {
 }
 
 /**
- * Scan rate (docs/16 §9): floor entries whose bundles were all scanned, out
- * of all, week by week, stage by stage and person by person.
+ * How entries were made (docs/16 §22, in place of the scan rate): floor entries by the way they
+ * were made — the contractor's phone, a scan on the floor, a paper card typed in by the office,
+ * or typed with no scan — week by week, stage by stage and person by person.
  */
-const scanRate: ReportDefinition = {
-  id: 'floor-performance-scan-rate',
+const entryMethods: ReportDefinition = {
+  id: 'floor-performance-entries',
   module: 'production',
-  title: 'Scan Rate',
-  description: 'Week by week, stage by stage and person by person: floor entries made by scanning the bundle, out of all.',
+  title: 'How Entries Were Made',
+  description: "Week by week, stage by stage and person by person: floor entries made on the contractor's phone, by a scan on the floor, from a paper card, or typed.",
   filters: [...dateRangeFilters],
   columns: [
     { key: 'week', label: 'Week of', type: 'date', width: 12 },
     { key: 'stage', label: 'Stage', type: 'text', width: 20 },
     { key: 'person', label: 'Person', type: 'text', width: 26 },
     { key: 'entries', label: 'Entries', type: 'integer', total: 'sum' },
-    { key: 'scanned', label: 'Scanned', type: 'integer', total: 'sum' },
-    { key: 'rate', label: 'Scan Rate', type: 'percent', total: 'none' },
+    { key: 'phone', label: 'Phone', type: 'integer', total: 'sum' },
+    { key: 'scan', label: 'Floor Scan', type: 'integer', total: 'sum' },
+    { key: 'paper', label: 'Paper', type: 'integer', total: 'sum' },
+    { key: 'typed', label: 'Typed', type: 'integer', total: 'sum' },
   ],
-  pivot: { rows: ['week', 'stage'], values: ['entries', 'scanned'], note: 'Entries and scans by week and stage.' },
+  pivot: { rows: ['week', 'stage'], values: ['entries', 'phone', 'scan', 'paper', 'typed'], note: 'Entries by week and stage, by the way they were made.' },
 
   async run({ tx, params, rowCap }) {
     const from = params.from ? istDayStart(params.from) : new Date(Date.now() - 90 * 86_400_000)
@@ -230,41 +234,54 @@ const scanRate: ReportDefinition = {
     const events = await tx.wipEvent.findMany({
       where: { createdAt: { gte: from, lte: to }, reversedAt: null, type: { notIn: ['REVERSAL', 'CUT'] } },
       take: 50_000,
-      select: { createdAt: true, scanned: true, ...CONTRACTOR_SELECT, createdBy: { select: { name: true } }, step: { select: { name: true } } },
+      select: { createdAt: true, scanned: true, cardEntryId: true, ...CONTRACTOR_SELECT, createdBy: { select: { name: true } }, step: { select: { name: true } } },
     })
-    const groups = new Map<string, { week: string; stage: string; person: string; entries: number; scanned: number }>()
+    type Group = { week: string; stage: string; person: string; entries: number; phone: number; scan: number; paper: number; typed: number }
+    const groups = new Map<string, Group>()
+    const key = { phone: 'phone', 'floor scan': 'scan', paper: 'paper', typed: 'typed' } as const
+    const all = { phone: 0, scan: 0, paper: 0, typed: 0 }
     for (const e of events) {
       const person = contractorLabel(e) ?? e.createdBy.name
       const k = `${weekOf(e.createdAt)}|${e.step?.name ?? ''}|${person}`
-      const g = groups.get(k) ?? { week: weekOf(e.createdAt), stage: e.step?.name ?? '—', person, entries: 0, scanned: 0 }
+      const g = groups.get(k) ?? { week: weekOf(e.createdAt), stage: e.step?.name ?? '—', person, entries: 0, phone: 0, scan: 0, paper: 0, typed: 0 }
+      const how = key[entryMethod(e)]
       g.entries++
-      if (e.scanned) g.scanned++
+      g[how]++
+      all[how]++
       groups.set(k, g)
     }
-    const rows = [...groups.values()].sort((a, b) => b.week.localeCompare(a.week) || a.stage.localeCompare(b.stage) || a.person.localeCompare(b.person)).map((g) => ({ ...g, week: new Date(g.week), rate: pct(g.scanned, g.entries) }))
+    const rows = [...groups.values()].sort((a, b) => b.week.localeCompare(a.week) || a.stage.localeCompare(b.stage) || a.person.localeCompare(b.person)).map((g) => ({ ...g, week: new Date(g.week) }))
     const weeks = [...new Set(rows.map((r) => r.week.toISOString().slice(0, 10)))].sort()
     const total = events.length
-    const scanned = events.filter((e) => e.scanned).length
+    const share = (n: number) => (total ? `${Math.round((n / total) * 1000) / 10}%` : '0%')
     return {
       rows: rows.slice(0, rowCap),
       totalRows: rows.length > rowCap ? rows.length : undefined,
       analysis: {
-        headline: total ? `${Math.round((scanned / total) * 1000) / 10}% of ${total} floor entries were scanned.` : 'No floor entry in these dates.',
+        headline: total
+          ? `Of ${total} floor entries: ${share(all.phone)} on a contractor's phone, ${share(all.scan)} by a floor scan, ${share(all.paper)} from paper cards and ${share(all.typed)} typed.`
+          : 'No floor entry in these dates.',
         kpis: [
-          { label: 'Scan rate', value: pct(scanned, total), format: 'percent', basis: `${scanned} of ${total} entries` },
-          { label: 'Entries', value: total, format: 'integer', basis: periodLabel(params) || 'the last 90 days' },
+          { label: 'Phone', value: pct(all.phone, total), format: 'percent', basis: `${all.phone} of ${total} entries` },
+          { label: 'Floor scan', value: pct(all.scan, total), format: 'percent', basis: `${all.scan} of ${total} entries` },
+          { label: 'Paper card', value: pct(all.paper, total), format: 'percent', basis: `${all.paper} of ${total} entries` },
+          { label: 'Typed', value: pct(all.typed, total), format: 'percent', basis: `${all.typed} of ${total} entries` },
         ],
         trend: weeks.length
           ? {
-              title: 'Scan rate by week',
-              valueLabel: 'Scanned entries',
+              title: 'Paper card entries by week',
+              valueLabel: 'Entries from paper cards',
               format: 'integer',
-              points: weeks.map((w) => ({ label: w, value: rows.filter((r) => r.week.toISOString().slice(0, 10) === w).reduce((s, r) => s + r.scanned, 0) })),
+              points: weeks.map((w) => ({ label: w, value: rows.filter((r) => r.week.toISOString().slice(0, 10) === w).reduce((s, r) => s + r.paper, 0) })),
             }
           : undefined,
         panels: [],
         insights: [],
-        caveats: ['An entry counts as scanned when every bundle on it was scanned (docs/16 R23).', 'Cuttings are left out: a lay makes its bundles, it does not scan them.', 'With no dates, the last 90 days.'],
+        caveats: [
+          "Phone: the contractor's own login. Floor scan: every bundle on it was scanned by a supervisor or the office. Paper: typed in from a work card. Typed: none of these.",
+          'Cuttings are left out: a lay makes its bundles, it does not scan them.',
+          'With no dates, the last 90 days.',
+        ],
       },
     }
   },
@@ -275,11 +292,11 @@ export const floorPerformance = withSections(
     id: 'floor-performance',
     module: 'production',
     title: 'Floor Performance',
-    description: 'How the floor did: stage yield (done ÷ in, with every loss), turnaround (days on the way and at work against due), and how much of it was scanned.',
+    description: 'How the floor did: stage yield (done ÷ in, with every loss), turnaround (days on the way and at work against due), and how its entries were made — phone, floor scan, paper card or typed.',
   },
   [
     { key: 'yield', label: 'Stage yield', report: stageYield },
     { key: 'turnaround', label: 'Turnaround', report: turnaround },
-    { key: 'scan-rate', label: 'Scan rate', report: scanRate },
+    { key: 'entries', label: 'How entries were made', report: entryMethods },
   ],
 )

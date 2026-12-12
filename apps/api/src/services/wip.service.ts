@@ -1,6 +1,7 @@
 import type { Prisma, WipBucket, WipEventType } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
-import { currentContractorLogin } from '../lib/requestContext'
+import { currentContractorLogin, currentPaperEntry } from '../lib/requestContext'
+import { refusePaperDouble } from './sticker/paperGuard'
 
 /**
  * The production ledger: where the pieces of every bundle are, step by step.
@@ -366,12 +367,26 @@ export async function postEvent(tx: Db, e: EventInput) {
   // Who did it, and how that was settled (R23, owner 12 Dec 2026): a contractor's own login
   // records itself and nobody else, whatever the request said; a contractor named on the
   // request was picked by a supervisor; with nobody named, the step's planned contractor —
-  // which nobody has confirmed, and reports say so.
+  // which nobody has confirmed, and reports say so. From a paper card (docs/16 §22) the card's
+  // contractor, confirmed when they signed or thumbed it.
   const signedIn = currentContractorLogin()
+  const paper = currentPaperEntry()
+  // The same work entered twice (P1): a phone save kept with no signal, arriving after the card was entered.
+  if (!paper) await refusePaperDouble(tx, e.type, e.stepId ?? null, e.capturedAt ?? null, moves.map((m) => m.bundleId))
   const plannedAt = e.plannedStepId ?? e.stepId
   const planned = signedIn || e.contractorId !== undefined || !plannedAt ? null : ((await tx.mOStep.findUnique({ where: { id: plannedAt }, select: { contractorId: true } }))?.contractorId ?? null)
   const contractorId = signedIn ?? (e.contractorId !== undefined ? e.contractorId : planned)
-  const contractorSource = !contractorId ? null : signedIn ? ('SIGNED_IN' as const) : e.contractorId !== undefined ? ('PICKED' as const) : ('PLANNED' as const)
+  const contractorSource = !contractorId
+    ? null
+    : signedIn
+      ? ('SIGNED_IN' as const)
+      : paper
+        ? paper.signed
+          ? ('PAPER' as const)
+          : ('PLANNED' as const)
+        : e.contractorId !== undefined
+          ? ('PICKED' as const)
+          : ('PLANNED' as const)
   return tx.wipEvent.create({
     data: {
       moId: e.moId,
@@ -401,6 +416,7 @@ export async function postEvent(tx: Db, e: EventInput) {
       capturedAt: e.capturedAt ?? null,
       ...(e.data != null ? { data: e.data } : {}),
       washLotId: e.washLotId ?? null,
+      cardEntryId: paper?.cardEntryId ?? null,
       entries: {
         create: parts.map(({ m, sizeId, qty }) => {
           const b = bundleById.get(m.bundleId)!

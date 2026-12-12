@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import { getNumericPreference } from '../../lib/preferences'
+import { CONFIRMED_SOURCES } from '../../services/sticker/floorCapture'
 
 /*
  * What the floor reports share (docs/16 §9, Phase 6): how long each bundle
@@ -83,7 +84,8 @@ export async function stageTimes(tx: Prisma.TransactionClient, opts: { from: Dat
       createdAt: true,
       bundle: { select: { code: true } },
       step: { select: { name: true, operation: { select: { normalTurnaroundDays: true } } } },
-      event: { select: { contractorSource: true, contractor: { select: { code: true, name: true } }, jobWorkOrder: { select: { expectedBy: true, vendor: { select: { name: true } } } } } },
+      // eventDate: the work date, which for a paper card is the date written on it, not the day it was typed (docs/16 §22).
+      event: { select: { eventDate: true, contractorSource: true, contractor: { select: { code: true, name: true } }, jobWorkOrder: { select: { expectedBy: true, vendor: { select: { name: true } } } } } },
     },
   })
   const pairs = new Map<string, { e: (typeof entries)[number]; sent: Date | null; countedIn: Date | null; done: Date | null; back: Date | null; unit: string | null; due: Date | null; by: Set<string> }>()
@@ -98,16 +100,16 @@ export async function stageTimes(tx: Prisma.TransactionClient, opts: { from: Dat
   for (const e of entries) {
     const p = at(e)
     if (e.qty > 0 && e.eventType === 'DISPATCH' && (e.bucket === 'TRANSIT' || (e.bucket === 'WIP' && e.vendorId))) {
-      p.sent = min(p.sent, e.createdAt)
+      p.sent = min(p.sent, e.event.eventDate)
       if (e.vendorId) {
         p.unit = e.event.jobWorkOrder?.vendor.name ?? p.unit
         p.due = e.event.jobWorkOrder?.expectedBy ?? p.due
       }
     }
-    if (e.qty > 0 && e.bucket === 'WIP' && (e.eventType === 'RECEIVE' || e.eventType === 'EXCESS')) p.countedIn = min(p.countedIn, e.createdAt)
-    if (e.qty < 0 && (e.eventType === 'DISPATCH' || e.eventType === 'EXCESS' || e.eventType === 'PACK') && (e.bucket === 'DONE' || e.bucket === 'WIP')) p.done = max(p.done, e.createdAt)
-    if (e.eventType === 'VENDOR_RETURN' && e.qty > 0) p.back = max(p.back, e.createdAt)
-    if (e.eventType === 'PROCESS' && e.event.contractor && (e.event.contractorSource === 'SIGNED_IN' || e.event.contractorSource === 'PICKED')) p.by.add(`${e.event.contractor.code} ${e.event.contractor.name}`)
+    if (e.qty > 0 && e.bucket === 'WIP' && (e.eventType === 'RECEIVE' || e.eventType === 'EXCESS')) p.countedIn = min(p.countedIn, e.event.eventDate)
+    if (e.qty < 0 && (e.eventType === 'DISPATCH' || e.eventType === 'EXCESS' || e.eventType === 'PACK') && (e.bucket === 'DONE' || e.bucket === 'WIP')) p.done = max(p.done, e.event.eventDate)
+    if (e.eventType === 'VENDOR_RETURN' && e.qty > 0) p.back = max(p.back, e.event.eventDate)
+    if (e.eventType === 'PROCESS' && e.event.contractor && (CONFIRMED_SOURCES as readonly string[]).includes(e.event.contractorSource ?? '')) p.by.add(`${e.event.contractor.code} ${e.event.contractor.name}`)
   }
   const now = new Date()
   const out: StageTime[] = []

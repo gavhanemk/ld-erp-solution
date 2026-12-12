@@ -20,6 +20,7 @@ import { floorDifferences } from './definitions/floor-differences'
 import { floorPerformance } from './definitions/floor-performance'
 import { contractorScorecard } from './definitions/contractor-scorecard'
 import { liveWipMap } from './definitions/live-wip-map'
+import { floorContractorDay, floorOpenCards } from './definitions/floor-cards'
 import { costCentreExpenses, expenseAllocationRegister, unallocatedEntries } from './definitions/accounts-dimensions'
 
 /**
@@ -66,6 +67,8 @@ export const REPORTS: ReportDefinition[] = [
   floorPerformance,
   contractorScorecard,
   liveWipMap,
+  floorOpenCards,
+  floorContractorDay,
   unallocatedEntries,
   costCentreExpenses,
   expenseAllocationRegister,
