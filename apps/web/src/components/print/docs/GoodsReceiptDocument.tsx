@@ -263,11 +263,11 @@ export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
                 Lot <span style={CODE}>{line.lot}</span>
               </SubLine>
             )}
-            {/* How many rolls (or bales, boxes) it came in, and each one's size. */}
+            {/* How many rolls (or bales, boxes) it came in — the count only (owner, 12 Dec 2026):
+              each one's size belongs to the rolls' own records, not the line's description. */}
             {line.packs && (
               <SubLine>
                 <strong>{packsText(line.packs.count, line.packs.packType, line.packs.packUnit)}</strong>
-                {line.packs.count > 1 ? `: ${line.packs.sizes.map((q) => qty(q)).join(', ')} ${line.item.uom?.symbol ?? ''}` : ''}
               </SubLine>
             )}
           </>
