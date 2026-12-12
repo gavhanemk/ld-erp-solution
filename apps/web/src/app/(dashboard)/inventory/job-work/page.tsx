@@ -11,6 +11,7 @@ import { api, ApiError, apiErrorMessage, can } from '@/lib/api'
 import { SendJobWorkDialog, ReceiveJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
 import { JobWorkOrdersTab } from '@/components/inventory/jobWorkOrders/JobWorkOrdersTab'
 import { ToInspectTab } from '@/components/inventory/jobWorkOrders/ToInspectTab'
+import { SampleChallans } from '@/components/inventory/SampleChallans'
 import type { ToInspect } from '@/components/inventory/jobWorkOrders/orderTypes'
 import { JobWorkDebitNoteDialog } from '@/components/inventory/JobWorkDebitNoteDialog'
 import { PurchaseBillDialog } from '@/components/purchase/PurchaseBillDialog'
@@ -1398,6 +1399,8 @@ function JobWorkScreen() {
             )}
             <Pagination page={page} pages={pages} onPageChange={setPage} />
           </div>
+          {/* Sample pieces out with job workers, sent and received on the sample. */}
+          <SampleChallans search={search} />
         </>
       )}
 

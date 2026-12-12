@@ -9,7 +9,8 @@ import {
   type MakingFigures,
   type MakingStep,
 } from '@ld-erp/shared'
-import { api, apiErrorMessage, currentUser } from '@/lib/api'
+import Link from 'next/link'
+import { api, apiErrorMessage, can, currentUser } from '@/lib/api'
 import { cn, formatDate, formatRupees } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -675,14 +676,22 @@ function StepRecords({
         ? undefined
         : { kind: 'UNDO', undo: 'JOB_SEND', id: j.id, what: `Challan ${j.number}` },
       extra: (
-        <a
-          className="btn-ghost text-xs"
-          href={`/print/sample-job-work/${j.id}`}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Printer size={13} /> Challan
-        </a>
+        <>
+          <a
+            className="btn-ghost text-xs"
+            href={`/print/sample-job-work/${j.id}`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <Printer size={13} /> Challan
+          </a>
+          {/* The same challan among Job Work Out's, for whoever sees that page. */}
+          {can('inventory', 'view') && (
+            <Link className="btn-ghost text-xs" href={`/inventory/job-work?view=challans&jw=${encodeURIComponent(j.number)}#sample-challans`}>
+              In Job Work Out
+            </Link>
+          )}
+        </>
       ),
     })
     for (const r of j.returns) {
