@@ -18,14 +18,19 @@ import { assertOurStore } from './ourStore'
  * grade Q, "To inspect" (§3). An inspection takes some or all of a receipt
  * line and puts each piece in exactly one place:
  *
- *   passed    Q → A, in the same store or the one picked
- *   rejected  Q → R, with a reason (workmanship, our material, other)
- *   B-grade   Q → B (when the rework rounds are used up)
- *   damaged   Q out of stock, "damaged at the job worker", at its value
+ *   passed    Q → A, in the same store or the one picked (ours: not a job
+ *             worker's, not transit)
+ *   rejected  Q → R, with a reason from Masters → Loss Reasons and who pays,
+ *             copied from the reason when saved
+ *   B-grade   Q → B, accepted as second quality — at any inspection, and the
+ *             way out once the rework rounds are used up
+ *   damaged   Q out of stock, "damaged at the job worker", at its value, with
+ *             a reason from Loss Reasons and who pays, as rejected
  *   rework    stays Q until "Send back for rework", a REWORK challan to the
- *             same job worker on the same order line, no new charge (R32)
+ *             same job worker on the same order line, no new charge (R32),
+ *             up to the rework rounds allowed (a setting)
  *
- * Charges on what passes are Phase 4's.
+ * Charges on what passes, and billing who pays, are Phase 4's.
  */
 
 type Tx = Prisma.TransactionClient
