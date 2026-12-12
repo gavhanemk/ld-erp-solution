@@ -270,8 +270,41 @@ async function directCustomer(tx: Prisma.TransactionClient, customerId: string) 
 const madeFor = (mo: { purpose: string; so?: { soNumber: string } | null; customer?: { name: string } | null }) =>
   mo.so ? mo.so.soNumber : mo.purpose === 'SAMPLE' ? 'samples' : mo.purpose === 'CUSTOMER' ? (mo.customer?.name ?? 'a customer') : 'stock'
 
+/**
+ * Every line of an MO going to the floor is made to an approved BOM (12 Dec
+ * 2026, the owner): its materials, requisitions and finished-goods value come
+ * from it. A line whose BOM was replaced while the MO was a draft, or that had
+ * none, takes the one approved now; a line with none approved stops the
+ * release, named. From here the version stays as it is through production.
+ */
+async function lockBoms(tx: Prisma.TransactionClient, moId: string) {
+  const mo = await tx.manufacturingOrder.findUniqueOrThrow({
+    where: { id: moId },
+    select: { moNumber: true, lines: { select: { id: true, styleId: true, color: true, bomId: true, style: { select: { code: true } }, bom: { select: { status: true } } } } },
+  })
+  const missing: string[] = []
+  for (const l of mo.lines) {
+    if (l.bomId && l.bom?.status === 'APPROVED') continue
+    const bom = await findBom(tx, l.styleId, l.color || null)
+    if (!bom) {
+      missing.push(`${l.style.code}${l.color ? ` in ${l.color}` : ''}`)
+      continue
+    }
+    await tx.mOLine.update({ where: { id: l.id }, data: { bomId: bom.id } })
+  }
+  if (missing.length) {
+    const named = [...new Set(missing)]
+    throw new AppError(
+      `${mo.moNumber} cannot be released: ${named.join(', ')} ${named.length === 1 ? 'has' : 'have'} no approved BOM. Approve one in Masters → Bill of Materials, then release.`,
+      409,
+      'NO_APPROVED_BOM',
+    )
+  }
+}
+
 /** Released: the floor has it, and the sales order is in production. */
 async function release(tx: Prisma.TransactionClient, moId: string) {
+  await lockBoms(tx, moId)
   const mo = await tx.manufacturingOrder.update({
     where: { id: moId },
     data: { status: 'RELEASED' },
@@ -673,6 +706,22 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
       if (block) throw new AppError(block, 409, 'MO_STARTED')
       // A direct order's lines are its styles; its brand and purpose may change with them.
       const { total, create } = before.soId ? await shapeLines(tx, before.soId, data, before.id) : await shapeDirectLines(tx, data)
+      // Released, each line keeps the BOM version it went to the floor with
+      // (12 Dec 2026); a line added now takes the one approved now, and must have one.
+      if (before.status !== 'DRAFT') {
+        const lacking: string[] = []
+        for (const c of create) {
+          const same = (l: { styleId: string; color: string | null }) => l.styleId === c.styleId && (l.color ?? '').trim().toLowerCase() === (c.color ?? '').trim().toLowerCase()
+          const was = before.lines.find((l) => same(l) && l.bomId)
+          if (was?.bomId) c.bomId = was.bomId
+          // A line it already had keeps what it had (an MO released before BOMs were required may have none).
+          else if (before.lines.some(same)) c.bomId = null
+          else if (!c.bomId) lacking.push(c.color ? `${c.color}` : 'a line')
+        }
+        if (lacking.length) {
+          throw new AppError(`${before.moNumber} is released, so every line needs an approved BOM; ${lacking.join(', ')} has none. Approve one in Masters → Bill of Materials first.`, 409, 'NO_APPROVED_BOM')
+        }
+      }
       if (!before.soId) {
         // One brand per order, against the brand it is (or is being changed) to.
         const brand = data.brandId
