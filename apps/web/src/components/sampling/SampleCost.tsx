@@ -206,7 +206,7 @@ export function SampleCosting({
         </div>
         {!charges.length && !challans.length ? (
           <p className="text-muted-foreground text-sm">
-            None yet. Testing, a pattern or CAD, an embroidery or print setup, a courier not on a challan.
+            None yet.
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -455,7 +455,6 @@ function ChargeWindow({
       title="Add a charge"
       subtitle={`${request.number} · ${request.title}`}
       submit="Add charge"
-      note="It goes into the cost sheet and the Sample charges statement."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -535,7 +534,6 @@ function CourierWindow({
       title={`Courier charge · ${dispatch.number}`}
       subtitle={`${dispatch.recipient} · ${formatDate(dispatch.sentOn)}`}
       submit="Save charge"
-      note="Only the charge changes; the challan stays as it went."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -549,7 +547,7 @@ function CourierWindow({
       <Field label="Courier charge, ₹" required>
         <StepInput className="form-input" decimals autoFocus value={amount} onValueChange={setAmount} />
       </Field>
-      <Field label="Why it changed" hint="The courier’s bill came…">
+      <Field label="Why it changed">
         <input className="form-input" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} />
       </Field>
     </MakingWindow>
@@ -581,7 +579,7 @@ function FinaliseWindow({
       onSubmit={() => void s.run('', () => save(notes.trim()))}
       width="max-w-xl"
     >
-      <Field label="Note" hint="Sent with the samples, agreed with the buyer…">
+      <Field label="Note">
         <textarea className="form-input" maxLength={1000} autoFocus value={notes} onChange={(e) => setNotes(e.target.value)} />
       </Field>
     </MakingWindow>

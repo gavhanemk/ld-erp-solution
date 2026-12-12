@@ -440,12 +440,12 @@ export function sampleFlow(
     section = 'Brief'
     title = 'Confirm the style for this request'
     description =
-      'Earlier rounds were made in a style this request does not name yet. Use that style for the request in Request & tech pack, then prepare this round’s specification.'
+      'Use the style the earlier rounds were made in, then prepare this round’s specification.'
   } else if (round.state === 'DRAFT' && !request.styleId) {
     section = 'Brief'
     title = 'Add the tech pack and set the style'
     description =
-      'Attach the buyer’s tech pack, then create a development style for this request or use an existing one. The specification is prepared on that style.'
+      'Add the buyer’s files, then create a style or pick an existing one.'
   } else if (round.state === 'DRAFT' && sizes) {
     // The tabs of the editor that still have something to finish, as its review lists them.
     const byTab = gapsByTab(draftGaps(request, round, sizes))
@@ -453,9 +453,9 @@ export function sampleFlow(
     if (!open.length) {
       title = `Release round ${round.revision} for sampling`
       description =
-        'The saved specification has everything a release needs. Review it, then release it: that freezes it and starts material issue and making. Releasing needs sampling approval.'
+        'Everything is filled in. Review it and release it.'
     } else
-      description = `The saved draft still has items to finish under ${joinAnd(open.map((t) => `${t.title} (${byTab[t.key].length})`))}. Save as you go, and release once nothing is left.`
+      description = `Still to finish: ${joinAnd(open.map((t) => `${t.title} (${byTab[t.key].length})`))}.`
   } else if (round.state === 'RELEASED') {
     // Where the round's records have it, as QC reads it (a step recorded whole
     // that rejected everything leaves the steps after it nothing to record).
@@ -490,12 +490,12 @@ export function sampleFlow(
             .filter(Boolean)
             .join(' ')
         : (next?.description ??
-          'Record the work at each step colour by colour and size by size, and hand what is done on to the next step.')
+          'Record the work at each step and hand it on to the next.')
     } else if (made.length && made.at(-1)!.total.done === 0 && !round.qc) {
       section = 'Quality'
       title = 'Nothing finished to inspect'
       description =
-        'Every piece was rejected in making. Record the inspection as failed, then start a new round to make it again, or cancel the request.'
+        'Every piece was rejected. Record QC as failed, then start a new round or cancel the request.'
     } else {
       section = 'Quality'
       // A failed inspection from before failing had a state of its own.
@@ -511,7 +511,7 @@ export function sampleFlow(
     section = 'Quality'
     title = 'Resolve the QC findings'
     description =
-      'No colour passed QC. Put the pieces right and record a corrected inspection, or start a new round to make them again. The failed inspection stays in the history.'
+      'No colour passed QC. Fix the pieces and record QC again, or start a new round.'
   } else if (
     round.state === 'REJECTED' &&
     handoverReady(request.rounds).ready &&
@@ -717,7 +717,7 @@ function handoverWords(request: SampleRequest, round: SampleRound) {
 
 /** What preparing the handover does, as the flow says it. */
 export const HANDOVER_FLOW_TEXT =
-  'For each colour the buyer approved, make a draft BOM from the sample or pick one Masters has approved, and give the style its routing; a style made in sampling becomes a production style. Production accepts once Masters has approved the BOMs.'
+  'Prepare the BOM and routing for each approved colour. Production accepts once Masters approves the BOMs.'
 
 /**
  * What the request's style card may offer, by the rules CREATE_STYLE,
@@ -1379,7 +1379,7 @@ export function orderSummary(o: SampleOrderLine, unit = '') {
 /** History lines in words rather than action codes. */
 /** What finalising the costs asks for, before handover. */
 export const COSTING_TEXT =
-  'Add any charges still to come (testing, pattern, couriers), check the cost sheet, then finalise it; finalising needs sampling approval. The buyer’s Sample charges statement prints from it.'
+  'Add any charges still to come, check the cost sheet, then finalise it.'
 
 /**
  * Why the costs cannot be finalised yet, by the rules FINALISE_COST applies;

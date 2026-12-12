@@ -230,11 +230,6 @@ export function SampleMaking({
 
   return (
     <div className="space-y-4">
-      <p className="text-muted-foreground text-sm">
-        Each step works on the pieces the step before handed on, colour by colour and size by size.
-        Work done on our floor is recorded at the step; a step done outside sends its pieces to the
-        unit on a job-work challan and records what comes back. Sample pieces are not stock.
-      </p>
       {making && blocker && (
         <p className="bg-muted/40 flex items-start gap-2 rounded-lg p-3 text-sm">
           <Clock3 size={15} className="mt-0.5 shrink-0" />
@@ -381,13 +376,6 @@ function StepCard({
         </p>
       )}
 
-      {/* Said to whoever can act on it; to anyone else the table says where it stands. */}
-      {making && todos.length > 0 && (
-        <div className="bg-muted/40 rounded-lg p-3 text-sm">
-          <span className="font-medium">What to do now: </span>
-          {todos.map((x) => x.text).join(' ')}
-        </div>
-      )}
       {step.complete && !step.wholeStep && (
         <p className="text-muted-foreground text-sm">
           {!next
@@ -400,7 +388,7 @@ function StepCard({
       )}
       {making && blocked && (
         <p className="text-muted-foreground text-xs">
-          Issue the material in Material preparation first, or mark what is not needed.
+          Issue the material first, or mark what is not needed.
         </p>
       )}
 
@@ -717,7 +705,7 @@ export function MakingWindow({
   title: string
   subtitle: string
   submit: string
-  note: string
+  note?: string
   busy: boolean
   error: string
   onClose: () => void
@@ -930,14 +918,13 @@ function WorkWindow({
       title={`Record work · ${stage.name}`}
       subtitle={`${pieces(step.total.here)} here to work on`}
       submit="Save work"
-      note="Done pieces wait here until they are handed on. Rejected pieces leave the sample."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
       onSubmit={() => void submit()}
     >
       <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
-        <Field label="Done by" required hint="The tailor, cutter or contractor’s man.">
+        <Field label="Done by" required>
           <input className="form-input" maxLength={100} value={doneBy} autoFocus onChange={(e) => setDoneBy(e.target.value)} />
         </Field>
         <DateField label="Date" value={on} onChange={setOn} />
@@ -1007,13 +994,6 @@ function SendWindow({
       title={`Hand on to ${to.name}`}
       subtitle={`From ${from.name} · ${pieces(step.total.ready)} done here`}
       submit="Hand on"
-      note={
-        !sameDepartment
-          ? `${to.name} counts the pieces in when they arrive.`
-          : from.departmentId
-            ? `${to.name} is the same department: the pieces are counted in there at once.`
-            : `Neither step names a department, so the pieces are counted in at ${to.name} at once.`
-      }
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -1086,7 +1066,6 @@ function ReceiveWindow({
       title={`Count in at ${to.name}`}
       subtitle={`From ${from.name} · sent ${formatDate(transfer.sentOn)} by ${transfer.sentBy}`}
       submit="Count in"
-      note="Count what arrived. Fewer than were sent is recorded as short, with the reason."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -1180,7 +1159,6 @@ function JobSendWindow({
       title={`Send out for ${stage.name}`}
       subtitle={before ? `Done at ${before.name}: ${pieces(step.total.toSend)}` : `${pieces(step.total.toSend)} to go out`}
       submit="Send on a challan"
-      note="Numbered from the job-work series. Print the challan to go with the pieces; no stock moves."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -1208,7 +1186,7 @@ function JobSendWindow({
         <Field label="Vehicle no.">
           <input className="form-input" maxLength={30} value={vehicle} onChange={(e) => setVehicle(e.target.value)} />
         </Field>
-        <Field label="Declared value, ₹" hint="Left empty, the challan says the pieces have no commercial value.">
+        <Field label="Declared value, ₹" hint="Empty: no commercial value.">
           <StepInput className="form-input" decimals value={value} onValueChange={setValue} />
         </Field>
       </div>
@@ -1292,7 +1270,6 @@ function JobReturnWindow({
       title={`Receive from ${job.vendor?.name ?? 'the unit'}`}
       subtitle={`${job.number} · ${stage.name} · sent ${formatDate(job.sentOn)}`}
       submit="Save receipt"
-      note="Accepted pieces wait at this step to be handed on. Rejected covers pieces spoilt or not returned."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -1307,7 +1284,7 @@ function JobReturnWindow({
           <input className="form-input" maxLength={50} value={theirs} onChange={(e) => setTheirs(e.target.value)} />
         </Field>
         {showCharge && (
-          <Field label="Their charge, ₹" hint="For the pieces back on this receipt.">
+          <Field label="Their charge, ₹">
             <StepInput className="form-input" decimals value={charge} onValueChange={setCharge} />
           </Field>
         )}
@@ -1354,7 +1331,6 @@ function ChargeWindow({
       title={`Charge · ${job.number}`}
       subtitle={`${job.vendor?.name ?? 'The unit'} · back ${formatDate(receivedOn)}`}
       submit="Save charge"
-      note="Only the charge changes; the pieces on the receipt stay as they are."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -1364,7 +1340,7 @@ function ChargeWindow({
       <Field label="Their charge, ₹" required>
         <StepInput className="form-input" decimals autoFocus value={amount} onValueChange={setAmount} />
       </Field>
-      <Field label="Why it changed" hint="Their bill came, a rate was agreed…">
+      <Field label="Why it changed">
         <input className="form-input" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} />
       </Field>
     </MakingWindow>
@@ -1397,7 +1373,6 @@ function LabourWindow({
       title={`Labour · ${stage.name}`}
       subtitle="What this step’s labour cost the sample"
       submit="Save labour"
-      note="Goes into the sample’s cost. An outside unit’s charge is entered when its pieces come back."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -1407,7 +1382,7 @@ function LabourWindow({
       <Field label="Labour, ₹" required>
         <StepInput className="form-input" decimals autoFocus value={amount} onValueChange={setAmount} />
       </Field>
-      <Field label="Note" hint="Who was paid.">
+      <Field label="Note">
         <input className="form-input" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} />
       </Field>
     </MakingWindow>

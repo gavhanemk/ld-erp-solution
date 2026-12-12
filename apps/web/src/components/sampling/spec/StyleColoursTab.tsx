@@ -134,10 +134,6 @@ export function StyleColoursTab({
               <p className="text-sm font-medium">
                 Create or choose the style in Request & tech pack first
               </p>
-              <p className="text-muted-foreground mt-1 text-xs">
-                Every round samples the request’s own style; its colours and size run fill the grid
-                below. If you have typed anything here, save the draft first.
-              </p>
               <button type="button" className="btn-secondary mt-2" onClick={onChooseStyle}>
                 Go to Request & tech pack <ArrowRight size={15} />
               </button>
@@ -236,10 +232,6 @@ export function StyleColoursTab({
           </div>
         }
       >
-        <p className="text-muted-foreground mb-3 text-xs">
-          Tick the sizes this round makes, then type the pieces of each colour in each size. Enter
-          goes to the next box. Measurements are taken for every size with pieces.
-        </p>
         {!requestStyle || !columns.length ? (
           <p className="border-border text-muted-foreground rounded-lg border border-dashed p-4 text-sm">
             {!requestStyle

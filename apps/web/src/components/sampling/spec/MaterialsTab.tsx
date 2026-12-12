@@ -150,13 +150,9 @@ export function MaterialsTab({
           </button>
         }
       >
-        <p className="text-muted-foreground mb-3 text-xs">
-          Everything one piece uses, from the tech pack. The quantity needed is worked out from the
-          pieces in Style & colours, for every colour or for the line’s own; an amber edge marks
-          what a line still needs.
-          {!hasBuyer &&
-            ' This request has no buyer, so every material is one we buy; set the buyer in Request & tech pack for material the buyer sends.'}
-        </p>
+        {!hasBuyer && (
+          <p className="text-muted-foreground mb-3 text-xs">No buyer on this request, so every material is one we buy.</p>
+        )}
         <div data-grid className="border-border bg-card overflow-x-auto rounded-lg border">
           <table
             className="w-full min-w-[1660px] table-fixed text-sm"

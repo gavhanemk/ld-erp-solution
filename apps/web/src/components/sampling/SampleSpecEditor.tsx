@@ -239,13 +239,7 @@ export function SampleSpecEditor({
           aria-labelledby={`spec-tab-${tab}`}
           className="min-w-0 space-y-4 p-4 sm:p-5"
         >
-          <div>
-            <p className="text-muted-foreground text-xs font-medium">
-              Specification {at + 1} of {SPEC_TABS.length}
-            </p>
-            <h3 className="mt-0.5 text-lg font-semibold">{current.title}</h3>
-            <p className="text-muted-foreground mt-0.5 text-sm">{current.hint}</p>
-          </div>
+          <h3 className="text-lg font-semibold">{current.title}</h3>
           {tab === 'style' && (
             <StyleColoursTab
               draft={draft}

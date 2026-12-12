@@ -220,7 +220,6 @@ function HandoverWindow({
       subtitle={`${request.number} · ${request.style?.code ?? 'Style'} · ${joinAnd(plan.map((p) => p.colour))}`}
       submit="Prepare handover"
       icon={PackageCheck}
-      note="A draft BOM is priced at what the sample paid, with the sample's labour and charges a piece; Masters checks and approves it. Nothing here makes a production order."
       busy={busy}
       error={error}
       onClose={onClose}

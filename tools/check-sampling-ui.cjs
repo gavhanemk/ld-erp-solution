@@ -417,7 +417,7 @@ check('an approved round of a style made in sampling is handed over like any oth
   const flow = sampleFlow({ styleId: 'dev', style: devStyle, rounds: [approved], cancelledAt: null, costFinalisedAt: '2026-11-21' })
   assert.equal(flow.section, 'Handover')
   assert.match(flow.title, /production package/)
-  assert.match(flow.description, /a style made in sampling becomes a production style/)
+  assert.match(flow.description, /BOM and routing for each approved colour/)
   // Prepared: production waits for Masters to approve the drafts.
   const waiting = sampleFlow({
     styleId: 'dev',
@@ -1102,7 +1102,7 @@ check('a draft says what its saved specification still needs, tab by tab', () =>
   assert.equal(left.title, 'Prepare the sample specification')
   assert.equal(
     left.description,
-    'The saved draft still has items to finish under Materials (1) and Route (1). Save as you go, and release once nothing is left.'
+    'Still to finish: Materials (1) and Route (1).'
   )
   // Material the buyer sends needs a buyer on the request.
   const sent = sample()

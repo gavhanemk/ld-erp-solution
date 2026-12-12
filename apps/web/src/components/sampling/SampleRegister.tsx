@@ -787,7 +787,6 @@ function CreateRequest({
       icon={FlaskConical}
       title="New sample request"
       subtitle="Start with the buyer brief. The tech pack is attached in the next step."
-      footerNote="Creates the request and opens it, to attach the tech pack and set up the style."
       busy={busy}
       error={error}
       onClose={close}
@@ -817,7 +816,7 @@ function CreateRequest({
           <Section icon={Building2} title="Buyer & request">
             <div className={FORM_GRID_3}>
               <div className="md:col-span-2">
-                <Field label="Request title" required hint="A short name you will recognise in the register.">
+                <Field label="Request title" required>
                   <input
                     className="form-input"
                     required
@@ -869,7 +868,7 @@ function CreateRequest({
           </Section>
           <Section icon={UserCheck} title="Owner & brief">
             <div className={FORM_GRID_3}>
-              <Field label="Sampling owner" required hint="Person coordinating this request.">
+              <Field label="Sampling owner" required>
                 <input
                   className="form-input"
                   required
@@ -891,7 +890,6 @@ function CreateRequest({
                 <Field
                   label="Buyer brief & design references"
                   required
-                  hint="Describe the garment, intended sample, key requirements and any reference documents."
                 >
                   <textarea
                     className="form-input"
