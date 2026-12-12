@@ -145,6 +145,29 @@ Design: `docs/15-job-work-out.md` §15.
 
 ---
 
+## 12 Dec 2026 — Sticker tracking, Phase 3 (first part): contractor logins, floor capture
+
+**Migrations**, on branch `feat/sticker-tracking-phase-3`. Both are local only; neither is on live.
+
+- `20261213100000_users_email_optional`, in a migration of its own as approved: `users.email` stops being required, and every user keeps their address.
+- `20261213100100_sticker_contractor_login`, which adds:
+  - `users`: `contractorId` (unique), `pinPhone` (E.164, unique), `pinHash`, `pinFailedCount`, `pinLockedUntil`;
+  - `company.phoneCountryCode`: empty, a person sets it;
+  - `wip_events`: `contractorId`, `scanned`, `capturedAt`;
+  - `production_bundles`: `printCount`, `lastPrintedAt`.
+
+Design: `docs/16-sticker-tracking.md` §2.7, §5.2 and §15.
+
+**What they change.** They are additive. New columns are nullable or have defaults, and no existing row is changed. Old code keeps working: it never writes the new columns, and the email column only became optional.
+
+**What you have to do:**
+
+1. On your own database: `pnpm db:migrate`.
+2. On live, only with "APPROVED FOR LIVE": the docs/16 §13.5 order (back up, `migrate status`, `migrate deploy`).
+3. After the deploy, set Settings → Company → Default country code to `+91`. Contractors can be given a PIN only after that.
+
+---
+
 ## 11 Dec 2026 — Sticker tracking, Phase 2: rolls through cutting
 
 **Migrations:**

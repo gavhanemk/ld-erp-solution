@@ -58,12 +58,17 @@ interface Work {
 
 const EVENT_WORDS: Record<string, string> = {
   CUT: 'Cut',
-  SEND: 'Sent on',
+  DISPATCH: 'Sent on',
   RECEIVE: 'Counted in',
-  WORK: 'Work done',
+  SHORT: 'Short',
+  EXCESS: 'Over',
+  SETTLE: 'Short settled',
+  PROCESS: 'Work done',
   DECIDE: 'Decided',
   REWORK_DONE: 'Rework done',
-  SHORT: 'Short',
+  VENDOR_RETURN: 'Back from the unit',
+  PACK: 'Packed',
+  SPLIT: 'Split',
   SIZE_CHANGE: 'Size changed',
 }
 const when = (d: string) => new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })

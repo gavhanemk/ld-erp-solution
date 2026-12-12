@@ -548,6 +548,18 @@ The prompt's §14 step 1 puts every enum and column in one migration. They are s
 
 ## 4. How `REGROUP` fits `postEvent`'s rules
 
+### 4.0 Decision, 12 Dec 2026: a bundle keeps its sticker through washing
+
+The owner's decision for Phase 5. It changes what §4.2 and §4.3 assumed:
+
+- **One sticker from cutting to the end.** The bundle sticker made at cutting stays the same through every step to final production, washing included.
+- **Each bundle washes in its own net bag**, with its sticker on a synthetic label that survives the wash (§10, Q10).
+- **A wash lot only groups bundles.** It says which bundles went into one wash. They are counted out under their own codes, bundle by bundle, with what was done, damaged, rejected or short on each.
+- **Re-bundling (`REGROUP`) happens only when the washer has mixed bundles**, and it needs a reason. It is then as §4.2 describes: the pieces leave the mixed bundles and go into new ones at the same place, and every place, line and size nets to zero.
+- **Garment tags (`G-`) stay optional, per order**, as today (`tagGarments` on the order).
+
+So §4.3's "Close wash lot" changes. By default it writes no `REGROUP`. It records each bundle's own result through the existing services, and a loss stays on the bundle it happened to, because each bundle is known. A `REGROUP` and new bundle codes come only from the "the washer mixed them" path, with its reason. S4 becomes the mixed case; the default case is tested as each bundle washed and counted out under its own code.
+
 ### 4.1 What `postEvent` enforces today
 
 - **Always:** whole pieces; every bundle on the event's MO; nothing taken from a place that does not hold it, checked before anything is written; bundles holding two sizes counted size by size.
@@ -776,7 +788,7 @@ None has been answered by the business yet. The default holds until it is, and t
 | Q1 | Contractor's own phone, or supervisor scans for them? | **Both: supervisor mode first**, contractor logins as phones are ready | Live has 0 contractors in the master, so supervisor mode is the only possible start, and rolls are held by the Cutting department meanwhile (§5.1) |
 | Q2 | Does a roll stay ours, in the cutter's custody, until laid? | **Yes; accounts unchanged** | The stock ledger still books the roll out at the store issue |
 | Q3 | Bundle by ply range from one roll? | **Yes** ("Bundles keep to one roll" on) | |
-| Q4 | Washing: re-bundle, or a washable QR per garment? | **Re-bundle (wash lots)** | §4 |
+| Q4 | Washing: re-bundle, or a washable QR per garment? | **Neither, by default: each bundle keeps its sticker, washed in its own net bag with a synthetic label** (owner, 12 Dec 2026). Re-bundle only when the washer mixed bundles, with a reason | §4.0 |
 | Q5 | Loss norms per process, and who sets them | **None until set**; differences are still recorded | Uses Job Work Out's `Operation.defaultLossNormPct` (§7 rule 7) |
 | Q6 | Who may settle and write off, up to what value? | **`inventory.stickers` / `production.floor` approve, never the raiser**; no value limit | A value limit needs a rupee figure on fabric, which is a money question: ask before adding one |
 | Q7 | Which categories stay tracked after issue? | **Fabric only** | 9 fabric categories on live, 175 packages in stock (§3.3) |
@@ -1019,3 +1031,87 @@ Live has nine fabric categories (read-only, 11 Dec 2026):
 - Its eight sub-categories, all switched off and with no items: Cotton, Denim, Linen, Other Fabric, Poly Cotton, Silk Blend, Viscose, Yarn Dyed.
 
 Switching it on for **Fabric** covers them all, because the setting is read up the parent chain. Loss reasons are added in Masters → Loss Reasons before the first lay with rolls.
+
+---
+
+## 15. Phase 3, first part (12 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-3`, from `main` after Phase 2 (#157). Commits are local only, with no push and no pull request until the owner says "create PR". This part leaves out the floor dialogs' scan boxes until Job Work Out Phase 3 is merged (§15.4).
+
+### 15.1 What is built
+
+**Contractors sign in by phone and PIN (§5.2, R35).**
+- `POST /api/auth/pin-login { phone, pin }` returns the same tokens as `/login`. The phone is read in any form ("098765 43210", "+91 98765 43210") through `lib/phone.ts` `toE164`, with the company's default country code (Settings → Company, empty until set; no default in code).
+- After the set number of wrong PINs in a row (Settings → Preferences, default 5), the login is locked for the set minutes (default 15). A wrong PIN says "Wrong phone number or PIN." and never which part was wrong.
+- A per-phone limit on failed sign-ins sits on top, beside the existing per-address one.
+- The sign-in page has "Contractor? Sign in with your phone and PIN", remembered per device. A contractor lands on My Work.
+
+**Contractor logins (Settings → People).**
+- "Contractor login" gives a contractor from the master a login, or a new phone or PIN: the user is named after the contractor, has no email, has a password nobody knows, and has the Contractor role.
+- The PIN must be exactly the set length (default 6), with no repeated or running numbers.
+- A new PIN unlocks a locked login, and so does "Unlock".
+- The Contractor role is made the first time it is needed, with My Work only (`production.my-work`, a new screen key).
+
+**`users.email` is optional**, in a migration of its own. The places that read a user's email handle a blank one: purchase history and the People search. The type check found no others.
+
+**Scope, enforced in the API (R36–R38).**
+- A contractor's login reaches only an allow-list of addresses (`services/sticker/scope.ts`), checked in `authMiddleware` before any route: its own account, My Work, the scan of its own stickers, the count-in of its own rolls, and its notifications. Everything else answers 403 with "This is for the office…".
+- On a scan, it opens only:
+  - a roll it holds or that is on its way to it;
+  - a bundle with pieces at, or on their way to, a step it is named on.
+- It counts in only a hand-over addressed to it.
+- No address it reaches returns a rate, a value or a cost (R38).
+- On screen, its menu is My Work only. Any other page sends it back there, and a sticker page offers only the way back to My Work.
+
+**My Work (`/my-work`, §8.3).**
+- Coming to me: rolls, with Count in on each, and bundles.
+- With me: rolls and bundles, with the days held. Those held longer than the set days (default 7) are marked old.
+- Done today, and a scan box.
+- On the production floor's own login it shows any contractor's work, picked from a list (R37).
+
+**Floor events record who, how and when (R23).**
+- `WipEvent` gains `contractorId`, `scanned` and `capturedAt`.
+- `services/sticker/floorCapture.ts` holds the fragment. Each floor schema spreads it, and each `postEvent` call spreads `captureOf(d)`: two lines per function, as §7 rule 1 says. That covers send, count in, settle, work, decide, rework done, size change and the cut.
+- With nobody named, `postEvent` records the step's own contractor. A picked one (R37) and the saving user are both kept.
+- **Not yet in `vendorReturn` and `sendBack`**, which Job Work Out Phase 3 changes (§7 rule 4).
+
+**Bundle stickers (R19, E20).**
+- A QR with the sticker link sits beside the existing Code 128. The sticker also shows its plies and roll.
+- Opening the print box counts a print (`printCount`, `lastPrintedAt`). A reprint keeps the same code and goes in the audit log.
+
+### 15.2 Migrations (local only)
+
+- `20261213100000_users_email_optional`: on its own, as approved.
+- `20261213100100_sticker_contractor_login`:
+  - the user's contractor link, sign-in phone, PIN and lockout;
+  - the company's country code;
+  - the three capture fields on floor events;
+  - the bundle's print count.
+
+Both are additive, checked against the schema with `migrate diff` (only the old drift is left, §14.2), and applied to the demo, clean and live-copy databases. For live, after "APPROVED FOR LIVE", use the §13.5 order. Then set Settings → Company → Default country code to `+91`.
+
+### 15.3 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-phone.ts` (new): the phone normaliser | 17 / 0 |
+| `tools/check-floor-capture.ts` (new): contractor, scanned and phone time on cut, send and count-in; the step's contractor by default | 6 / 0 |
+| `e2e/api/contractor-login-test.mjs` (new): PIN rules, sign-in, lockout and unlock, scope, own rolls, no money, the supervisor's lay for a contractor, bundle print count and audited reprint | 43 / 0 |
+| `e2e/browser/contractor-screens.mjs` (new): phone sign-in, My Work, count in, sticker page, office page refused; People and Company, dark and light, 360 px | 17 / 0 |
+| Every earlier check: sticker resolve 43, lay figures 28, sticker tracking (demo 103, copy of live 99), production floor 91, packet FIFO 30, cartons 28, garment tags 17, Job Work Out 162, job work 31, API scan 36, browser sticker pages 26, browser floor 14 | all passed |
+| Type checks, API and web | clean |
+
+The test contractor logins get a stand-in demo address when the tests end, because other sessions' tests and screens on the shared demo expect every user to have an email.
+
+### 15.4 Left for after Job Work Out Phase 3 is merged
+
+- **Scan boxes** in `NewTransferDialog`, `CountInDialog`, `WorkDialog`, `DecideDialog`, `VendorReturnDialog` and FG In (R20, R22), each with the **contractor pick** (R37) and **scanned** set from the scan.
+- **Refusing a scan at the wrong place**, with where the bundle is (R21, E16), and adding a bundle scanned twice only once (E17).
+- **Capture fields on `vendorReturn` and `sendBack`** (§7 rule 4), and the **per-row loss reasons** on `WipEntry` (§4.4).
+- **A contractor working its own bundles from its login:**
+  - count in a bundle on a transfer to its step;
+  - record work.
+
+  The routes are then added to the contractor allow-list, each checked against the step's contractor (S5's bundle count-in, E28 for bundles).
+- **Rolls on job-work challans** (E35): `afterChallanRollsSent` and `afterChallanRollsBack`, as agreed in §7.
+- **Camera button** on phones (§6).

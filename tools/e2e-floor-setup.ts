@@ -4,7 +4,8 @@
  * issue, an order with one cutting step and a lay issued to a cutter, and two
  * rolls issued to the cutting department — one counted in, one in transit.
  * Everything is named ZZTEST and stays on the demo, like the other e2e data.
- * Prints what the browser test needs, as JSON. Never VHAGAR.
+ * Prints what the browser test needs, as JSON. Never VHAGAR. With FLOOR_TO_CONTRACTOR=<id>,
+ * the rolls go to that contractor instead of the department (the Phase 3 contractor test).
  *
  *   npx tsx ../../tools/e2e-floor-setup.ts
  */
@@ -73,16 +74,16 @@ async function main() {
       for (const p of rolls) {
         const pkg = await lockPackage(tx, p.id)
         await issueRequisition(tx, mr.id, { lines: [{ lineId: mr.lines[0].id, issueQty: Number(pkg.qty), warehouseId: store.id }] }, admin, { stickers: 'caller', fromShare: pkg.brandId ?? null })
-        const to = await receiverFor(tx, { moId: mo.id, departmentId: cutOp.departmentId }, null)
+        const to = await receiverFor(tx, { moId: mo.id, departmentId: cutOp.departmentId }, process.env.FLOOR_TO_CONTRACTOR || null)
         await issueToFloor(tx, pkg, Number(pkg.qty), { mr: { id: mr.id, mrNumber: mr.mrNumber, moId: mo.id }, to, userId: user.id, unit: FAB.uom.symbol, scanned: true })
       }
-      // The first is counted in; the second stays in transit.
+      // The first is counted in; the second stays in transit. Given to a contractor, both wait for them.
       const held = await tx.stockPackage.findUniqueOrThrow({ where: { id: rolls[0].id } })
-      await countIn(tx, held.openHandoverId!, {}, user.id)
+      if (!process.env.FLOOR_TO_CONTRACTOR) await countIn(tx, held.openHandoverId!, {}, user.id)
       const issue = await issueToCutter(tx, mo.id, cutterIssueSchema.parse({ moLineId: moLine.id, cutterName: 'ZZTEST Cutter', fabricItemId: FAB.id, ratio: `${S.code}1`, planned: [{ sizeId: S.id, qty: 10 }] }), user.id)
       const card = await tx.jobCard.findFirstOrThrow({ where: { moLineId: moLine.id } })
       const step = await tx.mOStep.findFirstOrThrow({ where: { moId: mo.id, kind: 'CUTTING' } })
-      return { held: rolls[0].code, transit: rolls[1].code, moId: mo.id, moNumber: mo.moNumber, jobCardId: card.id, stepId: step.id, layId: issue.id, size: S.code }
+      return { held: rolls[0].code, heldId: rolls[0].id, transit: rolls[1].code, transitId: rolls[1].id, moId: mo.id, moNumber: mo.moNumber, jobCardId: card.id, stepId: step.id, layId: issue.id, size: S.code }
     },
     { timeout: 120_000, maxWait: 20_000 },
   )
