@@ -407,6 +407,17 @@ export const PREFERENCES: PreferenceDefinition[] = [
     affects: 'Receive back',
   },
   {
+    key: 'jobWorkLostLimit',
+    label: 'Write off as lost: value limit (₹)',
+    help: 'Closing a challan by hand writes what is still out off as lost. Up to this value anyone who approves stock may do it (not the person who sent the challan); above it, only an Admin or Super Admin.',
+    group: 'Job work',
+    type: 'number',
+    default: 25000,
+    min: 0,
+    max: 100000000,
+    affects: 'Close by hand',
+  },
+  {
     key: 'jobWorkReworkRounds',
     label: 'Rework rounds before reject or B-grade',
     help: 'How many times the same pieces may go back to a job worker for rework. After that they are rejected or accepted as B-grade at inspection.',

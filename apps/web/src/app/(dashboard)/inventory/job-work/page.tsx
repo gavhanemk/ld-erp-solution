@@ -12,6 +12,7 @@ import { api, ApiError, apiErrorMessage, can } from '@/lib/api'
 import { SendJobWorkDialog, ReceiveJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
 import { JobWorkOrdersTab } from '@/components/inventory/jobWorkOrders/JobWorkOrdersTab'
 import { ToInspectTab } from '@/components/inventory/jobWorkOrders/ToInspectTab'
+import { CloseByHandDialog } from '@/components/inventory/jobWorkOrders/CloseByHandDialog'
 import type { ToInspect } from '@/components/inventory/jobWorkOrders/orderTypes'
 import { JobWorkDebitNoteDialog } from '@/components/inventory/JobWorkDebitNoteDialog'
 import { PurchaseBillDialog } from '@/components/purchase/PurchaseBillDialog'
@@ -539,25 +540,8 @@ function JobWorkScreen() {
     }
   }
 
-  /** The job worker will not return the rest: written off as lost there, with the reason kept. */
-  const closeShort = async (r: LineRow) => {
-    const reason = prompt(
-      `Why is ${r.challanNumber} being closed with material still out?\n\nWhat is still at ${r.jobWorkerName} is written off as lost there, on a receipt of its own.`,
-    )
-    if (!reason || reason.trim().length < 5) return
-    setBusy(r.challanId)
-    setError(null)
-    setMessage(null)
-    try {
-      const res = await api.post<{ message?: string }>(`/inventory/job-work/${r.challanId}/close`, { reason: reason.trim() })
-      await load()
-      if (res.message) setMessage(res.message)
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not close it.')
-    } finally {
-      setBusy(null)
-    }
-  }
+  /** The job worker will not return the rest: written off as lost there, with a loss reason (D2). */
+  const [closing, setClosing] = useState<{ id: string; challanNumber: string; jobWorkerName: string; stillOut: string; sentByName: string | null } | null>(null)
 
   /** A receipt entered by mistake: what it brought in goes out again, and the challan is open again. */
   const cancelReceipt = async (r: LineRow, ret: { id: string; returnNumber: string }) => {
@@ -1305,7 +1289,17 @@ function JobWorkScreen() {
                           key: 'close',
                           label: 'Close — the rest will not come back',
                           icon: busy === r.challanId ? <Loader2 size={14} className="animate-spin" /> : <Ban size={14} />,
-                          onClick: () => void closeShort(r),
+                          onClick: () =>
+                            setClosing({
+                              id: r.challanId,
+                              challanNumber: r.challanNumber,
+                              jobWorkerName: r.jobWorkerName,
+                              sentByName: r.sentByName,
+                              stillOut: all
+                                .filter((l) => l.stillOutQty > 0)
+                                .map((l) => `${qtyFmt(l.stillOutQty)} ${l.uom} ${l.itemName}`)
+                                .join(', '),
+                            }),
                           disabled: busy === r.challanId,
                         })
                       if (untouched)
@@ -1796,6 +1790,18 @@ function JobWorkScreen() {
           onSaved={(msg) => {
             setBilling(null)
             setMessage(msg ?? `The job worker's bill for ${billing.challanNumber} is booked.`)
+            void load()
+          }}
+        />
+      )}
+
+      {closing && (
+        <CloseByHandDialog
+          challan={closing}
+          onClose={() => setClosing(null)}
+          onSaved={(msg) => {
+            setClosing(null)
+            setMessage(msg)
             void load()
           }}
         />

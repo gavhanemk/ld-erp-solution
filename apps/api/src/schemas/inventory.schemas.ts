@@ -849,6 +849,8 @@ export const closeJobWorkChallanSchema = z.object({
     .trim()
     .min(5, 'Say why it is being closed with material still out — one line is enough')
     .max(500),
+  /** Why it is lost: a reason from Masters → Loss Reasons, and so who pays (owner, 12 Dec 2026). */
+  lossReasonId: z.string({ required_error: 'Pick why it is lost — a loss reason' }).min(1, 'Pick why it is lost — a loss reason'),
 })
 
 /**

@@ -144,6 +144,29 @@ export const REASON_RULES: Record<
     consumesQty: false,
     commonly: 'OUR_DEBIT_NOTE',
   },
+  // Job Work Out Phase 4 (R37): what a job worker pays for. The note moves no goods:
+  // pieces stay where they are, and the settle step takes their value out of stock.
+  LOST_AT_JOB_WORKER: {
+    label: 'Lost at the job worker',
+    hint: 'Sent for job work and never came back',
+    movesGoods: false,
+    consumesQty: false,
+    commonly: 'OUR_DEBIT_NOTE',
+  },
+  EXCESS_PROCESS_LOSS: {
+    label: 'Process loss above the allowance',
+    hint: "Lost in processing beyond the order's allowed loss",
+    movesGoods: false,
+    consumesQty: false,
+    commonly: 'OUR_DEBIT_NOTE',
+  },
+  REJECTED_WORKMANSHIP: {
+    label: "Rejected for the job worker's workmanship",
+    hint: 'Came back unusable through their fault',
+    movesGoods: false,
+    consumesQty: false,
+    commonly: 'OUR_DEBIT_NOTE',
+  },
 }
 
 /**

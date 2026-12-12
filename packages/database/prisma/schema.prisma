@@ -821,6 +821,10 @@ model User {
   stockCountsStarted  StockCount[]      @relation("StockCountStartedBy")
   stockCountScans     StockCountScan[]  @relation("StockCountScannedBy")
   cuttingsCreated CuttingOrder[] @relation("CuttingCreatedBy")
+  jobWorkChargesWaived      JobWorkCharge[]      @relation("JobWorkChargeWaivedBy")
+  jobWorkProposalsDecided   JobWorkProposal[]    @relation("JobWorkProposalDecidedBy")
+  jobWorkBillRequestsMade   JobWorkBillRequest[] @relation("JobWorkBillRequestedBy")
+  jobWorkBillRequestsDecided JobWorkBillRequest[] @relation("JobWorkBillDecidedBy")
   @@index([email])
   @@index([roleId])
   stockReservations   StockReservation[] @relation("ReservationBy")
@@ -1872,6 +1876,9 @@ model Supplier {
 
   /// Job-work challans sent on from this unit to another.
   jobWorkOnward JobWorkChallan[] @relation("JobWorkChallansOnward")
+  jobWorkCharges      JobWorkCharge[]     @relation("JobWorkCharges")
+  jobWorkProposals    JobWorkProposal[]   @relation("JobWorkProposals")
+  jobWorkBillRequests JobWorkBillRequest[] @relation("JobWorkBillRequests")
   @@index([code])
   @@map("suppliers")
   jobWorkChallans JobWorkChallan[] @relation("JobWorkChallans")
@@ -1943,6 +1950,8 @@ model Warehouse {
   cuttingPanels CuttingOrder[] @relation("CuttingPanelStore")
   /// Brands whose finished goods come into this store by default.
   defaultForBrands Brand[] @relation("BrandDefaultStore")
+  jobWorkCharges   JobWorkCharge[]   @relation("JobWorkChargeStore")
+  jobWorkProposals JobWorkProposal[] @relation("JobWorkProposalStore")
   @@index([jobWorkerId])
   @@map("warehouses")
   customerMaterialReceipts CustomerGRN[]    @relation("CustomerMaterialReceipts")
@@ -3536,6 +3545,9 @@ model PurchaseInvoice {
   jobWorkChallanId    String?
   jobWorkChallan      JobWorkChallan? @relation("JobWorkProcessingBills", fields: [jobWorkChallanId], references: [id], onDelete: SetNull)
 
+  /// A job worker's bill: the charges it bills (Job Work Out Phase 4, D8).
+  jobWorkChargeBillings JobWorkChargeBilling[]
+  jobWorkBillRequest    JobWorkBillRequest?
   @@unique([supplierId, supplierInvoiceNo])
   @@index([supplierId])
   @@index([status])
@@ -4773,10 +4785,178 @@ model JobWorkInspectionLine {
   passedWarehouseId String?
   passedWarehouse   Warehouse?          @relation("JobWorkPassedInto", fields: [passedWarehouseId], references: [id], onDelete: Restrict)
 
+  charges   JobWorkCharge[]
+  proposals JobWorkProposal[]
   @@index([returnLineId])
   @@index([rejectReasonId])
   @@index([damagedReasonId])
   @@map("job_work_inspection_lines")
+}
+
+/// Where a job work charge came from (Job Work Out Phase 4, R30).
+enum JobWorkChargeSource {
+  INSPECTION // pieces that ended an inspection the job worker earns on
+  RECEIPT    // good pieces received on an order with no inspection
+  LUMP_SUM   // a lump-sum order, once, when it completes
+}
+
+/// A debit-note proposal on the Settle list (R37): what the job worker pays for.
+enum JobWorkProposalKind {
+  DAMAGED     // damaged at inspection, or damaged and not returned
+  REJECTED    // rejected at inspection
+  LOST        // still out, written off as lost (close by hand)
+  EXCESS_LOSS // process loss above the order's allowance
+}
+
+enum JobWorkProposalStatus {
+  OPEN
+  RAISED
+  DISMISSED
+}
+
+enum JobWorkBillRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+/// What we owe a job worker for work done (Job Work Out Phase 4, R30; owner,
+/// 12 Dec 2026). Earned on every piece they worked on unless its loss reason
+/// says they pay: at inspection on an inspected order, at receipt otherwise.
+/// The charge goes into the stock value of those pieces at the order's rate.
+/// No rate on the order: `rate` and `amount` are empty ("rate missing") and the
+/// charge cannot be billed until a manager sets the rate.
+model JobWorkCharge {
+  id               String                 @id @default(cuid())
+  orderId          String
+  order            JobWorkOrder           @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderLineId      String?
+  orderLine        JobWorkOrderLine?      @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  jobWorkerId      String
+  jobWorker        Supplier               @relation("JobWorkCharges", fields: [jobWorkerId], references: [id], onDelete: Restrict)
+  source           JobWorkChargeSource
+  returnLineId     String?
+  returnLine       JobWorkReturnLine?     @relation(fields: [returnLineId], references: [id], onDelete: Restrict)
+  inspectionLineId String?
+  inspectionLine   JobWorkInspectionLine? @relation(fields: [inspectionLineId], references: [id], onDelete: Restrict)
+  chargeDate       DateTime               @default(now())
+  /// The pieces it is for, in the output item's unit.
+  pieces           Decimal                @db.Decimal(12, 3)
+  /// The quantity in the order's basis: pieces, dozens, or the input the pieces used.
+  qty              Decimal                @db.Decimal(12, 3)
+  basis            RateBasis
+  /// Empty: the order has no rate yet.
+  rate             Decimal?               @db.Decimal(10, 2)
+  amount           Decimal?               @db.Decimal(12, 2)
+  /// Where the pieces went, and as what: a rate set late adds its value there.
+  warehouseId      String?
+  warehouse        Warehouse?             @relation("JobWorkChargeStore", fields: [warehouseId], references: [id], onDelete: Restrict)
+  grade            String?
+  /// What of `amount` went into stock value; the rest is expense only.
+  valueAdded       Decimal                @default(0) @db.Decimal(12, 2)
+  waived           Boolean                @default(false)
+  waivedById       String?
+  waivedBy         User?                  @relation("JobWorkChargeWaivedBy", fields: [waivedById], references: [id])
+  waivedAt         DateTime?
+  waiveReason      String?
+  createdAt        DateTime               @default(now())
+
+  billings JobWorkChargeBilling[]
+
+  @@index([jobWorkerId, waived])
+  @@index([orderId])
+  @@index([returnLineId])
+  @@index([inspectionLineId])
+  @@map("job_work_charges")
+}
+
+/// How much of a charge a bill billed (R39): a charge can be billed in parts.
+/// A rate below the charge's is a deduction, with its reason.
+model JobWorkChargeBilling {
+  id                String          @id @default(cuid())
+  chargeId          String
+  charge            JobWorkCharge   @relation(fields: [chargeId], references: [id], onDelete: Restrict)
+  purchaseInvoiceId String
+  purchaseInvoice   PurchaseInvoice @relation(fields: [purchaseInvoiceId], references: [id], onDelete: Restrict)
+  qty               Decimal         @db.Decimal(12, 3)
+  rate              Decimal         @db.Decimal(10, 2)
+  amount            Decimal         @db.Decimal(12, 2)
+  reason            String?
+  createdAt         DateTime        @default(now())
+
+  @@index([chargeId])
+  @@index([purchaseInvoiceId])
+  @@map("job_work_charge_billings")
+}
+
+/// A debit-note proposal (R37): what the job worker pays for, made when it
+/// happens, then raised as a debit note or dismissed with a reason. Raising a
+/// damaged or rejected one takes the pieces' value out of stock as recovered
+/// from the job worker; the pieces stay in their store at ₹0 (owner, 12 Dec 2026).
+model JobWorkProposal {
+  id               String                 @id @default(cuid())
+  orderId          String
+  order            JobWorkOrder           @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderLineId      String?
+  orderLine        JobWorkOrderLine?      @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  jobWorkerId      String
+  jobWorker        Supplier               @relation("JobWorkProposals", fields: [jobWorkerId], references: [id], onDelete: Restrict)
+  kind             JobWorkProposalKind
+  qty              Decimal                @db.Decimal(12, 3)
+  /// The receipt's value per piece for output pieces; the input's rate for input units (D1).
+  valuePerUnit     Decimal                @db.Decimal(14, 4)
+  amount           Decimal                @db.Decimal(12, 2)
+  returnLineId     String?
+  returnLine       JobWorkReturnLine?     @relation(fields: [returnLineId], references: [id], onDelete: Restrict)
+  inspectionLineId String?
+  inspectionLine   JobWorkInspectionLine? @relation(fields: [inspectionLineId], references: [id], onDelete: Restrict)
+  reasonId         String?
+  reason           LossReason?            @relation("JobWorkProposalReason", fields: [reasonId], references: [id], onDelete: Restrict)
+  /// Where the pieces are, for damaged and rejected: their value leaves from here when raised.
+  warehouseId      String?
+  warehouse        Warehouse?             @relation("JobWorkProposalStore", fields: [warehouseId], references: [id], onDelete: Restrict)
+  grade            String?
+  status           JobWorkProposalStatus  @default(OPEN)
+  noteId           String?
+  note             PurchaseNote?          @relation("JobWorkProposalNote", fields: [noteId], references: [id], onDelete: Restrict)
+  dismissReason    String?
+  decidedById      String?
+  decidedBy        User?                  @relation("JobWorkProposalDecidedBy", fields: [decidedById], references: [id])
+  decidedAt        DateTime?
+  createdAt        DateTime               @default(now())
+
+  @@index([orderId, status])
+  @@index([jobWorkerId, status])
+  @@index([returnLineId])
+  @@index([inspectionLineId])
+  @@map("job_work_proposals")
+}
+
+/// A job worker's bill at a rate above the charge's: it waits here until
+/// someone else with purchase:approve approves it, and is booked then (owner,
+/// 12 Dec 2026). Bills have no waiting state of their own.
+model JobWorkBillRequest {
+  id                String                   @id @default(cuid())
+  jobWorkerId       String
+  jobWorker         Supplier                 @relation("JobWorkBillRequests", fields: [jobWorkerId], references: [id], onDelete: Restrict)
+  supplierInvoiceNo String
+  invoiceDate       DateTime
+  /// The bill as asked for: its lines and boxes, booked as they are on approval.
+  payload           Json
+  total             Decimal                  @db.Decimal(12, 2)
+  status            JobWorkBillRequestStatus @default(PENDING)
+  requestedById     String
+  requestedBy       User                     @relation("JobWorkBillRequestedBy", fields: [requestedById], references: [id])
+  requestedAt       DateTime                 @default(now())
+  decidedById       String?
+  decidedBy         User?                    @relation("JobWorkBillDecidedBy", fields: [decidedById], references: [id])
+  decidedAt         DateTime?
+  decideNote        String?
+  purchaseInvoiceId String?                  @unique
+  purchaseInvoice   PurchaseInvoice?         @relation(fields: [purchaseInvoiceId], references: [id], onDelete: Restrict)
+
+  @@index([jobWorkerId, status])
+  @@map("job_work_bill_requests")
 }
 
 model JobWorkReturnLine {
@@ -4838,6 +5018,14 @@ model JobWorkReturnLine {
   /// TO_INSPECT: it came in as grade Q, held until inspected (docs/15 §3).
   inspectionStatus InspectionStatus  @default(NOT_REQUIRED)
   inspectionLines  JobWorkInspectionLine[]
+  /// Still out at the job worker and written off as lost (close by hand, D2) —
+  /// never process loss — with why and who pays (owner, 12 Dec 2026).
+  lostQty      Decimal     @default(0) @db.Decimal(10, 3)
+  lostReasonId String?
+  lostReason   LossReason? @relation("JobWorkReturnLostReason", fields: [lostReasonId], references: [id], onDelete: Restrict)
+  lostPaidBy   LossPaidBy?
+  charges      JobWorkCharge[]
+  proposals    JobWorkProposal[]
   @@index([orderLineId])
   @@index([damagedReasonId])
   @@map("job_work_return_lines")
@@ -5704,6 +5892,8 @@ model JobWorkOrder {
   /// The challans that went out on it (docs/15, Phase 2).
   challans      JobWorkChallan[]
 
+  charges   JobWorkCharge[]
+  proposals JobWorkProposal[]
   @@index([source, status])
   @@index([vendorId, status])
   @@index([moId])
@@ -5744,6 +5934,8 @@ model JobWorkOrderLine {
   /// What came back on it, receipt by receipt.
   returnLines       JobWorkReturnLine[]
 
+  charges   JobWorkCharge[]
+  proposals JobWorkProposal[]
   @@unique([orderId, lineNo])
   @@index([inputItemId])
   @@map("job_work_order_lines")
@@ -7473,6 +7665,11 @@ enum PurchaseNoteReason {
   EXCESS_BILLING
   POST_PURCHASE_DISCOUNT
   OTHER
+  /// Job Work Out Phase 4 (R37): goods lost at a job worker, process loss above the
+  /// order's allowance, pieces rejected for the job worker's workmanship.
+  LOST_AT_JOB_WORKER
+  EXCESS_PROCESS_LOSS
+  REJECTED_WORKMANSHIP
 }
 
 /// What the adjustment does to the money owed.
@@ -7655,6 +7852,8 @@ model PurchaseNote {
   /// The job-work receipt whose damaged pieces this note charges for.
   jobWorkReturnId String?
   jobWorkReturn   JobWorkReturn? @relation(fields: [jobWorkReturnId], references: [id], onDelete: Restrict)
+  /// The settle proposals this debit note charges (Job Work Out Phase 4, R37).
+  jobWorkProposals JobWorkProposal[] @relation("JobWorkProposalNote")
   @@unique([supplierId, supplierDocNo])
   @@index([supplierId])
   @@index([billId])
@@ -8402,6 +8601,8 @@ model LossReason {
   /// Receive back lines damaged at the job worker and not returned, for this reason.
   jobWorkReturnDamages JobWorkReturnLine[] @relation("JobWorkReturnDamageReason")
 
+  jobWorkLostLines JobWorkReturnLine[] @relation("JobWorkReturnLostReason")
+  jobWorkProposals JobWorkProposal[]   @relation("JobWorkProposalReason")
   @@map("loss_reasons")
 }
 

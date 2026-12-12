@@ -10,6 +10,8 @@ import { cleanEWayNo, eWayFor } from './eway'
 import { firstChallanOf, unitStoreFor } from './sendOut'
 import { kindOf, namedReasons } from './lossReasons'
 import { assertOurStore } from './ourStore'
+import { chargeFor, chargeTerms, earnsCharge, propose, recordCharge, undoChargesOf, type ChargeTerms } from './charges.service'
+import { partsForValue } from '../stock.service'
 
 /**
  * Inspection of what came back, and rework (docs/15 Phase 3, R27–R33).
@@ -34,7 +36,13 @@ import { assertOurStore } from './ourStore'
  *
  * They leave the hold in that order — damaged, rejected, B-grade, then passed
  * — so the paisa remainder of the receipt's value stays with the good stock.
- * Charges on what passes, and billing who pays, are Phase 4's.
+ *
+ * Phase 4 (owner, 12 Dec 2026): every piece the job worker worked on earns the
+ * order's rate — passed, B-grade, rejected, damaged — unless its loss reason
+ * says the job worker pays; the charge goes into the pieces' stock value (our
+ * own goods). Pieces the job worker pays for make a debit-note proposal at the
+ * value frozen on the receipt line (D1) instead. Rework earns nothing until it
+ * passes, and then once (R32).
  */
 
 type Tx = Prisma.TransactionClient
@@ -286,6 +294,7 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
           receivedQty: true,
           valuePerUnit: true,
           inspectionStatus: true,
+          orderLineId: true,
           item: { select: { name: true, category: { select: { name: true, parent: { select: { name: true } } } } } },
           challanLine: { select: { reworkRound: true, ownership: true, ownerCustomerId: true, sizeId: true, itemId: true } },
           orderLine: { select: { order: { select: { operation: { select: { inspectionChecks: true } } } } } },
@@ -360,14 +369,17 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
   const when = data.inspectionDate ?? new Date()
   const inspectionNumber = await nextDocumentNumber(tx, 'JWQ', when)
   const made = await tx.jobWorkInspection.create({
-    data: {
-      inspectionNumber,
-      returnId: r.id,
-      inspectionDate: when,
-      inspectorId: userId,
-      notes: data.notes ?? null,
-      lines: {
-        create: data.lines.map((l) => ({
+    data: { inspectionNumber, returnId: r.id, inspectionDate: when, inspectorId: userId, notes: data.notes ?? null },
+  })
+  // One by one, so each line's charges and proposals can name it.
+  const madeLines: string[] = []
+  for (const l of data.lines) {
+    madeLines.push(
+      (
+        await tx.jobWorkInspectionLine.create({
+          select: { id: true },
+          data: {
+          inspectionId: made.id,
           returnLineId: l.returnLineId,
           inspectedQty: l.inspectedQty,
           passedQty: l.passedQty,
@@ -382,15 +394,24 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
           bGradeQty: l.bGradeQty,
           checks: (l.checks ?? []) as Prisma.InputJsonValue,
           passedWarehouseId: l.passedQty > 0 ? (l.passedWarehouseId ?? null) : null,
-        })),
-      },
-    },
-  })
+          },
+        })
+      ).id,
+    )
+  }
+  // Each order line's terms for charging, read once.
+  const termsOf = new Map<string, ChargeTerms>()
+  for (const line of r.lines) if (line.orderLineId && !termsOf.has(line.orderLineId)) termsOf.set(line.orderLineId, await chargeTerms(tx, line.orderLineId))
 
   // The stock follows: out of the hold, into where each piece ended.
   const ref = { referenceType: 'JOB_WORK_INSPECTION', referenceId: made.id, referenceNumber: inspectionNumber }
-  for (const l of data.lines) {
+  let charged = 0
+  let missingRate = false
+  for (const [k, l] of data.lines.entries()) {
     const line = r.lines.find((x) => x.id === l.returnLineId)!
+    const inspectionLineId = madeLines[k]
+    const terms = line.orderLineId ? termsOf.get(line.orderLineId) : undefined
+    const ours = line.challanLine.ownership === 'OWNED'
     const key = {
       itemId: line.itemId,
       warehouseId: line.warehouseId,
@@ -402,20 +423,42 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
     const brandId =
       (await tx.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: r.id, itemId: line.itemId, warehouseId: line.warehouseId, grade: 'Q', inQty: { gt: 0 } }, select: { brandId: true } }))?.brandId ?? null
     // Out of the hold and in where it ended, in exactly the parts it went out in.
-    const regrade = async (q: number, to: string, words: string, into?: string | null, atRate?: number) => {
+    // Out of the hold and in where it ended: in exactly the parts it went out in, or,
+    // when the job worker earned a charge on it (our own goods), at that value + the charge (R46).
+    const regrade = async (q: number, to: string, words: string, into?: string | null, atRate?: number, earns = false) => {
       if (q <= 0) return
       const out = await recordMovement(tx, { ...key, brandId, transactionType: 'TRANSFER', direction: 'OUT', qty: q, grade: 'Q', ...(atRate !== undefined ? { atRate } : {}), referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: ${words}`, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
-      await recordMovement(tx, { ...key, brandId, warehouseId: into ?? line.warehouseId, transactionType: 'TRANSFER', direction: 'IN', qty: q, parts: out.parts, grade: to, referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: ${words}`, earlierDate: 'move-up' })
+      const charge = earns && terms ? chargeFor(terms, q) : null
+      const add = ours && charge?.amount != null ? charge.amount : 0
+      const parts = add > 0 ? partsForValue(q, out.parts.reduce((t, p) => t + p.qty * p.unitRate, 0) + add) : out.parts
+      await recordMovement(tx, { ...key, brandId, warehouseId: into ?? line.warehouseId, transactionType: 'TRANSFER', direction: 'IN', qty: q, parts, grade: to, referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: ${words}${add > 0 ? ` + ₹${add.toFixed(2)} job work charge` : ''}`, earlierDate: 'move-up' })
       await shiftStickers(tx, { itemId: line.itemId, warehouseId: line.warehouseId, qty: q, fromGrade: 'Q', toGrade: to, toWarehouseId: into ?? null, notes: `${inspectionNumber}: ${words}`, ref, userId })
+      if (earns && terms) {
+        const made2 = await recordCharge(tx, { terms, source: 'INSPECTION', pieces: q, returnLineId: line.id, inspectionLineId, warehouseId: into ?? line.warehouseId, grade: to, chargeDate: when, valueAdded: add })
+        if (made2?.amount != null) charged += Number(made2.amount)
+        if (made2 && made2.amount == null) missingRate = true
+      }
     }
     // Damaged first, at the value frozen for the debit note (our own goods; a customer's carry none of ours),
     // to the scrap store as rejected; then rejected, B-grade, and passed last, so the paisa remainder stays
     // with the good stock (owner, 12 Dec 2026).
     const frozen = line.challanLine.ownership === 'OWNED' && line.valuePerUnit != null ? Number(line.valuePerUnit) : undefined
-    await regrade(l.damagedQty, 'R', `damaged at ${r.jobWorker?.name ?? 'the job worker'} (${reasons.get(l.damagedReasonId ?? '')?.name ?? 'no reason'}), to ${scrap?.name ?? 'the scrap store'}`, scrap?.id, frozen)
-    await regrade(l.rejectedQty, 'R', `rejected (${reasons.get(l.rejectReasonId ?? '')?.name ?? 'no reason'})`)
-    await regrade(l.bGradeQty, 'B', 'accepted as B-grade')
-    await regrade(l.passedQty, 'A', 'passed', l.passedWarehouseId)
+    const damagedPaidBy = l.damagedQty > 0 ? reasons.get(l.damagedReasonId!)!.paidBy : null
+    const rejectPaidBy = l.rejectedQty > 0 ? reasons.get(l.rejectReasonId!)!.paidBy : null
+    await regrade(l.damagedQty, 'R', `damaged at ${r.jobWorker?.name ?? 'the job worker'} (${reasons.get(l.damagedReasonId ?? '')?.name ?? 'no reason'}), to ${scrap?.name ?? 'the scrap store'}`, scrap?.id, frozen, earnsCharge(damagedPaidBy))
+    await regrade(l.rejectedQty, 'R', `rejected (${reasons.get(l.rejectReasonId ?? '')?.name ?? 'no reason'})`, null, undefined, earnsCharge(rejectPaidBy))
+    await regrade(l.bGradeQty, 'B', 'accepted as B-grade', null, undefined, true)
+    await regrade(l.passedQty, 'A', 'passed', l.passedWarehouseId, undefined, true)
+    // What the job worker pays for: a debit-note proposal at the value frozen on the receipt line (D1).
+    // A customer's goods carry none of our value, so there is nothing of ours to charge.
+    if (terms && frozen !== undefined) {
+      if (l.damagedQty > 0 && !earnsCharge(damagedPaidBy)) {
+        await propose(tx, { terms, kind: 'DAMAGED', qty: l.damagedQty, valuePerUnit: frozen, returnLineId: line.id, inspectionLineId, reasonId: l.damagedReasonId, warehouseId: scrap?.id ?? null, grade: 'R' })
+      }
+      if (l.rejectedQty > 0 && !earnsCharge(rejectPaidBy)) {
+        await propose(tx, { terms, kind: 'REJECTED', qty: l.rejectedQty, valuePerUnit: frozen, returnLineId: line.id, inspectionLineId, reasonId: l.rejectReasonId, warehouseId: line.warehouseId, grade: 'R' })
+      }
+    }
   }
 
   // Fully inspected lines are done; part-inspected wait for the rest.
@@ -424,7 +467,7 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
     if (line.inspectionStatus !== 'TO_INSPECT') continue
     if ((after.inspected.get(line.id) ?? 0) >= Number(line.receivedQty) - 0.0005) await tx.jobWorkReturnLine.update({ where: { id: line.id }, data: { inspectionStatus: 'INSPECTED' } })
   }
-  return { id: made.id, inspectionNumber, returnNumber: r.returnNumber, scrapStore: scrap?.name ?? null }
+  return { id: made.id, inspectionNumber, returnNumber: r.returnNumber, scrapStore: scrap?.name ?? null, charged: Math.round(charged * 100) / 100, rateMissing: missingRate }
 }
 
 /**
@@ -436,7 +479,7 @@ export async function cancelInspection(tx: Tx, id: string, reason: string, userI
   await lockRow(tx, 'jobWorkInspection', id)
   const q = await tx.jobWorkInspection.findUnique({
     where: { id },
-    select: { id: true, inspectionNumber: true, cancelledAt: true, returnId: true, lines: { select: { returnLineId: true } } },
+    select: { id: true, inspectionNumber: true, cancelledAt: true, returnId: true, lines: { select: { id: true, returnLineId: true } } },
   })
   if (!q) throw new AppError('That inspection does not exist', 404, 'NOT_FOUND')
   if (q.cancelledAt) throw new AppError(`${q.inspectionNumber} is already cancelled.`, 409, 'ALREADY_CANCELLED')
@@ -444,6 +487,8 @@ export async function cancelInspection(tx: Tx, id: string, reason: string, userI
   if (rework) throw new AppError(`Rework from this receipt went back on ${rework.challanNumber}. Cancel that challan first.`, 409, 'REWORK_SENT')
   const { assertStockUnused } = await import('../stock.service')
   await assertStockUnused(tx, { referenceId: q.id, label: q.inspectionNumber, suggestion: 'Bring the goods back into the store first, or correct the stock with a stock adjustment.' })
+  // Its charges go with it, unless billed; its proposals too, unless a debit note was raised (R31).
+  await undoChargesOf(tx, { inspectionLineIds: q.lines.map((l) => l.id) }, q.inspectionNumber)
 
   const why = `${q.inspectionNumber} cancelled: ${reason}`
   const rows = await tx.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q.id }, orderBy: { createdAt: 'asc' } })

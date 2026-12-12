@@ -32,6 +32,7 @@ import { prisma } from '../packages/database/src/index'
 import { eWayRule } from '../apps/api/src/services/jobWork/eway'
 import { assertStoresOffer, offeredSql, storeOffers } from '../apps/api/src/services/availability.service'
 import { lossAgainstNorm, settleFigures, spreadOverChallans } from '../apps/api/src/services/jobWork/figures'
+import { chargeQty } from '../apps/api/src/services/jobWork/charges.service'
 import { recordMovement } from '../apps/api/src/services/stock.service'
 import { inventoryValue } from '../apps/api/src/services/accounts/finalAccounts.service'
 import { itc04Received } from '../apps/api/src/reports/definitions/itc04-received'
@@ -265,15 +266,32 @@ async function main() {
   if (!okay(r1)) return
   const r1Id = await latestReceipt()
 
+  // Close by hand writes the rest off as LOST with a loss reason (D2; owner, 12 Dec 2026): by
+  // someone who approves stock other than the sender — the sender here is `call`, so `approverCall`.
+  const lostInTransit = await prisma.lossReason.upsert({
+    where: { name: 'ZZTEST JW Lost on the road' },
+    create: { name: 'ZZTEST JW Lost on the road', paidBy: 'US', appliesTo: 'BOTH', isActive: true, sortOrder: 900 },
+    update: { paidBy: 'US', appliesTo: 'BOTH', isActive: true },
+  })
+  const bySender = await call('POST', `/inventory/job-work/${c4Id}/close`, { reason: 'ZZTEST unit will not return the rest', lossReasonId: lostInTransit.id })
+  check('D2: the person who sent the challan cannot close it by hand', bySender.status === 403 && bySender.body?.code === 'SAME_PERSON', [bySender.status, bySender.body?.code])
+  const noReason = await approverCall('POST', `/inventory/job-work/${c4Id}/close`, { reason: 'ZZTEST unit will not return the rest' })
+  check('D2: closing by hand needs a loss reason', noReason.status === 400 && /loss reason/.test(JSON.stringify(noReason.body ?? {})), [noReason.status, noReason.body?.message])
   const closeByHand = async () => {
-    const r = await call('POST', `/inventory/job-work/${c4Id}/close`, { reason: 'ZZTEST unit will not return the rest' })
-    const written = await prisma.jobWorkReturn.findFirst({ where: { challanId: c4Id, cancelledAt: null, notes: { startsWith: 'Closed by hand' } }, orderBy: { createdAt: 'desc' } })
+    const r = await approverCall('POST', `/inventory/job-work/${c4Id}/close`, { reason: 'ZZTEST unit will not return the rest', lossReasonId: lostInTransit.id })
+    const written = await prisma.jobWorkReturn.findFirst({ where: { challanId: c4Id, cancelledAt: null, notes: { startsWith: 'Closed by hand' } }, orderBy: { createdAt: 'desc' }, include: { lines: true } })
     return { r, written }
   }
   const first = await closeByHand()
   const closed1 = await challanOf(c4Id)
   check('closed by hand, the rest is written off on a receipt of its own', okay(first.r) && !!first.written && closed1.status === 'CLOSED' && closed1.closedAt != null, [first.r.status, first.r.body?.message])
   if (!first.written) return
+  const lostLine = first.written.lines[0]
+  check(
+    'D2: what was still out (6) is LOST with its reason, not wasted',
+    Number(lostLine?.lostQty) === 6 && Number(lostLine?.wastedQty) === 0 && lostLine?.lostReasonId === lostInTransit.id && lostLine?.lostPaidBy === 'US',
+    lostLine && { lost: lostLine.lostQty, wasted: lostLine.wastedQty, paidBy: lostLine.lostPaidBy },
+  )
 
   // Closed by hand: the clerk may not open it again, by either receipt.
   const refusedLast = await clerkCall('PATCH', `/inventory/job-work/returns/${first.written.id}/cancel`, { reason: 'ZZTEST trying to reopen' })
@@ -1342,6 +1360,13 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
     }
   }
 
+  // ── Phase 4: what a charge is counted in (docs/15 §15.2) ──
+  check(
+    'Phase 4: a charge counts pieces; dozens; or, per metre or kg, the input the pieces used (610 sets at 0.625 a metre = 976 m)',
+    chargeQty('PER_PIECE', 570, 1) === 570 && chargeQty('PER_DOZEN', 600, 1) === 50 && chargeQty('PER_METRE', 610, 0.625) === 976 && chargeQty('PER_KG', 40, 1) === 40,
+    [chargeQty('PER_PIECE', 570, 1), chargeQty('PER_DOZEN', 600, 1), chargeQty('PER_METRE', 610, 0.625), chargeQty('PER_KG', 40, 1)],
+  )
+
   // ── S3: cutting, converting ──
   console.log('\nS3 — cutting 1,000 m into sets (converting)')
   const o3 = await order({ operationId: cut.id, lossNormPct: 1, lines: [{ inputItemId: cloth, plannedQty: 1000, outputItemId: cutSet, yieldPerInput: 0.625 }] })
@@ -1375,13 +1400,36 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
       from ld_erp.stock_ledger s where s."itemId" = ${cutSet} and s."warehouseId" = ${store} and s.ownership = 'OWNED' and s.grade = 'Q'`
     const passed3 = await prisma.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q3.body.data.id, warehouseId: store, grade: 'A', inQty: { gt: 0 } }, select: { inQty: true, unitRate: true } })
     const passed3Value = round2(passed3.reduce((t, r) => t + Number(r.inQty) * Number(r.unitRate), 0))
+    // Phase 4 (R30, R46): the 608 passed sets earn the cutting charge — per set, or per metre on the input they
+    // used (608 ÷ 0.625 = 972.8 m) — and carry it into their stock value; the 2 damaged, the job worker's fault, earn none.
+    const o3Terms = await prisma.jobWorkOrder.findUniqueOrThrow({ where: { id: o3.id }, select: { rate: true, rateBasis: true } })
+    const o3Rate = Number(o3Terms.rate ?? 0)
+    const o3Qty = o3Terms.rateBasis === 'PER_METRE' ? 972.8 : 608
+    const charges3 = await prisma.jobWorkCharge.findMany({ where: { inspectionLine: { inspectionId: q3.body.data.id } } })
+    const charge3 = round2(o3Qty * o3Rate)
     check(
-      `…the 608 passed leave last and take the paisa remainder: ₹${passed3Value} + ₹579.54 = ₹1,76,760.00, and nothing is left in the hold`,
-      round2(passed3Value + 579.54) === 176760 && Math.abs(hold3.qty) < 0.0005 && Math.abs(hold3.value) < 0.005,
+      `Phase 4: one charge, on the 608 passed only: ${o3Qty} ${o3Terms.rateBasis === 'PER_METRE' ? 'm' : 'sets'} × ₹${o3Rate} = ₹${charge3}, all of it into stock value`,
+      o3Rate > 0 && charges3.length === 1 && Number(charges3[0].pieces) === 608 && Number(charges3[0].qty) === o3Qty && Number(charges3[0].amount) === charge3 && Number(charges3[0].valueAdded) === charge3 && charges3[0].grade === 'A',
+      charges3.map((c) => ({ pieces: c.pieces, qty: c.qty, amount: c.amount, added: c.valueAdded, grade: c.grade })),
+    )
+    check(
+      `…the 608 passed leave last with the paisa remainder, plus the charge: ₹${passed3Value} = ₹1,76,760.00 − ₹579.54 + ₹${charge3}, and nothing is left in the hold`,
+      round2(passed3Value + 579.54 - charge3) === 176760 && Math.abs(hold3.qty) < 0.0005 && Math.abs(hold3.value) < 0.005,
       { passed3Value, hold3 },
+    )
+    const dmg3 = await prisma.jobWorkProposal.findMany({ where: { inspectionLine: { inspectionId: q3.body.data.id } } })
+    check(
+      'D1: the 2 damaged sets the job worker pays for are proposed for a debit note at 2 × ₹289.7705 = ₹579.54, not 2 × ₹180',
+      dmg3.length === 1 && dmg3[0].kind === 'DAMAGED' && Number(dmg3[0].qty) === 2 && Number(dmg3[0].valuePerUnit) === 289.7705 && Number(dmg3[0].amount) === 579.54 && dmg3[0].warehouseId === scrapStore.id,
+      dmg3.map((p) => ({ kind: p.kind, qty: p.qty, value: p.valuePerUnit, amount: p.amount })),
     )
     const undo = await call('PATCH', `${RCV}/inspections/${q3.body.data.id}/cancel`, { reason: 'ZZTEST counted wrong' })
     check('R31: an inspection whose goods have not moved on can be cancelled: back in the hold', okay(undo) && (await prisma.jobWorkReturnLine.findUniqueOrThrow({ where: { id: line3.id } })).inspectionStatus === 'TO_INSPECT', [undo.status, undo.body?.message])
+    const left3 = {
+      charges: await prisma.jobWorkCharge.count({ where: { inspectionLine: { inspectionId: q3.body.data.id } } }),
+      proposals: await prisma.jobWorkProposal.count({ where: { inspectionLine: { inspectionId: q3.body.data.id } } }),
+    }
+    check('…and its charge and its debit-note proposal go with it', left3.charges === 0 && left3.proposals === 0, left3)
     const again = await inspect3()
     check('…and inspected again', again.status === 201, [again.status, again.body?.message])
   }
