@@ -2888,6 +2888,52 @@ check('Record use: every line holding material, all of it used unless typed othe
   assert.equal(flow.usageBatch([{ line: held, held: 4, used: '4', waste: '1' }]).problem, 'Body: no more than the 4 m it holds.')
   assert.equal(flow.usageBatch([{ line: held, held: 4, used: '', waste: '' }]).problem, 'Fill in what was used.')
 })
+// Step done (12 Dec 2026): what one click does at a step of our own floor.
+check('Step done: what one click takes in, works and hands on at each step', () => {
+  // Cutting → Stitching (our floor) → Embroidery (outside) → Checking.
+  const set = releasedSet()
+  set.materials[0].issuedQty = '5.2'
+  const W = (sizeId, extra) => ({ colour: 'White', sizeId, ...extra })
+  const N = (extra) => ({ colour: 'Navy', sizeId: 'm', ...extra })
+  const now = (i) => flow.stepDoneNow(set, flow.makingOf(set), i)
+  assert.deepEqual(now(0), { takeIn: 0, work: 4, handOn: 4, to: 'Stitching' })
+  // Nothing has reached stitching; an outside step is sent out and received, not "done".
+  assert.equal(now(1), null)
+  assert.equal(now(2), null)
+  // Part cut: the rest is worked, and everything done goes on.
+  set.works = [{ id: 'w1', stageId: 'st-0', cells: [W('m', { done: 2, rejected: 0 }), W('l', { done: 0, rejected: 1 })] }]
+  assert.deepEqual(now(0), { takeIn: 0, work: 1, handOn: 3, to: 'Stitching' })
+  // Handed on to another department: stitching counts them in and works them; the next step is outside.
+  set.works.push({ id: 'w2', stageId: 'st-0', cells: [N({ done: 1, rejected: 0 })] })
+  const both = [W('m', { qty: 2 }), N({ qty: 1 })]
+  set.transfers = [{ id: 't1', fromStageId: 'st-0', toStageId: 'st-1', cells: both, receivedCells: null }]
+  assert.equal(now(0), null)
+  assert.deepEqual(now(1), { takeIn: 3, work: 3, handOn: 0, to: '' })
+  // Back from the unit: checking takes in what came back and finishes it.
+  set.transfers[0].receivedCells = both
+  set.works.push({ id: 'w3', stageId: 'st-1', cells: [W('m', { done: 2, rejected: 0 }), N({ done: 1, rejected: 0 })] })
+  set.jobWorks = [
+    { id: 'j1', number: 'JW-1', stageId: 'st-2', vendor: { name: 'Example Embroidery' }, cells: both, cancelledAt: null, returns: [
+      { id: 'r1', cells: [W('m', { accepted: 1, rejected: 1 }), N({ accepted: 1, rejected: 0 })] },
+    ] },
+  ]
+  assert.deepEqual(now(3), { takeIn: 2, work: 2, handOn: 0, to: '' })
+  // A step recorded whole takes nothing more.
+  assert.equal(flow.stepDoneNow({ ...set, stages: set.stages.map((s, i) => (i === 3 ? { ...s, wholeStep: true } : s)) }, flow.makingOf(set), 3), null)
+})
+check('Step done: its caption says what the click records', () => {
+  assert.equal(
+    flow.stepDoneText({ takeIn: 0, work: 4, handOn: 4, to: 'Stitching' }, 'Example Tailor'),
+    '4 pieces done by Example Tailor, then on to Stitching.'
+  )
+  assert.equal(flow.stepDoneText({ takeIn: 3, work: 3, handOn: 0, to: '' }, ''), '3 pieces done.')
+  assert.equal(flow.stepDoneText({ takeIn: 0, work: 0, handOn: 2, to: 'Press' }, ''), '2 pieces on to Press.')
+  assert.equal(flow.stepDoneText({ takeIn: 0, work: 1, handOn: 1, to: 'Press' }, ''), '1 piece done, then on to Press.')
+  // What the page says once it is saved, from the server's own count.
+  assert.equal(flow.stepDoneMessage({ stage: 'Cutting', countedIn: 0, worked: 4, handedOnTo: 'Stitching', handedOn: 4 }), 'Cutting: 4 pieces done and handed on to Stitching.')
+  assert.equal(flow.stepDoneMessage({ stage: 'Press', countedIn: 4, worked: 4, handedOnTo: null, handedOn: 0 }), 'Press: 4 pieces done.')
+  assert.equal(flow.stepDoneMessage({ stage: 'Cutting', countedIn: 0, worked: 0, handedOnTo: 'Stitching', handedOn: 2 }), 'Cutting: 2 pieces handed on to Stitching.')
+})
 // The sampling lists, kept between samples (11 Dec 2026): read once while fresh, shown at once after.
 ;(async () => {
   let reads = 0

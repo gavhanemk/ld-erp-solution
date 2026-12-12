@@ -29,8 +29,8 @@ export const storeLineStores: Prisma.WarehouseWhereInput = {
 import { checkRouteSteps } from './route.service'
 import { assertContractorsFit } from './routing.service'
 import { liveSampleOrders, sampleOrderLine, sampleOrderSelect } from './sampleSourcing.service'
-import { MAKING_COST_ACTIONS, actOnMaking, syncMaking } from './sampleMaking.service'
-import { jobOutstanding, makingStarted } from '../../../../packages/shared/src/sampleMaking'
+import { MAKING_COST_ACTIONS, actOnMaking, makingSteps, syncMaking } from './sampleMaking.service'
+import { jobOutstanding, makingStarted, qtyCells } from '../../../../packages/shared/src/sampleMaking'
 import {
   colourKey,
   colourOutcomes,
@@ -68,6 +68,7 @@ import {
   sampleSpecificationSchema,
   sampleMaterialSchema,
   sampleMaterialBatchSchema,
+  sampleStepDoneSchema,
   sampleWaiveSchema,
   sampleCloseOutSchema,
   sampleDraftSchema,
@@ -2094,6 +2095,95 @@ export async function actOnMaterials(
     version = row.version
   }
   return row!
+}
+/**
+ * Step done (owner, 12 Dec 2026: making in one click per step). On a step of
+ * our own floor, in the caller's transaction: what came back from an outside
+ * unit just before it is handed on to it, everything handed on to it is
+ * counted in, in full, every piece there is recorded done, and they are handed
+ * on to the next step when that is on our floor too (an outside step gets its
+ * challan from its own card). Each part goes through its own making action, so
+ * the rules are the same, and each is a record taken back on its own.
+ */
+export async function actOnStepDone(
+  tx: Tx,
+  id: string,
+  cmd: z.infer<typeof sampleStepDoneSchema>,
+  actor: Actor
+) {
+  await tx.$queryRaw`SELECT id FROM ld_erp.sample_requests WHERE id = ${id} FOR UPDATE`
+  let row = await sampleDetail(tx, id)
+  if (row.version !== cmd.version)
+    fail('This sample changed in another window. Refresh it before saving.', 'STALE_SAMPLE')
+  const roundOf = () => {
+    const r = row.rounds.find((x) => x.id === cmd.roundId)
+    if (!r) fail('That round is not on this request.')
+    return r!
+  }
+  const stages = [...roundOf().stages].sort((a, b) => a.sequence - b.sequence)
+  const at = stages.findIndex((s) => s.id === cmd.stageId)
+  if (at < 0) fail('That step is not on this round’s route.', 'NO_STEP')
+  const stage = stages[at],
+    before = stages[at - 1],
+    next = stages[at + 1]
+  if (stage.execution === 'OUTSOURCED')
+    fail(`${stage.name} is done outside: send its pieces to the unit, then record what comes back.`, 'OUTSIDE_STEP')
+  if (stage.wholeStep) fail(`${stage.name} was recorded whole; nothing more is recorded on it.`)
+  // Done by the step's own contractor, else whoever records it.
+  const contractor = stage.contractorId
+    ? await tx.contractor.findUnique({ where: { id: stage.contractorId }, select: { name: true } })
+    : null
+  const doneBy = contractor?.name ?? actor.name
+  let version = cmd.version
+  const run = async (action: 'STEP_SEND' | 'STEP_RECEIVE' | 'STEP_WORK', data: unknown) => {
+    row = await actOnSample(tx, id, { version, roundId: cmd.roundId, action, data }, actor)
+    version = row.version
+  }
+  const stepOf = (stageId: string) => makingSteps(roundOf()).find((s) => s.stageId === stageId)!
+  const sum = (cells: Array<{ qty: number }>) => cells.reduce((t, c) => t + c.qty, 0)
+  // What has arrived at the step, counted in: what this click took in is the difference.
+  const arrived = () =>
+    roundOf()
+      .transfers.filter((t) => t.toStageId === stage.id && !t.undoneAt && t.receivedOn)
+      .reduce((t, x) => t + sum(qtyCells(x.receivedCells)), 0)
+  const arrivedBefore = arrived()
+  if (before?.execution === 'OUTSOURCED') {
+    const back = stepOf(before.id).cells.filter((c) => c.ready > 0)
+    if (back.length)
+      await run('STEP_SEND', {
+        fromStageId: before.id,
+        cells: back.map((c) => ({ colour: c.colour, sizeId: c.sizeId, qty: c.ready })),
+        sentBy: actor.name,
+        notes: '',
+      })
+  }
+  for (const t of roundOf().transfers.filter((x) => x.toStageId === stage.id && !x.undoneAt && !x.receivedOn))
+    await run('STEP_RECEIVE', { transferId: t.id, cells: qtyCells(t.cells), receivedBy: actor.name, shortReason: '' })
+  const here = stepOf(stage.id).cells.filter((c) => c.here > 0)
+  if (here.length)
+    await run('STEP_WORK', {
+      stageId: stage.id,
+      cells: here.map((c) => ({ colour: c.colour, sizeId: c.sizeId, done: c.here, rejected: 0 })),
+      doneBy,
+      notes: '',
+    })
+  const ready = next && next.execution !== 'OUTSOURCED' ? stepOf(stage.id).cells.filter((c) => c.ready > 0) : []
+  if (ready.length)
+    await run('STEP_SEND', {
+      fromStageId: stage.id,
+      cells: ready.map((c) => ({ colour: c.colour, sizeId: c.sizeId, qty: c.ready })),
+      sentBy: actor.name,
+      notes: '',
+    })
+  const countedIn = arrived() - arrivedBefore,
+    worked = here.reduce((t, c) => t + c.here, 0),
+    handedOn = ready.reduce((t, c) => t + c.ready, 0)
+  if (!countedIn && !worked && !handedOn)
+    fail(`Nothing is waiting at ${stage.name}.`, 'NOTHING_HERE')
+  return {
+    row,
+    done: { stage: stage.name, countedIn, worked, handedOnTo: handedOn ? next!.name : null, handedOn },
+  }
 }
 
 export async function sampleLookups(tx: Tx) {

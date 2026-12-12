@@ -584,6 +584,99 @@ async function main() {
   await act('MATERIAL', { materialId: doc.rounds[0].materials[0].id, kind: 'USE', qty: 5, reason: 'Made into the sample' })
   await act('CANCEL', 'Whole-step check complete')
 
+  // ── Step done: one click per step on our own floor ────────────────────────────
+  // Counts in what waits for the step (and what came back from an outside unit
+  // before it), records every piece there done, and hands them on to the next
+  // step on our floor. Each part is its own record, taken back as usual.
+  doc = await newRequest('Step done check')
+  await act('LINK_STYLE', { styleId: 'sample-style' })
+  await act('RELEASE', spec)
+  const [cut2, emb2, sti2, press2] = stages()
+  const stepDone = async (stage, status = 200, version = doc.version) => {
+    const r = await call('POST', `/sampling/${doc.id}/step-done`, { version, roundId: doc.rounds[0].id, stageId: stage.id })
+    expect(r, status)
+    if (status === 200) doc = r.body.data
+    return r
+  }
+  const tailor = await db.contractor.findUnique({ where: { id: 'sample-tailor' }, select: { name: true } })
+  const live = (rows) => rows.filter((x) => !x.undoneAt)
+
+  const beforeMaterial = await stepDone(cut2, 409)
+  check('Step done waits for the material like Record work', () =>
+    assert.equal(beforeMaterial.body.code, 'MATERIAL_NOT_ISSUED')
+  )
+  await buyAndIssue(doc.rounds[0].materials[0], 10)
+
+  const cutDone = await stepDone(cut2)
+  check('Step done at cutting: every piece done by whoever records it; the next step is outside, so nothing is handed on', () => {
+    const works = live(doc.rounds[0].works).filter((w) => w.stageId === cut2.id)
+    assert.equal(works.length, 1)
+    assert.equal(works[0].doneBy, 'Test manager')
+    assert.equal(works[0].cells.reduce((t, c) => t + c.done, 0), 4)
+    assert.equal(works[0].cells.reduce((t, c) => t + c.rejected, 0), 0)
+    assert.equal(live(doc.rounds[0].transfers).length, 0)
+    assert.equal(steps()[0].total.ready, 4)
+    assert.deepEqual(cutDone.body.done, { stage: cut2.name, countedIn: 0, worked: 4, handedOnTo: null, handedOn: 0 })
+  })
+
+  const outsideDone = await stepDone(emb2, 409)
+  check('Step done is for our own floor: an outside step is sent out and received back', () =>
+    assert.equal(outsideDone.body.code, 'OUTSIDE_STEP')
+  )
+  const cells4 = [
+    { colour: 'White', sizeId: M, qty: 2 },
+    { colour: 'White', sizeId: L, qty: 1 },
+    { colour: 'Blue', sizeId: M, qty: 1 },
+  ]
+  await act('JOB_SEND', { stageId: emb2.id, vendorId: 'sample-embroidery-unit', cells: cells4, sentBy: 'Ramesh', declaredValue: null, notes: '', vehicleNo: '', expectedBack: null })
+  const job2 = doc.rounds[0].jobWorks.at(-1)
+  await act('JOB_RETURN', {
+    jobWorkId: job2.id,
+    cells: cells4.map((c) => ({ colour: c.colour, sizeId: c.sizeId, accepted: c.qty, rejected: 0 })),
+    receivedBy: 'Ramesh',
+    theirChallanNo: '',
+    chargeAmount: 0,
+    notes: '',
+  })
+
+  const versionBefore = doc.version
+  const staleDone = await stepDone(sti2, 409, versionBefore - 1)
+  check('Step done on an old copy of the sample is refused', () => assert.equal(staleDone.body.code, 'STALE_SAMPLE'))
+
+  const stiDone = await stepDone(sti2)
+  check('Step done at stitching takes in what came back from the unit, works it, and hands it on within its department', () => {
+    const r = doc.rounds[0]
+    const handOn = live(r.transfers).filter((t) => t.fromStageId === emb2.id)
+    assert.equal(handOn.length, 1)
+    assert.ok(handOn[0].receivedOn, 'counted in at stitching')
+    const works = live(r.works).filter((w) => w.stageId === sti2.id)
+    assert.equal(works.length, 1)
+    assert.equal(works[0].doneBy, tailor.name)
+    const toPress = live(r.transfers).filter((t) => t.fromStageId === sti2.id)
+    assert.equal(toPress.length, 1)
+    assert.ok(toPress[0].receivedOn, 'one department: counted in at once')
+    assert.equal(steps()[3].total.here, 4)
+    // Each part is its own record and event, so each is taken back on its own.
+    assert.equal(doc.version, versionBefore + 4)
+    assert.deepEqual(stiDone.body.done, { stage: sti2.name, countedIn: 4, worked: 4, handedOnTo: press2.name, handedOn: 4 })
+  })
+
+  await stepDone(press2)
+  const nothingLeft = await stepDone(press2, 409)
+  check('Step done at the last step finishes the making; again, nothing is waiting', () => {
+    assert.deepEqual(steps().map((s) => s.complete), [true, true, true, true])
+    assert.equal(nothingLeft.body.code, 'NOTHING_HERE')
+    assert.match(nothingLeft.body.message, new RegExp(`Nothing is waiting at ${press2.name}`))
+  })
+  const lastWork = live(doc.rounds[0].works).find((w) => w.stageId === press2.id)
+  await act('MAKING_UNDO', { kind: 'WORK', id: lastWork.id, reason: 'Pressed again tomorrow' })
+  check('what Step done recorded is taken back like any record', () => {
+    assert.equal(steps()[3].total.here, 4)
+    assert.equal(steps()[3].complete, false)
+  })
+  await act('MATERIAL', { materialId: doc.rounds[0].materials[0].id, kind: 'USE', qty: 10, reason: 'Made into the sample' })
+  await act('CANCEL', 'Step done check complete')
+
   await db.operation.update({ where: { id: pressOp.id }, data: { isActive: false } })
   console.log(`\n${passed} making checks passed on local lderp_sampling. Shared database never accessed.`)
 }

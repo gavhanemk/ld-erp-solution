@@ -127,6 +127,8 @@ const inputOf = (round: MakingRound): MakingInput => ({
   transfers: round.transfers,
   jobWorks: round.jobWorks,
 })
+/** Where the round's pieces stand at each step, as every making action reads them. */
+export const makingSteps = (round: MakingRound) => makingLedger(inputOf(round))
 
 /** Today as it is in the mill, and a day as text, for comparing dates. */
 export const dayText = (d: Date) =>

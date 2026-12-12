@@ -351,6 +351,46 @@ export function stepTodos(
     )
   return out
 }
+/** What one Step done click does at a step: pieces taken in, worked, and handed on (to `to`). */
+export type StepDoneNow = { takeIn: number; work: number; handOn: number; to: string }
+/**
+ * What Step done would do at a step of our own floor, as the server does it
+ * (actOnStepDone): take in what came back from an outside unit just before it
+ * and what was handed on to it, work every piece there, and hand them on to
+ * the next step when that is on our floor too. Null when there is nothing to
+ * do, or the step is outside or recorded whole.
+ */
+export function stepDoneNow(round: MakingRoundView, steps: MakingStep[], i: number): StepDoneNow | null {
+  const step = steps[i]
+  if (!step || step.outside || step.wholeStep || round.stages[i]?.wholeStep) return null
+  const before = round.stages[i - 1]
+  const next = round.stages[i + 1]
+  const t = step.total
+  const takeIn = (before?.execution === 'OUTSOURCED' ? steps[i - 1].total.ready : 0) + t.coming
+  const work = t.here + takeIn
+  const handOn = next && next.execution !== 'OUTSOURCED' ? t.ready + work : 0
+  if (!takeIn && !work && !handOn) return null
+  return { takeIn, work, handOn, to: handOn ? next.name : '' }
+}
+/** What the server did on Step done (POST /sampling/:id/step-done). */
+export type StepDoneResult = {
+  stage: string
+  countedIn: number
+  worked: number
+  handedOnTo: string | null
+  handedOn: number
+}
+/** What the page says once Step done is saved. */
+export function stepDoneMessage(d: StepDoneResult) {
+  const on = d.handedOnTo ? `handed on to ${d.handedOnTo}` : ''
+  if (!d.worked) return `${d.stage}: ${pieces(d.handedOn)} ${on}.`
+  return `${d.stage}: ${pieces(d.worked)} done${on ? ` and ${on}` : ''}.`
+}
+/** The line beside Step done: what the click records, and by whom. */
+export function stepDoneText(now: StepDoneNow, doneBy: string) {
+  if (!now.work) return `${pieces(now.handOn)} on to ${now.to}.`
+  return `${pieces(now.work)} done${doneBy ? ` by ${doneBy}` : ''}${now.handOn ? `, then on to ${now.to}` : ''}.`
+}
 /**
  * A step's state in a word or two, for its badge. Done when every piece that
  * reached it is worked; while some of those still wait to go on, it says so.

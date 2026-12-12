@@ -260,6 +260,12 @@ export const sampleMaterialBatchSchema = z.object({
   // One note for every line; each kind has its own when none is typed.
   note: z.string().trim().max(500).optional(),
 })
+/** Step done: everything waiting at a step of our own floor, worked and handed on, in one click. */
+export const sampleStepDoneSchema = z.object({
+  version: z.number().int().min(0),
+  roundId: id,
+  stageId: id,
+})
 /** A line not needed after all, or needed again (undo). */
 export const sampleWaiveSchema = z
   .object({

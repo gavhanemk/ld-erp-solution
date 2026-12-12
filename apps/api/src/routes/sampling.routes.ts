@@ -21,12 +21,14 @@ import {
   sampleAttachmentListSchema,
   sampleItemSearchSchema,
   sampleMaterialBatchSchema,
+  sampleStepDoneSchema,
   sampleUploadUrlSchema,
 } from '../schemas/sampling.schemas'
 import {
   SAMPLE_FILE_FOLDER,
   actOnMaterials,
   actOnSample,
+  actOnStepDone,
   attachmentLock,
   createSample,
   fileLimitProblem,
@@ -818,6 +820,22 @@ router.post('/:id/materials', async (req: AuthRequest, res) => {
     after: { version: row.version, action: 'MATERIAL', roundId: cmd.roundId, lines: cmd.lines.length },
   })
   res.json({ success: true, data: visible(row, req) })
+})
+// Step done: what waits at a step of our own floor, worked and handed on, in one click.
+router.post('/:id/step-done', async (req: AuthRequest, res) => {
+  const cmd = sampleStepDoneSchema.parse(req.body)
+  const { row, done } = await prisma.$transaction(
+    (tx) => actOnStepDone(tx, req.params.id, cmd, req.user!),
+    T
+  )
+  await writeAuditLog(req, {
+    module: 'sampling',
+    action: 'UPDATE',
+    entityType: 'SampleRequest',
+    entityId: row.id,
+    after: { version: row.version, action: 'STEP_DONE', roundId: cmd.roundId, ...done },
+  })
+  res.json({ success: true, data: visible(row, req), done })
 })
 router.post('/:id/actions', async (req: AuthRequest, res) => {
   const cmd = sampleActionSchema.parse(req.body)

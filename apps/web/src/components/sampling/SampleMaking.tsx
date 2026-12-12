@@ -9,7 +9,7 @@ import {
   type MakingFigures,
   type MakingStep,
 } from '@ld-erp/shared'
-import { apiErrorMessage } from '@/lib/api'
+import { apiErrorMessage, currentUser } from '@/lib/api'
 import { formatDate, formatRupees } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -21,8 +21,11 @@ import {
   makingOf,
   MAKING_UNDO_LABEL,
   stepFacts,
+  stepDoneMessage,
+  stepDoneNow,
+  stepDoneText,
   stepStatus,
-  stepTodos,
+  type StepDoneResult,
 } from './samplingFlow'
 import { plural } from './specRules'
 import type {
@@ -52,6 +55,8 @@ type Open =
   | { kind: 'CHARGE'; jobWorkId: string; returnId: string }
   | { kind: 'UNDO'; undo: UndoKind; id: string; what: string }
 
+/** Who is recording: the "by" boxes start with their name. */
+const me = () => (currentUser()?.name as string | undefined) ?? ''
 /** Today as the date box shows it. */
 export const today = () => new Date().toLocaleDateString('en-CA')
 const pieces = (n: number) => plural(n, 'piece')
@@ -64,6 +69,7 @@ export function SampleMaking({
   canEdit,
   canCost,
   record,
+  stepDone,
   say,
 }: {
   request: SampleRequest
@@ -77,6 +83,8 @@ export function SampleMaking({
   canCost: boolean
   /** One making action; throws the server's sentence when refused. */
   record: (action: string, data: unknown) => Promise<SampleRequest>
+  /** Step done at a step of our own floor; throws the server's sentence when refused. */
+  stepDone: (stageId: string) => Promise<StepDoneResult>
   /** What the page says once a record is saved. */
   say: (message: string) => void
 }) {
@@ -113,7 +121,7 @@ export function SampleMaking({
           <WorkWindow
             stage={round.stages[i]}
             step={steps[i]}
-            defaultBy={lookups.contractors.find((c) => c.id === round.stages[i].contractorId)?.name ?? ''}
+            defaultBy={lookups.contractors.find((c) => c.id === round.stages[i].contractorId)?.name ?? me()}
             cellName={cellName}
             onClose={close}
             save={(d) =>
@@ -254,6 +262,7 @@ export function SampleMaking({
           blocked={!!blocker && i === 0}
           costing={costing}
           onOpen={setOpen}
+          onDone={async () => say(stepDoneMessage(await stepDone(stage.id)))}
         />
       ))}
       {openWindow}
@@ -288,6 +297,7 @@ function StepCard({
   blocked,
   costing,
   onOpen,
+  onDone,
 }: {
   round: SampleRound
   stage: SampleStage
@@ -300,12 +310,16 @@ function StepCard({
   blocked: boolean
   costing: boolean
   onOpen: (o: Open) => void
+  /** Step done here: throws the server's sentence when refused. */
+  onDone: () => Promise<void>
 }) {
+  const [more, setMore] = useState(false)
+  const [finishing, setFinishing] = useState(false)
+  const [doneError, setDoneError] = useState('')
   const step = steps[index]
   const f = stepFacts(stage, lookups)
   const next = round.stages[index + 1]
   const status = stepStatus(step, !!next)
-  const todos = stepTodos(round, steps, index)
   const t = step.total
   const incoming = round.transfers.filter((x) => x.toStageId === stage.id && !x.undoneAt && !x.receivedOn)
   const jobs = round.jobWorks.filter((j) => j.stageId === stage.id)
@@ -328,6 +342,42 @@ function StepCard({
   // material (STEP_WORK, JOB_SEND); pieces already made go on regardless.
   const canRecord = making && !step.wholeStep
   const canWork = canRecord && !blocked
+  // One click on our own floor: what waits here taken in, worked and handed on.
+  const now = stepDoneNow(round, steps, index)
+  const showDone = !!now && (index === 0 ? canWork : canRecord)
+  const finish = async () => {
+    setFinishing(true)
+    setDoneError('')
+    try {
+      await onDone()
+    } catch (e) {
+      setDoneError(e instanceof Error ? e.message : apiErrorMessage(e))
+    } finally {
+      setFinishing(false)
+    }
+  }
+  // Part of a step, rejects or a shortfall: the step's own windows, behind More
+  // while Step done covers the step.
+  const detail = [
+    canWork && !step.outside && t.here > 0 && (
+      <button key="work" type="button" className="btn-secondary" onClick={() => onOpen({ kind: 'WORK', stageId: stage.id })}>
+        Record part or rejects
+      </button>
+    ),
+    ...(making
+      ? incoming.map((x) => (
+          <button key={x.id} type="button" className="btn-secondary" onClick={() => onOpen({ kind: 'RECEIVE', transferId: x.id })}>
+            Count in {pieces(x.cells.reduce((s, c) => s + c.qty, 0))} from {round.stages.find((s) => s.id === x.fromStageId)?.name}
+          </button>
+        ))
+      : []),
+    canRecord && t.ready > 0 && next && next.execution !== 'OUTSOURCED' && (
+      <button key="send" type="button" className="btn-secondary" onClick={() => onOpen({ kind: 'SEND', fromStageId: stage.id })}>
+        Hand on to {next.name}
+      </button>
+    ),
+  ].filter(Boolean)
+  const doneBy = lookups.contractors.find((c) => c.id === stage.contractorId)?.name ?? ''
   return (
     <div className="glass-card space-y-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -392,37 +442,18 @@ function StepCard({
         </p>
       )}
 
-      <div className="flex flex-wrap gap-2">
-        {canWork && !step.outside && t.here > 0 && (
-          <button type="button" className="btn-primary" onClick={() => onOpen({ kind: 'WORK', stageId: stage.id })}>
-            Record work
-          </button>
-        )}
-        {making &&
-          incoming.map((x) => (
-            <button
-              key={x.id}
-              type="button"
-              className="btn-primary"
-              onClick={() => onOpen({ kind: 'RECEIVE', transferId: x.id })}
-            >
-              Count in {pieces(x.cells.reduce((s, c) => s + c.qty, 0))} from{' '}
-              {round.stages.find((s) => s.id === x.fromStageId)?.name}
+      <div className="flex flex-wrap items-center gap-2">
+        {showDone && (
+          <>
+            <button type="button" className="btn-primary" disabled={finishing} onClick={() => void finish()}>
+              {finishing ? 'Saving…' : 'Step done'}
             </button>
-          ))}
-        {canRecord && t.ready > 0 && next && (
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() =>
-              onOpen(
-                next.execution === 'OUTSOURCED'
-                  ? { kind: 'JOB_SEND', stageId: next.id }
-                  : { kind: 'SEND', fromStageId: stage.id }
-              )
-            }
-          >
-            {next.execution === 'OUTSOURCED' ? `Send out for ${next.name}` : `Hand on to ${next.name}`}
+            <span className="text-muted-foreground text-sm">{stepDoneText(now!, doneBy)}</span>
+          </>
+        )}
+        {canRecord && t.ready > 0 && next?.execution === 'OUTSOURCED' && (
+          <button type="button" className="btn-primary" onClick={() => onOpen({ kind: 'JOB_SEND', stageId: next.id })}>
+            Send out for {next.name}
           </button>
         )}
         {(index === 0 ? canWork : canRecord) && step.outside && t.toSend > 0 && (
@@ -448,7 +479,14 @@ function StepCard({
             {Number(stage.labourAmount) > 0 ? 'Change labour' : 'Enter labour'}
           </button>
         )}
+        {showDone && detail.length > 0 && (
+          <button type="button" className="btn-ghost text-xs" aria-expanded={more} onClick={() => setMore((m) => !m)}>
+            {more ? 'Less' : 'More'}
+          </button>
+        )}
       </div>
+      {doneError && <p className="text-destructive text-sm">{doneError}</p>}
+      {detail.length > 0 && (!showDone || more) && <div className="flex flex-wrap gap-2">{detail}</div>}
 
       <StepRecords
         round={round}
@@ -962,7 +1000,7 @@ function SendWindow({
 }) {
   const cells = step.cells.filter((c) => c.ready > 0)
   const grid = useGrid(Object.fromEntries(cells.map((c) => [cellKey(c), { qty: String(c.ready) }])))
-  const [by, setBy] = useState('')
+  const [by, setBy] = useState(me)
   const [on, setOn] = useState(today())
   const [notes, setNotes] = useState('')
   const s = useSave()
@@ -1034,7 +1072,7 @@ function ReceiveWindow({
   save: (d: unknown) => Promise<void>
 }) {
   const grid = useGrid(Object.fromEntries(transfer.cells.map((c) => [cellKey(c), { qty: String(c.qty) }])))
-  const [by, setBy] = useState('')
+  const [by, setBy] = useState(me)
   const [on, setOn] = useState(today())
   const [reason, setReason] = useState('')
   const s = useSave()
@@ -1115,7 +1153,7 @@ function JobSendWindow({
   const [vendorId, setVendorId] = useState(
     lookups.jobWorkers.some((v) => v.id === stage.vendorId) ? (stage.vendorId ?? '') : ''
   )
-  const [by, setBy] = useState('')
+  const [by, setBy] = useState(me)
   const [on, setOn] = useState(today())
   const [due, setDue] = useState('')
   const [vehicle, setVehicle] = useState('')
@@ -1225,7 +1263,7 @@ function JobReturnWindow({
     rejected: 'rejected',
     max: (row) => out.find((c) => cellKey(c) === row)?.out ?? 0,
   })
-  const [by, setBy] = useState('')
+  const [by, setBy] = useState(me)
   const [on, setOn] = useState(today())
   const [theirs, setTheirs] = useState('')
   const [charge, setCharge] = useState('')

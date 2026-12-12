@@ -68,6 +68,7 @@ import {
   usageRows,
   withRequestStyle,
   type MaterialKind,
+  type StepDoneResult,
   type SampleSection,
 } from './samplingFlow'
 import { limitDecimals, materialCost, MATERIAL_COST_LABEL, plural, rateFigure } from './specRules'
@@ -297,6 +298,24 @@ export function SampleWorkspace({
     const parts = new Set(lines.map((l) => l.materialId)).size
     setMessage(`${batch === 'ISSUE' ? 'Issued' : 'Recorded'}: ${plural(parts, 'line')}.`)
     setBatch('')
+  }
+  /** Step done at a step of our own floor: the step card shows a refusal under its button. */
+  const stepDone = async (stageId: string) => {
+    setError('')
+    setMessage('')
+    setWarnings([])
+    try {
+      const res = await api.post<{ data: SampleRequest; done: StepDoneResult }>(
+        `/sampling/${request.id}/step-done`,
+        { version: versionRef.current, roundId: round.id, stageId }
+      )
+      versionRef.current = res.data.version
+      setRequest(res.data)
+      return res.done
+    } catch (e) {
+      const stale = e instanceof ApiError && e.code === 'STALE_SAMPLE'
+      throw new Error(stale ? STALE_TEXT : apiErrorMessage(e))
+    }
   }
   const held = materialHeld
   /** The request as the server has it now: after an order is raised in Purchase, say. */
@@ -1299,6 +1318,7 @@ export function SampleWorkspace({
                   setWarnings([])
                   return post(action, data)
                 }}
+                stepDone={stepDone}
                 say={setMessage}
               />
             )}
