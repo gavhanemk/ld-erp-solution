@@ -1228,7 +1228,7 @@ async function main() {
   })
   stockRows += 1
 
-  // Loss reasons (docs/16 §16.2, the proposed list of 12 Dec 2026): why fabric or
+  // Loss reasons (docs/16 §16.2a, the list decided 12 Dec 2026): why fabric or
   // pieces are lost on our floor or on a roll, and who bears it. Kept across a
   // wipe: rows that name one keep it. An older one off the list is switched off.
   for (const [i, [name, paidBy, appliesTo]] of FLOOR_LOSS_REASONS.entries()) {

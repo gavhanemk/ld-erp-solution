@@ -1,6 +1,6 @@
 /**
- * The floor's and the rolls' loss reasons for the demo (docs/16 §16.2,
- * proposed 12 Dec 2026, for the owner to confirm): why fabric or pieces were
+ * The floor's and the rolls' loss reasons for the demo (docs/16 §16.2a,
+ * decided by the owner 12 Dec 2026): why fabric or pieces were
  * damaged, rejected, short or lost on our floor or on a roll, and who pays.
  * One payer a reason: a fault that can happen at an outside unit or on our
  * floor has one reason for each place. Job Work Out's own reasons are in
