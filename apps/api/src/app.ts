@@ -63,6 +63,16 @@ import { prisma } from '@ld-erp/database'
 
 const app = express()
 
+/*
+ * On Vercel every request arrives through Vercel's proxy, which sets
+ * X-Forwarded-For to the visitor's own address and overwrites anything the
+ * visitor sent, so it cannot be forged. Trusting that one hop makes req.ip the
+ * visitor's address: the rate limits below then count per office or phone, as
+ * they say they do, and the audit log records the real address. Without it,
+ * req.ip is the proxy's address, shared by everybody. Render is left as it was.
+ */
+if (process.env.VERCEL) app.set('trust proxy', 1)
+
 // Security
 app.use(helmet({ contentSecurityPolicy: false }))
 
