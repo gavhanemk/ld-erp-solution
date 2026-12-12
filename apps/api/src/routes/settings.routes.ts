@@ -33,6 +33,7 @@ import {
   withDefaults,
 } from '../schemas/settings.schemas'
 import { getPreferences, invalidatePreferences } from '../lib/preferences'
+import { setContractorLogin, unlockContractorLogin } from '../services/sticker/contractorLogin.service'
 import { AI_MODELS, PROVIDER_LABEL, getAiConfig, maskKey, saveAiConfig } from '../lib/aiConfig'
 import { checkStorageAccess } from '../lib/storage'
 import { getStorageConfig, saveStorageConfig, type StorageConfig } from '../lib/storageConfig'
@@ -141,6 +142,11 @@ const userView = {
   lastLoginAt: true,
   createdAt: true,
   role: { select: { id: true, name: true } },
+  // A contractor's own login (docs/16 §5.2): its sign-in phone, and whether wrong PINs have locked it.
+  contractorId: true,
+  contractor: { select: { id: true, code: true, name: true } },
+  pinPhone: true,
+  pinLockedUntil: true,
 } as const
 
 router.get('/users', requirePermission(ADMIN, 'view'), async (req, res) => {
@@ -245,6 +251,44 @@ router.patch('/users/:id', requirePermission(ADMIN, 'edit'), async (req: AuthReq
   })
 
   res.json({ success: true, data: after })
+})
+
+const contractorLoginSchema = z.object({
+  contractorId: z.string().min(1, 'Pick the contractor'),
+  phone: z.string().trim().min(4, 'Enter the phone they sign in with').max(30),
+  pin: z.string().trim().min(4, 'Enter the PIN').max(8),
+})
+
+/**
+ * POST /users/contractor-login — a contractor's own login, or a new phone or
+ * PIN for one (docs/16 §5.2): signs in by phone and PIN, sees only its own
+ * work. A new PIN unlocks a locked login.
+ */
+router.post('/users/contractor-login', requirePermission(ADMIN, 'create'), async (req: AuthRequest, res) => {
+  const data = contractorLoginSchema.parse(req.body)
+  const done = await prisma.$transaction((tx) => setContractorLogin(tx, data))
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: done.user.id }, select: userView })
+  await writeAuditLog(req, {
+    module: ADMIN,
+    action: done.created ? 'CREATE' : 'UPDATE',
+    entityType: 'User',
+    entityId: user.id,
+    after: { ...user, pinSet: true },
+  })
+  res.status(done.created ? 201 : 200).json({
+    success: true,
+    message: done.created
+      ? `${done.contractor.code} ${done.contractor.name} can now sign in on a phone with ${done.pinPhone} and the PIN.`
+      : `${done.contractor.code} ${done.contractor.name}'s sign-in is now ${done.pinPhone} with the new PIN.`,
+    data: user,
+  })
+})
+
+/** POST /users/:id/unlock-pin — a contractor's login locked by wrong PINs, opened again. */
+router.post('/users/:id/unlock-pin', requirePermission(ADMIN, 'edit'), async (req: AuthRequest, res) => {
+  const user = await prisma.$transaction((tx) => unlockContractorLogin(tx, req.params.id))
+  await writeAuditLog(req, { module: ADMIN, action: 'UPDATE', entityType: 'User', entityId: req.params.id, after: { pinUnlocked: true } })
+  res.json({ success: true, message: `${user.name} can sign in again.` })
 })
 
 router.post('/users/:id/reset-password', requirePermission(ADMIN, 'edit'), async (req: AuthRequest, res) => {

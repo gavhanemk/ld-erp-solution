@@ -23,8 +23,9 @@ export interface Who {
   login: string
   code: string | null
 }
-const whoOf = (u: { name: string; email: string; employeeCode?: string | null } | null | undefined): Who | null =>
-  u ? { name: u.name, login: u.email, code: u.employeeCode ?? null } : null
+const whoOf = (u: { name: string; email: string | null; employeeCode?: string | null } | null | undefined): Who | null =>
+  // A contractor's login has no email (docs/16 §5.2): blank here.
+  u ? { name: u.name, login: u.email ?? '', code: u.employeeCode ?? null } : null
 const WHO = { select: { name: true, email: true, employeeCode: true } } as const
 
 export interface ActivityRow {
@@ -231,8 +232,8 @@ export async function purchaseOrderHistory(db: Db, poId: string) {
 /** Who did what and when — newest first — from the audit log and the documents themselves. */
 async function activityOf(
   db: Db,
-  po: { id: string; poNumber: string; createdAt: Date; createdBy: { name: string; email: string; employeeCode: string | null } | null; lines: Array<{ id: string; shortClosed: boolean; shortCloseReason: string | null; shortClosedAt: Date | null; shortClosedBy: { name: string; email: string; employeeCode: string | null } | null; qty: unknown; receivedQty: unknown; shortCloseNote: { noteNumber: string } | null; shortCloseGrn: { grnNumber: string } | null; item: { name: string; uom: { symbol: string } | null } }> },
-  receipts: Array<{ id: string; grnNumber: string; createdAt: Date; createdBy: { name: string; email: string; employeeCode: string | null } | null; challanNo: string | null; lines: Array<{ receivedQty: unknown; item: { uom: { symbol: string } | null }; billLines: Array<{ bill: { id: string } }> }> }>,
+  po: { id: string; poNumber: string; createdAt: Date; createdBy: { name: string; email: string | null; employeeCode: string | null } | null; lines: Array<{ id: string; shortClosed: boolean; shortCloseReason: string | null; shortClosedAt: Date | null; shortClosedBy: { name: string; email: string | null; employeeCode: string | null } | null; qty: unknown; receivedQty: unknown; shortCloseNote: { noteNumber: string } | null; shortCloseGrn: { grnNumber: string } | null; item: { name: string; uom: { symbol: string } | null } }> },
+  receipts: Array<{ id: string; grnNumber: string; createdAt: Date; createdBy: { name: string; email: string | null; employeeCode: string | null } | null; challanNo: string | null; lines: Array<{ receivedQty: unknown; item: { uom: { symbol: string } | null }; billLines: Array<{ bill: { id: string } }> }> }>,
   lines: Array<{ id: string; item: { name: string; uom: string } }>
 ): Promise<ActivityRow[]> {
   const out: ActivityRow[] = []

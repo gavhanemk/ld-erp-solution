@@ -3,11 +3,13 @@ import jwt from 'jsonwebtoken'
 import { accessFor, grantsAllow, isAdminRole } from '../lib/access'
 import { SCREENS, SUPER_ROLE, moduleOf, screenForPath } from '../lib/accessCatalog'
 import { runAs } from '../lib/requestContext'
+import { contractorMayCall, NOT_FOR_CONTRACTORS } from '../services/sticker/scope'
 
 export interface AuthRequest extends Request {
   user?: {
     id: string
-    email: string
+    /** Empty for a contractor's login, which signs in by phone and PIN (docs/16 §5.2). */
+    email: string | null
     name: string
     roleId: string
     role: string
@@ -15,6 +17,8 @@ export interface AuthRequest extends Request {
     permissions?: string[]
     /** The Super Admin role: every screen and every action, whatever the matrix says. */
     superAdmin?: boolean
+    /** A contractor's own login (docs/16 R35, R36): only that contractor's work. */
+    contractorId?: string | null
   }
 }
 
@@ -64,6 +68,11 @@ export const authMiddleware = async (req: AuthRequest, res: Response, next: Next
       role: access.role,
       permissions: access.grants,
       superAdmin: access.superAdmin,
+      contractorId: access.contractorId,
+    }
+    // A contractor's login reaches only its own work (docs/16 R36): every other address is refused here, before any route.
+    if (access.contractorId && !contractorMayCall(req.method, req.originalUrl)) {
+      return res.status(403).json({ success: false, message: NOT_FOR_CONTRACTORS, code: 'NOT_FOR_CONTRACTORS' })
     }
     // The rest of the request runs as this user, so the stock writer can say who moved stock.
     runAs(req.user.id ?? null, () => next())

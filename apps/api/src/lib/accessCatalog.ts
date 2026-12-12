@@ -280,6 +280,8 @@ export const ACCESS_CATALOG: AccessModule[] = [
         ['/api/production/style-costing'],
         'A style’s BOM costing, its MOs and what they cost. Also needs See costs & margins (Master data).',
       ),
+      // A contractor's own home (docs/16 §8.3): given to the Contractor role.
+      s('production.my-work', 'My Work', ['view', 'create'], ['/my-work'], ['/api/my-work'], "A contractor's own work: what is coming to them, what they hold, what they did today"),
     ],
   },
   {

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { countryCode } from '../lib/phone'
 import { isWashSymbol } from '@ld-erp/shared'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { RETURN_REASONS } from './purchase-return.schemas'
@@ -990,6 +991,15 @@ export const updateCompanySchema = z.object({
     .nullable(),
   /** Sent with a changed sticker link address once the person has seen the warning. Not stored. */
   confirmStickerLinkChange: z.boolean().optional(),
+  // The country a phone typed without its code belongs to (+91), for contractors' sign-in phones (docs/16 §5.2).
+  phoneCountryCode: z
+    .string()
+    .trim()
+    .max(8)
+    .refine((v) => v === '' || countryCode(v) !== null, 'Enter the country code as + and up to 4 numbers, for example +91')
+    .transform((v) => countryCode(v))
+    .optional()
+    .nullable(),
   currentFY: z
     .string()
     .regex(/^\d{4}$/, 'Financial year token looks like 2425')

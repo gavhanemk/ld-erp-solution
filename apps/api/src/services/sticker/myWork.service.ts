@@ -1,0 +1,137 @@
+import type { Prisma, PrismaClient } from '@prisma/client'
+import { getNumericPreference } from '../../lib/preferences'
+import { holderNames } from './custody.service'
+import { PLACE, TERMINAL } from '../wip.service'
+
+/*
+ * A contractor's home on a phone (docs/16 §8.3): what is on its way to them,
+ * what they hold, and what they did today. Rolls come from the hand-overs,
+ * bundles from the floor ledger at the steps the contractor is named on.
+ * Nothing here carries a rate, a value or a cost (R38).
+ */
+
+type Db = Prisma.TransactionClient | PrismaClient
+
+const DAY = 24 * 60 * 60 * 1000
+const daysSince = (d: Date | null | undefined) => (d ? Math.max(0, Math.floor((Date.now() - d.getTime()) / DAY)) : null)
+/** Midnight today in the mill's time (IST), as a moment. */
+function startOfTodayIst() {
+  const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000)
+  ist.setUTCHours(0, 0, 0, 0)
+  return new Date(ist.getTime() - 5.5 * 60 * 60 * 1000)
+}
+
+export async function myWork(db: Db, contractorId: string) {
+  const [contractor, oldAfter] = await Promise.all([
+    db.contractor.findUnique({ where: { id: contractorId }, select: { id: true, code: true, name: true } }),
+    getNumericPreference('stickerDaysHeldOld', 7),
+  ])
+  const pkgSelect = {
+    id: true,
+    code: true,
+    qty: true,
+    lotNo: true,
+    heldSince: true,
+    item: { select: { name: true, uom: { select: { symbol: true } } } },
+    heldForMo: { select: { id: true, moNumber: true } },
+    openHandover: { select: { id: true, sentQty: true, sentAt: true, fromKind: true, fromId: true, toKind: true, toId: true } },
+  } as const
+  const [comingRolls, heldRolls] = await Promise.all([
+    db.stockPackage.findMany({ where: { status: 'ON_FLOOR', openHandover: { toKind: 'CONTRACTOR', toId: contractorId } }, select: pkgSelect, orderBy: { code: 'asc' } }),
+    db.stockPackage.findMany({ where: { status: 'ON_FLOOR', holderKind: 'CONTRACTOR', holderId: contractorId }, select: pkgSelect, orderBy: { code: 'asc' } }),
+  ])
+  const name = await holderNames(db as Prisma.TransactionClient, [
+    ...comingRolls.map((p) => ({ kind: p.openHandover!.fromKind, id: p.openHandover!.fromId })),
+    ...heldRolls.flatMap((p) => (p.openHandover ? [{ kind: p.openHandover.toKind, id: p.openHandover.toId }] : [])),
+  ])
+
+  // Bundles: pieces at, or on their way to, the steps this contractor is named on.
+  const places = (
+    await db.wipEntry.groupBy({
+      by: ['bundleId', 'stepId', 'bucket'],
+      where: { step: { contractorId }, bucket: { notIn: TERMINAL } },
+      _sum: { qty: true },
+      _max: { createdAt: true },
+    })
+  ).filter((r) => (r._sum.qty ?? 0) > 0)
+  const bundleIds = [...new Set(places.map((r) => r.bundleId))]
+  const stepIds = [...new Set(places.map((r) => r.stepId))]
+  const [bundles, steps] = await Promise.all([
+    bundleIds.length
+      ? db.productionBundle.findMany({
+          where: { id: { in: bundleIds } },
+          select: { id: true, code: true, size: { select: { code: true } }, moLine: { select: { color: true, style: { select: { code: true } } } }, mo: { select: { id: true, moNumber: true } } },
+        })
+      : [],
+    stepIds.length ? db.mOStep.findMany({ where: { id: { in: stepIds } }, select: { id: true, name: true } }) : [],
+  ])
+  const bundleOf = new Map(bundles.map((b) => [b.id, b]))
+  const stepOf = new Map(steps.map((s) => [s.id, s.name]))
+  const bundleRow = (r: (typeof places)[number]) => {
+    const b = bundleOf.get(r.bundleId)!
+    const held = daysSince(r._max.createdAt)
+    return {
+      code: b.code,
+      pieces: r._sum.qty ?? 0,
+      size: b.size?.code ?? null,
+      style: b.moLine ? `${b.moLine.style.code} ${b.moLine.color}` : null,
+      order: b.mo,
+      step: stepOf.get(r.stepId) ?? '',
+      where: `${PLACE[r.bucket]} ${stepOf.get(r.stepId) ?? ''}`.trim(),
+      since: r._max.createdAt,
+      days: held,
+      old: held !== null && held > oldAfter,
+    }
+  }
+
+  // Done today: their own floor events (R23).
+  const events = await db.wipEvent.findMany({
+    where: { contractorId, eventDate: { gte: startOfTodayIst() }, reversedAt: null, type: { not: 'REVERSAL' } },
+    select: { id: true, type: true, eventDate: true, scanned: true, step: { select: { name: true } }, mo: { select: { moNumber: true } }, entries: { select: { qty: true } } },
+    orderBy: { eventDate: 'desc' },
+    take: 100,
+  })
+
+  const rollRow = (p: (typeof heldRolls)[number], coming: boolean) => {
+    const held = coming ? null : daysSince(p.heldSince)
+    return {
+      id: p.id,
+      code: p.code,
+      item: p.item.name,
+      qty: Number(coming ? p.openHandover!.sentQty : p.qty),
+      unit: p.item.uom?.symbol ?? '',
+      lot: p.lotNo,
+      order: p.heldForMo,
+      handoverId: coming ? p.openHandover!.id : null,
+      from: coming ? name({ kind: p.openHandover!.fromKind, id: p.openHandover!.fromId }) : null,
+      sentAt: coming ? p.openHandover!.sentAt : null,
+      // Handed on by them and not yet counted in by the next holder: still theirs (R5).
+      onItsWayTo: !coming && p.openHandover ? name({ kind: p.openHandover.toKind, id: p.openHandover.toId }) : null,
+      since: coming ? null : p.heldSince,
+      days: held,
+      old: held !== null && held > oldAfter,
+    }
+  }
+
+  return {
+    contractor,
+    oldAfterDays: oldAfter,
+    coming: {
+      rolls: comingRolls.map((p) => rollRow(p, true)),
+      bundles: places.filter((r) => r.bucket === 'TRANSIT').map(bundleRow),
+    },
+    withMe: {
+      rolls: heldRolls.map((p) => rollRow(p, false)),
+      bundles: places.filter((r) => r.bucket !== 'TRANSIT').map(bundleRow),
+    },
+    doneToday: events.map((e) => ({
+      id: e.id,
+      type: e.type,
+      at: e.eventDate,
+      step: e.step?.name ?? null,
+      order: e.mo.moNumber,
+      pieces: e.entries.filter((x) => x.qty > 0).reduce((s, x) => s + x.qty, 0),
+      scanned: e.scanned,
+    })),
+  }
+}

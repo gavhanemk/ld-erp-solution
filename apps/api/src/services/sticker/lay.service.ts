@@ -298,6 +298,8 @@ export async function saveLay(tx: Db, moId: string, data: LayInput, userId: stri
       allowExcess: data.allowExcess,
       notes: data.notes ?? null,
       clientKey: data.clientKey ?? null,
+      // The lay's own cutter, when picked from the master (R23); else the cutting step's.
+      ...(contractor ? { contractorId: contractor.id } : {}),
     } as Parameters<typeof createCutting>[2],
     userId,
     { mayApprove: opts.mayApprove, issueId: opts.issueId ?? undefined, bundlePlan: check.bundles.length ? check.bundles : undefined },

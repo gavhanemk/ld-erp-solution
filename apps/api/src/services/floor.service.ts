@@ -4,6 +4,7 @@ import { AppError } from '../middleware/errorHandler'
 import { assertNotCancelling } from './orderCancel.service'
 import { nextDocumentNumber } from '../lib/docNumber'
 import { balancesOf, flowsOf, keyOf, lockMo, postEvent, reverseEvent, sizeBalancesOf, type BalanceRow, type Move } from './wip.service'
+import { captureFields, captureOf } from './sticker/floorCapture'
 import { destinationsFrom, isCheck, isLastStep, nextStepAfter, passedBy, type RouteStep } from './route.service'
 import { nextChallanNo } from './challanNo'
 import { bomValueUpTo, challanValueFor, floorOrderFor } from './jobWork/floorOrder.service'
@@ -120,6 +121,8 @@ function byBundle<T extends { bundleId: string }>(lines: T[], add: (a: T, b: T) 
 // ─── Transfer cards ───────────────────────────────────────────
 
 export const dispatchSchema = z.object({
+  // Who did it, scanned or not, the phone's clock (docs/16 R23).
+  ...captureFields,
   fromStepId: z.string().min(1, 'Say which step it leaves'),
   /** The next step of the route; refused when it names any other. Taken as the next one when not said. */
   toStepId: z.string().optional().nullable(),
@@ -304,6 +307,7 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
   const handWork = takes.filter((l) => l.hand > 0)
   if (handWork.length) {
     await postEvent(tx, {
+    ...captureOf(d),
       moId,
       type: 'PROCESS',
       stepId: from.id,
@@ -342,6 +346,7 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
     },
   })
   await postEvent(tx, {
+    ...captureOf(d),
     moId,
     type: 'DISPATCH',
     stepId: to.id,
@@ -426,6 +431,8 @@ async function pieceItemOf(tx: Tx, bundleId: string) {
 }
 
 export const receiveSchema = z.object({
+  // Who did it, scanned or not, the phone's clock (docs/16 R23).
+  ...captureFields,
   lines: z.array(z.object({ lineId: z.string().min(1), qty: pcs })).default([]),
   /** Nothing more is coming: whatever has not been counted in is short. */
   close: z.boolean().default(false),
@@ -514,7 +521,7 @@ export async function receive(tx: Tx, transferId: string, d: z.infer<typeof rece
   }
 
   const when = d.receivedAt ?? new Date()
-  const common = { moId: mo.id, stepId: t.toStepId, transferId: t.id, eventDate: when, personName: d.receivedBy, notes: d.notes, createdById: userId }
+  const common = { moId: mo.id, stepId: t.toStepId, transferId: t.id, eventDate: when, personName: d.receivedBy, notes: d.notes, createdById: userId, ...captureOf(d) }
   let key = d.clientKey ?? null
   const once = () => {
     const k = key
@@ -556,6 +563,8 @@ export async function receive(tx: Tx, transferId: string, d: z.infer<typeof rece
 }
 
 export const settleSchema = z.object({
+  // Who did it, scanned or not, the phone's clock (docs/16 R23).
+  ...captureFields,
   lines: z
     .array(
       z.object({
@@ -596,6 +605,7 @@ export async function settleShort(tx: Tx, transferId: string, d: z.infer<typeof 
   if (!moves.length) throw new AppError('Enter how many pieces are being settled.', 400, 'NOTHING_SETTLED')
   const outcomes = [...new Set(d.lines.filter((l) => l.qty > 0).map((l) => l.outcome))]
   await postEvent(tx, {
+    ...captureOf(d),
     moId: mo.id,
     type: 'SETTLE',
     stepId: t.toStepId,
@@ -662,6 +672,8 @@ export async function cancelTransfer(tx: Tx, transferId: string, reason: string,
 // ─── Work at a step ───────────────────────────────────────────
 
 export const workSchema = z.object({
+  // Who did it, scanned or not, the phone's clock (docs/16 R23).
+  ...captureFields,
   lines: z
     .array(
       z.object({
@@ -711,6 +723,7 @@ export async function recordWork(tx: Tx, moId: string, stepId: string, d: z.infe
     { stepId: step.id, bundleId: l.bundleId, bucket: 'B_GRADE', qty: l.bGrade },
   ])
   const event = await postEvent(tx, {
+    ...captureOf(d),
     moId,
     type: 'PROCESS',
     stepId: step.id,
@@ -738,6 +751,8 @@ function reworkStepFor(mo: OpenMo, step: OpenMo['steps'][number], reworkStepId: 
 }
 
 export const decideSchema = z.object({
+  // Who did it, scanned or not, the phone's clock (docs/16 R23).
+  ...captureFields,
   /** Where the pieces are now. */
   from: z.enum(['DAMAGED', 'REJECTED', 'DONE']),
   /** What is decided for them. */
@@ -778,6 +793,7 @@ export async function decide(tx: Tx, moId: string, stepId: string, d: z.infer<ty
   if (!lines.length) throw new AppError('Enter how many pieces.', 400, 'NOTHING_DECIDED')
   const reworkStep = d.to === 'REWORK' ? reworkStepFor(mo, step, d.reworkStepId, true) : null
   const event = await postEvent(tx, {
+    ...captureOf(d),
     moId,
     type: 'DECIDE',
     stepId: step.id,
@@ -797,6 +813,8 @@ export async function decide(tx: Tx, moId: string, stepId: string, d: z.infer<ty
 }
 
 export const reworkDoneSchema = z.object({
+  // Who did it, scanned or not, the phone's clock (docs/16 R23).
+  ...captureFields,
   lines: z.array(z.object({ bundleId: z.string().min(1), qty: pcs, reworkStepId: z.string().optional().nullable() })).min(1),
   personName: person,
   eventDate: z.coerce.date().optional(),
@@ -822,6 +840,7 @@ export async function reworkDone(tx: Tx, moId: string, stepId: string, d: z.infe
     ])
   if (!moves.length) throw new AppError('Enter how many pieces were put right.', 400, 'NOTHING_RECORDED')
   const event = await postEvent(tx, {
+    ...captureOf(d),
     moId,
     type: 'REWORK_DONE',
     stepId: step.id,
@@ -1247,6 +1266,8 @@ export async function receiveWithSizes(tx: Tx, transferId: string, d: z.infer<ty
 }
 
 export const sizeChangeSchema = z.object({
+  // Who did it, scanned or not, the phone's clock (docs/16 R23).
+  ...captureFields,
   stepId: z.string().min(1, 'Say which step'),
   /** Each bundle, the size its pieces are made as, and how many. */
   lines: z
@@ -1406,6 +1427,7 @@ export async function changeSizes(tx: Tx, moId: string, d: z.infer<typeof sizeCh
     )
   }
   const event = await postEvent(tx, {
+    ...captureOf(d),
     moId,
     type: 'SIZE_CHANGE',
     stepId: step.id,

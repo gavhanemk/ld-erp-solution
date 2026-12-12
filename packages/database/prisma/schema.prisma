@@ -748,7 +748,8 @@ model User {
   openingChangesDecided OpeningStockChange[] @relation("OpeningChangeDecidedBy")
   employeeCode String?    @unique
   name         String
-  email        String     @unique
+  /// Optional (docs/16 §5.2): a contractor's login needs no email. Office users still sign in by it.
+  email        String?    @unique
   phone        String?
   passwordHash String
   avatarUrl    String?
@@ -758,6 +759,16 @@ model User {
   lastLoginAt  DateTime?
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
+  /// A contractor's own login: the user sees and acts on that contractor's work only (docs/16 R35, R36).
+  contractorId   String?     @unique
+  contractor     Contractor? @relation("ContractorLogin", fields: [contractorId], references: [id], onDelete: Restrict)
+  /// The sign-in phone in E.164 (+919876543210), set with the PIN; `phone` stays as typed.
+  pinPhone       String?     @unique
+  /// Phone + PIN sign-in, hashed like a password.
+  pinHash        String?
+  /// Wrong PINs in a row, and until when the login is locked after too many.
+  pinFailedCount Int         @default(0)
+  pinLockedUntil DateTime?
 
   auditLogs            AuditLog[]
   notifications        Notification[]
@@ -997,6 +1008,9 @@ model Company {
   /// `<this>/s/<code>`. Empty: they carry the bare code, as before. Never filled
   /// from the address the app is served from — a sticker lasts for years.
   stickerLinkAddress String?
+  /// The country code for a phone typed without one (+91), for contractors' sign-in
+  /// phones (docs/16 §5.2). No default in code: setting a PIN waits for it.
+  phoneCountryCode   String?
   /// Printed above the signature line.
   signatureUrl   String?
   /// The account a customer is asked to pay into, printed on the invoice.
@@ -5692,6 +5706,9 @@ model ProductionBundle {
   /// "Bundles keep to one roll" is on. Empty on a lay whose rolls were not recorded.
   plyFrom        Int?
   plyTo          Int?
+  /// How often its sticker has been printed. A lost one is printed again under the same code (R19).
+  printCount     Int                @default(0)
+  lastPrintedAt  DateTime?
   createdAt      DateTime           @default(now())
 
   wipEntries     WipEntry[]
@@ -5762,9 +5779,18 @@ model WipEvent {
   jobWorkProposals JobWorkProposal[] @relation("JobWorkProposalFloorReturn")
   sizeChanges    SizeChange[]
 
+  /// Who did the work: the signed-in contractor, or the one picked; by default the step's contractor (docs/16 R23).
+  contractorId   String?
+  contractor     Contractor?           @relation("WipEventContractor", fields: [contractorId], references: [id], onDelete: Restrict)
+  /// The bundle was scanned, not picked or typed.
+  scanned        Boolean               @default(false)
+  /// The phone's clock when it was recorded; createdAt is the server's.
+  capturedAt     DateTime?
+
   @@index([moId, createdAt])
   @@index([stepId])
   @@index([jobWorkOrderId])
+  @@index([contractorId, eventDate])
   @@map("wip_events")
 }
 
@@ -7021,6 +7047,8 @@ model Contractor {
   ledger       Ledger?
   sampleStages SampleStage[]
   handoversFor PackageHandover[] @relation("HandoversReceivedFor")
+  login        User?             @relation("ContractorLogin")
+  wipEvents    WipEvent[]        @relation("WipEventContractor")
 
   @@index([operationIds], type: Gin)
   @@map("contractors")

@@ -168,6 +168,15 @@ export interface EventInput {
   reversalOfId?: string | null
   clientKey?: string | null
   createdById: string
+  /**
+   * Who did it (docs/16 R23): the signed-in contractor, or the one a supervisor
+   * picked. Left out, the step's own contractor; null, nobody named.
+   */
+  contractorId?: string | null
+  /** The bundle was scanned, not picked or typed. */
+  scanned?: boolean
+  /** The phone's clock when it was recorded; createdAt is the server's. */
+  capturedAt?: Date | null
   moves: Move[]
   /** Said instead of the usual "more than there is" when a move cannot be made. */
   shortMessage?: (detail: string) => string
@@ -305,6 +314,9 @@ export async function postEvent(tx: Db, e: EventInput) {
     }
   }
 
+  // Who did it: as said, else the step's own contractor (R23).
+  const contractorId =
+    e.contractorId !== undefined ? e.contractorId : e.stepId ? ((await tx.mOStep.findUnique({ where: { id: e.stepId }, select: { contractorId: true } }))?.contractorId ?? null) : null
   return tx.wipEvent.create({
     data: {
       moId: e.moId,
@@ -328,6 +340,9 @@ export async function postEvent(tx: Db, e: EventInput) {
       reversalOfId: e.reversalOfId ?? null,
       clientKey: e.clientKey ?? null,
       createdById: e.createdById,
+      contractorId,
+      scanned: e.scanned ?? false,
+      capturedAt: e.capturedAt ?? null,
       entries: {
         create: parts.map(({ m, sizeId, qty }) => {
           const b = bundleById.get(m.bundleId)!
