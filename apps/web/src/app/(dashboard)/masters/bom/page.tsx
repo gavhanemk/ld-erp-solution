@@ -226,7 +226,8 @@ export default function BomPage() {
   }
 
   const empty = !error && boms && boms.length === 0
-  const canCost = can('masters', 'approve')
+  // Cost per piece and selling price: for those with "See costs & margins" (Role access).
+  const canCost = can('masters.costing', 'view')
   const COLS = canCost ? 9 : 7
   /** The picks as chips under the dropdowns, each with its own ×. */
   const chips = FACETS.flatMap((f) =>

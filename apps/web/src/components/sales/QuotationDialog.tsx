@@ -854,7 +854,7 @@ export function QuotationDialog({
     }
   }
 
-  const canPrice = can('masters', 'approve')
+  const canPrice = can('masters', 'approve') && can('masters.costing', 'view')
 
   if (!open || !mounted) return null
   const cell = 'form-input h-8 px-2 text-xs'

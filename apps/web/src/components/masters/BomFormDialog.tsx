@@ -414,7 +414,8 @@ const STEPS: Array<{ id: Step; label: string; hint: string }> = [
  * with each buyer.
  */
 export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }: Props) {
-  const canCost = can('masters', 'approve')
+  // Costing and pricing: for those who may approve BOMs and see costs & margins (Role access).
+  const canCost = can('masters', 'approve') && can('masters.costing', 'view')
 
   const [styles, setStyles] = useState<StyleOption[]>([])
   const [items, setItems] = useState<ItemOption[]>([])

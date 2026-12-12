@@ -1,7 +1,7 @@
 import type { ChargeResolveOptions } from '../services/chargeConfiguration'
 import { nextBrandDocumentNumber, peekBrandDocumentNumber, rebrandedNumber } from '../lib/brandNumber'
 import { userCan } from '../middleware/auth'
-import { mayOverrideSaleChargeGst } from '../middleware/auth'
+import { mayOverrideSaleChargeGst, maySeeCosts } from '../middleware/auth'
 import { overridesMade } from '../services/salesCharges'
 import { Router } from 'express'
 import type { Prisma } from '@prisma/client'
@@ -247,6 +247,12 @@ const quoteInclude = {
   orders: { select: { id: true, soNumber: true, status: true } },
 } satisfies Prisma.SalesQuotationInclude
 
+/** A quotation as sent to someone without "See costs & margins": its lines' BOM cost left out. */
+function costsFor<T extends { lines?: Array<Record<string, unknown>> }>(req: AuthRequest, quote: T): T {
+  if (maySeeCosts(req.user) || !quote.lines) return quote
+  return { ...quote, lines: quote.lines.map(({ bomCost: _cost, ...l }) => l) }
+}
+
 const startOfToday = () => {
   const d = new Date()
   d.setHours(0, 0, 0, 0)
@@ -254,10 +260,12 @@ const startOfToday = () => {
 }
 
 /** GET /api/sales/quotations/bom-price?itemId=&styleCode=&color= — the guide shown beside the rate. */
-router.get('/bom-price', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/bom-price', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const itemId = text(req.query.itemId)
   if (!itemId) throw new AppError('Say which item', 400, 'NO_ITEM')
-  res.json({ success: true, data: await bomPrice(prisma, itemId, text(req.query.styleCode), text(req.query.color)) })
+  const found = await bomPrice(prisma, itemId, text(req.query.styleCode), text(req.query.color))
+  // The price is the rate; what it is made of is for those who may see costs.
+  res.json({ success: true, data: found && !maySeeCosts(req.user) ? { ...found, cost: null, marginPercent: null } : found })
 })
 
 /**
@@ -269,7 +277,8 @@ router.get('/bom-price', requirePermission(MODULE, 'view'), async (req, res) => 
  * it, so picking a style and colour fills in the rate, the item to bill and
  * the sizes to quote.
  */
-router.get('/styles', requirePermission(MODULE, 'view'), async (_req, res) => {
+router.get('/styles', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const seeCosts = maySeeCosts(req.user)
   const styles = await prisma.style.findMany({
     // A style still in sampling cannot be quoted (prepareOrder refuses it), so it is not offered.
     where: { isActive: true, stage: 'PRODUCTION' },
@@ -310,7 +319,7 @@ router.get('/styles', requirePermission(MODULE, 'view'), async (_req, res) => {
         colors: bomColoursOf(b),
         version: b.version,
         // A draft's figures are not agreed yet: never sent for a sale to use.
-        cost: b.status === 'APPROVED' && b.costPerPiece != null ? Number(b.costPerPiece) : null,
+        cost: seeCosts && b.status === 'APPROVED' && b.costPerPiece != null ? Number(b.costPerPiece) : null,
         price: b.status === 'APPROVED' && b.sellingPrice != null ? Number(b.sellingPrice) : null,
       })),
     })),
@@ -341,7 +350,8 @@ router.get('/summary', requirePermission(MODULE, 'view'), async (_req, res) => {
 })
 
 /** GET /api/sales/quotations — filters: q, status (or EXPIRED), customerId, from, to, page, limit. */
-router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const seeCosts = maySeeCosts(req.user)
   const page = Math.max(1, Number(req.query.page) || 1)
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 25))
   const and: Prisma.SalesQuotationWhereInput[] = []
@@ -397,8 +407,8 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
       return {
         ...r,
         pieces: lines.reduce((s, l) => s + Number(l.qty), 0),
-        /** Margin over BOM cost on the lines that have one, before the bill discount. */
-        marginPercent: value > 0 && costed.length ? Math.round(((value - cost) / value) * 1000) / 10 : null,
+        /** Margin over BOM cost on the lines that have one, before the bill discount; for those who may see costs. */
+        marginPercent: seeCosts && value > 0 && costed.length ? Math.round(((value - cost) / value) * 1000) / 10 : null,
       }
     }),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) },
@@ -421,7 +431,7 @@ router.get('/next-number', requirePermission(MODULE, 'view'), async (req, res) =
 router.get('/:id', requirePermission(MODULE, 'view'), async (req, res) => {
   const quote = await prisma.salesQuotation.findUnique({ where: { id: req.params.id }, include: quoteInclude })
   if (!quote) throw new AppError('Quotation not found', 404, 'NOT_FOUND')
-  res.json({ success: true, data: quote })
+  res.json({ success: true, data: costsFor(req, quote) })
 })
 
 /** GET /api/sales/quotations/:id/print — the quotation sent to the buyer. */
@@ -470,7 +480,7 @@ router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, r
   const quote = await prisma.$transaction((tx) => createQuote(tx, data, req.user!.id, mayOverrideSaleChargeGst(req.user)), { timeout: 30_000 })
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'SalesQuotation', entityId: quote.id, after: quote })
   await auditChargeOverrides(req, { id: quote.id, number: quote.quoteNumber }, quote.charges)
-  res.status(201).json({ success: true, message: `${quote.quoteNumber} ${quote.status === 'SENT' ? 'saved and marked sent' : 'saved as a draft'}`, data: quote })
+  res.status(201).json({ success: true, message: `${quote.quoteNumber} ${quote.status === 'SENT' ? 'saved and marked sent' : 'saved as a draft'}`, data: costsFor(req, quote) })
 })
 
 /** PATCH — a draft or sent quotation changed, until it is won or lost. */
@@ -510,7 +520,7 @@ router.patch('/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest,
   )
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'SalesQuotation', entityId: after.id, before, after })
   await auditChargeOverrides(req, { id: after.id, number: after.quoteNumber }, after.charges, before.charges)
-  res.json({ success: true, message: `${after.quoteNumber} saved`, data: after })
+  res.json({ success: true, message: `${after.quoteNumber} saved`, data: costsFor(req, after) })
 })
 
 // POST /:id/sent — handed to the buyer.
@@ -520,7 +530,7 @@ router.post('/:id/sent', requirePermission(MODULE, 'edit'), async (req: AuthRequ
   if (before.status !== 'DRAFT') throw new AppError(`${before.quoteNumber} is already ${before.status.toLowerCase()}`, 409, 'NOT_DRAFT')
   const after = await prisma.salesQuotation.update({ where: { id: before.id }, data: { status: 'SENT', sentAt: new Date() }, include: quoteInclude })
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'SalesQuotation', entityId: after.id, before, after })
-  res.json({ success: true, message: `${after.quoteNumber} marked sent`, data: after })
+  res.json({ success: true, message: `${after.quoteNumber} marked sent`, data: costsFor(req, after) })
 })
 
 /** Marks a quotation lost inside the caller's transaction. */
@@ -536,7 +546,7 @@ router.post('/:id/lost', requirePermission(MODULE, 'edit'), async (req: AuthRequ
   const { reason } = z.object({ reason: z.string().trim().min(3, 'Say why, in a few words').max(500) }).parse(req.body ?? {})
   const after = await prisma.$transaction((tx) => loseQuote(tx, req.params.id, reason))
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'SalesQuotation', entityId: after.id, after })
-  res.json({ success: true, message: `${after.quoteNumber} marked lost`, data: after })
+  res.json({ success: true, message: `${after.quoteNumber} marked lost`, data: costsFor(req, after) })
 })
 
 export default router

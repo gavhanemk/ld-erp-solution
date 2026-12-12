@@ -31,7 +31,7 @@ import { bomColourless, bomColoursOf, bomForAnyColour } from '../lib/bomColours'
 import { findHsn, loadHsnIndex, withHsnRates } from '../lib/hsn'
 import { hsnUses } from '../lib/hsnUses'
 import { AppError } from '../middleware/errorHandler'
-import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { isAdmin, maySeeCosts, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { auditExtended, auditSwitched, coloursOf, fgColourValues, itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
 import { assertNoVariantParents, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
@@ -3915,12 +3915,13 @@ async function assertCostDepartmentsExist(rows: IncomingCostLine[] | undefined) 
 }
 
 /**
- * Costing and pricing are for the people who may approve masters. Everyone
- * else still sees the materials and what they cost, but not labour, overhead,
- * margin or price — left out of the answer, not merely hidden on the screen.
+ * Costing and pricing are for the people with "See costs & margins" (Role
+ * access, 12 Dec 2026). Everyone else still sees the materials, but not
+ * labour, overhead, cost per piece, margin or price — left out of the answer,
+ * not merely hidden on the screen.
  */
 function forViewer<T extends object>(req: AuthRequest, bom: T): T {
-  if (userCan(req.user, MODULE, 'approve')) return bom
+  if (maySeeCosts(req.user)) return bom
   const {
     labourCost: _labour,
     overheadCost: _overhead,
@@ -3936,11 +3937,11 @@ function forViewer<T extends object>(req: AuthRequest, bom: T): T {
   return rest as T
 }
 
-/** Only an approver may write the costing a non-approver cannot even see. */
+/** Only someone who may approve BOMs, and may see costs, writes the costing. */
 function assertMayCost(req: AuthRequest, costLines: unknown) {
-  if (costLines !== undefined && !userCan(req.user, MODULE, 'approve')) {
+  if (costLines !== undefined && !(userCan(req.user, MODULE, 'approve') && maySeeCosts(req.user))) {
     throw new AppError(
-      'Only someone who can approve masters can enter labour and overhead costs.',
+      'Only someone who can approve BOMs and see costs & margins can enter labour and overhead costs.',
       403,
       'BOM_COSTING_FORBIDDEN',
     )
@@ -4728,6 +4729,10 @@ router.patch(
   requirePermission(MODULE, 'approve'),
   async (req: AuthRequest, res) => {
     const { marginPercent, sellingPrice } = bomPriceSchema.parse(req.body)
+    // Pricing works from the cost, so it is for those who may see it.
+    if (!maySeeCosts(req.user)) {
+      throw new AppError('Pricing a BOM needs "See costs & margins" in Role access.', 403, 'BOM_COSTING_FORBIDDEN')
+    }
 
     const before = await prisma.bOM.findUnique({
       where: { id: req.params.id },

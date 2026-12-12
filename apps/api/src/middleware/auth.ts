@@ -106,6 +106,8 @@ export function userCan(user: AuthRequest['user'], key: string, action: string):
  * Masters edit rights have nothing to do with it.
  */
 export const mayOverrideSaleChargeGst = (user: AuthRequest['user']) => userCan(user, 'sales.charge-gst', 'edit')
+/** Settings → Role access "See costs & margins" (12 Dec 2026): a BOM's cost, labour, overhead and margin. */
+export const maySeeCosts = (user: AuthRequest['user']) => userCan(user, 'masters.costing', 'view')
 
 const ACTION_WORDS: Record<string, string> = {
   view: 'open',
