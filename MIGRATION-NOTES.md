@@ -44,6 +44,27 @@ a supplier, none whose supplier differs from its PO's, and `grn_po_lots` = recei
 
 ---
 
+## 12 Dec 2026 — Job Work Out, Phase 4: settle, charges, bills, value
+
+**Migration:** `20261213120000_job_work_settle_bill`, on branch `feat/jwo-4-settle-bill-value` (on top of the second Phase 3 PR). Applied on demo. **Not on live.** It goes on live before this branch is merged, after Phase 3's six (on live since 12 Dec).
+
+Design: `docs/15-job-work-out.md` §15.
+
+**What it changes.** Adds only; nothing is dropped or rewritten.
+
+- New tables, empty: `job_work_charges` (what we owe a job worker), `job_work_charge_billings` (how much of each a bill billed), `job_work_proposals` (what the job worker pays for, the Settle list), `job_work_bill_requests` (bills above the order's rate, waiting for approval).
+- New enums: `JobWorkChargeSource`, `JobWorkProposalKind`, `JobWorkProposalStatus`, `JobWorkBillRequestStatus`.
+- `PurchaseNoteReason` gains `LOST_AT_JOB_WORKER`, `EXCESS_PROCESS_LOSS`, `REJECTED_WORKMANSHIP`.
+- `job_work_return_lines`: `lostQty` (default 0), `lostReasonId`, `lostPaidBy` — close by hand now writes here, not to wasted.
+
+### What you have to do
+
+- Pull, then `pnpm --filter @ld-erp/database exec prisma generate` with your API stopped.
+- On your own database: `migrate deploy` only.
+- On live, after the migration and before anyone bills a job worker (Settings → Preferences → Job work, Masters): pick the **Job Work Charges head**; set the **GST % on a job work debit note** (ask the CA — until set, no job work debit note is raised); make sure the processes' **SAC** (9988 when blank) is in Masters → HSN/SAC codes with its rate; a **scrap store**; the **loss reasons**.
+
+---
+
 ## 11 Dec 2026 — Sticker tracking, Phase 2: rolls through cutting
 
 **Migrations:**

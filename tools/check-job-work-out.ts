@@ -33,6 +33,7 @@ import { eWayRule } from '../apps/api/src/services/jobWork/eway'
 import { assertStoresOffer, offeredSql, storeOffers } from '../apps/api/src/services/availability.service'
 import { lossAgainstNorm, settleFigures, spreadOverChallans } from '../apps/api/src/services/jobWork/figures'
 import { chargeQty } from '../apps/api/src/services/jobWork/charges.service'
+import { jobWorkBillRates, jobWorkLost } from '../apps/api/src/reports/definitions/job-work-settle'
 import { recordMovement } from '../apps/api/src/services/stock.service'
 import { inventoryValue } from '../apps/api/src/services/accounts/finalAccounts.service'
 import { itc04Received } from '../apps/api/src/reports/definitions/itc04-received'
@@ -576,6 +577,18 @@ async function phaseFour(ctx: { call: Call; approverCall: Call; A: Unit; fabric:
   check("cancelling a job worker's bill makes its charges billable again: all 16", okay(cancelPart) && (await unbilledNow(passedCharge.id))?.unbilled === 16, [cancelPart.status, cancelPart.body?.message])
   const waive = await approverCall('POST', `${ORD}/charges/${passedCharge.id}/waive`, { reason: 'ZZTEST not billed this time' })
   check('waived: what was left unbilled of the passed charge is no longer billable', okay(waive) && !(await unbilledNow(passedCharge.id)), [waive.status, waive.body?.message])
+
+  // S6 to the end: billed above the order's rate, approved by someone else, booked — and the difference shown.
+  const aboveNo = `ZZ-P4A-${Date.now().toString().slice(-7)}`
+  const above = await call('POST', `${ORD}/bills`, billBody([{ chargeId: rejectCharge.id, qty: 4, rate: 5.5, reason: 'ZZTEST extra thread' }], aboveNo))
+  const approved = above.body?.data?.kind === 'REQUEST' ? await approverCall('POST', `${ORD}/bills/requests/${above.body.data.id}/approve`, {}) : null
+  check('S6: above the rate, approved by someone else: booked', !!approved && okay(approved) && /booked as/.test(approved.body?.message ?? ''), [above.status, above.body?.data?.kind, approved?.status, approved?.body?.message])
+  const rates = await prisma.$transaction((tx) => jobWorkBillRates.run({ prisma, tx, params: {}, rowCap: 100_000 }))
+  const aboveRow = rates.rows.find((r: any) => r.theirBill === aboveNo)
+  check('S6: the bill rates report shows it: 4 at ₹5.50 against ₹5.00, ₹2.00 above', !!aboveRow && aboveRow.kind === 'Above' && aboveRow.difference === 2 && aboveRow.billRate === 5.5 && aboveRow.orderRate === 5, aboveRow)
+  const lostRows = await prisma.$transaction((tx) => jobWorkLost.run({ prisma, tx, params: {}, rowCap: 100_000 }))
+  const s1Lost = lostRows.rows.find((r: any) => r.challan === c1.challanNumber)
+  check('R36 / Q8: the 10 lost on the S1 challan are on "Lost at job workers (ITC to review)", with their value and who pays', !!s1Lost && s1Lost.qty === 10 && s1Lost.value > 0 && s1Lost.paidBy === 'Job worker', s1Lost)
 
   // Rate missing (owner, 12 Dec): an order with no rate — charges wait, billing is blocked, then the rate goes into stock.
   const o3 = await order({ operationId: wash.id, inspectionRequired: false, lines: [{ inputItemId: panel, plannedQty: 8 }] })
