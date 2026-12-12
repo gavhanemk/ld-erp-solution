@@ -5545,6 +5545,8 @@ enum ContractorSource {
   PICKED
   /// Nobody was named: the step's planned contractor. Not confirmed by anybody.
   PLANNED
+  /// Entered by the office from a paper card the contractor signed or thumbed (docs/16 §22): confirmed.
+  PAPER
 }
 
 enum WipEventType {
@@ -5566,6 +5568,8 @@ enum WipEventType {
   REVERSAL
   /// A wash lot's pieces relabelled into new bundles, when the washer mixed the bundles (docs/16 §4.0, §4.2).
   REGROUP
+  /// A damaged panel cut again from a same-shade end-bit and put back in its bundle (docs/16 §22, P12).
+  RECUT
 }
 
 /// How a stock transfer travels: straight there, or on the road first.
@@ -5823,12 +5827,16 @@ model WipEvent {
   scanned        Boolean               @default(false)
   /// The phone's clock when it was recorded; createdAt is the server's.
   capturedAt     DateTime?
+  /// Entered from a paper card (docs/16 §22): the entry names the card and its version, the work date and who typed it.
+  cardEntryId    String?
+  cardEntry      CardEntry?            @relation(fields: [cardEntryId], references: [id], onDelete: Restrict)
 
   @@index([moId, createdAt])
   @@index([stepId])
   @@index([jobWorkOrderId])
   @@index([contractorId, eventDate])
   @@index([washLotId])
+  @@index([cardEntryId])
   @@map("wip_events")
 }
 
@@ -5975,6 +5983,8 @@ model ProcessTransfer {
 
   lines          ProcessTransferLine[]
   wipEvents      WipEvent[]
+  /// Its work cards, each print a new version (docs/16 §22).
+  floorCards     FloorCard[]
 
   @@index([moId])
   @@index([toStepId, status])
@@ -7092,6 +7102,7 @@ model Contractor {
   login        User?             @relation("ContractorLogin")
   wipEvents    WipEvent[]        @relation("WipEventContractor")
   washLots     WashLot[]         @relation("WashLotContractor")
+  cardEntries  CardEntry[]       @relation("CardEntryContractor")
 
   @@index([operationIds], type: Gin)
   @@map("contractors")
@@ -8547,6 +8558,91 @@ model WashLot {
   @@index([moId, status])
   @@index([stepId, status])
   @@map("wash_lots")
+}
+
+/// What a printed floor card is for (docs/16 §22).
+enum FloorCardKind {
+  /// The transfer card laid out for filling in by hand.
+  WORK
+  /// Faulty pieces back to the same contractor to put right (P11): refers to the work card, no new pay.
+  ALTERATION
+}
+
+/// Where a paper card's entry stands (docs/16 §22).
+enum CardEntryStatus {
+  /// In the floor ledger.
+  POSTED
+  /// Entered later than the set days: waits for a supervisor's approval before it counts (P7).
+  PENDING
+  /// Taken back while nothing had moved on (P19).
+  UNDONE
+}
+
+/// One print of a floor card (docs/16 §22). Every print is a new version and only the newest is
+/// entered, so a lost card that turns up later is refused (P8).
+model FloorCard {
+  id          String          @id @default(cuid())
+  transferId  String
+  transfer    ProcessTransfer @relation(fields: [transferId], references: [id], onDelete: Restrict)
+  kind        FloorCardKind   @default(WORK)
+  /// 1 for the first print; a reprint reads "Duplicate n".
+  version     Int
+  /// The bundles printed on it with the pieces each had out: [{ bundleId, qty }]. A reprint shows only what is still out (P2).
+  rows        Json
+  /// Why it was printed again.
+  reason      String?
+  /// Who printed it: a user's id.
+  printedById String
+  createdAt   DateTime        @default(now())
+
+  entries     CardEntry[]
+
+  @@unique([transferId, kind, version])
+  @@map("floor_cards")
+}
+
+/// A paper card entered by the office (docs/16 §22): the work date written on it, who typed it, the
+/// contractor's own figures beside the office count, and the floor events it made.
+model CardEntry {
+  id                     String          @id @default(cuid())
+  cardId                 String
+  card                   FloorCard       @relation(fields: [cardId], references: [id], onDelete: Restrict)
+  moId                   String
+  stepId                 String
+  /// The date written on the card; the day it was typed is createdAt.
+  workDate               DateTime
+  contractorId           String?
+  contractor             Contractor?     @relation("CardEntryContractor", fields: [contractorId], references: [id], onDelete: Restrict)
+  /// Why the contractor printed on the card was changed (P9).
+  contractorChangeReason String?
+  /// Signed or thumbed by the contractor: confirmed in reports.
+  signed                 Boolean         @default(false)
+  /// Entered as totals per size and shared over the bundles (P3, P4): traced to the card, not the bundle.
+  bySize                 Boolean         @default(false)
+  /// What was entered, row by row, with the contractor's own figures and pieces held as excess (P5, P6);
+  /// a pending entry keeps here all it needs to be posted on approval.
+  figures                Json
+  notes                  String?
+  /// A photo of the filled card, in file storage.
+  photoPath              String?
+  status                 CardEntryStatus @default(POSTED)
+  /// Who typed it: a user's id.
+  enteredById            String
+  /// A late entry waits for a supervisor (P7): who approved it, and when.
+  approvedById           String?
+  approvedAt             DateTime?
+  undoneAt               DateTime?
+  undoneById             String?
+  undoReason             String?
+  clientKey              String?         @unique
+  createdAt              DateTime        @default(now())
+
+  events                 WipEvent[]
+
+  @@index([cardId])
+  @@index([stepId, status])
+  @@index([contractorId, workDate])
+  @@map("card_entries")
 }
 
 /// One physical package of stock — a roll, a box, a carton — with the QR
