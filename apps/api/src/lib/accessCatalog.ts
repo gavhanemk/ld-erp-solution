@@ -272,6 +272,14 @@ export const ACCESS_CATALOG: AccessModule[] = [
         'Job cards, process transfers, cutting and the stages',
       ),
       s('production.job-work', 'Job Work Orders', DOC, [], ['/api/production/job-work-orders', '/api/production/job-work-returns']),
+      s(
+        'production.style-costing',
+        'Style Costing',
+        READ,
+        ['/production/style-costing'],
+        ['/api/production/style-costing'],
+        'A style’s BOM costing, its MOs and what they cost. Also needs See costs & margins (Master data).',
+      ),
     ],
   },
   {

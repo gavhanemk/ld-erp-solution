@@ -46,6 +46,7 @@ import searchRoutes from './routes/search.routes'
 import stockCountRoutes from './routes/stockCount.routes'
 import finishedGoodsRoutes from './routes/finishedGoods.routes'
 import productionRoutes from './routes/production.routes'
+import styleCostingRoutes from './routes/styleCosting.routes'
 import accountsRoutes from './routes/accounts.routes'
 import allocationRoutes from './routes/allocation.routes'
 import hrRoutes from './routes/hr.routes'
@@ -346,6 +347,8 @@ app.use('/api/stock-counts', authMiddleware, stockCountRoutes)
 // Packed garments into the finished-goods store, by size. A store document,
 // under Inventory's permissions, kept out of inventory.routes.ts.
 app.use('/api/finished-goods', authMiddleware, finishedGoodsRoutes)
+// A style's costing across its BOMs and MOs: Production → Style Costing (12 Dec 2026).
+app.use('/api/production/style-costing', authMiddleware, styleCostingRoutes)
 app.use('/api/production', authMiddleware, productionRoutes)
 app.use('/api/accounts/allocation', authMiddleware, allocationRoutes)
 app.use('/api/accounts', authMiddleware, accountsRoutes)
