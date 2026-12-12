@@ -69,7 +69,7 @@ export function BomDetail({ bom }: { bom: Bom }) {
             icon: PencilLine,
             iconClass: 'text-primary',
             title: 'Draft — not in use yet',
-            body: `Check the components and the costing, then approve it. Approving makes it the BOM for ${who} and retires any BOM approved for it before.`,
+            body: `Check the components and the costing, then approve it. Approving makes it the BOM for ${who}; a BOM approved for the same colour before stops being used for it.`,
           }
 
   const sizeTotals = useMemo(() => {

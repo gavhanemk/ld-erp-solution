@@ -27,7 +27,7 @@ import * as brokerImport from '../services/brokerImport.service'
 import * as workstationImport from '../services/workstationImport.service'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { writeAuditLog } from '../lib/audit'
-import { bomColoursOf, bomForAnyColour } from '../lib/bomColours'
+import { bomColourless, bomColoursOf, bomForAnyColour } from '../lib/bomColours'
 import { findHsn, loadHsnIndex, withHsnRates } from '../lib/hsn'
 import { hsnUses } from '../lib/hsnUses'
 import { AppError } from '../middleware/errorHandler'
@@ -1338,13 +1338,14 @@ router.patch('/styles/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
     const removed = style.colors.filter((c) => !kept.has(c.trim().toLowerCase()))
     if (removed.length > 0) {
       const boms = await prisma.bOM.findMany({
-        where: { ...live, color: { in: removed } },
-        select: { color: true, version: true },
+        where: { ...live, ...bomForAnyColour(removed) },
+        select: { color: true, colors: true, version: true },
       })
       if (boms.length > 0) {
-        const named = [...new Set(boms.map((b) => b.color))].join(', ')
+        const gone = new Set(removed.map((c) => c.trim().toLowerCase()))
+        const named = [...new Set(boms.flatMap((b) => bomColoursOf(b)).filter((c) => gone.has(c.trim().toLowerCase())))].join(', ')
         throw new AppError(
-          `${style.code} has a BOM for ${named}. Retire that BOM before taking the colour off the style.`,
+          `${style.code} has a BOM for ${named}. Make that BOM obsolete before taking the colour off the style.`,
           409,
           'STYLE_COLOUR_IN_USE',
         )
@@ -4616,24 +4617,73 @@ router.patch(
       )
     }
 
+    // One approved BOM per style and colour (12 Dec 2026, the owner). This BOM
+    // takes its colours from every other approved BOM of the style: one left
+    // with no colour is obsolete; one with colours left stays approved for
+    // those, split ("v1.0 stays approved for Navy and Sky Blue"). BOMs made
+    // before colour was recorded form their own group, as before.
+    const mine = bomColoursOf(before)
+    const ck = (c: string) => c.trim().toLowerCase()
+    const mineKeys = new Set(mine.map(ck))
+    const madeObsolete: Array<{ id: string; version: string; colours: string[] }> = []
+    const split: Array<{ id: string; version: string; was: string[]; left: string[] }> = []
     const after = await prisma.$transaction(async (tx) => {
-      await tx.bOM.updateMany({
-        where: {
-          styleId: before.styleId,
-          // null matches null, so BOMs made before colour was recorded form
-          // their own group and are not swept up by approving a coloured one.
-          color: before.color,
-          status: 'APPROVED',
-          id: { not: before.id },
-        },
-        data: { status: 'OBSOLETE' },
+      const others = await tx.bOM.findMany({
+        where: { styleId: before.styleId, status: 'APPROVED', id: { not: before.id } },
+        select: { id: true, color: true, colors: true, version: true },
       })
+      for (const o of others) {
+        const theirs = bomColoursOf(o)
+        if (mine.length === 0) {
+          if (bomColourless(o)) {
+            await tx.bOM.update({ where: { id: o.id }, data: { status: 'OBSOLETE' } })
+            madeObsolete.push({ id: o.id, version: o.version, colours: [] })
+          }
+          continue
+        }
+        if (!theirs.some((c) => mineKeys.has(ck(c)))) continue
+        const left = theirs.filter((c) => !mineKeys.has(ck(c)))
+        if (left.length === 0) {
+          await tx.bOM.update({ where: { id: o.id }, data: { status: 'OBSOLETE' } })
+          madeObsolete.push({ id: o.id, version: o.version, colours: theirs })
+          continue
+        }
+        // Its first colour is what its name and number go by: kept if it stays,
+        // else the first colour left that no other BOM has at this version.
+        let primary = o.color && left.some((c) => ck(c) === ck(o.color!)) ? left.find((c) => ck(c) === ck(o.color!))! : null
+        if (!primary) {
+          for (const c of left) {
+            const clash = await tx.bOM.findFirst({ where: { styleId: before.styleId, color: c, version: o.version, id: { not: o.id } }, select: { id: true } })
+            if (!clash) {
+              primary = c
+              break
+            }
+          }
+        }
+        if (!primary) {
+          throw new AppError(
+            `v${o.version} is also approved for ${left.join(', ')}, and another BOM already has version ${o.version} for ${left.length === 1 ? 'that colour' : 'those colours'}. Copy v${o.version} to a new version for ${left.join(', ')} first, then approve this one.`,
+            409,
+            'BOM_SPLIT_CLASH',
+          )
+        }
+        await tx.bOM.update({ where: { id: o.id }, data: { color: primary, colors: [primary, ...left.filter((c) => c !== primary)] } })
+        split.push({ id: o.id, version: o.version, was: theirs, left: [primary, ...left.filter((c) => c !== primary)] })
+      }
       return tx.bOM.update({
         where: { id: before.id },
         data: { status: 'APPROVED', approvedById: req.user!.id, approvedAt: new Date() },
         include: bomInclude,
       })
     })
+
+    // What happened to the others, on their own records too.
+    for (const o of madeObsolete) {
+      await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'BOM', entityId: o.id, before: { status: 'APPROVED' }, after: { status: 'OBSOLETE', replacedBy: after.id } })
+    }
+    for (const o of split) {
+      await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'BOM', entityId: o.id, before: { colors: o.was }, after: { colors: o.left, gaveUpTo: after.id } })
+    }
 
     await writeAuditLog(req, {
       module: MODULE,
@@ -4646,7 +4696,13 @@ router.patch(
 
     res.json({
       success: true,
-      message: `${bomName(after.style.code, after.color)} v${after.version} is now the approved BOM.`,
+      message: [
+        mine.length
+          ? `${after.style.code} v${after.version} is now the approved BOM for ${mine.join(', ')}.`
+          : `${bomName(after.style.code, after.color)} v${after.version} is now the approved BOM.`,
+        ...madeObsolete.map((o) => `v${o.version}${o.colours.length ? ` (${o.colours.join(', ')})` : ''} is obsolete now.`),
+        ...split.map((o) => `v${o.version} stays approved for ${o.left.join(', ')}.`),
+      ].join(' '),
       data: forViewer(req, after),
     })
   },

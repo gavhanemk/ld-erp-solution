@@ -28,8 +28,12 @@ export function BomReviewDialog({
   onEdit?: () => void
 }) {
   const [bom, setBom] = useState<Bom | null>(null)
-  /** The BOM approved for this style and colour now, which approving retires. */
-  const [inUse, setInUse] = useState<Bom | null>(null)
+  /**
+   * The approved BOMs of this style that share a colour with this one: each
+   * gives those colours up. One left with none is obsolete; one with colours
+   * left stays approved for them.
+   */
+  const [affected, setAffected] = useState<Array<{ bom: Bom; shared: string[]; left: string[] }>>([])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const canApprove = can('masters', 'approve')
@@ -41,10 +45,21 @@ export function BomReviewDialog({
       .then(async (r) => {
         if (off) return
         setBom(r.data)
-        const q = new URLSearchParams({ styleId: r.data.styleId, status: 'APPROVED', limit: '20' })
-        if (r.data.color) q.set('color', r.data.color)
+        const q = new URLSearchParams({ styleId: r.data.styleId, status: 'APPROVED', limit: '50' })
         const approved = await api.get<Paginated<Bom>>(`/masters/bom?${q.toString()}`).catch(() => null)
-        if (!off) setInUse(approved?.data.find((b) => b.id !== r.data.id && (b.color ?? null) === (r.data.color ?? null)) ?? null)
+        const coloursOf = (b: Bom) => [...new Set([b.color ?? '', ...(b.colors ?? [])].map((c) => c.trim()).filter(Boolean))]
+        const k = (c: string) => c.toLowerCase()
+        const mine = coloursOf(r.data)
+        const out = (approved?.data ?? [])
+          .filter((b) => b.id !== r.data.id)
+          .map((b) => {
+            const theirs = coloursOf(b)
+            if (mine.length === 0) return theirs.length === 0 ? { bom: b, shared: [], left: [] } : null
+            const shared = theirs.filter((c) => mine.some((m) => k(m) === k(c)))
+            return shared.length ? { bom: b, shared, left: theirs.filter((c) => !shared.includes(c)) } : null
+          })
+          .filter((x): x is { bom: Bom; shared: string[]; left: string[] } => x !== null)
+        if (!off) setAffected(out)
       })
       .catch((err) => !off && setError(err instanceof ApiError ? err.message : 'Could not open the BOM.'))
     return () => {
@@ -84,7 +99,8 @@ export function BomReviewDialog({
     if (bom.labourCost !== undefined && Number(bom.labourCost ?? 0) === 0) warnings.push('No labour entered, so its cost is materials only.')
   }
 
-  const who = bom ? `${bom.style?.code ?? 'this style'}${bom.color ? ` in ${bom.color}` : ''}` : ''
+  const bomColours = bom ? [...new Set([bom.color ?? '', ...(bom.colors ?? [])].map((c) => c.trim()).filter(Boolean))] : []
+  const who = bom ? `${bom.style?.code ?? 'this style'}${bomColours.length ? ` in ${bomColours.join(', ')}` : ''}` : ''
 
   const approve = async () => {
     if (!bom) return
@@ -163,9 +179,15 @@ export function BomReviewDialog({
               )}
               <li className="flex items-start gap-2 text-muted-foreground">
                 <Info size={15} className="mt-0.5 shrink-0 text-primary" />
-                {inUse
-                  ? `Approving it retires v${inUse.version}, the BOM ${who} uses now. Orders and MOs already made keep v${inUse.version}'s rates and materials; new ones use v${bom.version}.`
-                  : `Approving it makes it the BOM for ${who}. New sales orders take its price, and new MOs its materials.`}
+                {affected.length === 0
+                  ? `Approving it makes it the BOM for ${who}. New sales orders take its price, and new MOs its materials.`
+                  : `Approving it replaces ${affected
+                      .map((a) =>
+                        a.left.length === 0
+                          ? `v${a.bom.version}${a.shared.length ? ` (${a.shared.join(', ')})` : ''}, which becomes obsolete`
+                          : `v${a.bom.version} for ${a.shared.join(', ')} (v${a.bom.version} stays approved for ${a.left.join(', ')})`,
+                      )
+                      .join('; ')}. Orders and MOs already made keep the version they were made with; new ones use v${bom.version}.`}
               </li>
             </ul>
           </div>

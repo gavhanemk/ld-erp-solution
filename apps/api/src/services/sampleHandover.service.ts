@@ -188,7 +188,8 @@ export async function actOnHandover(
       const existing = new Map<string, NonNullable<Awaited<ReturnType<typeof approvedBom>>>>()
       for (const b of d.boms.filter((x) => x.bomId)) {
         const bom = await approvedBom(b.bomId!)
-        if (!bom || (bom.color && colourKey(bom.color) !== colourKey(b.colour)))
+        // A BOM for several colours (8 Dec 2026) is one of each colour's.
+        if (!bom || (!bomColourless(bom) && !bomCovers(bom, b.colour)))
           fail(
             `Pick an approved BOM of ${style.code} for ${b.colour} or for every colour, or make one from the sample.`,
             'HANDOVER_BOM'
