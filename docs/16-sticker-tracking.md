@@ -1587,3 +1587,35 @@ Both are fixed on the Phase 5 branch (its fourth commit): the split writes the b
 | `tools/check-floor-reports.ts`, read only: every bundle-stage on the demo has its due date by the rule (181: 177 by the setting, 4 at a unit; no process on the demo names one yet) | 16 / 0 |
 | `e2e/browser/floor-reports.mjs`: Process Master has the box; the Turnaround tab shows Due by | 27 / 0 |
 | `e2e/browser/process-fields.mjs` (Process Master's form) | 33 / 0 |
+
+---
+
+## 20. Phase 7 as built: saves kept on the phone with no signal (12 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-7`, stacked on Phase 6. Optional in the prompt; built at the owner's word ("complete remaining phases"). Local only: not pushed, no pull request, nothing on live. **No migration**, and no change on the server.
+
+### 20.1 What is built
+
+- **A queue in the phone's browser** (`lib/offlineSaves.ts`, IndexedDB). A save that cannot reach the server waits there with its client key, what it was in words, when it was saved and who saved it:
+  - "cannot reach" means no answer (no signal), or 502, 503 or 504 (the server waking);
+  - a refusal is an answer: it is shown as before and never kept.
+- **My Work** (the contractor's phone) sends its three saves through it: a bundle's count-in, a roll's count-in, and Record work. Kept, the card says "Saved on this phone: waiting for the signal" and its button stops, so it is not saved twice.
+- **Sending them** (`KeptSavesPanel`):
+  - how many wait, in words, with **Send now**;
+  - they go by themselves when the signal returns (`online`), when My Work opens, and every half minute while any wait;
+  - one sent clears; one the server refuses moves to **Could not save**, with the server's reason, until the person taps **Read**.
+- **The server is unchanged.** It checks every save again when it arrives (the pieces, the holder, the order, the contractor's scope) and stores it once by its key. A save that did reach the server before the signal dropped comes back as "already saved" and clears. The phone's clock (`capturedAt`) is when it was saved on the phone; the server's (`createdAt`) is when it arrived.
+- **Only the person who saved them** sees and sends their kept saves. Another person signing in on the same phone never sends them as theirs: they wait for the one who made them.
+
+### 20.2 Where it departs from the prompt
+
+- **Only My Work keeps saves.** The office's windows are on a desk on a wire; a save there that fails says so, as before.
+- **"Each saved scan"**: every My Work save is kept, scanned or typed; `scanned` stays what it was when saved.
+- **Without a browser database** (a private window, a locked-down phone) nothing is kept: the save fails as it always did.
+
+### 20.3 Checks
+
+| Check | Result |
+|---|---|
+| `e2e/browser/offline-saves.mjs` (new), bundles from `tools/e2e-bundle-setup.ts` (ZZTEST, demo only), a contractor's phone at 360 px. With no signal: a count-in and Record work are kept, the phone lists 2 waiting, nothing reaches the server, the page fits. Meanwhile the office records 4 done on the bundle. The signal returns: one sent and one refused, said in words. The count-in is saved once, signed in, with the phone's clock from when it was counted. The work, more than is now in hand, is under "Could not save" with the server's reason until read; nothing is left waiting | 13 / 0 |
+| Type check, web | clean |

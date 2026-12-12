@@ -13,6 +13,8 @@ import { Scanner } from '@/components/packages/Scanner'
 import { ReasonPick, useLossReasons, type LossReasons } from '@/components/production/floor/FloorPicks'
 import { ProcessFieldsForm } from '@/components/production/floor/ProcessFieldsForm'
 import { fieldData, fieldProblem, type CaptureField, type FieldValues } from '@/lib/processFields'
+import { KeptSavesPanel } from '@/components/production/floor/KeptSavesPanel'
+import { sendOrKeep } from '@/lib/offlineSaves'
 
 /*
  * My Work (docs/16 §8.3): a contractor's home on a phone. What is on its way
@@ -135,10 +137,11 @@ export default function MyWorkPage() {
     setScannedCode(b.code)
     window.setTimeout(() => document.querySelector(`[data-my-bundle="${b.code}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 0)
   }
-  const saved = (message: string) => {
+  const saved = (message: string, kept = false) => {
     setNotice(message)
     setScannedCode(null)
-    void load()
+    // Kept on the phone: there is no signal to load the list again with (docs/16 Phase 7).
+    if (!kept) void load()
   }
   // Saved by the floor for a contractor (R37): recorded as theirs. Their own login records itself anyway.
   const forContractor = work?.contractor?.id
@@ -191,6 +194,9 @@ export default function MyWorkPage() {
         </p>
       )}
 
+      {/* Saves kept on this phone with no signal: sent when it returns; any refused, listed (docs/16 Phase 7). */}
+      <KeptSavesPanel onSent={(message) => saved(message)} />
+
       {work && (
         <>
           <Section icon={Truck} title="Coming to me" count={work.coming.rolls.length + work.coming.bundles.length}>
@@ -198,10 +204,7 @@ export default function MyWorkPage() {
               <CountInRoll
                 key={r.id}
                 r={r}
-                onDone={(message) => {
-                  setNotice(message)
-                  void load()
-                }}
+                onDone={saved}
                 onError={setError}
               />
             ))}
@@ -327,24 +330,25 @@ function CountInBundle({
   b: Bundle
   scanned: boolean
   contractorId: string | undefined
-  onDone: (message: string) => void
+  onDone: (message: string, kept?: boolean) => void
   onError: (message: string) => void
 }) {
   const [counted, setCounted] = useState(String(b.pieces))
   const [busy, setBusy] = useState(false)
+  const [kept, setKept] = useState(false)
   const [clientKey] = useState(newRequestId)
   const n = Number(counted)
   const save = async () => {
     setBusy(true)
     try {
-      const res = await api.post<{ message: string }>(`/production/transfers/${b.transferId}/receive`, {
-        lines: [{ lineId: b.lineId, qty: n }],
-        clientKey,
-        contractorId,
-        scanned,
-        capturedAt: new Date().toISOString(),
+      const out = await sendOrKeep<{ message: string }>({
+        id: clientKey,
+        url: `/production/transfers/${b.transferId}/receive`,
+        body: { lines: [{ lineId: b.lineId, qty: n }], clientKey, contractorId, scanned, capturedAt: new Date().toISOString() },
+        label: `Count-in of ${b.code}: ${n} pcs`,
       })
-      onDone(res.message)
+      if (out.kept) setKept(true)
+      onDone(out.kept ? `${b.code}: $Saved on this phone: it goes when the signal is back.` : out.res.message, out.kept)
     } catch (err) {
       onError(err instanceof ApiError ? err.message : 'Could not count it in.')
     } finally {
@@ -371,10 +375,11 @@ function CountInBundle({
           <label className="form-label">Counted (pcs)</label>
           <StepInput className="form-input min-h-[44px] text-lg font-semibold" value={counted} onValueChange={setCounted} aria-label={`${b.code} counted`} />
         </div>
-        <button type="button" className="btn-primary min-h-[44px]" disabled={busy || counted === '' || !(n >= 0)} onClick={() => void save()}>
+        <button type="button" className="btn-primary min-h-[44px]" disabled={busy || kept || counted === '' || !(n >= 0)} onClick={() => void save()}>
           {busy ? <Loader2 size={16} className="animate-spin" /> : <PackageCheck size={16} />} Count in
         </button>
       </div>
+      {kept && <p className="warn-text text-xs" data-kept-save>Saved on this phone: waiting for the signal.</p>}
       {counted !== '' && n < b.pieces && <p className="text-muted-foreground text-xs">{b.pieces - n} still to come on {b.transferNumber}.</p>}
       {counted !== '' && n > b.pieces && <p className="warn-text text-xs">{n - b.pieces} more than was sent: taken off the sender&apos;s count, not yours.</p>}
     </div>
@@ -394,7 +399,7 @@ function WorkBundle({
   scanned: boolean
   contractorId: string | undefined
   loss: LossReasons
-  onDone: (message: string) => void
+  onDone: (message: string, kept?: boolean) => void
   onError: (message: string) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -405,6 +410,7 @@ function WorkBundle({
   const [note, setNote] = useState('')
   const [fieldValues, setFieldValues] = useState<FieldValues>({})
   const [busy, setBusy] = useState(false)
+  const [kept, setKept] = useState(false)
   const [clientKey] = useState(newRequestId)
   const d = Number(done) || 0
   const x = Number(bad) || 0
@@ -424,7 +430,7 @@ function WorkBundle({
     if (problem) return
     setBusy(true)
     try {
-      const res = await api.post<{ message: string }>(`/production/orders/${b.order!.id}/steps/${b.stepId}/work`, {
+      const body = {
         lines: [
           {
             bundleId: b.bundleId,
@@ -438,8 +444,15 @@ function WorkBundle({
         contractorId,
         scanned,
         capturedAt: new Date().toISOString(),
+      }
+      const out = await sendOrKeep<{ message: string }>({
+        id: clientKey,
+        url: `/production/orders/${b.order!.id}/steps/${b.stepId}/work`,
+        body,
+        label: `Work on ${b.code}: ${d} ${b.check ? 'passed' : 'done'}${x ? `, ${x} ${badWord}` : ''}`,
       })
-      onDone(res.message)
+      if (out.kept) setKept(true)
+      onDone(out.kept ? `${b.code}: Saved on this phone: it goes when the signal is back.` : out.res.message, out.kept)
     } catch (err) {
       onError(err instanceof ApiError ? err.message : 'Could not record the work.')
     } finally {
@@ -498,14 +511,18 @@ function WorkBundle({
           )}
           {problem && d + x > 0 && <p className="warn-text text-xs">{problem}</p>}
           <div className="flex gap-2">
-            <button type="button" className="btn-primary min-h-[44px] flex-1 justify-center" disabled={busy || !!problem} onClick={() => void save()}>
+            <button type="button" className="btn-primary min-h-[44px] flex-1 justify-center" disabled={busy || kept || !!problem} onClick={() => void save()}>
               {busy ? <Loader2 size={16} className="animate-spin" /> : <Hammer size={16} />} Record {d + x ? `${d + x} pcs` : ''}
             </button>
             <button type="button" className="btn-ghost min-h-[44px]" onClick={() => setOpen(false)} disabled={busy}>
               Cancel
             </button>
           </div>
-          <p className="text-muted-foreground text-[11px]">{b.pieces - d - x > 0 ? `${b.pieces - d - x} stay in hand.` : 'All of it recorded.'}</p>
+          {kept ? (
+            <p className="warn-text text-xs" data-kept-save>Saved on this phone: waiting for the signal.</p>
+          ) : (
+            <p className="text-muted-foreground text-[11px]">{b.pieces - d - x > 0 ? `${b.pieces - d - x} stay in hand.` : 'All of it recorded.'}</p>
+          )}
         </div>
       )}
     </div>
@@ -513,17 +530,24 @@ function WorkBundle({
 }
 
 /** A roll on its way to them: counted in here, as sent or with what they find (R4). */
-function CountInRoll({ r, onDone, onError }: { r: Roll; onDone: (message: string) => void; onError: (message: string) => void }) {
+function CountInRoll({ r, onDone, onError }: { r: Roll; onDone: (message: string, kept?: boolean) => void; onError: (message: string) => void }) {
   const [counted, setCounted] = useState(String(r.qty))
   const [busy, setBusy] = useState(false)
+  const [kept, setKept] = useState(false)
   const [requestId] = useState(newRequestId)
   const n = Number(counted)
   const diff = Math.round((n - r.qty) * 1000) / 1000
   const save = async () => {
     setBusy(true)
     try {
-      const res = await api.post<{ message: string }>(`/packages/handovers/${r.handoverId}/count-in`, { receivedQty: n, scanned: false, requestId })
-      onDone(res.message)
+      const out = await sendOrKeep<{ message: string }>({
+        id: requestId,
+        url: `/packages/handovers/${r.handoverId}/count-in`,
+        body: { receivedQty: n, scanned: false, requestId },
+        label: `Count-in of ${r.code}: ${qty(n)} ${r.unit}`,
+      })
+      if (out.kept) setKept(true)
+      onDone(out.kept ? `${r.code}: Saved on this phone: it goes when the signal is back.` : out.res.message, out.kept)
     } catch (err) {
       onError(err instanceof ApiError ? err.message : 'Could not count it in.')
     } finally {
@@ -545,10 +569,11 @@ function CountInRoll({ r, onDone, onError }: { r: Roll; onDone: (message: string
           <label className="form-label">Counted ({r.unit})</label>
           <StepInput className="form-input min-h-[44px] text-lg font-semibold" value={counted} onValueChange={setCounted} decimals aria-label={`${r.code} counted`} />
         </div>
-        <button type="button" className="btn-primary min-h-[44px]" disabled={busy || counted === '' || !(n >= 0)} onClick={() => void save()}>
+        <button type="button" className="btn-primary min-h-[44px]" disabled={busy || kept || counted === '' || !(n >= 0)} onClick={() => void save()}>
           {busy ? <Loader2 size={16} className="animate-spin" /> : <PackageCheck size={16} />} Count in
         </button>
       </div>
+      {kept && <p className="warn-text text-xs" data-kept-save>Saved on this phone: waiting for the signal.</p>}
       {counted !== '' && diff !== 0 && (
         <p className="warn-text text-xs">
           {qty(Math.abs(diff))} {r.unit} {diff < 0 ? 'short' : 'over'}: it is put against the sender, not you.
