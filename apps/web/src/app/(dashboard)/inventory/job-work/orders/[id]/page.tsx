@@ -10,6 +10,7 @@ import { AmendOrderDialog, CancelOrderDialog } from '@/components/inventory/jobW
 import { CancelInspectionDialog, InspectDialog } from '@/components/inventory/jobWorkOrders/InspectDialog'
 import { ReceiveJobWorkDialog, SendJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
 import { StickersReady } from '@/components/packages/StickersReady'
+import { SettleTab } from '@/components/inventory/jobWorkOrders/SettleTab'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import {
   ORDER_STATUS,
@@ -76,6 +77,9 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
+  const [closing, setClosing] = useState(false)
+  // Bumped when the order changes elsewhere on the page, so the Settle section reads it again.
+  const [settleKey, setSettleKey] = useState(0)
   const [dialog, setDialog] = useState<null | 'edit' | 'amend' | 'cancel' | 'send' | 'receive'>(null)
   // A receipt being inspected, an inspection being cancelled, and stickers for what just came back.
   const [inspecting, setInspecting] = useState<string | null>(null)
@@ -128,6 +132,22 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
 
   const s = order ? ORDER_STATUS[order.status] : null
   const open = order && ['RELEASED', 'IN_PROGRESS'].includes(order.status)
+  const closeOrder = async () => {
+    if (!order) return
+    setClosing(true)
+    setError(null)
+    setMessage(null)
+    try {
+      const res = await api.post<{ message?: string }>(`/inventory/job-work/orders/${order.id}/close`, {})
+      setMessage(res.message ?? `${order.orderNumber} closed.`)
+      await load()
+      setSettleKey((k) => k + 1)
+    } catch (err) {
+      setError(apiErrorMessage(err, 'Could not close it.'))
+    } finally {
+      setClosing(false)
+    }
+  }
   // Loss and unworked are in what went out; one unit across the lines is shown, several are not added.
   const inUnits = [...new Set(order?.lines.map((l) => l.inputItem.uom?.symbol ?? '') ?? [])]
   const inUnit = order?.mode === 'SAME_ITEM' ? null : inUnits.length === 1 ? inUnits[0] : ''
@@ -190,6 +210,12 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                 <PencilLine size={15} /> Amend
               </button>
             </>
+          )}
+          {/* Closed once nothing is out, everything is billed or waived, and every proposal decided (R38). */}
+          {order && ['RELEASED', 'IN_PROGRESS', 'COMPLETED', 'OPEN'].includes(order.status) && can('inventory', 'approve') && (
+            <button className="btn-secondary" onClick={() => void closeOrder()} disabled={closing} title="Closes it once nothing is still out, every charge is billed or waived and every item on Settle is decided">
+              {closing ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Close order
+            </button>
           )}
           {open && maySend && (
             <>
@@ -417,6 +443,14 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
       )}
 
       {order && dialog === 'edit' && <JobWorkOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
+      {/* Settle (Phase 4): what the job worker pays for, charges not billed, and the bill. */}
+      {order && can('purchase', 'view') && order.status !== 'DRAFT' && order.status !== 'CANCELLED' && (
+        <div className="space-y-2">
+          <h2 className="text-base font-semibold text-foreground">Settle and bill</h2>
+          <SettleTab key={settleKey} orderId={order.id} onChanged={() => void load()} />
+        </div>
+      )}
+
       {order && dialog === 'amend' && <AmendOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
       {order && dialog === 'cancel' && <CancelOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
       {order && dialog === 'send' && (

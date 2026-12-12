@@ -55,7 +55,6 @@ import {
   rejectRequisitionSchema,
   rejectAdjustmentSchema,
   floorReturnSchema,
-  jobWorkDebitNoteSchema,
   closeRequisitionSchema,
   reserveRequisitionSchema,
   releaseReservationSchema,
@@ -7242,77 +7241,8 @@ router.post('/requisitions/:id/return', requirePermission(MODULE, 'create'), asy
   res.json({ success: true, message: `${result.returnNumber}: back from the floor on ${result.mrNumber}: ${result.back.join(', ')}.${stickersNote(made.count)}`, data: result, made })
 })
 
-/**
- * A draft debit note charging the job worker for pieces damaged at their unit,
- * from a job-work receipt's damaged quantities. It moves no stock — the
- * damaged pieces were never booked in — and waits in Purchase → Debit notes
- * for its GST to be settled and for posting, like any other.
- */
-export async function jobWorkDebitNote(tx: Prisma.TransactionClient, returnId: string, data: z.infer<typeof jobWorkDebitNoteSchema>, userId: string) {
-  const jwr = await tx.jobWorkReturn.findUnique({
-    where: { id: returnId },
-    include: {
-      lines: { include: { item: { select: { name: true, hsnCode: true } }, challanLine: { select: { unitRate: true, hsnCode: true } } } },
-      challan: { select: { challanNumber: true, process: true, jobWorkerId: true, jobWorker: { select: { name: true } } } },
-      debitNotes: { where: { status: { notIn: ['CANCELLED', 'REJECTED'] } }, select: { noteNumber: true } },
-    },
-  })
-  if (!jwr) throw new AppError('That job-work receipt does not exist', 404, 'NOT_FOUND')
-  if (jwr.debitNotes.length) {
-    throw new AppError(`${jwr.returnNumber} is already charged on ${jwr.debitNotes[0].noteNumber}.`, 409, 'ALREADY_CHARGED')
-  }
-  const damaged = jwr.lines.filter((l) => Number(l.damagedQty) > 0)
-  if (!damaged.length) throw new AppError(`Nothing was damaged on ${jwr.returnNumber}, so there is nothing to charge.`, 400, 'NOTHING_DAMAGED')
-  const lines = damaged.map((l) => ({
-    itemId: l.itemId,
-    description: `Damaged at ${jwr.challan.jobWorker.name} (${jwr.challan.process}), ${jwr.returnNumber} against ${jwr.challan.challanNumber}`,
-    hsnCode: l.challanLine.hsnCode ?? l.item.hsnCode ?? null,
-    qty: Number(l.damagedQty),
-    unitPrice: data.rates?.[l.id] ?? Number(l.challanLine.unitRate ?? 0),
-    gstRate: data.gstRate ?? 0,
-  }))
-  if (lines.every((l) => l.unitPrice <= 0)) {
-    throw new AppError("Say what each damaged piece is charged at. A customer's material carries no value of ours, so there is none to take.", 400, 'NO_RATE')
-  }
-  // Their challan number is the note's reference to them, but a supplier's
-  // reference can sit on one note only. When an earlier note already carries
-  // it (two receipts on one of their challans, or a number they reused), the
-  // number goes in the wording instead of refusing the charge.
-  const theirs = jwr.theirChallanNo?.trim() || null
-  const taken = theirs
-    ? await tx.purchaseNote.findFirst({ where: { supplierId: jwr.challan.jobWorkerId, supplierDocNo: theirs }, select: { id: true } })
-    : null
-  const note = await createPurchaseNoteIn(
-    tx,
-    createNoteSchema.parse({
-      reason: 'DAMAGED_MATERIAL',
-      reasonNote: `${lines.reduce((s, l) => s + l.qty, 0)} damaged at job work`,
-      issuedBy: 'OUR_COMPANY',
-      docType: 'OUR_DEBIT_NOTE',
-      supplierId: jwr.challan.jobWorkerId,
-      withoutBillReason: `Damage at job work, ${jwr.returnNumber} against ${jwr.challan.challanNumber}${theirs ? `, their challan ${theirs}` : ''}`,
-      noteDate: new Date(),
-      supplierDocNo: theirs && !taken ? theirs : undefined,
-      notes: data.notes ?? undefined,
-      lines: lines.filter((l) => l.unitPrice > 0),
-    }),
-    userId,
-  )
-  await tx.purchaseNote.update({ where: { id: note.id }, data: { jobWorkReturnId: jwr.id } })
-  return note
-}
-
-/** POST /api/inventory/job-work/returns/:id/debit-note — charge the damaged pieces to the job worker. */
-router.post('/job-work/returns/:id/debit-note', requirePermission('purchase', 'create'), async (req: AuthRequest, res) => {
-  const data = jobWorkDebitNoteSchema.parse(req.body ?? {})
-  const note = await prisma.$transaction((tx) => jobWorkDebitNote(tx, req.params.id, data, req.user!.id), { timeout: 60_000 })
-  await writeAuditLog(req, { module: 'purchase', action: 'CREATE', entityType: 'PurchaseNote', entityId: note.id, after: note })
-  res.status(201).json({
-    success: true,
-    message: `${note.noteNumber} drafted for ₹${Number(note.totalAmount).toLocaleString('en-IN')}. Settle its GST and post it in Purchase → Debit notes.`,
-    data: note,
-  })
-})
+// The damage debit note that took a receipt's challan-line rate is gone (Phase 4, D1): job workers are
+// charged from the Settle list (services/jobWork/settle.service.ts), at the value frozen on the receipt.
 
 /**
  * Cancelling a challan walks the goods back from the job worker's floor.

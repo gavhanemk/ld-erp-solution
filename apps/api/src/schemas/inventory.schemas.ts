@@ -827,13 +827,6 @@ export const floorReturnSchema = z.object({
     .min(1, 'Say what came back'),
 })
 
-/** Charging a job worker for pieces damaged at their unit. */
-export const jobWorkDebitNoteSchema = z.object({
-  /** What each damaged piece is charged at, by receipt line; the challan's value when left out. */
-  rates: z.record(z.string(), z.number().min(0).max(9_999_999)).optional(),
-  gstRate: z.number().min(0).max(28).optional(),
-  notes: z.string().trim().max(1000).optional().nullable(),
-})
 
 export const cancelJobWorkChallanSchema = z.object({
   reason: z
