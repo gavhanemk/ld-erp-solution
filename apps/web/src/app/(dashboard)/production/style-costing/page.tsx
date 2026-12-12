@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, ArrowDownRight, ArrowUpRight, Boxes, Calculator, Factory, History, Layers, RefreshCw, Scale, Search, Shirt, Tag, Users } from 'lucide-react'
+import { AlertCircle, ArrowDownRight, ArrowUpRight, Boxes, Calculator, FileSpreadsheet, Factory, History, Layers, RefreshCw, Scale, Search, Shirt, Tag, Users } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -128,6 +128,7 @@ const qty = (n: number, places: number) => n.toLocaleString('en-IN', { maximumFr
  */
 export default function StyleCostingPage() {
   const allowed = can('production.style-costing', 'view') && can('masters.costing', 'view')
+  const mayExport = can('production.style-costing', 'export')
   const [styles, setStyles] = useState<StyleChoice[]>([])
   const [styleId, setStyleId] = useState('')
   const [colour, setColour] = useState('')
@@ -140,6 +141,7 @@ export default function StyleCostingPage() {
   // Material use: 'done' (completed MOs), 'all' (so far), or one MO's id; empty: completed when there are any.
   const [matScope, setMatScope] = useState('')
   const [loading, setLoading] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -270,6 +272,172 @@ export default function StyleCostingPage() {
     { value: 0, over: 0, net: 0 },
   )
   const costed = useMemo(() => (data?.colours ?? []).filter((c) => c.bom), [data])
+
+  /**
+   * The screen as a workbook: a Summary of the style and the filters, then one
+   * sheet per table — the MOs as filtered, and their material MO by MO.
+   */
+  const exportExcel = async () => {
+    if (!data) return
+    setExporting(true)
+    setError(null)
+    try {
+      const XLSX = await import('xlsx')
+      const book = XLSX.utils.book_new()
+      const sheet = (rows: Array<Record<string, string | number>>, widths: number[], name: string) => {
+        const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ '': 'Nothing to show' }])
+        ws['!cols'] = widths.map((wch) => ({ wch }))
+        XLSX.utils.book_append_sheet(book, ws, name)
+      }
+      const r2 = (n: number) => Math.round(n * 100) / 100
+      const r3 = (n: number) => Math.round(n * 1000) / 1000
+      const customerName = customerChoices.find(([k]) => k === customerKey)?.[1]
+      const shown = new Set(orders.map((o) => o.id))
+      const moNo = new Map(orders.map((o) => [o.id, o.moNumber]))
+      const mats = data.materials.filter((m) => shown.has(m.moId))
+
+      const summary: Array<[string, string | number]> = [
+        ['Style', data.style.code],
+        ['Name', data.style.name],
+        ['Brand', data.style.brand ?? ''],
+        ['Garment', data.style.garment ?? ''],
+        ['Colour', colour || 'All colours'],
+        ['MO or SO no.', moQuery.trim() || 'Any'],
+        ['Customer', customerName ?? 'Every customer'],
+        ['MOs made from', from || 'Any date'],
+        ['MOs made to', to || 'Any date'],
+        ['Exported on', formatDate(new Date().toISOString())],
+        ['', ''],
+        ['Manufacturing orders', orders.length],
+        ['  of them completed', done.length],
+        ['Pieces planned', totals.planned],
+        ['Pieces made', totals.made],
+        ['Estimated cost (BOM), ₹', r2(totals.estimate)],
+        ['Material issued, ₹', r2(totals.material)],
+        ['Job work bills, ₹', r2(totals.jobWork)],
+        ['Labour & overhead (BOM), ₹', r2(totals.labourOverhead)],
+        ['Actual cost so far, ₹', r2(totals.actual)],
+        ['Actual less estimated, completed MOs, ₹', done.length ? r2(doneTotals.actual - doneTotals.estimate) : 'None completed'],
+      ]
+      const ws = XLSX.utils.aoa_to_sheet([['Style Costing', ''], ...summary])
+      ws['!cols'] = [{ wch: 40 }, { wch: 34 }]
+      XLSX.utils.book_append_sheet(book, ws, 'Summary')
+
+      sheet(
+        data.colours.map((c) => ({
+          Colour: c.colour ?? 'All colours',
+          'BOM version': c.bom ? `v${c.bom.version}` : 'No approved BOM',
+          'For all colours': c.bom ? (c.bom.forAllColours ? 'Yes' : 'No') : '',
+          'Material / pc': c.bom ? c.bom.material : '',
+          'Labour / pc': c.bom ? c.bom.labour : '',
+          'Overhead / pc': c.bom ? c.bom.overhead : '',
+          'Cost / pc': c.bom ? c.bom.cost : '',
+          'Selling price': c.bom?.price ?? '',
+          'Margin %': c.bom?.margin ?? '',
+          'Approved on': c.bom?.approvedAt ? formatDate(c.bom.approvedAt) : '',
+          'Approved by': c.bom?.approvedBy ?? '',
+          'Draft waiting': c.draft ? `v${c.draft.version}` : '',
+        })),
+        [16, 16, 14, 13, 12, 13, 11, 13, 10, 13, 18, 13],
+        'BOM by colour',
+      )
+
+      sheet(
+        orders.map((o) => {
+          const madeAll = o.made + o.madeB
+          return {
+            MO: o.moNumber,
+            Date: formatDate(o.date),
+            For: o.customer,
+            'SO no.': o.soNumber ?? '',
+            'Job work': o.jobWork ? 'Yes' : '',
+            Colours: o.colours.join(', '),
+            Status: MO_STATUS[o.status] ?? o.status,
+            BOM: o.versions.map((v) => `v${v}`).join(', '),
+            'Pieces planned': o.planned,
+            'Pieces made': madeAll,
+            'Of them B-grade': o.madeB,
+            'Share of the MO %': Math.round(o.share * 1000) / 10,
+            'Estimated (BOM)': o.estimate,
+            'Material issued': o.actualMaterial,
+            'Job work bills': o.jobWorkBilled,
+            'Labour & overhead': o.labourOverhead,
+            Actual: o.actual,
+            'Actual less estimated': OPEN.has(o.status) ? 'In progress' : r2(o.actual - o.estimate),
+            'Actual / pc made': madeAll > 0 ? r2(o.actual / madeAll) : '',
+          }
+        }),
+        [15, 11, 26, 15, 9, 18, 11, 10, 9, 9, 9, 10, 13, 13, 12, 13, 12, 14, 12],
+        'MOs',
+      )
+
+      sheet(
+        mats.map((m) => {
+          const diff = r3(m.issued - m.planned)
+          const rate = m.issued > 0.0005 ? m.value / m.issued : null
+          return {
+            MO: moNo.get(m.moId) ?? '',
+            'Item code': m.item.code,
+            'Item name': m.item.name,
+            'Design No.': m.item.designNo ?? '',
+            Colour: m.item.color ?? '',
+            Category: m.item.category,
+            Whose: m.ownership === 'CUSTOMER_OWNED' ? "Customer's" : 'Our own',
+            Unit: m.item.uom ?? '',
+            'Planned (BOM)': m.planned,
+            'Extra approved': m.extra || '',
+            'Issued less returns': m.issued,
+            Difference: diff,
+            'Difference %': m.planned > 0 ? Math.round((diff / m.planned) * 1000) / 10 : '',
+            'Issued value': m.value,
+            'Difference value': rate == null ? '' : r2(diff * rate),
+          }
+        }),
+        [15, 16, 32, 12, 12, 24, 11, 7, 12, 11, 13, 11, 11, 12, 13],
+        'Material by MO',
+      )
+
+      sheet(
+        byCustomer.map((c) => ({
+          Customer: c.customer,
+          MOs: c.orders,
+          'Pieces planned': c.planned,
+          'Pieces made': c.made,
+          'Estimated cost': r2(c.estimate),
+          'Cost / pc': c.planned > 0 ? r2(c.estimate / c.planned) : '',
+        })),
+        [30, 7, 13, 12, 14, 10],
+        'By customer',
+      )
+
+      sheet(
+        data.versions.map((v) => ({
+          Version: `v${v.version}`,
+          'Copied from': v.copiedFrom ? `v${v.copiedFrom}` : '',
+          Colours: v.colours.join(', ') || 'All colours',
+          Status: STATUS[v.status].label,
+          'Material / pc': v.material,
+          'Labour / pc': v.labour,
+          'Overhead / pc': v.overhead,
+          'Cost / pc': v.cost,
+          Change: v.costChange ?? '',
+          'Selling price': v.price ?? '',
+          'Approved on': v.approvedAt ? formatDate(v.approvedAt) : '',
+          'Approved by': v.approvedBy ?? '',
+        })),
+        [9, 11, 24, 10, 13, 12, 13, 11, 10, 13, 13, 18],
+        'BOM versions',
+      )
+
+      const day = new Date().toLocaleDateString('en-CA')
+      const stem = [data.style.code, colour].filter(Boolean).join('-').replace(/[^A-Za-z0-9-]+/g, '-')
+      XLSX.writeFile(book, `style-costing-${stem}-${day}.xlsx`)
+    } catch {
+      setError('The Excel file could not be made.')
+    } finally {
+      setExporting(false)
+    }
+  }
   const range = (pick: (c: ColourCosting) => number | null | undefined) => {
     const vals = costed.map(pick).filter((v): v is number => v != null)
     if (!vals.length) return null
@@ -302,9 +470,17 @@ export default function StyleCostingPage() {
           <h1 className="page-title text-xl sm:text-2xl">Style Costing</h1>
           <p className="page-subtitle">One style&rsquo;s costing: its BOM for each colour, its manufacturing orders and customers, and every BOM version.</p>
         </div>
-        <button className="btn-ghost" onClick={() => void load()} disabled={loading || !styleId} aria-label="Refresh" title="Refresh">
-          <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          {mayExport && data && styleId && (
+            <button className="btn-secondary" onClick={() => void exportExcel()} disabled={exporting} title="The screen as filtered, as an Excel file">
+              <FileSpreadsheet size={15} />
+              {exporting ? 'Making…' : 'Excel'}
+            </button>
+          )}
+          <button className="btn-ghost" onClick={() => void load()} disabled={loading || !styleId} aria-label="Refresh" title="Refresh">
+            <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
+          </button>
+        </div>
       </div>
 
       {/* The style, then the colour. */}
@@ -344,6 +520,48 @@ export default function StyleCostingPage() {
                 {c || 'All colours'}
               </button>
             ))}
+          </div>
+        )}
+        {styleId && data && data.orders.length > 0 && (
+          <div className="border-border flex w-full flex-wrap items-center gap-2 border-t pt-3">
+            <span className="text-muted-foreground mr-1 text-xs font-medium">MOs</span>
+            <div className="bg-field border-field-edge flex w-full items-center gap-2 rounded-lg border px-3 py-1.5 sm:w-48">
+              <Search size={14} className="text-muted-foreground shrink-0" />
+              <input className="text-foreground placeholder:text-muted-foreground w-full border-0 bg-transparent text-sm outline-none" placeholder="MO or SO no." value={moQuery} onChange={(e) => setMoQuery(e.target.value)} aria-label="MO or SO number" />
+            </div>
+            <SmartSelect className="form-input h-9 w-full sm:w-52" value={customerKey} onChange={(e) => setCustomerKey(e.target.value)} aria-label="Customer">
+              <option value="">Every customer</option>
+              {customerChoices.map(([k, name]) => (
+                <option key={k} value={k}>
+                  {name}
+                </option>
+              ))}
+            </SmartSelect>
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              From
+              <input type="date" className="form-input h-9 w-36" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="From date" />
+            </label>
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              To
+              <input type="date" className="form-input h-9 w-36" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label="To date" />
+            </label>
+            {filtered && (
+              <button
+                type="button"
+                className="text-primary text-xs hover:underline"
+                onClick={() => {
+                  setMoQuery('')
+                  setCustomerKey('')
+                  setFrom('')
+                  setTo('')
+                }}
+              >
+                Clear
+              </button>
+            )}
+            <span className="text-muted-foreground ml-auto text-xs">
+              {filtered ? `${orders.length} of ${data.orders.length} MOs` : `${data.orders.length} MO${data.orders.length === 1 ? '' : 's'}`}
+            </span>
           </div>
         )}
       </div>
@@ -458,43 +676,10 @@ export default function StyleCostingPage() {
 
           {/* The style's MOs: who each is for, its pieces and what it is estimated to cost. */}
           <div className="glass-card overflow-hidden p-0">
-            <div className="border-border flex flex-wrap items-center gap-2 border-b px-4 py-3">
+            <div className="border-border flex items-center gap-2 border-b px-4 py-3">
               <Factory size={15} className="text-primary" />
-              <h2 className="mr-auto text-sm font-semibold">Manufacturing orders</h2>
-              <div className="bg-field border-field-edge flex w-full items-center gap-2 rounded-lg border px-3 py-1.5 sm:w-48">
-                <Search size={14} className="text-muted-foreground shrink-0" />
-                <input className="text-foreground placeholder:text-muted-foreground w-full border-0 bg-transparent text-sm outline-none" placeholder="MO or SO no." value={moQuery} onChange={(e) => setMoQuery(e.target.value)} aria-label="MO or SO number" />
-              </div>
-              <SmartSelect className="form-input h-9 w-full sm:w-52" value={customerKey} onChange={(e) => setCustomerKey(e.target.value)} aria-label="Customer">
-                <option value="">Every customer</option>
-                {customerChoices.map(([k, name]) => (
-                  <option key={k} value={k}>
-                    {name}
-                  </option>
-                ))}
-              </SmartSelect>
-              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                From
-                <input type="date" className="form-input h-9 w-36" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="From date" />
-              </label>
-              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                To
-                <input type="date" className="form-input h-9 w-36" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label="To date" />
-              </label>
-              {filtered && (
-                <button
-                  type="button"
-                  className="text-primary text-xs hover:underline"
-                  onClick={() => {
-                    setMoQuery('')
-                    setCustomerKey('')
-                    setFrom('')
-                    setTo('')
-                  }}
-                >
-                  Clear
-                </button>
-              )}
+              <h2 className="text-sm font-semibold">Manufacturing orders</h2>
+              <span className="text-muted-foreground ml-auto hidden text-xs sm:inline">{filtered ? 'As filtered above' : 'Every MO of the style'}</span>
             </div>
             {orders.length === 0 ? (
               <p className="text-muted-foreground px-4 py-8 text-center text-sm">
