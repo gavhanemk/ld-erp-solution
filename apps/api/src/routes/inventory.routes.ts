@@ -6169,6 +6169,8 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
               id: true, code: true, name: true, type: true, ...ITEM_SHADE, uom: { select: { symbol: true } },
               category: { select: { id: true, name: true, parent: { select: { id: true, name: true } } } },
               department: { select: { id: true, name: true } },
+              // Shown, never charged: sending goods for job work is not a supply (owner, 12 Dec 2026).
+              taxRate: { select: { rate: true } },
             },
           },
           returnLines: {
@@ -6241,6 +6243,7 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
         itemType: it.type,
         uom: it.uom?.symbol ?? '',
         hsnCode: l.hsnCode,
+        gstRate: it.taxRate ? Number(it.taxRate.rate) : null,
         mainCategoryId: it.category.parent?.id ?? it.category.id,
         mainCategoryName: it.category.parent?.name ?? it.category.name,
         subCategoryId: it.category.parent ? it.category.id : null,

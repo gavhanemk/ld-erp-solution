@@ -944,6 +944,21 @@ async function phaseTwo(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
   // ── R49: the print ──
   const printed = (await call('GET', `${JW}/${quick.body.data.id}/print`)).body?.data?.challan
   check('the challan print carries its order, process, due back and the e-way bill line', printed?.order?.orderNumber === qRow.order?.orderNumber && printed?.order?.operation?.name === 'ZZTEST Embroidery' && typeof printed?.eWayReason === 'string', printed && { order: printed.order, eWay: printed.eWayReason })
+
+  // ── The Challans list shows each item's GST %, from the item master, and charges none (owner, 12 Dec 2026) ──
+  const listed = ((await call('GET', `${JW}/lines`)).body?.data ?? []) as Array<{ challanNumber: string; itemId: string; gstRate: number | null }>
+  const rateOf = new Map(
+    (await prisma.item.findMany({ where: { id: { in: [...new Set(listed.map((l) => l.itemId))] } }, select: { id: true, taxRate: { select: { rate: true } } } })).map((i) => [
+      i.id,
+      i.taxRate ? Number(i.taxRate.rate) : null,
+    ]),
+  )
+  const wrongRate = listed.filter((l) => l.gstRate !== rateOf.get(l.itemId))
+  check(
+    `the Challans list's GST % is each item's own rate, or none when the item has none (${listed.filter((l) => l.gstRate != null).length} of ${listed.length} lines carry one)`,
+    listed.length > 0 && wrongRate.length === 0,
+    wrongRate.slice(0, 3).map((l) => ({ challan: l.challanNumber, listed: l.gstRate, item: rateOf.get(l.itemId) })),
+  )
 }
 
 /**
@@ -1194,8 +1209,8 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
     try {
       const noScrap = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 588, damagedQty: 2, damagedReasonId: unitDamage.id, checks: checksOk }])
       check(
-        'with no scrap store, damaged pieces are refused: "Create a scrap store in Masters → Stores first"',
-        noScrap.status === 400 && noScrap.body?.code === 'NO_SCRAP_STORE' && /Create a scrap store in Masters → Stores first/.test(noScrap.body?.message ?? ''),
+        'with no scrap store, damaged pieces are refused: "Create a scrap store in Masters → Warehouses first"',
+        noScrap.status === 400 && noScrap.body?.code === 'NO_SCRAP_STORE' && /Create a scrap store in Masters → Warehouses first/.test(noScrap.body?.message ?? ''),
         [noScrap.status, noScrap.body?.code, noScrap.body?.message],
       )
     } finally {

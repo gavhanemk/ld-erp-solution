@@ -88,6 +88,8 @@ interface LineRow extends ShadeFields {
   itemType: string
   uom: string
   hsnCode: string | null
+  /** The item's GST rate, from the item master: shown, never charged (job work is not a supply). */
+  gstRate: number | null
   mainCategoryId: string
   mainCategoryName: string
   subCategoryId: string | null
@@ -613,6 +615,7 @@ function JobWorkScreen() {
             'Sub Category': r.subCategoryName ?? '',
             Department: r.departmentName ?? '',
             HSN: r.hsnCode ?? '',
+            'GST (%)': r.gstRate ?? '',
             Unit: r.uom,
             'Sent Qty': r.sentQty,
             Rate: r.unitRate,
@@ -1477,6 +1480,9 @@ function JobWorkScreen() {
                                           <th>Category</th>
                                           <th>Sub-category</th>
                                           <th>HSN</th>
+                                          <th className="text-right" title="The item's GST rate, from the item master. No tax is charged: sending goods for job work is not a supply.">
+                                            GST (%)
+                                          </th>
                                           <th className="text-right">Quantity Sent</th>
                                           <th>Unit</th>
                                           <th className="text-right">Value</th>
@@ -1502,6 +1508,7 @@ function JobWorkScreen() {
                                             <td className="whitespace-nowrap">{l.mainCategoryName}</td>
                                             <td className="whitespace-nowrap">{l.subCategoryName ?? <span className="text-muted-foreground">—</span>}</td>
                                             <td className="whitespace-nowrap font-mono text-[11px]">{l.hsnCode ?? <span className="text-muted-foreground">—</span>}</td>
+                                            <td className="whitespace-nowrap text-right tabular-nums">{l.gstRate != null ? `${l.gstRate}%` : <span className="text-muted-foreground">—</span>}</td>
                                             <td className="text-right font-semibold tabular-nums">{qtyFmt(l.sentQty)}</td>
                                             <td className="text-muted-foreground">{l.uom}</td>
                                             <td className="whitespace-nowrap text-right tabular-nums text-muted-foreground">{l.unitRate > 0 ? inr(l.sentQty * l.unitRate) : '—'}</td>

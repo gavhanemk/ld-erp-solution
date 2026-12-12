@@ -354,7 +354,7 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
     ? await tx.warehouse.findFirst({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, orderBy: { code: 'asc' }, select: { id: true, name: true } })
     : null
   if (data.lines.some((l) => l.damagedQty > 0) && !scrap) {
-    throw new AppError('Create a scrap store in Masters → Stores first: damaged pieces go there, held as rejected, until they are disposed of.', 400, 'NO_SCRAP_STORE')
+    throw new AppError('Create a scrap store in Masters → Warehouses first: damaged pieces go there, held as rejected, until they are disposed of.', 400, 'NO_SCRAP_STORE')
   }
 
   const when = data.inspectionDate ?? new Date()
