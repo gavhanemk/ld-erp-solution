@@ -36,6 +36,7 @@ import {
   type Alloc,
   type Delivery,
   type EditingGrn,
+  type LotCard,
   type OrderDetail,
   type OrderOption,
   type ReceiptRow,
@@ -441,15 +442,17 @@ export function BookGrnDialog({
     return out
   }, [orders, entries, nextNumbers])
 
-  const lotCards = useMemo(
-    () => orders.flatMap((o, oi) => lotCardsOf(o.lines, entries, lotPreview, { editing, places: (typed) => qtyRules.places(typed), noPrefix: `${oi + 1}·` })),
-    [orders, entries, lotPreview, editing, qtyRules],
-  )
-  /** One receipt lot per PO: those a new receipt will be given, or a saved one's. */
-  const receiptLots = useMemo(() => {
-    if (!editing && nextNumbers?.lots.length) return nextNumbers.lots.map((l) => l.receiptLot)
-    return [...new Set(lotCards.map((c) => c.lot?.replace(/-\d{2}(-\d{2}-\d{2})$/, '$1')).filter((l): l is string => Boolean(l)))]
-  }, [editing, nextNumbers, lotCards])
+  /** Each PO's Lot Configuration cards, numbered like its lines (1, 2…) and shown in that PO's own panel. */
+  const lotCardsByPo = useMemo(() => {
+    const out: Record<string, LotCard[]> = {}
+    for (const o of orders) out[o.id] = lotCardsOf(o.lines, entries, lotPreview, { editing, places: (typed) => qtyRules.places(typed) })
+    return out
+  }, [orders, entries, lotPreview, editing, qtyRules])
+  /** A PO's receipt lot: the one a new receipt will be given, or the saved receipt's. */
+  const receiptLotOf = (poId: string) =>
+    (!editing && nextNumbers?.lots.find((l) => l.poId === poId)?.receiptLot) ||
+    lotCardsByPo[poId]?.find((c) => c.lot)?.lot?.replace(/-\d{2}(-\d{2}-\d{2})$/, '$1') ||
+    null
 
   // How many packages came off the vehicle, from the rows' "Packed as", until somebody types a number.
   const packSummary = useMemo(() => packSummaryOf(allLines, entries), [allLines, entries])
@@ -871,47 +874,62 @@ export function BookGrnDialog({
             {supplierId && (
               <Section icon={PackageCheck} title="What Arrived">
                 {orders.length === 0 && <p className="text-muted-foreground py-6 text-center text-sm">Tick the POs above to see what&rsquo;s due.</p>}
-                {orders.map((o) => (
-                  <div key={o.id} data-po-block={o.id} className="space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h4 className="text-foreground font-mono text-sm font-semibold">{o.poNumber}</h4>
-                      {canFillAsOrdered(o) && (
-                        <button
-                          type="button"
-                          className="btn-secondary h-8 px-3 text-xs"
-                          onClick={() => fillAsOrdered(o)}
-                          title="Put each line's still-due quantity in the blank Received boxes"
-                        >
-                          <CheckCheck size={14} /> Received as ordered
-                        </button>
-                      )}
-                    </div>
-                    <ArrivedLines
-                      lines={o.lines}
-                      entries={entries}
-                      storeOptionsFor={storeOptionsFor}
-                      setAlloc={setAlloc}
-                      addAlloc={addAlloc}
-                      removeAlloc={removeAlloc}
-                      lotPreview={lotPreview}
-                      onNewStore={onNewStore}
-                    />
-                  </div>
-                ))}
-                <LotConfiguration
-                  lotCards={lotCards}
-                  setAlloc={setAlloc}
-                  lotNote={
-                    receiptLots.length ? (
-                      <>
-                        Receipt lot{receiptLots.length === 1 ? '' : 's (one per PO)'} <span className="text-foreground font-mono">{receiptLots.join(' · ')}</span>
-                        {editing ? '' : ' · confirmed when you save'}
-                      </>
-                    ) : (
-                      'Lots are given when you save'
-                    )
-                  }
-                />
+                {/* One panel a PO (owner, 12 Dec 2026): its number on top, then its lines, then its
+                  own Lot Configuration — so every lot card sits under the PO and line it belongs to. */}
+                {orders.map((o) => {
+                  const lot = receiptLotOf(o.id)
+                  const poDate = (o as OrderDetail & { poDate?: string }).poDate
+                  return (
+                    <section key={o.id} data-po-block={o.id} aria-label={`What arrived on ${o.poNumber}`} className="border-border overflow-hidden rounded-xl border">
+                      <div className="bg-secondary/40 border-border flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                          <h4 className="text-foreground font-mono text-sm font-semibold">{o.poNumber}</h4>
+                          <span className="text-muted-foreground text-xs">
+                            {poDate ? `${new Date(poDate).toLocaleDateString('en-GB')} · ` : ''}
+                            {o.lines.length} line{o.lines.length === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                        {canFillAsOrdered(o) && (
+                          <button
+                            type="button"
+                            className="btn-secondary h-8 px-3 text-xs"
+                            onClick={() => fillAsOrdered(o)}
+                            title="Put each line's still-due quantity in the blank Received boxes"
+                          >
+                            <CheckCheck size={14} /> Received as ordered
+                          </button>
+                        )}
+                      </div>
+                      <div className="space-y-3 p-3">
+                        <ArrivedLines
+                          lines={o.lines}
+                          entries={entries}
+                          storeOptionsFor={storeOptionsFor}
+                          setAlloc={setAlloc}
+                          addAlloc={addAlloc}
+                          removeAlloc={removeAlloc}
+                          lotPreview={lotPreview}
+                          onNewStore={onNewStore}
+                        />
+                        <LotConfiguration
+                          forWhat={o.poNumber}
+                          lotCards={lotCardsByPo[o.id] ?? []}
+                          setAlloc={setAlloc}
+                          lotNote={
+                            lot ? (
+                              <>
+                                Receipt lot <span className="text-foreground font-mono">{lot}</span>
+                                {editing ? '' : ' · confirmed when you save'}
+                              </>
+                            ) : (
+                              'Lots are given when you save'
+                            )
+                          }
+                        />
+                      </div>
+                    </section>
+                  )
+                })}
                 <OverOrderSection overLines={overLines} reasons={overReasons} onReason={(id, value) => setOverReasons((prev) => ({ ...prev, [id]: value }))} />
                 <ShortLinesSection shortLines={shortLines} closeRest={closeRest} onToggle={toggleCloseRest} reason={closeRestReason} onReason={setCloseRestReason} />
                 <NoteAndAttachments

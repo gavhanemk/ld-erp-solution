@@ -627,16 +627,28 @@ export function ArrivedLines({
  * a box or roll: Box · Lot No · Qty · Note, its Unique Key on hovering the box;
  * a packing list can be pasted in.
  */
-export function LotConfiguration({ lotCards, lotNote, setAlloc }: { lotCards: LotCard[]; lotNote: ReactNode; setAlloc: SetAlloc }) {
+export function LotConfiguration({
+  lotCards,
+  lotNote,
+  setAlloc,
+  forWhat,
+}: {
+  lotCards: LotCard[]
+  lotNote: ReactNode
+  setAlloc: SetAlloc
+  /** Whose lots these are, when a receipt has several (Book GRN: the PO number). */
+  forWhat?: string
+}) {
   // "Paste a packing list" open under one card, and what was pasted.
   const [pasteFor, setPasteFor] = useState<string | null>(null)
   const [pasted, setPasted] = useState('')
   if (!lotCards.length) return null
+  const title = forWhat ? `Lot Configuration — ${forWhat}` : 'Lot Configuration'
   return (
-    <div role="region" aria-label="Lot Configuration" className="space-y-3">
+    <div role="region" aria-label={title} className="space-y-3">
       <div className="border-border flex flex-wrap items-center justify-between gap-2 border-t pt-3">
         <h4 className="text-foreground flex items-center gap-2 text-sm font-semibold">
-          <Layers size={15} className="text-primary" /> Lot Configuration
+          <Layers size={15} className="text-primary" /> {title}
         </h4>
         <span className="text-muted-foreground text-xs">{lotNote}</span>
       </div>
