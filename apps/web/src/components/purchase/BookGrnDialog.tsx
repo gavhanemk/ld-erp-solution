@@ -30,10 +30,12 @@ import {
   lotPreviewOf,
   num,
   receiptLinesOf,
+  receiptRowProblems,
   round3,
   stockOf,
   text,
   typedIn,
+  useChallanCheck,
   when,
   type Alloc,
   type EditingGrn,
@@ -42,6 +44,11 @@ import {
   type ReceiptRow,
   type Store,
 } from '@/components/purchase/receiving/receiptLines'
+
+/** A PO in the picker, with its lines' figures (how many, how many still due). */
+type PickerOrder = OrderOption & { poDate?: string; lines?: Array<{ pendingQty: string | number; shortClosed: boolean }> }
+/** Lines of a picker PO still waiting for goods: not closed short, something still due. */
+const stillDueOf = (o: PickerOrder) => (o.lines ?? []).filter((l) => !l.shortClosed && Number(l.pendingQty) > 0).length
 
 /*
  * Book GRN (owner, 11 Dec 2026): one supplier challan that covers several POs,
@@ -129,7 +136,7 @@ export function BookGrnDialog({
   const [delivery, setDelivery] = useState<Delivery>(NO_DELIVERY)
   const [attachmentCount, setAttachmentCount] = useState(0)
   const [nextNumbers, setNextNumbers] = useState<{ grnNumber: string; lots: Array<{ poId: string; receiptLot: string }> } | null>(null)
-  const [challanTaken, setChallanTaken] = useState<string | null>(null)
+  const [poFilter, setPoFilter] = useState('')
   const [editReason, setEditReason] = useState('')
   const [editingGrn, setEditingGrn] = useState<EditingMulti | null>(null)
   const [tried, setTried] = useState(false)
@@ -260,9 +267,14 @@ export function BookGrnDialog({
     () =>
       waiting
         .filter((o) => o.supplier?.id === supplierId)
-        .sort((a, b) => b.poNumber.localeCompare(a.poNumber, 'en', { numeric: true })),
+        .sort((a, b) => b.poNumber.localeCompare(a.poNumber, 'en', { numeric: true })) as PickerOrder[],
     [waiting, supplierId],
   )
+  /** The ones whose number matches what is typed in the PO box; ticked ones stay in view. */
+  const shownPos = useMemo(() => {
+    const q = poFilter.trim().toLowerCase()
+    return q ? pos.filter((o) => o.poNumber.toLowerCase().includes(q) || ticked.includes(o.id)) : pos
+  }, [pos, poFilter, ticked])
 
   const chooseSupplier = (id: string) => {
     if (ticked.length && id !== supplierId) {
@@ -378,29 +390,12 @@ export function BookGrnDialog({
 
   // ── The challan: one challan = one GRN (owner, 11 Dec 2026), said before Preview ──
 
-  const checkChallan = useCallback(async () => {
-    const no = delivery.challanNo.trim()
-    if (!no || !supplierId) {
-      setChallanTaken(null)
-      return
-    }
-    try {
-      const res = await api.get<{ data: { grnNumber: string; grnDate: string } | null }>(
-        `/purchase/grn/challan-check?supplierId=${supplierId}&challanNo=${encodeURIComponent(no)}${grnId ? `&exceptGrnId=${grnId}` : ''}`,
-      )
-      setChallanTaken(
-        res.data
-          ? `Challan ${no} from this supplier is already booked on ${res.data.grnNumber} (${new Date(res.data.grnDate).toLocaleDateString('en-GB').replace(/\//g, '-')}). One challan is booked on one GRN.`
-          : null,
-      )
-    } catch {
-      setChallanTaken(null)
-    }
-  }, [delivery.challanNo, supplierId, grnId])
-  useEffect(() => {
-    const t = setTimeout(checkChallan, 400)
-    return () => clearTimeout(t)
-  }, [checkChallan])
+  const { taken: challanTaken, check: checkChallan } = useChallanCheck({
+    challanNo: delivery.challanNo,
+    supplierId,
+    grnId,
+    savedChallan: editingGrn?.challanNo,
+  })
 
   // ── What is missing, in plain words ──────────────────────────────────────────
 
@@ -418,6 +413,9 @@ export function BookGrnDialog({
           if (problem) out.push(`${o.poNumber}, ${line.item.name}: ${problem}`)
         }
       }
+      // Wrong kind of store, one location twice, packages that do not add up — before Preview, not after the save.
+      const orderRows = o.lines.flatMap((line) => (entries[line.id] ?? []).filter((alloc) => num(alloc.received) > 0).map((alloc) => ({ line, alloc })))
+      for (const p of receiptRowProblems(orderRows, stores)) out.push(`${o.poNumber}: ${p}`)
     }
     if (!delivery.challanNo.trim()) out.push('Write the supplier\'s challan number')
     if (!delivery.challanDate) out.push('Pick the challan date')
@@ -425,7 +423,7 @@ export function BookGrnDialog({
     if (!editing && attachmentCount === 0) out.push('Attach the challan or delivery paperwork')
     if (editing && editReason.trim().length < 5) out.push('Say why this receipt is being corrected')
     return out
-  }, [supplierId, ticked, orders, entries, delivery, challanTaken, attachmentCount, editing, editReason, qtyRules])
+  }, [supplierId, ticked, orders, entries, stores, delivery, challanTaken, attachmentCount, editing, editReason, qtyRules])
   const shown = tried ? problems : []
 
   // ── Saving ───────────────────────────────────────────────────────────────────
@@ -677,6 +675,19 @@ export function BookGrnDialog({
                       </div>
                     </div>
 
+                    {!editing && supplierId && pos.length > 0 && (
+                      <div className="mt-3 max-w-xs">
+                        <input
+                          id="bookgrn-po-filter"
+                          type="search"
+                          className="form-input h-9"
+                          value={poFilter}
+                          onChange={(e) => setPoFilter(e.target.value)}
+                          placeholder="Find a PO number"
+                          aria-label="Find a PO number"
+                        />
+                      </div>
+                    )}
                     {!editing && supplierId && (
                       <div className="border-border mt-3 overflow-x-auto rounded-lg border">
                         <table className="data-table w-full">
@@ -688,25 +699,27 @@ export function BookGrnDialog({
                               <th>PO No</th>
                               <th>PO Date</th>
                               <th className="text-right">Lines</th>
+                              <th className="text-right" title="Lines still waiting for goods">Still due</th>
                               <th>Location</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {pos.length === 0 && (
+                            {shownPos.length === 0 && (
                               <tr>
-                                <td colSpan={5} className="text-muted-foreground py-4 text-center text-sm">
-                                  No PO of this supplier is waiting for goods.
+                                <td colSpan={6} className="text-muted-foreground py-4 text-center text-sm">
+                                  {pos.length === 0 ? 'No PO of this supplier is waiting for goods.' : `No PO number has "${poFilter.trim()}" in it.`}
                                 </td>
                               </tr>
                             )}
-                            {pos.map((o) => (
+                            {shownPos.map((o) => (
                               <tr key={o.id} className="cursor-pointer" onClick={() => togglePo(o.id)}>
                                 <td onClick={(e) => e.stopPropagation()}>
                                   <input type="checkbox" data-po={o.id} checked={ticked.includes(o.id)} onChange={() => togglePo(o.id)} aria-label={`Tick ${o.poNumber}`} />
                                 </td>
                                 <td className="font-mono text-xs">{o.poNumber}</td>
-                                <td className="text-xs">{(o as OrderOption & { poDate?: string }).poDate ? new Date((o as OrderOption & { poDate?: string }).poDate!).toLocaleDateString('en-GB') : '—'}</td>
-                                <td className="text-right tabular-nums">{(o as OrderOption & { lines?: unknown[] }).lines?.length ?? '—'}</td>
+                                <td className="text-xs">{o.poDate ? new Date(o.poDate).toLocaleDateString('en-GB') : '—'}</td>
+                                <td className="text-right tabular-nums">{o.lines?.length ?? '—'}</td>
+                                <td className="text-right tabular-nums">{o.lines ? `${stillDueOf(o)} line${stillDueOf(o) === 1 ? '' : 's'}` : '—'}</td>
                                 <td className="text-xs">{o.deliveryWarehouse?.name ?? '—'}</td>
                               </tr>
                             ))}
@@ -882,7 +895,7 @@ export function BookGrnDialog({
                 <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
                   Cancel
                 </button>
-                <button type="button" className="btn-primary" onClick={() => void review()} disabled={saving}>
+                <button type="button" className="btn-primary" onClick={() => void review()} disabled={saving} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S">
                   {saving ? <Loader2 size={15} className="animate-spin" /> : <PackageCheck size={15} />} Preview &amp; Confirm GRN
                 </button>
               </div>

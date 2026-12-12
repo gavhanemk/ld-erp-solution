@@ -657,6 +657,59 @@ async function fixesSection() {
   check("each PO's history shows its own receipt lot", JSON.stringify(hF.body).includes(lotOf(F.id)) && !JSON.stringify(hF.body).includes(lotOf(E.id)), lotOf(F.id))
 }
 
+// ── minors: the review's deferred items, fixed on the owner's word (12 Dec 2026) ──
+
+async function minorsSection() {
+  console.log('\n── minors')
+  // A cancel racing a new receipt on the same PO leaves the PO's figures right.
+  const wrong: unknown[] = []
+  for (let i = 0; i < 20; i++) {
+    const P = await makeOrder([100])
+    const g = await bookGrn([P.id], [{ poLineId: P.lineIds[0], qty: 5 }])
+    await Promise.all([
+      call('PATCH', `/purchase/grn/${g.body.data.id}/cancel`, { reason: 'ZZTEST race' }),
+      bookGrn([P.id], [{ poLineId: P.lineIds[0], qty: 3 }]),
+    ])
+    const live = await prisma.gRNLine.aggregate({ where: { poLineId: P.lineIds[0], grn: { status: { not: 'CANCELLED' } } }, _sum: { receivedQty: true } })
+    const now = lineOf(await orderNow(P.id), P.lineIds[0])
+    if (now.rec !== Number(live._sum.receivedQty ?? 0)) wrong.push({ po: now.rec, receipts: Number(live._sum.receivedQty ?? 0) })
+  }
+  check('a cancel racing a new receipt on the same PO: the PO adds up (20 of 20)', wrong.length === 0, wrong)
+
+  // "Closed short" names the PO the line is on.
+  // B keeps a second line open, so B stays open and its closed line is what refuses.
+  const A = await makeOrder([10]), B = await makeOrder([10, 10])
+  await receive(B.id, [{ poLineId: B.lineIds[0], qty: 4 }], { closeRest: [B.lineIds[0]], closeRestReason: 'ZZTEST rest not coming' })
+  const closed = await bookGrn([A.id, B.id], [{ poLineId: A.lineIds[0], qty: 2 }, { poLineId: B.lineIds[0], qty: 1 }])
+  check('"closed short" names the PO its line is on', closed.body?.code === 'LINE_SHORT_CLOSED' && String(closed.body?.message ?? '').includes(B.poNumber), closed.body)
+
+  // A retried save whose first stickers failed makes them on the retry.
+  const C = await makeOrder([20])
+  const requestId = `zztest-${stamp}-stickers`
+  const body = { poIds: [C.id], challanNo: nextChallan(), challanDate: today, requestId, lines: [{ poLineId: C.lineIds[0], warehouseId: ctx.storeId, receivedQty: 20, packType: 'ROLL', packQtys: [10, 10] }] }
+  const first = await call('POST', '/purchase/grn', body)
+  const lineIds = (await receiptLines(first.body.data.id)).map((l) => l.id)
+  const ids = (await prisma.stockPackage.findMany({ where: { grnLineId: { in: lineIds } }, select: { id: true } })).map((p) => p.id)
+  // As if the stickers had failed after the receipt saved.
+  await prisma.$executeRawUnsafe(`DELETE FROM ld_erp.stock_package_moves WHERE "packageId" = ANY($1::text[])`, ids)
+  await prisma.$executeRawUnsafe(`DELETE FROM ld_erp.stock_packages WHERE id = ANY($1::text[])`, ids)
+  const again = await call('POST', '/purchase/grn', body)
+  const after = await prisma.stockPackage.count({ where: { grnLineId: { in: lineIds } } })
+  check('a retried save makes the stickers the first one did not', okay(again) && again.body?.data?.id === first.body.data.id && ids.length === 2 && after === 2, { had: ids.length, after, again: again.status })
+
+  // A return challan's preview names each line's PO: the returnable lines carry their receipt line,
+  // and the receipt carries each line's PO.
+  const P = await makeOrder([10]), Q = await makeOrder([10])
+  const two = await bookGrn([P.id, Q.id], [{ poLineId: P.lineIds[0], qty: 10 }, { poLineId: Q.lineIds[0], qty: 10 }])
+  const gl = await receiptLines(two.body.data.id)
+  const bill = await call('POST', '/purchase/bills', billBody(gl.map((l) => ({ itemId: l.itemId, grnLineId: l.id, qty: 10 }))))
+  const returnable = okay(bill) ? await call('GET', `/purchase/returns/returnable/${bill.body.data.id}`) : null
+  const receipt = await call('GET', `/purchase/grn/${two.body.data.id}`)
+  const poOfLine = new Map((receipt.body?.data?.lines ?? []).map((l: { id: string; poLine?: { po?: { poNumber: string } } }) => [l.id, l.poLine?.po?.poNumber]))
+  const named = ((returnable?.body?.data?.lines ?? []) as Array<{ grnLineId?: string | null }>).map((l) => (l.grnLineId ? poOfLine.get(l.grnLineId) : undefined))
+  check("a return challan's lines can name their PO (both POs of a two-PO receipt)", named.includes(P.poNumber) && named.includes(Q.poNumber), { named, bill: bill.status })
+}
+
 async function main() {
   const db = process.env.DATABASE_URL ?? ''
   if (!/localhost:5433\/lderp_register\b/.test(db)) { console.error('Refusing to run: DATABASE_URL is not the private test copy lderp_register.'); process.exitCode = 2; return }
@@ -675,6 +728,7 @@ async function main() {
   if (runs('bills')) await billsSection()
   if (runs('chain')) await chainSection()
   if (runs('fixes')) await fixesSection()
+  if (runs('minors')) await minorsSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1

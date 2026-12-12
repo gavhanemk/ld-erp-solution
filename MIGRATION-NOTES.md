@@ -28,6 +28,20 @@ a supplier, none whose supplier differs from its PO's, and `grn_po_lots` = recei
 
 **What you have to do:** `migrate deploy`, then `prisma generate`. Nothing else.
 
+**Rolling back (read before going live):**
+- **Before the first Book GRN receipt against several POs is saved:** going back to the
+  older code is safe. Leave the migration in place: the trigger fills `supplierId` for
+  receipts the older code saves.
+- **After one exists:** the older code expects every receipt to have one PO. Screens that
+  list that receipt (GRN list, bills, PO history) will fail on it. Do one of two things:
+  - keep this code; or
+  - first delete every receipt with an empty `poId`, then roll back. A cancelled receipt
+    still shows in the lists, so cancelling is not enough. Delete is refused once a bill
+    is matched to the receipt, or once its stock has left the store.
+- **The migration itself is not undone.** Making `poId` required again fails while such
+  receipts exist. Dropping `supplierId` or `grn_po_lots` gains nothing.
+- **Find those receipts with:** `SELECT "grnNumber" FROM ld_erp.grn WHERE "poId" IS NULL;`
+
 ---
 
 ## 11 Dec 2026 — Sticker tracking, Phase 2: rolls through cutting

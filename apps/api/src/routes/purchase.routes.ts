@@ -68,7 +68,7 @@ import {
 import { activeSampleStores } from '../lib/sampleStore'
 import { assertPoolsHold, lockRequests, requestsOfGrnLines } from '../services/samplePool.service'
 import { samplingEnabled } from '../lib/pilot'
-import { lockRow } from '../lib/lockRow'
+import { lockRow, lockRowNoKey } from '../lib/lockRow'
 import { createOnce, requestIdOf } from '../lib/onceFor'
 import { GRN_ORDER_SELECT, ordersOfReceipt, poNumbersText, receiptOnOrder } from '../lib/grnOrders'
 import { assertChallanFree, challanKey, findChallanBooking, loadReceiptOrders, receiptOrderIds, syncReceiptOrders } from '../services/grnOrders.service'
@@ -383,6 +383,8 @@ const poInclude = {
 const poPickerInclude = {
   supplier: { select: { id: true, name: true } },
   deliveryWarehouse: { select: { id: true, name: true, address: true } },
+  // Book GRN's PO list: how many lines each PO has, and how many are still due.
+  lines: { select: { pendingQty: true, shortClosed: true } },
 }
 
 /**
@@ -3249,6 +3251,8 @@ async function rejectedByPoLine(
 interface BookablePoLine {
   id: string
   itemId: string
+  /** Its PO's number, so a refusal about the line can name the PO (Book GRN). */
+  poNumber?: string
   qty: Prisma.Decimal | number | string
   unitRate: Prisma.Decimal | number | string
   /** The pack it was ordered in and what one holds; the rate is per that pack. */
@@ -3364,7 +3368,7 @@ function prepareGrnLines(
 
     if (poLine.shortClosed && !closedButCorrectable(line.poLineId, poLine)) {
       throw new AppError(
-        `${itemInWords(poLine.item)} was closed short — reopen that line on the order before receiving more against it.`,
+        `${itemInWords(poLine.item)}${poLine.poNumber ? ` on ${poLine.poNumber}` : ''} was closed short — reopen that line on the order before receiving more against it.`,
         400,
         'LINE_SHORT_CLOSED'
       )
@@ -4218,9 +4222,12 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
     },
   })
 
-  // A repeat of a request already saved: the first receipt, nothing done twice.
+  // A repeat of a request already saved: the first receipt, nothing done twice — except the
+  // stickers, made again only if the first request saved but failed to make them (they top up).
   if (repeat) {
-    res.status(201).json({ success: true, message: `${grn.grnNumber} was already saved.`, data: { ...grn, orders: ordersOfReceipt(grn) }, made: { count: 0 } })
+    const topUp = await autoStickers({ sourceType: 'GRN', sourceId: grn.id }, req.user?.id ?? null)
+    if (topUp.count) await rollsFromStickers(grn.id, req.user?.id ?? null)
+    res.status(201).json({ success: true, message: `${grn.grnNumber} was already saved.${stickersNote(topUp.count)}`, data: { ...grn, orders: ordersOfReceipt(grn) }, made: topUp })
     return
   }
 
@@ -4749,8 +4756,10 @@ router.delete('/grn/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
     await lockRow(tx, 'grn', req.params.id)
     const grn = await tx.gRN.findUnique({ where: { id: req.params.id }, include: { lines: true } })
     if (!grn) throw new AppError('That goods receipt does not exist', 404, 'NOT_FOUND')
-    // Its POs, found before its lines go (a Book GRN receipt has several).
+    // Its POs, found before its lines go (a Book GRN receipt has several), and locked so a
+    // receipt saved at the same moment on one of them is counted after this, not lost.
     const orderIds = await receiptOrderIds(tx, grn)
+    for (const id of [...orderIds].sort()) await lockRowNoKey(tx, 'purchaseOrder', id)
     // Found before its lines go: a sample that issued them keeps them (samplePool).
     const sampleRequests = await requestsOfGrnLines(tx, grn.lines.map((l) => l.id))
     await lockRequests(tx, sampleRequests)
@@ -5047,9 +5056,12 @@ router.patch(
         include: grnInclude,
       })
 
-      // Lines it closed with "Close the rest" are waited for again.
+      // Lines it closed with "Close the rest" are waited for again. Its POs are locked first, so a
+      // receipt saved at the same moment on one of them is counted after this, not lost.
+      const cancelledOn = await receiptOrderIds(tx, before)
+      for (const id of [...cancelledOn].sort()) await lockRowNoKey(tx, 'purchaseOrder', id)
       reopened = await reopenLinesClosedBy(tx, { grnId: before.id })
-      await syncReceiptOrders(tx, await receiptOrderIds(tx, before))
+      await syncReceiptOrders(tx, cancelledOn)
       await assertPoolsHold(tx, sampleRequests, `Cancelling ${before.grnNumber}`)
 
       return cancelled
@@ -5147,6 +5159,8 @@ const billInclude = {
           acceptedQty: true,
           rejectedQty: true,
           unitRate: true,
+          // The PO this receipt line was on: a Book GRN receipt holds several.
+          poLine: { select: { po: { select: { poNumber: true } } } },
           grn: {
             select: {
               id: true,

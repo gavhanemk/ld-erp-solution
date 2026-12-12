@@ -59,6 +59,7 @@ import {
   lotCardsOf,
   receiptLinesOf,
   allocsFromSaved,
+  useChallanCheck,
 } from '@/components/purchase/receiving/receiptLines'
 
 export function ReceiveGoodsDialog({
@@ -127,6 +128,8 @@ export function ReceiveGoodsDialog({
   const [grnTime, setGrnTime] = useState('')
   const [notes, setNotes] = useState('')
   const [delivery, setDelivery] = useState<Delivery>(BLANK_DELIVERY)
+  /** The challan a receipt being corrected was saved with: keeping it is not asked about again. */
+  const [savedChallan, setSavedChallan] = useState<string | null>(null)
   // The "Ordered by" the order last filled in, so picking another order replaces it.
   const filledOrderedBy = useRef('')
   /** Somebody typed the Packages box, so it no longer follows the rows. */
@@ -500,6 +503,7 @@ export function ReceiveGoodsDialog({
         setGrnDate(toDateInput(g.grnDate))
         setGrnTime(toTimeInput(g.grnDate))
         setPackagesTyped(g.packageCount != null)
+        setSavedChallan(g.challanNo ?? '')
         setDelivery({
           gateEntryNo: g.gateEntryNo ?? '',
           gateEntryDate: toDateInput(g.gateEntryDate),
@@ -747,6 +751,9 @@ export function ReceiveGoodsDialog({
    * says what is wrong in the form's error line; all passing, it gives the
    * rows that will be saved.
    */
+  /** A challan this supplier already booked on another GRN, said under its box before Preview. */
+  const { taken: challanTaken } = useChallanCheck({ challanNo: delivery.challanNo, supplierId: order?.supplier?.id, grnId, savedChallan })
+
   const checkReceipt = (): ReceiptRow[] | void => {
     setError(null)
     if (!order) return setError('Choose the order these goods came against.')
@@ -806,6 +813,8 @@ export function ReceiveGoodsDialog({
     if (!delivery.challanDate) {
       return setError('Enter the challan date, under Delivery Paperwork.')
     }
+    // One challan = one GRN (owner, 11 Dec 2026): already said under the box, refused here before the round trip.
+    if (challanTaken) return setError(challanTaken)
 
     // Well past the order is usually a slipped zero; the line's own note warns
     // of it. Saying why is optional (owner, 9 Dec 2026), so nothing stops here.
@@ -1559,7 +1568,7 @@ export function ReceiveGoodsDialog({
               {paper('Gate entry date', 'gateEntryDate', { type: 'date' })}
               {paper('Challan number', 'challanNo', {
                 required: true,
-                help: 'A range is fine when one delivery covers several',
+                help: challanTaken ? <span className="text-destructive">{challanTaken}</span> : 'A range is fine when one delivery covers several',
               })}
               {paper('Challan date', 'challanDate', { type: 'date', required: true })}
 

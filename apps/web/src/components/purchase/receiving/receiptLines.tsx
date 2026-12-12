@@ -8,9 +8,9 @@
  */
 import { QtyProblem } from '@/components/ui/QtyProblem'
 import { useQtyRules } from '@/lib/qtyRules'
-import { memo, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { Plus, Minus } from 'lucide-react'
-import { can } from '@/lib/api'
+import { api, can } from '@/lib/api'
 import { type GoodsReceiptLine, type GoodsReceiptPayload, type GoodsReceiptSupplier } from '@/components/print/docs/GoodsReceiptDocument'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { uomFormFields } from '@/components/masters/uomFormFields'
@@ -20,7 +20,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { parseSizes } from '@/components/packages/packageTypes'
 import { MAX_PACKS, emptyRoll, type LotRoll } from '@/components/inventory/CustomerLotConfig'
-import { sampleLabelOf, type SampleMaterialRef } from '@/components/purchase/sampleLines'
+import { isSampleStore, sampleLabelOf, type SampleMaterialRef } from '@/components/purchase/sampleLines'
 import { itemShade, type ShadeFields } from '@/lib/items'
 
 /** An item named in a heading: its name, then its design and colour when it has them. */
@@ -1196,4 +1196,91 @@ export function allocsFromSaved(saved: EditingGrn['lines'], orderLines: OrderLin
     })
   }
   return byPoLine
+}
+
+/** A challan number as the server compares them: case and spaces ignored. */
+export const challanKey = (no: string) => no.toLowerCase().replace(/\s+/g, '')
+
+/**
+ * One challan = one GRN (owner, 11 Dec 2026), said under the challan box and in the
+ * list before Preview rather than after the save is refused. A correction keeping its
+ * own challan is not asked again: the server checks only a changed one.
+ */
+export function useChallanCheck({
+  challanNo,
+  supplierId,
+  grnId,
+  savedChallan,
+}: {
+  challanNo: string
+  supplierId: string | null | undefined
+  grnId?: string
+  savedChallan?: string | null
+}) {
+  const [taken, setTaken] = useState<string | null>(null)
+  const asked = useRef(0)
+  const check = useCallback(async () => {
+    const no = challanNo.trim()
+    const ask = ++asked.current
+    if (!no || !supplierId || (grnId && savedChallan != null && challanKey(no) === challanKey(savedChallan))) {
+      setTaken(null)
+      return
+    }
+    try {
+      const res = await api.get<{ data: { grnNumber: string; grnDate: string } | null }>(
+        `/purchase/grn/challan-check?supplierId=${supplierId}&challanNo=${encodeURIComponent(no)}${grnId ? `&exceptGrnId=${grnId}` : ''}`,
+      )
+      // Only the answer to the latest number typed.
+      if (ask !== asked.current) return
+      const on = res.data
+      setTaken(
+        on
+          ? `Challan ${no} from this supplier is already booked on ${on.grnNumber} (${new Date(on.grnDate).toLocaleDateString('en-GB').replace(/\//g, '-')}). One challan is booked on one GRN — if it covers more POs, cancel ${on.grnNumber} (while unbilled) and book the whole challan with Book GRN.`
+          : null,
+      )
+    } catch {
+      if (ask === asked.current) setTaken(null)
+    }
+  }, [challanNo, supplierId, grnId, savedChallan])
+  useEffect(() => {
+    const t = setTimeout(check, 400)
+    return () => clearTimeout(t)
+  }, [check])
+  return { taken, check }
+}
+
+/**
+ * What Receive goods refuses one at a time, listed together for Book GRN before
+ * Preview: a row in a store of the wrong kind, one line going into one location
+ * twice, and packages that do not add up to what arrived.
+ */
+export function receiptRowProblems(rows: ReceiptRow[], stores: Store[]): string[] {
+  const out: string[] = []
+  rows.forEach(({ line, alloc }, i) => {
+    const name = nameInWords(line.item)
+    const store = stores.find((w) => w.id === alloc.warehouseId)
+    if (!alloc.warehouseId && line.sampleMaterialId && !stores.some(isSampleStore)) {
+      out.push(`${name} is bought for a sample and can only go into a sample store, and none is set up — mark one as a sample store under Masters → Warehouses`)
+    }
+    if (store && isSampleStore(store) !== Boolean(line.sampleMaterialId)) {
+      out.push(
+        line.sampleMaterialId
+          ? `${name} is bought for a sample and goes into a sample store only — pick one in its Location box`
+          : `${name} cannot go into ${store.name} — it is a sample store, kept for samples' material`,
+      )
+    }
+    if (alloc.warehouseId && rows.findIndex((r, j) => j < i && r.line.id === line.id && r.alloc.warehouseId === alloc.warehouseId) !== -1) {
+      out.push(`${name} goes into the same location twice — put it all on one row, or pick another location`)
+    }
+    if (line.pack?.tracked !== false) {
+      const qtys = packQtysOf(alloc)
+      const total = round3(qtys.reduce((sum, q) => sum + q, 0))
+      const empty = qtys.findIndex((q) => !(q > 0))
+      if (empty >= 0) out.push(`${name}: package ${empty + 1} has no quantity — fill it in Lot Configuration`)
+      else if (qtys.length && Math.abs(total - num(alloc.received)) > 0.0005) {
+        out.push(`${name}: the packages add up to ${qtyFmt(total)}, but ${qtyFmt(num(alloc.received))} arrived — make them match in Lot Configuration`)
+      }
+    }
+  })
+  return out
 }

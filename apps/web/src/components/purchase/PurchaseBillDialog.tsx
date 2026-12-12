@@ -101,6 +101,8 @@ export interface BillLine {
    */
   rateAction?: 'ACCEPT' | 'DEBIT_NOTE' | null
   grnNumber?: string
+  /** The PO a goods line's receipt line was on, named beside the receipt (a Book GRN receipt holds several). */
+  receiptPo?: string
   /** The service order line this bills, when it came from a service order. */
   poLineId?: string | null
   /** That order's number, for the hint under the line. */
@@ -230,6 +232,7 @@ export interface PurchaseBill {
         /** Already claimed by a note raised straight off the receipt, before this bill existed. */
         rejectedNotedQty?: number
         unitRate?: string | number
+        poLine?: { po: { poNumber: string } | null } | null
         grn: { id: string; grnNumber: string; attachments?: BillAttachment[] }
       } | null
     }
@@ -777,6 +780,7 @@ export function PurchaseBillDialog({
             gstRate: String(l.gstRate ?? ''),
             acceptedQty: l.grnLine ? num(l.grnLine.acceptedQty) : undefined,
             grnNumber: l.grnLine?.grn?.grnNumber,
+            receiptPo: l.grnLine?.poLine?.po?.poNumber,
             costCentreId: l.costCentreId ?? null,
             departmentId: l.departmentId ?? null,
           }))
@@ -2061,6 +2065,8 @@ export function PurchaseBillDialog({
                 lines: Array<{
                   grnLineId: string
                   item: { id: string; name: string }
+                  /** The PO this receipt line was on. */
+                  poNumber?: string | null
                   receivedQty: number
                   acceptedQty: number
                   rejectedQty: number
@@ -2169,6 +2175,7 @@ export function PurchaseBillDialog({
     fresh: Array<{
       grnLineId: string
       item: { id: string; name: string }
+      poNumber?: string | null
       acceptedQty: number
       rejectedQty: number
       rejectedNotedQty: number
@@ -2201,6 +2208,7 @@ export function PurchaseBillDialog({
         pendingQty: l.pendingQty,
         orderedRate: l.orderedRate,
         grnNumber: d.grn.grnNumber,
+        receiptPo: l.poNumber ?? undefined,
       }
     })
 
@@ -3578,6 +3586,11 @@ export function PurchaseBillDialog({
                             ) : line.grnNumber ? (
                               <>
                                 <span className="badge-info">{line.grnNumber}</span>
+                                {line.receiptPo && (
+                                  <span data-line-po className="text-muted-foreground ml-1.5 font-mono text-[10px]">
+                                    {line.receiptPo}
+                                  </span>
+                                )}
                                 {line.pendingQty != null && (
                                   <p className="text-muted-foreground mt-0.5 text-[10px]">
                                     {line.pendingQty} left to bill
@@ -3771,6 +3784,11 @@ export function PurchaseBillDialog({
                         ) : line.grnNumber ? (
                           <>
                             <span className="badge-info">{line.grnNumber}</span>
+                            {line.receiptPo && (
+                              <span data-line-po className="text-muted-foreground ml-1.5 font-mono text-[10px]">
+                                {line.receiptPo}
+                              </span>
+                            )}
                             {line.pendingQty != null && (
                               <p className="text-muted-foreground mt-0.5 text-[10px]">
                                 {line.pendingQty} left to bill

@@ -44,7 +44,7 @@ export async function loadReceiptOrders(
     /** Correcting a receipt already booked: its POs are fixed, and only a deleted or cancelled one stops it. */
     correcting?: boolean
   },
-): Promise<{ orders: ReceiptOrder[]; poLines: Map<string, ReceiptPoLine>; supplierId: string; singlePoId: string | null }> {
+): Promise<{ orders: ReceiptOrder[]; poLines: Map<string, ReceiptPoLine & { poNumber: string }>; supplierId: string; singlePoId: string | null }> {
   const ids = [...new Set(args.poIds?.length ? args.poIds : args.poId ? [args.poId] : [])]
   if (!ids.length) throw new AppError('Pick the purchase order these goods came against', 400, 'NO_PO')
   if (ids.length > MAX_RECEIPT_ORDERS) {
@@ -96,8 +96,9 @@ export async function loadReceiptOrders(
     )
   }
 
-  const poLines = new Map<string, ReceiptPoLine>()
-  for (const o of orders) for (const l of o.lines) poLines.set(l.id, l)
+  // Each line carries its PO's number, so a refusal about a line names the PO it is on.
+  const poLines = new Map<string, ReceiptPoLine & { poNumber: string }>()
+  for (const o of orders) for (const l of o.lines) poLines.set(l.id, { ...l, poNumber: o.poNumber })
 
   // A ticked PO that brings nothing is a slip: untick it, or the quantity was forgotten.
   if (orders.length > 1) {

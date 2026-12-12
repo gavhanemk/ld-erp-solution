@@ -89,6 +89,7 @@ interface ReturnableLine extends ShadeFields {
   /** The bill line's own description, and the receipt it came in on — read by the preview. */
   description?: string | null
   grnId?: string | null
+  grnLineId?: string | null
 }
 
 /**
@@ -118,6 +119,8 @@ interface ReceiptForPreview {
   challanNo: string | null
   challanDate: string | null
   po: { poNumber: string } | null
+  /** Each receipt line's PO: a Book GRN receipt holds several, and `po` is then empty. */
+  lines?: Array<{ id: string; poLine?: { po?: { poNumber: string } | null } | null }>
 }
 
 interface Returnable {
@@ -527,7 +530,7 @@ export function ReturnChallanDialog({
         billLine: {
           hsnCode: l.hsnCode,
           description: l.description ?? null,
-          grnLine: receipt ? { grn: receipt } : null,
+          grnLine: receipt ? { poLine: receipt.lines?.find((x) => x.id === l.grnLineId)?.poLine ?? null, grn: receipt } : null,
         },
         item: {
           code: l.itemCode,

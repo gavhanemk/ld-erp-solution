@@ -346,6 +346,8 @@ router.get('/returnable/:billId', requirePermission(MODULE, 'view'), async (req,
         const qc = grnLineId ? qcRejected.get(grnLineId) : undefined
         return {
           ...l,
+          // The receipt line it came in on, so the preview can name that line's PO (a Book GRN receipt holds several).
+          grnLineId: grnLineId ?? null,
           onHand: l.warehouseId
             ? (await balanceOf(tx, { itemId: l.itemId, warehouseId: l.warehouseId })).qty
             : null,
