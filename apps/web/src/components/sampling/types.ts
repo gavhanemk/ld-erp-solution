@@ -208,6 +208,8 @@ export interface SampleJobReturn {
   id: string
   cells: MakingReturnCell[]
   theirChallanNo: string | null
+  /** An unregistered unit with no paper: why there is none. */
+  noDocumentReason?: string | null
   receivedBy: string
   receivedOn: string
   /** What the unit charged (₹): sent to those who record it, and to accounts. */

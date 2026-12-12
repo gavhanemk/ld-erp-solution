@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { ChevronDown, Clock3, Factory, Layers, Printer, Send, Truck, type LucideIcon } from 'lucide-react'
+import { ChevronDown, Clock3, Factory, FileText, Layers, Printer, Send, Truck, Undo2, type LucideIcon } from 'lucide-react'
 import {
   cellKey,
   jobOutstanding,
@@ -19,6 +19,7 @@ import { Field } from './SampleSpecEditor'
 import {
   makingBlocker,
   makingOf,
+  receiveCheck,
   MAKING_UNDO_LABEL,
   stepFacts,
   stepDoneMessage,
@@ -691,7 +692,7 @@ function StepRecords({
         key: r.id,
         at: r.createdAt,
         text: `${j.number} · ${formatDate(r.receivedOn)} · Back: ${accepted} accepted${rejected ? `, ${rejected} rejected` : ''}${
-          r.theirChallanNo ? ` · their challan ${r.theirChallanNo}` : ''
+          r.theirChallanNo ? ` · their challan ${r.theirChallanNo}` : r.noDocumentReason ? ` · no document: ${r.noDocumentReason}` : ''
         }${showCharge && r.chargeAmount !== undefined && Number(r.chargeAmount) > 0 ? ` · charged ${formatRupees(+r.chargeAmount)}` : ''}${
           r.notes ? ` · ${r.notes}` : ''
         }`,
@@ -1419,6 +1420,11 @@ function JobSendWindow({
   )
 }
 
+/**
+ * Receive back, laid out as Job Work Out's own window (owner, 12 Dec 2026): the
+ * receipt, their paperwork (or why an unregistered unit has none), and what
+ * came back colour by colour and size by size, with the live check.
+ */
 function JobReturnWindow({
   job,
   stage,
@@ -1441,9 +1447,14 @@ function JobReturnWindow({
     rejected: 'rejected',
     max: (row) => out.find((c) => cellKey(c) === row)?.out ?? 0,
   })
-  const [by, setBy] = useState(me)
   const [on, setOn] = useState(today())
   const [theirs, setTheirs] = useState('')
+  const [theirDate, setTheirDate] = useState('')
+  const [noDocument, setNoDocument] = useState(false)
+  const [why, setWhy] = useState('')
+  const [vehicle, setVehicle] = useState('')
+  const [lrNumber, setLrNumber] = useState('')
+  const [eWayNo, setEWayNo] = useState('')
   const [charge, setCharge] = useState('')
   const [notes, setNotes] = useState('')
   const s = useSave()
@@ -1452,71 +1463,126 @@ function JobReturnWindow({
     return { c, accepted: num(v.accepted), rejected: num(v.rejected) }
   })
   const rejected = rows.reduce((t, r) => t + r.rejected, 0)
+  const live = receiveCheck(rows.map((r) => ({ out: r.c.out, accepted: r.accepted, rejected: r.rejected })))
+  const cleanNo = eWayNo.replace(/\s+/g, '')
+  const over = rows.find((r) => r.accepted + r.rejected > r.c.out)
   const submit = () =>
     s.run(
       rows.some((r) => !whole(r.accepted) || !whole(r.rejected))
         ? 'Pieces are whole numbers.'
-        : rows.find((r) => r.accepted + r.rejected > r.c.out)
-          ? `Only ${rows.find((r) => r.accepted + r.rejected > r.c.out)!.c.out} of ${cellName(rows.find((r) => r.accepted + r.rejected > r.c.out)!.c)} are still out.`
+        : over
+          ? `Only ${over.c.out} of ${cellName(over.c)} are still out.`
           : !rows.some((r) => r.accepted + r.rejected > 0)
             ? 'Say how many pieces came back.'
-            : !by.trim()
-              ? 'Say who received them.'
-              : charge !== '' && !(Number(charge) >= 0)
-                ? 'The charge is a sum in rupees.'
-                : rejected > 0 && notes.trim().length < SAMPLE_REASON_MIN
-                  ? 'Say what was wrong with the rejected pieces, or that they did not come back.'
-                  : '',
+            : (noDocument ? why.trim().length < 5 : !theirs.trim())
+              ? 'Type their challan number — or, for an unregistered unit with no paper, say why there is none.'
+              : cleanNo && !/^\d{12}$/.test(cleanNo)
+                ? `${cleanNo} is not an e-way bill number: it is 12 digits.`
+                : charge !== '' && !(Number(charge) >= 0)
+                  ? 'The charge is a sum in rupees.'
+                  : rejected > 0 && notes.trim().length < SAMPLE_REASON_MIN
+                    ? 'Say what was wrong with the rejected pieces, or that they did not come back.'
+                    : '',
       () =>
         save({
           jobWorkId: job.id,
           cells: rows
             .filter((r) => r.accepted + r.rejected > 0)
             .map((r) => ({ colour: r.c.colour, sizeId: r.c.sizeId, accepted: r.accepted, rejected: r.rejected })),
-          receivedBy: by.trim(),
+          receivedBy: me() || 'Sampling',
           receivedOn: on || undefined,
-          theirChallanNo: theirs.trim(),
+          theirChallanNo: noDocument ? '' : theirs.trim(),
+          theirChallanDate: noDocument ? null : theirDate || null,
+          noDocumentReason: noDocument ? why.trim() : '',
+          vehicleNo: vehicle.trim(),
+          lrNumber: lrNumber.trim(),
+          eWayBillNo: cleanNo,
           chargeAmount: charge === '' ? 0 : Math.round(Number(charge) * 100) / 100,
           notes: notes.trim(),
         })
     )
+  const receiving = rows.filter((r) => r.accepted + r.rejected > 0).length
   return (
     <MakingWindow
       id="sample-job-return-form"
-      title={`Receive from ${job.vendor?.name ?? 'the unit'}`}
+      icon={Undo2}
+      title="Receive back"
       subtitle={`${job.number} · ${stage.name} · sent ${formatDate(job.sentOn)}`}
-      submit="Save receipt"
+      submit="Receive back"
+      note={`${receiving} of ${plural(rows.length, 'colour · size line')} being received`}
       busy={s.busy}
       error={s.error}
       onClose={onClose}
       onSubmit={() => void submit()}
+      width="max-w-5xl"
+      sections
     >
-      <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
-        <Field label="Received by" required>
-          <input className="form-input" maxLength={100} value={by} autoFocus onChange={(e) => setBy(e.target.value)} />
-        </Field>
-        <DateField label="Date" value={on} onChange={setOn} />
-        <Field label="Their challan no.">
-          <input className="form-input" maxLength={50} value={theirs} onChange={(e) => setTheirs(e.target.value)} />
-        </Field>
-        {showCharge && (
-          <Field label="Their charge, ₹">
-            <StepInput className="form-input" decimals value={charge} onValueChange={setCharge} />
+      <Section icon={Undo2} title="Receipt">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2 lg:grid-cols-4">
+          <Field label="Job worker">
+            <span className={shown}>{job.vendor?.name ?? 'The unit'}</span>
           </Field>
-        )}
-      </div>
-      <CellInputs
-        rows={out.map((c) => ({ key: cellKey(c), label: cellName(c), hint: `${c.out} still out`, max: c.out }))}
-        columns={[
-          { key: 'accepted', head: 'Accepted' },
-          { key: 'rejected', head: 'Rejected' },
-        ]}
-        values={grid.values}
-        onChange={grid.set}
-      />
-      <Field label={rejected > 0 ? 'What was wrong with the rejected pieces' : 'Note'} required={rejected > 0}>
-        <textarea className="form-input" maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />
-      </Field>
+          <DateField label="Receipt date" value={on} onChange={setOn} />
+          <Field label="Received by">
+            <span className={shown}>{me() || '—'}</span>
+          </Field>
+          {showCharge && (
+            <Field label="Their charge, ₹">
+              <StepInput className="form-input" decimals value={charge} onValueChange={setCharge} />
+            </Field>
+          )}
+          <div className="md:col-span-2 lg:col-span-4">
+            <Field label={rejected > 0 ? 'What was wrong with the rejected pieces' : 'Note'} required={rejected > 0}>
+              <input className="form-input" maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />
+            </Field>
+          </div>
+        </div>
+      </Section>
+      <Section icon={FileText} title="Their paperwork">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2 lg:grid-cols-4">
+          {noDocument ? (
+            <div className="md:col-span-2">
+              <Field label="Why there is no challan" required>
+                <input className="form-input" maxLength={300} value={why} autoFocus onChange={(e) => setWhy(e.target.value)} />
+              </Field>
+            </div>
+          ) : (
+            <>
+              <Field label="Their challan no." required hint="As on their paperwork">
+                <input className="form-input" maxLength={50} value={theirs} autoFocus onChange={(e) => setTheirs(e.target.value)} />
+              </Field>
+              <Field label="Their challan date">
+                <input className="form-input" type="date" max={today()} value={theirDate} onChange={(e) => setTheirDate(e.target.value)} />
+              </Field>
+            </>
+          )}
+          <label className="flex items-center gap-2 self-end pb-2 text-sm md:col-span-2">
+            <input type="checkbox" checked={noDocument} onChange={(e) => setNoDocument(e.target.checked)} />
+            No document — an unregistered unit
+          </label>
+          <Field label="Vehicle number">
+            <input className="form-input" maxLength={30} value={vehicle} onChange={(e) => setVehicle(e.target.value)} />
+          </Field>
+          <Field label="LR number">
+            <input className="form-input" maxLength={50} value={lrNumber} onChange={(e) => setLrNumber(e.target.value)} />
+          </Field>
+          <Field label="Their e-way bill no." hint="When they needed one">
+            <input className="form-input" maxLength={30} value={eWayNo} onChange={(e) => setEWayNo(e.target.value)} />
+          </Field>
+        </div>
+      </Section>
+      <Section icon={Layers} title="What came back">
+        <CellInputs
+          rows={out.map((c) => ({ key: cellKey(c), label: cellName(c), hint: `Still out ${c.out}`, max: c.out }))}
+          columns={[
+            { key: 'accepted', head: 'Received' },
+            { key: 'rejected', head: 'Rejected' },
+          ]}
+          values={grid.values}
+          onChange={grid.set}
+        />
+        <p className={cn('mt-2 text-sm', live.ok ? 'text-primary' : 'text-destructive')}>{live.text}</p>
+      </Section>
     </MakingWindow>
   )
 }

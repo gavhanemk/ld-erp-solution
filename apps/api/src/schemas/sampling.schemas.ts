@@ -377,6 +377,12 @@ export const sampleJobReturnSchema = z
     receivedBy: person,
     receivedOn: day,
     theirChallanNo: note(50),
+    // Their paperwork, as Job Work Out's Receive back asks it.
+    theirChallanDate: z.string().date('Give the date as a date').nullable().default(null),
+    noDocumentReason: note(300),
+    vehicleNo: note(30),
+    lrNumber: note(50),
+    eWayBillNo: note(30),
     chargeAmount: money.default(0),
     notes: note(1000),
   })

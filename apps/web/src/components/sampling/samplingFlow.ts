@@ -402,6 +402,22 @@ export function stepStatus(step: MakingStep, hasNext = false) {
 }
 /** A finished step folds to one line on the Making page; one with pieces still to go on stays open. */
 export const stepFolds = (status: string) => status === 'Done' || status === 'Recorded whole'
+/**
+ * Receive back's live check, as Job Work Out's: what this receipt settles, and
+ * what is still out after it. Not ok while nothing comes back or a colour and
+ * size takes more than is out.
+ */
+export function receiveCheck(rows: Array<{ out: number; accepted: number; rejected: number }>) {
+  const accepted = rows.reduce((t, r) => t + r.accepted, 0)
+  const rejected = rows.reduce((t, r) => t + r.rejected, 0)
+  const settled = accepted + rejected
+  const left = rows.reduce((t, r) => t + Math.max(0, r.out - r.accepted - r.rejected), 0)
+  const ok = settled > 0 && rows.every((r) => r.accepted + r.rejected <= r.out)
+  return {
+    ok,
+    text: `Settled ${settled} = ${accepted} received + ${rejected} rejected ${ok ? '✓' : '✗'} · ${left ? left : 'nothing'} still out after this`,
+  }
+}
 /** The next thing to do on the route: the first step with something waiting on it. */
 export function makingNext(round: MakingRoundView, steps = makingOf(round)) {
   for (let i = 0; i < steps.length; i++) {

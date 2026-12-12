@@ -598,6 +598,16 @@ export async function actOnMaking(tx: Tx, action: MakingAction, ctx: MakingConte
       const rejected = cells.reduce((t, c) => t + c.rejected, 0)
       if (rejected > 0 && d.notes.length < SAMPLE_REASON_MIN)
         fail('Say what was wrong with the rejected pieces, or that they did not come back.', 'REASON_REQUIRED')
+      // As Job Work Out receives: their challan, or for an unregistered unit why there is none.
+      if (!d.theirChallanNo && d.noDocumentReason.length < 5)
+        throw new AppError(
+          'Type their challan number — or, for an unregistered unit with no paper, say why there is none.',
+          400,
+          'THEIR_CHALLAN'
+        )
+      const theirEWay = cleanEWayNo(d.eWayBillNo)
+      if (theirEWay && !/^\d{12}$/.test(theirEWay))
+        throw new AppError(`${theirEWay} is not an e-way bill number: it is 12 digits.`, 400, 'EWAY_NO_BAD')
       const receivedOn = dayOf(d.receivedOn, job!.sentOn, 'receipt')
       await settle(
         tx,
@@ -615,6 +625,11 @@ export async function actOnMaking(tx: Tx, action: MakingAction, ctx: MakingConte
           jobWorkId: job!.id,
           cells: json(cells),
           theirChallanNo: d.theirChallanNo || null,
+          theirChallanDate: d.theirChallanDate ? new Date(`${d.theirChallanDate}T00:00:00.000Z`) : null,
+          noDocumentReason: d.theirChallanNo ? null : d.noDocumentReason,
+          vehicleNo: d.vehicleNo || null,
+          lrNumber: d.lrNumber || null,
+          eWayBillNo: theirEWay,
           receivedBy: d.receivedBy,
           receivedOn,
           chargeAmount: d.chargeAmount,

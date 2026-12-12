@@ -369,7 +369,7 @@ async function main() {
     assert.deepEqual([stages()[0].doneQty, stages()[0].rejectedQty], [3, 1])
     assert.match(lateIssue.body.message, /before making starts/)
   })
-  const ret = (job, cells, extra = {}) => ({ jobWorkId: job.id, cells, receivedBy: 'Suresh', chargeAmount: 0, notes: '', ...extra })
+  const ret = (job, cells, extra = {}) => ({ jobWorkId: job.id, cells, receivedBy: 'Suresh', theirChallanNo: 'EMB-1', chargeAmount: 0, notes: '', ...extra })
   await act('JOB_RETURN', ret(firstJob, [{ colour: 'White', sizeId: M, accepted: 1, rejected: 0 }], { theirChallanNo: 'EMB-77' }))
   const overBack = await act('JOB_RETURN', ret(firstJob, [{ colour: 'White', sizeId: M, accepted: 2, rejected: 0 }]), 409)
   const rejectNoNote = await act('JOB_RETURN', ret(firstJob, [{ colour: 'White', sizeId: M, accepted: 0, rejected: 1 }]), 409)
@@ -391,7 +391,7 @@ async function main() {
       doc.rounds[0].jobWorks[0].returns.map((r) => [+r.chargeAmount, r.theirChallanNo]),
       [
         [0, 'EMB-77'],
-        [150.5, null],
+        [150.5, 'EMB-1'],
       ]
     )
   })
@@ -634,7 +634,7 @@ async function main() {
     jobWorkId: job2.id,
     cells: cells4.map((c) => ({ colour: c.colour, sizeId: c.sizeId, accepted: c.qty, rejected: 0 })),
     receivedBy: 'Ramesh',
-    theirChallanNo: '',
+    theirChallanNo: 'EMB-2',
     chargeAmount: 0,
     notes: '',
   })
@@ -736,7 +736,42 @@ async function main() {
     assert.equal(farJob.eWayRequired, true)
     assert.match(farJob.eWayReason, /another state/)
   })
-  for (const j of [nearJob, farJob]) await act('MAKING_UNDO', { kind: 'JOB_SEND', id: j.id, reason: 'Send out check done' })
+  // ── Receive back like Job Work Out: their paperwork, or why there is none ──
+  const back3 = (job, cells, extra = {}) => ({
+    jobWorkId: job.id,
+    cells: cells.map((c) => ({ colour: c.colour, sizeId: c.sizeId, accepted: c.qty, rejected: 0 })),
+    receivedBy: 'Test manager',
+    chargeAmount: 0,
+    notes: '',
+    ...extra,
+  })
+  const noPaper = await act('JOB_RETURN', back3(nearJob, whiteM), 400)
+  const shortWhy = await act('JOB_RETURN', back3(nearJob, whiteM, { noDocumentReason: 'none' }), 400)
+  await act('JOB_RETURN', back3(nearJob, whiteM, { noDocumentReason: 'Unregistered unit, no paper' }))
+  await act(
+    'JOB_RETURN',
+    back3(farJob, rest, {
+      theirChallanNo: 'FAR-9',
+      theirChallanDate: today,
+      vehicleNo: 'GJ01CD5678',
+      lrNumber: 'LR-88',
+      eWayBillNo: '2109 8765 4321',
+    })
+  )
+  const [nearBack] = doc.rounds[0].jobWorks.find((j) => j.id === nearJob.id).returns
+  const [farBack] = doc.rounds[0].jobWorks.find((j) => j.id === farJob.id).returns
+  check('received back like Job Work Out: their challan, or for an unregistered unit why there is none', () => {
+    assert.equal(noPaper.body.code, 'THEIR_CHALLAN')
+    assert.match(noPaper.body.message, /^Type their challan number/)
+    assert.equal(shortWhy.body.code, 'THEIR_CHALLAN')
+    assert.equal(nearBack.noDocumentReason, 'Unregistered unit, no paper')
+    assert.equal(nearBack.theirChallanNo, null)
+    assert.equal(farBack.theirChallanNo, 'FAR-9')
+    assert.equal(String(farBack.theirChallanDate).slice(0, 10), today)
+    assert.equal(farBack.vehicleNo, 'GJ01CD5678')
+    assert.equal(farBack.lrNumber, 'LR-88')
+    assert.equal(farBack.eWayBillNo, '210987654321')
+  })
   await act('MATERIAL', { materialId: doc.rounds[0].materials[0].id, kind: 'USE', qty: 10, reason: 'Made into the sample' })
   await act('CANCEL', 'Send out check complete')
   await db.supplier.update({ where: { id: far.id }, data: { isActive: false } })

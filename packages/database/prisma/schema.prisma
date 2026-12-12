@@ -308,6 +308,13 @@ model SampleJobReturn {
   cells          Json
   /// The unit's own challan or delivery note number.
   theirChallanNo String?
+  /// Their paperwork, as Job Work Out's Receive back keeps it (owner, 12 Dec 2026).
+  theirChallanDate DateTime?
+  /// An unregistered unit with no paper: why there is none (else theirChallanNo).
+  noDocumentReason String?
+  vehicleNo      String?
+  lrNumber       String?
+  eWayBillNo     String?
   receivedBy     String
   receivedOn     DateTime
   /// What the unit charged for the pieces back on it (₹).

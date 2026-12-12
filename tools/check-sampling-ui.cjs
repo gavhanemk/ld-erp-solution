@@ -2922,6 +2922,18 @@ check('Step done: what one click takes in, works and hands on at each step', () 
   // A step recorded whole takes nothing more.
   assert.equal(flow.stepDoneNow({ ...set, stages: set.stages.map((s, i) => (i === 3 ? { ...s, wholeStep: true } : s)) }, flow.makingOf(set), 3), null)
 })
+check('Receive back says what this receipt settles, as Job Work Out does', () => {
+  assert.deepEqual(flow.receiveCheck([{ out: 2, accepted: 2, rejected: 0 }, { out: 2, accepted: 1, rejected: 0 }]), {
+    ok: true,
+    text: 'Settled 3 = 3 received + 0 rejected ✓ · 1 still out after this',
+  })
+  assert.deepEqual(flow.receiveCheck([{ out: 2, accepted: 1, rejected: 1 }]), {
+    ok: true,
+    text: 'Settled 2 = 1 received + 1 rejected ✓ · nothing still out after this',
+  })
+  assert.equal(flow.receiveCheck([{ out: 1, accepted: 2, rejected: 0 }]).ok, false)
+  assert.equal(flow.receiveCheck([{ out: 1, accepted: 0, rejected: 0 }]).ok, false)
+})
 check('a finished step folds to one line; one with pieces still to go on stays open', () => {
   assert.deepEqual(
     ['Done', 'Recorded whole', 'Done, to hand on', 'In progress', 'Not started'].map(flow.stepFolds),

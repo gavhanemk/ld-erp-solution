@@ -315,6 +315,7 @@ async function main() {
             jobWorkId: job.id,
             cells: out.map(({ qty, ...c }) => ({ ...c, accepted: qty, rejected: 0 })),
             receivedBy: 'Example operator',
+            theirChallanNo: 'EX-BACK-' + st.sequence,
           })
         }
       } else {
