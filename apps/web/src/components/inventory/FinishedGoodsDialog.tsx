@@ -278,13 +278,14 @@ export function FinishedGoodsDialog({
     if (!open || !pickedIds) return
     let alive = true
     api
-      .get<{ data: Record<string, Rate> }>(`/finished-goods/rates?itemIds=${pickedIds}`)
+      // With the MO, its own BOM versions: what the receipt will value the pieces at.
+      .get<{ data: Record<string, Rate> }>(`/finished-goods/rates?itemIds=${pickedIds}${moId ? `&moId=${moId}` : ''}`)
       .then((res) => alive && setRates((r) => ({ ...r, ...res.data })))
       .catch(() => {})
     return () => {
       alive = false
     }
-  }, [open, pickedIds])
+  }, [open, pickedIds, moId])
 
   const itemById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
   const groupOfStyle = useMemo(() => new Map(styles.map((s) => [s.id, s.sizeGroupId])), [styles])
