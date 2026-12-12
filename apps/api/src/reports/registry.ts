@@ -81,7 +81,16 @@ const FOLDED_INTO: Record<string, { id: string; section?: string; params?: Repor
   'stock-reconciliation': { id: 'stock-audit', section: 'checks' },
   'itc04-sent': { id: 'itc04', section: 'table-4' },
   'itc04-received': { id: 'itc04', section: 'table-5a' },
-  'itc04-onward': { id: 'itc04', section: 'table-5b' },
+  // Not a table of ITC-04 since Job Work Out Phase 6 (D3): a working list in the job work report.
+  'itc04-onward': { id: 'job-work-reconciliation', section: 'sent-on' },
+  'itc04-received-other': { id: 'itc04', section: 'table-5b' },
+  'job-work-orders-due': { id: 'job-work-reconciliation', section: 'orders' },
+  'job-work-gst-register': { id: 'job-work-reconciliation', section: 'gst' },
+  'job-work-deemed-supply': { id: 'job-work-reconciliation', section: 'deemed' },
+  'job-work-process-loss': { id: 'job-work-reconciliation', section: 'loss' },
+  'job-work-performance': { id: 'job-work-reconciliation', section: 'performance' },
+  'job-work-charges': { id: 'job-work-reconciliation', section: 'charges' },
+  'job-work-msme-due': { id: 'job-work-reconciliation', section: 'msme' },
 }
 
 /** Where an old report's link now lands, for the screen to move its address there. */

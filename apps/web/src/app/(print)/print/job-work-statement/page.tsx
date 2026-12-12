@@ -35,6 +35,7 @@ interface Line extends ShadeFields {
   accounted: number
   wasted: number
   damaged: number
+  lost: number
   pending: number
   rate: number | null
   pendingValue: number | null
@@ -51,6 +52,7 @@ interface Line extends ShadeFields {
     receivedUom: string
     wasted: number
     damaged: number
+    lost: number
     store: string
   }>
 }
@@ -84,8 +86,10 @@ interface Payload {
     state: 'OPEN' | 'OVERDUE' | 'SETTLED'
     lines: Line[]
   }>
-  items: Array<{ code: string; item: string; uom: string; sent: number; accounted: number; wasted: number; damaged: number; pending: number; pendingValue: number } & ShadeFields>
-  totals: { challans: number; open: number; overdue: number; pendingValue: number }
+  /** The Production Floor's pieces at them, order by order (Phase 6). */
+  floor: Array<{ id: string; orderNumber: string; mo: string | null; step: string; firstChallan: string | null; firstDate: string | null; expectedBy: string | null; sent: number; passed: number; failed: number; damaged: number; pending: number; pendingValue: number | null }>
+  items: Array<{ code: string; item: string; uom: string; sent: number; accounted: number; wasted: number; damaged: number; lost: number; pending: number; pendingValue: number } & ShadeFields>
+  totals: { challans: number; open: number; overdue: number; pendingValue: number; piecesOut: number }
 }
 
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
@@ -179,12 +183,13 @@ const STATE: Record<Payload['challans'][number]['state'], { text: string }> = {
 
 const COLS: SheetColumn[] = [
   { key: 'sn', head: 'S.N', width: '5%', align: 'center' },
-  { key: 'item', head: 'Item sent', width: '27%' },
+  { key: 'item', head: 'Item sent', width: '21%' },
   { key: 'uom', head: 'UOM', width: '6%', align: 'center' },
   { key: 'sent', head: 'Sent', width: '10%', align: 'right' },
   { key: 'accounted', head: 'Accounted for', width: '11%', align: 'right' },
   { key: 'wasted', head: 'Wasted', width: '9%', align: 'right' },
   { key: 'damaged', head: 'Damaged', width: '9%', align: 'right' },
+  { key: 'lost', head: 'Lost', width: '6%', align: 'right' },
   { key: 'pending', head: 'Still with them', width: '11%', align: 'right' },
   { key: 'value', head: 'Value (₹)', width: '12%', align: 'right' },
 ]
@@ -249,7 +254,7 @@ function Statement() {
       XLSX.utils.json_to_sheet(
         data.items.map((i) => ({
           'Item Code': i.code, Item: i.item, 'Design No.': itemShadeCols(i).designNo, Colour: itemShadeCols(i).colour, Unit: i.uom, Sent: i.sent, 'Accounted for': i.accounted,
-          Wasted: i.wasted, Damaged: i.damaged, 'Still with them': i.pending, 'Value with them': i.pendingValue,
+          Wasted: i.wasted, Damaged: i.damaged, Lost: i.lost, 'Still with them': i.pending, 'Value with them': i.pendingValue,
         })),
       ),
       'Summary',
@@ -269,13 +274,24 @@ function Statement() {
               ...(n ? { Sent: '' } : {}),
               Return: r.returnNumber, 'Back on': longDate(r.returnDate), 'Their challan': r.theirChallanNo ?? '',
               'Accounted for': r.accounted, 'Came back as': r.receivedShade ? `${r.receivedItem} (${r.receivedShade})` : r.receivedItem, Received: r.received, 'Received unit': r.receivedUom,
-              Wasted: r.wasted, Damaged: r.damaged, 'Still with them': n === l.returns.length - 1 ? l.pending : '',
+              Wasted: r.wasted, Damaged: r.damaged, Lost: r.lost, 'Still with them': n === l.returns.length - 1 ? l.pending : '',
             }))
           }),
         ),
       ),
       'Challans',
     )
+    if (data.floor.length)
+      XLSX.utils.book_append_sheet(
+        book,
+        XLSX.utils.json_to_sheet(
+          data.floor.map((o) => ({
+            Order: o.orderNumber, MO: o.mo ?? '', Step: o.step, 'First challan': o.firstChallan ?? '', 'Sent on': o.firstDate ? longDate(o.firstDate) : '',
+            'Pieces sent': o.sent, Passed: o.passed, Failed: o.failed, Damaged: o.damaged, 'Still with them': o.pending, 'Value with them': o.pendingValue ?? '',
+          })),
+        ),
+        'Production Floor',
+      )
     XLSX.writeFile(book, `${data.jobWorker.name.replace(/[^\w]+/g, '-')}-job-work-statement-${today()}.xlsx`)
   }
 
@@ -344,6 +360,7 @@ function Statement() {
       accounted: num(i.accounted),
       wasted: num(i.wasted),
       damaged: num(i.damaged),
+      lost: num(i.lost),
       pending: <strong>{num(i.pending)}</strong>,
       value: i.pendingValue ? money(i.pendingValue) : '—',
     },
@@ -383,7 +400,7 @@ function Statement() {
       let left = l.sent
       const backRows: GroupRow[] = l.returns.map((r, n) => {
         left = Math.max(0, Math.round((left - r.accounted) * 1000) / 1000)
-        const extra = [r.wasted ? `wasted ${qty(r.wasted)}` : '', r.damaged ? `damaged ${qty(r.damaged)}` : ''].filter(Boolean).join(', ')
+        const extra = [r.wasted ? `wasted ${qty(r.wasted)}` : '', r.damaged ? `damaged ${qty(r.damaged)}` : '', r.lost ? `lost ${qty(r.lost)}` : ''].filter(Boolean).join(', ')
         return {
           key: `${l.id}-${n}`,
           cells: {
@@ -410,6 +427,28 @@ function Statement() {
       return [sentRow, ...backRows]
     }),
   ])
+
+  const floorRows: GroupRow[] = data.floor.map((o) => ({
+    key: o.id,
+    cells: {
+      doc: (
+        <>
+          <span style={CODE}>{o.orderNumber}</span>
+          {o.firstDate && <SubLine>from {shortDate(o.firstDate)}</SubLine>}
+        </>
+      ),
+      what: (
+        <span>
+          {o.mo ? `${o.mo} · ` : ''}
+          {o.step}: sent {qty(o.sent)}, passed {qty(o.passed)}
+          {o.failed ? `, failed ${qty(o.failed)}` : ''}
+          {o.damaged ? `, damaged ${qty(o.damaged)}` : ''}
+        </span>
+      ),
+      qty: <strong>{qty(o.pending)} pcs</strong>,
+      left: o.pendingValue != null ? money(o.pendingValue) : '—',
+    },
+  }))
 
   const note =
     template.declaration ??
@@ -459,6 +498,7 @@ function Statement() {
                   { label: 'Challans', value: totals.challans },
                   { label: 'Still open', value: totals.open },
                   { label: 'Overdue', value: totals.overdue },
+                  ...(data.floor.length ? [{ label: 'Pieces at them (floor)', value: totals.piecesOut }] : []),
                 ]}
                 totalLabel="Value with them"
                 total={`₹ ${money(totals.pendingValue)}`}
@@ -476,6 +516,19 @@ function Statement() {
                 { key: 'left', head: 'Left', width: '13%', align: 'right' },
               ]}
               rows={challanRows}
+            />
+          )}
+          {data.floor.length > 0 && (
+            <GroupTable
+              title="Production Floor"
+              note="garment pieces sent for an outside stage, order by order"
+              columns={[
+                { key: 'doc', head: 'Order', width: '18%' },
+                { key: 'what', head: 'What went and came back', width: '52%' },
+                { key: 'qty', head: 'Still with them', width: '17%', align: 'right' },
+                { key: 'left', head: 'Value (₹)', width: '13%', align: 'right' },
+              ]}
+              rows={floorRows}
             />
           )}
         </>

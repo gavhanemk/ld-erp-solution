@@ -2,12 +2,15 @@ import type { ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
 import { itemLabel } from './shared'
 import { party, periodFilter, periodOf, uqcOf } from './itc04-shared'
+import { jobWorkThresholds } from '../../services/jobWork/thresholds'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
 /**
- * ITC-04, Table 5B: our own inputs sent on straight from one job worker to
- * another in the period (section 143(1)(a)).
+ * Sent on between job workers: our own inputs sent on straight from one job
+ * worker to another in the period (section 143(1)(a)). A working list since
+ * Job Work Out Phase 6 (D3): ITC-04's Table 5B is what came BACK from a job
+ * worker other than the one first sent to (itc04-received.ts), not these.
  *
  * One row per onward challan line and the earlier challan it settles: the job
  * worker it left, the challan it first went out on, the onward challan it
@@ -17,9 +20,9 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000
 export const itc04Onward: ReportDefinition = {
   id: 'itc04-onward',
   module: 'inventory',
-  title: 'ITC-04 Table 5B: Sent On to Another Job Worker',
+  title: 'Sent On Between Job Workers',
   description:
-    'For the GST return ITC-04: our own inputs sent on straight from one job worker to another in the period, against the challans they first went out on — in the form’s order, ready to check and copy into the GST offline tool.',
+    'A working list: our own inputs sent on straight from one job worker to another in the period, against the challans they first went out on. What comes back from the second job worker is in ITC-04 Table 5B.',
   filters: [periodFilter],
   columns: [
     { key: 'jwGstin', label: 'GSTIN of Job Worker', type: 'text', width: 18 },
@@ -45,7 +48,7 @@ export const itc04Onward: ReportDefinition = {
   },
 
   async run({ tx, params, rowCap }) {
-    const period = periodOf(params)
+    const period = periodOf(params, (await jobWorkThresholds()).itc04HalfYearly)
     const sources = await tx.jobWorkChallanSource.findMany({
       where: {
         line: {
@@ -117,8 +120,8 @@ export const itc04Onward: ReportDefinition = {
       totalRows: all.length > rowCap ? all.length : undefined,
       analysis: {
         headline: all.length
-          ? `${period.label}: ${all.length} ${all.length === 1 ? 'line' : 'lines'} for Table 5B${toCheck.length ? `; ${toCheck.length} to check` : ''}.`
-          : `${period.label}: nothing of ours went on from one job worker to another — Table 5B is empty.`,
+          ? `${period.label}: ${all.length} ${all.length === 1 ? 'line' : 'lines'} sent on between job workers${toCheck.length ? `; ${toCheck.length} to check` : ''}.`
+          : `${period.label}: nothing of ours went on from one job worker to another.`,
         kpis: [
           { label: 'Lines sent on', value: all.length || null, format: 'integer', basis: 'from one job worker to another' },
           { label: 'Original challans', value: all.length ? new Set(all.map((r) => r.originalChallan)).size : null, format: 'integer', basis: 'the goods first went out on' },
@@ -132,10 +135,10 @@ export const itc04Onward: ReportDefinition = {
           ? [`${theirs} ${theirs === 1 ? 'line' : 'lines'} of customers' material also went on between job workers — theirs to declare as principal, so not here.`]
           : [],
         caveats: [
-          `Period ${period.label}${period.chosen ? '' : ' — the half-year we are in, as no period was picked'}: onward challans dated in it, against original challans from any earlier period.`,
+          `Period ${period.label}${period.chosen ? '' : ' — the period we are in, as none was picked'}: onward challans dated in it, against original challans from any earlier period.`,
           "Only our own inputs; a customer's material is theirs to declare as principal.",
           'The challan it went on under is ours, issued as principal (circular 38/12/2018 allows either).',
-          'This is the form’s content, not the GST offline tool’s file: copy it into ITC_04_Offline.xls and let the tool check it.',
+          'Not a table of ITC-04: the job worker the goods come back from is in Table 5B, against the original challan.',
         ],
       },
     }

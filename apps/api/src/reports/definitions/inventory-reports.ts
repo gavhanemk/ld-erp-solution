@@ -18,7 +18,8 @@ import { jobWorkEWayCategories } from './job-work-eway-categories'
 import { stockCountVariance } from './stock-count-variance'
 import { stockReconciliation } from './stock-reconciliation'
 import { itc04Sent } from './itc04-sent'
-import { itc04Received } from './itc04-received'
+import { itc04Received, itc04ReceivedOther } from './itc04-received'
+import { jobWorkChargesReport, jobWorkDeemedSupply, jobWorkGstRegister, jobWorkMsmeDue, jobWorkOrdersDue, jobWorkPerformance, jobWorkProcessLoss } from './job-work-out'
 import { itc04Onward } from './itc04-onward'
 
 /*
@@ -113,15 +114,24 @@ export const jobWorkReport = withSections(
     module: 'inventory',
     title: 'Job Work In & Out Reconciliation',
     description:
-      "Material at job workers — sent, back, wasted, damaged, still out and its GST one-year date — customers' own material held, and whether each customer order's material is accounted for.",
+      "Material at job workers — sent, back, wasted, damaged, still out and its GST one-year date — Job Work Out's orders, GST register, losses, performance and charges (every quantity counted by R17's figures), customers' own material held, and whether each customer order's material is accounted for.",
   },
   [
     { key: 'job-workers', label: 'At job workers', report: jobWorkPending },
+    // Job Work Out's own (docs/15 §17; spec §9) — in this report, so Inventory keeps its nine.
+    { key: 'orders', label: 'Orders pending and overdue', report: jobWorkOrdersDue },
+    { key: 'gst', label: 'GST return-by register', report: jobWorkGstRegister },
+    { key: 'deemed', label: 'Deemed supply', report: jobWorkDeemedSupply },
+    { key: 'loss', label: 'Process loss vs norm', report: jobWorkProcessLoss },
+    { key: 'performance', label: 'Job worker performance', report: jobWorkPerformance },
+    { key: 'charges', label: 'Charges', report: jobWorkChargesReport },
+    { key: 'msme', label: 'MSME payments due', report: jobWorkMsmeDue },
+    { key: 'sent-on', label: 'Sent on between job workers', report: itc04Onward },
+    { key: 'bill-rates', label: 'Bill rates', report: jobWorkBillRates },
+    { key: 'lost', label: 'Lost (ITC to review)', report: jobWorkLost },
     { key: 'customer-material', label: 'Job Work In', report: customerMaterialStock },
     { key: 'customer-orders', label: 'Customer orders: ready to close?', report: jobWorkOrders },
     { key: 'eway-categories', label: 'E-way exemption: categories', report: jobWorkEWayCategories },
-    { key: 'bill-rates', label: 'Job work bill rates', report: jobWorkBillRates },
-    { key: 'lost', label: 'Lost at job workers (ITC to review)', report: jobWorkLost },
   ],
 )
 
@@ -145,12 +155,12 @@ export const itc04Report = withSections(
     module: 'inventory',
     title: 'GST ITC-04',
     description:
-      "The job-work return, table by table, in the GST form's own column order: inputs sent to job workers, received back, and sent on from one job worker to another.",
+      "The job-work return, table by table, in the GST form's own column order: inputs sent to job workers, received back from the job worker first sent to (5A), and received back from another one (5B).",
   },
   [
     { key: 'table-4', label: 'Table 4: Sent', report: itc04Sent },
     { key: 'table-5a', label: 'Table 5A: Received back', report: itc04Received },
-    { key: 'table-5b', label: 'Table 5B: Sent on', report: itc04Onward },
+    { key: 'table-5b', label: 'Table 5B: Back from another job worker', report: itc04ReceivedOther },
   ],
 )
 

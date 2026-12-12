@@ -162,12 +162,20 @@ const DUE_LABEL: Record<string, string> = {
   cancelled: 'Cancelled',
   pending: 'Awaiting approval',
 }
-const GST_LABEL: Record<string, string> = {
+/** The GST limit's words, by the warning days set in Settings → Preferences → Job work (D13). */
+const gstLabels = (warn: number): Record<string, string> => ({
   past: 'Past the one-year limit',
-  near: 'Within 60 days of the limit',
-  ok: 'More than 60 days left',
+  near: `Within ${warn} days of the limit`,
+  ok: `More than ${warn} days left`,
   na: 'Nothing out',
-}
+})
+
+/** The settings the dashboard bands and flags by, until the server's arrive. */
+type Thresholds = { ageing: [number, number, number]; gstWarnDays: number }
+const DEFAULT_THRESHOLDS: Thresholds = { ageing: [30, 60, 90], gstWarnDays: 60 }
+
+/** Today's job work alerts (docs/15 §17). */
+type JobWorkAlert = { key: string; tone: 'bad' | 'warn'; title: string; message: string; count: number; href: string }
 const OUT_STATES = ['overdue', 'soon', 'ontime', 'nodate']
 
 function presetRange(p: string): { from: string; to: string } {
@@ -252,6 +260,24 @@ function JobWorkScreen() {
   // The job worker's processing bill being booked for a challan.
   // The Settle tab opened for one job worker (from a challan's row), or for all.
   const [settleWorker, setSettleWorker] = useState<string | null>(null)
+  // Ageing bands and the GST warning from Settings (D13), and today's alerts.
+  const [thr, setThr] = useState<Thresholds>(DEFAULT_THRESHOLDS)
+  const [alerts, setAlerts] = useState<JobWorkAlert[]>([])
+  useEffect(() => {
+    let alive = true
+    api
+      .get<{ data: Thresholds }>('/inventory/job-work/orders/thresholds')
+      .then((r) => alive && setThr({ ageing: r.data.ageing, gstWarnDays: r.data.gstWarnDays }))
+      .catch(() => undefined)
+    api
+      .get<{ data: JobWorkAlert[] }>('/inventory/job-work/orders/alerts')
+      .then((r) => alive && setAlerts(r.data))
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [])
+  const GST_LABEL = useMemo(() => gstLabels(thr.gstWarnDays), [thr.gstWarnDays])
   // …or for one order: the Production Floor's "Settle & bills" link (?view=settle&order=…).
   const settleOrder = view === 'settle' ? params.get('order') : null
   const showAllSettle = () => {
@@ -348,11 +374,11 @@ function JobWorkScreen() {
                   : 'ontime'
       // Section 143, as stored when sent — from the principal's own challan, never reset.
       const gstLeft = daysBetween(today, dayKey(r.gstReturnBy))
-      const gst = !out ? 'na' : gstLeft < 0 ? 'past' : gstLeft <= 60 ? 'near' : 'ok'
+      const gst = !out ? 'na' : gstLeft < 0 ? 'past' : gstLeft <= thr.gstWarnDays ? 'near' : 'ok'
       m.set(r.id, { due, gst, daysOut, daysLate, gstLeft, valueOut: r.stillOutQty * r.unitRate })
     }
     return m
-  }, [rows, today])
+  }, [rows, today, thr.gstWarnDays])
   const fact = (r: LineRow) => facts.get(r.id)!
 
   const valueOf: Record<FilterKey, (r: LineRow) => string> = useMemo(
@@ -745,12 +771,12 @@ function JobWorkScreen() {
   }, [outRows, facts])
 
   const ageing = useMemo(() => {
+    const [a1, a2, a3] = thr.ageing
     const buckets = [
-      { key: '0–15', label: '0 to 15 days', max: 15 },
-      { key: '16–30', label: '16 to 30 days', max: 30 },
-      { key: '31–60', label: '31 to 60 days', max: 60 },
-      { key: '61–90', label: '61 to 90 days', max: 90 },
-      { key: '90+', label: 'Over 90 days', max: Infinity },
+      { key: `0–${a1}`, label: `0 to ${a1} days`, max: a1 },
+      { key: `${a1 + 1}–${a2}`, label: `${a1 + 1} to ${a2} days`, max: a2 },
+      { key: `${a2 + 1}–${a3}`, label: `${a2 + 1} to ${a3} days`, max: a3 },
+      { key: `${a3}+`, label: `Over ${a3} days`, max: Infinity },
     ].map((b) => ({ ...b, value: 0, lines: 0 }))
     for (const r of outRows) {
       const b = buckets.find((x) => fact(r).daysOut <= x.max)!
@@ -759,7 +785,7 @@ function JobWorkScreen() {
     }
     return buckets.map((b) => ({ key: b.key, label: b.label, value: Math.round(b.value), lines: b.lines }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [outRows, facts])
+  }, [outRows, facts, thr.ageing])
 
   const processes = useMemo(() => {
     const m = new Map<string, { value: string; label: string; amount: number; challans: number; ids: Set<string> }>()
@@ -836,7 +862,7 @@ function JobWorkScreen() {
       .map((c) => ({ ...c, qty: byUnit(c.qty) }))
       // Most urgent first: past the GST limit, near it, late, then due this week.
       .sort((a, b) => {
-        const tier = (c: { gstLeft: number; due: string }) => (c.gstLeft < 0 ? 0 : c.gstLeft <= 60 ? 1 : c.due === 'overdue' ? 2 : 3)
+        const tier = (c: { gstLeft: number; due: string }) => (c.gstLeft < 0 ? 0 : c.gstLeft <= thr.gstWarnDays ? 1 : c.due === 'overdue' ? 2 : 3)
         const key = (c: { gstLeft: number; daysLate: number; due: string }) => (tier(c) < 2 ? c.gstLeft : -c.daysLate)
         return tier(a) - tier(b) || key(a) - key(b)
       })
@@ -862,7 +888,7 @@ function JobWorkScreen() {
     const oldest = [...outRows].sort((a, b) => fact(b).daysOut - fact(a).daysOut)[0]
     if (oldest) items.push({ icon: Hourglass, tone: TONE.amber, text: `Oldest out: ${oldest.challanNumber} at ${oldest.jobWorkerName}, ${fact(oldest).daysOut} days` })
     if (figures.gstChallans)
-      items.push({ icon: ShieldAlert, tone: TONE.amber, text: `${figures.gstChallans} ${figures.gstChallans === 1 ? 'challan is' : 'challans are'} within 60 days of the GST one-year limit` })
+      items.push({ icon: ShieldAlert, tone: TONE.amber, text: `${figures.gstChallans} ${figures.gstChallans === 1 ? 'challan is' : 'challans are'} within ${thr.gstWarnDays} days of the GST one-year limit` })
     if (figures.wastePct) items.push({ icon: Recycle, tone: TONE.violet, text: `Waste runs at ${figures.wastePct.toFixed(1)}% of what came back` })
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1116,6 +1142,17 @@ function JobWorkScreen() {
         )}
       </div>
 
+      {alerts.length > 0 && (
+        <div className="flex flex-wrap gap-2" aria-label="Job work alerts">
+          {alerts.map((a) => (
+            <Link key={a.key} href={a.href} title={a.message} className={`${a.tone === 'bad' ? 'badge-danger' : 'badge-warning'} inline-flex items-center gap-1.5 hover:underline`}>
+              <ShieldAlert size={12} aria-hidden /> {a.title}
+              <span className="tabular-nums font-semibold">{a.count}</span>
+            </Link>
+          ))}
+        </div>
+      )}
+
       {view === 'orders' && <JobWorkOrdersTab createOpen={creatingOrder} onCreateClose={() => setCreatingOrder(false)} />}
 
       {view === 'settle' && (
@@ -1194,7 +1231,7 @@ function JobWorkScreen() {
                   ? 'showing only these · click to show all'
                   : figures.gstPast
                     ? `${figures.gstPast} already past one year`
-                    : 'challans within 60 days of one year out'
+                    : `challans within ${thr.gstWarnDays} days of one year out`
               }
               onClick={() => toggleTo('gst', ['near', 'past'])}
               active={isSet('gst', ['near', 'past'])}
@@ -1725,7 +1762,7 @@ function JobWorkScreen() {
               </span>
               <div>
                 <h3 className="text-[15px] font-semibold leading-tight text-foreground">Needs chasing</h3>
-                <p className="mt-0.5 text-xs text-muted-foreground">Challans late, due within a week, or within 60 days of the GST limit</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">Challans late, due within a week, or within {thr.gstWarnDays} days of the GST limit</p>
               </div>
             </div>
             {chase.length === 0 ? (
@@ -1770,7 +1807,7 @@ function JobWorkScreen() {
                           {c.due === 'overdue' && <div className="text-[10px] font-semibold text-rose-500">{c.daysLate} days late</div>}
                           {c.due === 'soon' && <div className="text-[10px] text-amber-500">{c.daysLate === 0 ? 'due today' : `due in ${-c.daysLate} days`}</div>}
                         </td>
-                        <td className={`whitespace-nowrap text-xs tabular-nums ${c.gstLeft < 0 ? 'font-semibold text-rose-500' : c.gstLeft <= 60 ? 'font-semibold text-amber-500' : 'text-muted-foreground'}`}>
+                        <td className={`whitespace-nowrap text-xs tabular-nums ${c.gstLeft < 0 ? 'font-semibold text-rose-500' : c.gstLeft <= thr.gstWarnDays ? 'font-semibold text-amber-500' : 'text-muted-foreground'}`}>
                           {c.gstLeft < 0 ? `${-c.gstLeft} days past` : `${c.gstLeft} days left`}
                         </td>
                         <td className="whitespace-nowrap text-right">

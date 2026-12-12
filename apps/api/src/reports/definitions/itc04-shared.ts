@@ -34,22 +34,26 @@ export const periodFilter: ReportFilter = {
   label: 'Return period',
   type: 'select',
   options: periodOptions(),
-  emptyLabel: 'This half-year',
+  emptyLabel: 'The period we are in',
   wide: true,
-  help: 'Half-yearly when the year’s turnover is above ₹5 crore, yearly otherwise. Empty: the half-year we are in.',
+  help: 'Half-yearly when last year’s turnover was above ₹5 crore, yearly otherwise (Settings → Preferences → Job work). Empty: the period we are in.',
 }
 
 const ist = (y: number, m: number, d: number, end = false) =>
   new Date(`${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}T${end ? '23:59:59.999' : '00:00:00'}+05:30`)
 
-/** The period's first and last moment, its name, and when the return is due. */
-export function periodOf(params: ReportParams) {
+/**
+ * The period's first and last moment, its name, and when the return is due.
+ * None picked: the half-year we are in when the return is half-yearly (turnover
+ * above ₹5 crore, a setting), else the financial year we are in.
+ */
+export function periodOf(params: ReportParams, halfYearly = true) {
   let p = params.period
   if (!p || !/^\d{4}-(H1|H2|FY)$/.test(p)) {
     const now = new Date()
     const y = fyStart(now)
     const istMonth = new Date(now.getTime() + 5.5 * 3600_000).getUTCMonth()
-    p = `${y}-${istMonth >= 3 && istMonth <= 8 ? 'H1' : 'H2'}`
+    p = halfYearly ? `${y}-${istMonth >= 3 && istMonth <= 8 ? 'H1' : 'H2'}` : `${y}-FY`
   }
   const y = Number(p.slice(0, 4))
   const kind = p.slice(5)

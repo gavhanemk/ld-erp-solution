@@ -75,7 +75,9 @@ async function main() {
     ['stock-reconciliation', 'stock-audit', 'checks'],
     ['itc04-sent', 'itc04', 'table-4'],
     ['itc04-received', 'itc04', 'table-5a'],
-    ['itc04-onward', 'itc04', 'table-5b'],
+    // Not a GST table since Job Work Out Phase 6 (D3): the working list in the job work report.
+    ['itc04-onward', 'job-work-reconciliation', 'sent-on'],
+    ['itc04-received-other', 'itc04', 'table-5b'],
   ]
   for (const [old, id, section] of OLD) {
     const r = await get(`/reports/${old}/run`)

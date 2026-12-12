@@ -6,6 +6,9 @@ import { requirePermission, userCan, type AuthRequest } from '../middleware/auth
 import { AppError } from '../middleware/errorHandler'
 import { writeAuditLog } from '../lib/audit'
 import { createOnce, requestIdOf } from '../lib/onceFor'
+import { jobWorkThresholds } from '../services/jobWork/thresholds'
+import { jobWorkAlerts, notifyJobWorkAlerts } from '../services/jobWork/alerts.service'
+import { floorOrderFigures, orderLineFigures } from '../services/jobWork/lineFigures.service'
 import { getPrintHeader } from '../lib/printData'
 import {
   amendJobWorkOrderSchema,
@@ -117,6 +120,38 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
  * job worker, process, MO and items are picked: rate and where it comes from,
  * loss norm, inspection, mode and due back.
  */
+/** GET /thresholds — the job work settings the hub dashboard bands and flags by (docs/15 §17, D13). */
+router.get('/thresholds', requirePermission(MODULE, 'view'), async (_req, res) => {
+  res.json({ success: true, data: await jobWorkThresholds() })
+})
+
+/** GET /alerts — today's job work alerts, worked out now (spec §9). */
+router.get('/alerts', requirePermission(MODULE, 'view'), async (_req, res) => {
+  res.json({ success: true, data: await jobWorkAlerts(prisma) })
+})
+
+/** POST /alerts/notify — send today's alerts to the store and production managers now (a host's own scheduler calls this too). */
+router.post('/alerts/notify', requirePermission(MODULE, 'approve'), async (_req, res) => {
+  const r = await notifyJobWorkAlerts(prisma)
+  res.json({ success: true, data: r, message: r.sent ? `${r.sent} notifications sent for ${r.alerts} alerts.` : r.alerts ? 'Everyone already has today’s alerts.' : 'No job work alerts today.' })
+})
+
+/**
+ * GET /:id/figures — R17: each line's figures (a floor order: the order's, in
+ * pieces) — sent, settled, pending, received, passed, rework out, rejected,
+ * damaged, billable, billed, days out, return-by. The reports count from the same.
+ */
+router.get('/:id/figures', requirePermission(MODULE, 'view'), async (req, res) => {
+  const o = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, select: { id: true, source: true, lines: { orderBy: { lineNo: 'asc' }, select: { id: true, lineNo: true, inputItem: { select: { name: true, uom: { select: { symbol: true } } } } } } } })
+  if (!o) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
+  if (o.source === 'FLOOR') {
+    const f = (await floorOrderFigures(prisma, { id: o.id })).get(o.id) ?? null
+    return res.json({ success: true, data: { order: f, lines: [] } })
+  }
+  const byLine = await orderLineFigures(prisma, [o.id])
+  res.json({ success: true, data: { order: null, lines: o.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, item: l.inputItem.name, unit: l.inputItem.uom?.symbol ?? '', figures: byLine.get(l.id) ?? null })) } })
+})
+
 router.get('/rate-preview', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const q = z
     .object({

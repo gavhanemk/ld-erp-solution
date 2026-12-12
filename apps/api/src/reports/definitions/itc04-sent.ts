@@ -4,6 +4,7 @@ import { ITEM_SHADE } from '../../lib/fabric'
 import { itemLabel, round2 } from './shared'
 import { rupees } from './inventory-shared'
 import { party, periodFilter, periodOf, uqcOf } from './itc04-shared'
+import { jobWorkThresholds } from '../../services/jobWork/thresholds'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -18,8 +19,12 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000
  * Two kinds of challan send goods out: the store's job-work challans, and
  * production's challans to an outside stage. A customer's material on either
  * is left out: it is the customer's to declare as principal, not ours.
- * Production's pieces carry no value in the ERP, so their value and rate are
- * left for the accountant and the row says so.
+ * Production's challans carry a value per piece since Job Work Out Phase 5
+ * (R56); one sent before then has none, and the row says so.
+ *
+ * Goods sent on from one job worker to another are not ours being sent (D3):
+ * they are left out here, and the job worker who returns them shows in Table
+ * 5B. The working list of them is "Sent on between job workers".
  */
 export const itc04Sent: ReportDefinition = {
   id: 'itc04-sent',
@@ -63,13 +68,14 @@ export const itc04Sent: ReportDefinition = {
   },
 
   async run({ tx, params, rowCap }) {
-    const period = periodOf(params)
+    const period = periodOf(params, (await jobWorkThresholds()).itc04HalfYearly)
     const company = await tx.company.findFirst({ select: { stateCode: true, gstin: true } })
     const ourState = company?.stateCode || company?.gstin?.slice(0, 2) || null
     const hsnIndex = await loadHsnIndex(tx)
 
     const lines = await tx.jobWorkChallanLine.findMany({
-      where: { challan: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> }, challanDate: { gte: period.from, lte: period.to } } },
+      // Sent by us: an onward challan (from one job worker to another) is left out (D3).
+      where: { challan: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> }, fromJobWorkerId: null, challanDate: { gte: period.from, lte: period.to } } },
       orderBy: [{ challan: { challanDate: 'asc' } }, { challan: { challanNumber: 'asc' } }],
       select: {
         qty: true,
@@ -138,6 +144,9 @@ export const itc04Sent: ReportDefinition = {
         toStep: { select: { name: true } },
         mo: { select: { moNumber: true, isJobWork: true, lines: { select: { style: { select: { name: true } } } } } },
         lines: { select: { dispatchedQty: true } },
+        valuePerPiece: true,
+        valueTypedById: true,
+        valueApprovedById: true,
       },
     })
     const theirPieces = transfers.filter((t) => t.mo.isJobWork).length
@@ -146,6 +155,8 @@ export const itc04Sent: ReportDefinition = {
       .map((t) => {
         const p = party(t.vendor!)
         const styles = [...new Set(t.mo.lines.map((l) => l.style.name))].join(', ')
+        const qty = t.lines.reduce((s, l) => s + l.dispatchedQty, 0)
+        const value = t.valuePerPiece == null ? null : round2(qty * Number(t.valuePerPiece))
         return {
           jwGstin: p.gstin ?? '',
           jwState: p.stateLabel,
@@ -156,8 +167,8 @@ export const itc04Sent: ReportDefinition = {
           goodsType: 'Inputs',
           description: `${styles || 'Garment'} pieces — ${t.mo.moNumber}`,
           uqc: 'PCS',
-          qty: t.lines.reduce((s, l) => s + l.dispatchedQty, 0),
-          taxableValue: null,
+          qty,
+          taxableValue: value,
           igstRate: null,
           cgstRate: null,
           sgstRate: null,
@@ -165,7 +176,11 @@ export const itc04Sent: ReportDefinition = {
           hsn: '',
           process: t.toStep.name,
           source: 'Production',
-          check: [!p.gstin && !p.stateLabel ? 'Job worker has no GSTIN or state' : '', 'Value and tax rate to fill: pieces in production carry no value in the ERP']
+          check: [
+            !p.gstin && !p.stateLabel ? 'Job worker has no GSTIN or state' : '',
+            value == null ? 'Value to fill: sent before challans carried a value' : t.valueTypedById && !t.valueApprovedById ? 'Value typed on the challan, still waiting for approval' : '',
+            'Tax rate to fill: the garment’s',
+          ]
             .filter(Boolean)
             .join('; '),
         }
@@ -206,12 +221,13 @@ export const itc04Sent: ReportDefinition = {
         panels: [],
         insights,
         caveats: [
-          `Period ${period.label}${period.chosen ? '' : ' — the half-year we are in, as no period was picked'}: challans dated in it.`,
+          `Period ${period.label}${period.chosen ? '' : ' — the period we are in, as none was picked'}: challans dated in it.`,
+          'Goods sent on from one job worker to another are not in Table 4: the job worker who returns them is in Table 5B, and the working list is "Sent on between job workers".',
           "Only our own inputs. A customer's material sent on is theirs to declare as principal, so it is left out.",
           'A registered job worker is named by GSTIN; an unregistered one by state code and name.',
           "A fabric's or thread's Design No. and Colour follow its name in the description of goods.",
           'Tax rates come from the HSN master (else the item’s own rate), split into Central and State tax when the job worker is in our state, Integrated tax when not. Cess is nil.',
-          'Production pieces have no value in the ERP: fill their value and rate before filing.',
+          "Production's pieces are valued at their challan's value per piece (the BOM's material up to the step, or typed and approved); their tax rate is the garment's, to fill.",
           'This is the form’s content, not the GST offline tool’s file: copy it into ITC_04_Offline.xls and let the tool check it.',
         ],
       },

@@ -4,16 +4,17 @@ import { ITEM_SHADE } from '../../lib/fabric'
 import { dateRangeFilters, istDayEnd, istDayStart, periodLabel, round2, shadeColumns, shadeOf } from './shared'
 import { daysBetween, pctOf, rupees } from './inventory-shared'
 import { hasMoAndStep, stepIdsOf } from '../../services/jobWork/floorOrders'
+import { ageingBands, jobWorkThresholds } from '../../services/jobWork/thresholds'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
-/**
+/*
  * The GST limit. Inputs and part-made goods sent for job work have to come
  * back within a year of leaving (section 143), or they are treated as supplied
  * on the day they left and the tax falls due. Capital goods get three years;
- * nothing sent out here is capital goods.
+ * nothing sent out here is capital goods. How long before it to warn, and the
+ * ageing bands, are settings (Settings → Preferences → Job work; D13).
  */
-const GST_WARN = 60
 
 /**
  * Material with job workers: what went, what came back, what was lost.
@@ -47,11 +48,12 @@ export const jobWorkPending: ReportDefinition = {
       badges: { OVERDUE: 'Overdue', OUT: 'With job worker', DONE: 'Settled' },
       badgeTones: { OVERDUE: 'bad', OUT: 'warn', DONE: 'good' } },
     { key: 'gst', label: 'GST Year', type: 'badge', width: 16,
-      badges: { PAST: 'Past one year', NEAR: 'Within 60 days', OK: 'In time' },
+      badges: { PAST: 'Past one year', NEAR: 'Near the date', OK: 'In time' },
       badgeTones: { PAST: 'bad', NEAR: 'warn', OK: 'good' } },
     { key: 'source', label: 'Sent By', type: 'text', width: 12 },
     { key: 'challanNumber', label: 'Challan', type: 'text', width: 18 },
     { key: 'challanDate', label: 'Sent On', type: 'date', width: 14 },
+    { key: 'orderNumber', label: 'Order', type: 'text', width: 18 },
     { key: 'jobWorker', label: 'Job Worker', type: 'text', width: 24 },
     { key: 'process', label: 'Process', type: 'text', width: 16 },
     { key: 'owner', label: 'Whose', type: 'text', width: 20 },
@@ -67,6 +69,8 @@ export const jobWorkPending: ReportDefinition = {
     { key: 'excessLossValue', label: 'Excess Loss Value', type: 'money', total: 'sum' },
     { key: 'damaged', label: 'Damaged', type: 'qty', total: 'sum' },
     { key: 'damageNotCharged', label: 'Damage Not Charged', type: 'qty', total: 'sum' },
+    // Written off as lost when a challan was closed by hand (Phase 4, D2).
+    { key: 'lost', label: 'Lost', type: 'qty', total: 'sum' },
     { key: 'pending', label: 'Still With Them', type: 'qty', total: 'sum' },
     { key: 'wastage', label: 'Wastage %', type: 'percent', total: 'none' },
     { key: 'pendingValue', label: 'Value With Them', type: 'money', total: 'sum' },
@@ -100,6 +104,7 @@ export const jobWorkPending: ReportDefinition = {
     const from = params.from ? istDayStart(params.from) : undefined
     const to = params.to ? istDayEnd(params.to) : undefined
     const now = new Date()
+    const t = await jobWorkThresholds()
     // Late from the day after it was due, on the Indian calendar.
     const day = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
     // Section 143: the day it must be back by, as stored when it was sent
@@ -108,7 +113,7 @@ export const jobWorkPending: ReportDefinition = {
       if (!open) return { gst: null, gstDaysLeft: null }
       // Negative once it is late: daysBetween stops at nought.
       const left = Math.floor((new Date(dueBy).getTime() - now.getTime()) / 86_400_000)
-      return { gst: left < 0 ? 'PAST' : left <= GST_WARN ? 'NEAR' : 'OK', gstDaysLeft: left }
+      return { gst: left < 0 ? 'PAST' : left <= t.gstWarnDays ? 'NEAR' : 'OK', gstDaysLeft: left }
     }
     const yearOn = (d: Date) => new Date(new Date(d).setFullYear(new Date(d).getFullYear() + 1))
     const liveNote = { status: { notIn: ['CANCELLED', 'REJECTED'] as Array<'CANCELLED' | 'REJECTED'> } }
@@ -132,7 +137,7 @@ export const jobWorkPending: ReportDefinition = {
         gstReturnBy: true,
         item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
         challan: {
-          select: { challanNumber: true, challanDate: true, process: true, expectedBackOn: true, jobWorker: { select: { name: true } } },
+          select: { challanNumber: true, challanDate: true, process: true, expectedBackOn: true, jobWorker: { select: { name: true } }, order: { select: { orderNumber: true } } },
         },
         sentOnward: { where: { line: { challan: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> } } } }, select: { qty: true } },
         returnLines: {
@@ -143,6 +148,7 @@ export const jobWorkPending: ReportDefinition = {
             excessLossQty: true,
             excessLossValue: true,
             damagedQty: true,
+            lostQty: true,
             jobWorkReturn: { select: { returnDate: true, _count: { select: { debitNotes: { where: liveNote } } } } },
           },
         },
@@ -158,6 +164,7 @@ export const jobWorkPending: ReportDefinition = {
       const excessLossValue = l.returnLines.reduce((s, r) => s + Number(r.excessLossValue), 0)
       const damaged = l.returnLines.reduce((s, r) => s + Number(r.damagedQty), 0)
       const damageNotCharged = l.returnLines.filter((r) => r.jobWorkReturn._count.debitNotes === 0).reduce((s, r) => s + Number(r.damagedQty), 0)
+      const lost = l.returnLines.reduce((s, r) => s + Number(r.lostQty), 0)
       const pending = Math.max(0, sent - settled)
       const lastBack = l.returnLines.reduce<Date | null>((m, r) => (!m || r.jobWorkReturn.returnDate > m ? r.jobWorkReturn.returnDate : m), null)
       const open = pending > 0.0005
@@ -168,6 +175,7 @@ export const jobWorkPending: ReportDefinition = {
         source: 'Store',
         challanNumber: l.challan.challanNumber,
         challanDate: l.challan.challanDate,
+        orderNumber: l.challan.order?.orderNumber ?? '',
         jobWorker: l.challan.jobWorker.name,
         process: l.challan.process,
         owner: l.ownership === 'CUSTOMER_OWNED' ? (l.ownerCustomer?.name ?? 'A customer') : 'Ours',
@@ -182,6 +190,7 @@ export const jobWorkPending: ReportDefinition = {
         excessLossValue: round2(excessLossValue),
         damaged: r3(damaged),
         damageNotCharged: r3(damageNotCharged),
+        lost: r3(lost) as number | null,
         pending: r3(pending),
         wastage: settled > 0 ? wasted / settled : null,
         pendingValue: round2(pending * Number(l.unitRate ?? 0)) as number | null,
@@ -198,6 +207,7 @@ export const jobWorkPending: ReportDefinition = {
       await tx.jobWorkOrder.findMany({
       where: params.jobWorkerId ? { vendorId: params.jobWorkerId } : {},
       select: {
+        orderNumber: true,
         stepId: true,
         vendorId: true,
         expectedBy: true,
@@ -212,7 +222,7 @@ export const jobWorkPending: ReportDefinition = {
             lines: { select: { style: { select: { code: true, name: true } } } },
           },
         },
-        transfers: { where: { cancelledAt: null }, select: { transferNumber: true, dispatchDate: true }, orderBy: { dispatchDate: 'asc' } },
+        transfers: { where: { cancelledAt: null }, select: { transferNumber: true, dispatchDate: true, valuePerPiece: true }, orderBy: { dispatchDate: 'asc' } },
         wipEvents: {
           where: { type: { in: ['DISPATCH', 'VENDOR_RETURN'] }, reversedAt: null },
           select: { type: true, eventDate: true, entries: { select: { bucket: true, qty: true, vendorId: true } } },
@@ -241,6 +251,8 @@ export const jobWorkPending: ReportDefinition = {
       const open = pending > 0
       const overdue = open && o.expectedBy != null && day(o.expectedBy) < day(now)
       const styles = [...new Map(o.mo.lines.map((l) => [l.style.code, l.style])).values()]
+      // Since Phase 5 (R56) a floor challan carries a value per piece: the latest one prices what is still out.
+      const valued = [...o.transfers].reverse().find((x) => x.valuePerPiece != null)
       return [
         {
           status: overdue ? 'OVERDUE' : open ? 'OUT' : 'DONE',
@@ -248,6 +260,7 @@ export const jobWorkPending: ReportDefinition = {
           source: 'Production',
           challanNumber: o.transfers.length > 1 ? `${first.transferNumber} +${o.transfers.length - 1}` : first.transferNumber,
           challanDate: first.dispatchDate,
+          orderNumber: o.orderNumber,
           jobWorker: o.vendor.name,
           process: o.step.name,
           owner: o.mo.isJobWork ? (o.mo.so?.customer.name ?? o.mo.customer?.name ?? 'Customer') : 'Ours',
@@ -266,10 +279,11 @@ export const jobWorkPending: ReportDefinition = {
           damaged,
           // Production's damage is settled with the unit's bill, not a debit note here.
           damageNotCharged: null as number | null,
+          lost: null as number | null,
           pending,
           wastage: null as number | null,
-          // Pieces in production carry no stock value of their own.
-          pendingValue: null as number | null,
+          // Pieces in production carry no stock value; their challans carry one (R56) since Phase 5.
+          pendingValue: valued ? round2(pending * Number(valued.valuePerPiece)) : (null as number | null),
           expectedBack: o.expectedBy,
           daysOut: daysBetween(first.dispatchDate, open ? now : (lastBack ?? now)),
           wastedValue: 0,
@@ -305,19 +319,14 @@ export const jobWorkPending: ReportDefinition = {
       }
     })
     const excessAll = round2(perWorker.reduce((t, p) => t + p.excessValue, 0))
-    const bands = [
-      { label: 'Up to 15 days', max: 15 },
-      { label: '16–30 days', max: 30 },
-      { label: '31–60 days', max: 60 },
-      { label: 'Over 60 days', max: Infinity },
-    ]
+    const bands = ageingBands(t)
 
     const insights: string[] = []
     if (withThem) insights.push(`${rupees(withThem)} of material is with ${new Set(open.filter((r) => r.source === 'Store').map((r) => r.jobWorker)).size} job workers right now.`)
     if (piecesOut) insights.push(`${piecesOut.toLocaleString('en-IN')} pieces from production are at outside units.`)
     if (overdue.length) insights.push(`${overdue.length} lines are past their expected return date.`)
     if (gstPast.length || gstNear.length)
-      insights.push(`${gstPast.length ? `${gstPast.length} past the GST one-year limit` : ''}${gstPast.length && gstNear.length ? ' and ' : ''}${gstNear.length ? `${gstNear.length} within ${GST_WARN} days of it` : ''}: bring them back, or the tax falls due.`)
+      insights.push(`${gstPast.length ? `${gstPast.length} past the GST one-year limit` : ''}${gstPast.length && gstNear.length ? ' and ' : ''}${gstNear.length ? `${gstNear.length} within ${t.gstWarnDays} days of it` : ''}: bring them back, or the tax falls due.`)
     if (uncharged.length) insights.push(`${uncharged.length} ${uncharged.length === 1 ? 'line has' : 'lines have'} damage not yet charged to the job worker.`)
     if (settledAll > 0) insights.push(`Wastage on store challans is ${pctOf(wastedAll, settledAll)} of material accounted for, worth ${rupees(wastedValue)}.`)
     if (excessAll > 0) {
@@ -329,7 +338,7 @@ export const jobWorkPending: ReportDefinition = {
 
     const exceptions = [
       ...(gstPast.length ? [{ label: 'Past the GST one-year limit', value: gstPast.length, format: 'integer' as const, basis: 'tax falls due on these as if supplied the day they left', tone: 'bad' as const }] : []),
-      ...(gstNear.length ? [{ label: 'Near the GST one-year limit', value: gstNear.length, format: 'integer' as const, basis: `lines within ${GST_WARN} days of a year out`, tone: 'warn' as const }] : []),
+      ...(gstNear.length ? [{ label: 'Near the GST one-year limit', value: gstNear.length, format: 'integer' as const, basis: `lines within ${t.gstWarnDays} days of their GST date`, tone: 'warn' as const }] : []),
       ...(overdue.length ? [{ label: 'Overdue with job workers', value: overdue.length, format: 'integer' as const, basis: 'lines past the expected date — chase them', tone: 'bad' as const }] : []),
       ...(uncharged.length ? [{ label: 'Damage not charged', value: uncharged.length, format: 'integer' as const, basis: 'lines with damage and no debit note yet', tone: 'warn' as const }] : []),
     ]
@@ -375,7 +384,8 @@ export const jobWorkPending: ReportDefinition = {
           "Excess loss is process loss above the order's allowed % (the process's own), at what it was worth when it came back: the job worker's to pay, on the debit note (Phase 4).",
           `GST year (section 143): material sent for job work must come back within a year of the principal first sending it (three for capital goods), or tax falls due as if it was supplied that day. A customer's material counts from their own challan; production rows from the first challan.`,
           'Wastage % is wasted ÷ accounted for on store challans, so a challan still out does not dilute it.',
-          'Values are at the rate the material was carried at when it left. Pieces from production carry no value here. Cancelled challans are left out.',
+          "Values are at the rate the material was carried at when it left; production's pieces at the value per piece on their latest challan (since Phase 5), none before. Cancelled challans are left out.",
+          `Ageing bands and the GST warning (${t.ageing.join(' / ')} days; ${t.gstWarnDays} days) come from Settings → Preferences → Job work.`,
           'The period is the date the challan was sent.',
         ],
       },

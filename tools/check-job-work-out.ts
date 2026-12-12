@@ -31,7 +31,7 @@ import type { Prisma } from '@prisma/client'
 import { prisma } from '../packages/database/src/index'
 import { eWayRule } from '../apps/api/src/services/jobWork/eway'
 import { assertStoresOffer, offeredSql, storeOffers } from '../apps/api/src/services/availability.service'
-import { lossAgainstNorm, settleFigures, spreadOverChallans } from '../apps/api/src/services/jobWork/figures'
+import { lineFigures, lossAgainstNorm, settleFigures, spreadOverChallans } from '../apps/api/src/services/jobWork/figures'
 import { chargeQty } from '../apps/api/src/services/jobWork/charges.service'
 import { jobWorkBillRates, jobWorkLost } from '../apps/api/src/reports/definitions/job-work-settle'
 import { tdsPendingRegister } from '../apps/api/src/reports/definitions/tds-register'
@@ -349,6 +349,7 @@ async function main() {
   await phaseTwo({ call, approverCall, clerkCall, A, B, fabric })
   await phaseThree({ call, approverCall, A, B, fabric })
   await phaseFour({ call, approverCall, A, fabric })
+  await phaseSix({ call, approverCall, A, B, fabric })
 }
 
 /**
@@ -520,7 +521,8 @@ async function phaseFour(ctx: { call: Call; approverCall: Call; A: Unit; fabric:
     .$transaction(async (tx) => {
       await tx.purchaseNote.update({ where: { id: dn1.body.data.id }, data: { status: 'POSTED', postedAt: new Date() } })
       await postDocument(tx, 'PURCHASE_NOTE', dn1.body.data.id, null)
-      credited = (await tx.voucherLine.findMany({ where: { voucher: { sourceType: 'PURCHASE_NOTE', sourceId: dn1.body.data.id }, credit: { gt: 0 } }, select: { ledgerId: true } })).map((l) => l.ledgerId)
+      // The round-off of a note that is not a whole rupee goes to Round Off, as on every document; the recovery itself to the chosen ledger.
+      credited = (await tx.voucherLine.findMany({ where: { voucher: { sourceType: 'PURCHASE_NOTE', sourceId: dn1.body.data.id }, credit: { gt: 0 }, ledger: { name: { not: 'Round Off' } } }, select: { ledgerId: true } })).map((l) => l.ledgerId)
       throw new Error('ROLL_BACK')
     })
     .catch((e) => (e.message === 'ROLL_BACK' ? null : (credited = [`error: ${e.message}`])))
@@ -2093,3 +2095,176 @@ main()
     if (fail) process.exitCode = 1
     await prisma.$disconnect()
   })
+
+/**
+ * Phase 6: reports, alerts and ITC-04 (docs/15 §17). R17's figures, pure and
+ * through the route; S2 (goods sent on from Unit A to Unit B come back in
+ * Table 5B, not 5A, and the onward challan is not in Table 4); every report
+ * agreeing with R17 on the same lines; the GST warning and ageing from
+ * Settings (D13); the alerts and their once-a-day notifications.
+ */
+async function phaseSix(ctx: { call: Call; approverCall: Call; A: Unit; B: Unit; fabric: { itemId: string; warehouseId: string } }) {
+  const { call, approverCall, A, B } = ctx
+  const ORD = '/inventory/job-work/orders'
+  const JW = '/inventory/job-work'
+  const RCV = '/inventory/job-work/receipts'
+  const store = ctx.fabric.warehouseId
+  const rid = () => `zz-p6-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  console.log('\nPhase 6 — reports, alerts and ITC-04 (R17, S2, D3, D13)')
+
+  // ── Pure: R17's figures ──
+  const sentOn = new Date(Date.now() - 10 * 86_400_000)
+  const f = lineFigures({
+    challans: [{ qty: 100, challanDate: sentOn, gstReturnBy: null, consumed: 60, sentOnward: 20 }],
+    receipts: [{ received: 55, rejectedAtReceipt: 0, processLoss: 2, unworked: 0, damagedNotReturned: 3, lost: 0, inspection: { passed: 50, rework: 2, rejected: 2, damaged: 1, bGrade: 0 }, waiting: false }],
+    charges: [{ qty: 52, billed: 30, waived: false }, { qty: 5, billed: 0, waived: true }],
+    now: new Date(),
+  })
+  const yearOn = new Date(sentOn)
+  yearOn.setFullYear(yearOn.getFullYear() + 1)
+  check(
+    'R17: sent 100, settled 80 (used, loss, damaged + 20 sent on), pending 20; received 55, passed 50, rework out 2, rejected 2, damaged 4',
+    f.sent === 100 && f.settled === 80 && f.pending === 20 && f.received === 55 && f.passed === 50 && f.reworkOut === 2 && f.rejected === 2 && f.damaged === 4 && f.sentOnward === 20,
+    f,
+  )
+  check('R17: billable 52 (the waived charge left out), billed 30; 10 days out; return-by a year from sending', f.billable === 52 && f.billed === 30 && f.daysOut === 10 && iso(f.returnBy) === iso(yearOn), { billable: f.billable, billed: f.billed, daysOut: f.daysOut, returnBy: f.returnBy })
+  const waiting = lineFigures({ challans: [{ qty: 10, challanDate: sentOn, gstReturnBy: null, consumed: 10, sentOnward: 0 }], receipts: [{ received: 10, rejectedAtReceipt: 0, processLoss: 0, unworked: 0, damagedNotReturned: 0, lost: 0, inspection: null, waiting: true }], charges: [], now: new Date() })
+  check('R17: waiting for inspection counts as received, not passed; nothing out — no days out, no return-by', waiting.received === 10 && waiting.passed === 0 && waiting.daysOut === null && waiting.returnBy === null, waiting)
+
+  // ── Setup: a panel of Phase 6's own, so its goods never move Phase 4's panel average or leave pieces at Unit A ──
+  const rawCat = await prisma.itemCategory.findFirstOrThrow({ where: { isActive: true, itemGroup: 'RAW_MATERIALS', parentId: { not: null }, name: { not: { contains: 'Fabric' } } }, select: { id: true } })
+  const pcsUom = await prisma.uOM.findFirstOrThrow({ where: { symbol: { in: ['pcs', 'PCS', 'Pcs'] } }, select: { id: true } })
+  const panel =
+    (await prisma.item.findFirst({ where: { name: 'ZZTEST P6 Panel' }, select: { id: true } }))?.id ??
+    ((await call('POST', '/masters/items', { name: 'ZZTEST P6 Panel', categoryId: rawCat.id, uomId: pcsUom.id })).body?.data?.id as string)
+  const have = (
+    await prisma.$queryRaw<{ qty: number }[]>`select coalesce(sum("inQty" - "outQty"), 0)::float8 qty from ld_erp.stock_ledger where "itemId" = ${panel} and "warehouseId" = ${store} and ownership = 'OWNED' and grade = 'A' and "sizeId" is null`
+  )[0].qty
+  if (have < 500) {
+    const c = await call('POST', '/inventory/adjustments', { warehouseId: store, reason: 'ZZTEST stock for the Phase 6 checks', lines: [{ itemId: panel, countedQty: have + 500, unitRate: 38 }] })
+    if (c.body?.data?.id) await approverCall('POST', `/inventory/adjustments/${c.body.data.id}/approve`, {})
+  }
+  const emb = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWEMB' } })
+  const order = async (body: Record<string, unknown>) => {
+    const r = await call('POST', ORD, { release: true, ...body })
+    if (!okay(r)) throw new Error(`Could not make the order: ${r.status} ${r.body?.message}`)
+    return r.body.data as { id: string; orderNumber: string; lines: Array<{ id: string }> }
+  }
+
+  // ── S2: 400 panels to Unit A; all 400 on to Unit B; B returns 398 + 2 process loss ──
+  const oA = await order({ jobWorkerId: A.supplier.id, operationId: emb.id, inspectionRequired: false, lines: [{ inputItemId: panel, plannedQty: 400 }] })
+  const toA = await call('POST', JW, { jobWorkerId: A.supplier.id, orderId: oA.id, fromWarehouseId: store, lines: [{ itemId: panel, qty: 400 }] })
+  check('S2: 400 panels go to Unit A (embroidery)', okay(toA) && toA.body?.data?.status === 'SENT', [toA.status, toA.body?.message])
+  if (!okay(toA)) return
+  const onward = await call('POST', JW, { process: 'ZZTEST Embroidery', jobWorkerId: B.supplier.id, fromJobWorkerId: A.supplier.id, fromWarehouseId: A.store.id, toWarehouseId: B.store.id, lines: [{ itemId: panel, qty: 400 }] })
+  check('S2: all 400 go on from Unit A to Unit B on an onward challan', okay(onward) && ['SENT', 'PENDING_APPROVAL'].includes(onward.body?.data?.status), [onward.status, onward.body?.message])
+  if (!okay(onward)) return
+  if (onward.body.data.status === 'PENDING_APPROVAL') await approverCall('POST', `${JW}/${onward.body.data.id}/approve`, {})
+  const onLine = await prisma.jobWorkChallanLine.findFirstOrThrow({
+    where: { challanId: onward.body.data.id },
+    include: { sources: { include: { parentLine: { include: { challan: { select: { challanNumber: true, challanDate: true, fromJobWorkerId: true } } } } } } },
+  })
+  const parents = [...new Set(onLine.sources.map((x) => x.parentLine.challan.challanNumber))]
+  check('S2: the onward line keeps the base GST date of what it settles', !!onLine.gstReturnBy && onLine.sources.length > 0, { returnBy: onLine.gstReturnBy, parents })
+  const back = await call('POST', RCV, {
+    jobWorkerId: B.supplier.id,
+    theirChallanNo: `ZZ-S2-${Date.now().toString().slice(-6)}`,
+    requestId: rid(),
+    lines: [{ orderLineId: onLine.orderLineId, challanLineId: onLine.id, receivedQty: 398, processLossQty: 2, warehouseId: store }],
+  })
+  check('S2: Unit B returns 398, with 2 process loss', okay(back), [back.status, back.body?.message])
+  if (!okay(back)) return
+  const receipt = await prisma.jobWorkReturn.findUniqueOrThrow({ where: { id: back.body.data.receipts[0].id }, select: { returnNumber: true } })
+  // Unit B's order may ask for inspection: the 398 are passed, so nothing of this run waits in the hold.
+  const s2Line = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: back.body.data.receipts[0].id }, select: { id: true, inspectionStatus: true } })
+  if (s2Line.inspectionStatus === 'TO_INSPECT') {
+    const passStore = await prisma.warehouse.findFirstOrThrow({ where: { name: 'ZZTEST JW Passed Store' }, select: { id: true } })
+    const passed = await call('POST', `${RCV}/inspections`, { returnId: back.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: s2Line.id, inspectedQty: 398, passedQty: 398, passedWarehouseId: passStore.id, checks: [{ check: 'Position', ok: true }, { check: 'Colour', ok: true }] }] })
+    check('S2: Unit B’s 398 pass inspection', okay(passed), [passed.status, passed.body?.message])
+  }
+  const run = async (id: string, query = '') => {
+    const r = await call('GET', `/reports/${id}/run?${query}`)
+    return { ok: okay(r), rows: (r.body?.data?.rows ?? []) as Array<Record<string, unknown>>, status: r.status, message: r.body?.message as string | undefined }
+  }
+  const t5b = await run('itc04-received-other')
+  const mine5b = t5b.rows.filter((x) => x.ourReceipt === receipt.returnNumber)
+  check(
+    `S2 / D3: ITC-04 Table 5B shows the receipt from Unit B against the original challan to Unit A (${parents.join(', ')}): 398 back, 2 lost`,
+    t5b.ok && mine5b.length > 0 && Math.abs(mine5b.reduce((t, x) => t + Number(x.qty), 0) - 398) < 0.001 && Math.abs(mine5b.reduce((t, x) => t + Number(x.lossQty), 0) - 2) < 0.001 && mine5b.every((x) => x.jobWorker === B.supplier.name && parents.includes(String(x.originalChallan))),
+    { status: t5b.status, message: t5b.message, rows: mine5b.map((x) => ({ jw: x.jobWorker, orig: x.originalChallan, qty: x.qty, loss: x.lossQty })) },
+  )
+  const t5a = await run('itc04-received')
+  check('S2 / D3: …and not in Table 5A', t5a.ok && !t5a.rows.some((x) => x.ourReceipt === receipt.returnNumber), t5a.rows.filter((x) => x.ourReceipt === receipt.returnNumber).length)
+  const t4 = await run('itc04-sent')
+  check('D3: the onward challan is not in Table 4 (it is not ours being sent); the challan to Unit A is', t4.ok && !t4.rows.some((x) => x.challanNumber === onward.body.data.challanNumber) && t4.rows.some((x) => x.challanNumber === toA.body.data.challanNumber), {
+    onward: onward.body.data.challanNumber,
+    toA: toA.body.data.challanNumber,
+  })
+  const sentOnList = await run('itc04-onward')
+  check('the onward challan is on the working list "Sent on between job workers"', sentOnList.ok && sentOnList.rows.some((x) => x.onwardChallan === onward.body.data.challanNumber), sentOnList.rows.length)
+
+  // ── R17 through the route, and every report agreeing with it ──
+  const figA = await call('GET', `${ORD}/${oA.id}/figures`)
+  const fa = figA.body?.data?.lines?.[0]?.figures
+  check('R17 route: Unit A’s line — 400 sent, all settled by sending on, nothing pending', okay(figA) && fa?.sent === 400 && fa?.settled === 400 && fa?.pending === 0 && fa?.sentOnward === 400, fa)
+  const oB = await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: onward.body.data.id }, select: { orderId: true } })
+  const figB = oB.orderId ? await call('GET', `${ORD}/${oB.orderId}/figures`) : null
+  const fb = figB?.body?.data?.lines?.[0]?.figures
+  check('R17 route: Unit B’s line — 400 sent, 398 received, 2 process loss, nothing pending', !!fb && fb.sent === 400 && fb.received === 398 && fb.processLoss === 2 && fb.pending === 0, fb)
+
+  // A second order with something still out: 30 to Unit B, 20 back (Unit B: what it keeps out never meets the next run's S2 at Unit A).
+  const o2 = await order({ jobWorkerId: B.supplier.id, operationId: emb.id, inspectionRequired: false, expectedBy: new Date(Date.now() - 2 * 86_400_000).toISOString(), lines: [{ inputItemId: panel, plannedQty: 30 }] })
+  const c2 = await call('POST', JW, { jobWorkerId: B.supplier.id, orderId: o2.id, fromWarehouseId: store, lines: [{ itemId: panel, qty: 30 }] })
+  const r2 = await call('POST', RCV, { jobWorkerId: B.supplier.id, theirChallanNo: `ZZ-P6-${Date.now().toString().slice(-6)}`, requestId: rid(), lines: [{ orderLineId: o2.lines[0].id, receivedQty: 20, warehouseId: store }] })
+  check('an order with 10 still out: 30 sent, 20 back', okay(c2) && okay(r2), [c2.status, c2.body?.message, r2.status, r2.body?.message])
+  if (!okay(c2) || !okay(r2)) return
+  const fig2 = (await call('GET', `${ORD}/${o2.id}/figures`)).body?.data?.lines?.[0]?.figures
+  check('R17 route: 30 sent, 20 settled, 10 pending, 20 received and passed (no inspection)', fig2?.sent === 30 && fig2?.settled === 20 && fig2?.pending === 10 && fig2?.received === 20 && fig2?.passed === 20, fig2)
+  const c2No = c2.body.data.challanNumber as string
+  const stock = await run('job-work-pending', `jobWorkerId=${B.supplier.id}&all=true`)
+  const sRow = stock.rows.find((x) => x.challanNumber === c2No)
+  check('Stock at job workers agrees with R17: 30 sent, 20 accounted for, 10 still with them, on its order', !!sRow && sRow.sent === fig2?.sent && sRow.settled === fig2?.settled && sRow.pending === fig2?.pending && sRow.orderNumber === o2.orderNumber, sRow && { sent: sRow.sent, settled: sRow.settled, pending: sRow.pending, order: sRow.orderNumber })
+  const due = await run('job-work-orders-due', `jobWorkerId=${B.supplier.id}`)
+  const dRow = due.rows.find((x) => x.orderNumber === o2.orderNumber)
+  check('Orders pending and overdue agrees with R17, and has it overdue', !!dRow && dRow.pending === fig2?.pending && dRow.sent === fig2?.sent && dRow.status === 'OVERDUE' && Number(dRow.daysLate) >= 2, dRow)
+  const dueA = await run('job-work-orders-due', `jobWorkerId=${A.supplier.id}`)
+  check('…and leaves out Unit A’s S2 order, settled in full', dueA.ok && !dueA.rows.some((x) => x.orderNumber === oA.orderNumber), dueA.rows.filter((x) => x.orderNumber === oA.orderNumber).length)
+  const gst = await run('job-work-gst-register', `jobWorkerId=${B.supplier.id}`)
+  const gRow = gst.rows.find((x) => x.challanNumber === c2No)
+  check('GST return-by register agrees with R17: 10 still out, return-by a year from sending, in time', !!gRow && gRow.pending === fig2?.pending && iso(gRow.returnBy as string) === iso(fig2?.returnBy) && gRow.gst === 'OK', gRow)
+  const r2No = (await prisma.jobWorkReturn.findUniqueOrThrow({ where: { id: r2.body.data.receipts[0].id }, select: { returnNumber: true } })).returnNumber
+  const a5 = t5a.ok ? (await run('itc04-received')).rows.filter((x) => x.ourReceipt === r2No) : []
+  check('ITC-04 Table 5A agrees with R17: the 20 received back from Unit B (sent to it first)', a5.length === 1 && a5[0].qty === fig2?.received && a5[0].jobWorker === B.supplier.name, a5)
+  const loss = await run('job-work-process-loss', `jobWorkerId=${B.supplier.id}`)
+  check('Process loss vs norm shows Unit B’s 2 of 400', loss.ok && loss.rows.some((x) => Number(x.processLoss) >= 2 && Number(x.processed) >= 400), loss.rows.slice(0, 3))
+  const perf = await run('job-work-performance', `jobWorkerId=${B.supplier.id}`)
+  check('Job worker performance lists Unit B', perf.ok && perf.rows.some((x) => x.jobWorker === B.supplier.name && Number(x.receipts) >= 1), perf.rows)
+  const deemed = await run('job-work-deemed-supply', `jobWorkerId=${B.supplier.id}`)
+  check('Deemed supply: nothing of this run is past its GST date', deemed.ok && !deemed.rows.some((x) => x.challanNumber === c2No), deemed.rows.length)
+  for (const id of ['job-work-charges', 'job-work-msme-due']) {
+    const r = await run(id)
+    check(`${id} runs`, r.ok, [r.status, r.message])
+  }
+
+  // ── D13: the GST warning and ageing from Settings ──
+  const before = (await call('GET', '/settings/preferences')).body?.data ?? {}
+  await call('PATCH', '/settings/preferences', { jobWorkGstWarnDays: 365 })
+  await pause(31_000) // preferences are cached for 30 s
+  const near = (await run('job-work-gst-register', `jobWorkerId=${B.supplier.id}`)).rows.find((x) => x.challanNumber === c2No)
+  const nearStock = (await run('job-work-pending', `jobWorkerId=${B.supplier.id}`)).rows.find((x) => x.challanNumber === c2No)
+  check('D13: warned 365 days ahead (a setting, its most), the same line is near its GST date — in the register and in Stock at job workers', near?.gst === 'NEAR' && nearStock?.gst === 'NEAR', { register: near?.gst, stock: nearStock?.gst })
+  const thr = await call('GET', `${ORD}/thresholds`)
+  check('the hub reads the same settings: 365 days, ageing 30 / 60 / 90 by default', okay(thr) && thr.body?.data?.gstWarnDays === 365 && thr.body?.data?.ageing?.length === 3, thr.body?.data)
+  await call('PATCH', '/settings/preferences', { jobWorkGstWarnDays: before.jobWorkGstWarnDays ?? 60 })
+
+  // ── Alerts ──
+  const alerts = await call('GET', `${ORD}/alerts`)
+  const keys: string[] = (alerts.body?.data ?? []).map((a: { key: string }) => a.key)
+  check('alerts: the overdue order is among today’s', okay(alerts) && keys.includes('overdue'), keys)
+  const notify1 = await approverCall('POST', `${ORD}/alerts/notify`, {})
+  const notify2 = await approverCall('POST', `${ORD}/alerts/notify`, {})
+  const managers = await prisma.user.count({ where: { role: { name: { in: ['Store Manager', 'Production Manager'] } }, status: 'ACTIVE' } })
+  const today = new Date(`${new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })}T00:00:00+05:30`)
+  const bells = await prisma.notification.count({ where: { type: 'JOB_WORK_ALERT', createdAt: { gte: today }, user: { role: { name: { in: ['Store Manager', 'Production Manager'] } } } } })
+  check('alerts reach the store and production managers’ bells, each once a day', okay(notify1) && okay(notify2) && notify2.body?.data?.sent === 0 && (managers === 0 || bells >= managers), { first: notify1.body?.data, second: notify2.body?.data, managers, bells })
+}
