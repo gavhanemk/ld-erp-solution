@@ -104,8 +104,9 @@ function linksAgree(planned: Array<{ eventType: string; eventId: string; parentC
   })
   check(`${label}: a link is undone exactly when its record was undone`, wrongUndo.length === 0, wrongUndo.slice(0, 5))
   const wanted = new Set([...planned.map(key), ...extra])
-  // A piece sent out and later taken back on a credit note keeps its challan link; nothing else may stand alone.
-  const stray = links.filter((l) => !l.reversedAt && !wanted.has(key(l)) && l.eventType !== 'DISPATCH')
+  // A piece sent out and later taken back on a credit note keeps its challan link; a bundle's link into a
+  // wash lot is the lot's own record of what went in (docs/16 §4.0). Nothing else may stand alone.
+  const stray = links.filter((l) => !l.reversedAt && !wanted.has(key(l)) && l.eventType !== 'DISPATCH' && l.eventType !== 'WASH_LOT')
   check(`${label}: no link disagrees with a typed link`, stray.length === 0, stray.slice(0, 5).map(key))
 }
 

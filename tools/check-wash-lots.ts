@@ -306,7 +306,7 @@ async function main() {
           child.parentId === B1.id && child.qty === 4 && child.splitAtStepId === unitWash.id && (await held(B1.id, unitWash.id, 'DONE')) === 7 && (await held(child.id, unitWash.id, 'DONE')) === 4,
           child,
         )
-        check('…with a link carrying the 4 pieces', (await tx.traceLink.count({ where: { parentCode: B1.code, childCode: child.code, eventType: 'SPLIT', reversedAt: null } })) === 1)
+        check('…with a link carrying the 4 pieces', (await tx.traceLink.count({ where: { parentCode: B1.code, childCode: child.code, eventType: 'BUNDLE_SPLIT', eventId: child.id, qty: 4, reversedAt: null } })) === 1)
         await undoSplit(tx, sp.eventId!, 'Not needed after all', user.id)
         check('a split undone: the pieces back in B1, the link undone', (await held(B1.id, unitWash.id, 'DONE')) === 11 && (await tx.traceLink.count({ where: { childCode: child.code, reversedAt: null } })) === 0)
 

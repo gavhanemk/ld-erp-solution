@@ -125,7 +125,7 @@ export async function plannedLinks(db: Pick<Prisma.TransactionClient, '$queryRaw
   const bundles = await db.$queryRawUnsafe<Row[]>(
     `SELECT b.id, b.code, b.qty, c."cutOrderNumber", c.status, c."updatedAt"
        FROM ld_erp.production_bundles b JOIN ld_erp.cutting_orders c ON c.id = b."cuttingOrderId"
-      WHERE b."parentId" IS NULL`,
+      WHERE b."parentId" IS NULL AND b."washLotId" IS NULL`,
   )
   for (const r of bundles) {
     out.push({
@@ -134,13 +134,31 @@ export async function plannedLinks(db: Pick<Prisma.TransactionClient, '$queryRaw
     })
   }
 
-  // Bundle → bundle: splits made before 12 Nov 2026 (size jumps).
+  // Bundle → bundle: splits made before 12 Nov 2026 (size jumps), and a manager's split (docs/16 R24),
+  // undone when the split that made it was.
   const splits = await db.$queryRawUnsafe<Row[]>(
-    `SELECT c.id, c.code, c.qty, p.code AS "parentCode"
+    `SELECT c.id, c.code, c.qty, p.code AS "parentCode",
+            (SELECT e."reversedAt" FROM ld_erp.wip_entries x JOIN ld_erp.wip_events e ON e.id = x."eventId"
+              WHERE x."bundleId" = c.id AND x."eventType" = 'SPLIT' AND x.qty > 0 ORDER BY x."createdAt" LIMIT 1) AS "undoneAt"
        FROM ld_erp.production_bundles c JOIN ld_erp.production_bundles p ON p.id = c."parentId"`,
   )
   for (const r of splits) {
-    out.push({ parentKind: 'BUNDLE', parentCode: str(r.parentCode), childKind: 'BUNDLE', childCode: str(r.code), qty: num(r.qty), uom: 'pcs', eventType: 'BUNDLE_SPLIT', eventId: str(r.id) })
+    out.push({ parentKind: 'BUNDLE', parentCode: str(r.parentCode), childKind: 'BUNDLE', childCode: str(r.code), qty: num(r.qty), uom: 'pcs', eventType: 'BUNDLE_SPLIT', eventId: str(r.id), reversedAt: (r.undoneAt as Date | null) ?? null })
+  }
+
+  // Wash lot → bundle: bundles made out of a lot when the washer mixed them (docs/16 §4.0), with the
+  // pieces the re-bundling put in each; undone when it was. A bundle's links into a lot are the lot's
+  // own record of what went into it, and have no other source.
+  const regrouped = await db.$queryRawUnsafe<Row[]>(
+    `SELECT b.code, l.code AS "lotCode", x."eventId", SUM(x.qty)::int AS qty, e."reversedAt"
+       FROM ld_erp.production_bundles b
+       JOIN ld_erp.wash_lots l ON l.id = b."washLotId"
+       JOIN ld_erp.wip_entries x ON x."bundleId" = b.id AND x."eventType" = 'REGROUP' AND x.qty > 0
+       JOIN ld_erp.wip_events e ON e.id = x."eventId"
+      GROUP BY b.code, l.code, x."eventId", e."reversedAt"`,
+  )
+  for (const r of regrouped) {
+    out.push({ parentKind: 'WASH_LOT', parentCode: str(r.lotCode), childKind: 'BUNDLE', childCode: str(r.code), qty: num(r.qty), uom: 'pcs', eventType: 'REGROUP', eventId: str(r.eventId), reversedAt: (r.reversedAt as Date | null) ?? null })
   }
 
   // Bundle → garment.

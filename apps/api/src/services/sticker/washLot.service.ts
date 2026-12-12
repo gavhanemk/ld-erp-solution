@@ -35,6 +35,8 @@ const UOM = 'pcs'
 /** Links from a bundle into its lot, and from a lot into a bundle made out of it. */
 const INTO_LOT = 'WASH_LOT'
 const OUT_OF_LOT = 'REGROUP'
+/** A bundle split from another (R24), as tools/backfill-trace-links.ts writes it. */
+const SPLIT_LINK = 'BUNDLE_SPLIT'
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-IN')} ${n === 1 ? one : many}`
 
@@ -521,7 +523,8 @@ export async function splitBundle(tx: Tx, bundleId: string, d: z.infer<typeof sp
       { stepId: step.id, bundleId: made.id, bucket: d.bucket, qty: d.qty, vendorId: d.vendorId ?? null },
     ],
   })
-  await writeLinks(tx, [{ parentKind: 'BUNDLE', parentCode: b.code, childKind: 'BUNDLE', childCode: made.code, qty: d.qty, uom: UOM, eventType: 'SPLIT', eventId: event.id }])
+  // In the form the backfill writes a split's link: keyed by the bundle it made.
+  await writeLinks(tx, [{ parentKind: 'BUNDLE', parentCode: b.code, childKind: 'BUNDLE', childCode: made.code, qty: d.qty, uom: UOM, eventType: SPLIT_LINK, eventId: made.id }])
   return { duplicate: false, bundle: made, from: b.code, eventId: event.id }
 }
 
@@ -530,7 +533,8 @@ export async function undoSplit(tx: Tx, eventId: string, reason: string, userId:
   const ev = await tx.wipEvent.findUnique({ where: { id: eventId }, select: { moId: true, type: true } })
   if (!ev || ev.type !== 'SPLIT') throw new AppError('That split was not found.', 404, 'NOT_FOUND')
   await openMo(tx, ev.moId)
+  const made = await tx.wipEntry.findFirst({ where: { eventId, qty: { gt: 0 } }, select: { bundleId: true } })
   const out = await reverseEvent(tx, eventId, reason, userId)
-  await reverseLinks(tx, 'SPLIT', [eventId], { parentKind: 'BUNDLE' })
+  if (made) await reverseLinks(tx, SPLIT_LINK, [made.bundleId], { parentKind: 'BUNDLE' })
   return out
 }
