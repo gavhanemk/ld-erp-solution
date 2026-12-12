@@ -1268,3 +1268,35 @@ Phase 3 now has four, all local, none on live: `20261213100000_users_email_optio
 | Every earlier check: phone 17, sticker resolve 43, lay figures 28, sticker tracking (demo 103, copy of live 99), packet FIFO 30, cartons 28, garment tags 17, job work 31, API scan 36, browser sticker pages 26, browser floor 14, contractor login 43, contractor screens 17, email optional 16 | all passed |
 | `tools/check-job-work-out.ts` (Job Work Out's) | 265 / 0 on the last run. Twice before it was 264 / 1: "the 2 damaged leave stock at their value" expected ₹38.19 and got ₹38.21, then ₹38.20. The inspection takes damaged goods out of the hold at the hold's average rate, and each run of the check leaves goods in the hold on the shared demo, so the average moves from run to run. This build writes no stock. For the Job Work Out session. |
 | Type checks, API and web | clean |
+
+### 16.5 Lists read only to their first page (owner, 12 Dec 2026)
+
+New transfer took a scanned bundle's job card, missing from its list of open cards, to be closed. Its list was the first 200; and a scan before the list had loaded at all did the same. Both now open the card (`f690245f`). The same pattern was looked for across the code: a list read to its first page (a `limit`, or a `take` with no paging), and a record not in it then treated as closed, missing or not allowed.
+
+One fact sits behind several: the masters' list address returns at most 200 rows whatever `limit` asks for (`apps/api/src/lib/crud.ts`, `MAX_PAGE_SIZE = 200`), sorted by name or code, so the records past it are those that sort late.
+
+**Fixed here** (this build's code, or the floor's):
+
+| Where | What went wrong past the cap | Now |
+|---|---|---|
+| `services/jobCard.service.ts` `loadCards` | It read the newest 1,000 cards of orders not closed, then dropped the done ones: an older open card left the job-card list, the board, the stage sheets and the stage tabs' counts. (The demo has 285 such cards, so it was not yet reached.) | Reads every matching card, a thousand at a time. |
+| `production/floor/SendOnDialog.tsx` | The route's own outside unit, past the first 200 suppliers, showed as "Pick the unit…" (it was still saved). | The route's unit is always offered. |
+| `inventory/FinishedGoodsDialog.tsx` | An order past the open orders listed (300): FG In did not know it was job work, so it priced the customer's pieces at our rate and could refuse the save for want of a BOM cost. | The order is read on its own and joins the list. |
+| `settings/ContractorLoginDialog.tsx` | Contractors past the first 200 could not be given a login, and one past it showed blank on its own login. | Every contractor is read. |
+
+**For other sessions** (their code: found by reading it, not run; the two most serious were checked by eye). Each is "a list's first page, then not-in-the-list taken as closed, missing or not allowed":
+
+| # | Area | Where | Past the cap | How serious |
+|---|---|---|---|---|
+| 1 | Job work | `inventory/jobWorkOrders/JobWorkOrderDialog.tsx`: MOs `limit=200`, sales orders `options` (300) | Editing a draft whose MO or SO is past the cap: "whose" is lost, and the save forces every line to `OWNED` — the customer's material saved as ours. | High |
+| 2 | Purchase | `purchase/PurchaseBillDialog.tsx`: suppliers `limit: 500` (gets 200) | The supplier is not found: no payment terms (no due date), tax mode null so CGST+SGST is shown and priced for an unregistered or other-state supplier, TDS default and the PAN check skipped. | Medium-high |
+| 3 | Purchase, masters | PO and bill dialogs: HSN/SAC `limit: 500` (gets 200; SAC 99… sort last); `MasterFormDialog` 200 for suggestions | A charge type's default SAC taken as switched off: the charge falls to manual and its GST is lost. Item and category forms say a code "is not in Masters → HSN / SAC Codes yet". | Medium |
+| 4 | Job work | `routes/jobWorkOrders.routes.ts` (100 open orders per job worker) and `JobWorkDialogs.tsx` | Send out from an order's page: the order is silently unpicked and cannot be picked again. | Medium-low |
+| 5 | Purchase | `purchase/PurchaseOrderDialog.tsx`: styles `limit: 500` (gets 200), suppliers (200) | Lines from a requisition lose their style link ("Not in master") and are saved unlinked; the supplier's tax mode, bill-to and "Kind attention" are lost. | Medium |
+| 6 | Job work | `routes/inventory.routes.ts` (the 500 oldest rolls) and `JobWorkDialogs.tsx` roll scan | A real roll scanned is refused: "not one of these rolls in this store". | Low-medium |
+| 7 | Masters, job work | `masters/JobWorkerStore.tsx`: warehouses `limit=200` | Says a job worker has no store when it has one; creating one is then refused (`HAS_STORE`). | Low |
+| 8 | Job work | `JobWorkDialogs.tsx` receive, `jobWorkOrders/InspectDialog.tsx`: stores capped at 100 | The store goods left from is not found: they are set to come back into another store. | Low |
+| 9 | Inventory | `inventory/CustomerMaterialDialog.tsx`: customers 300 (gets 200), sales orders 300 | Reopening a receipt shows a blank customer and order; the QC hand-over summary prints no customer. | Low |
+| 10 | Purchase | `purchase/PurchaseNoteDialog.tsx`: suppliers | The print preview loses the supplier's state code. | Low |
+
+Near it, not the same pattern (the record is simply not offered): `/production/plannable` takes 300 orders before filtering; the credit note lists 200 invoices; suppliers and customers past 200 cannot be picked in a new PO, bill or customer receipt; "print group" prints at most 500 stickers.

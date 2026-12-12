@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { KeyRound, Loader2, Smartphone } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
+import { fetchEveryPage } from '@/lib/export'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import type { SettingsUser } from '@/lib/settingsApi'
@@ -38,9 +39,9 @@ export function ContractorLoginDialog({
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    api
-      .get<{ data: Contractor[] }>('/masters/contractors?limit=200&active=true&sort=name&order=asc')
-      .then((r) => setContractors(r.data))
+    // Every contractor, not the first page: one past it could not be picked, nor shown on its own login.
+    fetchEveryPage<Contractor>((p) => `/masters/contractors?limit=200&page=${p}&active=true&sort=name&order=asc`)
+      .then((r) => setContractors(r.rows))
       .catch(() => setContractors([]))
     api
       .get<{ data: Record<string, unknown> }>('/settings/preferences')

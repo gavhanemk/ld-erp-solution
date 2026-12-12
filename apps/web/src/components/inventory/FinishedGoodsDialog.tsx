@@ -394,6 +394,25 @@ export function FinishedGoodsDialog({
     return run && run.length ? run : null
   }
 
+  // An order picked from a scanned bundle or the manufacturing order, past the
+  // open orders listed (their first 300): read on its own, so whether it is job
+  // work is known and the box shows it (12 Dec 2026).
+  useEffect(() => {
+    if (!open || !soId || orders.some((o) => o.id === soId)) return
+    let alive = true
+    api
+      .get<{ data: OrderOption }>(`/sales/orders/${soId}`)
+      .then((r) => {
+        if (!alive) return
+        const o = r.data
+        setOrders((os) => (os.some((x) => x.id === o.id) ? os : [{ id: o.id, soNumber: o.soNumber, status: o.status, isJobWork: o.isJobWork, customer: { name: o.customer?.name ?? '' } }, ...os]))
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [open, soId, orders])
+
   // Packed for a job-work order: made from the customer's fabric, so the
   // customer's garments, counted at no value of ours.
   const jobWork = !!orders.find((o) => o.id === soId)?.isJobWork

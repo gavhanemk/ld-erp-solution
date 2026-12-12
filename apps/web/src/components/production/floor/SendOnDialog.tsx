@@ -163,7 +163,10 @@ export function SendOnDialog({
 
   // The units that do this department's work outside come first in the list.
   const theirs = new Set(units.filter((u) => u.type === 'JOB_WORK' && u.departmentId === to?.departmentId && u.supplierId).map((u) => u.supplierId!))
-  const vendorOptions = [...suppliers].sort((a, b) => Number(theirs.has(b.id)) - Number(theirs.has(a.id)) || a.name.localeCompare(b.name))
+  // The route's own unit is offered even when the supplier list (its first 200) does not reach it.
+  const preset = to?.workstation?.supplier
+  const listed = preset && !suppliers.some((s) => s.id === preset.id) ? [...suppliers, preset] : suppliers
+  const vendorOptions = [...listed].sort((a, b) => Number(theirs.has(b.id)) - Number(theirs.has(a.id)) || a.name.localeCompare(b.name))
 
   // The rate and the challan's value, read fresh for this unit and these bundles.
   const firstBundle = rows[0]?.id ?? ''

@@ -323,7 +323,14 @@ const layFabricSelect = {
 
 /** Job cards with each stage's figures for their own line, what is with cutting contractors, and the fabric record of their cutting. */
 async function loadCards(db: Db, where: Prisma.JobCardWhereInput) {
-  const cards = await db.jobCard.findMany({ where, orderBy: { createdAt: 'desc' }, select: cardSelect, take: 1000 })
+  // Every card that matches, a thousand at a time (12 Dec 2026): whether a card is done is worked
+  // out below, so a cap here left old open cards off the list, the board and the stage sheets.
+  const cards: Array<Prisma.JobCardGetPayload<{ select: typeof cardSelect }>> = []
+  for (let skip = 0; ; skip += 1000) {
+    const page = await db.jobCard.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: cardSelect, take: 1000, skip })
+    cards.push(...page)
+    if (page.length < 1000) break
+  }
   if (!cards.length) return []
   const lineIds = cards.map((c) => c.moLine.id)
   const [ledger, withCutters, lays] = await Promise.all([
