@@ -144,6 +144,17 @@ export const processFormFields: FormField[] = [
     help: 'Separate each with a comma; up to 20',
   },
   {
+    name: 'normalTurnaroundDays',
+    label: 'Normal turnaround (days)',
+    type: 'number',
+    section: 'How it is recorded',
+    placeholder: '3',
+    min: 0,
+    max: 365,
+    nullWhenEmpty: true,
+    help: 'Days a bundle normally spends here on our floor; the Turnaround report calls it late after that. Blank: the days-held setting (Settings → Preferences). At an outside unit, the job work order’s due date',
+  },
+  {
     name: 'worksInLots',
     label: 'Lots',
     type: 'checkbox',

@@ -21,6 +21,7 @@ import { everyTab } from '../apps/api/src/reports/sections'
 import { buildWorkbook } from '../apps/api/src/reports/workbook'
 import { ROW_CAP, type ReportDefinition } from '../apps/api/src/reports/types'
 import { balancesOf, TERMINAL } from '../apps/api/src/services/wip.service'
+import { oldAfterDays, stageTimes } from '../apps/api/src/reports/definitions/floor-shared'
 
 let pass = 0, fail = 0
 const check = (name: string, ok: boolean, extra?: unknown) => {
@@ -78,6 +79,19 @@ async function main() {
     }
   }
   check(`stage yield agrees with the balances, stage by stage (${compared} stages of ${Math.min(40, mos.length)} open orders)`, off.length === 0, off.slice(0, 5))
+
+  // ── Turnaround: on our floor, the process's normal turnaround, else the days-held setting; at a unit, its order's due date ──
+  const times = await prisma.$transaction((tx) => stageTimes(tx, { from: new Date(0), to: new Date(), cap: ROW_CAP }), { timeout: 600_000 })
+  const norm = await oldAfterDays()
+  const steps = await prisma.mOStep.findMany({ where: { id: { in: [...new Set(times.map((t) => t.stepId))] } }, select: { id: true, operation: { select: { normalTurnaroundDays: true } } } })
+  const own = new Map(steps.map((s) => [s.id, s.operation.normalTurnaroundDays]))
+  const wrong = times.filter((t) => {
+    if (t.unit) return t.dueFrom !== (t.due ? 'ORDER' : null)
+    const days = own.get(t.stepId)
+    const start = t.countedIn!
+    return t.dueFrom !== (days != null ? 'PROCESS' : 'SETTING') || t.due!.getTime() - start.getTime() !== (days ?? norm) * 86_400_000
+  })
+  check(`turnaround’s due dates follow the rule on every bundle-stage (${times.length}: ${times.filter((t) => t.dueFrom === 'PROCESS').length} by a process, ${times.filter((t) => t.dueFrom === 'SETTING').length} by the setting, ${times.filter((t) => t.unit).length} at a unit)`, wrong.length === 0, wrong.slice(0, 3))
 
   // ── The difference log against the floor's loss rows ──
   const diffs = (await run(REPORTS.find((r) => r.id === 'floor-differences')!, { kind: 'PIECES' })).rows as Array<Record<string, unknown>>

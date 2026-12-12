@@ -140,7 +140,7 @@ export const contractorScorecard: ReportDefinition = {
         insights: overNorm.slice(0, 5).map((r) => `${r.contractor}: ${Math.round(r.fabricLossPct! * 1000) / 10}% of their fabric lost on lays, against a norm of ${Math.round(r.normPct! * 1000) / 10}%.`),
         caveats: [
           'Only work confirmed as theirs is scored: signed in on their own phone, or picked by a supervisor. Work under a step’s planned contractor with nobody named is in "Planned, Not Confirmed" and counts nowhere else.',
-          'On time is their bundles’ stages finished within the days-held setting (Settings → Preferences).',
+          'On time is their bundles’ stages finished within the process’s normal turnaround, or the days-held setting where it names none.',
           'What they pay for comes from the loss reason. A unit’s work is on its job work order, not here.',
           'With no dates, this month (the period line then reads "Everything on record").',
         ],

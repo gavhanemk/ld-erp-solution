@@ -145,6 +145,20 @@ Design: `docs/15-job-work-out.md` §15.
 
 ---
 
+## 12 Dec 2026 — Sticker tracking, Phase 6: a process's normal turnaround
+
+**Migration**, on branch `feat/sticker-tracking-phase-6` (stacked on Phases 3–5). Local only; not on live. It goes on live after Phase 5's two, and only after "APPROVED FOR LIVE".
+
+- `20261213100700_process_normal_turnaround`: `operations.normalTurnaroundDays` (whole days, nullable). The Turnaround report calls in-house work late after it; blank keeps the days-held setting. Work at a unit stays late against its job work order's due date.
+
+Design: `docs/16-sticker-tracking.md` §19.5.
+
+**What it changes.** Additive: one nullable column, no existing row changed.
+
+**What you have to do:** on your own database, `pnpm db:migrate`. On live, only with "APPROVED FOR LIVE", in the §13.5 order. Then, if wanted, set Normal turnaround (days) on each in-house process in Masters → Processes.
+
+---
+
 ## 12 Dec 2026 — Sticker tracking, Phase 5: wash lots
 
 **Migrations**, on branch `feat/sticker-tracking-phase-5` (stacked on Phases 3 and 4). Local only; not on live. They go on live after Phases 3 and 4's five, and only after "APPROVED FOR LIVE".

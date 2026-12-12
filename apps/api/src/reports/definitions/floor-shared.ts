@@ -10,7 +10,7 @@ import { getNumericPreference } from '../../lib/preferences'
 const DAY = 86_400_000
 export const days = (a: Date, b: Date) => Math.round(((b.getTime() - a.getTime()) / DAY) * 10) / 10
 
-/** Days held before a sticker shows as old (Settings, docs/16 §11): the work-time norm too. */
+/** Days held before a sticker shows as old (Settings, docs/16 §11): the work-time norm where a process names none. */
 export const oldAfterDays = () => getNumericPreference('stickerDaysHeldOld', 7)
 
 /** Monday of the week a moment falls in, in the mill's time, as YYYY-MM-DD. */
@@ -38,7 +38,10 @@ export interface StageTime {
   transitDays: number | null
   workDays: number | null
   due: Date | null
-  status: 'ON_TIME' | 'LATE' | 'OPEN' | 'OPEN_LATE'
+  /** Where the due date came from: the job work order, the process's normal turnaround, or the days-held setting. */
+  dueFrom: 'ORDER' | 'PROCESS' | 'SETTING' | null
+  /** NO_DUE: at a unit whose job work order has no due date. */
+  status: 'ON_TIME' | 'LATE' | 'OPEN' | 'OPEN_LATE' | 'NO_DUE'
   /** The contractors who recorded work on it there, confirmed (signed in or picked). */
   workedBy: string[]
 }
@@ -46,8 +49,10 @@ export interface StageTime {
 /**
  * Each bundle's time at each stage it reached, for the orders active between
  * the dates: transit (sent → counted in) and work (counted in → sent on; at a
- * unit, sent → back), against the job work order's due date outside, or the
- * days-held setting on our floor. Undone entries are left out.
+ * unit, sent → back). Late (owner, 12 Dec 2026): at an outside unit, against
+ * its job work order's due date; on our floor, against the process's normal
+ * turnaround, or the days-held setting when the process names none. Undone
+ * entries are left out.
  */
 export async function stageTimes(tx: Prisma.TransactionClient, opts: { from: Date; to: Date; q?: string; cap: number }): Promise<StageTime[]> {
   const norm = await oldAfterDays()
@@ -77,7 +82,7 @@ export async function stageTimes(tx: Prisma.TransactionClient, opts: { from: Dat
       eventType: true,
       createdAt: true,
       bundle: { select: { code: true } },
-      step: { select: { name: true } },
+      step: { select: { name: true, operation: { select: { normalTurnaroundDays: true } } } },
       event: { select: { contractorSource: true, contractor: { select: { code: true, name: true } }, jobWorkOrder: { select: { expectedBy: true, vendor: { select: { name: true } } } } } },
     },
   })
@@ -110,7 +115,8 @@ export async function stageTimes(tx: Prisma.TransactionClient, opts: { from: Dat
     const start = p.unit ? p.sent : (p.countedIn ?? null)
     if (!start) continue
     const end = p.unit ? p.back : p.done
-    const due = p.unit ? p.due : new Date(start.getTime() + norm * DAY)
+    const own = p.e.step.operation.normalTurnaroundDays
+    const due = p.unit ? p.due : new Date(start.getTime() + (own ?? norm) * DAY)
     const finished = !!end
     if ((end ?? start) < opts.from || start > opts.to) continue
     const late = due ? (end ?? now) > due : false
@@ -128,7 +134,8 @@ export async function stageTimes(tx: Prisma.TransactionClient, opts: { from: Dat
       transitDays: !p.unit && p.sent && p.countedIn ? days(p.sent, p.countedIn) : null,
       workDays: days(start, end ?? now),
       due,
-      status: finished ? (late ? 'LATE' : 'ON_TIME') : late ? 'OPEN_LATE' : 'OPEN',
+      dueFrom: p.unit ? (p.due ? 'ORDER' : null) : own != null ? 'PROCESS' : 'SETTING',
+      status: p.unit && !p.due ? 'NO_DUE' : finished ? (late ? 'LATE' : 'ON_TIME') : late ? 'OPEN_LATE' : 'OPEN',
       workedBy: [...p.by],
     })
   }

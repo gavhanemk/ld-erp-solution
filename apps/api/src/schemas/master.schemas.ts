@@ -701,6 +701,8 @@ export const createOperationSchema = z.object({
     .transform((v) => (v === null ? [] : v)),
   /** Bundles go through it in lots, a wash lot each (docs/16 R25). */
   worksInLots: z.boolean().optional(),
+  /** Days a bundle normally spends here on our floor: the Turnaround report's norm. Blank: the days-held setting. */
+  normalTurnaroundDays: z.number().int('Whole days').min(0, 'A turnaround cannot be less than nothing').max(365, 'At most a year').optional().nullable(),
 })
 export const updateOperationSchema = createOperationSchema.partial()
 

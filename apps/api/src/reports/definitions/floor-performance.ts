@@ -129,22 +129,24 @@ const stageYield: ReportDefinition = {
   },
 }
 
-const STATUS = { ON_TIME: 'On time', LATE: 'Late', OPEN: 'Still there', OPEN_LATE: 'Still there, late' }
+const STATUS = { ON_TIME: 'On time', LATE: 'Late', OPEN: 'Still there', OPEN_LATE: 'Still there, late', NO_DUE: 'No due date' }
+const DUE_FROM = { ORDER: 'Job work order', PROCESS: 'Process', SETTING: 'Days-held setting' }
 
 /**
  * Turnaround (docs/16 §9): bundle by bundle at each stage, the time on the
  * way (sent → counted in) and the work (counted in → sent on; at a unit, sent
- * → back), against the job work order's due date outside, or the days-held
- * setting on our floor.
+ * → back). Late (owner, 12 Dec 2026): at an outside unit, against its job
+ * work order's due date; on our floor, against the process's normal
+ * turnaround (Process Master), or the days-held setting when it names none.
  */
 const turnaround: ReportDefinition = {
   id: 'floor-performance-turnaround',
   module: 'production',
   title: 'Turnaround',
-  description: 'Bundle by bundle at each stage: days on the way and days at work, against the job work order’s due date at a unit or the days-held setting on our floor.',
+  description: 'Bundle by bundle at each stage: days on the way and days at work, against the job work order’s due date at a unit, or on our floor the process’s normal turnaround (the days-held setting where it names none).',
   filters: [...dateRangeFilters, { key: 'q', label: 'Order or bundle', type: 'text' }],
   columns: [
-    { key: 'status', label: 'Result', type: 'badge', width: 14, badges: STATUS, badgeTones: { ON_TIME: 'good', LATE: 'bad', OPEN: 'info', OPEN_LATE: 'warn' } },
+    { key: 'status', label: 'Result', type: 'badge', width: 14, badges: STATUS, badgeTones: { ON_TIME: 'good', LATE: 'bad', OPEN: 'info', OPEN_LATE: 'warn', NO_DUE: 'neutral' } },
     { key: 'mo', label: 'MO', type: 'text', width: 16 },
     { key: 'bundle', label: 'Bundle', type: 'text', width: 20 },
     { key: 'stage', label: 'Stage', type: 'text', width: 18 },
@@ -155,6 +157,7 @@ const turnaround: ReportDefinition = {
     { key: 'transitDays', label: 'Days on the Way', type: 'qty', total: 'none' },
     { key: 'workDays', label: 'Days at Work', type: 'qty', total: 'none' },
     { key: 'due', label: 'Due', type: 'date', width: 12 },
+    { key: 'dueFrom', label: 'Due by', type: 'text', width: 16 },
     { key: 'workedBy', label: 'Worked by', type: 'text', width: 22 },
   ],
   pivot: { rows: 'stage', values: ['workDays'], slicers: ['status'], note: 'Days at work, stage by stage.' },
@@ -169,7 +172,7 @@ const turnaround: ReportDefinition = {
     const byStage = new Map<string, number[]>()
     for (const t of finished) byStage.set(t.step, [...(byStage.get(t.step) ?? []), t.workDays ?? 0])
     return {
-      rows: times.map((t) => ({ ...t, stage: t.step, unit: t.unit ?? '', workedBy: t.workedBy.join(', ') })),
+      rows: times.map((t) => ({ ...t, stage: t.step, unit: t.unit ?? '', dueFrom: t.dueFrom ? DUE_FROM[t.dueFrom] : '', workedBy: t.workedBy.join(', ') })),
       analysis: {
         headline: times.length ? `${times.length} bundle-stages in ${periodLabel(params) || 'everything on record'}: ${late.length} late.` : 'No bundle reached a stage in these dates.',
         kpis: [
@@ -178,6 +181,9 @@ const turnaround: ReportDefinition = {
           { label: 'Days on the way', value: avg(times.map((t) => t.transitDays).filter((x): x is number => x != null)), format: 'days', basis: 'average, sent to counted in, on our floor' },
           { label: 'Late, still there', value: times.filter((t) => t.status === 'OPEN_LATE').length, format: 'integer', basis: 'bundles past due at their stage', tone: times.some((t) => t.status === 'OPEN_LATE') ? 'bad' : 'good' },
         ],
+        exceptions: times.some((t) => t.status === 'NO_DUE')
+          ? [{ label: 'At a unit with no due date', value: times.filter((t) => t.status === 'NO_DUE').length, format: 'integer', basis: 'their job work orders name no due date, so nothing can be late', tone: 'warn' }]
+          : [],
         panels: [
           {
             title: 'Average days at work by stage',
@@ -187,7 +193,12 @@ const turnaround: ReportDefinition = {
           },
         ].filter((p) => p.points.length) as Panel[],
         insights: late.slice(0, 5).map((t) => `${t.bundle} at ${t.step}${t.unit ? ` (${t.unit})` : ''}: ${t.workDays} days${t.status === 'OPEN_LATE' ? ', still there' : ''}.`),
-        caveats: ['Times run from when each entry was saved, on the server’s clock.', 'On our floor a stage is late after the days-held setting (Settings → Preferences); at a unit, after its job work order’s due date.', 'Undone entries are left out.'],
+        caveats: [
+          'Times run from when each entry was saved, on the server’s clock.',
+          'At an outside unit a stage is late after its job work order’s due date; one with no due date is never late and is listed apart.',
+          'On our floor it is late after the process’s normal turnaround (Masters → Processes), or the days-held setting (Settings → Preferences) where the process names none.',
+          'Undone entries are left out.',
+        ],
       },
     }
   },

@@ -65,6 +65,17 @@ try {
     }
     await page.context().close()
   }
+  // The norm the Turnaround tab reads on our floor: a process's normal turnaround (owner, 12 Dec 2026).
+  {
+    const page = await office()
+    await page.goto(`${WEB}/masters/processes`)
+    await page.getByRole('button', { name: 'Edit process' }).first().click({ timeout: 120_000 })
+    check('Process Master has "Normal turnaround (days)"', await visible(page.getByText('Normal turnaround (days)')))
+    await page.getByRole('button', { name: 'Cancel', exact: true }).last().click()
+    await page.goto(`${WEB}/reports/floor-performance?section=turnaround`)
+    check('Turnaround says what each due date came from', await visible(page.getByText(/Due by/i)))
+    await page.context().close()
+  }
   for (const theme of ['dark', 'light']) {
     const page = await office({ theme, width: 360 })
     await page.goto(`${WEB}/reports/live-wip-map`)

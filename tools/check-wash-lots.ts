@@ -34,6 +34,8 @@ import { floorDifferences } from '../apps/api/src/reports/definitions/floor-diff
 import { floorPerformance } from '../apps/api/src/reports/definitions/floor-performance'
 import { liveWipMap } from '../apps/api/src/reports/definitions/live-wip-map'
 import { balancesOf } from '../apps/api/src/services/wip.service'
+import { stageTimes } from '../apps/api/src/reports/definitions/floor-shared'
+import { updateOperationSchema } from '../apps/api/src/schemas/master.schemas'
 import {
   cancelWashLot,
   closeSchema,
@@ -111,7 +113,7 @@ async function main() {
         }
         const rShade = await tx.lossReason.create({ data: { name: `ZZ Shade variation ${stamp}`, appliesTo: 'PIECES', paidBy: 'SUPPLIER' } })
         const rMissing = await tx.lossReason.create({ data: { name: `ZZ Missing ${stamp}`, appliesTo: 'PIECES', paidBy: 'VENDOR' } })
-        await tx.operation.updateMany({ where: { id: { in: [cutOp.id, sewOp.id] } }, data: { captureFields: [], worksInLots: false } })
+        await tx.operation.updateMany({ where: { id: { in: [cutOp.id, sewOp.id] } }, data: { captureFields: [], worksInLots: false, normalTurnaroundDays: null } })
         const washing = await tx.operation.create({
           data: createOperationSchema.parse({ departmentId: washDept.id, code: `ZZL${stamp}`.slice(0, 20), name: `ZZ Lot washing ${stamp}`, smv: 0, jobWorkRate: 0, kind: 'FINISHING', worksInLots: true }) as never,
         })
@@ -272,6 +274,21 @@ async function main() {
           [washRow, at(wash.id, 'DONE', false)],
         )
         const map = (await liveWipMap.run({ tx, params: { q: mo.moNumber }, rowCap: 500 } as never)).rows as Array<Record<string, unknown>>
+        // Turnaround (owner, 12 Dec 2026): on our floor, against the process's normal turnaround, else the days-held setting.
+        const timesAt = async (stepId: string) => (await stageTimes(tx, { from: new Date(0), to: new Date(), q: mo.moNumber, cap: 1000 })).filter((t) => t.stepId === stepId)
+        const setTurnaround = (days: number | null) => tx.operation.update({ where: { id: washing.id }, data: updateOperationSchema.parse({ normalTurnaroundDays: days }) as never })
+        await setTurnaround(0)
+        const zero = (await timesAt(wash.id)).find((t) => t.bundleId === B1.id)
+        check('Turnaround: with a normal turnaround of 0 days, a bundle still at the wash is late by the process', zero?.status === 'OPEN_LATE' && zero.dueFrom === 'PROCESS', zero)
+        await setTurnaround(5)
+        const five = (await timesAt(wash.id)).find((t) => t.bundleId === B1.id)
+        check('…with 5 days, it is not late yet, its due date 5 days after it was counted in', five?.status === 'OPEN' && five.dueFrom === 'PROCESS' && !!five.countedIn && five.due!.getTime() - five.countedIn.getTime() === 5 * 86_400_000, five)
+        await setTurnaround(null)
+        const blank = (await timesAt(wash.id)).find((t) => t.bundleId === B1.id)
+        check('…blank, the days-held setting decides', blank?.dueFrom === 'SETTING' && blank.status === 'OPEN', blank)
+        const badTurnaround = updateOperationSchema.safeParse({ normalTurnaroundDays: 1.5 })
+        check('Process Master takes whole days only', !badTurnaround.success)
+
         check('S10 the live WIP map lists the new bundles where they are, with the ledger’s pieces', map.filter((r) => r.kind === 'BUNDLE').reduce((s, r) => s + Number(r.qty), 0) === balances.filter((b) => !['SCRAPPED', 'PACKED', 'PACKED_B'].includes(b.bucket)).reduce((s, b) => s + b.qty, 0) && map.some((r) => r.sticker === madeA[0].code), map.length)
 
         // The ledger's own rule for a re-bundling (§4.2).
@@ -303,7 +320,8 @@ async function main() {
         // ── A lot at a wash unit: closed through the unit's return ──
         // A unit is marked a job worker (Masters → Suppliers) before bundles go to it (Job Work Out, on main).
         await tx.supplier.update({ where: { id: unit.id }, data: { isJobWorker: true } })
-        await move(ids3, wash.id, unitWash.id, { vendorId: unit.id, rate: 4 })
+        // Due yesterday: anything back from the unit today is late against its job work order.
+        await move(ids3, wash.id, unitWash.id, { vendorId: unit.id, rate: 4, expectedBy: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10) })
         const l3 = (await startWashLot(tx, mo.id, startSchema.parse({ stepId: unitWash.id, bundleIds: ids3 }), user.id)).lot
         check('a lot at a wash unit names the unit', l3.vendorId === unit.id)
         await closeWashLot(
@@ -318,6 +336,11 @@ async function main() {
           vr.theirChallanNo === 'WU-77' && vr.entries.some((e) => e.bundleId === B2.id && e.bucket === 'DAMAGED' && e.qty === 1 && e.lossReasonId === rMissing.id) && (await held(B1.id, unitWash.id, 'DONE')) === 11,
           vr.entries.map((e) => [e.bucket, e.qty]),
         )
+        const atUnit = (await timesAt(unitWash.id)).find((t) => t.bundleId === B1.id)
+        check('Turnaround: at an outside unit, late against its job work order’s due date (the process’s own is not used)', atUnit?.status === 'LATE' && atUnit.dueFrom === 'ORDER' && atUnit.unit === unit.name, atUnit)
+        await tx.jobWorkOrder.updateMany({ where: { moId: mo.id, stepId: unitWash.id }, data: { expectedBy: null } })
+        const noDue = (await timesAt(unitWash.id)).find((t) => t.bundleId === B1.id)
+        check('…and with no due date on the order, it says so and is never late', noDue?.status === 'NO_DUE' && noDue.dueFrom === null, noDue)
 
         // ── Bundle split (R24, E21) ──
         const split = (qty: number) => splitSchema.parse({ stepId: unitWash.id, bucket: 'DONE', qty, reason: 'Four go ahead for the sample' })

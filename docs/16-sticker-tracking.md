@@ -1531,7 +1531,7 @@ Both are additive. They were applied with `migrate deploy` to the demo, clean an
 
 ## 19. Phase 6 as built: reports (12 Dec 2026)
 
-Branch `feat/sticker-tracking-phase-6`, stacked on Phase 5. Local only: not pushed, no pull request, nothing on live. **No migration**: the reports read what is there.
+Branch `feat/sticker-tracking-phase-6`, stacked on Phase 5. Local only: not pushed, no pull request, nothing on live. The reports read what is there; one migration came with the owner's turnaround decision (§19.5).
 
 ### 19.1 What is built
 
@@ -1543,7 +1543,7 @@ The §9 reports, through the report registry like every other: each has its filt
 | **Roll Reconciliation — Consumption against BOM** (new tab) | Lay by lay: (laid + damaged at the lay) ÷ pieces cut, rejects included; a typed lay's used + wasted. Against the order line's BOM for that fabric, size by size where the BOM gives a size its own quantity, with its wastage. Over / under in the fabric's unit, and % | S1: 1.55 m a piece |
 | **Floor Differences** (R33) | Every difference, newest first: fabric short (or over) at count-in, damaged or short on a lay, declared waste; pieces rejected at a lay (by size); pieces damaged, rejected or short at a stage, including in the wash. Each row: where found, who held it (the sender for a count-in short), the reason, who pays (from the reason), where it stands. For a piece: waiting, or what was decided (reworked, B-grade, written off, passed, checked again, found, never sent). For a short: waiting to be settled, or settled. Totals by unit: metres and pieces never added | One row per +DAMAGED, +REJECTED and +SHORT entry not undone, and per lay reject by size |
 | **Floor Performance — Stage yield** | Order by order and stage by stage: in, done, damaged, rejected, rework, B-grade, short now, in hand, at a unit, done to send on; yield = done ÷ in. Through the same figures the stage sheets show | `balancesOf`: in hand, waiting, short |
-| **Floor Performance — Turnaround** | Bundle by bundle at each stage: days on the way (sent → counted in) and at work (counted in → sent on; at a unit, sent → back), against the job work order's due date outside or the days-held setting on our floor. On time, late, still there (late) | — |
+| **Floor Performance — Turnaround** | Bundle by bundle at each stage: days on the way (sent → counted in) and at work (counted in → sent on; at a unit, sent → back). Late at an outside unit against its job work order's due date; on our floor against the process's normal turnaround, or the days-held setting where it names none (§19.5). On time, late, still there (late), no due date; and what each due date came from | — |
 | **Floor Performance — Scan rate** | Week by week, stage by stage and person by person: entries whose bundles were all scanned, out of all | — |
 | **Contractor Scorecard** | A month (this month when blank). Each contractor's confirmed work: pieces handled, fabric laid, on time, damaged, rejected, short and rework rates, fabric lost on their lays against the cutting norm, pieces and metres they pay for. **Planned, not confirmed is a column of its own and is scored nowhere** (owner, 12 Dec 2026) | The work entries named to contractors that month, confirmed and planned apart |
 | **Live WIP Map** | Every open sticker and who holds it: each bundle place by place (in hand, done and waiting, on its way, damaged, at a unit…) and each roll on the floor, with days held and those held too long (the days-held setting) | The open balances; the packages on the floor |
@@ -1551,7 +1551,7 @@ The §9 reports, through the report registry like every other: each has its filt
 ### 19.2 Where it departs from this note or the prompt
 
 - **Five report entries, not eight**: Consumption against BOM is Roll Reconciliation's second tab (both are fabric on the floor), and Stage yield, Turnaround and Scan rate are the tabs of Floor Performance.
-- **The time norm on our floor is the days-held setting** ("Days held before a sticker shows as old", 7). The prompt names "the process's turnaround setting", which does not exist yet. At a unit it is the job work order's due date.
+- **The time norm** (owner, 12 Dec 2026, §19.5): at a unit, the job work order's due date; on our floor, a new "Normal turnaround (days)" on the process, falling back to the days-held setting.
 - **The scorecard's fabric loss norm** is the cutting process's own loss norm, else the default process loss norm (Settings → Preferences), as job work uses.
 - **A lay's reject has no reason field** (R12 kept it by size), so its row reads "Reason not recorded".
 - **Shares are fractions to the engine** (0.2 prints 20%), as every other report.
@@ -1573,3 +1573,17 @@ Both are fixed on the Phase 5 branch (its fourth commit): the split writes the b
 | S10 in `check-wash-lots.ts`: the shade-off at the wash ("Shade variation", the supplier, waiting a decision); stage yield at the wash against the balances; the WIP map with the new bundles | 43 / 0 (3 new) |
 | `e2e/browser/floor-reports.mjs` (new): Reports → Production lists them; each opens, every tab too; each downloads as Excel; a report fits a 360 px phone, dark and light | 25 / 0 |
 | Type checks, API and web | clean |
+
+### 19.5 Turnaround against each process's own norm (owner, 12 Dec 2026)
+
+- **Work at an outside unit** is late against its job work order's due date. One whose order names no due date is never late; it is listed apart as "No due date", with an exception on the report saying how many.
+- **Work on our floor** is late against the process's **Normal turnaround (days)**, a new box in Masters → Processes (whole days, 0–365). Left blank, the days-held setting decides, as before.
+- The Turnaround tab has a **Due by** column: the job work order, the process, or the days-held setting. The Contractor Scorecard's "On time" follows the same rule.
+- **Migration** `20261213100700_process_normal_turnaround`: `operations.normalTurnaroundDays`, nullable. Additive. Applied with `migrate deploy` to the demo, clean and both live-copy databases; `migrate diff` shows only the old drift.
+
+| Check | Result |
+|---|---|
+| `tools/check-wash-lots.ts`, rolled back. On our floor: 0 days, late by the process; 5 days, due 5 days after the count-in, not late yet; blank, the setting decides; whole days only. At a unit due yesterday: late by the order, its process's own norm unused. No due date: "No due date", never late | 49 / 0 (6 new) |
+| `tools/check-floor-reports.ts`, read only: every bundle-stage on the demo has its due date by the rule (181: 177 by the setting, 4 at a unit; no process on the demo names one yet) | 16 / 0 |
+| `e2e/browser/floor-reports.mjs`: Process Master has the box; the Turnaround tab shows Due by | 27 / 0 |
+| `e2e/browser/process-fields.mjs` (Process Master's form) | 33 / 0 |
