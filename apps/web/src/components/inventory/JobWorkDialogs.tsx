@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { newRequestId } from '@/lib/utils'
 import { Loader2, Plus, Trash2, Copy, Send, Undo2, Factory, Truck, Boxes, FileText, ScanLine, ChevronDown, ChevronUp, ClipboardCheck, Printer } from 'lucide-react'
+import { fetchEveryPage } from '@/lib/export'
 import { api, ApiError, apiErrorMessage, can, currentUser, masterResource } from '@/lib/api'
 import { everyItem, isExpenseItem, itemShade, type ShadeFields } from '@/lib/items'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -116,6 +117,12 @@ interface EWayCheck {
 }
 
 /** The order picker's "make one now": a Quick order, made with the challan (R1). */
+/**
+ * Every store in use, all pages: a screen that looks a saved or default store up in the list
+ * must not miss one past the first page (docs/16 §16.5 #8). Stores are few; this reads them all.
+ */
+const everyStore = <T,>() => fetchEveryPage<T>((page) => `/masters/warehouses?limit=200&active=true&page=${page}`).then((r) => ({ data: r.rows }))
+
 const QUICK = 'QUICK'
 
 const num = (v: string) => Number(v) || 0
@@ -429,7 +436,7 @@ export function SendJobWorkDialog({
           api.get<{ data: Option[] }>('/masters/suppliers?limit=200&active=true&isJobWorker=true'),
           // Every item, not the first 200: one fabric item a design and colour reaches that soon.
           everyItem<ItemOption>({ active: true, sort: 'name', order: 'asc' }),
-          masterResource<Option>('warehouses').list({ limit: 100, active: true }),
+          everyStore<Option>(),
           // For a Quick order: its process, and the MO or sales order it is for. Without the rights, none.
           api.get<{ data: ProcessOption[] }>('/masters/operations?limit=500&active=true').catch(() => ({ data: [] as ProcessOption[] })),
           api.get<{ data: MoOption[] }>('/production/orders?open=1&limit=200').catch(() => ({ data: [] as MoOption[] })),
@@ -1674,7 +1681,7 @@ export function ReceiveJobWorkDialog({
       try {
         const [s, w, prefs] = await Promise.all([
           api.get<{ data: Option[] }>('/masters/suppliers?limit=200&active=true&isJobWorker=true'),
-          masterResource<StoreOption>('warehouses').list({ limit: 100, active: true }),
+          everyStore<StoreOption>(),
           can('settings', 'view') ? api.get<{ data: Record<string, unknown> }>('/settings/preferences').catch(() => null) : null,
         ])
         if (cancelled) return
@@ -2304,7 +2311,7 @@ function ReceiveChallanDialog({
       try {
         const [i, w] = await Promise.all([
           everyItem<ItemOption>({ active: true, sort: 'name', order: 'asc' }),
-          masterResource<Option>('warehouses').list({ limit: 100, active: true }),
+          everyStore<Option>(),
         ])
         if (cancelled) return
         // The items sent are always offered, even if one has since been switched off.

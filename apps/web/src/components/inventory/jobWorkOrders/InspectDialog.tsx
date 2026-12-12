@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Ban, ClipboardCheck, FileText, Loader2, RotateCcw, Truck } from 'lucide-react'
+import { fetchEveryPage } from '@/lib/export'
 import { api, apiErrorMessage, currentUser, masterResource } from '@/lib/api'
 import { formatDate, newRequestId } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -59,8 +60,9 @@ const PASSED: Check = { ok: true, qty: '', why: '' }
 
 /** Our own stores, never a job worker's or a transit store: passed goods come into one of ours (the server checks too). */
 async function ourStores(): Promise<Store[]> {
-  const res = await masterResource<Store>('warehouses').list({ limit: 100, active: true })
-  return res.data.filter((w) => w.kind !== 'JOB_WORK' && w.kind !== 'TRANSIT')
+  // Every page: the store the goods came into must not go missing past the first (docs/16 §16.5 #8).
+  const res = await fetchEveryPage<Store>((page) => `/masters/warehouses?limit=200&active=true&page=${page}`)
+  return res.rows.filter((w) => w.kind !== 'JOB_WORK' && w.kind !== 'TRANSIT')
 }
 
 /** What each receipt now holds for rework, one group a receipt (a rework challan is one receipt's). */

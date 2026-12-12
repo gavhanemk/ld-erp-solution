@@ -139,6 +139,40 @@ try {
       await page.keyboard.press('Escape')
     } else check('B3: a test order for the rolls', false, o3.body?.message)
   } else check('B3: the demo has a store holding rolls', false)
+
+  // ── B4: Receive back sets goods to come back into the store they left, even when it is past the first page of stores ──
+  console.log('\nB4 — Receive back, the store left from past the first page of stores')
+  const panel = (await q(`SELECT i.id FROM items i WHERE i.name = 'ZZTEST P4 Panel'`))[0]
+  const fromStore = (await q(`SELECT id, name FROM warehouses WHERE name = 'Fabric Warehouse' AND "isActive"`))[0]
+  if (panel && fromStore && wash) {
+    const o4 = await call('POST', '/inventory/job-work/orders', { jobWorkerId: worker.id, operationId: wash.id, release: true, lines: [{ inputItemId: panel.id, plannedQty: 2 }] })
+    const c4 = o4.status === 201 ? await call('POST', '/inventory/job-work', { jobWorkerId: worker.id, orderId: o4.body.data.id, fromWarehouseId: fromStore.id, lines: [{ itemId: panel.id, qty: 2 }] }) : null
+    if (c4 && c4.status === 201) {
+      tidy.push(() => call('POST', `/inventory/job-work/orders/${o4.body.data.id}/cancel`, { reason: 'ZZTEST capped-list check' }))
+      tidy.push(() => call('PATCH', `/inventory/job-work/${c4.body.data.id}/cancel`, { reason: 'ZZTEST capped-list check' }))
+      // The stores as the window asks for them: the store left from is off the first page, and on a second when asked.
+      const allStores = (await call('GET', '/masters/warehouses?limit=200&active=true')).body?.data ?? []
+      const theStore = allStores.find((w) => w.id === fromStore.id)
+      await page.route('**/masters/warehouses?*', async (route) => {
+        const url = new URL(route.request().url())
+        const res = await route.fetch()
+        const body = await res.json()
+        if (url.searchParams.get('page') === '2') return route.fulfill({ response: res, json: { ...body, data: theStore ? [theStore] : [], pagination: { ...(body.pagination ?? {}), page: 2, pages: 2 } } })
+        const rows = (body.data ?? []).filter((w) => w.id !== fromStore.id)
+        return route.fulfill({ response: res, json: { ...body, data: rows, pagination: { ...(body.pagination ?? {}), total: rows.length + 1, pages: 2 } } })
+      })
+      await page.goto(`${WEB}/inventory/job-work/orders/${o4.body.data.id}`, { waitUntil: 'domcontentloaded' })
+      await page.getByRole('button', { name: 'Receive back' }).first().click({ timeout: 180000 })
+      await page.waitForTimeout(6000)
+      const dlg = page.getByRole('dialog').last()
+      const combos = await dlg.locator('[role=combobox]').evaluateAll((els) => els.map((e) => ({ label: e.getAttribute('aria-label') || '', text: (e.textContent || '').trim() })))
+      // This order's line (the window lists every line still out at the job worker; others left from other stores).
+      const storeBoxes = combos.filter((c) => c.label === 'Into store: ZZTEST P4 Panel')
+      check(`B4: the goods are set to come back into ${fromStore.name}, the store they left (off the first page)`, storeBoxes.length > 0 && storeBoxes.every((c) => c.text.startsWith(fromStore.name)), combos)
+      await page.unroute('**/masters/warehouses?*')
+      await page.keyboard.press('Escape')
+    } else check('B4: a test challan from the store', false, [o4.status, o4.body?.message, c4?.status, c4?.body?.message])
+  } else check('B4: setup (ZZTEST P4 Panel in Fabric Warehouse)', false)
 } finally {
   for (const t of tidy.reverse()) await t().catch(() => undefined)
   await browser.close()
