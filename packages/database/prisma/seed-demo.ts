@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client'
 import { seedCore } from './seed-core'
 import { loadEnv } from './load-env'
+import { JOB_WORK_LOSS_REASONS } from './jobWorkLossReasons'
 
 // Before anything reaches Prisma. A script run through tsx does not read .env
 // by itself, and which folder the command was typed in should not decide
@@ -1240,6 +1241,10 @@ async function main() {
   ] as const
   for (const [i, [name, paidBy, appliesTo]] of lossReasons.entries()) {
     await prisma.lossReason.upsert({ where: { name }, update: {}, create: { name, paidBy, appliesTo, sortOrder: (i + 1) * 10 } })
+  }
+  // Job Work Out's (owner, 12 Dec 2026): inspection rejects and damage, and damaged-not-returned.
+  for (const [i, [name, paidBy, appliesTo]] of JOB_WORK_LOSS_REASONS.entries()) {
+    await prisma.lossReason.upsert({ where: { name }, update: {}, create: { name, paidBy, appliesTo, sortOrder: 200 + i * 10 } })
   }
   // Fabric rolls stay tracked on the floor after issue (docs/16 R2): on for fabric in the demo.
   await prisma.itemCategory.updateMany({ where: { name: 'Fabric' }, data: { trackOnFloor: true } })
