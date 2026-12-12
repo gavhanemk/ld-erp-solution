@@ -127,6 +127,7 @@ export async function styleCosting(styleId: string, colour?: string | null) {
   })
 
   return {
+    ...(await styleOrders(styleId, wanted)),
     style: {
       id: style.id,
       code: style.code,
@@ -139,4 +140,114 @@ export async function styleCosting(styleId: string, colour?: string | null) {
     colours,
     versions,
   }
+}
+
+/**
+ * Step 2: the style's manufacturing orders — who each is for, its colours,
+ * pieces planned and made, and its estimated cost (pieces planned × the cost
+ * per piece of the BOM version each line is made to) — and the same summed
+ * by customer. Made is what came into finished goods against the MO, less
+ * cancelled receipts. Read as it is; nothing stored.
+ */
+async function styleOrders(styleId: string, colour: string | null) {
+  const ck = (c: string | null | undefined) => (c ?? '').trim().toLowerCase()
+  const lines = await prisma.mOLine.findMany({
+    where: { styleId },
+    select: {
+      color: true,
+      totalQty: true,
+      bom: { select: { version: true, costPerPiece: true } },
+      mo: {
+        select: {
+          id: true,
+          moNumber: true,
+          status: true,
+          createdAt: true,
+          purpose: true,
+          isJobWork: true,
+          customer: { select: { id: true, name: true } },
+          so: { select: { soNumber: true, customer: { select: { id: true, name: true } } } },
+        },
+      },
+    },
+  })
+  const kept = colour ? lines.filter((l) => ck(l.color) === ck(colour)) : lines
+  const moIds = [...new Set(kept.map((l) => l.mo.id))]
+  const receipts = moIds.length
+    ? await prisma.finishedGoodsReceiptLine.findMany({
+        where: { item: { styleId }, receipt: { moId: { in: moIds }, cancelledAt: null } },
+        select: { qty: true, grade: true, item: { select: { color: true } }, receipt: { select: { moId: true } } },
+      })
+    : []
+
+  type Row = {
+    id: string
+    moNumber: string
+    status: string
+    date: Date
+    soNumber: string | null
+    customerId: string | null
+    customer: string
+    jobWork: boolean
+    colours: string[]
+    versions: string[]
+    planned: number
+    made: number
+    madeB: number
+    estimate: number
+    costed: boolean
+  }
+  const byMo = new Map<string, Row>()
+  for (const l of kept) {
+    const mo = l.mo
+    const who = mo.so?.customer ?? mo.customer ?? null
+    const row =
+      byMo.get(mo.id) ??
+      ({
+        id: mo.id,
+        moNumber: mo.moNumber,
+        status: mo.status,
+        date: mo.createdAt,
+        soNumber: mo.so?.soNumber ?? null,
+        customerId: who?.id ?? null,
+        customer: who?.name ?? (mo.purpose === 'SAMPLE' ? 'Samples' : 'Stock'),
+        jobWork: mo.isJobWork,
+        colours: [],
+        versions: [],
+        planned: 0,
+        made: 0,
+        madeB: 0,
+        estimate: 0,
+        costed: true,
+      } satisfies Row)
+    if (l.color && !row.colours.includes(l.color)) row.colours.push(l.color)
+    if (l.bom && !row.versions.includes(l.bom.version)) row.versions.push(l.bom.version)
+    const qty = Number(l.totalQty)
+    row.planned += qty
+    if (l.bom?.costPerPiece != null) row.estimate += qty * Number(l.bom.costPerPiece)
+    else row.costed = false
+    byMo.set(mo.id, row)
+  }
+  for (const r of receipts) {
+    const row = r.receipt.moId ? byMo.get(r.receipt.moId) : undefined
+    if (!row || (colour && ck(r.item.color) !== ck(colour))) continue
+    if (r.grade === 'B') row.madeB += Number(r.qty)
+    else row.made += Number(r.qty)
+  }
+  const orders = [...byMo.values()]
+    .map((r) => ({ ...r, estimate: round2(r.estimate) }))
+    .sort((a, b) => b.date.getTime() - a.date.getTime())
+
+  // The same, summed by customer (stock and samples as their own rows).
+  const byCustomer = new Map<string, { key: string; customer: string; orders: number; planned: number; made: number; estimate: number }>()
+  for (const o of orders) {
+    const key = o.customerId ?? o.customer
+    const c = byCustomer.get(key) ?? { key, customer: o.customer, orders: 0, planned: 0, made: 0, estimate: 0 }
+    c.orders += 1
+    c.planned += o.planned
+    c.made += o.made + o.madeB
+    c.estimate = round2(c.estimate + o.estimate)
+    byCustomer.set(key, c)
+  }
+  return { orders, customers: [...byCustomer.values()].sort((a, b) => b.planned - a.planned) }
 }
