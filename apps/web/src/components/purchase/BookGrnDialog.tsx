@@ -1,28 +1,23 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { AlertCircle, ClipboardList, Layers, Loader2, PackageCheck, Paperclip, Truck, X } from 'lucide-react'
+import { CheckCheck, FileText, Loader2, PackageCheck } from 'lucide-react'
 import { amountInWords } from '@ld-erp/shared'
-import { api, apiErrorMessage, ApiError, currentUser, masterResource, type Paginated, type Single } from '@/lib/api'
+import { api, apiErrorMessage, ApiError, can, currentUser, masterResource, type Paginated, type Single } from '@/lib/api'
+import { canCloseShort } from '@/lib/access'
 import { newRequestId } from '@/lib/utils'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
 import { useQtyRules } from '@/lib/qtyRules'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
-import { StepInput } from '@/components/ui/StepInput'
-import { AttachmentsBox, type AttachmentsBoxHandle } from '@/components/purchase/AttachmentsBox'
-import { LotLineCard } from '@/components/inventory/CustomerLotConfig'
+import type { AttachmentsBoxHandle } from '@/components/purchase/AttachmentsBox'
 import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
 import { GoodsReceiptDocument, type GoodsReceiptPayload, type GoodsReceiptSupplier } from '@/components/print/docs/GoodsReceiptDocument'
 import type { InwardRef } from '@/components/packages/InwardStickers'
-import { defaultStoreFor, storesForLine } from '@/components/purchase/sampleLines'
+import { defaultStoreFor, isSampleStore } from '@/components/purchase/sampleLines'
 import {
-  NO_ALLOCS,
-  ROLL_COLUMNS,
-  ReceiptLineCard,
-  ReceiptLineRows,
+  BLANK_DELIVERY,
   allocsFromSaved,
   defaultStoreId,
   factorOf,
@@ -31,6 +26,7 @@ import {
   num,
   receiptLinesOf,
   receiptRowProblems,
+  round2,
   round3,
   stockOf,
   text,
@@ -38,12 +34,33 @@ import {
   useChallanCheck,
   when,
   type Alloc,
+  type Delivery,
   type EditingGrn,
   type OrderDetail,
   type OrderOption,
   type ReceiptRow,
   type Store,
 } from '@/components/purchase/receiving/receiptLines'
+import {
+  AddressesRow,
+  ArrivedLines,
+  EditReasonBox,
+  LotConfiguration,
+  NewLocationDialog,
+  NoteAndAttachments,
+  OverOrderSection,
+  PaperworkSection,
+  ReceiptError,
+  ReceiptFacts,
+  ReceiptProblems,
+  ReceiptWindow,
+  ShortLinesSection,
+  packSummaryOf,
+  useStoreOptions,
+  useSupplierAddresses,
+  type OverLine,
+  type ShortLine,
+} from '@/components/purchase/receiving/ReceiptSections'
 
 /** A PO in the picker, with its lines' figures (how many, how many still due). */
 type PickerOrder = OrderOption & { poDate?: string; lines?: Array<{ pendingQty: string | number; shortClosed: boolean }> }
@@ -52,52 +69,24 @@ const stillDueOf = (o: PickerOrder) => (o.lines ?? []).filter((l) => !l.shortClo
 
 /*
  * Book GRN (owner, 11 Dec 2026): one supplier challan that covers several POs,
- * booked as ONE goods receipt. Laid out like Book Bill and Book Payment — the
- * supplier first, then that supplier's POs ticked by hand (nothing is ticked for
- * you), what arrived against each, the delivery's paperwork once, Preview &
- * Confirm. Each line keeps the PO line it receives, so every PO's pending stays
- * its own. The rows, lots and what is sent are Receive goods' own pieces
- * (receiving/receiptLines), so the two windows cannot drift apart.
+ * booked as ONE goods receipt. Each line keeps the PO line it receives, so every
+ * PO's pending stays its own.
+ *
+ * It looks and works like Receive goods (owner, 12 Dec 2026: "only change is we
+ * are making GRN for multiple POs, rest is same"): the same window, sections,
+ * boxes, lines, lots, over and short lines, note and attachments — drawn by the
+ * same pieces (receiving/ReceiptSections, receiving/receiptLines), so the two
+ * cannot drift apart. The one difference: the supplier is picked and that
+ * supplier's POs are ticked by hand (nothing is ticked for you), and What
+ * Arrived lists each ticked PO's lines under its number.
  *
  * With `grnId` it corrects a receipt booked here: its POs are fixed.
  */
 
-const round2 = (n: number) => Math.round(n * 100) / 100
 /** At most this many POs on one GRN (the server says the same). */
 const MAX_POS = 20
-
-interface Delivery {
-  grnDate: string
-  grnTime: string
-  vehicleNo: string
-  challanNo: string
-  challanDate: string
-  gateEntryNo: string
-  gateEntryDate: string
-  supplierBillNo: string
-  supplierInvoiceDate: string
-  packageCount: string
-  driverName: string
-  orderedBy: string
-  referenceNo: string
-  notes: string
-}
-const NO_DELIVERY: Delivery = {
-  grnDate: '',
-  grnTime: '',
-  vehicleNo: '',
-  challanNo: '',
-  challanDate: '',
-  gateEntryNo: '',
-  gateEntryDate: '',
-  supplierBillNo: '',
-  supplierInvoiceDate: '',
-  packageCount: '',
-  driverName: '',
-  orderedBy: '',
-  referenceNo: '',
-  notes: '',
-}
+/** India Standard Time, for the date and time a saved receipt is shown at. */
+const IST_MS = 330 * 60_000
 
 type EditingMulti = EditingGrn & {
   id: string
@@ -127,16 +116,43 @@ export function BookGrnDialog({
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocus(dialogRef)
 
-  const [stores, setStores] = useState<Store[]>([])
+  const [warehouses, setWarehouses] = useState<Store[]>([])
+  /** Stores switched off in Masters: kept only so a correction can name the store its goods are already in. */
+  const [retiredStores, setRetiredStores] = useState<Store[]>([])
+  /** Locations added from this window, saved in Masters → Warehouses. */
+  const [addedStores, setAddedStores] = useState<Store[]>([])
+  const [newStore, setNewStore] = useState<{ name: string; for: { lineId: string; key: string } | 'shipping' } | null>(null)
   const [waiting, setWaiting] = useState<OrderOption[]>([])
   const [supplierId, setSupplierId] = useState('')
   const [ticked, setTicked] = useState<string[]>([])
+  const [poFilter, setPoFilter] = useState('')
   const [details, setDetails] = useState<Record<string, OrderDetail>>({})
   const [entries, setEntries] = useState<Record<string, Alloc[]>>({})
-  const [delivery, setDelivery] = useState<Delivery>(NO_DELIVERY)
+  const [vehicleNo, setVehicleNo] = useState('')
+  const [grnDate, setGrnDate] = useState('')
+  const [grnTime, setGrnTime] = useState('')
+  const [notes, setNotes] = useState('')
+  const [delivery, setDelivery] = useState<Delivery>(BLANK_DELIVERY)
+  /** Somebody typed the Packages box, so it no longer follows the rows. */
+  const [packagesTyped, setPackagesTyped] = useState(false)
+  /** Which of the mill's locations the lorry arrived at — the old system's "Shipping Address". */
+  const [shippingWarehouseId, setShippingWarehouseId] = useState('')
+  /** Why each over line brought more than it needed, by order line (optional). */
+  const [overReasons, setOverReasons] = useState<Record<string, string>>({})
+  /** "Close the rest": the four closing roles, on a new receipt only. */
+  const mayCloseRest = !editing && canCloseShort(currentUser()?.role)
+  const [closeRest, setCloseRest] = useState<Set<string>>(() => new Set())
+  const [closeRestReason, setCloseRestReason] = useState('')
+  const toggleCloseRest = useCallback((lineId: string, on: boolean) => {
+    setCloseRest((prev) => {
+      const next = new Set(prev)
+      if (on) next.add(lineId)
+      else next.delete(lineId)
+      return next
+    })
+  }, [])
   const [attachmentCount, setAttachmentCount] = useState(0)
   const [nextNumbers, setNextNumbers] = useState<{ grnNumber: string; lots: Array<{ poId: string; receiptLot: string }> } | null>(null)
-  const [poFilter, setPoFilter] = useState('')
   const [editReason, setEditReason] = useState('')
   const [editingGrn, setEditingGrn] = useState<EditingMulti | null>(null)
   const [tried, setTried] = useState(false)
@@ -157,14 +173,28 @@ export function BookGrnDialog({
       el?.focus?.()
     })
 
+  // ── Locations ──────────────────────────────────────────────────────────────
+
+  const usedStoreIds = [...Object.values(entries).flatMap((rows) => rows.map((a) => a.warehouseId)), shippingWarehouseId].join(',')
+  const keptRetired = useMemo(() => retiredStores.filter((w) => usedStoreIds.split(',').includes(w.id)), [retiredStores, usedStoreIds])
+  const stores = useMemo(() => [...warehouses, ...addedStores.filter((a) => !warehouses.some((w) => w.id === a.id))], [warehouses, addedStores])
+  const allStores = useMemo(() => [...stores, ...keptRetired], [stores, keptRetired])
+  const storeOptionsFor = useStoreOptions(allStores, entries)
+  const askNewStore = useCallback((lineId: string, key: string, typed: string) => setNewStore({ name: typed, for: { lineId, key } }), [])
+  const onNewStore = can('masters', 'create') ? askNewStore : undefined
+
   // ── Loading ────────────────────────────────────────────────────────────────
 
   /** One PO's lines as Receive goods shows them, each starting with one empty row. */
   const loadOrder = useCallback(
-    async (poId: string, warehouses: Store[]) => {
+    async (poId: string, list: Store[]) => {
       const res = await api.get<Single<OrderDetail>>(`/purchase/orders/${poId}?view=receiving`)
       const detail = res.data
       setDetails((prev) => ({ ...prev, [poId]: detail }))
+      // The first PO ticked gives the delivery its defaults: where it arrived, and who ordered it.
+      setShippingWarehouseId((prev) => prev || detail.deliveryWarehouse?.id || defaultStoreId(list))
+      const asked = detail.orderedBy?.trim() ?? ''
+      if (asked) setDelivery((d) => (d.orderedBy.trim() === '' ? { ...d, orderedBy: asked } : d))
       setEntries((prev) => {
         const next = { ...prev }
         for (const l of detail.lines) {
@@ -172,7 +202,7 @@ export function BookGrnDialog({
           next[l.id] = [
             {
               key: makeKey(),
-              warehouseId: defaultStoreFor(warehouses, Boolean(l.sampleMaterialId), detail.deliveryWarehouse?.id ?? null, defaultStoreId),
+              warehouseId: defaultStoreFor(list, Boolean(l.sampleMaterialId), detail.deliveryWarehouse?.id ?? null, defaultStoreId),
               // Blank, never the quantity due: what arrived is counted, not assumed.
               received: '',
             },
@@ -194,8 +224,9 @@ export function BookGrnDialog({
           editing ? null : api.get<Paginated<OrderOption>>('/purchase/orders?status=PARTIALLY_RECEIVED&limit=200&view=picker'),
         ])
         if (gone) return
-        const live = w.data.filter((s) => (s as Store & { isActive?: boolean }).isActive !== false)
-        setStores(live)
+        const live = w.data.filter((s) => s.isActive !== false)
+        setWarehouses(live)
+        setRetiredStores(w.data.filter((s) => s.isActive === false))
         setWaiting([...(sent?.data ?? []), ...(partly?.data ?? [])])
         if (editing && grnId) {
           const res = await api.get<Single<EditingMulti>>(`/purchase/grn/${grnId}?view=editing`)
@@ -223,23 +254,32 @@ export function BookGrnDialog({
           }
           setEntries(fromSaved)
           setEditingGrn(g)
-          const day = g.grnDate ? new Date(g.grnDate) : null
+          const day = g.grnDate ? new Date(new Date(g.grnDate).getTime() + IST_MS).toISOString() : ''
+          setGrnDate(day.slice(0, 10))
+          setGrnTime(day.slice(11, 16))
+          setVehicleNo(g.vehicleNo ?? '')
+          setNotes(g.notes ?? '')
+          setPackagesTyped(g.packageCount != null)
+          setOverReasons(Object.fromEntries(g.lines.filter((l) => l.poLineId && l.overReceiptReason).map((l) => [l.poLineId as string, l.overReceiptReason as string])))
           setDelivery({
-            grnDate: day ? new Date(day.getTime() + 330 * 60_000).toISOString().slice(0, 10) : '',
-            grnTime: day ? new Date(day.getTime() + 330 * 60_000).toISOString().slice(11, 16) : '',
-            vehicleNo: g.vehicleNo ?? '',
-            challanNo: g.challanNo ?? '',
-            challanDate: g.challanDate?.slice(0, 10) ?? '',
             gateEntryNo: g.gateEntryNo ?? '',
             gateEntryDate: g.gateEntryDate?.slice(0, 10) ?? '',
+            challanNo: g.challanNo ?? '',
+            challanDate: g.challanDate?.slice(0, 10) ?? '',
             supplierBillNo: g.supplierBillNo ?? '',
+            supplierInvoiceNo: g.supplierInvoiceNo ?? '',
             supplierInvoiceDate: g.supplierInvoiceDate?.slice(0, 10) ?? '',
             packageCount: g.packageCount == null ? '' : String(g.packageCount),
             driverName: g.driverName ?? '',
+            formNo: g.formNo ?? '',
+            clientName: g.clientName ?? '',
             orderedBy: g.orderedBy ?? '',
             referenceNo: g.referenceNo ?? '',
-            notes: g.notes ?? '',
           })
+          // Matched back to a location by its address text: the receipt keeps only the frozen text.
+          const shipSnapshot = g.shippingAddress?.trim()
+          const shipMatch = shipSnapshot ? w.data.find((x) => (x.address ?? '').trim() === shipSnapshot) : undefined
+          setShippingWarehouseId(shipMatch?.id ?? orders[0]?.deliveryWarehouse?.id ?? defaultStoreId(live))
         }
       } catch (err) {
         if (!gone) setError(apiErrorMessage(err, 'Could not load the purchase orders. Close and try again.'))
@@ -308,6 +348,14 @@ export function BookGrnDialog({
         .sort((a, b) => a.poNumber.localeCompare(b.poNumber, 'en', { numeric: true })),
     [ticked, details],
   )
+  const allLines = useMemo(() => orders.flatMap((o) => o.lines), [orders])
+
+  // The supplier's addresses: the receipt's own when correcting, else the first PO's.
+  const {
+    addresses: supplierAddresses,
+    addressId: supplierAddressId,
+    setAddressId: setSupplierAddressId,
+  } = useSupplierAddresses(supplierId || null, editing ? editingGrn?.supplierAddress : orders[0]?.supplierAddress)
 
   // ── Rows ─────────────────────────────────────────────────────────────────────
 
@@ -339,16 +387,8 @@ export function BookGrnDialog({
       }
       return next
     })
-
-  const storeOptions = useMemo(() => {
-    const optionsOf = (list: Store[]) =>
-      list.map((w) => (
-        <option key={w.id} value={w.id}>
-          {w.name}
-        </option>
-      ))
-    return { general: optionsOf(storesForLine(stores, false)), sample: optionsOf(storesForLine(stores, true)) }
-  }, [stores])
+  const canFillAsOrdered = (order: OrderDetail) =>
+    !editing && order.lines.some((line) => !line.shortClosed && num(line.qty) - num(line.receivedQty) > 0 && (entries[line.id] ?? []).every((a) => String(a.received).trim() === ''))
 
   /** What this receipt brings, PO by PO: every row with a quantity. */
   const rows = useMemo((): ReceiptRow[] => {
@@ -364,7 +404,7 @@ export function BookGrnDialog({
       return
     }
     let gone = false
-    const date = delivery.grnDate || new Date().toISOString().slice(0, 10)
+    const date = grnDate || new Date().toISOString().slice(0, 10)
     api
       .get<{ data: { grnNumber: string; lots: Array<{ poId: string; receiptLot: string }> } | null }>(
         `/purchase/grn/next-numbers?poIds=${orders.map((o) => o.id).join(',')}&date=${date}`,
@@ -374,7 +414,7 @@ export function BookGrnDialog({
     return () => {
       gone = true
     }
-  }, [editing, orders, delivery.grnDate])
+  }, [editing, orders, grnDate])
 
   /** Each new row's lot: its own PO's receipt lot, materials -01, -02 under it. */
   const lotPreview = useMemo(() => {
@@ -387,10 +427,56 @@ export function BookGrnDialog({
     () => orders.flatMap((o, oi) => lotCardsOf(o.lines, entries, lotPreview, { editing, places: (typed) => qtyRules.places(typed), noPrefix: `${oi + 1}·` })),
     [orders, entries, lotPreview, editing, qtyRules],
   )
+  /** One receipt lot per PO: those a new receipt will be given, or a saved one's. */
+  const receiptLots = useMemo(() => {
+    if (!editing && nextNumbers?.lots.length) return nextNumbers.lots.map((l) => l.receiptLot)
+    return [...new Set(lotCards.map((c) => c.lot?.replace(/-\d{2}(-\d{2}-\d{2})$/, '$1')).filter((l): l is string => Boolean(l)))]
+  }, [editing, nextNumbers, lotCards])
+
+  // How many packages came off the vehicle, from the rows' "Packed as", until somebody types a number.
+  const packSummary = useMemo(() => packSummaryOf(allLines, entries), [allLines, entries])
+  useEffect(() => {
+    if (packagesTyped) return
+    const v = packSummary.total > 0 ? String(packSummary.total) : ''
+    setDelivery((d) => (d.packageCount === v ? d : { ...d, packageCount: v }))
+  }, [packSummary.total, packagesTyped])
+
+  /** Lines bringing more than they still need: what is extra, with its PO. */
+  const overLines = useMemo(
+    (): OverLine[] =>
+      orders.flatMap((o) =>
+        o.lines.flatMap((line) => {
+          const pending = Math.max(0, num(line.qty) - num(line.receivedQty))
+          const taking = (entries[line.id] ?? []).reduce((sum, a) => sum + stockOf(line, a), 0)
+          return taking > pending + 0.0005
+            ? [{ line, due: Number(pending.toFixed(3)), taking: Number(taking.toFixed(3)), extra: Number((taking - pending).toFixed(3)), poNumber: o.poNumber }]
+            : []
+        }),
+      ),
+    [orders, entries],
+  )
+  const overLineIds = useMemo(() => new Set(overLines.map((o) => o.line.id)), [overLines])
+
+  /** Lines this receipt leaves short — something arrived, less than is due — for the four closing roles. */
+  const shortLines = useMemo(
+    (): ShortLine[] =>
+      mayCloseRest
+        ? orders.flatMap((o) =>
+            o.lines.flatMap((line) => {
+              if (line.shortClosed) return []
+              const taking = (entries[line.id] ?? []).reduce((sum, a) => sum + stockOf(line, a), 0)
+              const balance = num(line.qty) - num(line.receivedQty) - taking
+              return taking > 0 && balance > 0.0005 ? [{ line, balance: Number(balance.toFixed(3)), poNumber: o.poNumber }] : []
+            }),
+          )
+        : [],
+    [mayCloseRest, orders, entries],
+  )
+  const closingRest = shortLines.filter((s) => closeRest.has(s.line.id)).map((s) => s.line)
 
   // ── The challan: one challan = one GRN (owner, 11 Dec 2026), said before Preview ──
 
-  const { taken: challanTaken, check: checkChallan } = useChallanCheck({
+  const { taken: challanTaken } = useChallanCheck({
     challanNo: delivery.challanNo,
     supplierId,
     grnId,
@@ -415,36 +501,44 @@ export function BookGrnDialog({
       }
       // Wrong kind of store, one location twice, packages that do not add up — before Preview, not after the save.
       const orderRows = o.lines.flatMap((line) => (entries[line.id] ?? []).filter((alloc) => num(alloc.received) > 0).map((alloc) => ({ line, alloc })))
-      for (const p of receiptRowProblems(orderRows, stores)) out.push(`${o.poNumber}: ${p}`)
+      for (const p of receiptRowProblems(orderRows, allStores)) out.push(`${o.poNumber}: ${p}`)
     }
     if (!delivery.challanNo.trim()) out.push('Write the supplier\'s challan number')
     if (!delivery.challanDate) out.push('Pick the challan date')
     if (challanTaken) out.push(challanTaken)
+    if (closingRest.length && !closeRestReason.trim()) out.push('Write the reason for closing the balance')
     if (!editing && attachmentCount === 0) out.push('Attach the challan or delivery paperwork')
     if (editing && editReason.trim().length < 5) out.push('Say why this receipt is being corrected')
     return out
-  }, [supplierId, ticked, orders, entries, stores, delivery, challanTaken, attachmentCount, editing, editReason, qtyRules])
+  }, [supplierId, ticked, orders, entries, allStores, delivery, challanTaken, closingRest.length, closeRestReason, attachmentCount, editing, editReason, qtyRules])
   const shown = tried ? problems : []
 
   // ── Saving ───────────────────────────────────────────────────────────────────
 
   const payload = () => {
-    const stamp = delivery.grnDate ? (delivery.grnTime ? `${delivery.grnDate}T${delivery.grnTime}` : delivery.grnDate) : undefined
+    // The date and the time are typed separately and sent as one instant.
+    const stamp = grnDate ? (grnTime ? `${grnDate}T${grnTime}` : grnDate) : undefined
     return {
       grnDate: stamp,
-      vehicleNo: text(delivery.vehicleNo),
-      notes: text(delivery.notes),
+      vehicleNo: text(vehicleNo),
+      notes: text(notes),
+      supplierAddressId: supplierAddressId || null,
+      shippingWarehouseId: shippingWarehouseId || null,
+      ...(closingRest.length ? { closeRest: closingRest.map((l) => l.id), closeRestReason: closeRestReason.trim() } : {}),
       gateEntryNo: text(delivery.gateEntryNo),
       gateEntryDate: when(delivery.gateEntryDate),
       challanNo: text(delivery.challanNo),
       challanDate: when(delivery.challanDate),
       supplierBillNo: text(delivery.supplierBillNo),
+      supplierInvoiceNo: text(delivery.supplierInvoiceNo),
       supplierInvoiceDate: when(delivery.supplierInvoiceDate),
       packageCount: delivery.packageCount.trim() === '' ? null : num(delivery.packageCount),
       driverName: text(delivery.driverName),
+      formNo: text(delivery.formNo),
+      clientName: text(delivery.clientName),
       orderedBy: text(delivery.orderedBy),
       referenceNo: text(delivery.referenceNo),
-      lines: receiptLinesOf(rows, { lineIds: new Set(), reasons: {} }),
+      lines: receiptLinesOf(rows, { lineIds: overLineIds, reasons: overReasons }),
     }
   }
 
@@ -504,7 +598,7 @@ export function BookGrnDialog({
       const taxable = gross - discount
       const sizes = (l.packQtys ?? []).map(pieces)
       const order = orders.find((o) => o.lines.some((x) => x.id === line.id))
-      const store = stores.find((w) => w.id === alloc.warehouseId)
+      const store = allStores.find((w) => w.id === alloc.warehouseId)
       return {
         id: `${line.id}:${alloc.key}`,
         poNumber: order?.poNumber ?? null,
@@ -533,6 +627,7 @@ export function BookGrnDialog({
     const tax = round2(sum((l) => l.tax))
     const total = Math.round(taxable + tax)
     const me = currentUser() as { name?: string } | null
+    const reason = editReason.trim()
     return {
       company: header.company,
       template: header.template,
@@ -540,18 +635,19 @@ export function BookGrnDialog({
         grnNumber: (editing && editingGrn?.grnNumber) || nextNumbers?.grnNumber || PREVIEW_NUMBER,
         grnDate: sent.grnDate ?? new Date().toISOString(),
         vehicleNo: sent.vehicleNo,
-        notes: sent.notes,
+        // A correction says so under its note, as saving writes it.
+        notes: editing ? (sent.notes ? `${sent.notes}\n(corrected: ${reason})` : `(corrected: ${reason})`) : sent.notes,
         gateEntryNo: sent.gateEntryNo,
         gateEntryDate: sent.gateEntryDate,
         challanNo: sent.challanNo,
         challanDate: sent.challanDate,
         supplierBillNo: sent.supplierBillNo,
-        supplierInvoiceNo: null,
+        supplierInvoiceNo: sent.supplierInvoiceNo,
         supplierInvoiceDate: sent.supplierInvoiceDate,
         packageCount: sent.packageCount,
         driverName: sent.driverName,
-        formNo: null,
-        clientName: null,
+        formNo: sent.formNo,
+        clientName: sent.clientName,
         orderedBy: sent.orderedBy,
         referenceNo: sent.referenceNo,
         createdBy: me?.name ? { name: me.name } : null,
@@ -577,333 +673,245 @@ export function BookGrnDialog({
     }
   }
 
-  // ── Layout ───────────────────────────────────────────────────────────────────
+  // ── Layout: Receive goods' own, the POs ticked instead of one picked ───────────
 
-  const input = (id: string, label: string, value: string, onChange: (v: string) => void, opts: { type?: string; required?: boolean; placeholder?: string; onBlur?: () => void } = {}) => (
-    <div>
-      <label className="form-label" htmlFor={id}>
-        {label}
-        {opts.required && <span className="text-destructive"> *</span>}
-      </label>
-      <input
-        id={id}
-        type={opts.type ?? 'text'}
-        className="form-input"
-        value={value}
-        placeholder={opts.placeholder}
-        onChange={(e) => onChange(e.target.value)}
-        onBlur={opts.onBlur}
-        aria-invalid={tried && opts.required && !value.trim() ? true : undefined}
-      />
-    </div>
-  )
+  const poNumbers = orders.map((o) => o.poNumber).join(', ')
 
   return (
     <>
-      {createPortal(
-        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-2 sm:p-6">
-          <div
-            ref={dialogRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Book GRN"
-            className="glass-card po-form flex max-h-[calc(100vh-1rem)] w-full max-w-6xl flex-col overflow-hidden sm:max-h-[calc(100vh-3rem)]"
-          >
-            <div className="border-border flex items-start justify-between gap-3 border-b px-4 py-3 sm:px-5">
-              <div className="flex items-start gap-3">
-                <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
-                  <PackageCheck size={18} className="text-primary" />
-                </div>
-                <div>
-                  <h2 className="text-foreground text-lg font-semibold">{editing ? `Correct ${editingGrn?.grnNumber ?? 'GRN'}` : 'Book GRN'}</h2>
-                  <p className="text-muted-foreground text-xs">One supplier challan covering several POs, booked as one goods receipt</p>
-                </div>
-              </div>
-              <button type="button" className="btn-ghost h-8 w-8 p-0" onClick={onClose} aria-label="Close" disabled={saving}>
-                <X size={16} />
-              </button>
-            </div>
+      <ReceiptWindow
+        dialogRef={dialogRef}
+        titleId="bookgrn-title"
+        title={editing ? 'Correct a receipt' : 'Book GRN'}
+        subtitle={
+          editing
+            ? editingGrn
+              ? `Correcting ${editingGrn.grnNumber} — ${poNumbers} — ${supplierName || 'supplier not named'}`
+              : 'Opening the receipt…'
+            : orders.length
+              ? `Against ${poNumbers} — ${supplierName}`
+              : 'One supplier challan covering several POs, booked as one goods receipt'
+        }
+        saveLabel={editing ? 'Save correction' : 'Book GRN'}
+        editing={editing}
+        saving={saving}
+        saveDisabled={saving || loading}
+        onSave={() => void review()}
+        onClose={onClose}
+      >
+        <ReceiptError id="bookgrn-error" error={error} />
+        <ReceiptProblems id="bookgrn-problems" problems={shown} />
 
-            <div className="flex-1 space-y-4 overflow-y-auto px-3 py-4 sm:px-5">
-              {error && (
-                <div id="bookgrn-error" role="alert" className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-2 rounded-lg border px-3 py-2 text-sm">
-                  <AlertCircle size={16} className="mt-0.5 shrink-0" /> {error}
-                </div>
-              )}
-              {shown.length > 0 && (
-                <div id="bookgrn-problems" role="alert" tabIndex={-1} className="border-destructive/40 bg-destructive/10 text-destructive rounded-lg border px-3 py-2 text-sm">
-                  <p className="font-medium">Still to do before the preview:</p>
-                  <ul className="mt-1 list-disc space-y-0.5 pl-5">
-                    {shown.map((p) => (
-                      <li key={p}>{p}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+        {editing && <EditReasonBox id="bookgrn-edit-reason" value={editReason} onChange={setEditReason} />}
 
-              {loading ? (
-                <div className="text-muted-foreground flex items-center gap-2 p-6 text-sm">
-                  <Loader2 size={16} className="animate-spin" /> Loading the POs waiting for goods…
-                </div>
-              ) : (
-                <>
-                  <Section icon={ClipboardList} title="Supplier & POs">
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                      <div>
-                        <label className="form-label" htmlFor="bookgrn-supplier">
-                          Supplier Name<span className="text-destructive"> *</span>
-                        </label>
-                        {editing ? (
-                          <div className="form-input bg-muted/40">{supplierName || '—'}</div>
-                        ) : (
-                          <SmartSelect id="bookgrn-supplier" className="form-input" value={supplierId} onChange={(e) => chooseSupplier(e.target.value)} aria-invalid={tried && !supplierId ? true : undefined}>
-                            <option value="">Pick the supplier</option>
-                            {suppliers.map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.name}
-                              </option>
-                            ))}
-                          </SmartSelect>
+        {loading ? (
+          <div className="text-muted-foreground flex items-center gap-2 p-6 text-sm">
+            <Loader2 size={16} className="animate-spin" /> Loading the POs waiting for goods…
+          </div>
+        ) : (
+          <>
+            <Section icon={FileText} title="Purchase &amp; Supplier Details">
+              <ReceiptFacts
+                idPrefix="bookgrn"
+                grnNumber={editing ? (editingGrn?.grnNumber ?? '') : (nextNumbers?.grnNumber ?? '')}
+                confirmNote={!editing && Boolean(nextNumbers)}
+                poField={<input className="form-input text-muted-foreground h-9" value={poNumbers} placeholder={editing ? 'Loading…' : 'Tick below'} disabled title={poNumbers || undefined} />}
+                supplierField={
+                  editing ? (
+                    <input className="form-input text-muted-foreground h-9" value={supplierName} disabled placeholder="—" />
+                  ) : (
+                    <SmartSelect id="bookgrn-supplier" className="form-input h-9" value={supplierId} onChange={(e) => chooseSupplier(e.target.value)}>
+                      <option value="">Choose…</option>
+                      {suppliers.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </SmartSelect>
+                  )
+                }
+                supplierId={supplierId || undefined}
+                supplierName={supplierName || undefined}
+                vehicleNo={vehicleNo}
+                onVehicleNo={setVehicleNo}
+                grnDate={grnDate}
+                onGrnDate={setGrnDate}
+                grnTime={grnTime}
+                onGrnTime={setGrnTime}
+              />
+
+              {/* The one thing Receive goods does not have: this supplier's POs, ticked by hand. */}
+              {!editing && supplierId && (
+                <div className="mt-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {pos.length > 0 && (
+                      <input
+                        id="bookgrn-po-filter"
+                        type="search"
+                        className="form-input h-9 max-w-xs"
+                        value={poFilter}
+                        onChange={(e) => setPoFilter(e.target.value)}
+                        placeholder="Find a PO number"
+                        aria-label="Find a PO number"
+                      />
+                    )}
+                    <span className="text-muted-foreground text-xs">
+                      {pos.length} PO{pos.length === 1 ? '' : 's'} waiting · {ticked.length} ticked · tick the ones this challan covers
+                    </span>
+                  </div>
+                  <div className="border-border overflow-x-auto rounded-lg border">
+                    <table className="data-table table-compact w-full">
+                      <thead>
+                        <tr className="divide-border/60 divide-x">
+                          <th style={{ width: 36 }}>
+                            <span className="sr-only">Tick</span>
+                          </th>
+                          <th>PO No</th>
+                          <th>PO Date</th>
+                          <th className="text-right">Lines</th>
+                          <th className="text-right" title="Lines still waiting for goods">
+                            Still due
+                          </th>
+                          <th>Location</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {shownPos.length === 0 && (
+                          <tr>
+                            <td colSpan={6} className="text-muted-foreground py-4 text-center text-sm">
+                              {pos.length === 0 ? 'No PO of this supplier is waiting for goods.' : `No PO number has "${poFilter.trim()}" in it.`}
+                            </td>
+                          </tr>
                         )}
-                      </div>
-                      <div className="text-muted-foreground self-end pb-2 text-xs lg:col-span-2">
-                        {editing
-                          ? 'The POs of a receipt being corrected are fixed.'
-                          : supplierId
-                            ? `${pos.length} PO${pos.length === 1 ? '' : 's'} waiting · ${ticked.length} ticked · tick the ones this challan covers`
-                            : 'Only suppliers with POs waiting for goods are listed.'}
-                      </div>
-                    </div>
+                        {shownPos.map((o) => (
+                          <tr key={o.id} className="cursor-pointer" onClick={() => togglePo(o.id)}>
+                            <td onClick={(e) => e.stopPropagation()}>
+                              <input type="checkbox" data-po={o.id} checked={ticked.includes(o.id)} onChange={() => togglePo(o.id)} aria-label={`Tick ${o.poNumber}`} />
+                            </td>
+                            <td className="font-mono text-xs">{o.poNumber}</td>
+                            <td className="text-xs">{o.poDate ? new Date(o.poDate).toLocaleDateString('en-GB') : '—'}</td>
+                            <td className="text-right tabular-nums">{o.lines?.length ?? '—'}</td>
+                            <td className="text-right tabular-nums">{o.lines ? `${stillDueOf(o)} line${stillDueOf(o) === 1 ? '' : 's'}` : '—'}</td>
+                            <td className="text-xs">{o.deliveryWarehouse?.name ?? '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
-                    {!editing && supplierId && pos.length > 0 && (
-                      <div className="mt-3 max-w-xs">
-                        <input
-                          id="bookgrn-po-filter"
-                          type="search"
-                          className="form-input h-9"
-                          value={poFilter}
-                          onChange={(e) => setPoFilter(e.target.value)}
-                          placeholder="Find a PO number"
-                          aria-label="Find a PO number"
-                        />
-                      </div>
-                    )}
-                    {!editing && supplierId && (
-                      <div className="border-border mt-3 overflow-x-auto rounded-lg border">
-                        <table className="data-table w-full">
-                          <thead>
-                            <tr className="bg-secondary">
-                              <th style={{ width: 36 }}>
-                                <span className="sr-only">Tick</span>
-                              </th>
-                              <th>PO No</th>
-                              <th>PO Date</th>
-                              <th className="text-right">Lines</th>
-                              <th className="text-right" title="Lines still waiting for goods">Still due</th>
-                              <th>Location</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {shownPos.length === 0 && (
-                              <tr>
-                                <td colSpan={6} className="text-muted-foreground py-4 text-center text-sm">
-                                  {pos.length === 0 ? 'No PO of this supplier is waiting for goods.' : `No PO number has "${poFilter.trim()}" in it.`}
-                                </td>
-                              </tr>
-                            )}
-                            {shownPos.map((o) => (
-                              <tr key={o.id} className="cursor-pointer" onClick={() => togglePo(o.id)}>
-                                <td onClick={(e) => e.stopPropagation()}>
-                                  <input type="checkbox" data-po={o.id} checked={ticked.includes(o.id)} onChange={() => togglePo(o.id)} aria-label={`Tick ${o.poNumber}`} />
-                                </td>
-                                <td className="font-mono text-xs">{o.poNumber}</td>
-                                <td className="text-xs">{o.poDate ? new Date(o.poDate).toLocaleDateString('en-GB') : '—'}</td>
-                                <td className="text-right tabular-nums">{o.lines?.length ?? '—'}</td>
-                                <td className="text-right tabular-nums">{o.lines ? `${stillDueOf(o)} line${stillDueOf(o) === 1 ? '' : 's'}` : '—'}</td>
-                                <td className="text-xs">{o.deliveryWarehouse?.name ?? '—'}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </Section>
+              {supplierId && (
+                <AddressesRow
+                  showSupplier
+                  supplierAddresses={supplierAddresses}
+                  supplierAddressId={supplierAddressId}
+                  onSupplierAddress={setSupplierAddressId}
+                  fallbackAddress={editing ? editingGrn?.supplierAddress : orders[0]?.supplierAddress}
+                  stores={stores}
+                  allStores={allStores}
+                  retiredCount={keptRetired.length}
+                  shippingWarehouseId={shippingWarehouseId}
+                  onShipping={setShippingWarehouseId}
+                  onNewShipping={onNewStore ? (typed) => setNewStore({ name: typed, for: 'shipping' }) : undefined}
+                />
+              )}
+            </Section>
 
-                  <Section icon={Truck} title="Delivery Details">
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                      {input('bookgrn-date', 'Received on', delivery.grnDate, (v) => setField({ grnDate: v }), { type: 'date' })}
-                      {input('bookgrn-time', 'At', delivery.grnTime, (v) => setField({ grnTime: v }), { type: 'time' })}
-                      {input('bookgrn-vehicle', 'Vehicle number', delivery.vehicleNo, (v) => setField({ vehicleNo: v.toUpperCase() }), { placeholder: 'MH 04 AB 1234' })}
-                      <div>
-                        {input('bookgrn-challan', 'Challan number', delivery.challanNo, (v) => setField({ challanNo: v }), { required: true, onBlur: checkChallan })}
-                        {challanTaken && <p className="text-destructive mt-1 text-xs">{challanTaken}</p>}
-                      </div>
-                      {input('bookgrn-challan-date', 'Challan date', delivery.challanDate, (v) => setField({ challanDate: v }), { type: 'date', required: true })}
-                      {input('bookgrn-gate', 'Gate entry number', delivery.gateEntryNo, (v) => setField({ gateEntryNo: v }))}
-                      {input('bookgrn-gate-date', 'Gate entry date', delivery.gateEntryDate, (v) => setField({ gateEntryDate: v }), { type: 'date' })}
-                      {input('bookgrn-bill', 'Supplier bill number', delivery.supplierBillNo, (v) => setField({ supplierBillNo: v }))}
-                      {input('bookgrn-bill-date', 'Supplier bill date', delivery.supplierInvoiceDate, (v) => setField({ supplierInvoiceDate: v }), { type: 'date' })}
-                      <div>
-                        <label className="form-label" htmlFor="bookgrn-packages">
-                          Packages
-                        </label>
-                        <StepInput id="bookgrn-packages" className="form-input" value={delivery.packageCount} onValueChange={(v) => setField({ packageCount: v })} placeholder="0" />
-                      </div>
-                      {input('bookgrn-driver', 'Driver name', delivery.driverName, (v) => setField({ driverName: v }))}
-                      {input('bookgrn-ordered-by', 'Ordered by', delivery.orderedBy, (v) => setField({ orderedBy: v }))}
-                      {input('bookgrn-reference', 'Reference', delivery.referenceNo, (v) => setField({ referenceNo: v }))}
-                      <div className="sm:col-span-2 lg:col-span-3">{input('bookgrn-notes', 'Note', delivery.notes, (v) => setField({ notes: v }))}</div>
-                      {editing && (
-                        <div className="sm:col-span-2 lg:col-span-4">
-                          {input('bookgrn-edit-reason', 'Why is it being corrected?', editReason, setEditReason, { required: true })}
-                        </div>
+            <PaperworkSection
+              idPrefix="bookgrn"
+              editing={editing}
+              loading={loading}
+              delivery={delivery}
+              setField={setField}
+              onPackagesTyped={setPackagesTyped}
+              packagesTyped={packagesTyped}
+              packSummary={packSummary}
+              challanTaken={challanTaken}
+            />
+
+            {!supplierId && !editing && (
+              <p className="text-muted-foreground py-10 text-center text-sm">Pick the supplier above, then tick the POs this challan covers.</p>
+            )}
+
+            {supplierId && (
+              <Section icon={PackageCheck} title="What Arrived">
+                {orders.length === 0 && <p className="text-muted-foreground py-6 text-center text-sm">Tick the POs above to see what&rsquo;s due.</p>}
+                {orders.map((o) => (
+                  <div key={o.id} data-po-block={o.id} className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-foreground font-mono text-sm font-semibold">{o.poNumber}</h4>
+                      {canFillAsOrdered(o) && (
+                        <button
+                          type="button"
+                          className="btn-secondary h-8 px-3 text-xs"
+                          onClick={() => fillAsOrdered(o)}
+                          title="Put each line's still-due quantity in the blank Received boxes"
+                        >
+                          <CheckCheck size={14} /> Received as ordered
+                        </button>
                       )}
                     </div>
-                  </Section>
-
-                  <Section icon={PackageCheck} title="What Arrived">
-                    {orders.length === 0 ? (
-                      <p className="text-muted-foreground py-4 text-center text-sm">Tick the POs above to enter what arrived against each.</p>
+                    <ArrivedLines
+                      lines={o.lines}
+                      entries={entries}
+                      storeOptionsFor={storeOptionsFor}
+                      setAlloc={setAlloc}
+                      addAlloc={addAlloc}
+                      removeAlloc={removeAlloc}
+                      lotPreview={lotPreview}
+                      onNewStore={onNewStore}
+                    />
+                  </div>
+                ))}
+                <LotConfiguration
+                  lotCards={lotCards}
+                  setAlloc={setAlloc}
+                  lotNote={
+                    receiptLots.length ? (
+                      <>
+                        Receipt lot{receiptLots.length === 1 ? '' : 's (one per PO)'} <span className="text-foreground font-mono">{receiptLots.join(' · ')}</span>
+                        {editing ? '' : ' · confirmed when you save'}
+                      </>
                     ) : (
-                      <div className="space-y-5">
-                        {orders.map((o) => (
-                          <div key={o.id} data-po-block={o.id} className="space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <h4 className="text-foreground font-mono text-sm font-semibold">{o.poNumber}</h4>
-                              {!editing && (
-                                <button type="button" className="btn-secondary h-8 text-xs" onClick={() => fillAsOrdered(o)}>
-                                  Received as ordered
-                                </button>
-                              )}
-                            </div>
-                            <div className="hidden overflow-x-auto sm:block">
-                              <table className="data-table w-full table-fixed">
-                                <colgroup>
-                                  <col style={{ width: '25%' }} />
-                                  <col style={{ width: '8%' }} />
-                                  <col style={{ width: '8%' }} />
-                                  <col style={{ width: '8%' }} />
-                                  <col style={{ width: '10%' }} />
-                                  <col style={{ width: '15%' }} />
-                                  <col style={{ width: '11%' }} />
-                                  <col style={{ width: '11%' }} />
-                                  <col style={{ width: '4%' }} />
-                                </colgroup>
-                                <thead>
-                                  <tr className="divide-border/60 divide-x">
-                                    <th>Item</th>
-                                    <th className="text-right">Ordered</th>
-                                    <th className="text-right">Received till now</th>
-                                    <th className="text-right">Still due</th>
-                                    <th className="text-right">Received qty</th>
-                                    <th>Lot no</th>
-                                    <th title="How many bundles, rolls or boxes it came in: a sticker for each">Packed as</th>
-                                    <th>Location</th>
-                                    <th>
-                                      <span className="sr-only">Split across locations</span>
-                                    </th>
-                                  </tr>
-                                </thead>
-                                <tbody data-grid>
-                                  {o.lines.map((line) => (
-                                    <ReceiptLineRows
-                                      key={line.id}
-                                      line={line}
-                                      allocs={entries[line.id] ?? NO_ALLOCS}
-                                      storeOptions={line.sampleMaterialId ? storeOptions.sample : storeOptions.general}
-                                      setAlloc={setAlloc}
-                                      addAlloc={addAlloc}
-                                      removeAlloc={removeAlloc}
-                                      lotPreview={lotPreview}
-                                    />
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
-                            <div className="space-y-3 sm:hidden">
-                              {o.lines.map((line) => (
-                                <ReceiptLineCard
-                                  key={line.id}
-                                  line={line}
-                                  allocs={entries[line.id] ?? NO_ALLOCS}
-                                  storeOptions={line.sampleMaterialId ? storeOptions.sample : storeOptions.general}
-                                  setAlloc={setAlloc}
-                                  addAlloc={addAlloc}
-                                  removeAlloc={removeAlloc}
-                                  lotPreview={lotPreview}
-                                />
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-
-                        {lotCards.length > 0 && (
-                          <div role="region" aria-label="Lot Configuration" className="space-y-3">
-                            <h4 className="text-foreground border-border flex items-center gap-2 border-t pt-3 text-sm font-semibold">
-                              <Layers size={15} className="text-primary" /> Lot Configuration
-                              <span className="text-muted-foreground text-xs font-normal">· each PO&rsquo;s goods get their own lot</span>
-                            </h4>
-                            {lotCards.map((c) => (
-                              <LotLineCard
-                                key={c.alloc.key}
-                                no={c.no}
-                                title={c.title}
-                                unit={c.unit}
-                                places={c.places}
-                                received={num(c.alloc.received)}
-                                packName={c.packName}
-                                lot={{ packUomId: '', lotNumber: c.lot ?? '', rolls: c.rows }}
-                                onChange={(patch) => {
-                                  const next = patch.rolls ?? c.rows
-                                  setAlloc(c.lineId, c.alloc.key, { rows: [...next, ...(c.alloc.rows ?? []).slice(next.length)] })
-                                }}
-                                columns={ROLL_COLUMNS}
-                                keyOf={c.keyOf}
-                                lotLabel="Lot No"
-                                hideKey
-                                firstNo={c.firstNo}
-                                emptyText="Stickers by the item's own rule; numbered when saved."
-                              />
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </Section>
-
-                  <Section icon={Paperclip} title={editing ? 'Attachments' : 'Attachments *'}>
-                    <div data-attachments>
-                      <AttachmentsBox
-                        ref={attachmentsRef}
-                        basePath="/purchase/grn"
-                        linkBasePath="/purchase/grn-attachments"
-                        recordId={grnId}
-                        onError={setError}
-                        onCountChange={setAttachmentCount}
-                      />
-                    </div>
-                  </Section>
-                </>
-              )}
-            </div>
-
-            <div className="border-border flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 sm:px-5">
-              <span className="text-muted-foreground text-xs">
-                {orders.length ? `${orders.length} PO${orders.length === 1 ? '' : 's'} · ${rows.length} row${rows.length === 1 ? '' : 's'} arriving` : 'Nothing ticked yet'}
-              </span>
-              <div className="flex gap-2">
-                <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
-                  Cancel
-                </button>
-                <button type="button" className="btn-primary" onClick={() => void review()} disabled={saving} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S">
-                  {saving ? <Loader2 size={15} className="animate-spin" /> : <PackageCheck size={15} />} Preview &amp; Confirm GRN
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>,
-        document.body,
-      )}
+                      'Lots are given when you save'
+                    )
+                  }
+                />
+                <OverOrderSection overLines={overLines} reasons={overReasons} onReason={(id, value) => setOverReasons((prev) => ({ ...prev, [id]: value }))} />
+                <ShortLinesSection shortLines={shortLines} closeRest={closeRest} onToggle={toggleCloseRest} reason={closeRestReason} onReason={setCloseRestReason} />
+                <NoteAndAttachments
+                  notesId="bookgrn-notes"
+                  notes={notes}
+                  onNotes={setNotes}
+                  editing={editing}
+                  attachmentsRef={attachmentsRef}
+                  attachmentCount={attachmentCount}
+                  recordId={grnId}
+                  onError={setError}
+                  onCountChange={setAttachmentCount}
+                />
+              </Section>
+            )}
+          </>
+        )}
+      </ReceiptWindow>
+      <NewLocationDialog
+        ask={newStore}
+        onClose={() => setNewStore(null)}
+        onCreated={(row) => {
+          const asked = newStore?.for
+          // One saved switched off is in the master, but not somewhere goods can arrive.
+          if (row.isActive === false) return
+          setAddedStores((prev) => [...prev.filter((w) => w.id !== row.id), row])
+          if (asked === 'shipping') setShippingWarehouseId(row.id)
+          else if (asked) {
+            // Into the row only when it is the right kind: a sample's goods go only to a sample store.
+            const sample = Boolean(allLines.find((l) => l.id === asked.lineId)?.sampleMaterialId)
+            if (isSampleStore(row) === sample) setAlloc(asked.lineId, asked.key, { warehouseId: row.id })
+          }
+        }}
+      />
       <PreviewConfirmDialog
         preview={preview}
         docName="Goods Receipt"

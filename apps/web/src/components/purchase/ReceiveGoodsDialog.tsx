@@ -2,27 +2,20 @@
 
 import { newRequestId } from '@/lib/utils'
 import { useQtyRules } from '@/lib/qtyRules'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { X, Loader2, AlertCircle, PackageCheck, Truck, MapPin, ClipboardList, FileText, Paperclip, Pencil, CheckCheck, Layers } from 'lucide-react'
-import { createPortal } from 'react-dom'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { PackageCheck, ClipboardList, FileText, CheckCheck } from 'lucide-react'
 import { api, apiErrorMessage, ApiError, can, currentUser, masterResource, type Paginated, type Single } from '@/lib/api'
 import { canCloseShort } from '@/lib/access'
 import { amountInWords } from '@ld-erp/shared'
 import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
 import { GoodsReceiptDocument, type GoodsReceiptLine, type GoodsReceiptPayload, type GoodsReceiptSupplier } from '@/components/print/docs/GoodsReceiptDocument'
-import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
-import { warehouseFormFields } from '@/components/masters/warehouseFormFields'
-import { Section, addressLine, type SupplierAddressRow } from '@/components/purchase/PurchaseOrderDialog'
-import { AttachmentsBox, type AttachmentsBoxHandle } from '@/components/purchase/AttachmentsBox'
-import { IconField, Readout } from '@/components/purchase/FormBits'
+import { Section } from '@/components/purchase/PurchaseOrderDialog'
+import type { AttachmentsBoxHandle } from '@/components/purchase/AttachmentsBox'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
-import { LotLineCard, emptyRoll, type LotRoll } from '@/components/inventory/CustomerLotConfig'
 import type { InwardRef } from '@/components/packages/InwardStickers'
-import { defaultStoreFor, isSampleStore, storesForLine } from '@/components/purchase/sampleLines'
-import { itemShade } from '@/lib/items'
-import { SupplierVehicleInput } from '@/components/purchase/SupplierVehicleInput'
+import { defaultStoreFor, isSampleStore } from '@/components/purchase/sampleLines'
 import {
   OrderOption,
   OrderLine,
@@ -30,13 +23,10 @@ import {
   Alloc,
   round3,
   qtyFmt,
-  packWord,
   factorOf,
   stockOf,
   typedIn,
   packQtysOf,
-  parsePackingList,
-  ROLL_COLUMNS,
   Delivery,
   BLANK_DELIVERY,
   num,
@@ -45,9 +35,6 @@ import {
   toDateInput,
   toTimeInput,
   EditingGrn,
-  NO_ALLOCS,
-  ReceiptLineRows,
-  ReceiptLineCard,
   Store,
   defaultStoreId,
   ReceiptRow,
@@ -61,6 +48,23 @@ import {
   allocsFromSaved,
   useChallanCheck,
 } from '@/components/purchase/receiving/receiptLines'
+import {
+  AddressesRow,
+  ArrivedLines,
+  EditReasonBox,
+  LotConfiguration,
+  NewLocationDialog,
+  NoteAndAttachments,
+  OverOrderSection,
+  PaperworkSection,
+  ReceiptError,
+  ReceiptFacts,
+  ReceiptWindow,
+  ShortLinesSection,
+  packSummaryOf,
+  useStoreOptions,
+  useSupplierAddresses,
+} from '@/components/purchase/receiving/ReceiptSections'
 
 export function ReceiveGoodsDialog({
   onClose,
@@ -144,8 +148,11 @@ export function ReceiveGoodsDialog({
    * from whichever one has the stock, and the bill that follows has to be
    * checked against the address that is actually on it.
    */
-  const [supplierAddresses, setSupplierAddresses] = useState<SupplierAddressRow[]>([])
-  const [supplierAddressId, setSupplierAddressId] = useState('')
+  const {
+    addresses: supplierAddresses,
+    addressId: supplierAddressId,
+    setAddressId: setSupplierAddressId,
+  } = useSupplierAddresses(order?.supplier?.id, order?.supplierAddress)
 
   /*
    * Which of the mill's own stores this delivery actually arrived at — the
@@ -165,13 +172,6 @@ export function ReceiveGoodsDialog({
   useEscape(() => {
     if (!saving) onClose()
   })
-  useEffect(() => {
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
-  }, [])
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocus(dialogRef)
   const [error, setError] = useState<string | null>(null)
@@ -250,42 +250,7 @@ export function ReceiveGoodsDialog({
     [warehouses, addedStores]
   )
   const allStores = useMemo(() => [...stores, ...keptRetired], [stores, keptRetired])
-  const storeOptions = useMemo(() => {
-    const optionsOf = (list: Store[]) =>
-      list.map((w) => (
-        <option key={w.id} value={w.id}>
-          {w.name}
-        </option>
-      ))
-    return { general: optionsOf(storesForLine(allStores, false)), sample: optionsOf(storesForLine(allStores, true)) }
-  }, [allStores])
-
-  /*
-   * One line's list. Nearly always one of the two above, untouched, so the
-   * memo on the line's rows holds.
-   *
-   * The exception is a receipt being corrected whose line already sits in a
-   * store of the other kind — booked before the store was made a sample
-   * store, or the other way round. That store is added to this one line's
-   * list, said for what it is, rather than the box coming up blank over a
-   * store the goods are actually in. Saving it there is refused below, with
-   * the reason.
-   */
-  const storeOptionsFor = (line: OrderLine) => {
-    const isSample = Boolean(line.sampleMaterialId)
-    const base = isSample ? storeOptions.sample : storeOptions.general
-    const rows = entries[line.id] ?? NO_ALLOCS
-    const misfits = allStores.filter((w) => isSampleStore(w) !== isSample && rows.some((a) => a.warehouseId === w.id))
-    if (!misfits.length) return base
-    return [
-      ...base,
-      ...misfits.map((w) => (
-        <option key={w.id} value={w.id}>
-          {w.name} {isSample ? '(not a sample store)' : '(sample store)'}
-        </option>
-      )),
-    ]
-  }
+  const storeOptionsFor = useStoreOptions(allStores, entries)
 
   // Only orders that have actually been sent can be received against, so those
   // are the only ones offered. A draft in this list would be a door the server
@@ -545,42 +510,6 @@ export function ReceiveGoodsDialog({
     }
   }, [grnId, warehouses, retiredStores])
 
-  /*
-   * The supplier's addresses on file, and which one this receipt starts on.
-   *
-   * Matched back to the order's own snapshot by its text, the same way the
-   * order form itself reopens a saved address — neither document keeps a
-   * link to the address row, because an address the master changes tomorrow
-   * must not rewrite a receipt already saved today. If nothing matches — a
-   * new order, or the supplier's addresses have moved on — the default on
-   * file is the honest thing to offer.
-   */
-  useEffect(() => {
-    if (!order?.supplier) {
-      setSupplierAddresses([])
-      setSupplierAddressId('')
-      return
-    }
-    let cancelled = false
-    void api
-      .get<{ data: SupplierAddressRow[] }>(`/masters/suppliers/${order.supplier.id}/addresses`)
-      .then((res) => {
-        if (cancelled) return
-        setSupplierAddresses(res.data)
-        const snapshot = order.supplierAddress?.trim()
-        const same = snapshot ? res.data.find((a) => addressLine(a) === snapshot) : undefined
-        setSupplierAddressId(
-          same?.id ?? (res.data.find((a) => a.isDefault) ?? res.data[0])?.id ?? ''
-        )
-      })
-      .catch(() => {
-        if (!cancelled) setSupplierAddresses([])
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [order?.supplier?.id, order?.supplierAddress])
-
   /* These three keep one identity for the life of the dialog, which is what
      lets the memo on `ReceiptLineRows` above actually hold. A fresh function
      every render would be a changed prop on every line, every keystroke. */
@@ -700,9 +629,6 @@ export function ReceiveGoodsDialog({
    * as" — a sticker each. The Packages box follows it until somebody types a
    * number of their own; clearing the box hands it back.
    */
-  // "Paste a packing list" open under one card, and what was pasted.
-  const [pasteFor, setPasteFor] = useState<string | null>(null)
-  const [pasted, setPasted] = useState('')
 
   /*
    * The Lot Configuration's cards (10 Dec 2026): one per receipt row that
@@ -716,23 +642,7 @@ export function ReceiveGoodsDialog({
   const receiptLotShown =
     nextNumbers?.receiptLot && !editing ? nextNumbers.receiptLot : (lotCards.find((c) => c.lot)?.lot?.replace(/-\d{2}(-\d{2}-\d{2})$/, '$1') ?? null)
 
-  const packSummary = useMemo(() => {
-    const byType = new Map<string, number>()
-    for (const line of order?.lines ?? []) {
-      if (line.pack?.tracked === false) continue
-      for (const alloc of entries[line.id] ?? []) {
-        const received = stockOf(line, alloc)
-        if (received <= 0) continue
-        const n = packQtysOf(alloc).length || (line.pack?.perPack ? Math.ceil(received / line.pack.perPack) : 1)
-        const type = alloc.packType || line.pack?.packType || 'BUNDLE'
-        byType.set(type, (byType.get(type) ?? 0) + n)
-      }
-    }
-    return {
-      total: [...byType.values()].reduce((t, n) => t + n, 0),
-      text: [...byType.entries()].map(([t, n]) => packWord(t, n)).join(', '),
-    }
-  }, [order, entries])
+  const packSummary = useMemo(() => packSummaryOf(order?.lines ?? [], entries), [order, entries])
   useEffect(() => {
     if (packagesTyped) return
     const v = packSummary.total > 0 ? String(packSummary.total) : ''
@@ -1203,57 +1113,6 @@ export function ReceiveGoodsDialog({
     }
   }
 
-  /** The paperwork boxes, so eleven near-identical labels are written once. */
-  const paper = (
-    label: string,
-    field: keyof Delivery,
-    opts: {
-      type?: string
-      placeholder?: string
-      help?: React.ReactNode
-      min?: number
-      /** Refused on save, and said so before the press rather than after it. */
-      required?: boolean
-    } = {}
-  ) => (
-    <label className="block">
-      <span className="form-label">
-        {label}
-        {opts.required && (
-          <span className="ml-0.5 text-red-400" aria-hidden>
-            *
-          </span>
-        )}
-      </span>
-      <input
-        type={opts.type ?? 'text'}
-        required={opts.required}
-        aria-required={opts.required}
-        /* Tinted while empty, the same amber the order form's missing
-          quantities wear. Not red: nothing has gone wrong yet — the box is
-          simply not filled in, and a form that opens shouting is a form
-          people stop reading. */
-        className={`form-input h-9${
-          opts.required && delivery[field].trim() === '' ? 'border-amber-500/70' : ''
-        }`}
-        value={delivery[field]}
-        min={opts.min}
-        onChange={(e) => {
-          const raw = e.target.value
-          // A package count under zero is not a smaller delivery, it is a
-          // typo — the box simply will not hold one, the same way it will
-          // not hold a letter. "-" alone is let through rather than bounced
-          // on the first keystroke of a number that has not been typed yet.
-          if (opts.min != null && raw !== '-' && Number(raw) < opts.min) return
-          if (field === 'packageCount') setPackagesTyped(raw.trim() !== '')
-          setField({ [field]: raw } as Partial<Delivery>)
-        }}
-        placeholder={opts.placeholder}
-      />
-      {opts.help && <span className="form-help">{opts.help}</span>}
-    </label>
-  )
-
   /*
    * Whether anything on this receipt books in more than the order still has
    * outstanding. Nothing is refused on the strength of it — it only decides
@@ -1270,329 +1129,94 @@ export function ReceiveGoodsDialog({
   const booksOverOrder = overLines.length > 0
   const overLineIds = new Set(overLines.map((o) => o.line.id))
 
-  const form = createPortal(
-    <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
-      {/* `h-full`, not a cap. A cap only says how tall the card may not be, so
-        a form shorter than the screen hugs its content and the leftover is
-        split above and below as centring slack — which is the strip of dimmed
-        page that kept showing over the top. Filling the height makes the
-        margin the padding and nothing else. */}
-      <div
-        ref={dialogRef}
-        className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="grn-dialog-title"
-      >
-        {/* Header — stays put while the body scrolls, so it is always clear
-          what is being filled in and Save is always one press away. */}
-        <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
-              <PackageCheck size={19} className="text-primary" />
-            </div>
-            <div>
-              <h2
-                id="grn-dialog-title"
-                className="text-foreground truncate text-xl font-semibold tracking-tight"
-              >
-                {editing ? 'Correct a receipt' : 'Receive goods'}
-              </h2>
-              <p className="text-muted-foreground mt-0.5 text-[13px]">
-                {order
-                  ? `${editing ? 'Correcting' : 'Against'} ${order.poNumber} — ${order.supplier?.name ?? 'supplier not named'}`
-                  : editing
-                    ? 'Opening the receipt…'
-                    : 'Book in a delivery against a purchase order'}
-              </p>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <div className="hidden md:block">
-              <button
-                className="btn-primary"
-                onClick={() => void review()}
-                disabled={saving || !order || loadingOrder}
-              >
-                {saving ? (
-                  <Loader2 size={15} className="animate-spin" />
-                ) : editing ? (
-                  <Pencil size={15} />
-                ) : (
-                  <PackageCheck size={15} />
-                )}
-                {editing ? 'Save correction' : 'Receive goods'}
-              </button>
-            </div>
-            <button onClick={onClose} className="btn-ghost p-2" aria-label="Close">
-              <X size={18} />
-            </button>
-          </div>
-        </div>
+  const form = (
+    <ReceiptWindow
+      dialogRef={dialogRef}
+      titleId="grn-dialog-title"
+      title={editing ? 'Correct a receipt' : 'Receive goods'}
+      subtitle={
+        order
+          ? `${editing ? 'Correcting' : 'Against'} ${order.poNumber} — ${order.supplier?.name ?? 'supplier not named'}`
+          : editing
+            ? 'Opening the receipt…'
+            : 'Book in a delivery against a purchase order'
+      }
+      saveLabel={editing ? 'Save correction' : 'Receive goods'}
+      editing={editing}
+      saving={saving}
+      saveDisabled={saving || !order || loadingOrder}
+      onSave={() => void review()}
+      onClose={onClose}
+    >
+          <ReceiptError error={error} />
 
-        {/* Body — the only thing that scrolls */}
-        <div className="flex-1 space-y-2 overflow-y-auto px-4 py-2.5">
-          {error && (
-            <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
-              <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
-              <p className="text-sm text-red-400">{error}</p>
-            </div>
-          )}
-
-          {editing && (
-            <label className="block">
-              <span className="form-label">Why this receipt is being corrected (required)</span>
-              <input
-                className="form-input h-9"
-                value={editReason}
-                onChange={(e) => setEditReason(e.target.value)}
-                placeholder="e.g. store keeper mis-typed the quantity that arrived"
-              />
-            </label>
-          )}
+          {editing && <EditReasonBox value={editReason} onChange={setEditReason} />}
 
           <Section icon={FileText} title="Purchase &amp; Supplier Details">
-            {/* Two groups rather than one flat row of five, and each sized
-              by `auto-fit` rather than a fixed column count. A fixed
-              `grid-cols-3` for order/supplier/vehicle looked right on the
-              one phone it was built against and then clipped its own date
-              and time boxes to "dd-m" and "--:-" on a narrower one — a
-              track that has nowhere left to shrink just cuts the text
-              inside it instead of admitting defeat. `minmax` gives every
-              column a floor it will not shrink past, so a row that cannot
-              fit at that floor drops a column instead of clipping one.
-              `sm:contents` dissolves both groups at the tablet width up —
-              the five fields fall back into the plain `sm:grid-cols-2
-              lg:grid-cols-5` row this section already had, unchanged. */}
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
-              <div className="grid grid-cols-[repeat(auto-fit,minmax(105px,1fr))] gap-2.5 sm:contents">
-                {/* The receipt's own number, before saving too (owner, 9 Dec 2026). */}
-                <label className="block">
-                  <span className="form-label">GRN No</span>
-                  <input
-                    className="form-input text-muted-foreground h-9 font-mono text-xs"
-                    value={editing ? (facts?.grnNumber ?? '') : (nextNumbers?.grnNumber ?? '')}
-                    placeholder="—"
-                    readOnly
-                    tabIndex={-1}
-                    aria-label="GRN No"
-                  />
-                  {!editing && nextNumbers && (
-                    <span className="text-muted-foreground mt-1 block text-[11px]">Confirmed when you save</span>
-                  )}
-                </label>
-                <label className="block">
-                  <span className="form-label">PO No</span>
-                  {/* Fixed when the form was opened against an order — Receive
-                    on that order's row has already answered this, and a list of
-                    every other order is only a chance to receive against the
-                    wrong one. Only the page's own "Receive goods" button, which
-                    starts from no order, offers the choice. */}
-                  {editing || startOn ? (
-                    <input
-                      className="form-input text-muted-foreground h-9"
-                      value={
-                        order?.poNumber ?? orders.find((o) => o.id === startOn)?.poNumber ?? ''
-                      }
-                      placeholder="Loading…"
-                      disabled
-                    />
-                  ) : (
-                    <SmartSelect
-                      className="form-input h-9"
-                      value={poId}
-                      onChange={(e) => setPoId(e.target.value)}
-                      disabled={loadingLists}
-                    >
-                      <option value="">Choose…</option>
-                      {orders.map((o) => (
-                        <option key={o.id} value={o.id}>
-                          {o.poNumber}
-                        </option>
-                      ))}
-                    </SmartSelect>
-                  )}
-                </label>
-                <label className="block">
-                  <span className="form-label">Supplier Name</span>
+            <ReceiptFacts
+              grnNumber={editing ? (facts?.grnNumber ?? '') : (nextNumbers?.grnNumber ?? '')}
+              confirmNote={!editing && Boolean(nextNumbers)}
+              poField={
+            /* Fixed when the form was opened against an order — Receive on that
+              order's row has already answered this. Only the page's own
+              "Receive goods" button, which starts from no order, offers the choice. */
+                editing || startOn ? (
                   <input
                     className="form-input text-muted-foreground h-9"
-                    value={order?.supplier?.name ?? ''}
+                    value={order?.poNumber ?? orders.find((o) => o.id === startOn)?.poNumber ?? ''}
+                    placeholder="Loading…"
                     disabled
-                    placeholder="—"
                   />
-                </label>
-              </div>
-              <div className="mt-2.5 grid grid-cols-[repeat(auto-fit,minmax(105px,1fr))] gap-2.5 sm:mt-0 sm:contents">
-                <label className="block">
-                  <span className="form-label">Vehicle number</span>
-                  {/* This supplier's vehicles from before, or a new one typed (owner, 10 Dec 2026). */}
-                  <SupplierVehicleInput
-                    className="form-input h-9"
-                    supplierId={order?.supplier?.id}
-                    supplierName={order?.supplier?.name}
-                    value={vehicleNo}
-                    onChange={setVehicleNo}
-                  />
-                </label>
-                <label className="block">
-                  <span className="form-label">Received on</span>
-                  <input
-                    type="date"
-                    className="form-input h-9"
-                    value={grnDate}
-                    onChange={(e) => setGrnDate(e.target.value)}
-                  />
-                </label>
-                <label className="block">
-                  <span className="form-label">At</span>
-                  <input
-                    type="time"
-                    className="form-input h-9"
-                    value={grnTime}
-                    onChange={(e) => setGrnTime(e.target.value)}
-                    aria-label="Time the goods were received"
-                  />
-                </label>
-              </div>
-            </div>
-
-            {/* The supplier's own address, and which of the mill's stores the
-              lorry arrived at — the old system's "Billing Address" and
-              "Shipping Address", side by side since they are answered
-              together. Shown once an order is picked, since that is where
-              both defaults come from. */}
-            {order && (
-              /* Boxed, and captioned above like every other field on the form.
-                 These were a bare line of 11px grey riding on a hairline rule:
-                 the address the delivery is checked against read as a footnote
-                 rather than as one of the two facts the store keeper is meant
-                 to confirm before signing for a lorry. A pin and a lorry say
-                 which is which without reading either caption. */
-              <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
-                {order.supplier &&
-                  (supplierAddresses.length > 1 ? (
-                    <IconField label="Supplier Address" icon={MapPin}>
-                      <SmartSelect
-                        className="form-input pl-9"
-                        value={supplierAddressId}
-                        onChange={(e) => setSupplierAddressId(e.target.value)}
-                        aria-label="Which of the supplier's addresses this delivery is checked against"
-                      >
-                        {supplierAddresses.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.label ? `${a.label} — ` : ''}
-                            {addressLine(a)}
-                          </option>
-                        ))}
-                      </SmartSelect>
-                    </IconField>
-                  ) : (
-                    <Readout label="Supplier Address" icon={MapPin}>
-                      {supplierAddresses[0]
-                        ? addressLine(supplierAddresses[0])
-                        : (order.supplierAddress ?? '—')}
-                    </Readout>
-                  ))}
-
-                {stores.length + keptRetired.length > 1 ? (
-                  <IconField label="Shipping Address" icon={Truck}>
-                    <SmartSelect
-                      className="form-input pl-9"
-                      value={shippingWarehouseId}
-                      onChange={(e) => setShippingWarehouseId(e.target.value)}
-                      aria-label="Which of the mill's locations this delivery arrived at"
-                      onCreate={onNewStore ? (typed) => setNewStore({ name: typed, for: 'shipping' }) : undefined}
-                      createNoun="location"
-                    >
-                      {allStores.map((w) => (
-                        <option key={w.id} value={w.id}>
-                          {w.name}
-                          {w.address ? ` — ${w.address}` : ''}
-                        </option>
-                      ))}
-                    </SmartSelect>
-                  </IconField>
                 ) : (
-                  <Readout label="Shipping Address" icon={Truck}>
-                    {stores[0]
-                      ? `${stores[0].name}${stores[0].address ? ` — ${stores[0].address}` : ''}`
-                      : '—'}
-                  </Readout>
-                )}
-              </div>
+                  <SmartSelect className="form-input h-9" value={poId} onChange={(e) => setPoId(e.target.value)} disabled={loadingLists}>
+                    <option value="">Choose…</option>
+                    {orders.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.poNumber}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                )
+              }
+              supplierField={<input className="form-input text-muted-foreground h-9" value={order?.supplier?.name ?? ''} disabled placeholder="—" />}
+              supplierId={order?.supplier?.id}
+              supplierName={order?.supplier?.name}
+              vehicleNo={vehicleNo}
+              onVehicleNo={setVehicleNo}
+              grnDate={grnDate}
+              onGrnDate={setGrnDate}
+              grnTime={grnTime}
+              onGrnTime={setGrnTime}
+            />
+
+            {/* Shown once an order is picked, since that is where both defaults come from. */}
+            {order && (
+              <AddressesRow
+                showSupplier={Boolean(order.supplier)}
+                supplierAddresses={supplierAddresses}
+                supplierAddressId={supplierAddressId}
+                onSupplierAddress={setSupplierAddressId}
+                fallbackAddress={order.supplierAddress}
+                stores={stores}
+                allStores={allStores}
+                retiredCount={keptRetired.length}
+                shippingWarehouseId={shippingWarehouseId}
+                onShipping={setShippingWarehouseId}
+                onNewShipping={onNewStore ? (typed) => setNewStore({ name: typed, for: 'shipping' }) : undefined}
+              />
             )}
           </Section>
 
-          {/* —— The delivery's own paperwork ——
-
-            Eleven boxes, none of them required. They are here because the
-            mill's old ERP had every one of them, and because they are what
-            settles a query about the supplier's bill months later: the gate
-            entry is our own independent trace that a lorry came, and the
-            challan is the document that physically travelled with the goods.
-
-            Collapsible, and open to start. Somebody standing at the gate with
-            the paperwork in hand wants it in front of them; somebody booking
-            in a walk-in delivery with no paperwork at all can fold it away.
-
-            Folded to start when correcting, though. The paperwork was filled
-            in when the lorry arrived and is almost never what is wrong — a
-            correction is nearly always a quantity. Eleven boxes already
-            answered stood between the person and the one row they came to
-            change, and pushed the lines off the bottom of the screen on a
-            laptop. Folded, the whole receipt fits without scrolling, and the
-            paperwork is one press away on the days it is the thing that was
-            mis-typed. */}
-          <Section
-            /* Remounted once a receipt being corrected has arrived. `Section`
-              reads `openByDefault` when it mounts, and the form mounts before
-              the record does — at that moment every box is empty and "is the
-              challan missing?" has no answer yet. */
-            key={editing && loadingOrder ? 'paperwork-loading' : 'paperwork'}
-            icon={ClipboardList}
-            title="Delivery Paperwork"
-            foldable
-            /* Folded when correcting, because a correction is nearly always a
-              quantity — unless the challan is what is missing, in which case
-              the panel holding it cannot start out of sight. */
-            openByDefault={!editing || !delivery.challanNo || !delivery.challanDate}
-            summary="Challan number and date needed — gate entry and the supplier's bill optional"
-          >
-            {/* `auto-fit`, not a fixed two columns — the gate entry pairs
-              with its own date and the challan with its on any phone wide
-              enough to hold both without clipping either, and drops to one
-              column instead of clipping on a phone that is not. */}
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(105px,1fr))] gap-2.5 lg:grid-cols-4">
-              {paper('Gate entry number', 'gateEntryNo')}
-              {paper('Gate entry date', 'gateEntryDate', { type: 'date' })}
-              {paper('Challan number', 'challanNo', {
-                required: true,
-                help: challanTaken ? <span className="text-destructive">{challanTaken}</span> : 'A range is fine when one delivery covers several',
-              })}
-              {paper('Challan date', 'challanDate', { type: 'date', required: true })}
-
-              {paper('Supplier bill number', 'supplierInvoiceNo', {
-                help: 'What accounts will book the bill against',
-              })}
-              {paper('Supplier bill date', 'supplierInvoiceDate', { type: 'date' })}
-              {paper('Packages', 'packageCount', {
-                type: 'number',
-                placeholder: '0',
-                help: packSummary.total
-                  ? packagesTyped && num(delivery.packageCount) !== packSummary.total
-                    ? `Packed as below says ${packSummary.text}`
-                    : `From Packed as below: ${packSummary.text}`
-                  : 'Bales, cartons or rolls off the vehicle',
-                min: 0,
-              })}
-
-              {paper('Driver name', 'driverName')}
-              {paper('Client name', 'clientName')}
-              {paper('Ordered by', 'orderedBy')}
-              {paper('Reference', 'referenceNo')}
-            </div>
-          </Section>
+          <PaperworkSection
+            editing={editing}
+            loading={loadingOrder}
+            delivery={delivery}
+            setField={setField}
+            onPackagesTyped={setPackagesTyped}
+            packagesTyped={packagesTyped}
+            packSummary={packSummary}
+            challanTaken={challanTaken}
+          />
 
           {/* Only while picking an order, and only as a banner.
 
@@ -1676,395 +1300,53 @@ export function ReceiveGoodsDialog({
                 ) : undefined
               }
             >
-              <div className="border-border hidden overflow-x-auto rounded-lg border sm:block">
-                {/* A floor, so the columns scroll rather than squash. Most of
-                them are figures being typed into, and a number box squeezed to
-                two characters is one somebody will mis-key.
-
-                `table-fixed`, not auto. Auto layout sizes a column off the
-                widest thing that could ever sit in it — and a `<SmartSelect>`'s
-                "widest thing" is its longest option, not whatever is currently
-                chosen. One warehouse with a long name anywhere in the list was
-                enough to push the Store column wide and starve some other
-                column of the room this colgroup gives it, which is what was
-                actually clipping a name as ordinary as "Fabric Godown". Fixed
-                layout makes the colgroup the only vote; content never
-                overrides it. The one column without a percentage — the
-                add-store button — gets a pixel width instead, because fixed
-                layout has no equivalent of auto's "shrink to content" trick. */}
-                {/* Nine columns were declared here for a seven-column table.
-                    Under `table-fixed` the colgroup is the only vote, so the
-                    two spare entries became two empty columns down the right
-                    of every row — the whitespace — and every real column was
-                    reading a width meant for the one before it. Store was the
-                    sixth header taking the sixth col's 8%, which is why a
-                    name as ordinary as "Fabric Godown" came out as "Fabric
-                    G…" in a box the comment above says was widened to stop
-                    exactly that. Seven cols now, one per header, and they add
-                    up to 100. */}
-                {/* Nine now: the lot and how it came packed, for its stickers. */}
-                <table className="data-table table-compact w-full min-w-[1180px] table-fixed">
-                  <colgroup>
-                    <col style={{ width: '19%' }} />
-                    <col style={{ width: '8%' }} />
-                    <col style={{ width: '8%' }} />
-                    <col style={{ width: '8%' }} />
-                    <col style={{ width: '10%' }} />
-                    {/* Wide enough for a material lot: P018-G042-L001-01-26-27. */}
-                    <col style={{ width: '15%' }} />
-                    <col style={{ width: '14%' }} />
-                    <col style={{ width: '14%' }} />
-                    <col style={{ width: '4%' }} />
-                  </colgroup>
-                  <thead>
-                    <tr className="divide-border/60 divide-x">
-                      <th>Item</th>
-                      <th className="text-right">Ordered</th>
-                      <th className="text-right">Received till now</th>
-                      <th className="text-right">Still due</th>
-                      <th className="text-right">Received qty</th>
-                      <th>Lot no</th>
-                      <th title="How many bundles, rolls or boxes it came in: a sticker for each">Packed as</th>
-                      <th>Location</th>
-                      <th>
-                        <span className="sr-only">Split across locations</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody data-grid>
-                    {order.lines.map((line) => (
-                      <ReceiptLineRows
-                        key={line.id}
-                        line={line}
-                        allocs={entries[line.id] ?? NO_ALLOCS}
-                        storeOptions={storeOptionsFor(line)}
-                        setAlloc={setAlloc}
-                        addAlloc={addAlloc}
-                        removeAlloc={removeAlloc}
-                        lotPreview={lotPreview}
-                        onNewStore={onNewStore}
-                      />
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Same lines, one card each, for a screen too narrow for nine
-                columns. Every store split for a line sits inside its own
-                boxed block underneath, so nothing is typed off the right
-                edge of a table nobody can widen. */}
-              <div className="space-y-3 sm:hidden">
-                {order.lines.map((line) => (
-                  <ReceiptLineCard
-                    key={line.id}
-                    line={line}
-                    allocs={entries[line.id] ?? NO_ALLOCS}
-                    storeOptions={storeOptionsFor(line)}
-                    setAlloc={setAlloc}
-                    addAlloc={addAlloc}
-                    removeAlloc={removeAlloc}
-                    lotPreview={lotPreview}
-                    onNewStore={onNewStore}
-                  />
-                ))}
-              </div>
-
-              {/* Lot Configuration (10 Dec 2026, like Job Work In): each line's lot,
-                and a row a box or roll: Box · Lot No · Qty · Note; its Unique Key
-                on hovering the box (owner, 10 Dec 2026). */}
-              {lotCards.length > 0 && (
-                <div role="region" aria-label="Lot Configuration" className="space-y-3">
-                  <div className="border-border flex flex-wrap items-center justify-between gap-2 border-t pt-3">
-                    <h4 className="text-foreground flex items-center gap-2 text-sm font-semibold">
-                      <Layers size={15} className="text-primary" /> Lot Configuration
-                    </h4>
-                    <span className="text-muted-foreground text-xs">
-                      {receiptLotShown ? (
-                        <>
-                          Receipt lot <span className="text-foreground font-mono">{receiptLotShown}</span>
-                          {editing ? '' : ' · confirmed when you save'}
-                        </>
-                      ) : (
-                        'Lots are given when you save'
-                      )}
-                    </span>
-                  </div>
-                  {lotCards.map((c) => (
-                    <div key={c.alloc.key} data-lotcard={c.alloc.key} className="space-y-1.5">
-                      <LotLineCard
-                        no={c.no}
-                        title={c.title}
-                        unit={c.unit}
-                        places={c.places}
-                        received={num(c.alloc.received)}
-                        packName={c.packName}
-                        lot={{ packUomId: '', lotNumber: c.lot ?? '', rolls: c.rows }}
-                        onChange={(patch) => {
-                          const next = patch.rolls ?? c.rows
-                          // Rows past the count are kept, so a count raised again finds them.
-                          setAlloc(c.lineId, c.alloc.key, { rows: [...next, ...(c.alloc.rows ?? []).slice(next.length)] })
-                        }}
-                        columns={ROLL_COLUMNS}
-                        keyOf={c.keyOf}
-                        lotLabel="Lot No"
-                        hideKey
-                        firstNo={c.firstNo}
-                        emptyText="Stickers by the item's own rule; numbered when saved."
-                        toolbar={
-                          c.rows.length > 0 && (
-                            <button
-                              type="button"
-                              className="text-primary text-xs font-medium hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline"
-                              onClick={() => setPasteFor(pasteFor === c.alloc.key ? null : c.alloc.key)}
-                              // A list pasted over a used roll would change its size, which is refused on saving.
-                              disabled={c.rows.some((r) => r.locked)}
-                              title={c.rows.some((r) => r.locked) ? 'A used roll is on this line: change the other rows one by one.' : undefined}
-                            >
-                              {pasteFor === c.alloc.key ? 'Close' : 'Paste a packing list'}
-                            </button>
-                          )
-                        }
-                      />
-                      {pasteFor === c.alloc.key && (
-                        <div className="space-y-1.5">
-                          <textarea
-                            className="form-input min-h-[5rem] w-full text-sm"
-                            placeholder={'One size a line, or rows copied from a sheet:\nsize · note'}
-                            value={pasted}
-                            onChange={(e) => setPasted(e.target.value)}
-                            aria-label={`Packing list for line ${c.no}`}
-                          />
-                          <button
-                            type="button"
-                            className="btn-secondary h-8 text-xs"
-                            disabled={!parsePackingList(pasted).length}
-                            onClick={() => {
-                              const list = parsePackingList(pasted)
-                              const rows = list.map((x, i) => ({
-                                ...(c.rows[i] ?? emptyRoll()),
-                                meters: String(x.qty),
-                                note: x.note || c.rows[i]?.note || '',
-                              }))
-                              setAlloc(c.lineId, c.alloc.key, { packs: String(rows.length), rows })
-                              setPasteFor(null)
-                              setPasted('')
-                            }}
-                          >
-                            Use {parsePackingList(pasted).length || ''} sizes
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* More than the order needs, line by line: what is extra, and why —
-                each line its own reason, all optional (owner, 9 Dec 2026). */}
-              {booksOverOrder && (
-                <section aria-label="More than ordered arrived" className="border-border rounded-lg border">
-                  <div className="border-border border-b px-3 py-2">
-                    <h4 className="text-foreground text-sm font-semibold">More than ordered arrived</h4>
-                    <p className="text-muted-foreground mt-0.5 text-xs">
-                      These lines brought more than the order needs. You can write why for each (optional).
-                    </p>
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[34rem] text-sm">
-                      <thead>
-                        <tr className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wider">
-                          <th className="px-3 py-1.5 text-left">Item</th>
-                          <th className="px-3 py-1.5 text-right">Still due</th>
-                          <th className="px-3 py-1.5 text-right">Receiving</th>
-                          <th className="px-3 py-1.5 text-right">Extra</th>
-                          <th className="w-[40%] px-3 py-1.5 text-left">Reason (optional)</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {overLines.map(({ line, due, taking, extra }) => {
-                          const unit = line.item.uom?.symbol ?? ''
-                          return (
-                            <tr key={line.id} className="border-border border-t">
-                              <td className="min-w-0 break-words px-3 py-2">
-                                <span className="text-foreground">{line.item.name}</span>
-                                {itemShade(line.item) && (
-                                  <span className="text-muted-foreground block text-[11px]">{itemShade(line.item)}</span>
-                                )}
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{due} {unit}</td>
-                              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{taking} {unit}</td>
-                              <td className="warn-text whitespace-nowrap px-3 py-2 text-right font-medium tabular-nums">{extra} {unit}</td>
-                              <td className="px-3 py-1.5">
-                                <input
-                                  className="form-input h-9 w-full"
-                                  aria-label={`Reason for the extra on ${line.item.name}`}
-                                  value={overReasons[line.id] ?? ''}
-                                  onChange={(e) => {
-                                    const value = e.target.value
-                                    setOverReasons((prev) => ({ ...prev, [line.id]: value }))
-                                  }}
-                                  placeholder="e.g. supplier sent the full roll"
-                                />
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </section>
-              )}
-
-              {/* A short delivery, said once and plainly: which lines, how much is
-                still to come, a tick to close it, and why (owner, 9 Dec 2026). */}
-              {shortLines.length > 0 && (
-                <section aria-label="Less than ordered arrived" className="border-border rounded-lg border">
-                  <div className="border-border border-b px-3 py-2">
-                    <h4 className="text-foreground text-sm font-semibold">Less than ordered arrived</h4>
-                    <p className="text-muted-foreground mt-0.5 text-xs">
-                      If the balance will not come, tick it to close it. The order will stop waiting for it.
-                    </p>
-                  </div>
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wider">
-                        <th className="px-3 py-1.5 text-left">Item</th>
-                        <th className="px-3 py-1.5 text-right">Balance</th>
-                        <th className="w-28 px-3 py-1.5 text-center">Close balance</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {shortLines.map(({ line, balance }) => {
-                        const unit = line.item.uom?.symbol ?? ''
-                        return (
-                          <tr key={line.id} className="border-border border-t">
-                            <td className="min-w-0 break-words px-3 py-2">
-                              <span className="text-foreground">{line.item.name}</span>
-                              {itemShade(line.item) && (
-                                <span className="text-muted-foreground block text-[11px]">{itemShade(line.item)}</span>
-                              )}
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
-                              {balance} {unit}
-                            </td>
-                            <td className="px-3 py-2 text-center">
-                              <input
-                                type="checkbox"
-                                className="h-4 w-4 cursor-pointer"
-                                aria-label={`Close the balance of ${balance} ${unit} for ${line.item.name}`}
-                                checked={closeRest.has(line.id)}
-                                onChange={(e) => toggleCloseRest(line.id, e.target.checked)}
-                              />
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                  {closingRest.length > 0 && (
-                    <div className="border-border border-t px-3 py-2.5">
-                      <label className="block">
-                        <span className="form-label">
-                          Reason for closing <span className="text-red-400">*</span>
-                        </span>
-                        <input
-                          id="grn-close-rest-reason"
-                          className="form-input h-9"
-                          value={closeRestReason}
-                          onChange={(e) => setCloseRestReason(e.target.value)}
-                          placeholder="e.g. supplier has no more stock"
-                        />
-                      </label>
-                    </div>
-                  )}
-                </section>
-              )}
-
-              {/* Note and attachments, side by side — neither is more than a
-                few lines tall on its own, and stacking them just to stack them
-                was the extra scroll this row removes. The challan, the
-                supplier's invoice, a photo of a damaged carton: kept with the
-                items they belong to rather than off with the paperwork boxes
-                above. A new receipt needs at least one (owner, 11 Dec 2026). */}
-              <div className="border-border mt-2 grid gap-3 border-t pt-2 sm:grid-cols-2">
-                <label className="block">
-                  <span className="form-label">Note (optional)</span>
-                  <input
-                    className="form-input h-9"
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Anything worth remembering about this delivery"
-                  />
-                </label>
-
-                <div data-attachments>
-                  <div className="mb-1.5 flex items-center gap-2">
-                    <Paperclip size={14} className="text-muted-foreground" />
-                    <span className="form-label mb-0">
-                      Attachments{editing ? '' : '*'}{' '}
-                      <span className="text-muted-foreground font-normal normal-case">
-                        —{' '}
-                        {attachmentCount
-                          ? `${attachmentCount} file${attachmentCount === 1 ? '' : 's'}`
-                          : editing
-                            ? 'optional'
-                            : 'required: the challan or delivery paperwork'}
-                      </span>
-                    </span>
-                  </div>
-                  <AttachmentsBox
-                    ref={attachmentsRef}
-                    basePath="/purchase/grn"
-                    linkBasePath="/purchase/grn-attachments"
-                    recordId={grnId}
-                    onError={setError}
-                    onCountChange={setAttachmentCount}
-                  />
-                </div>
-              </div>
+              <ArrivedLines
+                lines={order.lines}
+                entries={entries}
+                storeOptionsFor={storeOptionsFor}
+                setAlloc={setAlloc}
+                addAlloc={addAlloc}
+                removeAlloc={removeAlloc}
+                lotPreview={lotPreview}
+                onNewStore={onNewStore}
+              />
+              <LotConfiguration
+                lotCards={lotCards}
+                setAlloc={setAlloc}
+                lotNote={
+                  receiptLotShown ? (
+                    <>
+                      Receipt lot <span className="text-foreground font-mono">{receiptLotShown}</span>
+                      {editing ? '' : ' · confirmed when you save'}
+                    </>
+                  ) : (
+                    'Lots are given when you save'
+                  )
+                }
+              />
+              <OverOrderSection overLines={overLines} reasons={overReasons} onReason={(id, value) => setOverReasons((prev) => ({ ...prev, [id]: value }))} />
+              <ShortLinesSection shortLines={shortLines} closeRest={closeRest} onToggle={toggleCloseRest} reason={closeRestReason} onReason={setCloseRestReason} />
+              <NoteAndAttachments
+                notes={notes}
+                onNotes={setNotes}
+                editing={editing}
+                attachmentsRef={attachmentsRef}
+                attachmentCount={attachmentCount}
+                recordId={grnId}
+                onError={setError}
+                onCountChange={setAttachmentCount}
+              />
             </Section>
           )}
-        </div>
-
-        {/* Footer — pinned, so Save stays one press away no matter how far
-          the body has scrolled. Repeated from the header's own button, which
-          a phone hides. */}
-        <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-3 border-t px-5 py-3.5">
-          <button className="btn-secondary" onClick={onClose} disabled={saving}>
-            Cancel
-          </button>
-          <button
-            className="btn-primary"
-            onClick={() => void review()}
-            disabled={saving || !order || loadingOrder}
-            data-hotkey="save"
-            aria-keyshortcuts="Control+S Meta+S"
-          >
-            {saving ? (
-              <Loader2 size={15} className="animate-spin" />
-            ) : editing ? (
-              <Pencil size={15} />
-            ) : (
-              <PackageCheck size={15} />
-            )}
-            {editing ? 'Save correction' : 'Receive goods'}
-          </button>
-        </div>
-      </div>
-    </div>,
-    document.body
+    </ReceiptWindow>
   )
 
   return (
     <>
       {form}
-      {/* A location not in the list (10 Dec 2026): the Warehouses form over this
-        receipt. Saved, it is in Masters → Warehouses, joins every Location list
-        here and is picked where it was asked for — nothing typed is lost. */}
-      <MasterFormDialog<Store>
-        open={newStore !== null}
+      <NewLocationDialog
+        ask={newStore}
         onClose={() => setNewStore(null)}
-        onSaved={() => {}}
         onCreated={(row) => {
           const asked = newStore?.for
           // One saved switched off is in the master, but not somewhere goods can arrive.
@@ -2077,11 +1359,6 @@ export function ReceiveGoodsDialog({
             if (isSampleStore(row) === sample) setAlloc(asked.lineId, asked.key, { warehouseId: row.id })
           }
         }}
-        resource="warehouses"
-        fields={warehouseFormFields}
-        initialValues={newStore?.name ? { name: newStore.name } : undefined}
-        title="Location (warehouse / store)"
-        stacked
       />
       {/* The note as it will print, over the form; Confirm & Save runs `save` once. */}
       <PreviewConfirmDialog
