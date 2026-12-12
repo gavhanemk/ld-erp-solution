@@ -6,6 +6,7 @@ import { getPreference } from '../../lib/preferences'
 import { bookBill } from '../../routes/purchase.routes'
 import { createBillSchema } from '../../schemas/bill.schemas'
 import { billedThisYear, rateFor, sectionTermsOn, tdsOn } from '../tds.service'
+import { carryTds } from '../tdsPending.service'
 
 /**
  * A job worker's bill (docs/15 §15, Phase 4; R39–R45, D8).
@@ -240,7 +241,7 @@ async function prepare(tx: Tx, data: JobWorkBillIn) {
  * that went without (the catch-up), shown on the bill. The CA confirms the catch-up (docs/15 §9).
  */
 async function tdsFor(tx: Tx, supplier: { id: string; tdsSectionId: string | null; pan: string | null }, billDate: Date, taxable: number, payable: number) {
-  if (!supplier.tdsSectionId) return { tdsSectionId: null as string | null, amount: null as number | null, catchUp: 0, note: null as string | null }
+  if (!supplier.tdsSectionId) return { tdsSectionId: null as string | null, amount: null as number | null, catchUp: 0, note: null as string | null, carried: 0 }
   const terms = await sectionTermsOn(tx, supplier.tdsSectionId, billDate)
   const year = await billedThisYear(tx, { supplierId: supplier.id, sectionId: supplier.tdsSectionId, date: billDate })
   const single = terms.singleLimit
@@ -251,6 +252,7 @@ async function tdsFor(tx: Tx, supplier: { id: string; tdsSectionId: string | nul
       tdsSectionId: null,
       amount: null,
       catchUp: 0,
+      carried: 0,
       note: `No TDS: under ${terms.section}'s limits (₹${(single ?? 0).toLocaleString('en-IN')} a bill, ₹${(yearly ?? 0).toLocaleString('en-IN')} a year; ₹${year.taxable.toLocaleString('en-IN')} billed this year before this one).`,
     }
   }
@@ -275,7 +277,8 @@ async function tdsFor(tx: Tx, supplier: { id: string; tdsSectionId: string | nul
     )
     catchUp = tdsOn(earlier, rate)
   }
-  // A bill cannot carry more TDS than it is for: the catch-up it cannot bear is named for the next payment.
+  // A bill cannot carry more TDS than it is for: the catch-up it cannot bear is carried on the job worker
+  // as pending TDS, which their next bill or payment takes (owner, 12 Dec 2026).
   const room = Math.max(0, Math.floor(payable) - own)
   const left = Math.max(0, catchUp - room)
   if (left > 0) catchUp = room
@@ -285,10 +288,11 @@ async function tdsFor(tx: Tx, supplier: { id: string; tdsSectionId: string | nul
     catchUp,
     note:
       catchUp > 0
-        ? `TDS ${terms.section} ₹${(own + catchUp).toLocaleString('en-IN')}: ₹${own.toLocaleString('en-IN')} on this bill + ₹${catchUp.toLocaleString('en-IN')} catch-up on this year's earlier bills without TDS (₹${earlier.toLocaleString('en-IN')}), as this bill takes the year past ₹${yearly!.toLocaleString('en-IN')}.${left > 0 ? ` ₹${left.toLocaleString('en-IN')} more catch-up than this bill can carry: deduct it from the next payment (ask your accountant).` : ''}`
+        ? `TDS ${terms.section} ₹${(own + catchUp).toLocaleString('en-IN')}: ₹${own.toLocaleString('en-IN')} on this bill + ₹${catchUp.toLocaleString('en-IN')} catch-up on this year's earlier bills without TDS (₹${earlier.toLocaleString('en-IN')}), as this bill takes the year past ₹${yearly!.toLocaleString('en-IN')}.${left > 0 ? ` ₹${left.toLocaleString('en-IN')} more than this bill can carry: pending TDS on the job worker, taken by their next bill or payment.` : ''}`
         : left > 0
-          ? `TDS ${terms.section}: this bill takes the year past ₹${yearly!.toLocaleString('en-IN')}; the catch-up on earlier bills (₹${left.toLocaleString('en-IN')}) is more than it can carry — deduct it from the next payment (ask your accountant).`
+          ? `TDS ${terms.section}: this bill takes the year past ₹${yearly!.toLocaleString('en-IN')}; the catch-up on earlier bills (₹${left.toLocaleString('en-IN')}) is more than it can carry: pending TDS on the job worker, taken by their next bill or payment.`
           : null,
+    carried: left,
   }
 }
 
@@ -341,6 +345,8 @@ export async function bookJobWorkBill(tx: Tx, data: JobWorkBillIn, user: { id: s
     }),
     user.id,
   )
+  // What this bill could not carry of the catch-up: pending TDS on the job worker.
+  if (tds.carried > 0) await carryTds(tx, { supplierId: supplier.id, tdsSectionId: tds.tdsSectionId, amount: tds.carried, billId: bill.id, note: `Catch-up not carried by ${bill.billNumber}` })
   // The SAC is the process's (R40), whatever the head's own code says.
   const billLines = await tx.purchaseInvoiceLine.findMany({ where: { billId: bill.id }, orderBy: { sortOrder: 'asc' }, select: { id: true } })
   for (const [k, l] of lines.entries()) if (billLines[k]) await tx.purchaseInvoiceLine.update({ where: { id: billLines[k].id }, data: { hsnCode: l.sac } })

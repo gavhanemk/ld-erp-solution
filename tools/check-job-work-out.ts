@@ -34,6 +34,7 @@ import { assertStoresOffer, offeredSql, storeOffers } from '../apps/api/src/serv
 import { lossAgainstNorm, settleFigures, spreadOverChallans } from '../apps/api/src/services/jobWork/figures'
 import { chargeQty } from '../apps/api/src/services/jobWork/charges.service'
 import { jobWorkBillRates, jobWorkLost } from '../apps/api/src/reports/definitions/job-work-settle'
+import { tdsPendingRegister } from '../apps/api/src/reports/definitions/tds-register'
 import { postDocument } from '../apps/api/src/services/accounts/posting.service'
 import { recordMovement } from '../apps/api/src/services/stock.service'
 import { inventoryValue } from '../apps/api/src/services/accounts/finalAccounts.service'
@@ -634,17 +635,29 @@ async function phaseFour(ctx: { call: Call; approverCall: Call; A: Unit; fabric:
       data: { companyId, section: '194C', label: `ZZTEST JW contractor ${Date.now().toString().slice(-6)}`, rate: 1, isActive: true, rates: { create: { effectiveFrom: fy, rate: 1, singleLimit: 10_000_000, yearlyLimit: Math.ceil(yearBefore) } } },
     })
     const tdsBefore = await prisma.supplier.findUniqueOrThrow({ where: { id: A.supplier.id }, select: { tdsSectionId: true } })
+    const pendingOf = async () => Number((await prisma.pendingTds.aggregate({ where: { supplierId: A.supplier.id }, _sum: { amount: true } }))._sum.amount ?? 0)
+    const pendingAtStart = await pendingOf()
     await prisma.supplier.update({ where: { id: A.supplier.id }, data: { tdsSectionId: section.id } })
     const tdsBill = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch3b.id, qty: Number(ch3b.qty), rate: 2 }], `ZZ-P4T-${Date.now().toString().slice(-7)}`))
     const tb = okay(tdsBill) ? await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: tdsBill.body.data.id }, select: { tdsAmount: true, notes: true, taxableAmount: true, cgst: true, sgst: true, igst: true } }) : null
     const own = Math.round(Number(tb?.taxableAmount ?? 0) * 0.01)
     const catchUp = Math.round(untaxed * 0.01)
-    // A bill carries no more TDS than it is for: the rest of the catch-up is named for the next payment.
-    const carried = Math.min(own + catchUp, Math.floor(Number(tb?.taxableAmount ?? 0) + Number(tb?.cgst ?? 0) + Number(tb?.sgst ?? 0) + Number(tb?.igst ?? 0)))
+    // A bill carries no more TDS than it is for (with the pending it may also take): the rest of the catch-up is pending TDS on the job worker.
+    const payableTb = Math.floor(Number(tb?.taxableAmount ?? 0) + Number(tb?.cgst ?? 0) + Number(tb?.sgst ?? 0) + Number(tb?.igst ?? 0))
+    const carried = Math.min(own + catchUp, payableTb)
     check(
       `TDS catch-up: the bill takes the year past the limit — TDS ₹${own} on it + catch-up on this year's earlier bills without (₹${untaxed}, ₹${catchUp}), as much as the bill can carry (₹${carried}), the rest named; shown on the bill`,
-      !!tb && Number(tb.tdsAmount) === carried && catchUp > 0 && /catch-up/.test(tb.notes ?? '') && (carried === own + catchUp || /next payment/.test(tb.notes ?? '')),
+      !!tb && Number(tb.tdsAmount) === carried && catchUp > 0 && /catch-up/.test(tb.notes ?? '') && (carried === own + catchUp || /pending TDS/.test(tb.notes ?? '')),
       tb ? { tds: tb.tdsAmount, notes: tb.notes, said: tdsBill.body?.message } : [tdsBill.status, tdsBill.body?.code, tdsBill.body?.message],
+    )
+    const leftOver = own + catchUp - carried
+    const pendingNow = await pendingOf()
+    const register = await prisma.$transaction((tx) => tdsPendingRegister.run({ prisma, tx, params: {}, rowCap: 100_000 }))
+    const onRegister = register.rows.find((r: any) => r.supplier === 'ZZTEST JW Unit A')
+    check(
+      `…what it could not carry (₹${leftOver}) is pending TDS on the job worker, listed on the TDS register's Pending tab`,
+      leftOver > 0 && Math.abs(pendingNow - pendingAtStart - leftOver) <= 0.01 && !!onRegister && Math.abs(Number(onRegister.pending) - pendingNow) <= 0.01,
+      { pendingAtStart, pendingNow, leftOver, onRegister },
     )
     await prisma.supplier.update({ where: { id: A.supplier.id }, data: { tdsSectionId: tdsBefore.tdsSectionId } })
     await prisma.tdsSection.update({ where: { id: section.id }, data: { isActive: false } })
@@ -709,6 +722,37 @@ async function phaseFour(ctx: { call: Call; approverCall: Call; A: Unit; fabric:
   )
   const lumpBillable = ((await call('GET', `${ORD}/bills/unbilled?jobWorkerId=${A.supplier.id}`)).body?.data ?? []).filter((c: any) => c.orderId === o6.id)
   check('…it is billed once, as one lump (the pieces are not billed on their own)', lumpBillable.length === 1 && lumpBillable[0].unbilled === 1 && lumpBillable[0].rate === 100, lumpBillable.map((c: any) => ({ unbilled: c.unbilled, rate: c.rate })))
+
+  // Pending TDS (owner, 12 Dec): the job worker's next bill takes it, without anyone asking; cancelled, it is pending again.
+  const pendingSum = async () => Number((await prisma.pendingTds.aggregate({ where: { supplierId: A.supplier.id }, _sum: { amount: true } }))._sum.amount ?? 0)
+  const pBefore = await pendingSum()
+  if (pBefore > 0 && lumpBillable.length) {
+    const nextBill = await call('POST', `${ORD}/bills`, billBody([{ chargeId: lumpBillable[0].id, qty: 1, rate: 100 }], `ZZ-P4N-${Date.now().toString().slice(-7)}`))
+    const nb = okay(nextBill) ? await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: nextBill.body.data.id }, select: { id: true, tdsAmount: true, notes: true, totalAmount: true } }) : null
+    const pAfter = await pendingSum()
+    const took = Math.round((pBefore - pAfter) * 100) / 100
+    check(
+      `pending TDS: the job worker's next bill takes it by itself — ₹${took} of ₹${pBefore} (as much as the bill can carry), written on the bill`,
+      !!nb && took > 0 && Math.abs(Number(nb.tdsAmount) - took) <= 0.01 && took <= Math.floor(Number(nb.totalAmount)) && /pending from earlier bills/.test(nb.notes ?? ''),
+      nb ? { tds: nb.tdsAmount, took, pBefore, pAfter, notes: nb.notes } : [nextBill.status, nextBill.body?.message],
+    )
+    if (nb) {
+      const undo = await call('PATCH', `/purchase/bills/${nb.id}/cancel`, { reason: 'ZZTEST pending TDS check' })
+      check('…that bill cancelled, the TDS it took is pending again', okay(undo) && Math.abs((await pendingSum()) - pBefore) <= 0.01, [undo.status, undo.body?.message, await pendingSum(), pBefore])
+    }
+  } else check('pending TDS: (nothing pending on the job worker to take)', false, pBefore)
+  // …or a payment that leaves room on its bill: ₹100 paid on the S1 bill takes it from what is still unpaid there.
+  const pPay = await pendingSum()
+  if (pPay > 0 && bill) {
+    const pay = await call('POST', '/purchase/payments', { billId: bill.id, amount: 100, mode: 'CASH', notes: 'ZZTEST pending TDS on a payment' })
+    const pr = okay(pay) ? await prisma.supplierPayment.findFirst({ where: { invoiceId: bill.id }, orderBy: { createdAt: 'desc' }, select: { id: true, tdsAmount: true } }) : null
+    const takenPay = Math.round((pPay - (await pendingSum())) * 100) / 100
+    check(`pending TDS: a part payment takes it too — ₹${takenPay} withheld on it`, !!pr && takenPay > 0 && Math.abs(Number(pr.tdsAmount) - takenPay) <= 0.01, pr ? { tds: pr.tdsAmount, takenPay } : [pay.status, pay.body?.message])
+    if (pr) {
+      const back = await call('POST', `/purchase/payments/${pr.id}/reverse`, { reason: 'ZZTEST pending TDS check' })
+      check('…the payment reversed, it is pending again', okay(back) && Math.abs((await pendingSum()) - pPay) <= 0.01, [back.status, back.body?.message])
+    }
+  }
 
   // Put back what this section changed.
   await prisma.supplier.update({ where: { id: A.supplier.id }, data: supplierBefore })

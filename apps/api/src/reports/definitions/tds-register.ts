@@ -286,3 +286,48 @@ export const tdsRegister: ReportDefinition = {
     }
   },
 }
+
+/**
+ * TDS still to deduct (owner, 12 Dec 2026): a catch-up a job worker's bill
+ * could not carry, pending on the supplier until their next bill or payment
+ * takes it. One row a supplier with something pending.
+ */
+export const tdsPendingRegister: ReportDefinition = {
+  id: 'tds-pending',
+  module: 'purchase',
+  title: 'TDS Pending',
+  description: 'TDS still to deduct from suppliers — a catch-up a bill could not carry — until their next bill or payment takes it.',
+  filters: [],
+  columns: [
+    { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
+    { key: 'pan', label: 'PAN', type: 'text', width: 13 },
+    { key: 'section', label: 'Section', type: 'text', width: 9 },
+    { key: 'carried', label: 'Carried (₹)', type: 'money' },
+    { key: 'taken', label: 'Taken Since (₹)', type: 'money' },
+    { key: 'pending', label: 'Pending (₹)', type: 'money' },
+    { key: 'since', label: 'Pending Since', type: 'date', width: 13 },
+    { key: 'arose', label: 'Arose On', type: 'text', width: 30 },
+  ],
+  async run({ tx, rowCap }) {
+    const rows = await tx.pendingTds.findMany({
+      orderBy: { createdAt: 'asc' },
+      select: { supplierId: true, amount: true, createdAt: true, supplier: { select: { name: true, pan: true } }, tdsSection: { select: { section: true } }, bill: { select: { billNumber: true } } },
+    })
+    const by = new Map<string, { supplier: string; pan: string; section: string; carried: number; taken: number; since: Date | null; arose: string[] }>()
+    for (const r of rows) {
+      const x = by.get(r.supplierId) ?? { supplier: r.supplier.name, pan: r.supplier.pan ?? '', section: r.tdsSection?.section ?? '', carried: 0, taken: 0, since: null, arose: [] }
+      const amt = Number(r.amount)
+      if (amt > 0) {
+        x.carried += amt
+        x.since = x.since ?? r.createdAt
+        if (r.bill) x.arose.push(r.bill.billNumber)
+      } else x.taken += -amt
+      by.set(r.supplierId, x)
+    }
+    const out = [...by.values()]
+      .map((x) => ({ ...x, carried: Math.round(x.carried * 100) / 100, taken: Math.round(x.taken * 100) / 100, pending: Math.round((x.carried - x.taken) * 100) / 100, arose: x.arose.join(', ') }))
+      .filter((x) => x.pending > 0.005)
+      .sort((a, b) => b.pending - a.pending)
+    return { rows: out.slice(0, rowCap), ...(out.length > rowCap ? { totalRows: out.length } : {}) }
+  },
+}

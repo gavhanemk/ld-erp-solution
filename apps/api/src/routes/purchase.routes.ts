@@ -1,4 +1,5 @@
 import { istDayEnd, istDayStart } from '../reports/definitions/shared'
+import { pendingTdsToTake, takeTds, undoPendingTds } from '../services/tdsPending.service'
 import { chargeEntryFields, resolveChargeConfigurations, type ChargeResolveOptions } from '../services/chargeConfiguration'
 import { chargeSnapshot, type ChargeTaxSnapshot } from '@ld-erp/shared'
 import { userCan } from '../middleware/auth'
@@ -6237,6 +6238,16 @@ export async function bookBill(
   // A job worker's processing bill names one of their own challans.
   if (data.jobWorkChallanId) await assertJobWorkChallanOf(tx, data.jobWorkChallanId, data.supplierId)
 
+  // TDS still to deduct from this supplier (a catch-up an earlier bill could not carry): this bill
+  // takes what it has room for — never more TDS than it comes to (owner, 12 Dec 2026).
+  const carried = await pendingTdsToTake(tx, data.supplierId, Math.max(0, Math.floor(priced.total) - priced.tdsAmount))
+  if (carried.take > 0) {
+    priced.tdsAmount = round2(priced.tdsAmount + carried.take)
+    priced.balance = round2(priced.balance - carried.take)
+  }
+  const tdsSectionId = tds.tdsSectionId ?? (carried.take > 0 ? carried.sectionId : null)
+  const tdsSection = tds.tdsSection ?? (carried.take > 0 ? carried.section : null)
+
   const created = await tx.purchaseInvoice.create({
     data: {
       billNumber,
@@ -6254,11 +6265,11 @@ export async function bookBill(
       cgst: priced.cgst,
       sgst: priced.sgst,
       igst: priced.igst,
-      tdsSection: tds.tdsSection,
+      tdsSection,
       tdsRate: tds.tdsRate || null,
       tdsAmount: priced.tdsAmount,
-      tdsSectionId: tds.tdsSectionId,
-      tdsAuto: tds.tdsAuto,
+      tdsSectionId,
+      tdsAuto: tds.tdsAuto && carried.take === 0,
       warehouseId: data.warehouseId || null,
       isReverseCharge: data.isReverseCharge ?? false,
       roundOff: priced.roundOff,
@@ -6269,9 +6280,14 @@ export async function bookBill(
       // is the only place it survives — the line stores the figure that was
       // booked, not the argument behind it.
       notes:
-        variances.length && data.rateVarianceReason?.trim()
-          ? `${data.notes ? data.notes + '\n' : ''}Rate agreed: ${data.rateVarianceReason.trim()}`
-          : (data.notes ?? null),
+        [
+          variances.length && data.rateVarianceReason?.trim()
+            ? `${data.notes ? data.notes + '\n' : ''}Rate agreed: ${data.rateVarianceReason.trim()}`
+            : (data.notes ?? null),
+          carried.take > 0 ? `TDS includes ₹${carried.take.toFixed(2)} pending from earlier bills (carried).` : null,
+        ]
+          .filter(Boolean)
+          .join('\n') || null,
       createdById: userId,
       lines: {
         create: effectiveLines.map((l, i) => ({
@@ -6314,6 +6330,7 @@ export async function bookBill(
     },
     include: billInclude,
   })
+  if (carried.take > 0) await takeTds(tx, { supplierId: data.supplierId, tdsSectionId, amount: carried.take, billId: created.id, note: `Taken on ${billNumber}` })
 
   /*
    * The claim back, for every line booked at the order's rate rather than
@@ -6891,6 +6908,8 @@ router.patch(
     const after = await prisma.$transaction(async (tx) => {
       // Its own shortage note goes with it, and the lines it closed reopen.
       ownNote = await cancelOwnShortageNote(tx, before.id, req.user!.id, reason ? `Bill cancelled: ${reason}` : `${before.billNumber} cancelled`)
+      // Pending TDS it carried or took comes off with it (refused if what it carried was deducted since).
+      await undoPendingTds(tx, { billId: req.params.id }, 'This bill')
       const cancelled = await tx.purchaseInvoice.update({
         where: { id: before.id },
         data: {
@@ -7635,6 +7654,9 @@ async function recordPayment(
   }
 
   const paymentNumber = await nextDocumentNumber(tx, 'SP', when)
+  // TDS still to deduct from this supplier: taken from what this payment leaves unpaid on the bill
+  // (the cash paid is what it is; a payment of the whole bill leaves it for the next one).
+  const carried = await pendingTdsToTake(tx, bill.supplierId, round2(owing - settles))
 
   const created = await tx.supplierPayment.create({
     data: {
@@ -7645,7 +7667,7 @@ async function recordPayment(
       bankAccountId: data.bankAccountId || null,
       paymentDate: when,
       amount: round2(data.amount),
-      tdsAmount: tds,
+      tdsAmount: round2(tds + carried.take),
       mode: data.mode,
       referenceNo: data.referenceNo?.trim() || null,
       chequeNo: data.chequeNo?.trim() || null,
@@ -7655,6 +7677,8 @@ async function recordPayment(
     },
     include: paymentInclude,
   })
+
+  if (carried.take > 0) await takeTds(tx, { supplierId: bill.supplierId, tdsSectionId: carried.sectionId, amount: carried.take, paymentId: created.id, note: `Taken on ${paymentNumber}` })
 
   await syncBillFromPayments(tx, bill.id)
   await postWithin(tx, 'SUPPLIER_PAYMENT', created.id, userId)
@@ -7785,6 +7809,8 @@ router.post(
         throw new AppError(`${before.paymentNumber} is already reversed.`, 409, 'ALREADY_REVERSED')
       }
 
+      // What pending TDS it took is pending again.
+      await undoPendingTds(tx, { paymentId: before.id }, before.paymentNumber)
       const updated = await tx.supplierPayment.update({
         where: { id: before.id },
         data: {
