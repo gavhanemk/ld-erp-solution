@@ -1,5 +1,6 @@
 'use client'
 
+import { ordersOf, poNumbersOf } from '@/lib/grnOrders'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -127,6 +128,8 @@ interface GrnOption {
   grnNumber: string
   status: string
   po: { supplier?: { id: string; name: string } | null } | null
+  /** The receipt's own supplier, the same for one PO or several (Book GRN, 11 Dec 2026). */
+  supplier?: { id: string; name: string } | null
   lines: Array<{ rejectedQty: string | number }>
 }
 
@@ -205,11 +208,15 @@ interface AdjustableGrnLine extends ShadeFields {
 
 interface GrnContext {
   grn: { id: string; grnNumber: string; status: string }
+  /** Its one PO; empty for a Book GRN receipt against several (then `orders`, 11 Dec 2026). */
   po: {
     id: string
     poNumber: string
     supplier: { id: string; code: string; name: string; gstin: string | null }
-  }
+  } | null
+  orders?: Array<{ id: string; poNumber: string }>
+  /** The receipt's own supplier, the same for one PO or several. */
+  supplier: { id: string; code: string; name: string; gstin: string | null }
   lines: AdjustableGrnLine[]
 }
 
@@ -663,8 +670,9 @@ export function PurchaseNoteDialog({
         setNoBill(true)
         setBillId('')
         setContext(null)
-        setSupplierId(d.po.supplier.id)
-        setPoId(d.po.id)
+        setSupplierId(d.supplier.id)
+        // A note on a receipt against several POs is anchored to the receipt, not to one PO.
+        setPoId(d.po?.id ?? null)
         setGrnId(d.grn.id)
         setGrnPickerId(d.grn.id)
         setWithoutBillReason((prev) =>
@@ -1004,7 +1012,7 @@ export function PurchaseNoteDialog({
     const supplier: PrintedNote['supplier'] = context
       ? asNoteSupplier(context.bill.supplier)
       : fromGrn && grnContext?.grn.id === p.grnId
-        ? asNoteSupplier(grnContext.po.supplier)
+        ? asNoteSupplier(grnContext.supplier)
         : fromGrn && record?.grn?.id === p.grnId
           ? record.supplier
           : record?.supplier.id === p.supplierId
@@ -1516,7 +1524,7 @@ export function PurchaseNoteDialog({
                           {grnOptions.map((g) => (
                             <option key={g.id} value={g.id}>
                               {g.grnNumber}
-                              {g.po?.supplier ? ` · ${g.po.supplier.name}` : ''}
+                              {(g.supplier ?? g.po?.supplier) ? ` · ${(g.supplier ?? g.po?.supplier)!.name}` : ''}
                             </option>
                           ))}
                         </SmartSelect>
@@ -1538,7 +1546,7 @@ export function PurchaseNoteDialog({
 
                     {grnContext && (
                       <div className="border-field-edge bg-field grid gap-x-4 gap-y-2 rounded-lg border p-3 sm:grid-cols-2">
-                        <Fact label="Against order" value={grnContext.po.poNumber} />
+                        <Fact label="Against order" value={poNumbersOf(grnContext) || '—'} />
                         <Fact label="Receipt" value={grnContext.grn.grnNumber} />
                       </div>
                     )}
@@ -2632,10 +2640,10 @@ export function PurchaseNoteDialog({
                   value={noBill ? 'No bill' : (context?.bill.billNumber ?? '—')}
                   sub={noBill ? withoutBillReason || undefined : undefined}
                 />
-                {(context?.bill.po ?? grnContext?.po) && (
+                {(context?.bill.po ?? ordersOf(grnContext)[0]) && (
                   <Fact
                     label="Purchase order"
-                    value={context?.bill.po?.poNumber ?? grnContext?.po.poNumber ?? '—'}
+                    value={context?.bill.po?.poNumber ?? (poNumbersOf(grnContext) || '—')}
                   />
                 )}
                 {(context?.bill.receipts.length || grnContext?.grn) && (

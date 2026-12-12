@@ -60,6 +60,8 @@ interface BillTrail {
         /** The order the receipt was against: a bill made from receipts reaches its PO through them. */
         po?: { id: string; poNumber: string } | null
       }
+      /** The PO this receipt line came on: a Book GRN receipt has several (11 Dec 2026). */
+      poLine?: { po?: { id: string; poNumber: string } | null } | null
     } | null
   }>
 }
@@ -178,7 +180,7 @@ function ordersOn(trail: BillTrail): Array<{ id: string; poNumber: string }> {
   if (trail.po) return [{ id: trail.po.id, poNumber: trail.po.poNumber }]
   const seen = new Map<string, string>()
   for (const l of trail.lines ?? []) {
-    const po = l.grnLine?.grn?.po
+    const po = l.grnLine?.poLine?.po ?? l.grnLine?.grn?.po
     if (po) seen.set(po.id, po.poNumber)
   }
   return [...seen].map(([id, poNumber]) => ({ id, poNumber }))

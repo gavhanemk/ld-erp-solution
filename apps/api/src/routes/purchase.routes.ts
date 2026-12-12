@@ -2903,6 +2903,8 @@ const grnInclude = {
   },
   // The receipt's own supplier: the same for one PO or several (Book GRN, 11 Dec 2026).
   supplier: { select: { id: true, name: true, code: true } },
+  // One receipt lot per PO on the receipt, for the list's Lot No.
+  poLots: { select: { lotNo: true }, orderBy: { lotNo: 'asc' as const } },
   createdBy: { select: { id: true, name: true } },
   // A count, not the rows — the list only needs to say whether a receipt has
   // paperwork attached, and the dialog that shows the files fetches them

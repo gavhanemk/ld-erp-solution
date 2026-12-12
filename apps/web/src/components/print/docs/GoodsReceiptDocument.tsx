@@ -65,6 +65,8 @@ import {
 
 export interface GoodsReceiptLine {
   id: string
+  /** The PO this line came on — printed under it on a receipt against several (Book GRN, 11 Dec 2026). */
+  poNumber?: string | null
   orderedQty: string
   receivedQty: string
   rejectedQty: string
@@ -149,11 +151,16 @@ export interface GoodsReceiptPayload {
     orderedBy: string | null
     referenceNo: string | null
     createdBy: { name: string } | null
+    /** Its one PO; empty for a Book GRN receipt against several (then `orders`). */
     po: {
       poNumber: string
       poDate: string
       supplier: GoodsReceiptSupplier | null
-    }
+    } | null
+    /** Every PO the receipt is against, in PO-number order. */
+    orders?: Array<{ id: string; poNumber: string; poDate?: string | null }>
+    /** The receipt's own supplier, the same for one PO or several. */
+    supplier?: GoodsReceiptSupplier | null
     lines: GoodsReceiptLine[]
   }
   totals: {
@@ -213,7 +220,10 @@ const COLUMNS: DocColumn[] = [
 
 export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
   const { company, template, grn, totals, taxMode } = data
-  const supplier = grn.po.supplier
+  const supplier = grn.supplier ?? grn.po?.supplier ?? null
+  // Every PO the receipt is against: one from Receive goods, several from Book GRN.
+  const orders = grn.orders?.length ? grn.orders : grn.po ? [grn.po] : []
+  const severalOrders = orders.length > 1
 
   const supplierAddress = [supplier?.address, supplier?.city, supplier?.state, supplier?.pincode].filter(Boolean).join(', ')
 
@@ -239,6 +249,11 @@ export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
         desc: (
           <>
             <div style={{ fontWeight: 700 }}>{line.item.name}</div>
+            {severalOrders && line.poNumber && (
+              <SubLine>
+                PO <span style={CODE}>{line.poNumber}</span>
+              </SubLine>
+            )}
             {shade && <SubLine>{shade}</SubLine>}
             {line.poLine?.description && <SubLine>{line.poLine.description}</SubLine>}
             {line.lot && (
@@ -315,8 +330,8 @@ export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
         meta={[
           ['GRN No', grn.grnNumber, true],
           ['Received', dateTime(grn.grnDate), true],
-          ['PO No', grn.po.poNumber, true],
-          ['PO Date', shortDate(grn.po.poDate), true],
+          [severalOrders ? 'PO Nos' : 'PO No', orders.map((o) => o.poNumber).join(', '), true],
+          ['PO Date', orders.map((o) => (o.poDate ? shortDate(o.poDate) : '')).filter(Boolean).join(', '), true],
         ]}
       >
         <PartyLine label="Address-" value={supplierAddress || null} />

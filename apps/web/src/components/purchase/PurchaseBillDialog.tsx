@@ -1,5 +1,6 @@
 'use client'
 
+import { ordersOf, poNumbersOf } from '@/lib/grnOrders'
 import { useQtyRules } from '@/lib/qtyRules'
 import { QtyProblem } from '@/components/ui/QtyProblem'
 import { taxOverridePayload } from './ChargeTaxDetails'
@@ -383,6 +384,10 @@ interface GrnOption {
     poNumber: string
     supplier?: { id: string; name: string; code?: string } | null
   } | null
+  /** Every PO the receipt is against — several for a Book GRN receipt (11 Dec 2026). */
+  orders?: Array<{ id: string; poNumber: string }>
+  /** The receipt's own supplier, the same for one PO or several. */
+  supplier?: { id: string; name: string; code?: string } | null
   /** When the lorry arrived. */
   grnDate?: string | null
   /*
@@ -482,6 +487,9 @@ const addDays = (iso: string, days: number) => {
   const two = (n: number) => String(n).padStart(2, '0')
   return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate())
 }
+
+/** A receipt's supplier: its own (Book GRN, 11 Dec 2026), else its one PO's. */
+const supplierOfGrn = (g: GrnOption) => g.supplier ?? g.po?.supplier ?? null
 
 export function PurchaseBillDialog({
   open,
@@ -1059,7 +1067,7 @@ export function PurchaseBillDialog({
    * filter on screen to explain it.
    */
   useEffect(() => {
-    if (filterPo && !grns.some((g) => g.po?.id === filterPo)) setFilterPo('')
+    if (filterPo && !grns.some((g) => ordersOf(g).some((o) => o.id === filterPo))) setFilterPo('')
     if (filterBill && !grns.some((g) => (g.supplierInvoiceNo ?? '') === filterBill)) {
       setFilterBill('')
     }
@@ -1456,7 +1464,7 @@ export function PurchaseBillDialog({
       (g) =>
         g.status !== 'CANCELLED' &&
         (billedSet.has(g.grnNumber) ||
-          ((!supplierId || g.po?.supplier?.id === supplierId) &&
+          ((!supplierId || supplierOfGrn(g)?.id === supplierId) &&
             // Nothing left to bill is nothing to offer — ticking it only ever
             // produced "already billed".
             (g.billing == null || Number(g.billing.pendingQty) > 0)))
@@ -1482,15 +1490,16 @@ export function PurchaseBillDialog({
    * allow, which is what keeps a filter from offering a choice that would
    * empty the list.
    */
-  const matchesPo = (g: GrnOption) => !filterPo || g.po?.id === filterPo
+  // A Book GRN receipt matches any of its POs.
+  const matchesPo = (g: GrnOption) => !filterPo || ordersOf(g).some((o) => o.id === filterPo)
   const matchesBill = (g: GrnOption) => !filterBill || (g.supplierInvoiceNo ?? '') === filterBill
   const matchesGrn = (g: GrnOption) => !filterGrn || g.id === filterGrn
 
   const poChoices = useMemo(() => {
     const seen = new Map<string, string>()
     for (const g of receiptChoices) {
-      if (!g.po || !matchesBill(g) || !matchesGrn(g)) continue
-      seen.set(g.po.id, g.po.poNumber)
+      if (!matchesBill(g) || !matchesGrn(g)) continue
+      for (const o of ordersOf(g)) seen.set(o.id, o.poNumber)
     }
     return [...seen]
       .map(([id, poNumber]) => ({ id, poNumber }))
@@ -1690,7 +1699,7 @@ export function PurchaseBillDialog({
       dropMany(visibleReceipts.map((g) => g.grnNumber))
       return
     }
-    const owners = new Set(visibleReceipts.map((g) => g.po?.supplier?.id).filter(Boolean))
+    const owners = new Set(visibleReceipts.map((g) => supplierOfGrn(g)?.id).filter(Boolean))
     if (owners.size > 1) {
       setError(
         `These ${visibleReceipts.length} deliveries are from ${owners.size} suppliers, and one bill is one supplier's. Pick the Supplier Name first, then Select all.`
@@ -1751,12 +1760,12 @@ export function PurchaseBillDialog({
     if (!id) setShowAllReceipts(true)
     // Whatever was chosen beside it may not belong to this order any more.
     setFilterBill((prev) =>
-      prev && receiptChoices.some((g) => g.po?.id === id && (g.supplierInvoiceNo ?? '') === prev)
+      prev && receiptChoices.some((g) => ordersOf(g).some((o) => o.id === id) && (g.supplierInvoiceNo ?? '') === prev)
         ? prev
         : ''
     )
     setFilterGrn((prev) =>
-      prev && receiptChoices.some((g) => g.id === prev && g.po?.id === id) ? prev : ''
+      prev && receiptChoices.some((g) => g.id === prev && ordersOf(g).some((o) => o.id === id)) ? prev : ''
     )
   }
 
@@ -2008,7 +2017,10 @@ export function PurchaseBillDialog({
               success: boolean
               data: {
                 grn: { grnNumber: string }
-                po: { id: string; poNumber: string; supplier: { id: string } }
+                /** Its one PO; empty for a Book GRN receipt against several (then `orders`). */
+                po: { id: string; poNumber: string; supplier: { id: string } } | null
+                orders?: Array<{ id: string; poNumber: string }>
+                supplier?: { id: string } | null
                 lines: Array<{
                   grnLineId: string
                   item: { id: string; name: string }
@@ -2050,7 +2062,9 @@ export function PurchaseBillDialog({
 
         const existing = [...lineSoFar, ...pulledAll].filter((l) => l.grnLineId)
 
-        if (existing.length && supplierSoFar && supplierSoFar !== d.po.supplier.id) {
+        // The receipt's own supplier: the same for one PO or several (Book GRN, 11 Dec 2026).
+        const receiptSupplier = d.supplier?.id ?? d.po?.supplier.id ?? ''
+        if (existing.length && supplierSoFar && supplierSoFar !== receiptSupplier) {
           problems.push(
             `${d.grn.grnNumber} is from a different supplier. One bill is one supplier's demand for money — start a separate bill for it.`
           )
@@ -2065,9 +2079,12 @@ export function PurchaseBillDialog({
           continue
         }
 
-        supplierSoFar = d.po.supplier.id
-        poNumbers.current.set(d.po.id, d.po.poNumber)
-        orders.push(d.po.id)
+        supplierSoFar = receiptSupplier
+        // Every PO the receipt is against: two orders on one bill leave its header PO empty below.
+        for (const o of ordersOf(d)) {
+          poNumbers.current.set(o.id, o.poNumber)
+          orders.push(o.id)
+        }
         pulledAll.push(...pulledLinesOf(d, fresh))
       }
 
@@ -2984,14 +3001,14 @@ export function PurchaseBillDialog({
                                         />
                                       </td>
                                       <td className="text-foreground px-2 py-1.5 font-mono">
-                                        {g.po?.poNumber ?? '—'}
+                                        {poNumbersOf(g) || '—'}
                                         {/* Only while the bill has no supplier
                                           — until then the list spans all of
                                           them and a receipt number says
                                           nothing about whose delivery it was. */}
-                                        {!supplierId && g.po?.supplier?.name && (
+                                        {!supplierId && supplierOfGrn(g)?.name && (
                                           <span className="text-muted-foreground block max-w-[10rem] truncate font-sans text-[10px]">
-                                            {g.po.supplier.name}
+                                            {supplierOfGrn(g)!.name}
                                           </span>
                                         )}
                                       </td>
