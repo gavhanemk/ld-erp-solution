@@ -5394,10 +5394,15 @@ model CuttingOrder {
   /// Pieces cut but rejected at the lay, by size ({ sizeId: pieces }): not in
   /// any bundle and not counted as cut for the order (docs/16 R12).
   rejectedBreakup Json?
+  /// Several colours of one order laid together on one table (docs/16 §23): every colour's cut of
+  /// that lay carries the lay's number, its first colour's cut number. Empty for a lay of one colour.
+  layGroup        String?
 
   bundles   ProductionBundle[]
   wipEvents WipEvent[]         @relation("CuttingEvents")
   layRolls  CuttingLayRoll[]
+
+  @@index([layGroup])
   @@map("cutting_orders")
 }
 
