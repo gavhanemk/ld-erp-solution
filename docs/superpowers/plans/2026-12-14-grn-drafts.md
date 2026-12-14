@@ -56,7 +56,7 @@
 
 **Files:**
 - Modify: `packages/database/prisma/schema.prisma`: add `GrnDraftKind`, `GrnDraft`, and back-relations on `Supplier` and `User`.
-- Create: `packages/database/prisma/migrations/20261214120000_grn_drafts/migration.sql`
+- Create: `packages/database/prisma/migrations/20261214120000_grn_drafts/migration.sql` (renamed `20261214140000_grn_drafts` on the rebase onto main: main's `20261214120000_job_work_floor` has the same timestamp)
 - Modify: `MIGRATION-NOTES.md`: a new top entry, with the rollback note ("drop table; no receipt depends on it").
 
 **Interfaces:**

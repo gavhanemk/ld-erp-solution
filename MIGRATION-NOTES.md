@@ -9,15 +9,19 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ## 14 Dec 2026 — Save draft for Receive goods and Book GRN
 
-**Migration:** `20261214120000_grn_drafts`
-**Branch:** `feat/grn-drafts`, stacked on `feat/book-grn`. Design: `docs/superpowers/specs/2026-12-12-grn-drafts-design.md`.
+**Migration:** `20261214140000_grn_drafts` (first written as `20261214120000_grn_drafts`; renamed on the rebase
+onto main because main's `20261214120000_job_work_floor` has the same timestamp — it now sorts after every
+Job Work migration already on live)
+**Branch:** `feat/grn-drafts`, on main after #169. Design: `docs/superpowers/specs/2026-12-12-grn-drafts-design.md`.
 
 **What it changes:** additive only; no existing row changes.
 - New enum `GrnDraftKind` (`RECEIVE`, `BOOK`).
 - New table `grn_drafts`: kind, supplier, PO ids, challan, the window's state as JSON, who saved it and when.
 - Nothing that reads receipts ever reads it.
 
-**On live:** not applied. It goes on live **before** this branch is merged (and after `20261212130000_grn_multi_po`), only after the owner writes APPROVED FOR LIVE, with a backup first.
+**On live:** not applied. It goes on live **before** this branch is merged, only after the owner writes
+APPROVED FOR LIVE, with a backup first. `migrate status` on live should show it as the only pending one.
+Merging first stops the Render API build (migration guard) until it is applied — as happened with #162.
 
 **Rollback:** drop the table and the type. No receipt depends on them; open drafts are lost.
 
