@@ -218,7 +218,6 @@ export default function BomPage() {
         { header: 'Style Name', value: (b) => b.style?.name ?? '' },
         { header: 'Brand', value: (b) => b.style?.brand?.name ?? '' },
         { header: 'Colours', value: (b) => coloursOf(b).join(', ') || 'All colours' },
-        { header: 'Version', value: (b) => `v${b.version}` },
         { header: 'Status', value: (b) => STATUS[b.status]?.label ?? b.status },
         { header: 'Base Size', value: (b) => b.baseSize?.label ?? '' },
         { header: 'Routing', value: (b) => (b.routing ? `${b.routing.code} — ${b.routing.name}` : '') },

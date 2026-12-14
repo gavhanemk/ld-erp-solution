@@ -109,22 +109,21 @@ function BomRegisterPrint() {
    * One table, grouped by style (14 Dec 2026, the owner: "one single table,
    * style-wise costing"): each BOM opens with a shaded row naming the style,
    * then its materials, then its costing — material total, labour, overhead,
-   * cost per piece, price and margin. Its Sr., Style No., Colour and Ver. run
+   * cost per piece, price and margin. Its Sr., Style No. and Colour run
    * down beside all of them, so every row of a style reads as that style's.
    */
   const columns: SheetColumn[] = [
     { key: 'sr', head: 'Sr.', width: '4%', align: 'center' },
-    { key: 'style', head: 'Style No.', width: '11%' },
-    { key: 'colour', head: 'Colour', width: '9%' },
-    { key: 'ver', head: 'Ver.', width: '6%', align: 'center' },
+    { key: 'style', head: 'Style No.', width: '12%' },
+    { key: 'colour', head: 'Colour', width: '11%' },
     { key: 'code', head: 'Item Code', width: '11%' },
-    { key: 'item', head: 'Item / Cost', width: '27%' },
+    { key: 'item', head: 'Item / Cost', width: '29%' },
     { key: 'unit', head: 'Unit', width: '5%', align: 'center' },
     { key: 'qty', head: 'Qty / Pc', width: '8%', align: 'right' },
-    { key: 'rate', head: 'Rate (₹)', width: '8%', align: 'right' },
+    { key: 'rate', head: 'Rate (₹)', width: '9%', align: 'right' },
     { key: 'amount', head: 'Amount / Pc (₹)', width: '11%', align: 'right' },
   ]
-  const LEFT = ['sr', 'style', 'colour', 'ver']
+  const LEFT = ['sr', 'style', 'colour']
   const blank = { code: '', unit: '', qty: '', rate: '' }
   const rows: DocRow[] = []
   for (const b of boms) {
@@ -150,7 +149,6 @@ function BomRegisterPrint() {
         sr: <strong>{b.sr}</strong>,
         style: <strong>{b.styleCode}</strong>,
         colour: <strong>{b.colours}</strong>,
-        ver: <strong>{b.version.replace(/^v/, '')}</strong>,
         code: (
           <>
             <strong>{b.styleName}</strong>

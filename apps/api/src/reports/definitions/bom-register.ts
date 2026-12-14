@@ -12,7 +12,7 @@ import { bomColoursOf } from '../../lib/bomColours'
  * style its costing per piece in a proper table — not the process detail").
  *
  * Two tabs:
- *   - Costing summary: one row per BOM — the style, colour and version, and
+ *   - Costing summary: one row per BOM — the style and colour, and
  *     its material, labour, overhead, cost per piece, price and margin;
  *   - Materials: each BOM's materials — item, unit, quantity per piece, rate
  *     and amount — with the BOM's costing beside them. No process, and no
@@ -119,7 +119,8 @@ function costingOf(b: BomRow, sr: number) {
   const margin = num(b.marginPercent) ?? (price && price > 0 ? ((price - cost) / price) * 100 : null)
   return {
     sr,
-    bom: `${b.style.code} · ${cols.length ? cols.join(', ') : 'All colours'} · v${b.version}`,
+    // Which BOM a row is: its id, never printed — the register groups a BOM's lines by it (no version shown, 14 Dec).
+    bom: b.id,
     styleCode: b.style.code,
     styleName: b.style.name,
     brand: b.style.brand?.name ?? '',
@@ -162,7 +163,7 @@ const costingSummary: ReportDefinition = {
   id: 'bom-register',
   module: 'production',
   title: 'BOM Register',
-  description: 'One row per BOM: the style no., colour and version, and its material, labour, overhead, cost per piece, selling price and margin.',
+  description: 'One row per BOM: the style no. and colour, and its material, labour, overhead, cost per piece, selling price and margin.',
   filters: FILTERS,
   columns: [
     { key: 'sr', label: 'Sr. No.', type: 'integer', width: 7, total: 'none' },
@@ -170,7 +171,6 @@ const costingSummary: ReportDefinition = {
     { key: 'styleName', label: 'Style Name', type: 'text', width: 30 },
     { key: 'brand', label: 'Brand', type: 'text', width: 16 },
     { key: 'colours', label: 'Colour', type: 'text', width: 18 },
-    { key: 'version', label: 'Version', type: 'text', width: 9 },
     STATUS_COLUMN,
     { key: 'baseSize', label: 'Base Size', type: 'text', width: 9 },
     { key: 'materials', label: 'Materials', type: 'integer', total: 'none' },
@@ -191,7 +191,6 @@ const costingSummary: ReportDefinition = {
       { key: 'styleCode', label: 'Style No.' },
       { key: 'styleName', wrap: true, wide: true },
       { key: 'colours', label: 'Colour', wrap: true },
-      { key: 'version', label: 'Ver.' },
       { key: 'status' },
       { key: 'materialPc', label: 'Material' },
       { key: 'labourPc', label: 'Labour' },
@@ -213,7 +212,7 @@ const costingSummary: ReportDefinition = {
     const obsolete = boms.filter((b) => b.status === 'OBSOLETE')
     const unpriced = approved.filter((b) => b.sellingPrice == null)
     const costOf = (b: BomRow) => num(b.costPerPiece) ?? (num(b.totalCost) ?? 0) + (num(b.labourCost) ?? 0) + (num(b.overheadCost) ?? 0)
-    const label = (b: BomRow) => `${b.style.code} ${bomColoursOf(b).join(', ') || 'all colours'} v${b.version}`
+    const label = (b: BomRow) => `${b.style.code} ${bomColoursOf(b).join(', ') || 'all colours'}`
     const dearest = [...approved].sort((x, y) => costOf(y) - costOf(x))
     // A style in production with a colour no approved BOM covers: its MOs cannot be released.
     const styles = new Map<string, { colours: string[]; stage: string | null; covered: Set<string>; all: boolean }>()
@@ -297,11 +296,9 @@ const materialLines: ReportDefinition = {
   description: 'Each BOM’s materials — item, unit, quantity per piece, rate and amount — with the BOM’s cost per piece beside them.',
   filters: FILTERS,
   columns: [
-    { key: 'bom', label: 'BOM', type: 'text', width: 30 },
     { key: 'styleCode', label: 'Style No.', type: 'text', width: 14 },
     { key: 'styleName', label: 'Style Name', type: 'text', width: 30 },
     { key: 'colours', label: 'Colour', type: 'text', width: 18 },
-    { key: 'version', label: 'Version', type: 'text', width: 9 },
     STATUS_COLUMN,
     { key: 'line', label: 'Line', type: 'integer', width: 6, total: 'none' },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 14 },
@@ -325,7 +322,7 @@ const materialLines: ReportDefinition = {
     print: [
       { key: 'styleCode', label: 'Style No.' },
       { key: 'colours', label: 'Colour', wrap: true },
-      { key: 'version', label: 'Ver.' },
+      { key: 'status' },
       { key: 'line', label: 'Sr.' },
       { key: 'itemCode' },
       { key: 'item', wrap: true, wide: true },
