@@ -145,6 +145,20 @@ Design: `docs/15-job-work-out.md` §15.
 
 ---
 
+## 14 Dec 2026 — Sticker tracking, Phase 9: a lay of several colours
+
+**Migration**, on branch `feat/sticker-tracking-phase-9` (stacked on Phases 3–8). Local only; not on live. It goes on live after Phase 8's two, and only after "APPROVED FOR LIVE".
+
+- `20261213101000_multi_colour_lay`: `cutting_orders.layGroup` (text, nullable) and its index. Every colour's cut of a lay where several colours of one order were laid together carries the lay's number (its first colour's cut number).
+
+Design: `docs/16-sticker-tracking.md` §23.
+
+**What it changes.** Additive: one nullable column, no existing row changed. A cut with a `layGroup` is undone only with the whole lay (`IN_LAY_GROUP` from `undoLay` and the cutting cancel).
+
+**What you have to do:** on your own database, `pnpm db:migrate`. On live, only with "APPROVED FOR LIVE", in the §13.5 order.
+
+---
+
 ## 13 Dec 2026 — Sticker tracking, Phase 8: paper cards and office entry
 
 **Migrations**, on branch `feat/sticker-tracking-phase-8` (stacked on Phases 3–7). Local only; not on live. They go on live after Phase 6's one, and only after "APPROVED FOR LIVE".

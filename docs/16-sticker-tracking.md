@@ -1635,6 +1635,7 @@ For the owner, who ships them one at a time, in order. Each branch is stacked on
 | 6 — reports | `feat/sticker-tracking-phase-6` | `20261214150700_process_normal_turnaround` | Optional: Masters → Processes → Normal turnaround (days) for each in-house process. Where blank, the days-held setting (Settings → Preferences, 7 days) decides. Job work orders need their due dates for work at a unit to be judged. |
 | 7 — saves kept on the phone | `feat/sticker-tracking-phase-7` | none | Nothing. Contractors' phones need an ordinary browser window (not private browsing) for saves to be kept with no signal. |
 | 8 — paper cards and office entry | `feat/sticker-tracking-phase-8` | `20261214150800_paper_card_enums`; `20261214150900_paper_cards`; `20261214151000_card_contractor_time_zone` | Settings → Company: set the time zone; the floor's days are counted in it, and cards cannot be entered until it is set. Settings → Preferences → Paper cards: check the five settings (§22.6); the defaults are the owner's. For the photo of a card, file storage must be set up, as for other attachments. Print the work cards from a transfer's window and the lay sheets from a cutting issue. |
+| 9 — a lay of several colours | `feat/sticker-tracking-phase-9` | `20261213101000_multi_colour_lay` | Nothing. The cutting sheet's "With other colours" is there for any colour issued to a cutter. |
 
 **Checks, 14 Dec 2026** (one full run on `feat/sticker-tracking-phase-8`, `main` still at `16869a0d`): everything passes on the demo except one line of the Job Work Out check, a stock value that drifts on the shared demo (₹67.63 against ₹68.68; not sticker code). On a copy of live every check that can run there passes, the paper-card check included (63). The floor checks of Phases 3–5 give their test item a GST rate when the database's finished goods have none, so they run there too. The production-floor, packet FIFO, carton and garment-tag checks run on the demo only, by design. The Job Work Out check needs its API, which runs on the demo. Type checks for the API, the web and the database package are clean. Each branch's checks are run again after it is rebased, before it goes up.
 
@@ -1795,4 +1796,50 @@ Additive only: two new tables and three nullable columns; no existing row change
 | `tools/check-paper-cards.ts` (new), in one transaction rolled back: P1–P23 as §22.2; with the owner's answers (14 Dec 2026), the time zone from Settings → Company, the contractor given to when sent, a row taking several entries (P2), and a recut taken back | demo 80 / 0, copy of live 80 / 0 |
 | `e2e/browser/paper-cards.mjs` (new), data from `tools/e2e-paper-cards-setup.ts` (ZZTEST, demo only): the work card and its duplicate from a transfer's window, which says who the bundles were given to; Enter from card (old version refused, what is missing said, a row from paper shown under it and confirmed in the ledger, the rest of the row entered later (P2), totals by size with the split, taken back); the lay sheet; the three reports; the settings, and the time zone in Settings → Company; the screen on a phone | 26 / 0 |
 | `e2e/browser/process-fields.mjs`: Send on also asks who the bundles are given to at the next stage | 34 / 0 |
+| Type checks, API and web | clean |
+
+---
+
+## 23. Phase 9 as built: a lay of several colours (14 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-9`, stacked on Phase 8. The owner asked to keep the option of several colours laid together on one marker, as many factories do for small colour quantities. His answers (14 Dec 2026): only **one order's colours** share a lay; **each colour keeps its own ratio**; built as Phase 9 on the sticker stack. Local only: not pushed, no pull request, nothing on live.
+
+### 23.1 How it works
+
+- **Each colour stays its own.** Every colour on the lay is received against its own issue to the cutter, through the same save as a lay of one colour (`saveLay`). So each colour has its own:
+  - cut number (its issue's);
+  - job card, bundles and stickers;
+  - roll moves, end-bits and links;
+  - fabric used, wasted and left over.
+
+  Bundles are tied colour by colour and size by size. They never mix.
+- **The lay as a whole** is shown under one number: its first colour's cut number (`cutting_orders.layGroup` on every colour's cut). The cutting sheet says "laid with other colours, lay …" on each colour's cut.
+- **Each colour's own ratio**: how many of each size one ply of that colour gives. It has its own marker length too, when it differs; otherwise it takes the lay's.
+- **One save** for the whole lay, in one transaction: every colour is saved, or none. The same lay sent twice is saved once.
+- **Refused**:
+  - one colour alone (that is an ordinary lay);
+  - a colour on the lay twice;
+  - two styles;
+  - a roll on two colours;
+  - a roll of another colour's fabric (when the issue names its fabric);
+  - and everything a lay of one colour refuses, colour by colour, with the colour named.
+- **Undo**: a colour of such a lay is undone only with the whole lay. Every colour's bundles are cancelled and every roll gets back what it held, while nothing of it has moved on. The cutting sheet's Cancel on such a cut undoes the whole lay.
+- **On screen**: the cutting sheet's **With other colours** (beside With rolls) opens **Lay of several colours**:
+  - at the top, the lay's date, cutter (the issue's own picked to start with), marker length and pieces to a bundle;
+  - the order's other colours with the cutter, ticked to join;
+  - for each colour, its ratio, its own marker length if it differs, and its rolls scanned with plies, end-bit, damage and short;
+  - the server's figures colour by colour, and what stops the save;
+  - after the save, every colour's stickers open in one print.
+- **The lay sheet** (`/print/lay-sheet/<first issue>?with=<others>`, from the window's "Lay sheet, all colours") prints every colour in its own box: its fabric, its rolls with blank plies, end-bit and damage, "a ply gives" and the pieces cut by size, and a line for its own marker.
+
+### 23.2 Migration (local only)
+
+- `20261213101000_multi_colour_lay`: `cutting_orders.layGroup` (nullable) and its index. Additive; no existing row changes. Applied with `migrate deploy` to the demo, the clean copy and both copies of live, never to live.
+
+### 23.3 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-lay-groups.ts` (new), in one transaction rolled back: an order of one style in two colours, each issued to one cutter from its own fabric. The colours offered; the lay sheet of both; the preview, each colour by its own ratio and marker; the refusals (one colour, a colour twice, a roll on two colours, a roll of the other colour's cloth, and a refused save writes nothing); the save (both cuts under the lay's number, pieces, bundles on each colour's own line, end-bits, links); the same lay sent twice; one colour not undone alone; the whole lay undone, every roll back | demo 22 / 0, copy of live 22 / 0 |
+| `e2e/browser/lay-groups.mjs` (new), data from `tools/e2e-lay-group-setup.ts` (ZZTEST, demo only): With other colours, a second colour ticked, the lay sheet of both, each colour's ratio and roll, a roll under the wrong colour refused, the figures, the save with both colours' stickers, the cut saying it was laid with others | 12 / 0 |
 | Type checks, API and web | clean |
