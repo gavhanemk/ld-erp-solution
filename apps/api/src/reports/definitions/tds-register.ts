@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import type { Exception, Panel, ReportDefinition } from '../types'
-import { byMonth, dateRangeFilters, dayRange, periodLabel, round2, searchFilter, supplierFilter, topWithRest } from './shared'
+import { byMonth, dateRangeFilters, dayRange, istDayEnd, istDaysBetween, periodLabel, round2, searchFilter, supplierFilter, topWithRest } from './shared'
 
 /**
  * Every rupee of TDS kept back from a supplier, by section, supplier and
@@ -326,35 +326,76 @@ export const tdsPendingRegister: ReportDefinition = {
   module: 'purchase',
   title: 'TDS Pending',
   description: 'TDS still to deduct from suppliers — a catch-up a bill could not carry — until their next bill or payment takes it.',
-  filters: [],
+  filters: [
+    supplierFilter,
+    { key: 'asOn', label: 'As on', type: 'date', help: 'What was still to deduct at the end of this day; blank for today' },
+  ],
   columns: [
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'pan', label: 'PAN', type: 'text', width: 13 },
+    // The section the next bill or payment takes it under: the latest it was carried in (tdsPending.service).
     { key: 'section', label: 'Section', type: 'text', width: 9 },
-    { key: 'carried', label: 'Carried (₹)', type: 'money' },
-    { key: 'taken', label: 'Taken Since (₹)', type: 'money' },
-    { key: 'pending', label: 'Pending (₹)', type: 'money' },
+    { key: 'carried', label: 'Carried (₹)', type: 'money', total: 'sum' },
+    { key: 'taken', label: 'Taken Since (₹)', type: 'money', total: 'sum' },
+    { key: 'pending', label: 'Pending (₹)', type: 'money', total: 'sum' },
     { key: 'since', label: 'Pending Since', type: 'date', width: 13 },
+    { key: 'days', label: 'Days Pending', type: 'integer', width: 12 },
     { key: 'arose', label: 'Arose On', type: 'text', width: 30 },
   ],
-  async run({ tx, rowCap }) {
-    const rows = await tx.pendingTds.findMany({
-      orderBy: { createdAt: 'asc' },
+  /*
+   * Oldest carried, first taken (audit 14 Dec 2026). Pending Since and Arose On
+   * are the carries still open: the tab used to give the first carry ever and
+   * every bill that ever carried, though those were long deducted, and the
+   * first section rather than the one the next deduction is made under.
+   */
+  async run({ tx, params, rowCap }) {
+    const asOn = params.asOn ? istDayEnd(params.asOn) : undefined
+    const entries = await tx.pendingTds.findMany({
+      where: {
+        ...(params.supplierId ? { supplierId: params.supplierId } : {}),
+        ...(asOn ? { createdAt: { lte: asOn } } : {}),
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: { supplierId: true, amount: true, createdAt: true, supplier: { select: { name: true, pan: true } }, tdsSection: { select: { section: true } }, bill: { select: { billNumber: true } } },
     })
-    const by = new Map<string, { supplier: string; pan: string; section: string; carried: number; taken: number; since: Date | null; arose: string[] }>()
-    for (const r of rows) {
-      const x = by.get(r.supplierId) ?? { supplier: r.supplier.name, pan: r.supplier.pan ?? '', section: r.tdsSection?.section ?? '', carried: 0, taken: 0, since: null, arose: [] }
-      const amt = Number(r.amount)
+    type Open = { amount: number; at: Date; bill: string | null }
+    const by = new Map<string, { supplier: string; pan: string; section: string; carried: number; taken: number; open: Open[] }>()
+    for (const e of entries) {
+      const x = by.get(e.supplierId) ?? { supplier: e.supplier.name, pan: e.supplier.pan ?? '', section: '', carried: 0, taken: 0, open: [] }
+      const amt = Number(e.amount)
       if (amt > 0) {
         x.carried += amt
-        x.since = x.since ?? r.createdAt
-        if (r.bill) x.arose.push(r.bill.billNumber)
-      } else x.taken += -amt
-      by.set(r.supplierId, x)
+        x.open.push({ amount: amt, at: e.createdAt, bill: e.bill?.billNumber ?? null })
+        x.section = e.tdsSection?.section ?? x.section
+      } else {
+        // A deduction takes the oldest carry first.
+        let left = -amt
+        x.taken += left
+        while (left > 0.005 && x.open.length) {
+          const used = Math.min(x.open[0].amount, left)
+          x.open[0].amount -= used
+          left -= used
+          if (x.open[0].amount <= 0.005) x.open.shift()
+        }
+      }
+      by.set(e.supplierId, x)
     }
     const out = [...by.values()]
-      .map((x) => ({ ...x, carried: Math.round(x.carried * 100) / 100, taken: Math.round(x.taken * 100) / 100, pending: Math.round((x.carried - x.taken) * 100) / 100, arose: x.arose.join(', ') }))
+      .map((x) => {
+        const since = x.open[0]?.at ?? null
+        return {
+          supplier: x.supplier,
+          pan: x.pan,
+          section: x.section,
+          carried: round2(x.carried),
+          taken: round2(x.taken),
+          pending: round2(x.carried - x.taken),
+          since,
+          // In India's days (the live API runs on UTC), to the day asked for.
+          days: since ? Math.max(0, istDaysBetween(since, asOn ?? new Date())) : null,
+          arose: [...new Set(x.open.map((o) => o.bill).filter((b): b is string => Boolean(b)))].join(', '),
+        }
+      })
       .filter((x) => x.pending > 0.005)
       .sort((a, b) => b.pending - a.pending)
     return { rows: out.slice(0, rowCap), ...(out.length > rowCap ? { totalRows: out.length } : {}) }

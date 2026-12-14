@@ -442,6 +442,29 @@ async function main() {
     check(`GRN QC dashboard: reject rate = rejected value ÷ received value (${(want * 100).toFixed(1)}%) across ${[...units].join(' + ')}`, units.size > 1 && !!kpi && near(kpi.value, want, 0.0005), { units: [...units], kpi, want })
   }
 
+  // TDS Pending: oldest carry taken first; what is left, since when, from which bills, under the section it will be taken in.
+  {
+    const before = await prisma.pendingTds.count({ where: { supplierId } })
+    const [secA, secB] = await prisma.tdsSection.findMany({ take: 2, orderBy: { section: 'asc' }, select: { id: true, section: true } })
+    const made = [
+      await prisma.pendingTds.create({ data: { supplierId, tdsSectionId: secA?.id ?? null, amount: 100, billId: bill1.id, note: 'ZZTEST carried', createdAt: new Date('2026-11-01T11:00:00+05:30') } }),
+      await prisma.pendingTds.create({ data: { supplierId, tdsSectionId: secA?.id ?? null, amount: -100, note: 'ZZTEST taken', createdAt: new Date('2026-11-20T11:00:00+05:30') } }),
+      await prisma.pendingTds.create({ data: { supplierId, tdsSectionId: secB?.id ?? null, amount: 50, billId: bill2.id, note: 'ZZTEST carried', createdAt: new Date('2026-12-05T11:00:00+05:30') } }),
+    ]
+    const tp = async (extra: Record<string, string>) => {
+      const r = await call('GET', `/reports/tds-register/run?${new URLSearchParams({ section: 'pending', supplierId, ...extra })}`)
+      return { status: r.status, rows: (r.body?.data?.rows ?? []) as Array<Record<string, unknown>>, sums: r.body?.data?.register?.totals?.grand?.sums ?? {}, msg: r.body?.message }
+    }
+    const now = await tp({})
+    const row = now.rows[0]
+    const sinceOf = (r?: Record<string, unknown>) => (r?.since ? new Date(String(r.since)).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) : '')
+    check('TDS Pending: ₹100 carried and taken, ₹50 carried since — ₹50 pending since 5 Dec, from that bill only, under its section; totalled', before === 0 && now.status === 200 && now.rows.length === 1 && near(row.pending, 50) && sinceOf(row) === '2026-12-05' && row.arose === bill2.billNumber && row.section === (secB?.section ?? '') && near(now.sums.pending, 50), { before, status: now.status, msg: now.msg, row: row && { pending: row.pending, since: row.since, arose: row.arose, section: row.section }, sums: now.sums })
+    const nov10 = await tp({ asOn: '2026-11-10' })
+    const nov25 = await tp({ asOn: '2026-11-25' })
+    check('TDS Pending: as on 10 Nov, ₹100 pending since 1 Nov from the first bill; as on 25 Nov, nothing', nov10.status === 200 && nov10.rows.length === 1 && near(nov10.rows[0].pending, 100) && sinceOf(nov10.rows[0]) === '2026-11-01' && nov10.rows[0].arose === bill1.billNumber && nov25.rows.length === 0, { nov10: nov10.rows.map((r) => ({ pending: r.pending, since: r.since, arose: r.arose })), nov25: nov25.rows.length, msg: nov10.msg })
+    await prisma.pendingTds.deleteMany({ where: { id: { in: made.map((m) => m.id) } } })
+  }
+
   // Goods or expense by what was bought (lib/billKind), never by whether a receipt was picked — as the Bills and Expenses screens split them.
   {
     const nosU = units.find((u) => /^(nos|no|pcs)$/i.test(u.symbol))!.id
