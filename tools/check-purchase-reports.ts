@@ -288,6 +288,14 @@ async function main() {
     const got = Number(mineNotes.body?.data?.register?.totals?.grand?.sums?.net)
     const gross = mineNotes.body?.data?.register?.totals?.grand?.sums?.total
     check('Notes report: a ₹525 claim and a ₹210 supplier debit note net to ₹315 off; Note Total is not added across directions', okay(claim) && okay(theirs) && near(got, 315) && gross === undefined, { claim: claim.status, theirs: theirs.status, msg: JSON.stringify(claim.body?.errors ?? claim.body?.fieldErrors ?? claim.body).slice(0, 300), got, gross, rows: mineNotes.body?.data?.rows?.length })
+    // The Item filter: a claim on two items counts only the picked item's part (₹224 of ₹749).
+    const b1Lines = await prisma.purchaseInvoiceLine.findMany({ where: { billId: bill1.id }, select: { id: true, itemId: true } })
+    const lineFor = (itemId: string) => b1Lines.find((l) => l.itemId === itemId)!.id
+    const twoItems = await call('POST', '/purchase/notes', { supplierId, billId: bill1.id, noteDate: today, docType: 'OUR_DEBIT_NOTE', issuedBy: 'OUR_COMPANY', reason: 'DAMAGED_MATERIAL', lines: [{ itemId: I1, billLineId: lineFor(I1), qty: 5, unitPrice: 100, gstRate: 5 }, { itemId: I2, billLineId: lineFor(I2), qty: 10, unitPrice: 20, gstRate: 12 }] })
+    const byItem = await notesRun(`itemId=${I2}&q=${encodeURIComponent(bill1.billNumber)}`)
+    const itemRow = (byItem.body?.data?.rows ?? []).find((r: Record<string, unknown>) => r.billNumber === bill1.billNumber)
+    check('Notes report: with an item picked, a ₹749 claim on two items counts that item\'s ₹224 (Item Value, Net); Note Total stays ₹749', okay(twoItems) && !!itemRow && near(itemRow.itemValue, 224) && near(itemRow.net, 224) && near(itemRow.total, 749) && near(byItem.body?.data?.register?.totals?.grand?.sums?.net, 224), { status: twoItems.status, row: itemRow && { itemValue: itemRow.itemValue, net: itemRow.net, total: itemRow.total } })
+    if (okay(twoItems)) await call('DELETE', `/purchase/notes/${twoItems.body.data.id}`)
     for (const n of [claim, theirs]) if (okay(n)) await call('DELETE', `/purchase/notes/${n.body.data.id}`)
   }
 

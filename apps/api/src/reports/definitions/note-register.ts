@@ -103,6 +103,8 @@ export const noteRegister: ReportDefinition = {
     { key: 'tax', label: 'Tax', type: 'money', total: 'none' },
     { key: 'total', label: 'Note Total', type: 'money', total: 'none' },
     // What the notes do to what we owe, added the right way: reductions plus, increases minus.
+    // With an item picked: that item's own lines on the note (Note Total is the whole note's).
+    { key: 'itemValue', label: 'Item Value', type: 'money', total: 'none' },
     { key: 'net', label: 'Net Reduction', type: 'money', total: 'sum' },
     statusColumn,
     { key: 'waiting', label: 'Days Waiting', type: 'integer', width: 12 },
@@ -138,7 +140,14 @@ export const noteRegister: ReportDefinition = {
 
   async run({ tx, params, rowCap }) {
     // A parent picked in the Item filter brings every one of its variants.
-    const where = noteWhere(params, params.type, await itemAndVariants(tx, params.itemId))
+    const items = await itemAndVariants(tx, params.itemId)
+    const where = noteWhere(params, params.type, items)
+    type Lines = { lines: Array<{ itemId: string; amount: unknown }> }
+    /** The picked item's own lines on a note (its variants too). */
+    const itemValueOf = (n: Lines) => round2(n.lines.filter((l) => items?.includes(l.itemId)).reduce((s, l) => s + Number(l.amount), 0))
+    /** What a note does to what we owe — with an item picked, that item's part of it. */
+    const netOf = (n: Parameters<typeof signedEffect>[0] & Lines) =>
+      items ? round2((n.effect === 'REDUCES_PAYABLE' ? 1 : -1) * itemValueOf(n)) : signedEffect(n)
 
     const totalRows = await tx.purchaseNote.count({ where })
     const notes = await tx.purchaseNote.findMany({
@@ -163,11 +172,12 @@ export const noteRegister: ReportDefinition = {
       taxable: round2(Number(n.taxableAmount)),
       tax: taxOf(n),
       total: round2(Number(n.totalAmount)),
-      net: signedEffect(n),
+      itemValue: items ? itemValueOf(n) : null,
+      net: netOf(n),
       status: n.status,
       // Blank once nothing is waiting (posted or cancelled), as the caveat says.
       waiting: waitingDays(n),
-      godown: n.warehouse?.name ?? '',
+      godown: n.warehouse?.name ?? [...new Set(n.purchaseReturn?.lines.map((l) => l.warehouse.name) ?? [])].join(', '),
       raisedBy: n.createdBy?.name ?? '',
     }))
 
@@ -180,19 +190,19 @@ export const noteRegister: ReportDefinition = {
     const increasesNotes = notes.filter((n) => n.effect === 'INCREASES_PAYABLE')
 
     const posted = notes.filter((n) => n.status === 'POSTED')
-    const postedAmount = round2(posted.reduce((s, n) => s + signedEffect(n), 0))
+    const postedAmount = round2(posted.reduce((s, n) => s + netOf(n), 0))
 
     const waitingNotes = notes.filter((n) => waitingDays(n) !== null)
-    const waitingAmount = round2(waitingNotes.reduce((s, n) => s + signedEffect(n), 0))
+    const waitingAmount = round2(waitingNotes.reduce((s, n) => s + netOf(n), 0))
 
     const drafts = notes.filter((n) => n.status === 'DRAFT')
-    const draftAmount = round2(drafts.reduce((s, n) => s + signedEffect(n), 0))
+    const draftAmount = round2(drafts.reduce((s, n) => s + netOf(n), 0))
 
     const agreedNotTaken = notes.filter((n) => n.status === 'APPROVED')
-    const agreedAmount = round2(agreedNotTaken.reduce((s, n) => s + signedEffect(n), 0))
+    const agreedAmount = round2(agreedNotTaken.reduce((s, n) => s + netOf(n), 0))
 
     const unlinked = notes.filter((n) => !n.bill)
-    const unlinkedAmount = round2(unlinked.reduce((s, n) => s + signedEffect(n), 0))
+    const unlinkedAmount = round2(unlinked.reduce((s, n) => s + netOf(n), 0))
 
     const oldestWaiting = waitingNotes.reduce((m, n) => Math.max(m, waitingDays(n) ?? 0), 0)
 
@@ -201,7 +211,7 @@ export const noteRegister: ReportDefinition = {
     const byReason = new Map<PurchaseNoteReason, number>()
     const byStatus = new Map<PurchaseNoteStatus, number>()
     for (const n of notes) {
-      const v = signedEffect(n)
+      const v = netOf(n)
       bySupplier.set(n.supplier.name, (bySupplier.get(n.supplier.name) ?? 0) + v)
       byReason.set(n.reason, (byReason.get(n.reason) ?? 0) + v)
       byStatus.set(n.status, (byStatus.get(n.status) ?? 0) + v)
@@ -480,6 +490,7 @@ export const noteRegister: ReportDefinition = {
         ).filter((p) => p.points.length > 0),
         insights,
         caveats: [
+          'With an item picked, Item Value and Net Reduction count that item’s lines on each note; Taxable, Tax and Note Total stay the whole note’s.',
           'Cancelled and refused notes are left out — they claim nothing. Ask for that status explicitly to see them.',
           'Only a posted note has changed what a supplier is owed. Everything else on this sheet is an intention.',
           `"Days waiting" is blank for anything posted, cancelled or refused — those are not waiting on anybody.`,

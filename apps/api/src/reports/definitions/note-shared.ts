@@ -236,7 +236,9 @@ export function noteWhere(
     ...(treatments ? { gstTreatment: { in: treatments } } : {}),
     ...(params.reason ? { reason: params.reason as PurchaseNoteReason } : {}),
     ...(params.supplierId ? { supplierId: params.supplierId } : {}),
-    ...(params.warehouseId ? { warehouseId: params.warehouseId } : {}),
+    ...(params.warehouseId
+      ? { AND: [{ OR: [{ warehouseId: params.warehouseId }, { purchaseReturn: { lines: { some: { warehouseId: params.warehouseId } } } }] }] }
+      : {}),
     ...(range ? { noteDate: range } : {}),
     ...(min !== undefined ? { totalAmount: { gte: min } } : {}),
     ...(items ? { lines: { some: { itemId: { in: items } } } } : {}),
@@ -289,6 +291,10 @@ export const noteSelect = {
     },
   },
   warehouse: { select: { name: true } },
+  // A return challan's note: its godown is on the challan's lines.
+  purchaseReturn: { select: { returnNumber: true, lines: { select: { warehouse: { select: { name: true } } } } } },
+  // Each line's item and value, for the Item filter's own figure.
+  lines: { select: { itemId: true, amount: true } },
   createdBy: { select: { name: true } },
   approvedBy: { select: { name: true } },
   _count: { select: { lines: true } },
