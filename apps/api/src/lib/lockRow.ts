@@ -23,6 +23,8 @@ const TABLES = {
   floorReturn: 'floor_returns',
   jobWorkOrder: 'job_work_orders',
   jobWorkInspection: 'job_work_inspections',
+  purchaseOrder: 'purchase_orders',
+  supplier: 'suppliers',
 } as const
 
 /**
@@ -34,4 +36,15 @@ const TABLES = {
  */
 export async function lockRow(tx: Prisma.TransactionClient, table: keyof typeof TABLES, id: string) {
   await tx.$queryRawUnsafe(`SELECT id FROM ld_erp."${TABLES[table]}" WHERE id = $1 FOR UPDATE`, id)
+}
+
+/**
+ * The same hold, for a row other documents point at by foreign key — a
+ * supplier, a purchase order (Book GRN and bills, 12 Dec 2026). Saves that
+ * lock it still wait for each other, but a document being written that only
+ * references it (its FOR KEY SHARE check) does not wait: with FOR UPDATE a
+ * bill holding a PO and a receipt holding the supplier deadlocked.
+ */
+export async function lockRowNoKey(tx: Prisma.TransactionClient, table: 'supplier' | 'purchaseOrder', id: string) {
+  await tx.$queryRawUnsafe(`SELECT id FROM ld_erp."${TABLES[table]}" WHERE id = $1 FOR NO KEY UPDATE`, id)
 }

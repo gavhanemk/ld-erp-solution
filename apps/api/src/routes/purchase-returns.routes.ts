@@ -1,3 +1,4 @@
+import { GRN_ORDERS_SELECT, ordersOfReceipt } from '../lib/grnOrders'
 import { istDayEnd, istDayStart } from '../reports/definitions/shared'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits } from '../services/unitQuantity.service'
 import { Router } from 'express'
@@ -107,6 +108,8 @@ const returnInclude = {
           // challan and the order, so the printed challan can quote them back.
           grnLine: {
             select: {
+              // The PO this receipt line came on (a Book GRN receipt has several, 11 Dec 2026).
+              poLine: { select: { po: { select: { poNumber: true } } } },
               grn: {
                 select: {
                   id: true,
@@ -274,6 +277,8 @@ router.get('/returnable/:billId', requirePermission(MODULE, 'view'), async (req,
       gateEntryDate: true,
       vehicleNo: true,
       po: { select: { poNumber: true, poDate: true } },
+      // Every PO a receipt is against: a Book GRN receipt has several (11 Dec 2026).
+      ...GRN_ORDERS_SELECT,
       qcRecords: {
         orderBy: { inspectionDate: 'desc' },
         select: { id: true, result: true, inspectionDate: true, checklistData: true },
@@ -283,7 +288,7 @@ router.get('/returnable/:billId', requirePermission(MODULE, 'view'), async (req,
   const references = {
     orders: [
       ...new Map(
-        [bill.po, ...receipts.map((g) => g.po)]
+        [bill.po, ...receipts.flatMap((g) => ordersOfReceipt(g))]
           .filter((p): p is { poNumber: string; poDate: Date } => Boolean(p))
           .map((p) => [p.poNumber, p])
       ).values(),
@@ -341,6 +346,8 @@ router.get('/returnable/:billId', requirePermission(MODULE, 'view'), async (req,
         const qc = grnLineId ? qcRejected.get(grnLineId) : undefined
         return {
           ...l,
+          // The receipt line it came in on, so the preview can name that line's PO (a Book GRN receipt holds several).
+          grnLineId: grnLineId ?? null,
           onHand: l.warehouseId
             ? (await balanceOf(tx, { itemId: l.itemId, warehouseId: l.warehouseId })).qty
             : null,

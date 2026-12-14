@@ -11,6 +11,7 @@ import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { qcSummaryOf } from './grnQc.service'
 import { rollChangesInWords, rollsForPrint } from './purchaseRolls.service'
+import { receiptOnOrder } from '../lib/grnOrders'
 
 type Db = Prisma.TransactionClient | PrismaClient
 const round3 = (n: number) => Math.round(n * 1000) / 1000
@@ -76,8 +77,9 @@ export async function purchaseOrderHistory(db: Db, poId: string) {
   })
   if (!po || po.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
 
-  const receipts = await db.gRN.findMany({
-    where: { poId },
+  // Its own receipts and any Book GRN receipt with a line on it (owner, 11 Dec 2026).
+  const fetched = await db.gRN.findMany({
+    where: receiptOnOrder(poId),
     orderBy: [{ grnDate: 'asc' }, { createdAt: 'asc' }],
     select: {
       id: true,
@@ -89,6 +91,8 @@ export async function purchaseOrderHistory(db: Db, poId: string) {
       gateEntryNo: true,
       vehicleNo: true,
       lotNo: true,
+      // This PO's own receipt lot on a receipt against several (Book GRN, 11 Dec 2026).
+      poLots: { where: { poId }, select: { lotNo: true } },
       notes: true,
       createdAt: true,
       createdBy: WHO,
@@ -112,6 +116,9 @@ export async function purchaseOrderHistory(db: Db, poId: string) {
       },
     },
   })
+  // A receipt against several POs shows only this PO's lines here.
+  const ownLines = new Set(po.lines.map((l) => l.id))
+  const receipts = fetched.map((r) => ({ ...r, lines: r.lines.filter((l) => !l.poLineId || ownLines.has(l.poLineId)) }))
 
   // ── Order lines ──────────────────────────────────────────────────────────
   const live = receipts.filter((r) => r.status !== 'CANCELLED')
@@ -164,7 +171,7 @@ export async function purchaseOrderHistory(db: Db, poId: string) {
       challanDate: r.challanDate?.toISOString() ?? null,
       gateEntryNo: r.gateEntryNo,
       vehicleNo: r.vehicleNo,
-      lotNo: r.lotNo,
+      lotNo: r.lotNo ?? r.poLots[0]?.lotNo ?? null,
       notes: r.notes,
       createdAt: r.createdAt.toISOString(),
       createdBy: whoOf(r.createdBy),
@@ -242,6 +249,8 @@ async function activityOf(
         // Roll details changed on its receipts (10 Dec 2026).
         { entityType: 'GRNRoll', entityId: { in: receipts.map((r) => r.id) } },
         { entityType: 'GRN', action: 'DELETE', before: { path: ['poId'], equals: po.id } },
+        // A deleted Book GRN receipt: its POs are on the record (orderIds).
+        { entityType: 'GRN', action: 'DELETE', before: { path: ['orderIds'], array_contains: [po.id] } },
         { entityType: 'PurchaseInvoice', entityId: { in: billIds } },
       ],
     },

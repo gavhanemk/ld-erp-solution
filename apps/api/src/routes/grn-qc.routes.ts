@@ -14,6 +14,7 @@ import { cancelQcSchema, createQcSchema } from '../schemas/grn-qc.schemas'
 import { REASON_RULES } from '../services/purchaseNote.service'
 import { returnReasonOptions } from '../lib/returnReasons'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
+import { GRN_ORDER_SELECT, GRN_ORDERS_SELECT, ordersOfReceipt, poNumbersText } from '../lib/grnOrders'
 
 /** An item named in a message: "Cotton Twill (Design No: 1164 · Colour: Navy)". */
 const itemInWords = (i: { name: string; designNo?: string | null; color?: string | null; styleId?: string | null }) => {
@@ -159,10 +160,13 @@ const grnSelect = {
       supplier: { select: { id: true, code: true, name: true } },
     },
   },
+  // The receipt's own supplier, and below each line's PO: a Book GRN receipt has several (11 Dec 2026).
+  supplier: { select: { id: true, code: true, name: true } },
   lines: {
     orderBy: { id: 'asc' as const },
     select: {
       id: true,
+      poLine: { select: { po: { select: GRN_ORDER_SELECT } } },
       itemId: true,
       warehouseId: true,
       receivedQty: true,
@@ -283,8 +287,8 @@ router.get('/grn/:grnId', requirePermission(MODULE, 'view'), async (req, res) =>
         grnDate: grn.grnDate,
         status: grn.status,
         challanNo: grn.challanNo,
-        poNumber: grn.po.poNumber,
-        supplier: grn.po.supplier,
+        poNumber: poNumbersText(ordersOfReceipt(grn)),
+        supplier: grn.supplier,
       },
       lines,
       qc: shaped.find((q) => !q.cancelled) ?? null,
@@ -679,7 +683,9 @@ router.get('/rejected', requirePermission(MODULE, 'view'), async (req, res) => {
           grnNumber: true,
           grnDate: true,
           challanNo: true,
-          po: { select: { poNumber: true, supplier: { select: { id: true, name: true } } } },
+          po: { select: GRN_ORDER_SELECT },
+          supplier: { select: { id: true, name: true } },
+          ...GRN_ORDERS_SELECT,
         },
       },
     },
@@ -715,8 +721,8 @@ router.get('/rejected', requirePermission(MODULE, 'view'), async (req, res) => {
         grnLineId: l.grnLineId,
         checkedOn: check.inspectionDate,
         checkedBy: check.inspectedBy,
-        grn: { id: check.grn.id, grnNumber: check.grn.grnNumber, grnDate: check.grn.grnDate, challanNo: check.grn.challanNo, poNumber: check.grn.po.poNumber },
-        supplier: check.grn.po.supplier,
+        grn: { id: check.grn.id, grnNumber: check.grn.grnNumber, grnDate: check.grn.grnDate, challanNo: check.grn.challanNo, poNumber: poNumbersText(ordersOfReceipt(check.grn)) },
+        supplier: check.grn.supplier,
         item: {
           id: l.itemId,
           code: item?.code ?? '',

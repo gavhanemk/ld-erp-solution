@@ -7,6 +7,43 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 12 Dec 2026 — Book GRN: one goods receipt against several POs
+
+**Migration:** `20261212130000_grn_multi_po`
+**Branch:** `feat/book-grn` (design: `docs/superpowers/specs/2026-12-11-book-grn-multi-po-design.md`)
+**What it changes** (one transaction; no existing receipt changes its PO, lot or quantities):
+- `grn."poId"` becomes optional. Every existing receipt keeps its PO. A Book GRN receipt
+  against several POs leaves it empty, and its POs are read from its lines (`grn_lines."poLineId"`).
+- `grn."supplierId"` is new and required: filled from each receipt's PO, with a foreign key
+  to `suppliers` and an index.
+- Trigger `grn_fill_supplier` (BEFORE INSERT on `grn`): a receipt saved without
+  `supplierId` takes its PO's. This keeps the code from before this branch saving receipts
+  between the migration and the merge. It stays as a safety net.
+- New table `grn_po_lots`: one receipt lot per PO on a receipt (`lotNo` unique,
+  `lotSeq`), filled with every existing receipt's lot.
+
+**On live:** not applied. It goes on live **before** the branch is merged, only after the
+owner writes APPROVED FOR LIVE, with a backup first. Check afterwards: no receipt without
+a supplier, none whose supplier differs from its PO's, and `grn_po_lots` = receipts with a lot.
+
+**What you have to do:** `migrate deploy`, then `prisma generate`. Nothing else.
+
+**Rolling back (read before going live):**
+- **Before the first Book GRN receipt against several POs is saved:** going back to the
+  older code is safe. Leave the migration in place: the trigger fills `supplierId` for
+  receipts the older code saves.
+- **After one exists:** the older code expects every receipt to have one PO. Screens that
+  list that receipt (GRN list, bills, PO history) will fail on it. Do one of two things:
+  - keep this code; or
+  - first delete every receipt with an empty `poId`, then roll back. A cancelled receipt
+    still shows in the lists, so cancelling is not enough. Delete is refused once a bill
+    is matched to the receipt, or once its stock has left the store.
+- **The migration itself is not undone.** Making `poId` required again fails while such
+  receipts exist. Dropping `supplierId` or `grn_po_lots` gains nothing.
+- **Find those receipts with:** `SELECT "grnNumber" FROM ld_erp.grn WHERE "poId" IS NULL;`
+
+---
+
 ## 11 Dec 2026 — Sticker tracking, Phase 2: rolls through cutting
 
 **Migrations:**

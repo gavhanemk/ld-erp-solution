@@ -1,5 +1,7 @@
 'use client'
 
+import { newRequestId } from '@/lib/utils'
+import { ordersOf, poNumbersOf } from '@/lib/grnOrders'
 import { useQtyRules } from '@/lib/qtyRules'
 import { QtyProblem } from '@/components/ui/QtyProblem'
 import { taxOverridePayload } from './ChargeTaxDetails'
@@ -28,6 +30,7 @@ import {
   Copy,
 } from 'lucide-react'
 import { api, apiErrorMessage, ApiError, can, currentUser, masterResource, type Paginated } from '@/lib/api'
+import { isAdminRole, useAccess } from '@/lib/access'
 import { PreviewConfirmDialog, usePreviewConfirm, PREVIEW_NUMBER, type PrintHeader } from '@/components/print/preview'
 import { PurchaseBillDocument, type PurchaseBillPrintData } from '@/components/print/docs/PurchaseBillDocument'
 import { useEscape } from '@/lib/useEscape'
@@ -99,6 +102,8 @@ export interface BillLine {
    */
   rateAction?: 'ACCEPT' | 'DEBIT_NOTE' | null
   grnNumber?: string
+  /** The PO a goods line's receipt line was on, named beside the receipt (a Book GRN receipt holds several). */
+  receiptPo?: string
   /** The service order line this bills, when it came from a service order. */
   poLineId?: string | null
   /** That order's number, for the hint under the line. */
@@ -213,7 +218,7 @@ export interface PurchaseBill {
         category?: { itemGroup?: string; parent?: { itemGroup?: string } | null } | null
       } & ShadeFields
       /** The order line it bills; a service order's line is an expense. */
-      poLine?: { id: string; po?: { isService?: boolean } | null } | null
+      poLine?: { id: string; po?: { isService?: boolean; poNumber?: string } | null } | null
       hsnCode?: string | null
       taxableValue?: string | number
       cgst?: string | number
@@ -228,6 +233,7 @@ export interface PurchaseBill {
         /** Already claimed by a note raised straight off the receipt, before this bill existed. */
         rejectedNotedQty?: number
         unitRate?: string | number
+        poLine?: { po: { poNumber: string } | null } | null
         grn: { id: string; grnNumber: string; attachments?: BillAttachment[] }
       } | null
     }
@@ -383,6 +389,10 @@ interface GrnOption {
     poNumber: string
     supplier?: { id: string; name: string; code?: string } | null
   } | null
+  /** Every PO the receipt is against — several for a Book GRN receipt (11 Dec 2026). */
+  orders?: Array<{ id: string; poNumber: string }>
+  /** The receipt's own supplier, the same for one PO or several. */
+  supplier?: { id: string; name: string; code?: string } | null
   /** When the lorry arrived. */
   grnDate?: string | null
   /*
@@ -483,6 +493,9 @@ const addDays = (iso: string, days: number) => {
   return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate())
 }
 
+/** A receipt's supplier: its own (Book GRN, 11 Dec 2026), else its one PO's. */
+const supplierOfGrn = (g: GrnOption) => g.supplier ?? g.po?.supplier ?? null
+
 export function PurchaseBillDialog({
   open,
   onClose,
@@ -539,6 +552,14 @@ export function PurchaseBillDialog({
   forJobWork?: { challanId: string; challanNumber: string; jobWorkerId: string; process: string } | null
 }) {
   const isEdit = Boolean(record)
+  /*
+   * A line from a goods receipt is billed at its order's rate: only an Admin or
+   * Super Admin may change it (owner, 12 Dec 2026). The server refuses it too.
+   */
+  const access = useAccess()
+  const mayChangeRate = access.superAdmin || isAdminRole(access.role ?? (currentUser() as { role?: string } | null)?.role)
+  const rateLocked = (line: { grnLineId?: string | null }) => Boolean(line.grnLineId) && !mayChangeRate
+  const RATE_LOCKED_NOTE = 'Only an Admin or Super Admin can change this rate'
   // An existing expense bill opens as one again for editing — decided by what
   // it bills, as the lists decide it, not by whether a receipt was picked.
   const expenseMode =
@@ -673,6 +694,42 @@ export function PurchaseBillDialog({
    * goods bill, expense or cash expense.
    */
   const preview = usePreviewConfirm()
+  // One per opening: a double press or a retry books one bill (owner, 11 Dec 2026). The window
+  // stays mounted while shut, so a fresh one is made each time it opens — reusing it booked
+  // nothing for the second bill of a visit (final review, 12 Dec 2026).
+  const requestIdRef = useRef(newRequestId())
+  /** Every PO the receipts pulled onto this bill are against: the header names one only when there is one. */
+  const ordersOnBill = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    if (!open) return
+    requestIdRef.current = newRequestId()
+    ordersOnBill.current = new Set()
+  }, [open])
+  /*
+   * Their bill number already on a bill of this supplier, said before Preview
+   * (owner, 11 Dec 2026: no duplicate bill). The save checks again.
+   */
+  const [invoiceTaken, setInvoiceTaken] = useState<string | null>(null)
+  useEffect(() => {
+    const no = supplierInvoiceNo.trim()
+    if (!supplierId || !no) {
+      setInvoiceTaken(null)
+      return
+    }
+    let gone = false
+    const t = setTimeout(() => {
+      api
+        .get<{ data: { billNumber: string } | null }>(
+          `/purchase/bills/invoice-check?supplierId=${supplierId}&invoiceNo=${encodeURIComponent(no)}${record?.id ? `&exceptBillId=${record.id}` : ''}`,
+        )
+        .then((r) => !gone && setInvoiceTaken(r.data?.billNumber ?? null))
+        .catch(() => {})
+    }, 400)
+    return () => {
+      gone = true
+      clearTimeout(t)
+    }
+  }, [supplierId, supplierInvoiceNo, record?.id])
 
   useEffect(() => {
     if (!open) return
@@ -732,6 +789,7 @@ export function PurchaseBillDialog({
             gstRate: String(l.gstRate ?? ''),
             acceptedQty: l.grnLine ? num(l.grnLine.acceptedQty) : undefined,
             grnNumber: l.grnLine?.grn?.grnNumber,
+            receiptPo: l.grnLine?.poLine?.po?.poNumber,
             costCentreId: l.costCentreId ?? null,
             departmentId: l.departmentId ?? null,
           }))
@@ -1059,7 +1117,7 @@ export function PurchaseBillDialog({
    * filter on screen to explain it.
    */
   useEffect(() => {
-    if (filterPo && !grns.some((g) => g.po?.id === filterPo)) setFilterPo('')
+    if (filterPo && !grns.some((g) => ordersOf(g).some((o) => o.id === filterPo))) setFilterPo('')
     if (filterBill && !grns.some((g) => (g.supplierInvoiceNo ?? '') === filterBill)) {
       setFilterBill('')
     }
@@ -1456,17 +1514,23 @@ export function PurchaseBillDialog({
       (g) =>
         g.status !== 'CANCELLED' &&
         (billedSet.has(g.grnNumber) ||
-          ((!supplierId || g.po?.supplier?.id === supplierId) &&
+          ((!supplierId || supplierOfGrn(g)?.id === supplierId) &&
             // Nothing left to bill is nothing to offer — ticking it only ever
             // produced "already billed".
             (g.billing == null || Number(g.billing.pendingQty) > 0)))
     )
+    // The ones on the bill first, then newest first — like the Goods Receipt list (owner, 12 Dec 2026:
+    // oldest first put a receipt booked today last, under the fold, where nobody found it).
     return [...mine].sort(
       (a, b) =>
         Number(billedSet.has(b.grnNumber)) - Number(billedSet.has(a.grnNumber)) ||
-        a.grnNumber.localeCompare(b.grnNumber)
+        new Date(b.grnDate ?? 0).getTime() - new Date(a.grnDate ?? 0).getTime() ||
+        b.grnNumber.localeCompare(a.grnNumber, 'en', { numeric: true })
     )
   }, [grns, supplierId, billedSet])
+
+  /** Receipts on this bill that hold several POs (Book GRN): said under the list, so nobody takes their lines for a second bill. */
+  const multiPoOnBill = useMemo(() => receiptChoices.filter((g) => billedSet.has(g.grnNumber) && ordersOf(g).length > 1), [receiptChoices, billedSet])
 
   /*
    * ── The three filters over the delivery list ─────────────────────────────
@@ -1482,15 +1546,16 @@ export function PurchaseBillDialog({
    * allow, which is what keeps a filter from offering a choice that would
    * empty the list.
    */
-  const matchesPo = (g: GrnOption) => !filterPo || g.po?.id === filterPo
+  // A Book GRN receipt matches any of its POs.
+  const matchesPo = (g: GrnOption) => !filterPo || ordersOf(g).some((o) => o.id === filterPo)
   const matchesBill = (g: GrnOption) => !filterBill || (g.supplierInvoiceNo ?? '') === filterBill
   const matchesGrn = (g: GrnOption) => !filterGrn || g.id === filterGrn
 
   const poChoices = useMemo(() => {
     const seen = new Map<string, string>()
     for (const g of receiptChoices) {
-      if (!g.po || !matchesBill(g) || !matchesGrn(g)) continue
-      seen.set(g.po.id, g.po.poNumber)
+      if (!matchesBill(g) || !matchesGrn(g)) continue
+      for (const o of ordersOf(g)) seen.set(o.id, o.poNumber)
     }
     return [...seen]
       .map(([id, poNumber]) => ({ id, poNumber }))
@@ -1690,7 +1755,7 @@ export function PurchaseBillDialog({
       dropMany(visibleReceipts.map((g) => g.grnNumber))
       return
     }
-    const owners = new Set(visibleReceipts.map((g) => g.po?.supplier?.id).filter(Boolean))
+    const owners = new Set(visibleReceipts.map((g) => supplierOfGrn(g)?.id).filter(Boolean))
     if (owners.size > 1) {
       setError(
         `These ${visibleReceipts.length} deliveries are from ${owners.size} suppliers, and one bill is one supplier's. Pick the Supplier Name first, then Select all.`
@@ -1751,12 +1816,12 @@ export function PurchaseBillDialog({
     if (!id) setShowAllReceipts(true)
     // Whatever was chosen beside it may not belong to this order any more.
     setFilterBill((prev) =>
-      prev && receiptChoices.some((g) => g.po?.id === id && (g.supplierInvoiceNo ?? '') === prev)
+      prev && receiptChoices.some((g) => ordersOf(g).some((o) => o.id === id) && (g.supplierInvoiceNo ?? '') === prev)
         ? prev
         : ''
     )
     setFilterGrn((prev) =>
-      prev && receiptChoices.some((g) => g.id === prev && g.po?.id === id) ? prev : ''
+      prev && receiptChoices.some((g) => g.id === prev && ordersOf(g).some((o) => o.id === id)) ? prev : ''
     )
   }
 
@@ -2008,10 +2073,15 @@ export function PurchaseBillDialog({
               success: boolean
               data: {
                 grn: { grnNumber: string }
-                po: { id: string; poNumber: string; supplier: { id: string } }
+                /** Its one PO; empty for a Book GRN receipt against several (then `orders`). */
+                po: { id: string; poNumber: string; supplier: { id: string } } | null
+                orders?: Array<{ id: string; poNumber: string }>
+                supplier?: { id: string } | null
                 lines: Array<{
                   grnLineId: string
                   item: { id: string; name: string }
+                  /** The PO this receipt line was on. */
+                  poNumber?: string | null
                   receivedQty: number
                   acceptedQty: number
                   rejectedQty: number
@@ -2050,7 +2120,9 @@ export function PurchaseBillDialog({
 
         const existing = [...lineSoFar, ...pulledAll].filter((l) => l.grnLineId)
 
-        if (existing.length && supplierSoFar && supplierSoFar !== d.po.supplier.id) {
+        // The receipt's own supplier: the same for one PO or several (Book GRN, 11 Dec 2026).
+        const receiptSupplier = d.supplier?.id ?? d.po?.supplier.id ?? ''
+        if (existing.length && supplierSoFar && supplierSoFar !== receiptSupplier) {
           problems.push(
             `${d.grn.grnNumber} is from a different supplier. One bill is one supplier's demand for money — start a separate bill for it.`
           )
@@ -2065,9 +2137,12 @@ export function PurchaseBillDialog({
           continue
         }
 
-        supplierSoFar = d.po.supplier.id
-        poNumbers.current.set(d.po.id, d.po.poNumber)
-        orders.push(d.po.id)
+        supplierSoFar = receiptSupplier
+        // Every PO the receipt is against: two orders on one bill leave its header PO empty below.
+        for (const o of ordersOf(d)) {
+          poNumbers.current.set(o.id, o.poNumber)
+          orders.push(o.id)
+        }
         pulledAll.push(...pulledLinesOf(d, fresh))
       }
 
@@ -2084,9 +2159,12 @@ export function PurchaseBillDialog({
          * receipt, and the receipt still carries its order, so nothing is lost
          * — it is only the shortcut at the top that goes.
          */
-        setPoId((prev) =>
-          orders.reduce((p, id) => (!p || p === id ? id : ''), prev as string)
-        )
+        // Every PO of every receipt on the bill so far — three POs from one Book GRN receipt included.
+        setPoId((prev) => {
+          if (prev && !ordersOnBill.current.size) ordersOnBill.current.add(prev as string)
+          for (const id of orders) ordersOnBill.current.add(id)
+          return ordersOnBill.current.size === 1 ? [...ordersOnBill.current][0] : ''
+        })
 
         /*
          * Blank rows typed before the first pull are dropped, and only then.
@@ -2112,6 +2190,7 @@ export function PurchaseBillDialog({
     fresh: Array<{
       grnLineId: string
       item: { id: string; name: string }
+      poNumber?: string | null
       acceptedQty: number
       rejectedQty: number
       rejectedNotedQty: number
@@ -2144,6 +2223,7 @@ export function PurchaseBillDialog({
         pendingQty: l.pendingQty,
         orderedRate: l.orderedRate,
         grnNumber: d.grn.grnNumber,
+        receiptPo: l.poNumber ?? undefined,
       }
     })
 
@@ -2239,7 +2319,7 @@ export function PurchaseBillDialog({
         })
         message = res.message
       } else {
-        const res = await api.post<{ message?: string }>('/purchase/bills', payload)
+        const res = await api.post<{ message?: string }>('/purchase/bills', { ...payload, requestId: requestIdRef.current })
         message = res.message
       }
       onSaved(message)
@@ -2495,6 +2575,8 @@ export function PurchaseBillDialog({
     missing.push({ what: 'their bill number', focus: 'bill-supplier-no' })
   if (!supplierInvoiceDate)
     missing.push({ what: 'the date on their bill', focus: 'bill-supplier-date' })
+  if (invoiceTaken)
+    missing.push({ what: `a different bill number — Invoice ${supplierInvoiceNo.trim()} is already booked as ${invoiceTaken}`, focus: 'bill-supplier-no' })
   if (lines.some((l) => !l.itemId)) missing.push({ what: 'an item on every line' })
   if (lines.some((l) => num(l.qty) <= 0)) missing.push({ what: 'a quantity on every line' })
   // 2.5 cartons: said under its box, and here so Save explains itself.
@@ -2984,14 +3066,25 @@ export function PurchaseBillDialog({
                                         />
                                       </td>
                                       <td className="text-foreground px-2 py-1.5 font-mono">
-                                        {g.po?.poNumber ?? '—'}
+                                        {ordersOf(g).length > 1 ? (
+                                          <>
+                                            {ordersOf(g).map((o) => (
+                                              <span key={o.id} className="block">
+                                                {o.poNumber}
+                                              </span>
+                                            ))}
+                                            <span className="badge-info mt-0.5 inline-block font-sans text-[10px]">One receipt · {ordersOf(g).length} POs</span>
+                                          </>
+                                        ) : (
+                                          poNumbersOf(g) || '—'
+                                        )}
                                         {/* Only while the bill has no supplier
                                           — until then the list spans all of
                                           them and a receipt number says
                                           nothing about whose delivery it was. */}
-                                        {!supplierId && g.po?.supplier?.name && (
+                                        {!supplierId && supplierOfGrn(g)?.name && (
                                           <span className="text-muted-foreground block max-w-[10rem] truncate font-sans text-[10px]">
-                                            {g.po.supplier.name}
+                                            {supplierOfGrn(g)!.name}
                                           </span>
                                         )}
                                       </td>
@@ -3054,6 +3147,16 @@ export function PurchaseBillDialog({
                     )}
 
                     <div className="text-muted-foreground mt-1.5 space-y-1 text-[11px]">
+                      {multiPoOnBill.map((g) => (
+                        <p key={g.id} className="text-foreground flex items-start gap-1.5">
+                          <Info size={12} className="text-primary mt-px shrink-0" />
+                          <span>
+                            <span className="font-mono font-medium">{g.grnNumber}</span> covers {ordersOf(g).length} POs ({poNumbersOf(g)}): its
+                            unbilled lines from each are below, each showing its PO. Remove any line this invoice does not cover — a
+                            line is never billed twice.
+                          </span>
+                        </p>
+                      ))}
                       <p className="flex items-center gap-1.5">
                         {pulling ? (
                           <>
@@ -3064,8 +3167,9 @@ export function PurchaseBillDialog({
                           billedReceipts.length > 0 && (
                             <>
                               <Info size={11} className="shrink-0 opacity-70" />
-                              Quantities come from the receipt and are locked; change a rate only where
-                              their invoice differs.
+                              {mayChangeRate
+                                ? 'Quantities come from the receipt and are locked; change a rate only where their invoice differs.'
+                                : 'Quantities come from the receipt and rates from the order; only an Admin or Super Admin can change a rate.'}
                             </>
                           )
                         )}
@@ -3519,6 +3623,11 @@ export function PurchaseBillDialog({
                             ) : line.grnNumber ? (
                               <>
                                 <span className="badge-info">{line.grnNumber}</span>
+                                {line.receiptPo && (
+                                  <span data-line-po className="text-muted-foreground ml-1.5 font-mono text-[10px]">
+                                    {line.receiptPo}
+                                  </span>
+                                )}
                                 {line.pendingQty != null && (
                                   <p className="text-muted-foreground mt-0.5 text-[10px]">
                                     {line.pendingQty} left to bill
@@ -3573,12 +3682,16 @@ export function PurchaseBillDialog({
                               value={String(line.unitPrice)}
                               onValueChange={(v) => setLineRate(i, v)}
                               aria-label={`Line ${i + 1} rate`}
+                              disabled={rateLocked(line)}
+                              title={rateLocked(line) ? RATE_LOCKED_NOTE : undefined}
                             />
                             {line.orderedRate != null && (
-                              <p className="text-muted-foreground mt-0.5 text-right text-[10px]">
+                              <p className="text-muted-foreground mt-0.5 text-right text-[10px]" title={rateLocked(line) ? RATE_LOCKED_NOTE : undefined}>
                                 ordered {inr(line.orderedRate)}
+                                {rateLocked(line) && ' · set by the order'}
                               </p>
                             )}
+                            {rateLocked(line) && <span className="sr-only">{RATE_LOCKED_NOTE}</span>}
                           </td>
                           <td className="w-20 px-3 py-1.5">
                             <StepInput
@@ -3712,6 +3825,11 @@ export function PurchaseBillDialog({
                         ) : line.grnNumber ? (
                           <>
                             <span className="badge-info">{line.grnNumber}</span>
+                            {line.receiptPo && (
+                              <span data-line-po className="text-muted-foreground ml-1.5 font-mono text-[10px]">
+                                {line.receiptPo}
+                              </span>
+                            )}
                             {line.pendingQty != null && (
                               <p className="text-muted-foreground mt-0.5 text-[10px]">
                                 {line.pendingQty} left to bill
@@ -3761,12 +3879,16 @@ export function PurchaseBillDialog({
                             value={String(line.unitPrice)}
                             onValueChange={(v) => setLineRate(i, v)}
                             aria-label={`Line ${i + 1} rate`}
+                            disabled={rateLocked(line)}
+                            title={rateLocked(line) ? RATE_LOCKED_NOTE : undefined}
                           />
                           {line.orderedRate != null && (
                             <p className="text-muted-foreground text-right text-[10px]">
                               ordered {inr(line.orderedRate)}
+                              {rateLocked(line) && ' · set by the order'}
                             </p>
                           )}
+                          {rateLocked(line) && <p className="text-muted-foreground text-right text-[10px]">{RATE_LOCKED_NOTE}</p>}
                         </div>
                       </div>
 

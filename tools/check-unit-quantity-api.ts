@@ -142,9 +142,9 @@ async function main() {
   const poLine = po.body?.data?.lines?.[0]
   const poEditHalf = await call('PATCH', `/purchase/orders/${po.body?.data?.id}`, { lines: [{ itemId: carton.id, qty: 3.5, unitRate: 10, gstRate: 12 }] })
   check('Purchase order edit: 3.5 cartons refused', refused(poEditHalf), poEditHalf)
-  const grnHalf = await call('POST', '/purchase/grn', { poId: po.body?.data?.id, challanNo: `ZZ-${stamp}`, challanDate: new Date().toISOString(), lines: [{ poLineId: poLine?.id, warehouseId: store.id, receivedQty: 1.5 }] })
+  const grnHalf = await call('POST', '/purchase/grn', { poId: po.body?.data?.id, challanNo: `ZZ-${stamp}-${Math.random().toString(36).slice(2, 7)}`, challanDate: new Date().toISOString(), lines: [{ poLineId: poLine?.id, warehouseId: store.id, receivedQty: 1.5 }] })
   check('Goods receipt: 1.5 cartons received refused', refused(grnHalf), grnHalf)
-  const grnPacks = await call('POST', '/purchase/grn', { poId: po.body?.data?.id, challanNo: `ZZ-${stamp}`, challanDate: new Date().toISOString(), lines: [{ poLineId: poLine?.id, warehouseId: store.id, receivedQty: 3, packQtys: [1.5, 1.5] }] })
+  const grnPacks = await call('POST', '/purchase/grn', { poId: po.body?.data?.id, challanNo: `ZZ-${stamp}-${Math.random().toString(36).slice(2, 7)}`, challanDate: new Date().toISOString(), lines: [{ poLineId: poLine?.id, warehouseId: store.id, receivedQty: 3, packQtys: [1.5, 1.5] }] })
   check('Goods receipt: packages of 1.5 cartons refused', refused(grnPacks), grnPacks)
   const billHalf = await call('POST', '/purchase/bills', {
     supplierId: supplier.id,

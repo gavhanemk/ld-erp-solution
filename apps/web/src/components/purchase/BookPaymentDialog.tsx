@@ -52,6 +52,8 @@ export interface PayableRow {
   po?: { id: string; poNumber: string } | null
   lines?: Array<{
     grnLine?: {
+      /** The PO this receipt line came on: a Book GRN receipt has several (11 Dec 2026). */
+      poLine?: { po?: { id: string; poNumber: string } | null } | null
       grn: { id: string; grnNumber: string; po?: { id: string; poNumber: string } | null }
     } | null
   }>
@@ -71,7 +73,7 @@ export function ordersOf(b: PayableRow): Ref[] {
   if (b.po) return [{ id: b.po.id, label: b.po.poNumber }]
   const seen = new Map<string, string>()
   for (const l of b.lines ?? []) {
-    const po = l.grnLine?.grn?.po
+    const po = l.grnLine?.poLine?.po ?? l.grnLine?.grn?.po
     if (po) seen.set(po.id, po.poNumber)
   }
   return [...seen].map(([id, label]) => ({ id, label }))

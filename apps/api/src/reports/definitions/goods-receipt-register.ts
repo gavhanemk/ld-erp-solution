@@ -1,3 +1,4 @@
+import { GRN_ORDER_SELECT } from '../../lib/grnOrders'
 import type { Prisma } from '@prisma/client'
 import type { Panel, ReportDefinition, Tone } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
@@ -168,7 +169,8 @@ export const goodsReceiptRegister: ReportDefinition = {
     const itemIds = await itemAndVariants(tx, params.itemId)
     const where: Prisma.GRNWhereInput = {
       ...(params.status ? { status: params.status as Prisma.EnumGRNStatusFilter['equals'] } : {}),
-      ...(params.supplierId ? { po: { supplierId: params.supplierId } } : {}),
+      // The receipt's own supplier, the same for one PO or several (Book GRN, 11 Dec 2026).
+      ...(params.supplierId ? { supplierId: params.supplierId } : {}),
       ...(range ? { grnDate: range } : {}),
       // The same two clauses the Goods Receipt list runs, so the Export button
       // on that screen reports on exactly the rows it is showing.
@@ -177,8 +179,8 @@ export const goodsReceiptRegister: ReportDefinition = {
         ? {
             OR: [
               { grnNumber: { contains: params.q, mode: 'insensitive' as const } },
-              { po: { poNumber: { contains: params.q, mode: 'insensitive' as const } } },
-              { po: { supplier: { name: { contains: params.q, mode: 'insensitive' as const } } } },
+              { lines: { some: { poLine: { po: { poNumber: { contains: params.q, mode: 'insensitive' as const } } } } } },
+              { supplier: { name: { contains: params.q, mode: 'insensitive' as const } } },
             ],
           }
         : {}),
@@ -196,7 +198,8 @@ export const goodsReceiptRegister: ReportDefinition = {
         grnDate: true,
         challanNo: true,
         status: true,
-        po: { select: { poNumber: true, supplier: { select: { name: true } } } },
+        po: { select: GRN_ORDER_SELECT },
+        supplier: { select: { name: true } },
         lines: {
           select: {
             orderedQty: true,
@@ -205,7 +208,8 @@ export const goodsReceiptRegister: ReportDefinition = {
             acceptedQty: true,
             unitRate: true,
             uomFactor: true,
-            poLine: { select: { unitRate: true, discount: true, uomFactor: true } },
+            // With the PO it is on: a Book GRN receipt's lines are on several.
+            poLine: { select: { unitRate: true, discount: true, uomFactor: true, po: { select: GRN_ORDER_SELECT } } },
             billLines: {
               where: { bill: { status: { not: 'CANCELLED' } } },
               select: {
@@ -241,8 +245,8 @@ export const goodsReceiptRegister: ReportDefinition = {
         return {
           grnDate: g.grnDate,
           grnNumber: g.grnNumber,
-          poNumber: g.po?.poNumber ?? '',
-          supplier: g.po?.supplier?.name ?? '',
+          poNumber: l.poLine?.po?.poNumber ?? g.po?.poNumber ?? '',
+          supplier: g.supplier?.name ?? '',
           challanNo: g.challanNo ?? '',
           itemCode: l.item.code,
           item: l.item.name,

@@ -152,7 +152,8 @@ export interface PackageDetail {
   changedSincePrint?: string[]
   printCount?: number
   lastPrintedAt?: string | null
-  grn: { grnNumber: string; grnDate: string; po: { supplier: { name: string } | null } | null } | null
+  /** The receipt it came on; `supplier` is the receipt's own (the same for one PO or several, 11 Dec 2026). */
+  grn: { grnNumber: string; grnDate: string; po: { supplier: { name: string } | null } | null; supplier?: { name: string } | null } | null
   position: { inStore: number; inPackages: number; packages: number; loose: number }
   stores: Array<{ id: string; name: string }>
   /** The racks in use in its store, for the rack box to offer. */

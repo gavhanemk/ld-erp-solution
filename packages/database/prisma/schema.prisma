@@ -1878,6 +1878,7 @@ model Supplier {
   wipEvents        WipEvent[]        @relation("WipEventVendor")
   processTransfers ProcessTransfer[] @relation("TransferVendor")
   jobWorkOrders    JobWorkOrder[]    @relation("JobWorkOrderVendor")
+  grns             GRN[]             @relation("GrnSupplier")
   /// The store standing for this job worker's floor (normally one).
   jobWorkStores    Warehouse[]       @relation("JobWorkerStores")
   jobWorkReturns   JobWorkReturn[]   @relation("JobWorkReturnsFrom")
@@ -2998,6 +2999,7 @@ model PurchaseOrder {
   lines         PurchaseOrderLine[]
   charges       PurchaseOrderCharge[]
   grns          GRN[]
+  grnPoLots     GrnPoLot[]
   invoices      PurchaseInvoice[]
   attachments   PurchaseOrderAttachment[]
   purchaseNotes PurchaseNote[]
@@ -3174,8 +3176,15 @@ model PurchaseOrderLine {
 model GRN {
   id        String        @id @default(cuid())
   grnNumber String        @unique
-  poId      String
-  po        PurchaseOrder @relation(fields: [poId], references: [id])
+  /// The receipt's PO when it holds exactly one (every receipt from Receive goods);
+  /// empty for a Book GRN receipt against several, whose POs are read from its lines
+  /// (each line's poLineId). Book GRN, owner 11 Dec 2026.
+  poId      String?
+  po        PurchaseOrder? @relation(fields: [poId], references: [id], onDelete: Restrict)
+  /// The receipt's own supplier, the same for one PO or several (filled from the PO
+  /// for older receipts; a DB trigger fills it from poId when a save leaves it out).
+  supplierId String
+  supplier   Supplier      @relation("GrnSupplier", fields: [supplierId], references: [id], onDelete: Restrict)
   /// Carries the time as well as the day. The old form asked for the hour and
   /// the minute separately; two deliveries from the same supplier on one day
   /// are told apart by nothing else.
@@ -3276,8 +3285,26 @@ model GRN {
   purchaseNotes PurchaseNote[]
   /// Order lines this receipt closed with "Close the rest".
   closedPoLines PurchaseOrderLine[] @relation("PoLineClosedByGrn")
+  /// One receipt lot per PO on the receipt (owner, 11 Dec 2026).
+  poLots        GrnPoLot[]
 
+  @@index([supplierId])
   @@map("grn")
+}
+
+/// A PO's receipt lot on a receipt: P045-G012-L007-26-27, with its materials -01, -02
+/// under it. lotSeq is the last material number given under it, never given again.
+model GrnPoLot {
+  id     String        @id @default(cuid())
+  grnId  String
+  grn    GRN           @relation(fields: [grnId], references: [id], onDelete: Cascade)
+  poId   String
+  po     PurchaseOrder @relation(fields: [poId], references: [id], onDelete: Restrict)
+  lotNo  String        @unique
+  lotSeq Int           @default(0)
+
+  @@unique([grnId, poId])
+  @@map("grn_po_lots")
 }
 
 /// A file kept against a receipt — the challan, the supplier's invoice, a

@@ -68,7 +68,12 @@ import {
 import { activeSampleStores } from '../lib/sampleStore'
 import { assertPoolsHold, lockRequests, requestsOfGrnLines } from '../services/samplePool.service'
 import { samplingEnabled } from '../lib/pilot'
-import { lockRow } from '../lib/lockRow'
+import { lockRow, lockRowNoKey } from '../lib/lockRow'
+import { createOnce, requestIdOf } from '../lib/onceFor'
+import { GRN_ORDER_SELECT, ordersOfReceipt, poNumbersText, receiptOnOrder } from '../lib/grnOrders'
+import { assertChallanFree, challanKey, findChallanBooking, loadReceiptOrders, receiptOrderIds, syncReceiptOrders } from '../services/grnOrders.service'
+import { lotsForReceipt } from '../services/grnLots.service'
+import { lockBillSources } from '../services/billLocks.service'
 import { rateFor, sectionTermsOn, tdsOn } from '../services/tds.service'
 import { withHsnRates } from '../lib/hsn'
 import { qcSummaryOf, refuseIfInspected } from '../services/grnQc.service'
@@ -378,6 +383,15 @@ const poInclude = {
 const poPickerInclude = {
   supplier: { select: { id: true, name: true } },
   deliveryWarehouse: { select: { id: true, name: true, address: true } },
+  // Book GRN's PO list: each item still due on the PO, and how much (in the item's own unit).
+  lines: {
+    orderBy: { sortOrder: 'asc' as const },
+    select: {
+      pendingQty: true,
+      shortClosed: true,
+      item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
+    },
+  },
 }
 
 /**
@@ -2328,11 +2342,13 @@ router.patch(
   '/orders/:id/reopen',
   requirePermission(MODULE, 'edit'),
   async (req: AuthRequest, res) => {
-    const order = await prisma.purchaseOrder.findUnique({
+    const found = await prisma.purchaseOrder.findUnique({
       where: { id: req.params.id },
       include: { _count: { select: { grns: true, invoices: true } } },
     })
-    if (!order || order.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
+    if (!found || found.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
+    // Its receipts include Book GRN receipts it is on through their lines (owner, 11 Dec 2026).
+    const order = { ...found, _count: { ...found._count, grns: await prisma.gRN.count({ where: receiptOnOrder(found.id) }) } }
 
     if (order.status === 'DRAFT') {
       throw new AppError(
@@ -2894,6 +2910,10 @@ const grnInclude = {
       supplier: { select: { id: true, name: true, code: true } },
     },
   },
+  // The receipt's own supplier: the same for one PO or several (Book GRN, 11 Dec 2026).
+  supplier: { select: { id: true, name: true, code: true } },
+  // One receipt lot per PO on the receipt, for the list's Lot No.
+  poLots: { select: { lotNo: true }, orderBy: { lotNo: 'asc' as const } },
   createdBy: { select: { id: true, name: true } },
   // A count, not the rows — the list only needs to say whether a receipt has
   // paperwork attached, and the dialog that shows the files fetches them
@@ -2914,6 +2934,8 @@ const grnInclude = {
       warehouse: { select: { id: true, name: true } },
       // The pack the order was placed in (a box of 20 pcs), for showing it.
       uom: { select: { id: true, symbol: true } },
+      // The PO each line came on: a Book GRN receipt holds several.
+      poLine: { select: { id: true, po: { select: GRN_ORDER_SELECT } } },
       // What has already been claimed against each receipt line, so the list
       // can say which receipts are still waiting on a supplier's bill. A
       // cancelled bill claims nothing, so it is filtered out of the sum rather
@@ -3236,6 +3258,8 @@ async function rejectedByPoLine(
 interface BookablePoLine {
   id: string
   itemId: string
+  /** Its PO's number, so a refusal about the line can name the PO (Book GRN). */
+  poNumber?: string
   qty: Prisma.Decimal | number | string
   unitRate: Prisma.Decimal | number | string
   /** The pack it was ordered in and what one holds; the rate is per that pack. */
@@ -3351,7 +3375,7 @@ function prepareGrnLines(
 
     if (poLine.shortClosed && !closedButCorrectable(line.poLineId, poLine)) {
       throw new AppError(
-        `${itemInWords(poLine.item)} was closed short — reopen that line on the order before receiving more against it.`,
+        `${itemInWords(poLine.item)}${poLine.poNumber ? ` on ${poLine.poNumber}` : ''} was closed short — reopen that line on the order before receiving more against it.`,
         400,
         'LINE_SHORT_CLOSED'
       )
@@ -3492,11 +3516,11 @@ router.get('/grn', requirePermission(MODULE, 'view'), async (req, res) => {
   const to = text(req.query.to)
   const q = text(req.query.q)
 
-  if (poId) where.poId = poId
+  // A Book GRN receipt is against several POs: it is listed under each (owner, 11 Dec 2026).
+  if (poId) Object.assign(where, receiptOnOrder(poId))
   if (status) where.status = status as Prisma.GRNWhereInput['status']
-  // Through the order, because a receipt has no supplier of its own — it is
-  // whoever the order was placed with.
-  if (supplierId) where.po = { supplierId }
+  // The receipt's own supplier, the same for one PO or several.
+  if (supplierId) where.supplierId = supplierId
   // `some`, not `every`: a receipt of four things is still a receipt of the
   // thread, and whoever asks where the thread came in wants it listed.
   if (itemId) where.lines = { some: { itemId } }
@@ -3515,11 +3539,15 @@ router.get('/grn', requirePermission(MODULE, 'view'), async (req, res) => {
     where.grnDate = range
   }
   if (q) {
-    where.OR = [
-      { grnNumber: { contains: q, mode: 'insensitive' } },
-      { po: { poNumber: { contains: q, mode: 'insensitive' } } },
-      { po: { supplier: { name: { contains: q, mode: 'insensitive' } } } },
-    ]
+    const found: Prisma.GRNWhereInput = {
+      OR: [
+        { grnNumber: { contains: q, mode: 'insensitive' } },
+        { lines: { some: { poLine: { po: { poNumber: { contains: q, mode: 'insensitive' } } } } } },
+        { supplier: { name: { contains: q, mode: 'insensitive' } } },
+      ],
+    }
+    // Alongside the PO filter's own OR, never in place of it.
+    where.AND = [...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []), found]
   }
 
   /*
@@ -3584,6 +3612,8 @@ router.get('/grn', requirePermission(MODULE, 'view'), async (req, res) => {
     // still owed against a receipt.
     data: rows.map(({ qcRecords, ...grn }) => ({
       ...grn,
+      // Every PO the receipt is against, in PO-number order (one, or several from Book GRN).
+      orders: ordersOfReceipt(grn),
       qc: qcSummaryOf(qcRecords),
       billing: billingStateOf(grn),
       bills: [
@@ -3628,7 +3658,7 @@ router.get('/grn', requirePermission(MODULE, 'view'), async (req, res) => {
 router.get('/grn/filter-options', requirePermission(MODULE, 'view'), async (_req, res) => {
   const [suppliers, items] = await Promise.all([
     prisma.supplier.findMany({
-      where: { purchaseOrders: { some: { grns: { some: {} } } } },
+      where: { grns: { some: {} } },
       select: { id: true, name: true },
       orderBy: { name: 'asc' },
     }),
@@ -3654,6 +3684,10 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
           deliveryWarehouse: { select: { id: true, name: true } },
         },
       },
+      // The receipt's own supplier: the same for one PO or several (Book GRN, 11 Dec 2026).
+      supplier: true,
+      // One receipt lot per PO on it: a multi-PO receipt prints every one.
+      poLots: { select: { poId: true, lotNo: true }, orderBy: { lotNo: 'asc' } },
       lines: {
         // In the order they were received, like the correction form.
         orderBy: { id: 'asc' },
@@ -3672,7 +3706,15 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
           uom: { select: { symbol: true } },
           warehouse: { select: { id: true, name: true } },
           poLine: {
-            select: { id: true, discount: true, gstRate: true, hsnCode: true, description: true },
+            select: {
+              id: true,
+              discount: true,
+              gstRate: true,
+              hsnCode: true,
+              description: true,
+              // The PO each line came on, printed beside it on a receipt against several.
+              po: { select: { ...GRN_ORDER_SELECT, igst: true, cgst: true } },
+            },
           },
           // Its rolls (10 Dec 2026), printed under the line, each with its Lot No.
           rolls: { orderBy: { sortOrder: 'asc' }, select: { rollNo: true, rollKey: true, qty: true, note: true } },
@@ -3705,7 +3747,11 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
    * the order's own figures rather than worked out again, so the note and the
    * order can never disagree about what kind of tax this is.
    */
-  const taxMode = Number(grn.po.igst) > 0 ? 'IGST' : Number(grn.po.cgst) > 0 ? 'CGST_SGST' : 'NONE'
+  // A receipt's POs share one GST type (services/grnOrders refuses mixing them), so its first decides.
+  const orders = ordersOfReceipt(grn)
+  // single PO only: the receipt's own PO when it has one, else its lines' — every PO on a receipt has the same GST type
+  const taxOf = grn.po ?? grn.lines.find((l) => l.poLine?.po)?.poLine?.po ?? null
+  const taxMode = Number(taxOf?.igst ?? 0) > 0 ? 'IGST' : Number(taxOf?.cgst ?? 0) > 0 ? 'CGST_SGST' : 'NONE'
 
   const lines = grn.lines.map((l) => {
     // Pieces, at the rate per the order's pack: 20 pcs in boxes of 20 at ₹99 is ₹99.
@@ -3720,6 +3766,8 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
 
     return {
       ...l,
+      // single PO only: the line's own PO first; the receipt's only for a line that names none
+      poNumber: l.poLine?.po?.poNumber ?? grn.po?.poNumber ?? null,
       packs: packsOf(l.id),
       // The material lot, and the rolls in it.
       lot: l.batchNumber,
@@ -3750,7 +3798,7 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
     success: true,
     data: {
       ...header,
-      grn: { ...grn, lines },
+      grn: { ...grn, lines, orders },
       totals: {
         subtotal,
         discount,
@@ -3775,18 +3823,41 @@ router.get('/grn/:id/print', requirePermission(MODULE, 'view'), async (req, res)
  * up: a receipt saved in between takes them, and saving then gives the next.
  */
 router.get('/grn/next-numbers', requirePermission(MODULE, 'view'), async (req, res) => {
-  const poId = typeof req.query.poId === 'string' ? req.query.poId : ''
+  // One PO (Receive goods) or the POs ticked in Book GRN: ?poIds=a,b (owner, 11 Dec 2026).
+  const ids = (typeof req.query.poIds === 'string' ? req.query.poIds.split(',') : typeof req.query.poId === 'string' ? [req.query.poId] : []).filter(Boolean)
   const date = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? new Date(`${req.query.date}T12:00:00`) : new Date()
-  const po = await prisma.purchaseOrder.findUnique({ where: { id: poId }, select: { poNumber: true, deletedAt: true } })
-  if (!po || po.deletedAt) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
+  const pos = (await prisma.purchaseOrder.findMany({ where: { id: { in: ids }, deletedAt: null }, select: { id: true, poNumber: true } })).sort((a, b) =>
+    a.poNumber.localeCompare(b.poNumber, 'en', { numeric: true }),
+  )
+  if (!ids.length || pos.length !== new Set(ids).size) throw new AppError('Purchase order not found', 404, 'NOT_FOUND')
   const data = await prisma.$transaction(async (tx) => {
     const grnNumber = await peekDocumentNumber(tx, 'GRN', date)
     // No GRN numbering set up for that year yet: nothing to show (saving sets it up).
     if (!grnNumber) return null
-    const receiptLot = await peekReceiptLot(tx, { poNumber: po.poNumber, grnNumber, date })
-    return { grnNumber, receiptLot }
+    // The lot each PO's goods will get: the next numbers of the company-wide lot count, in PO order.
+    const first = await peekReceiptLot(tx, { poNumber: pos[0].poNumber, grnNumber, date })
+    const next = Number(first.match(/-L(\d+)-/)?.[1] ?? 0)
+    const lots = pos.map((po, i) => ({
+      poId: po.id,
+      poNumber: po.poNumber,
+      receiptLot: i === 0 ? first : first.replace(/^P\d+/, `P${String(Number(po.poNumber.match(/(\d+)\D*$/)?.[1] ?? 0)).padStart(3, '0')}`).replace(/-L\d+-/, `-L${String(next + i).padStart(3, '0')}-`),
+    }))
+    return { grnNumber, receiptLot: lots[0].receiptLot, lots }
   })
   res.json({ success: true, data })
+})
+
+/**
+ * Whether this supplier's challan is already on a live receipt — for Receive
+ * goods and Book GRN to say so before Preview (owner, 11 Dec 2026: one challan
+ * = one GRN). The save checks again; this only says it early.
+ */
+router.get('/grn/challan-check', requirePermission(MODULE, 'view'), async (req, res) => {
+  const supplierId = typeof req.query.supplierId === 'string' ? req.query.supplierId : ''
+  const challanNo = typeof req.query.challanNo === 'string' ? req.query.challanNo : ''
+  const exceptGrnId = typeof req.query.exceptGrnId === 'string' ? req.query.exceptGrnId : null
+  const booked = supplierId && challanNo.trim() ? await findChallanBooking(prisma, { supplierId, challanNo, exceptGrnId }) : null
+  res.json({ success: true, data: booked ? { grnNumber: booked.grnNumber, grnDate: booked.grnDate, challanNo: booked.challanNo } : null })
 })
 
 /**
@@ -3911,13 +3982,16 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
     if (!grn) throw new AppError('That goods receipt does not exist', 404, 'NOT_FOUND')
     const lockedRolls = await usedRolls(prisma as unknown as Prisma.TransactionClient, grn.lines.flatMap((l) => l.rolls.map((r) => r.id)))
 
-    const po = await prisma.purchaseOrder.findUnique({
-      where: { id: grn.poId },
-      include: poReceivingInclude,
-    })
+    // Every PO the receipt is against — one, or several booked with Book GRN (owner, 11 Dec 2026).
+    const orderIds = await receiptOrderIds(prisma as unknown as Prisma.TransactionClient, grn)
+    const orders = (await prisma.purchaseOrder.findMany({ where: { id: { in: orderIds } }, include: poReceivingInclude })).sort((a, b) =>
+      a.poNumber.localeCompare(b.poNumber, 'en', { numeric: true }),
+    )
+    // single PO only: Receive goods' editing reads `po`; `orders` carries every PO
+    const po = grn.poId ? (orders.find((o) => o.id === grn.poId) ?? null) : null
     const receivedElsewhere = await receivedByPoLine(
       prisma,
-      (po?.lines ?? []).map((l) => l.id)
+      orders.flatMap((o) => o.lines.map((l) => l.id))
     )
     for (const line of grn.lines) {
       if (!line.poLineId) continue
@@ -3933,6 +4007,7 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
         // A roll already used in the store is shown locked in the grid, with why.
         lines: grn.lines.map((l) => ({ ...l, rolls: l.rolls.map((r) => ({ ...r, locked: lockedRolls.get(r.id) ?? null })) })),
         po: po && (await withPackDefaults(po)),
+        orders: await Promise.all(orders.map((o) => withPackDefaults(o))),
         otherReceived: Object.fromEntries(receivedElsewhere),
       },
     })
@@ -3942,7 +4017,7 @@ router.get('/grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
   const grn = await prisma.gRN.findUnique({ where: { id: req.params.id }, include: grnInclude })
   if (!grn) throw new AppError('That goods receipt does not exist', 404, 'NOT_FOUND')
 
-  res.json({ success: true, data: grn })
+  res.json({ success: true, data: { ...grn, orders: ordersOfReceipt(grn) } })
 })
 
 /**
@@ -3963,207 +4038,205 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
   if (data.closeRest?.length) assertMayCloseShort(req)
   let closedRest = 0
 
-  const grn = await prisma.$transaction(async (tx) => {
-    const po = await tx.purchaseOrder.findUnique({
-      where: { id: data.poId },
-      include: {
-        lines: { include: { item: { select: { name: true, ...ITEM_SHADE } } } },
-        deliveryWarehouse: { select: { id: true, name: true, address: true } },
-      },
-    })
-    if (!po || po.deletedAt)
-      throw new AppError('That purchase order does not exist', 404, 'NOT_FOUND')
-
-    if (po.isService) {
-      throw new AppError(
-        `${po.poNumber} is a service order. A service is not received at the gate — bill it from Expenses.`,
-        400,
-        'PO_IS_SERVICE'
-      )
-    }
-    if (po.status === 'DRAFT') {
-      throw new AppError(
-        `${po.poNumber} has not been sent to the supplier yet. Send it first, then receive against it.`,
-        400,
-        'PO_NOT_SENT'
-      )
-    }
-    if (po.status === 'CANCELLED') {
-      throw new AppError(
-        `${po.poNumber} was cancelled, so nothing can be received against it.`,
-        400,
-        'PO_CANCELLED'
-      )
-    }
-    if (po.status === 'COMPLETED') {
-      throw new AppError(
-        `${po.poNumber} is complete — everything on it has either been received or closed short. Reopen a line first if more is expected.`,
-        400,
-        'PO_DONE'
-      )
-    }
-
-    const poLines = new Map(po.lines.map((l) => [l.id, l]))
-    const packRule = await packDefaults(po.lines.map((l) => l.itemId))
-
-    const { prepared } = prepareGrnLines(poLines, data.lines, undefined, (id) => packRule.get(id)?.tracked !== false)
-
-    await assertWarehousesUsable(tx, [...new Set(prepared.map((p) => p.warehouseId))])
-    await assertGrnSampleStores(tx, prepared)
-    // Multi-brand phase 5: the share each line's goods go into — the PO's brand,
-    // else its indent's MO brand, else its style's; anything else is central.
-    const shareOf = await grnShares(tx, prepared.map((p) => ({ poLineId: p.poLine.id, warehouseId: p.warehouseId })))
-
-    const grnNumber = await nextDocumentNumber(tx, 'GRN', when)
-
-    // One lot for the receipt, and under it one for each material on it,
-    // numbered here and never typed (lib/lotNumber): P001-G004-L004-26-27,
-    // its buttons P001-G004-L004-01-26-27. Whatever was sent is ignored.
-    const receiptLot = await nextReceiptLot(tx, { poNumber: po.poNumber, grnNumber, date: when })
-    const { lots, lastSeq: lotSeq } = materialLots(
-      prepared.map((p) => ({ itemId: p.poLine.itemId, accepted: p.accepted })),
-      receiptLot,
-      0
-    )
-    prepared.forEach((p, i) => (p.batchNumber = lots[i]))
-
-    // The vehicle it came on, kept for this supplier and offered next time (owner, 10 Dec 2026).
-    await rememberVehicle(tx, po.supplierId, data.vehicleNo, req.user?.id ?? null)
-
-    /*
-     * The address this delivery's own paperwork is checked against.
-     *
-     * The order's own address by default — that is where it was ordered
-     * from and is right most of the time. Only recomputed when this receipt
-     * names a different one of the supplier's addresses, the same helper and
-     * the same validation the order itself uses: an id that does not belong
-     * to this supplier is refused rather than silently printing somebody
-     * else's premises on the receipt.
-     */
-    const supplierAddress = data.supplierAddressId
-      ? await supplierBillingAddress(tx, po.supplierId, data.supplierAddressId)
-      : (po.supplierAddress ?? null)
-
-    const shippingAddress = data.shippingWarehouseId
-      ? await shippingAddressFor(tx, data.shippingWarehouseId)
-      : (po.deliveryWarehouse?.address ?? null)
-
-    const created = await tx.gRN.create({
-      data: {
-        grnNumber,
-        lotNo: receiptLot,
-        lotSeq,
-        poId: po.id,
-        grnDate: when,
-        vehicleNo: data.vehicleNo ?? null,
-        supplierAddress,
-        shippingAddress,
-        // The goods are on the rack the moment this saves. Any other status
-        // would be a receipt claiming stock the ledger does not have.
-        status: 'ACCEPTED',
-        notes: data.notes ?? null,
-        // Nothing forces this any more. It is kept because a store keeper who
-        // wants to note why a delivery ran over should have somewhere to put
-        // it — not because anybody is stopped until they do.
-        overReceiptReason: data.overReceiptReason?.trim() || null,
-
-        // The delivery's own paperwork, exactly as it was handed over.
-        gateEntryNo: data.gateEntryNo ?? null,
-        gateEntryDate: data.gateEntryDate ?? null,
-        challanNo: data.challanNo ?? null,
-        challanDate: data.challanDate ?? null,
-        supplierBillNo: data.supplierBillNo ?? null,
-        supplierInvoiceNo: data.supplierInvoiceNo ?? null,
-        supplierInvoiceDate: data.supplierInvoiceDate ?? null,
-        packageCount: data.packageCount ?? null,
-        driverName: data.driverName ?? null,
-        formNo: data.formNo ?? null,
-        clientName: data.clientName ?? null,
-        orderedBy: data.orderedBy ?? null,
-        referenceNo: data.referenceNo ?? null,
-
-        // Prints as "Prepared By" on the note. Taken from the session rather
-        // than typed, because a signature line somebody can fill in with
-        // anybody's name is not a signature line.
-        createdById: req.user?.id ?? null,
-        lines: {
-          create: prepared.map((p) => ({
-            poLineId: p.poLine.id,
-            itemId: p.poLine.itemId,
-            warehouseId: p.warehouseId,
-            brandId: shareOf(p.poLine.id, p.warehouseId),
-            orderedQty: p.orderedQty,
-            receivedQty: p.received,
-            rejectedQty: p.rejected,
-            acceptedQty: p.accepted,
-            batchNumber: p.batchNumber,
-            packType: p.packType,
-            packUnit: p.packUnit,
-            packQtys: p.packQtys,
-            packNotes: p.packNotes,
-            overReceiptReason: p.overReason,
-            uomId: p.uomId,
-            uomFactor: p.uomFactor,
-            unitRate: p.unitRate,
-            amount: p.value,
-          })),
-        },
-      },
-    })
-
-    // Each material's lot record and its numbered rolls (services/purchaseRolls).
-    await saveGrnRolls(tx, created, await rollsOfLines(tx, created.id, prepared.map((p) => ({ p, old: null }))), req.user?.id ?? null)
-
-    // Only what was accepted becomes stock. Rejected goods never reach the
-    // ledger — they are standing at the gate waiting to go back, and booking
-    // them in would put stock on the books that nobody can find.
-    for (const p of prepared) {
-      if (p.accepted <= 0) continue
-
-      await recordMovement(tx, {
-        brandId: shareOf(p.poLine.id, p.warehouseId),
-        itemId: p.poLine.itemId,
-        warehouseId: p.warehouseId,
-        transactionType: 'PURCHASE',
-        direction: 'IN',
-        qty: p.accepted,
-        unitRate: p.stockRate,
-        batchNumber: p.batchNumber,
-        referenceType: 'GRN',
-        referenceId: created.id,
-        transactionDate: when,
-        notes: `${grnNumber} against ${po.poNumber}`,
+  /*
+   * One receipt for one PO (Receive goods) or for the POs ticked in Book GRN
+   * (owner, 11 Dec 2026): every line keeps the PO line it receives, so each
+   * PO's received and pending stay its own. Saved once per window: a double
+   * press or a retry with the same requestId gets the first receipt back.
+   */
+  const { doc: grn, repeat } = await createOnce({
+    requestId: requestIdOf(req.body),
+    kind: 'GRN',
+    userId: req.user?.id ?? null,
+    load: (id) => prisma.gRN.findUniqueOrThrow({ where: { id }, include: grnInclude }),
+    make: async (tx) => {
+      // Locked, loaded and checked together: same supplier, goods orders still open,
+      // one GST type, every ticked PO bringing something (services/grnOrders).
+      const { orders, poLines, supplierId, singlePoId } = await loadReceiptOrders(tx, {
+        poId: data.poId,
+        poIds: data.poIds,
+        lines: data.lines,
       })
-    }
+      const first = orders[0]
+      // One delivery challan = one GRN (owner, 11 Dec 2026).
+      await assertChallanFree(tx, { supplierId, challanNo: data.challanNo })
 
-    await syncOrderFromReceipts(tx, po.id)
+      const packRule = await packDefaults([...poLines.values()].map((l) => l.itemId))
 
-    // "Close the rest": what is still due on those lines is not coming. A
-    // line with nothing left (or not on this order) is skipped; cancelling
-    // this receipt reopens what it closed.
-    if (data.closeRest?.length) {
-      const toClose = await tx.purchaseOrderLine.findMany({
-        where: { id: { in: data.closeRest }, poId: po.id, shortClosed: false, pendingQty: { gt: 0 } },
-        select: { id: true },
+      const { prepared } = prepareGrnLines(poLines, data.lines, undefined, (id) => packRule.get(id)?.tracked !== false)
+
+      await assertWarehousesUsable(tx, [...new Set(prepared.map((p) => p.warehouseId))])
+      await assertGrnSampleStores(tx, prepared)
+      // Multi-brand phase 5: the share each line's goods go into — the PO's brand,
+      // else its indent's MO brand, else its style's; anything else is central.
+      const shareOf = await grnShares(tx, prepared.map((p) => ({ poLineId: p.poLine.id, warehouseId: p.warehouseId })))
+
+      const grnNumber = await nextDocumentNumber(tx, 'GRN', when)
+
+      // One receipt lot per PO on the receipt, and under it one for each material,
+      // numbered here and never typed (services/grnLots): P001-G004-L004-26-27, its
+      // buttons P001-G004-L004-01-26-27. Whatever was sent is ignored.
+      const poNumberOf = new Map(orders.map((o) => [o.id, o.poNumber]))
+      const { lots, poLots } = await lotsForReceipt(tx, {
+        grn: { grnNumber, grnDate: when },
+        rows: prepared.map((p) => ({ itemId: p.poLine.itemId, poId: poLines.get(p.poLine.id)!.poId, poNumber: poNumberOf.get(poLines.get(p.poLine.id)!.poId)!, accepted: p.accepted })),
       })
-      if (toClose.length) {
-        await tx.purchaseOrderLine.updateMany({
-          where: { id: { in: toClose.map((l) => l.id) } },
-          data: {
-            shortClosed: true,
-            shortCloseReason: data.closeRestReason!.trim(),
-            shortClosedAt: new Date(),
-            shortClosedById: req.user!.id,
-            shortCloseGrnId: created.id,
+      prepared.forEach((p, i) => (p.batchNumber = lots[i]))
+      // A single-PO receipt keeps its one lot on the receipt as well, as it always has.
+      const ownLot = singlePoId ? poLots.find((l) => l.poId === singlePoId) : undefined
+
+      // The vehicle it came on, kept for this supplier and offered next time (owner, 10 Dec 2026).
+      await rememberVehicle(tx, supplierId, data.vehicleNo, req.user?.id ?? null)
+
+      /*
+       * The address this delivery's own paperwork is checked against.
+       *
+       * The order's own address by default when there is one order — that is
+       * where it was ordered from and is right most of the time; against several,
+       * the supplier's billing address. Only recomputed when this receipt names a
+       * different one of the supplier's addresses, the same helper and the same
+       * validation the order itself uses: an id that does not belong to this
+       * supplier is refused rather than silently printing somebody else's premises.
+       */
+      const supplierAddress = data.supplierAddressId
+        ? await supplierBillingAddress(tx, supplierId, data.supplierAddressId)
+        : singlePoId
+          ? (first.supplierAddress ?? null)
+          : await supplierBillingAddress(tx, supplierId)
+
+      const shippingAddress = data.shippingWarehouseId
+        ? await shippingAddressFor(tx, data.shippingWarehouseId)
+        : (first.deliveryWarehouse?.address ?? null)
+
+      const created = await tx.gRN.create({
+        data: {
+          grnNumber,
+          lotNo: ownLot?.lotNo ?? null,
+          lotSeq: ownLot?.lotSeq ?? 0,
+          poId: singlePoId,
+          supplierId,
+          poLots: { create: poLots.map((l) => ({ poId: l.poId, lotNo: l.lotNo, lotSeq: l.lotSeq })) },
+          grnDate: when,
+          vehicleNo: data.vehicleNo ?? null,
+          supplierAddress,
+          shippingAddress,
+          // The goods are on the rack the moment this saves. Any other status
+          // would be a receipt claiming stock the ledger does not have.
+          status: 'ACCEPTED',
+          notes: data.notes ?? null,
+          // Nothing forces this any more. It is kept because a store keeper who
+          // wants to note why a delivery ran over should have somewhere to put
+          // it — not because anybody is stopped until they do.
+          overReceiptReason: data.overReceiptReason?.trim() || null,
+
+          // The delivery's own paperwork, exactly as it was handed over.
+          gateEntryNo: data.gateEntryNo ?? null,
+          gateEntryDate: data.gateEntryDate ?? null,
+          challanNo: data.challanNo ?? null,
+          challanDate: data.challanDate ?? null,
+          supplierBillNo: data.supplierBillNo ?? null,
+          supplierInvoiceNo: data.supplierInvoiceNo ?? null,
+          supplierInvoiceDate: data.supplierInvoiceDate ?? null,
+          packageCount: data.packageCount ?? null,
+          driverName: data.driverName ?? null,
+          formNo: data.formNo ?? null,
+          clientName: data.clientName ?? null,
+          orderedBy: data.orderedBy ?? null,
+          referenceNo: data.referenceNo ?? null,
+
+          // Prints as "Prepared By" on the note. Taken from the session rather
+          // than typed, because a signature line somebody can fill in with
+          // anybody's name is not a signature line.
+          createdById: req.user?.id ?? null,
+          lines: {
+            create: prepared.map((p) => ({
+              poLineId: p.poLine.id,
+              itemId: p.poLine.itemId,
+              warehouseId: p.warehouseId,
+              brandId: shareOf(p.poLine.id, p.warehouseId),
+              orderedQty: p.orderedQty,
+              receivedQty: p.received,
+              rejectedQty: p.rejected,
+              acceptedQty: p.accepted,
+              batchNumber: p.batchNumber,
+              packType: p.packType,
+              packUnit: p.packUnit,
+              packQtys: p.packQtys,
+              packNotes: p.packNotes,
+              overReceiptReason: p.overReason,
+              uomId: p.uomId,
+              uomFactor: p.uomFactor,
+              unitRate: p.unitRate,
+              amount: p.value,
+            })),
           },
-        })
-        closedRest = toClose.length
-        await syncOrderFromReceipts(tx, po.id)
-      }
-    }
+        },
+      })
 
-    return tx.gRN.findUniqueOrThrow({ where: { id: created.id }, include: grnInclude })
+      // Each material's lot record and its numbered rolls (services/purchaseRolls).
+      await saveGrnRolls(tx, created, await rollsOfLines(tx, created.id, prepared.map((p) => ({ p, old: null }))), req.user?.id ?? null)
+
+      // Only what was accepted becomes stock. Rejected goods never reach the
+      // ledger — they are standing at the gate waiting to go back, and booking
+      // them in would put stock on the books that nobody can find.
+      for (const p of prepared) {
+        if (p.accepted <= 0) continue
+
+        await recordMovement(tx, {
+          brandId: shareOf(p.poLine.id, p.warehouseId),
+          itemId: p.poLine.itemId,
+          warehouseId: p.warehouseId,
+          transactionType: 'PURCHASE',
+          direction: 'IN',
+          qty: p.accepted,
+          unitRate: p.stockRate,
+          batchNumber: p.batchNumber,
+          referenceType: 'GRN',
+          referenceId: created.id,
+          transactionDate: when,
+          notes: `${grnNumber} against ${poNumbersText(orders)}`,
+        })
+      }
+
+      // Every PO on the receipt, each from its own lines.
+      await syncReceiptOrders(tx, orders.map((o) => o.id))
+
+      // "Close the rest": what is still due on those lines is not coming. A
+      // line with nothing left (or on none of this receipt's POs) is skipped;
+      // cancelling this receipt reopens what it closed.
+      if (data.closeRest?.length) {
+        const toClose = await tx.purchaseOrderLine.findMany({
+          where: { id: { in: data.closeRest }, poId: { in: orders.map((o) => o.id) }, shortClosed: false, pendingQty: { gt: 0 } },
+          select: { id: true },
+        })
+        if (toClose.length) {
+          await tx.purchaseOrderLine.updateMany({
+            where: { id: { in: toClose.map((l) => l.id) } },
+            data: {
+              shortClosed: true,
+              shortCloseReason: data.closeRestReason!.trim(),
+              shortClosedAt: new Date(),
+              shortClosedById: req.user!.id,
+              shortCloseGrnId: created.id,
+            },
+          })
+          closedRest = toClose.length
+          await syncReceiptOrders(tx, orders.map((o) => o.id))
+        }
+      }
+
+      return tx.gRN.findUniqueOrThrow({ where: { id: created.id }, include: grnInclude })
+    },
   })
+
+  // A repeat of a request already saved: the first receipt, nothing done twice — except the
+  // stickers, made again only if the first request saved but failed to make them (they top up).
+  if (repeat) {
+    const topUp = await autoStickers({ sourceType: 'GRN', sourceId: grn.id }, req.user?.id ?? null)
+    if (topUp.count) await rollsFromStickers(grn.id, req.user?.id ?? null)
+    res.status(201).json({ success: true, message: `${grn.grnNumber} was already saved.${stickersNote(topUp.count)}`, data: { ...grn, orders: ordersOfReceipt(grn) }, made: topUp })
+    return
+  }
 
   await writeAuditLog(req, {
     module: MODULE,
@@ -4187,7 +4260,7 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
         : `${grn.grnNumber} saved and the stock is in.`) +
       (closedRest ? ` The rest of ${closedRest === 1 ? 'one line is' : `${closedRest} lines are`} closed — not coming.` : '') +
       stickersNote(made.count),
-    data: grn,
+    data: { ...grn, orders: ordersOfReceipt(grn) },
     made,
   })
 })
@@ -4245,29 +4318,21 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
      * comes off before the receipt changes under it.
      */
     await refuseIfInspected(tx, before, 'corrected')
-    const po = await tx.purchaseOrder.findUnique({
-      where: { id: before.poId },
-      include: {
-        lines: { include: { item: { select: { name: true, ...ITEM_SHADE } } } },
-        deliveryWarehouse: { select: { id: true, name: true, address: true } },
-      },
+    // The receipt's POs are fixed by the receipt — one, or several booked with Book GRN
+    // (owner, 11 Dec 2026). Locked and checked as at saving; a deleted or cancelled PO stops it,
+    // and a PO left with nothing received is refused, as when booking.
+    const { orders, poLines, singlePoId } = await loadReceiptOrders(tx, {
+      poIds: await receiptOrderIds(tx, before),
+      lines: data.lines,
+      correcting: true,
     })
-    if (!po || po.deletedAt) {
-      throw new AppError(
-        'The purchase order this receipt is against no longer exists',
-        404,
-        'NOT_FOUND'
-      )
+    const first = orders[0]
+    // A correction keeps its own challan, never takes another receipt's (one challan = one GRN).
+    // Only a challan it changes is checked: two receipts booked on one challan before the rule
+    // (11 Dec 2026) are left alone, and each stays correctable.
+    if (challanKey(data.challanNo ?? '') !== challanKey(before.challanNo ?? '')) {
+      await assertChallanFree(tx, { supplierId: before.supplierId, challanNo: data.challanNo, exceptGrnId: before.id })
     }
-    if (po.status === 'CANCELLED') {
-      throw new AppError(
-        `${po.poNumber} was cancelled — this receipt can no longer be corrected against it.`,
-        400,
-        'PO_CANCELLED'
-      )
-    }
-
-    const poLines = new Map(po.lines.map((l) => [l.id, l]))
 
     // What this receipt booked on each order line before the correction, so a
     // correction that adds nothing to a closed line is not taken as more goods.
@@ -4277,7 +4342,7 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       ownReceived.set(line.poLineId, round3((ownReceived.get(line.poLineId) ?? 0) + Number(line.receivedQty)))
     }
 
-    const packRule = await packDefaults(po.lines.map((l) => l.itemId))
+    const packRule = await packDefaults([...poLines.values()].map((l) => l.itemId))
     const { prepared } = prepareGrnLines(
       poLines,
       data.lines,
@@ -4332,11 +4397,13 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
     await assertGrnSampleStores(tx, prepared)
 
     const supplierAddress = data.supplierAddressId
-      ? await supplierBillingAddress(tx, po.supplierId, data.supplierAddressId)
-      : (po.supplierAddress ?? null)
+      ? await supplierBillingAddress(tx, before.supplierId, data.supplierAddressId)
+      : singlePoId
+        ? (first.supplierAddress ?? null)
+        : (before.supplierAddress ?? null)
     const shippingAddress = data.shippingWarehouseId
       ? await shippingAddressFor(tx, data.shippingWarehouseId)
-      : (po.deliveryWarehouse?.address ?? null)
+      : (first.deliveryWarehouse?.address ?? null)
 
     /*
      * Diffed rather than replaced outright.
@@ -4372,23 +4439,36 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 
     /*
      * Lots are never changed (lib/lotNumber). A material the receipt already
-     * has keeps its lot, on every row of it; one new to the receipt gets the
-     * next number under the receipt's lot. A receipt from before lots were
-     * numbered gets its own lot only when a new material needs one under it.
+     * has on a PO keeps its lot, on every row of it; one new to it gets the next
+     * number under that PO's lot on the receipt (services/grnLots) — never a
+     * number given before, even to a line since taken off. A receipt from before
+     * lots were numbered gets its own lot only when a new material needs one.
      * Whatever was sent is ignored.
      */
+    const poLotsBefore = await tx.grnPoLot.findMany({ where: { grnId: before.id }, select: { poId: true, lotNo: true, lotSeq: true } })
+    // Saved or corrected by the code from before Book GRN: no PO lot row, or one behind the
+    // receipt's own count. The receipt's lot and count win, so no material number is given twice.
+    if (before.poId && before.lotNo) {
+      const own = poLotsBefore.find((l) => l.poId === before.poId)
+      if (!own) poLotsBefore.push({ poId: before.poId, lotNo: before.lotNo, lotSeq: before.lotSeq })
+      else own.lotSeq = Math.max(own.lotSeq, before.lotSeq)
+    }
     const keptLots = new Map<string, string>()
     for (const l of before.lines) {
-      if (l.batchNumber && Number(l.acceptedQty) > 0 && !keptLots.has(l.itemId)) keptLots.set(l.itemId, l.batchNumber)
+      const linePo = l.poLineId ? poLines.get(l.poLineId)?.poId : undefined
+      if (linePo && l.batchNumber && Number(l.acceptedQty) > 0 && !keptLots.has(`${linePo}|${l.itemId}`)) keptLots.set(`${linePo}|${l.itemId}`, l.batchNumber)
     }
-    const lotRows = prepared.map((p) => ({ itemId: p.poLine.itemId, accepted: p.accepted }))
-    const receiptLot =
-      before.lotNo ??
-      (lotRows.some((r) => r.accepted > 0 && !keptLots.has(r.itemId))
-        ? await nextReceiptLot(tx, { poNumber: po.poNumber, grnNumber: before.grnNumber, date: before.grnDate })
-        : null)
-    const { lots, lastSeq: lotSeq } = materialLots(lotRows, receiptLot, before.lotSeq, keptLots)
+    const poNumberOf = new Map(orders.map((o) => [o.id, o.poNumber]))
+    const { lots, poLots } = await lotsForReceipt(tx, {
+      grn: { grnNumber: before.grnNumber, grnDate: before.grnDate },
+      rows: prepared.map((p) => {
+        const linePo = poLines.get(p.poLine.id)!.poId
+        return { itemId: p.poLine.itemId, poId: linePo, poNumber: poNumberOf.get(linePo)!, accepted: p.accepted }
+      }),
+      existing: { poLots: poLotsBefore, kept: keptLots },
+    })
     prepared.forEach((p, i) => (p.batchNumber = lots[i]))
+    const ownLot = singlePoId ? poLots.find((l) => l.poId === singlePoId) : undefined
 
     /*
      * What a live claim will not allow, line by line.
@@ -4515,14 +4595,24 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 
     // A vehicle number corrected to another vehicle: that one is kept for the supplier too.
     if (data.vehicleNo && vehicleKeyOf(data.vehicleNo) !== vehicleKeyOf(before.vehicleNo ?? '')) {
-      await rememberVehicle(tx, po.supplierId, data.vehicleNo, req.user?.id ?? null)
+      await rememberVehicle(tx, before.supplierId, data.vehicleNo, req.user?.id ?? null)
+    }
+
+    // Each PO's lot on the receipt, with the last material number it has given.
+    for (const l of poLots) {
+      await tx.grnPoLot.upsert({
+        where: { grnId_poId: { grnId: before.id, poId: l.poId } },
+        update: { lotSeq: l.lotSeq },
+        create: { grnId: before.id, poId: l.poId, lotNo: l.lotNo, lotSeq: l.lotSeq },
+      })
     }
 
     await tx.gRN.update({
       where: { id: before.id },
       data: {
-        lotNo: receiptLot,
-        lotSeq,
+        // A single-PO receipt keeps its one lot on the receipt too, as it always has.
+        lotNo: ownLot?.lotNo ?? before.lotNo,
+        lotSeq: ownLot?.lotSeq ?? before.lotSeq,
         grnDate: when,
         vehicleNo: data.vehicleNo ?? null,
         supplierAddress,
@@ -4610,12 +4700,12 @@ router.patch('/grn/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
         referenceType: 'GRN',
         referenceId: before.id,
         transactionDate: when,
-        notes: `${before.grnNumber} against ${po.poNumber} (corrected)`,
+        notes: `${before.grnNumber} against ${poNumbersText(orders)} (corrected)`,
         earlierDate: 'move-up',
       })
     }
 
-    await syncOrderFromReceipts(tx, po.id)
+    await syncReceiptOrders(tx, orders.map((o) => o.id))
     // No line keeps stickers for more than it now brought in, and a line
     // packed differently has its stickers made again from its packages.
     await trimGrnStickers(tx, before, req.user?.id ?? null)
@@ -4673,6 +4763,10 @@ router.delete('/grn/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
     await lockRow(tx, 'grn', req.params.id)
     const grn = await tx.gRN.findUnique({ where: { id: req.params.id }, include: { lines: true } })
     if (!grn) throw new AppError('That goods receipt does not exist', 404, 'NOT_FOUND')
+    // Its POs, found before its lines go (a Book GRN receipt has several), and locked so a
+    // receipt saved at the same moment on one of them is counted after this, not lost.
+    const orderIds = await receiptOrderIds(tx, grn)
+    for (const id of [...orderIds].sort()) await lockRowNoKey(tx, 'purchaseOrder', id)
     // Found before its lines go: a sample that issued them keeps them (samplePool).
     const sampleRequests = await requestsOfGrnLines(tx, grn.lines.map((l) => l.id))
     await lockRequests(tx, sampleRequests)
@@ -4737,10 +4831,11 @@ router.delete('/grn/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
       throw err
     }
 
-    await syncOrderFromReceipts(tx, grn.poId)
+    await syncReceiptOrders(tx, orderIds)
     await assertPoolsHold(tx, sampleRequests, `Deleting ${grn.grnNumber}`)
 
-    return grn
+    // Its POs on the audit record, so each PO's history still shows it was deleted.
+    return { ...grn, orderIds }
   })
 
   await writeAuditLog(req, {
@@ -4968,9 +5063,12 @@ router.patch(
         include: grnInclude,
       })
 
-      // Lines it closed with "Close the rest" are waited for again.
+      // Lines it closed with "Close the rest" are waited for again. Its POs are locked first, so a
+      // receipt saved at the same moment on one of them is counted after this, not lost.
+      const cancelledOn = await receiptOrderIds(tx, before)
+      for (const id of [...cancelledOn].sort()) await lockRowNoKey(tx, 'purchaseOrder', id)
       reopened = await reopenLinesClosedBy(tx, { grnId: before.id })
-      await syncOrderFromReceipts(tx, before.poId)
+      await syncReceiptOrders(tx, cancelledOn)
       await assertPoolsHold(tx, sampleRequests, `Cancelling ${before.grnNumber}`)
 
       return cancelled
@@ -5046,7 +5144,7 @@ const billInclude = {
     include: {
       // `isService` and the item's category group tell the bill window whether
       // a bill is an expense — the same rule the lists use (lib/billKind).
-      poLine: { select: { id: true, poId: true, qty: true, po: { select: { isService: true } } } },
+      poLine: { select: { id: true, poId: true, qty: true, po: { select: { isService: true, poNumber: true } } } },
       // The pack the line was billed in (qty is in pieces).
       uom: { select: { id: true, symbol: true, decimalPlaces: true } },
       item: {
@@ -5068,6 +5166,8 @@ const billInclude = {
           acceptedQty: true,
           rejectedQty: true,
           unitRate: true,
+          // The PO this receipt line was on: a Book GRN receipt holds several.
+          poLine: { select: { po: { select: { poNumber: true } } } },
           grn: {
             select: {
               id: true,
@@ -5398,7 +5498,8 @@ async function checkAgainstReceipts(
       receivedQty: true,
       itemId: true,
       item: { select: { name: true, ...ITEM_SHADE } },
-      grn: { select: { grnNumber: true, status: true, po: { select: { supplierId: true } } } },
+      // The receipt's own supplier: the same for one PO or several (Book GRN, 11 Dec 2026).
+      grn: { select: { grnNumber: true, status: true, supplierId: true } },
     },
   })
   const receiptById = new Map(receiptLines.map((r) => [r.id, r]))
@@ -5446,7 +5547,7 @@ async function checkAgainstReceipts(
       throw new AppError('That goods receipt line no longer exists', 400, 'INVALID_GRN_LINE')
     }
 
-    if (receipt.grn.po.supplierId !== supplierId) {
+    if (receipt.grn.supplierId !== supplierId) {
       throw new AppError(
         `${receipt.grn.grnNumber} was received against a different supplier. A bill can only cover this supplier's own receipts.`,
         409,
@@ -5575,6 +5676,25 @@ router.get('/bills', requirePermission(MODULE, 'view'), async (req, res) => {
   })
 })
 
+/**
+ * Whether this supplier's invoice number is already on a bill — for Book Bill to
+ * say so before Preview (owner, 11 Dec 2026). The save checks again (and the
+ * unique index is the real guard); this only says it early.
+ */
+router.get('/bills/invoice-check', requirePermission(MODULE, 'view'), async (req, res) => {
+  const supplierId = typeof req.query.supplierId === 'string' ? req.query.supplierId : ''
+  const invoiceNo = typeof req.query.invoiceNo === 'string' ? req.query.invoiceNo.trim() : ''
+  const exceptBillId = typeof req.query.exceptBillId === 'string' ? req.query.exceptBillId : undefined
+  const taken =
+    supplierId && invoiceNo
+      ? await prisma.purchaseInvoice.findFirst({
+          where: { supplierId, supplierInvoiceNo: invoiceNo, ...(exceptBillId ? { id: { not: exceptBillId } } : {}) },
+          select: { billNumber: true },
+        })
+      : null
+  res.json({ success: true, data: taken ? { billNumber: taken.billNumber } : null })
+})
+
 router.get('/bills/:id', requirePermission(MODULE, 'view'), async (req, res) => {
   const bill = await prisma.purchaseInvoice.findUnique({
     where: { id: req.params.id },
@@ -5623,6 +5743,7 @@ router.get('/bills/match/:grnId', requirePermission(MODULE, 'view'), async (req,
           supplier: { select: { id: true, name: true, gstin: true } },
         },
       },
+      supplier: { select: { id: true, name: true, gstin: true } },
       lines: {
         include: {
           item: {
@@ -5635,7 +5756,8 @@ router.get('/bills/match/:grnId', requirePermission(MODULE, 'view'), async (req,
               uom: { select: { symbol: true } },
             },
           },
-          poLine: { select: { id: true, unitRate: true, gstRate: true, discount: true } },
+          // With the PO it is on: a Book GRN receipt's lines are on several.
+          poLine: { select: { id: true, unitRate: true, gstRate: true, discount: true, po: { select: GRN_ORDER_SELECT } } },
           uom: { select: { id: true, symbol: true } },
         },
       },
@@ -5667,12 +5789,17 @@ router.get('/bills/match/:grnId', requirePermission(MODULE, 'view'), async (req,
     success: true,
     data: {
       grn: { id: grn.id, grnNumber: grn.grnNumber, grnDate: grn.grnDate, status: grn.status },
+      // single PO only: the receipt's one PO, or none when it is against several (then `orders`).
       po: grn.po,
+      // The receipt's own supplier and every PO it is against (Book GRN, 11 Dec 2026).
+      supplier: grn.supplier,
+      orders: ordersOfReceipt(grn),
       lines: grn.lines.map((l) => {
         const billed = claimedById.get(l.id) ?? 0
         const received = Number(l.receivedQty)
         return {
           grnLineId: l.id,
+          poNumber: l.poLine?.po?.poNumber ?? grn.po?.poNumber ?? null,
           item: l.item,
           receivedQty: received,
           acceptedQty: Number(l.acceptedQty),
@@ -5794,6 +5921,34 @@ async function findRateVariances(
   })
 
   return out
+}
+
+/** Super Admin or Admin: the only ones who may bill a receipt line at a rate the order did not agree (owner, 12 Dec 2026). */
+const mayChangeRates = (req: AuthRequest) => isAdmin(req.user) || !!req.user?.superAdmin
+
+/**
+ * A receipt line is billed at its order's rate unless an Admin or Super Admin
+ * says otherwise (owner, 12 Dec 2026). `kept`: a correction may keep the rate a
+ * line was already billed at (one an Admin agreed earlier), by receipt line.
+ */
+async function assertRatesUnchanged(
+  tx: Prisma.TransactionClient,
+  lines: Parameters<typeof findRateVariances>[1],
+  kept?: Map<string, number>,
+) {
+  const changed = (await findRateVariances(tx, lines)).filter((v) => {
+    const grnLineId = lines[v.lineIndex]?.grnLineId
+    const was = grnLineId ? kept?.get(grnLineId) : undefined
+    return was === undefined || Math.abs(round2(was) - v.billedRate) >= RATE_EPSILON
+  })
+  if (!changed.length) return
+  throw new AppError(
+    `Only an Admin or Super Admin can change the rate on a line from a goods receipt. ${changed
+      .map((v) => `${v.itemName}: ordered ₹${v.poRate.toFixed(2)}, billed ₹${v.billedRate.toFixed(2)}`)
+      .join('; ')}. Bill it at the order's rate, or ask an Admin.`,
+    403,
+    'RATE_LOCKED',
+  )
 }
 
 /**
@@ -5988,9 +6143,21 @@ export async function bookBill(
   tx: Prisma.TransactionClient,
   data: z.infer<typeof createBillSchema>,
   userId: string,
-  canOverride = false
+  canOverride = false,
+  /** False for anyone but an Admin or Super Admin: receipt lines stay at the order's rate. */
+  mayChangeRate = true,
 ) {
   const billDate = data.billDate ?? new Date()
+  /*
+   * Two bills saved at the same moment for the same receipt (owner, 11 Dec
+   * 2026: no duplicate bill, ever). Its receipts and POs are locked first, so
+   * the second bill counts what is left only after the first has saved — and
+   * is refused, naming it, when nothing is.
+   */
+  await lockBillSources(tx, {
+    grnLineIds: data.lines.map((l) => l.grnLineId).filter((id): id is string => !!id),
+    poLineIds: data.lines.map((l) => l.poLineId).filter((id): id is string => !!id),
+  })
   await assertLineTagsInUse(tx, data.lines)
   await assertExpenseDepartments(tx, data.lines, !!data.legacyImport)
   // Billed by colour and size, as it was ordered and received.
@@ -6022,6 +6189,7 @@ export async function bookBill(
   // The rate half of the match. Quantity was already checked above; this is
   // what stops a supplier billing the goods that did arrive at their own
   // price.
+  if (!mayChangeRate) await assertRatesUnchanged(tx, data.lines.map((l, i) => ({ ...l, uomFactor: packed[i].pack.factor })))
   const variances = await findRateVariances(tx, data.lines.map((l, i) => ({ ...l, uomFactor: packed[i].pack.factor })))
   const { effectiveRates, toDebitNote } = resolveRateVariances(
     variances,
@@ -6284,7 +6452,24 @@ router.post('/bills', requirePermission(MODULE, 'create'), async (req: AuthReque
   const data = createBillSchema.parse(req.body)
   assertMayImportLegacy(req, data.legacyImport)
 
-  const bill = await prisma.$transaction((tx) => bookBill(tx, data, req.user!.id, userCan(req.user, 'masters', 'edit')))
+  // Saved once per window: a double press or a retry with the same requestId gets the first bill back.
+  let booked: Awaited<ReturnType<typeof bookBill>> | null = null
+  const { doc: saved, repeat } = await createOnce({
+    requestId: requestIdOf(req.body),
+    kind: 'PURCHASE_BILL',
+    userId: req.user!.id,
+    make: async (tx) => {
+      booked = await bookBill(tx, data, req.user!.id, userCan(req.user, 'masters', 'edit'), mayChangeRates(req))
+      return { id: booked.bill.id }
+    },
+    load: async (id) => ({ id }),
+  })
+  if (repeat || !booked) {
+    const again = await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: saved.id }, include: billInclude })
+    res.status(201).json({ success: true, data: again, message: `${again.billNumber} was already saved.` })
+    return
+  }
+  const bill: Awaited<ReturnType<typeof bookBill>> = booked
 
   await writeAuditLog(req, {
     module: MODULE,
@@ -6320,7 +6505,7 @@ router.post('/expenses/cash', requirePermission(MODULE, 'create'), async (req: A
   assertMayImportLegacy(req, billData.legacyImport)
 
   const result = await prisma.$transaction(async (tx) => {
-    const booked = await bookBill(tx, billData, req.user!.id, userCan(req.user, 'masters', 'edit'))
+    const booked = await bookBill(tx, billData, req.user!.id, userCan(req.user, 'masters', 'edit'), mayChangeRates(req))
     const owing = round2(Number(booked.bill.totalAmount) - Number(booked.bill.tdsAmount))
     const payment = await recordPayment(
       tx,
@@ -6436,6 +6621,14 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
     // A line added on a parent is refused; one the bill already had stays editable.
     await assertNoVariantParents(tx, lines.map((l) => l.itemId).filter((id) => !before.lines.some((b) => b.itemId === id)))
     const { packed, stockLines } = await packBillLines(tx, lines)
+    // A receipt line's rate changed here is for an Admin or Super Admin; one kept as it was billed stays.
+    if (!mayChangeRates(req)) {
+      await assertRatesUnchanged(
+        tx,
+        lines.map((l, i) => ({ ...l, uomFactor: packed[i].pack.factor })),
+        new Map(before.lines.filter((l) => l.grnLineId).map((l) => [l.grnLineId as string, Number(l.unitPrice)])),
+      )
+    }
 
     const supplierInvoiceNo =
       data.supplierInvoiceNo !== undefined ? data.supplierInvoiceNo : before.supplierInvoiceNo
@@ -6458,6 +6651,10 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
       }
     }
 
+    await lockBillSources(tx, {
+      grnLineIds: stockLines.map((l) => l.grnLineId).filter((id): id is string => !!id),
+      poLineIds: stockLines.map((l) => l.poLineId).filter((id): id is string => !!id),
+    })
     await checkAgainstReceipts(tx, stockLines, supplierId, before.id)
     const shortfalls = await findBillShortfalls(tx, stockLines, before.id)
 
@@ -6993,6 +7190,8 @@ const billTrailSelect = {
       grnLine: {
         select: {
           id: true,
+          // The PO this receipt line came on — a Book GRN receipt has several.
+          poLine: { select: { po: { select: { id: true, poNumber: true } } } },
           grn: {
             select: {
               id: true,

@@ -130,7 +130,7 @@ export async function makeOrder(lines: Array<{ qty: number; rate: number; packOf
 export async function receive(poId: string, lines: Array<{ poLineId: string; qty: number; rejected?: number }>, extra: Record<string, unknown> = {}) {
   return call('POST', '/purchase/grn', {
     poId,
-    challanNo: `ZZ-${stamp}`,
+    challanNo: `ZZ-${stamp}-${Math.random().toString(36).slice(2, 7)}`,
     challanDate: today,
     lines: lines.map((l) => ({ poLineId: l.poLineId, warehouseId: ctx.storeId, receivedQty: l.qty, ...(l.rejected ? { rejectedQty: l.rejected } : {}) })),
     ...extra,
@@ -430,7 +430,7 @@ async function noteSection() {
 async function correctGrn(grnId: string, poId: string, qty?: number) {
   const ls = await grnLines(grnId)
   return call('PATCH', `/purchase/grn/${grnId}`, {
-    challanNo: `ZZ-${stamp}`,
+    challanNo: `ZZ-${stamp}-${Math.random().toString(36).slice(2, 7)}`,
     challanDate: today,
     vehicleNo: 'MH01ZZ1234',
     editReason: 'ZZTEST vehicle number',
@@ -666,7 +666,7 @@ async function overSection() {
   const o = await makeOrder([{ qty: 50, rate: 100 }, { qty: 50, rate: 100 }, { qty: 50, rate: 100 }])
   const g = await call('POST', '/purchase/grn', {
     poId: o.poId,
-    challanNo: `ZZ-${stamp}-over`,
+    challanNo: `ZZ-${stamp}-over-${Math.random().toString(36).slice(2, 7)}`,
     challanDate: today,
     lines: [
       { poLineId: o.lineIds[0], warehouseId: ctx.storeId, receivedQty: 100, overReason: 'supplier sent the full roll' },
@@ -682,7 +682,7 @@ async function overSection() {
 
   const lines = await grnLines(g.body.data.id)
   const fixed = await call('PATCH', `/purchase/grn/${g.body.data.id}`, {
-    challanNo: `ZZ-${stamp}-over`,
+    challanNo: `ZZ-${stamp}-over-${Math.random().toString(36).slice(2, 7)}`,
     challanDate: today,
     editReason: 'ZZTEST reasons',
     lines: lines.map((l) => ({
@@ -700,6 +700,36 @@ async function overSection() {
   const h = (await call('GET', `/purchase/orders/${o.poId}/history`)).body?.data
   const rl = h?.receipts?.[0]?.lines ?? []
   check('the history shows each line its reason', rl.some((l: any) => l.extraReason === 'supplier sent the full roll') && rl.some((l: any) => l.extraReason === 'extra given free'), rl)
+}
+
+// ── rates: only an Admin or Super Admin bills a receipt line at another rate (owner, 12 Dec 2026) ──
+
+async function ratesSection() {
+  console.log('\n── rates')
+  await loginAs('Other')
+  const o = await makeOrder([{ qty: 10, rate: 100 }])
+  const g = await receive(o.poId, [{ poLineId: o.lineIds[0], qty: 10 }])
+  const gl = (await grnLines(g.body.data.id))[0]
+  const changed = await asUser('Other', () =>
+    bill([{ itemId: o.itemIds[0], grnLineId: gl.id, qty: 10, unitPrice: 90, rateAction: 'ACCEPT' }], { rateVarianceReason: 'ZZTEST supplier price' }),
+  )
+  check('a non-admin cannot bill a receipt line at another rate', changed.status === 403 && changed.body?.code === 'RATE_LOCKED', changed.body)
+  const atOrder = await asUser('Other', () => bill([{ itemId: o.itemIds[0], grnLineId: gl.id, qty: 10, unitPrice: 100 }]))
+  check("…but can bill it at the order's rate", okay(atOrder), atOrder.body)
+
+  const o2 = await makeOrder([{ qty: 10, rate: 100 }])
+  const g2 = await receive(o2.poId, [{ poLineId: o2.lineIds[0], qty: 10 }])
+  const gl2 = (await grnLines(g2.body.data.id))[0]
+  const byAdmin = await bill([{ itemId: o2.itemIds[0], grnLineId: gl2.id, qty: 10, unitPrice: 90, rateAction: 'ACCEPT' }], { rateVarianceReason: 'ZZTEST supplier price' })
+  check('an Admin can bill it at another rate', okay(byAdmin), byAdmin.body)
+  if (!okay(byAdmin)) return
+  const id = byAdmin.body.data.id as string
+  const keep = await asUser('Other', () => call('PATCH', `/purchase/bills/${id}`, { notes: 'ZZTEST kept the rate' }))
+  check("a non-admin's correction that keeps that line's rate is allowed", okay(keep), keep.body)
+  const change = await asUser('Other', () =>
+    call('PATCH', `/purchase/bills/${id}`, { lines: [{ itemId: o2.itemIds[0], grnLineId: gl2.id, qty: 10, unitPrice: 80, gstRate: 5 }] }),
+  )
+  check('…one that changes it is refused', change.status === 403 && change.body?.code === 'RATE_LOCKED', change.body)
 }
 
 async function main() {
@@ -723,6 +753,7 @@ async function main() {
   if (runs('numbers')) await numbersSection()
   if (runs('history')) await historySection()
   if (runs('over')) await overSection()
+  if (runs('rates')) await ratesSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1

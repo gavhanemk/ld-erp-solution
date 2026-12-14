@@ -61,6 +61,16 @@ const STATUS: Record<string, { label: string; cls: string }> = {
   CANCELLED: { label: 'Cancelled', cls: 'badge-neutral' },
 }
 
+/** The PO a bill line is on: its receipt line's, or its service order line's (owner, 14 Dec 2026). */
+export const poOfBillLine = (l: NonNullable<PurchaseBill['lines']>[number]): string | null =>
+  l.grnLine?.poLine?.po?.poNumber ?? l.poLine?.po?.poNumber ?? null
+
+/** Every PO a bill covers — a Book GRN receipt holds several — without repeats, in number order. */
+export const posOnBill = (bill: PurchaseBill): string[] =>
+  [...new Set([bill.po?.poNumber, ...(bill.lines ?? []).map(poOfBillLine)].filter((n): n is string => Boolean(n)))].sort((a, b) =>
+    a.localeCompare(b, 'en', { numeric: true }),
+  )
+
 /**
  * The goods on a bill, as a table.
  *
@@ -79,7 +89,8 @@ export function BillItems({ bill }: { bill: PurchaseBill }) {
           <th className="col-roomy">Item code</th>
           <th>Item</th>
           <th className="col-full">HSN</th>
-          <th className="col-wide">From receipt</th>
+          <th className="col-wide">From GRN</th>
+          <th className="col-wide">PO No</th>
           <th className="text-right">Qty</th>
           <th className="text-right">Rate</th>
           <th className="col-wide text-right">Taxable</th>
@@ -129,6 +140,7 @@ export function BillItems({ bill }: { bill: PurchaseBill }) {
                   )
                 })()}
               </td>
+              <td className="text-muted-foreground col-wide font-mono">{poOfBillLine(l) ?? '—'}</td>
               <td className="text-foreground text-right tabular-nums">
                 {qtyFmt(l.qty)}
                 {l.item?.uom?.symbol && (
@@ -164,6 +176,7 @@ export function BillItems({ bill }: { bill: PurchaseBill }) {
           <td className="col-roomy" />
           <td className="text-muted-foreground">Total</td>
           <td className="col-full" />
+          <td className="col-wide" />
           <td className="col-wide" />
           <td />
           <td />
@@ -498,7 +511,7 @@ export function BillDetailDialog({ bill, onClose }: { bill: PurchaseBill; onClos
                 }
               />
               <Field
-                label="Against receipts"
+                label="GRN No"
                 value={
                   receipts.length ? (
                     <span className="font-mono">{receipts.join(', ')}</span>

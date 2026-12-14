@@ -29,6 +29,7 @@ import { RollDetailsDialog } from '@/components/purchase/RollDetailsDialog'
 import { api, ApiError, currentUser, type Paginated } from '@/lib/api'
 import { canCloseShort } from '@/lib/access'
 import { ReceiveGoodsDialog } from '@/components/purchase/ReceiveGoodsDialog'
+import { BookGrnDialog } from '@/components/purchase/BookGrnDialog'
 import { GrnQcDialog, QC_RESULT } from '@/components/purchase/GrnQcDialog'
 import { QcNowPrompt } from '@/components/purchase/QcNowPrompt'
 import { Pagination } from '@/components/tables/Pagination'
@@ -52,6 +53,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import { StickersReady, printDocStickers } from '@/components/packages/StickersReady'
 import { itemShade, itemShadeCols, type ShadeFields } from '@/lib/items'
+import { ordersOf, poNumbersOf, type PoRef } from '@/lib/grnOrders'
 
 /** An item in a list of names: its name, then its design and colour when it has them. */
 const nameWithShade = (it: ({ name: string } & ShadeFields) | null | undefined) =>
@@ -97,11 +99,18 @@ interface Receipt {
   vehicleNo: string | null
   status: 'DRAFT' | 'QC_PENDING' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED'
   notes: string | null
+  /** Its one PO; empty for a Book GRN receipt against several (then `orders`, 11 Dec 2026). */
   po: {
     id: string
     poNumber: string
     supplier: { id: string; name: string } | null
-  }
+  } | null
+  /** Every PO the receipt is against, in PO-number order. */
+  orders?: PoRef[]
+  /** The receipt's own supplier, the same for one PO or several. */
+  supplier?: { id: string; name: string } | null
+  /** One receipt lot per PO on the receipt. */
+  poLots?: Array<{ lotNo: string }>
   lines: ReceiptLine[]
   /** How many files were scanned onto the receipt — the challan, usually. */
   _count?: { attachments: number }
@@ -456,6 +465,8 @@ export default function GoodsReceiptPage() {
 
   /** The receipt being corrected, or null when the form above is closed. */
   const [editGrnId, setEditGrnId] = useState<string | null>(null)
+  // Book GRN (owner, 11 Dec 2026): one challan covering several POs — new ({}) or a correction ({ grnId }).
+  const [booking, setBooking] = useState<{ grnId?: string } | null>(null)
   // Roll details (10 Dec 2026): a receipt's rolls' design, shade lot and note, any time.
   const [rollsGrnId, setRollsGrnId] = useState<string | null>(null)
   const [qcGrnId, setQcGrnId] = useState<string | null>(null)
@@ -775,8 +786,8 @@ export default function GoodsReceiptPage() {
     { header: 'GRN No.', value: ({ g }) => g.grnNumber },
     { header: 'Received On', value: ({ g }) => asDate(g.grnDate) },
     { header: 'Status', value: ({ g }) => stage(g.status).label },
-    { header: 'Order No.', value: ({ g }) => g.po?.poNumber ?? '' },
-    { header: 'Supplier', value: ({ g }) => g.po?.supplier?.name ?? '' },
+    { header: 'Order No.', value: ({ g }) => poNumbersOf(g) },
+    { header: 'Supplier', value: ({ g }) => (g.supplier ?? g.po?.supplier)?.name ?? '' },
     { header: 'Challan No.', value: ({ g }) => g.challanNo ?? '' },
     { header: 'Challan Date', value: ({ g }) => asDate(g.challanDate) },
     { header: 'Gate Entry', value: ({ g }) => g.gateEntryNo ?? '' },
@@ -955,7 +966,8 @@ export default function GoodsReceiptPage() {
     for (const s of receivedEver.suppliers) seen.set(s.id, s.name)
     for (const po of waiting) if (po.supplier) seen.set(po.supplier.id, po.supplier.name)
     for (const grn of rows) {
-      if (grn.po.supplier) seen.set(grn.po.supplier.id, grn.po.supplier.name)
+      const s = grn.supplier ?? grn.po?.supplier
+      if (s) seen.set(s.id, s.name)
     }
     return [...seen]
       .map(([id, name]) => ({ id, name }))
@@ -1258,7 +1270,8 @@ export default function GoodsReceiptPage() {
           key: 'edit',
           label: 'Correct this receipt',
           icon: <Pencil size={14} />,
-          onClick: () => setEditGrnId(grn.id),
+          // A receipt against several POs is corrected where it was booked: Book GRN.
+          onClick: () => (grn.po ? setEditGrnId(grn.id) : setBooking({ grnId: grn.id })),
           ...heldByQc,
         },
         ...(heldByBill
@@ -1316,28 +1329,37 @@ export default function GoodsReceiptPage() {
           </a>
         )
       case 'against':
+        // Every PO the receipt is against — one, or several from Book GRN — each opening its PDF.
         return (
-          <a
-            href={`/print/purchase-order/${grn.po.id}`}
-            target="_blank"
-            rel="noreferrer"
-            className="font-mono text-xs teal-ink hover:underline"
-            title="Open this order's PDF"
-          >
-            {grn.po.poNumber}
-          </a>
+          <span className="flex flex-col gap-0.5">
+            {ordersOf(grn).map((o) => (
+              <a
+                key={o.id}
+                href={`/print/purchase-order/${o.id}`}
+                target="_blank"
+                rel="noreferrer"
+                className="whitespace-nowrap font-mono text-xs teal-ink hover:underline"
+                title="Open this order's PDF"
+              >
+                {o.poNumber}
+              </a>
+            ))}
+          </span>
         )
       case 'lot':
         // The receipt's own lot, one line, so every row stays one row high.
         // Each material's lot under it (…-L004-01-…) is in its own column in
         // "What arrived". Every receipt has one since the 5 Dec 2026 backfill.
-        return grn.lotNo ? (
-          <span className="whitespace-nowrap font-mono text-xs">{grn.lotNo}</span>
+        // A Book GRN receipt has one lot per PO: all of them.
+        return grn.lotNo || grn.poLots?.length ? (
+          <span className="flex flex-col whitespace-nowrap font-mono text-xs">
+            {grn.lotNo ? <span>{grn.lotNo}</span> : grn.poLots!.map((l) => <span key={l.lotNo}>{l.lotNo}</span>)}
+          </span>
         ) : (
           <span className="text-muted-foreground">—</span>
         )
       case 'supplier':
-        return <div className="max-w-[15rem] truncate text-sm">{grn.po.supplier?.name ?? '—'}</div>
+        return <div className="max-w-[15rem] truncate text-sm">{(grn.supplier ?? grn.po?.supplier)?.name ?? '—'}</div>
       case 'challanNo':
         return grn.challanNo ? (
           <span className="text-foreground font-mono">{grn.challanNo}</span>
@@ -1455,6 +1477,10 @@ export default function GoodsReceiptPage() {
             <ColumnsButton columns={WAIT_TOGGLEABLE} visible={waitCols} onToggle={toggleWaitColumn} onReset={resetWaitColumns} />
           )}
           <ExportButton onExport={exportList} onReport={exportReport} disabled={loading} />
+          {/* One supplier challan covering several POs, as one GRN (owner, 11 Dec 2026). */}
+          <button className="btn-secondary" onClick={() => setBooking({})} aria-label="Book GRN" title="One challan covering several POs of one supplier, booked as one GRN">
+            <Layers size={15} /> <span className="hidden sm:inline">Book GRN</span>
+          </button>
           <button className="btn-primary" onClick={() => setDialog('')} aria-label="Receive goods" data-hotkey="new" aria-keyshortcuts="Alt+N">
             <Plus size={15} /> <span className="hidden sm:inline">Receive goods</span>
           </button>
@@ -2351,7 +2377,7 @@ export default function GoodsReceiptPage() {
                               ) : null}
                             </div>
                             <p className="text-foreground mt-1 font-medium leading-snug">
-                              {grn.po.supplier?.name ?? '—'}
+                              {(grn.supplier ?? grn.po?.supplier)?.name ?? '—'}
                             </p>
                           </div>
                           <span className="text-muted-foreground shrink-0 text-right text-xs">
@@ -2361,16 +2387,19 @@ export default function GoodsReceiptPage() {
 
                         <dl className="mt-2.5 grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
                           <dt className="text-muted-foreground">PO no.</dt>
-                          <dd className="min-w-0">
-                            <a
-                              href={`/print/purchase-order/${grn.po.id}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="font-mono teal-ink hover:underline"
-                              title="Open this order's PDF"
-                            >
-                              {grn.po.poNumber}
-                            </a>
+                          <dd className="flex min-w-0 flex-wrap gap-x-2">
+                            {ordersOf(grn).map((o) => (
+                              <a
+                                key={o.id}
+                                href={`/print/purchase-order/${o.id}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-mono teal-ink hover:underline"
+                                title="Open this order's PDF"
+                              >
+                                {o.poNumber}
+                              </a>
+                            ))}
                           </dd>
                           <dt className="text-muted-foreground">Lot No.</dt>
                           <dd className="min-w-0">{receiptCell('lot', grn, s, t)}</dd>
@@ -2766,6 +2795,25 @@ export default function GoodsReceiptPage() {
             void load()
             // The order this came from may now be fully received, or may have
             // dropped to part received. Either way the list above is stale.
+            void loadWaiting()
+          }}
+        />
+      )}
+      {booking !== null && (
+        <BookGrnDialog
+          grnId={booking.grnId}
+          onClose={() => setBooking(null)}
+          onSaved={(msg, stickers, receipt) => {
+            const corrected = Boolean(booking.grnId)
+            setBooking(null)
+            setMessage(msg)
+            // A new receipt goes on to its stickers and the quality check, as Receive goods does.
+            if (!corrected) {
+              setBillNow(stickers?.type === 'GRN' ? { grnId: stickers.id, message: msg } : null)
+              setQcPrompt(receipt ?? null)
+              if (stickers) setInward(stickers)
+            }
+            void load()
             void loadWaiting()
           }}
         />

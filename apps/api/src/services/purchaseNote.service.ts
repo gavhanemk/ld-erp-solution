@@ -596,7 +596,9 @@ export async function adjustableOnGrn(
     where: { id: grnId },
     select: {
       id: true,
-      po: { select: { id: true, supplierId: true } },
+      // Its own supplier, and its PO when it has exactly one (a Book GRN receipt has several, 11 Dec 2026).
+      poId: true,
+      supplierId: true,
       lines: {
         select: {
           id: true,
@@ -624,12 +626,6 @@ export async function adjustableOnGrn(
     },
   })
   if (!grn) throw new AppError('That goods receipt no longer exists', 404, 'NOT_FOUND')
-  if (!grn.po)
-    throw new AppError(
-      'The order this receipt was raised against no longer exists',
-      404,
-      'NOT_FOUND'
-    )
 
   const claims = await tx.purchaseNoteLine.findMany({
     where: {
@@ -674,7 +670,8 @@ export async function adjustableOnGrn(
     }
   })
 
-  return { lines, poId: grn.po.id, supplierId: grn.po.supplierId }
+  // single PO only: a note on a one-PO receipt is anchored to that PO; on a multi-PO receipt it has none
+  return { lines, poId: grn.poId, supplierId: grn.supplierId }
 }
 
 /**
