@@ -177,17 +177,17 @@ On the shared demo, the test contractor logins get a stand-in `@example.com` add
 
 **Migrations**, on branch `feat/sticker-tracking-phase-3`. All four are local only; none is on live. They go on live together, with the whole of Phase 3, and only after "APPROVED FOR LIVE".
 
-- `20261213100000_users_email_optional`, in a migration of its own as approved: `users.email` stops being required, and every user keeps their address.
-- `20261213100100_sticker_contractor_login`, which adds:
+- `20261214150000_users_email_optional`, in a migration of its own as approved: `users.email` stops being required, and every user keeps their address.
+- `20261214150100_sticker_contractor_login`, which adds:
   - `users`: `contractorId` (unique), `pinPhone` (E.164, unique), `pinHash`, `pinFailedCount`, `pinLockedUntil`;
   - `company.phoneCountryCode`: empty, a person sets it;
   - `wip_events`: `contractorId`, `scanned`, `capturedAt`;
   - `production_bundles`: `printCount`, `lastPrintedAt`.
-- `20261213100200_floor_contractor_source`: `wip_events.contractorSource`, saying how the contractor was set:
+- `20261214150200_floor_contractor_source`: `wip_events.contractorSource`, saying how the contractor was set:
   - `SIGNED_IN`: on their own login;
   - `PICKED`: by a supervisor;
   - `PLANNED`: the step's default, with nobody named. Reports show this as "planned, not confirmed".
-- `20261213100300_wip_entry_loss_reason`: `wip_entries.lossReasonId` (FK to `loss_reasons`, restrict, indexed): why pieces on a floor row are damaged, rejected or short. Only on those buckets; rows saved before it keep their event's free-text reason.
+- `20261214150300_wip_entry_loss_reason`: `wip_entries.lossReasonId` (FK to `loss_reasons`, restrict, indexed): why pieces on a floor row are damaged, rejected or short. Only on those buckets; rows saved before it keep their event's free-text reason.
 
 Design: `docs/16-sticker-tracking.md` §2.7, §4.4, §5.2, §15 and §16.
 

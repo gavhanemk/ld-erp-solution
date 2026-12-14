@@ -1097,8 +1097,8 @@ Branch `feat/sticker-tracking-phase-3`, from `main` after Phase 2 (#157). Commit
 
 ### 15.2 Migrations (local only)
 
-- `20261213100000_users_email_optional`: on its own, as approved.
-- `20261213100100_sticker_contractor_login`:
+- `20261214150000_users_email_optional`: on its own, as approved.
+- `20261214150100_sticker_contractor_login`:
   - the user's contractor link, sign-in phone, PIN and lockout;
   - the company's country code;
   - the three capture fields on floor events;
@@ -1136,7 +1136,7 @@ All of it is built: see §16.
 
 ### 15.5 Changes asked for on 12 Dec 2026
 
-**How the contractor was set (`wip_events.contractorSource`, migration `20261213100200`).**
+**How the contractor was set (`wip_events.contractorSource`, migration `20261214150200`).**
 
 | Value | Set when |
 |---|---|
@@ -1212,7 +1212,7 @@ Built after Job Work Out Phase 3 (#158) was merged. The branch was rebased onto 
 
 **Capture fields on `vendorReturn` and `sendBack`** (§7 rule 4): two lines each, as for the other floor functions.
 
-**Loss reasons on each floor row (§4.4)**, migration `20261213100300_wip_entry_loss_reason`.
+**Loss reasons on each floor row (§4.4)**, migration `20261214150300_wip_entry_loss_reason`.
 - `WipEntry.lossReasonId`; `postEvent` writes it, refuses it on any bucket but damaged, rejected and short, keeps one row per reason, and checks a place's balance against all its rows together. An undo copies each row's reason.
 - Record work and Back from a unit: a reason per line for damaged and for rejected (failed) pieces; one bundle may be on two lines with two reasons.
 - Decide: a reason when done pieces are found faulty after all. Deciding on damaged or rejected pieces needs none.
@@ -1291,7 +1291,7 @@ Nothing was run on the shared demo database. The seed brings a demo to this list
 
 ### 16.3 Migrations (local only)
 
-Phase 3 now has four, all local, none on live: `20261213100000_users_email_optional`, `20261213100100_sticker_contractor_login`, `20261213100200_floor_contractor_source` and `20261213100300_wip_entry_loss_reason`. The new one is additive (one nullable column with its index and key), checked with `migrate diff` (only the old drift left) and applied to the demo, clean and both live-copy databases. On live: after "APPROVED FOR LIVE", in the §13.5 order.
+Phase 3 now has four, all local, none on live: `20261214150000_users_email_optional`, `20261214150100_sticker_contractor_login`, `20261214150200_floor_contractor_source` and `20261214150300_wip_entry_loss_reason`. The new one is additive (one nullable column with its index and key), checked with `migrate diff` (only the old drift left) and applied to the demo, clean and both live-copy databases. On live: after "APPROVED FOR LIVE", in the §13.5 order.
 
 ### 16.4 Checks
 
