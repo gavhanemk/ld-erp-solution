@@ -37,6 +37,9 @@ import { KpiTile, TONE } from '@/components/dashboard/DashKit'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { ScrollableTable } from '@/components/tables/ScrollableTable'
 import { FilterMenu, type FilterChoice } from '@/components/masters/FilterMenu'
+import { ExportButton } from '@/components/tables/ExportButton'
+import { asDate, asNumber, downloadRows, fetchEveryPage, type ExportColumn, type ExportFormat } from '@/lib/export'
+import { describeReport, downloadReport, openRegisterPrint } from '@/lib/reportDownload'
 
 /** The six status colours are fixed; a BOM uses three of them. */
 const STATUS: Record<string, { label: string; cls: string }> = {
@@ -134,15 +137,25 @@ export default function BomPage() {
     setPage(1)
   }, [debounced, view, picked])
 
+  // Costs, margins and the BOM Register: "See costs & margins" in Role access.
+  const canCost = can('masters.costing', 'view')
+
+  /** The search, status and dropdowns as the list asks for them: the export and the report ask the same. */
+  const filterParams = useCallback(() => {
+    const params = new URLSearchParams()
+    if (debounced) params.set('q', debounced)
+    if (VIEW_STATUS[view]) params.set('status', VIEW_STATUS[view])
+    for (const f of FACETS) if (picked[f.key].length) params.set(f.key, picked[f.key].join(','))
+    return params
+  }, [debounced, view, picked])
+
   const load = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
       // A style's BOMs together, colour by colour, newest first.
       const params = new URLSearchParams({ page: String(page), limit: String(rowsPerPage), sort: 'style', order: 'asc' })
-      if (debounced) params.set('q', debounced)
-      if (VIEW_STATUS[view]) params.set('status', VIEW_STATUS[view])
-      for (const f of FACETS) if (picked[f.key].length) params.set(f.key, picked[f.key].join(','))
+      for (const [k, v] of filterParams()) params.set(k, v)
       // The dropdowns' choices for the same search, status and picks.
       const facetParams = new URLSearchParams(params)
       for (const k of ['page', 'limit', 'sort', 'order']) facetParams.delete(k)
@@ -167,11 +180,78 @@ export default function BomPage() {
     } finally {
       setLoading(false)
     }
-  }, [page, rowsPerPage, debounced, view, picked])
+  }, [page, rowsPerPage, filterParams])
 
   useEffect(() => {
     void load()
   }, [load])
+
+  /** The BOM Register's filters: the list's, with "In use and drafts" its default and "all" said out loud. */
+  const reportParams = () => {
+    const out = Object.fromEntries(filterParams()) as Record<string, string>
+    if (view === 'live') delete out.status
+    else if (view === 'all') out.status = 'all'
+    return out
+  }
+
+  /** The list as it is on screen, every page of it, as a spreadsheet. */
+  const exportList = async (format: ExportFormat) => {
+    setError(null)
+    try {
+      const base = filterParams()
+      base.set('sort', 'style')
+      base.set('order', 'asc')
+      const { rows, total, truncated } = await fetchEveryPage<Bom>((pg) => {
+        const q = new URLSearchParams(base)
+        q.set('page', String(pg))
+        q.set('limit', '200')
+        return `/masters/bom?${q}`
+      })
+      if (!rows.length) {
+        setNotice('Nothing to export — no BOM matches these filters.')
+        return
+      }
+      const costOf = (b: Bom) => (b.costPerPiece != null ? num(b.costPerPiece) : num(b.totalCost) + num(b.labourCost) + num(b.overheadCost))
+      const columns: ExportColumn<Bom>[] = [
+        { header: 'Style Code', value: (b) => b.style?.code ?? '' },
+        { header: 'Style Name', value: (b) => b.style?.name ?? '' },
+        { header: 'Brand', value: (b) => b.style?.brand?.name ?? '' },
+        { header: 'Colours', value: (b) => coloursOf(b).join(', ') || 'All colours' },
+        { header: 'Version', value: (b) => `v${b.version}` },
+        { header: 'Status', value: (b) => STATUS[b.status]?.label ?? b.status },
+        { header: 'Base Size', value: (b) => b.baseSize?.label ?? '' },
+        { header: 'Routing', value: (b) => (b.routing ? `${b.routing.code} — ${b.routing.name}` : '') },
+        { header: 'Components', value: (b) => b.lines?.length ?? 0 },
+        { header: 'Material / Pc', value: (b) => asNumber(b.totalCost as string | number | null) },
+        ...(canCost
+          ? ([
+              { header: 'Labour / Pc', value: (b) => asNumber(b.labourCost ?? null) },
+              { header: 'Overhead / Pc', value: (b) => asNumber(b.overheadCost ?? null) },
+              { header: 'Cost / Pc', value: (b) => costOf(b) },
+              { header: 'Selling Price', value: (b) => asNumber(b.sellingPrice ?? null) },
+              { header: 'Margin %', value: (b) => asNumber(b.marginPercent ?? null) },
+            ] as ExportColumn<Bom>[])
+          : []),
+        { header: 'Approved By', value: (b) => b.approvedBy?.name ?? '' },
+        { header: 'Approved On', value: (b) => asDate(b.approvedAt) },
+        { header: 'Note', value: (b) => b.notes ?? '' },
+      ]
+      await downloadRows({ rows, columns, name: 'bill-of-materials', sheet: 'Bill of Materials', format })
+      setNotice(truncated ? `Exported the first ${rows.length} of ${total} BOMs. Narrow the filters for the rest.` : `Exported ${rows.length} ${rows.length === 1 ? 'BOM' : 'BOMs'}.`)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not build the export.')
+    }
+  }
+
+  /** The BOM Register: every BOM listed with every line, Summary and Data. */
+  const exportReport = async () => {
+    setError(null)
+    try {
+      setNotice(describeReport(await downloadReport('bom-register', 'xlsx', reportParams())))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The report could not be built.')
+    }
+  }
 
   const act = async (run: () => Promise<unknown>) => {
     setBusy(true)
@@ -227,7 +307,6 @@ export default function BomPage() {
 
   const empty = !error && boms && boms.length === 0
   // Cost per piece and selling price: for those with "See costs & margins" (Role access).
-  const canCost = can('masters.costing', 'view')
   const COLS = canCost ? 9 : 7
   /** The picks as chips under the dropdowns, each with its own ×. */
   const chips = FACETS.flatMap((f) =>
@@ -261,6 +340,14 @@ export default function BomPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          <ExportButton
+            onExport={exportList}
+            onReport={canCost ? exportReport : undefined}
+            reportLabel="BOM Register (.xlsx)"
+            reportHint="Summary, and every BOM with each line and its costing"
+            onPdf={canCost ? () => openRegisterPrint('bom-register', reportParams()) : undefined}
+            disabled={loading}
+          />
           <button onClick={() => void load()} className="btn-secondary" disabled={busy}>
             <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
             Refresh

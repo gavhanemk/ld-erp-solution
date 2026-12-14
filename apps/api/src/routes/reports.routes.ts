@@ -30,8 +30,12 @@ const router = Router()
  * who can see purchase orders can see a report about them, and nobody has to
  * remember to grant a second thing.
  */
+/** Whether this user may open a report: its own rights where it names them, else its module's view. */
+const mayOpen = (user: AuthRequest['user'], r: ReportDefinition) =>
+  r.rights ? r.rights.every(([m, a]) => userCan(user, m, a)) : userCan(user, r.module, 'view')
+
 router.get('/', async (req: AuthRequest, res) => {
-  const allowed = REPORTS.filter((r) => userCan(req.user, r.module, 'view'))
+  const allowed = REPORTS.filter((r) => mayOpen(req.user, r))
   const shape = (r: ReportDefinition) => ({
     filters: r.filters,
     columns: r.columns.map((c) => ({ key: c.key, label: c.label, type: c.type, unit: c.unit })),
@@ -93,8 +97,14 @@ async function runReport(
 function guard(id: string, req: AuthRequest): ResolvedReport {
   const opened = openReport(id, req.query as ReportParams)
   if (!opened) throw new AppError('No such report', 404, 'NOT_FOUND')
-  if (!userCan(req.user, opened.top.module, 'view')) {
-    throw new AppError(`Your role does not allow viewing ${opened.top.module} reports.`, 403, 'FORBIDDEN')
+  if (!mayOpen(req.user, opened.top)) {
+    throw new AppError(
+      opened.top.rights
+        ? `Your role does not allow the ${opened.top.title}. It needs ${opened.top.rights.some(([m]) => m === 'masters.costing') ? '"See costs & margins" in Role access' : 'more access'}.`
+        : `Your role does not allow viewing ${opened.top.module} reports.`,
+      403,
+      'FORBIDDEN',
+    )
   }
   return opened
 }

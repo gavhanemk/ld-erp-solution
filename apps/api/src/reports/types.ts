@@ -83,7 +83,7 @@ export interface ReportFilter {
    * `departments` is a cost centre: choosing one takes in the departments
    * that roll up into it.
    */
-  optionsFrom?: 'suppliers' | 'customers' | 'items' | 'warehouses' | 'itemCategories' | 'brands' | 'departments'
+  optionsFrom?: 'suppliers' | 'customers' | 'items' | 'warehouses' | 'itemCategories' | 'brands' | 'departments' | 'styles'
   /** For `select` with a fixed list; listed above any `optionsFrom` choices. */
   options?: Array<{ value: string; label: string }>
   /** For `select`: what choosing nothing means, when it is not "All …". */
@@ -479,6 +479,12 @@ export interface RegisterSpec {
 export interface ReportDefinition {
   id: string
   module: ReportModule
+  /**
+   * The rights a report needs, each [module, action], all of them — in place
+   * of its module's view. A report of BOM costs needs the BOM screen and
+   * "See costs & margins", whatever reports menu it is listed under.
+   */
+  rights?: Array<[string, string]>
   title: string
   description: string
   columns: ReportColumn[]

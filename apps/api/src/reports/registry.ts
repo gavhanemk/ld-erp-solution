@@ -13,6 +13,7 @@ import { withSections } from './sections'
 import { SALES_REPORTS } from './definitions/sales'
 import { INVENTORY_REPORTS } from './definitions/inventory-reports'
 import { wipReconciliation } from './definitions/wip-reconciliation'
+import { bomRegister } from './definitions/bom-register'
 import { rollReconciliation } from './definitions/roll-reconciliation'
 import { costCentreExpenses, expenseAllocationRegister, unallocatedEntries } from './definitions/accounts-dimensions'
 
@@ -49,6 +50,8 @@ export const REPORTS: ReportDefinition[] = [
   // two sides is one report with a tab for each (definitions/inventory-reports.ts).
   ...INVENTORY_REPORTS,
   wipReconciliation,
+  // Every BOM with its lines and costing, in Excel and PDF (12 Dec 2026).
+  bomRegister,
   // Every roll issued to the floor, metre by metre (docs/16 Phase 2).
   rollReconciliation,
   unallocatedEntries,
