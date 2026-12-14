@@ -40,9 +40,11 @@ Delete an entry once its branch is merged and everybody has pulled.
 - New table `grn_po_lots`: one receipt lot per PO on a receipt (`lotNo` unique,
   `lotSeq`), filled with every existing receipt's lot.
 
-**On live:** not applied. It goes on live **before** the branch is merged, only after the
-owner writes APPROVED FOR LIVE, with a backup first. Check afterwards: no receipt without
-a supplier, none whose supplier differs from its PO's, and `grn_po_lots` = receipts with a lot.
+**On live:** applied 14 Dec 2026, **after** #162 was merged — the merge came first, so the
+Render migration guard stopped the API build until it ran. A backup was taken first; read-only
+checks beforehand found 17 receipts, all with their PO's supplier, and no duplicate lots. The API
+was redeployed afterwards. Checks for any rerun: no receipt without a supplier, none whose
+supplier differs from its PO's, and `grn_po_lots` = receipts with a lot.
 
 **What you have to do:** `migrate deploy`, then `prisma generate`. Nothing else.
 
