@@ -109,8 +109,8 @@ export const purchaseRegister: ReportDefinition = {
    */
   columns: [
     { key: 'sr', label: 'Sr. No.', type: 'integer', width: 7 },
-    { key: 'billNumber', label: 'Entry No.', type: 'text', width: 15 },
-    { key: 'billDate', label: 'Entry Date', type: 'date', width: 11 },
+    { key: 'billNumber', label: 'Purchase Bill No.', type: 'text', width: 15 },
+    { key: 'billDate', label: 'Purchase Bill Date', type: 'date', width: 11 },
     { key: 'supplierInvoiceNo', label: 'Supplier Bill No.', type: 'text', width: 17 },
     { key: 'supplierInvoiceDate', label: 'Supplier Bill Date', type: 'date', width: 11 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 30 },
@@ -137,6 +137,7 @@ export const purchaseRegister: ReportDefinition = {
     { key: 'roundOff', label: 'Round Off', type: 'money', total: 'sum', width: 9 },
     { key: 'total', label: 'Bill Total', type: 'money', total: 'sum', width: 14 },
     { key: 'tds', label: 'TDS', type: 'money', total: 'sum', width: 11 },
+    { key: 'tdsSection', label: 'TDS Section', type: 'text', width: 9 },
     { key: 'adjusted', label: 'Adjusted by Notes', type: 'money', total: 'sum', width: 12 },
     { key: 'paid', label: 'Paid', type: 'money', total: 'sum', width: 14 },
     { key: 'balance', label: 'Outstanding', type: 'money', total: 'sum', width: 14 },
@@ -183,6 +184,7 @@ export const purchaseRegister: ReportDefinition = {
       'item',
       'designNo',
       'colour',
+      'size',
       'description',
       'hsn',
       'gstRate',
@@ -199,45 +201,13 @@ export const purchaseRegister: ReportDefinition = {
       'gst',
     ],
     /*
-     * Twenty columns across a landscape A4, which is only possible because
-     * the figures that are read together share a column: the date under the
-     * entry number, the GSTIN under the supplier, SGST under CGST, the due
-     * date under the status. What still does not fit — the add/less broken
-     * down, round off, TDS, reverse charge, the narration — prints as a note
-     * under the bill. The workbook keeps every one in its own column.
-     *
-     * A fabric's Design No. and Colour print in two columns of their own
-     * beside the item (27 Nov 2026): one quality in two designs is two lines.
+     * Every field in a column of its own, on screen and on paper (owner, 14 Dec 2026): the
+     * date beside the bill number, the GSTIN beside the supplier, SGST beside CGST, the
+     * add/less, round off, TDS and narration each in a column — no longer stacked or printed
+     * as a note under the bill. Columns puts away what a reader does not need; a register
+     * wider than an A4 holds prints on an A3.
      */
-    print: [
-      { key: 'sr', label: 'Sr.' },
-      { key: 'billNumber', sub: ['billDate'], label: 'Entry No.', subLabel: 'Date' },
-      {
-        key: 'supplierInvoiceNo',
-        sub: ['supplierInvoiceDate'],
-        label: 'Bill No.',
-        subLabel: 'Bill Date',
-      },
-      { key: 'supplier', sub: ['gstin'], subLabel: 'GSTIN', wrap: true, wide: true },
-      // Each line's own PO under it: one bill can be for several POs (Book GRN, 12 Dec 2026).
-      { key: 'item', sub: ['itemCode', 'poNumber', 'description'], subLabel: 'Code · PO No.', wrap: true, wide: true },
-      { key: 'designNo' },
-      { key: 'colour', wrap: true },
-      { key: 'hsn', sub: ['gstRate'], subLabel: 'GST %' },
-      { key: 'qty' },
-      { key: 'rate' },
-      { key: 'gross', label: 'Gross' },
-      { key: 'addLess', under: 'nonGst', underLabel: 'No GST' },
-      { key: 'taxable', label: 'Taxable' },
-      { key: 'cgst', under: 'sgst', underLabel: 'SGST' },
-      { key: 'igst' },
-      { key: 'gst' },
-      { key: 'total' },
-      { key: 'paid' },
-      { key: 'balance' },
-      { key: 'status', sub: ['dueDate'], label: 'Status', subLabel: 'Due' },
-    ],
-    noteKey: 'note',
+    separateColumns: true,
     void: { key: 'status', value: 'CANCELLED', word: 'cancelled' },
     monthKey: 'billDate',
   },
@@ -450,6 +420,7 @@ export const purchaseRegister: ReportDefinition = {
         adjusted,
         paid: Number(b.paidAmount),
         balance: Number(b.balanceAmount),
+        tdsSection: billTds > 0 ? (b.tdsSection ?? '') : '',
         reverseCharge: b.isReverseCharge ? 'Yes' : '',
         addLessDetails: addLessParts.join(', '),
         narration,

@@ -91,8 +91,8 @@ export const purchaseOrderStatus: ReportDefinition = {
     { ...searchFilter, help: 'Order number, reference or supplier name' },
   ],
   columns: [
-    { key: 'poDate', label: 'Order Date', type: 'date', width: 13 },
-    { key: 'poNumber', label: 'Order No.', type: 'text', width: 14 },
+    { key: 'poDate', label: 'PO Date', type: 'date', width: 13 },
+    { key: 'poNumber', label: 'PO No.', type: 'text', width: 14 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'reference', label: 'Reference', type: 'text', width: 16 },
     { key: 'deliveryDate', label: 'Wanted By', type: 'date', width: 13 },
@@ -106,6 +106,8 @@ export const purchaseOrderStatus: ReportDefinition = {
     { key: 'shortClosedQty', label: 'Closed Short', type: 'qty', total: 'sum' },
     { key: 'shortCloseReason', label: 'Why Closed Short', type: 'text', width: 26 },
     { key: 'billedQty', label: 'Billed', type: 'qty', total: 'sum' },
+    { key: 'grnNumbers', label: 'GRN No(s).', type: 'text', width: 18 },
+    { key: 'billNumbers', label: 'Purchase Bill No(s).', type: 'text', width: 18 },
     { key: 'rate', label: 'Rate', type: 'money', total: 'none' },
     { key: 'lineValue', label: 'Order Value', type: 'money', total: 'sum' },
     { key: 'pendingValue', label: 'Value Still Due', type: 'money', total: 'sum' },
@@ -147,6 +149,8 @@ export const purchaseOrderStatus: ReportDefinition = {
     noun: { one: 'order', many: 'orders' },
     documentColumns: ['poDate', 'poNumber', 'supplier', 'reference'],
     void: { key: 'status', value: 'CANCELLED', word: 'cancelled' },
+    // Every field in a column of its own (owner, 14 Dec 2026).
+    separateColumns: true,
   },
 
   async run({ tx, params, rowCap }) {
@@ -209,11 +213,11 @@ export const purchaseOrderStatus: ReportDefinition = {
         grnLines: {
           select: {
             receivedQty: true,
-            grn: { select: { status: true } },
+            grn: { select: { status: true, grnNumber: true } },
             // What the supplier has billed against what arrived on this line.
             billLines: {
               where: { bill: { status: { not: 'CANCELLED' } } },
-              select: { qty: true },
+              select: { qty: true, bill: { select: { billNumber: true } } },
             },
           },
         },
@@ -253,6 +257,9 @@ export const purchaseOrderStatus: ReportDefinition = {
         shortClosedQty,
         shortCloseReason: l.shortClosed ? (l.shortCloseReason ?? '') : '',
         billedQty,
+        // The receipts this line came in on and the bills for them (cancelled receipts left out).
+        grnNumbers: [...new Set(arrived.map((g) => g.grn.grnNumber))].join(', '),
+        billNumbers: [...new Set(arrived.flatMap((g) => g.billLines.map((b) => b.bill.billNumber)))].join(', '),
         rate,
         lineValue: round2(orderedQty * exactRate),
         pendingValue: round2(pendingQty * exactRate),

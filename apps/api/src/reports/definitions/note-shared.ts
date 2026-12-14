@@ -8,7 +8,7 @@ import type {
 } from '@prisma/client'
 import type { ReportColumn, ReportFilter, ReportParams, Tone } from '../types'
 import { AppError } from '../../middleware/errorHandler'
-import { dayRange } from './shared'
+import { dayRange, LINE_DOCS_SELECT } from './shared'
 
 /**
  * What every report about purchase adjustments shares.
@@ -288,13 +288,17 @@ export const noteSelect = {
       supplierInvoiceNo: true,
       billDate: true,
       totalAmount: true,
+      // Its PO and GRN numbers, for a note whose own lines name no bill line.
+      po: { select: { poNumber: true } },
+      lines: { select: LINE_DOCS_SELECT },
     },
   },
   warehouse: { select: { name: true } },
   // A return challan's note: its godown is on the challan's lines.
   purchaseReturn: { select: { returnNumber: true, lines: { select: { warehouse: { select: { name: true } } } } } },
   // Each line's item and value, for the Item filter's own figure.
-  lines: { select: { itemId: true, amount: true } },
+  // With the bill line or receipt line each is on, for the note's PO and GRN numbers.
+  lines: { select: { itemId: true, amount: true, billLine: { select: LINE_DOCS_SELECT }, grnLine: { select: LINE_DOCS_SELECT.grnLine.select } } },
   createdBy: { select: { name: true } },
   approvedBy: { select: { name: true } },
   _count: { select: { lines: true } },

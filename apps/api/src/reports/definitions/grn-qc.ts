@@ -93,6 +93,8 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
               uomFactor: true,
               item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
               warehouse: { select: { name: true } },
+              // The bills the receipt line is on, for a debit note against the rejection.
+              billLines: { where: { bill: { status: { not: 'CANCELLED' } } }, select: { bill: { select: { billNumber: true } } } },
             },
           },
         },
@@ -154,6 +156,7 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
           grnNumber: c.grn.grnNumber,
           grnDate: c.grn.grnDate,
           poNumber: info?.poLine?.po?.poNumber ?? poNumbersText(ordersOfReceipt(c.grn)),
+          billNumbers: [...new Set(info?.billLines.map((b) => b.bill.billNumber) ?? [])].join(', '),
           supplier: c.grn.supplier?.name ?? '',
           challanNo: c.grn.challanNo ?? '',
           itemCode: info?.item.code ?? '',
@@ -236,8 +239,9 @@ export const grnQcRegister: ReportDefinition = {
   columns: [
     { key: 'qcDate', label: 'QC Date', type: 'date', width: 13 },
     { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 14 },
-    { key: 'grnDate', label: 'Received On', type: 'date', width: 13 },
-    { key: 'poNumber', label: 'Order No.', type: 'text', width: 14 },
+    { key: 'grnDate', label: 'GRN Date', type: 'date', width: 13 },
+    { key: 'poNumber', label: 'PO No.', type: 'text', width: 14 },
+    { key: 'billNumbers', label: 'Purchase Bill No(s).', type: 'text', width: 18 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 16 },
     { key: 'item', label: 'Item', type: 'text', width: 30 },
@@ -286,6 +290,8 @@ export const grnQcRegister: ReportDefinition = {
     noun: { one: 'GRN', many: 'GRNs' },
     documentColumns: ['grnNumber', 'grnDate', 'supplier'],
     void: { key: 'status', value: 'CANCELLED', word: 'cancelled' },
+    // Every field in a column of its own (owner, 14 Dec 2026).
+    separateColumns: true,
   },
 
   async run(ctx) {

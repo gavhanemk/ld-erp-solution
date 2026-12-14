@@ -12,6 +12,8 @@ import {
   searchFilter,
   supplierFilter,
   topWithRest,
+  docNumbers,
+  LINE_DOCS_SELECT,
 } from './shared'
 
 /**
@@ -62,10 +64,15 @@ export const supplierOutstanding: ReportDefinition = {
   ],
   columns: [
     { key: 'supplier', label: 'Supplier', type: 'text', width: 30 },
-    { key: 'billNumber', label: 'Our Ref', type: 'text', width: 16 },
-    { key: 'supplierInvoiceNo', label: 'Their Bill No.', type: 'text', width: 18 },
-    { key: 'billDate', label: 'Bill Date', type: 'date', width: 14 },
-    { key: 'dueDate', label: 'Due', type: 'date', width: 14 },
+    { key: 'billNumber', label: 'Purchase Bill No.', type: 'text', width: 16 },
+    { key: 'supplierInvoiceNo', label: 'Supplier Bill No.', type: 'text', width: 18 },
+    // A posted note with no bill behind it is a row of its own: its number here, not as a bill's.
+    { key: 'noteNumber', label: 'Note No.', type: 'text', width: 14 },
+    { key: 'supplierNoteNo', label: 'Supplier Note No.', type: 'text', width: 16 },
+    { key: 'poNumbers', label: 'PO No(s).', type: 'text', width: 18 },
+    { key: 'grnNumbers', label: 'GRN No(s).', type: 'text', width: 18 },
+    { key: 'billDate', label: 'Bill / Note Date', type: 'date', width: 14 },
+    { key: 'dueDate', label: 'Due Date', type: 'date', width: 14 },
     { key: 'daysOverdue', label: 'Days Overdue', type: 'integer', width: 13 },
     { key: 'bucket', label: 'Ageing', type: 'text', width: 14 },
     { key: 'total', label: 'Bill Total', type: 'money', total: 'sum' },
@@ -99,7 +106,8 @@ export const supplierOutstanding: ReportDefinition = {
   },
 
   // Printed as a register, one row to a line; its totals count bills.
-  register: { noun: { one: 'bill', many: 'bills' } },
+  // Every field in a column of its own (owner, 14 Dec 2026).
+  register: { noun: { one: 'bill', many: 'bills' }, separateColumns: true },
 
   async run({ tx, params, rowCap }) {
     const range = dayRange(params)
@@ -153,6 +161,8 @@ export const supplierOutstanding: ReportDefinition = {
         payments: { where: { status: 'POSTED' }, select: { paymentDate: true, amount: true, tdsAmount: true } },
         adjustments: { where: { status: 'POSTED' }, select: { effect: true, totalAmount: true, postedAt: true, noteDate: true } },
         supplier: { select: { name: true, isMsme: true } },
+        po: { select: { poNumber: true } },
+        lines: { select: LINE_DOCS_SELECT },
       },
     })
 
@@ -177,7 +187,10 @@ export const supplierOutstanding: ReportDefinition = {
       return {
         supplier: b.supplier?.name ?? '',
         billNumber: b.billNumber,
-        supplierInvoiceNo: b.supplierInvoiceNo,
+        supplierInvoiceNo: b.supplierInvoiceNo ?? '',
+        noteNumber: '',
+        supplierNoteNo: '',
+        ...docNumbers(b.lines, b.po?.poNumber),
         billDate: b.billDate,
         dueDate: b.dueDate,
         daysOverdue: balance > 0 && days > 0 ? days : 0,
@@ -209,8 +222,12 @@ export const supplierOutstanding: ReportDefinition = {
       if (Math.abs(value) < 0.005) continue
       rows.push({
         supplier: n.supplier.name,
-        billNumber: n.noteNumber,
-        supplierInvoiceNo: n.supplierDocNo ?? '',
+        billNumber: '',
+        supplierInvoiceNo: '',
+        noteNumber: n.noteNumber,
+        supplierNoteNo: n.supplierDocNo ?? '',
+        poNumbers: '',
+        grnNumbers: '',
         billDate: n.noteDate,
         dueDate: null,
         daysOverdue: 0,

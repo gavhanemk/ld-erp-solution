@@ -94,11 +94,11 @@ export const goodsReceiptRegister: ReportDefinition = {
     searchFilter,
   ],
   columns: [
-    { key: 'grnDate', label: 'Received On', type: 'date', width: 14 },
+    { key: 'grnDate', label: 'GRN Date', type: 'date', width: 14 },
     { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 16 },
-    { key: 'poNumber', label: 'Order No.', type: 'text', width: 14 },
+    { key: 'poNumber', label: 'PO No.', type: 'text', width: 14 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
-    { key: 'challanNo', label: 'Challan No.', type: 'text', width: 14 },
+    { key: 'challanNo', label: 'Supplier Challan No.', type: 'text', width: 14 },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 16 },
     { key: 'item', label: 'Item', type: 'text', width: 30 },
     ...shadeColumns,
@@ -116,8 +116,8 @@ export const goodsReceiptRegister: ReportDefinition = {
     { key: 'billedQty', label: 'Billed', type: 'qty', total: 'sum' },
     { key: 'unbilledQty', label: 'Not Billed', type: 'qty', total: 'sum' },
     { key: 'unbilledValue', label: 'Value Not Billed', type: 'money', total: 'sum' },
-    { key: 'billNumbers', label: 'Our Bill Ref(s)', type: 'text', width: 18 },
-    { key: 'theirBills', label: 'Their Bill No(s).', type: 'text', width: 20 },
+    { key: 'billNumbers', label: 'Purchase Bill No(s).', type: 'text', width: 18 },
+    { key: 'theirBills', label: 'Supplier Bill No(s).', type: 'text', width: 20 },
     { key: 'store', label: 'Store', type: 'text', width: 22 },
     {
       key: 'status',
@@ -171,6 +171,8 @@ export const goodsReceiptRegister: ReportDefinition = {
     documentColumns: ['grnDate', 'grnNumber', 'supplier', 'challanNo'],
     // Listed so the numbering has no gap, counted nowhere: its quantities are blank (audit 14 Dec 2026).
     void: { key: 'status', value: 'CANCELLED', word: 'cancelled' },
+    // Every field in a column of its own (owner, 14 Dec 2026).
+    separateColumns: true,
   },
 
   async run({ tx, params, rowCap }) {

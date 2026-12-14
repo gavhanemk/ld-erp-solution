@@ -3,6 +3,7 @@ import type { Exception, Panel, ReportDefinition } from '../types'
 import {
   byMonth,
   dateRangeFilters,
+  docNumbers,
   istYmd,
   itemAndVariants,
   itemFilter,
@@ -92,9 +93,11 @@ export const noteRegister: ReportDefinition = {
     { key: 'noteNumber', label: 'Note No.', type: 'text', width: 16 },
     { key: 'noteDate', label: 'Date', type: 'date', width: 13 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
-    { key: 'billNumber', label: 'Against Bill', type: 'text', width: 16 },
-    { key: 'supplierInvoiceNo', label: 'Their Bill No.', type: 'text', width: 17 },
-    { key: 'supplierDocNo', label: 'Their Note No.', type: 'text', width: 17 },
+    { key: 'billNumber', label: 'Purchase Bill No.', type: 'text', width: 16 },
+    { key: 'supplierInvoiceNo', label: 'Supplier Bill No.', type: 'text', width: 17 },
+    { key: 'poNumbers', label: 'PO No(s).', type: 'text', width: 18 },
+    { key: 'grnNumbers', label: 'GRN No(s).', type: 'text', width: 18 },
+    { key: 'supplierDocNo', label: 'Supplier Note No.', type: 'text', width: 17 },
     { key: 'reason', label: 'What Happened', type: 'text', width: 22 },
     { key: 'detail', label: 'Detail', type: 'text', width: 30 },
     { key: 'lines', label: 'Lines', type: 'integer', width: 7 },
@@ -137,7 +140,8 @@ export const noteRegister: ReportDefinition = {
   },
 
   // Printed as a register, one row to a line; its totals count notes.
-  register: { noun: { one: 'note', many: 'notes' } },
+  // Every field in a column of its own (owner, 14 Dec 2026).
+  register: { noun: { one: 'note', many: 'notes' }, separateColumns: true },
 
   async run({ tx, params, rowCap }) {
     // A parent picked in the Item filter brings every one of its variants.
@@ -158,6 +162,14 @@ export const noteRegister: ReportDefinition = {
       select: noteSelect,
     })
 
+    /** The PO and GRN numbers of the lines a note is on; of its whole bill when its lines name none. */
+    const docsOf = (n: (typeof notes)[number]) => {
+      const own = n.lines
+        .filter((l) => l.billLine || l.grnLine)
+        .map((l) => ({ poLine: l.billLine?.poLine ?? null, grnLine: l.billLine?.grnLine ?? l.grnLine ?? null }))
+      return docNumbers(own.length ? own : (n.bill?.lines ?? []), n.bill?.po?.poNumber)
+    }
+
     const rows = notes.map((n) => ({
       type: n.docType,
       noteNumber: n.noteNumber,
@@ -165,6 +177,7 @@ export const noteRegister: ReportDefinition = {
       supplier: n.supplier.name,
       billNumber: n.bill?.billNumber ?? '',
       supplierInvoiceNo: n.bill?.supplierInvoiceNo ?? '',
+      ...docsOf(n),
       supplierDocNo: n.supplierDocNo ?? '',
       reason: NOTE_REASON_WORDS[n.reason],
       detail: n.reasonNote ?? '',

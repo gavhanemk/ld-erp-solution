@@ -96,9 +96,10 @@ export const purchaseReturnRegister: ReportDefinition = {
     { key: 'returnNumber', label: 'Return Challan No.', type: 'text', width: 17 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'gstin', label: 'Supplier GSTIN', type: 'text', width: 17 },
-    { key: 'billNumber', label: 'Against Bill', type: 'text', width: 16 },
-    { key: 'supplierInvoiceNo', label: 'Their Bill No.', type: 'text', width: 17 },
+    { key: 'billNumber', label: 'Purchase Bill No.', type: 'text', width: 16 },
+    { key: 'supplierInvoiceNo', label: 'Supplier Bill No.', type: 'text', width: 17 },
     { key: 'poNumber', label: 'PO No.', type: 'text', width: 14 },
+    { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 15 },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 16 },
     { key: 'item', label: 'Item', type: 'text', width: 30 },
     ...shadeColumns,
@@ -177,6 +178,8 @@ export const purchaseReturnRegister: ReportDefinition = {
     ],
     // Listed so the numbering has no gap, counted nowhere: a cancelled challan put the goods back.
     void: { key: 'status', value: 'CANCELLED', word: 'cancelled' },
+    // Every field in a column of its own (owner, 14 Dec 2026).
+    separateColumns: true,
   },
 
   async run({ tx, params, rowCap }) {
@@ -266,7 +269,7 @@ export const purchaseReturnRegister: ReportDefinition = {
             reasonLabel: true,
             item: { select: { code: true, name: true, hsnCode: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
             warehouse: { select: { name: true } },
-            billLine: { select: { hsnCode: true, grnLine: { select: { poLine: { select: { po: { select: { poNumber: true } } } } } } } },
+            billLine: { select: { hsnCode: true, grnLine: { select: { grn: { select: { grnNumber: true } }, poLine: { select: { po: { select: { poNumber: true } } } } } } } },
           },
         },
       },
@@ -297,6 +300,7 @@ export const purchaseReturnRegister: ReportDefinition = {
             billNumber: c.bill.billNumber,
             supplierInvoiceNo: c.bill.supplierInvoiceNo ?? '',
             poNumber: l.billLine.grnLine?.poLine?.po.poNumber ?? c.bill.po?.poNumber ?? '',
+            grnNumber: l.billLine.grnLine?.grn.grnNumber ?? '',
             itemCode: l.item.code,
             item: l.item.name,
             ...shadeOf(l.item),

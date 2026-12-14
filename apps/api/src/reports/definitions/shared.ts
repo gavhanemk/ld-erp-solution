@@ -129,6 +129,30 @@ export function topWithRest(
 
 export const round2 = (n: number) => Math.round(n * 100) / 100
 
+// ── A bill line's PO and GRN ────────────────────────────────────────────────
+
+/** What a bill line's PO No. and GRN No. are read from: its own PO line, or its receipt line's (Book GRN). */
+export const LINE_DOCS_SELECT = {
+  poLine: { select: { po: { select: { poNumber: true } } } },
+  grnLine: { select: { grn: { select: { grnNumber: true } }, poLine: { select: { po: { select: { poNumber: true } } } } } },
+} satisfies Prisma.PurchaseInvoiceLineSelect
+
+type LineDocs = {
+  poLine: { po: { poNumber: string } } | null
+  grnLine: { grn: { grnNumber: string }; poLine: { po: { poNumber: string } } | null } | null
+}
+
+/**
+ * The PO and GRN numbers of some bill lines, each once, in order (owner, 14 Dec 2026: every
+ * purchase report names the PO, GRN and bill a row is about). The bill's own PO when no line names one.
+ */
+export function docNumbers(lines: LineDocs[], billPo?: string | null): { poNumbers: string; grnNumbers: string } {
+  const pos = [...new Set(lines.map((l) => l.poLine?.po.poNumber ?? l.grnLine?.poLine?.po.poNumber ?? '').filter(Boolean))]
+  if (!pos.length && billPo) pos.push(billPo)
+  const grns = [...new Set(lines.map((l) => l.grnLine?.grn.grnNumber ?? '').filter(Boolean))]
+  return { poNumbers: pos.join(', '), grnNumbers: grns.join(', ') }
+}
+
 /** A ratio, or null when there is nothing to divide by. */
 export function ratio(top: number, bottom: number): number | null {
   return bottom === 0 ? null : top / bottom

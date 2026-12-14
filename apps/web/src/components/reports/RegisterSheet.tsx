@@ -1,6 +1,6 @@
 'use client'
 
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { ColumnsButton } from '@/components/tables/ColumnsButton'
 import type { SummaryGrid } from './SummaryTable'
@@ -42,6 +42,8 @@ export interface RegisterPrintColumn {
   wrap?: boolean
   /** A party's or an item's name, given room for a few words before it wraps. */
   wide?: boolean
+  /** Free text — a narration, a breakdown — given room for a line of words. */
+  long?: boolean
 }
 
 export interface RegisterSpec {
@@ -187,16 +189,33 @@ function totalCell(c: RegisterColumnDef | undefined, t: RegisterTotal) {
  * the short ones in the small type the long ones need.
  */
 export function paperFor(columns: number): {
+  sheet: 'A4' | 'A3'
   landscape: boolean
   size: string
   sub: string
   pad: string
 } {
-  if (columns <= 9) return { landscape: false, size: '8.2pt', sub: '7.1pt', pad: '2.2pt 3.2pt' }
-  if (columns <= 10) return { landscape: true, size: '8pt', sub: '6.9pt', pad: '2.2pt 3.4pt' }
-  if (columns <= 13) return { landscape: true, size: '7.3pt', sub: '6.3pt', pad: '2pt 2.6pt' }
-  if (columns <= 16) return { landscape: true, size: '6.7pt', sub: '5.9pt', pad: '1.7pt 2pt' }
-  return { landscape: true, size: '6.2pt', sub: '5.5pt', pad: '1.5pt 1.4pt' }
+  if (columns <= 9) return { sheet: 'A4', landscape: false, size: '8.2pt', sub: '7.1pt', pad: '2.2pt 3.2pt' }
+  if (columns <= 10) return { sheet: 'A4', landscape: true, size: '8pt', sub: '6.9pt', pad: '2.2pt 3.4pt' }
+  if (columns <= 13) return { sheet: 'A4', landscape: true, size: '7.3pt', sub: '6.3pt', pad: '2pt 2.6pt' }
+  if (columns <= 16) return { sheet: 'A4', landscape: true, size: '6.7pt', sub: '5.9pt', pad: '1.7pt 2pt' }
+  if (columns <= 21) return { sheet: 'A4', landscape: true, size: '6.2pt', sub: '5.5pt', pad: '1.5pt 1.4pt' }
+  // Every field in a column of its own (14 Dec 2026): past what an A4 holds legibly, an A3 sheet.
+  if (columns <= 30) return { sheet: 'A3', landscape: true, size: '6.6pt', sub: '5.8pt', pad: '1.6pt 1.8pt' }
+  return { sheet: 'A3', landscape: true, size: '6.2pt', sub: '5.5pt', pad: '1.5pt 1.4pt' }
+}
+
+/**
+ * The columns with nothing in them on any row, left off the paper (14 Dec 2026): with every field in a
+ * column of its own a register runs to forty columns, and a printed column of blanks only takes room
+ * from the ones that say something. The screen keeps them; the sheet names them under its title.
+ */
+export function blankColumns(print: RegisterPrintColumn[], rows: Array<Record<string, unknown>>): string[] {
+  if (!rows.length) return []
+  const empty = (v: unknown) => v == null || v === ''
+  return print
+    .filter((p) => [p.key, p.under ?? '', ...(p.sub ?? [])].filter(Boolean).every((k) => rows.every((r) => empty(r[k]))))
+    .map((p) => p.key)
 }
 
 /*
@@ -265,11 +284,49 @@ export function RegisterSheet({ data, mode }: { data: RegisterData; mode: 'scree
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a new run is a new register
   }, [rows])
 
-  const print = shownColumns(spec, hidden)
+  const shownAll = shownColumns(spec, hidden)
+  const leftOff = mode === 'print' ? blankColumns(shownAll, rows) : []
+  const print = leftOff.length ? shownAll.filter((p) => !leftOff.includes(p.key)) : shownAll
   // Every key that prints somewhere, so a figure knows whether its unit has
   // a column of its own.
   const printed = new Set(print.flatMap((p) => [p.key, p.under ?? '', ...(p.sub ?? [])]))
   const paper = paperFor(print.length)
+
+  /*
+   * On paper, a register wider than its sheet is set smaller until every column fits, never cut off at
+   * the page's edge (14 Dec 2026: with every field in a column of its own, forty columns cross an A3).
+   * Down to 4.6pt; past that the print page says to put some columns away, and prints what fits.
+   */
+  const sheetRef = useRef<HTMLDivElement>(null)
+  const [fit, setFit] = useState<{ size: string; sub: string; pad: string; zoom: number | null } | null>(null)
+  const rowCount = rows.length
+  useLayoutEffect(() => {
+    if (mode !== 'print') return
+    const el = sheetRef.current
+    const table = el?.querySelector<HTMLTableElement>('table.reg-table')
+    if (!el || !table) return
+    const set = (size: number, sub: number, pad: string) => {
+      el.style.setProperty('--reg-size', `${size}pt`)
+      el.style.setProperty('--reg-sub', `${sub}pt`)
+      el.style.setProperty('--reg-pad', pad)
+    }
+    const fits = () => table.scrollWidth <= el.clientWidth + 1
+    table.style.zoom = ''
+    let size = parseFloat(paper.size)
+    set(size, parseFloat(paper.sub), paper.pad)
+    if (fits()) {
+      setFit(null)
+      return
+    }
+    while (!fits() && size > 4.6) {
+      size = Math.round((size - 0.2) * 10) / 10
+      set(size, Math.round(size * 0.9 * 10) / 10, '1.2pt 1.1pt')
+    }
+    // Still wider than the sheet in the smallest type: the whole table scaled to the sheet's width.
+    const zoom = fits() ? null : Math.floor((el.clientWidth / table.scrollWidth) * 1000) / 1000
+    if (zoom) table.style.zoom = String(zoom)
+    setFit({ size: `${size}pt`, sub: `${Math.round(size * 0.9 * 10) / 10}pt`, pad: '1.2pt 1.1pt', zoom })
+  }, [mode, paper.size, paper.sub, paper.pad, print.length, rowCount])
 
   // The label of a total runs across every column up to the first figure it
   // totals, so the figures sit under their own headings.
@@ -380,18 +437,25 @@ export function RegisterSheet({ data, mode }: { data: RegisterData; mode: 'scree
 
   const sheet = (
     <div
+      ref={sheetRef}
       className={`reg reg-${mode}`}
       style={
         mode === 'print'
           ? ({
-              '--reg-size': paper.size,
-              '--reg-sub': paper.sub,
-              '--reg-pad': paper.pad,
+              '--reg-size': fit?.size ?? paper.size,
+              '--reg-sub': fit?.sub ?? paper.sub,
+              '--reg-pad': fit?.pad ?? paper.pad,
             } as React.CSSProperties)
           : undefined
       }
     >
       <style>{SHEET_CSS}</style>
+      {fit?.zoom && (
+        <p className="reg-fit-note">
+          {print.length} columns are more than fit across the sheet, so the register is printed smaller to fit. For larger
+          print, put away the columns you do not need with Columns on the report, then print again.
+        </p>
+      )}
 
       <header className="reg-head">
         {letterhead.name && <div className="reg-company">{letterhead.name}</div>}
@@ -410,6 +474,11 @@ export function RegisterSheet({ data, mode }: { data: RegisterData; mode: 'scree
           </span>
           <span>Amounts in ₹</span>
         </div>
+        {leftOff.length > 0 && (
+          <div className="reg-leftoff">
+            Blank on every row, so left off this sheet: {leftOff.map((k) => byKey.get(k)?.label ?? k).join(', ')}.
+          </div>
+        )}
         {data.truncated && (
           <div className="reg-partial">
             Showing the first {data.rowCount.toLocaleString('en-IN')} of{' '}
@@ -419,7 +488,7 @@ export function RegisterSheet({ data, mode }: { data: RegisterData; mode: 'scree
       </header>
 
       <div className="reg-scroll" ref={scrollRef}>
-        <table className="reg-table">
+        <table className="reg-table" style={mode === 'print' && fit?.zoom ? { zoom: fit.zoom } : undefined}>
           <thead>
             <tr>
               {print.map((p) => {
@@ -480,7 +549,7 @@ export function RegisterSheet({ data, mode }: { data: RegisterData; mode: 'scree
                         const cls = NUMERIC.has(c?.type ?? '')
                           ? 'num'
                           : p.wrap
-                            ? `wrap${p.wide ? ' wide' : ''}`
+                            ? `wrap${p.wide ? ' wide' : ''}${p.long ? ' long' : ''}`
                             : undefined
                         const shownText = text(c, r, r[p.key], printed)
                         const href = shownText ? linkOf(c, r) : null
@@ -614,6 +683,9 @@ const SHEET_CSS = `
   box-shadow: 0 1px 3px rgba(15, 23, 42, .12), 0 0 0 1px rgba(15, 23, 42, .06);
 }
 /* Print sizes come from paperFor(), set on the element by column count. */
+.reg-leftoff { margin-top: 3px; font-size: .85em; color: #000; text-align: left; }
+.reg-fit-note { margin: 0 0 8px; padding: 6px 10px; border: 1.25pt solid #000; font-size: 12px; font-weight: 700; color: #000; }
+@media print { .reg-fit-note { display: none; } }
 
 .reg-head { text-align: center; margin-bottom: 10px; }
 .reg-company { font-size: 1.6em; font-weight: 800; letter-spacing: .01em; }
@@ -644,6 +716,8 @@ const SHEET_CSS = `
 .reg-table td.wide { min-width: 7.5em; }
 .reg-screen .reg-table td.wrap { min-width: 6em; }
 .reg-screen .reg-table td.wide { min-width: 10em; }
+.reg-table td.long { min-width: 12em; }
+.reg-screen .reg-table td.long { min-width: 18em; }
 .reg-table th {
   font-weight: 700; font-size: .9em; text-transform: uppercase; vertical-align: bottom;
   border-top: 1px solid #111; border-bottom: 1px solid #111; background: #f1f3f5;

@@ -288,6 +288,8 @@ async function main() {
     const got = Number(mineNotes.body?.data?.register?.totals?.grand?.sums?.net)
     const gross = mineNotes.body?.data?.register?.totals?.grand?.sums?.total
     check('Notes report: a ₹525 claim and a ₹210 supplier debit note net to ₹315 off; Note Total is not added across directions', okay(claim) && okay(theirs) && near(got, 315) && gross === undefined, { claim: claim.status, theirs: theirs.status, msg: JSON.stringify(claim.body?.errors ?? claim.body?.fieldErrors ?? claim.body).slice(0, 300), got, gross, rows: mineNotes.body?.data?.rows?.length })
+    const claimRow = (mineNotes.body?.data?.rows ?? []).find((r: Record<string, unknown>) => okay(claim) && r.noteNumber === claim.body.data.noteNumber)
+    check('Notes report: a note names the PO and GRN of the bill lines it is on (B2: PO1, G2)', !!claimRow && claimRow.poNumbers === PO1.poNumber && claimRow.grnNumbers === G2.grnNumber, claimRow && { pos: claimRow.poNumbers, grns: claimRow.grnNumbers })
     // The Item filter: a claim on two items counts only the picked item's part (₹224 of ₹749).
     const b1Lines = await prisma.purchaseInvoiceLine.findMany({ where: { billId: bill1.id }, select: { id: true, itemId: true } })
     const lineFor = (itemId: string) => b1Lines.find((l) => l.itemId === itemId)!.id
@@ -523,6 +525,8 @@ async function main() {
     const r2 = rows.find((r) => r.returnNumber === num && String(r.item).endsWith('-2'))
     const sums = rr.body?.data?.register?.totals?.grand?.sums ?? {}
     check('Return Register: each line at the bill\'s rate — 5 mtr ₹500 + ₹25 GST = ₹525; 3 at ₹20 = ₹60 + ₹7.20 = ₹67.20; ₹592.20 in all', okay(ret) && okay(rr) && !!r1 && !!r2 && near(r1.taxable, 500) && near(r1.gst, 25) && near(r1.total, 525) && near(r2.taxable, 60) && near(r2.gst, 7.2) && near(r2.total, 67.2) && near(sums.total, 592.2), { ret: ret.status, rr: rr.status, msg: String(rr.body?.message ?? ret.body?.message ?? '').slice(0, 160), r1: r1 && { taxable: r1.taxable, gst: r1.gst, total: r1.total }, r2: r2 && { taxable: r2.taxable, gst: r2.gst, total: r2.total }, sums })
+    const gNum = (await prisma.gRN.findUnique({ where: { id: g.id }, select: { grnNumber: true } }))?.grnNumber
+    check('Return Register: each line names the GRN it came in on', !!r1 && !!r2 && r1.grnNumber === gNum && r2.grnNumber === gNum, { want: gNum, r1: r1?.grnNumber, r2: r2?.grnNumber })
     check('Return Register: each row says why — the challan\'s reason, or the row\'s own (Wrong material sent)', !!r1 && !!r2 && r1.reason === 'Material damaged' && r2.reason === 'Wrong material sent', { r1: r1?.reason, r2: r2?.reason })
     const dn = okay(ret) ? await prisma.purchaseNote.findFirst({ where: { returnId: ret.body.data.id }, select: { noteNumber: true, totalAmount: true } }) : null
     const firstRow = rows.find((r) => r.returnNumber === num)
@@ -550,6 +554,61 @@ async function main() {
     check('Return Register: a challan with no debit note standing shows "No debit note" and is flagged "Sent back, nothing claimed" (₹592.20)', !!dnId && none.length === 2 && none.every((r) => r.noteStatus === 'NONE' && r.debitNote === '') && !!nothing && near(nothing.value, 592.2), { rows: none.map((r) => r.noteStatus), nothing })
     const bad = await call('GET', `/reports/purchase-return-register/run?status=SENT`)
     check('Return Register: an unknown status is refused in words (400)', bad.status === 400, { status: bad.status, msg: bad.body?.message })
+  }
+
+  // Every field in a column of its own on screen and paper; PO, GRN and bill numbers by the screens' names (owner, 14 Dec 2026).
+  {
+    const WANT: Record<string, string[]> = {
+      'purchase-register': ['Purchase Bill No.', 'Purchase Bill Date', 'Supplier Bill No.', 'PO No.', 'GRN No.', 'TDS Section'],
+      'purchases-by-item': ['Purchase Bill No.', 'Supplier Bill No.', 'PO No.', 'GRN No.'],
+      'goods-receipt-register': ['GRN No.', 'PO No.', 'Purchase Bill No(s).', 'Supplier Bill No(s).'],
+      'grn-qc-register': ['GRN No.', 'PO No.', 'Purchase Bill No(s).'],
+      'purchase-order-status': ['PO No.', 'GRN No(s).', 'Purchase Bill No(s).'],
+      'indent-against-po': ['PO No(s).', 'GRN No(s).'],
+      'supplier-outstanding': ['Purchase Bill No.', 'Supplier Bill No.', 'PO No(s).', 'GRN No(s).'],
+      'note-register': ['Purchase Bill No.', 'Supplier Bill No.', 'PO No(s).', 'GRN No(s).'],
+      'tds-register': ['Purchase Bill No.', 'Supplier Bill No.'],
+      'tds-register?section=pending': [],
+      'purchase-return-register': ['Purchase Bill No.', 'Supplier Bill No.', 'PO No.', 'GRN No.'],
+    }
+    const stacked: Record<string, unknown> = {}
+    const missing: Record<string, string[]> = {}
+    for (const [id, labels] of Object.entries(WANT)) {
+      const [rid, qs] = id.split('?')
+      const r = await call('GET', `/reports/${rid}/run?${qs ?? ''}`)
+      const cols = (r.body?.data?.columns ?? []) as Array<{ key: string; label: string }>
+      const print = (r.body?.data?.register?.spec?.print ?? []) as Array<{ key: string; sub?: string[]; under?: string }>
+      const bad = print.filter((pc) => (pc.sub?.length ?? 0) > 0 || pc.under).map((pc) => pc.key)
+      const unprinted = cols.map((c) => c.key).filter((k) => !print.some((pc) => pc.key === k))
+      if (r.status !== 200 || bad.length || unprinted.length) stacked[id] = { status: r.status, stacked: bad, notPrinted: unprinted }
+      const lack = labels.filter((l) => !cols.some((c) => c.label === l))
+      if (lack.length) missing[id] = lack
+    }
+    check('Every purchase report prints every field in a column of its own (nothing under anything, nothing left out)', Object.keys(stacked).length === 0, stacked)
+    check('Every purchase report names its numbers as the screens do — Purchase Bill No., Supplier Bill No., PO No., GRN No.', Object.keys(missing).length === 0, missing)
+
+    // The numbers themselves, against what this run booked: B1 is G1 (one receipt over PO1 and PO2); B2 is G2 on PO1.
+    const pbi = (await run('purchases-by-item')).mine
+    const lineOf = (rows: Array<Record<string, unknown>>, bill: string, item: string) => rows.find((r) => r.billNumber === bill && r.itemCode && String(r.item).endsWith(item))
+    const b1i1 = lineOf(pbi, bill1.billNumber, '-1'), b1i3 = lineOf(pbi, bill1.billNumber, '-3')
+    check('Purchases by Item: each line its own PO No. (B1: item 1 on PO1, item 3 on PO2) and GRN No.', b1i1?.poNumber === PO1.poNumber && b1i3?.poNumber === PO2.poNumber && b1i1?.grnNumber === G1.grnNumber, { b1i1: b1i1 && { po: b1i1.poNumber, grn: b1i1.grnNumber }, b1i3: b1i3 && { po: b1i3.poNumber } })
+    const pos = (await run('purchase-order-status')).mine
+    const po1i1 = pos.find((r) => r.poNumber === PO1.poNumber && String(r.item).endsWith('-1'))
+    const has = (v: unknown, ...nums: string[]) => nums.every((n) => String(v ?? '').split(', ').includes(n))
+    check('PO Status: PO1 item 1 lists its GRNs (G1, G2) and its purchase bills (B1, B2)', !!po1i1 && has(po1i1.grnNumbers, G1.grnNumber, G2.grnNumber) && has(po1i1.billNumbers, bill1.billNumber, bill2.billNumber), po1i1 && { grns: po1i1.grnNumbers, bills: po1i1.billNumbers })
+    const out = await call('GET', `/reports/supplier-outstanding/run?${new URLSearchParams({ supplierId })}`)
+    const o1 = ((out.body?.data?.rows ?? []) as Array<Record<string, unknown>>).find((r) => r.billNumber === bill1.billNumber)
+    check('Supplier Outstanding: B1 lists both its POs and its GRN', !!o1 && has(o1.poNumbers, PO1.poNumber, PO2.poNumber) && has(o1.grnNumbers, G1.grnNumber), o1 && { pos: o1.poNumbers, grns: o1.grnNumbers })
+    const qcRows = (await run('grn-qc-register')).mine.filter((r) => r.status !== 'CANCELLED')
+    const qcWant = await Promise.all(qcRows.map(async (r) => {
+      const l = await prisma.gRNLine.findFirst({ where: { grn: { grnNumber: String(r.grnNumber) }, item: { code: String(r.itemCode) } }, select: { poLine: { select: { po: { select: { poNumber: true } } } }, billLines: { where: { bill: { status: { not: 'CANCELLED' } } }, select: { bill: { select: { billNumber: true } } } } } })
+      return { got: { po: r.poNumber, bills: r.billNumbers }, want: { po: l?.poLine?.po.poNumber ?? '', bills: [...new Set(l?.billLines.map((b) => b.bill.billNumber) ?? [])].sort().join(', ') } }
+    }))
+    check('GRN QC Register: each row its PO No. and the purchase bills on that receipt line', qcRows.length > 0 && qcWant.every((x) => x.got.po === x.want.po && String(x.got.bills ?? '').split(', ').filter(Boolean).sort().join(', ') === x.want.bills), qcWant)
+    const tdsRun = await call('GET', `/reports/tds-register/run?${new URLSearchParams({ from: today, to: today, supplierId })}`)
+    const tdsRows = (tdsRun.body?.data?.rows ?? []) as Array<Record<string, unknown>>
+    const billOfPayment = new Map((await prisma.supplierPayment.findMany({ where: { paymentNumber: { in: tdsRows.map((r) => String(r.document)) } }, select: { paymentNumber: true, invoice: { select: { billNumber: true } } } })).map((x) => [x.paymentNumber, x.invoice?.billNumber ?? '']))
+    check('TDS Register: every row names its purchase bill — the bill itself, or the bill a payment settled', tdsRows.length > 0 && tdsRows.every((r) => r.billNumber && (r.billNumber === r.document || r.billNumber === billOfPayment.get(String(r.document)))), tdsRows.map((r) => ({ document: r.document, bill: r.billNumber })))
   }
 
   // CSV dates are India's: a receipt saved at 01:00 on 1 Dec (India) is 30 Nov on the UTC server.

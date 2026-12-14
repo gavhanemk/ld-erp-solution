@@ -56,9 +56,9 @@ export const purchasesByItem: ReportDefinition = {
     { ...searchFilter, help: 'Our bill ref, their bill number or supplier name' },
   ],
   columns: [
-    { key: 'billDate', label: 'Booked On', type: 'date', width: 14 },
-    { key: 'billNumber', label: 'Our Ref', type: 'text', width: 16 },
-    { key: 'supplierInvoiceNo', label: 'Their Bill No.', type: 'text', width: 18 },
+    { key: 'billDate', label: 'Purchase Bill Date', type: 'date', width: 14 },
+    { key: 'billNumber', label: 'Purchase Bill No.', type: 'text', width: 16 },
+    { key: 'supplierInvoiceNo', label: 'Supplier Bill No.', type: 'text', width: 18 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'kind', label: 'Kind', type: 'text', width: 10 },
     { key: 'category', label: 'Category', type: 'text', width: 18 },
@@ -74,6 +74,7 @@ export const purchasesByItem: ReportDefinition = {
     { key: 'gstRate', label: 'GST %', type: 'percent', total: 'none' },
     { key: 'gst', label: 'GST', type: 'money', total: 'sum' },
     { key: 'amount', label: 'Line Total', type: 'money', total: 'sum' },
+    { key: 'poNumber', label: 'PO No.', type: 'text', width: 15 },
     { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 16 },
   ],
 
@@ -98,6 +99,8 @@ export const purchasesByItem: ReportDefinition = {
     documentKey: 'billNumber',
     noun: { one: 'bill', many: 'bills' },
     documentColumns: ['billDate', 'billNumber', 'supplierInvoiceNo', 'supplier'],
+    // Every field in a column of its own (owner, 14 Dec 2026).
+    separateColumns: true,
   },
 
   async run({ tx, params, rowCap }) {
@@ -170,14 +173,15 @@ export const purchasesByItem: ReportDefinition = {
         },
         // What decides Goods or Expense (lib/billKind), with the receipt it came in on.
         grnLineId: true,
-        poLine: { select: { po: { select: { isService: true } } } },
-        grnLine: { select: { grn: { select: { grnNumber: true } } } },
+        poLine: { select: { po: { select: { isService: true, poNumber: true } } } },
+        grnLine: { select: { grn: { select: { grnNumber: true } }, poLine: { select: { po: { select: { poNumber: true } } } } } },
         bill: {
           select: {
             billNumber: true,
             billDate: true,
             supplierInvoiceNo: true,
             supplier: { select: { name: true } },
+            po: { select: { poNumber: true } },
           },
         },
       },
@@ -207,6 +211,8 @@ export const purchasesByItem: ReportDefinition = {
         gstRate: Number(l.gstRate) / 100,
         gst,
         amount: Number(l.amount),
+        // The line's own PO, its receipt line's (Book GRN), or the bill's.
+        poNumber: l.poLine?.po.poNumber ?? l.grnLine?.poLine?.po.poNumber ?? l.bill.po?.poNumber ?? '',
         grnNumber: l.grnLine?.grn?.grnNumber ?? '',
       }
     })

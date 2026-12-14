@@ -83,7 +83,8 @@ export const indentAgainstPo: ReportDefinition = {
     { key: 'closedShort', label: 'Closed Short', type: 'qty', total: 'sum' },
     { key: 'toOrder', label: 'Still to Order', type: 'qty', total: 'sum' },
     { key: 'receivedQty', label: 'Received', type: 'qty', total: 'sum' },
-    { key: 'poNumbers', label: 'Order No(s).', type: 'text', width: 22 },
+    { key: 'poNumbers', label: 'PO No(s).', type: 'text', width: 22 },
+    { key: 'grnNumbers', label: 'GRN No(s).', type: 'text', width: 22 },
     { key: 'suppliers', label: 'Supplier(s)', type: 'text', width: 28 },
     { key: 'store', label: 'For Store', type: 'text', width: 20 },
     {
@@ -120,6 +121,8 @@ export const indentAgainstPo: ReportDefinition = {
     documentKey: 'mrNumber',
     noun: { one: 'requisition', many: 'requisitions' },
     documentColumns: ['requestDate', 'mrNumber', 'department', 'moNumber'],
+    // Every field in a column of its own (owner, 14 Dec 2026).
+    separateColumns: true,
   },
 
   async run({ tx, params, rowCap }) {
@@ -185,7 +188,7 @@ export const indentAgainstPo: ReportDefinition = {
             qty: true,
             shortClosed: true,
             po: { select: { poNumber: true, supplier: { select: { name: true } } } },
-            grnLines: { select: { receivedQty: true, grn: { select: { status: true } } } },
+            grnLines: { select: { receivedQty: true, grn: { select: { status: true, grnNumber: true } } } },
           },
         },
       },
@@ -240,6 +243,8 @@ export const indentAgainstPo: ReportDefinition = {
         toOrder,
         receivedQty,
         poNumbers: [...new Set(l.poLines.map((p) => p.po.poNumber))].join(', '),
+        // The receipts against those orders (cancelled ones left out).
+        grnNumbers: [...new Set(l.poLines.flatMap((p) => p.grnLines.filter((g) => g.grn.status !== 'CANCELLED').map((g) => g.grn.grnNumber)))].join(', '),
         suppliers: [...new Set(l.poLines.map((p) => p.po.supplier?.name ?? ''))]
           .filter(Boolean)
           .join(', '),

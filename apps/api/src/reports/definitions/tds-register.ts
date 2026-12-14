@@ -39,8 +39,10 @@ export const tdsRegister: ReportDefinition = {
   columns: [
     { key: 'date', label: 'Date', type: 'date', width: 13 },
     { key: 'month', label: 'Month', type: 'text', width: 10 },
-    { key: 'document', label: 'Document', type: 'text', width: 14 },
-    { key: 'theirBillNo', label: 'Their Bill No.', type: 'text', width: 16 },
+    { key: 'document', label: 'Bill / Payment No.', type: 'text', width: 14 },
+    // The bill itself, or the bill a payment settled.
+    { key: 'billNumber', label: 'Purchase Bill No.', type: 'text', width: 15 },
+    { key: 'theirBillNo', label: 'Supplier Bill No.', type: 'text', width: 16 },
     { key: 'source', label: 'Deducted', type: 'text', width: 12 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'pan', label: 'PAN', type: 'text', width: 13 },
@@ -50,6 +52,9 @@ export const tdsRegister: ReportDefinition = {
     { key: 'rate', label: 'Rate %', type: 'percent', total: 'none', width: 8 },
     { key: 'tds', label: 'TDS', type: 'money', total: 'sum' },
   ],
+
+  // Every field in a column of its own (owner, 14 Dec 2026).
+  register: { separateColumns: true },
 
   summary: {
     title: 'Biggest deductions in this period',
@@ -135,7 +140,7 @@ export const tdsRegister: ReportDefinition = {
               paymentDate: true,
               amount: true,
               tdsAmount: true,
-              invoice: { select: { supplierInvoiceNo: true, taxableAmount: true, totalAmount: true } },
+              invoice: { select: { billNumber: true, supplierInvoiceNo: true, taxableAmount: true, totalAmount: true } },
               supplier: { select: { name: true, pan: true } },
             },
           })
@@ -158,7 +163,7 @@ export const tdsRegister: ReportDefinition = {
     })
     const takenOn = (key: 'billId' | 'paymentId', id: string) => taken.filter((t) => t[key] === id)
 
-    type Row = { date: Date; month: string; document: string; theirBillNo: string; source: string; supplier: string; pan: string; section: string; sectionLabel: string; amount: number | null; rate: number | null; tds: number }
+    type Row = { date: Date; month: string; document: string; billNumber: string; theirBillNo: string; source: string; supplier: string; pan: string; section: string; sectionLabel: string; amount: number | null; rate: number | null; tds: number }
     const rows: Row[] = []
     const pendingRows = (base: Omit<Row, 'source' | 'section' | 'sectionLabel' | 'amount' | 'rate' | 'tds'>, source: string, list: typeof taken) => {
       for (const t of list) {
@@ -169,7 +174,7 @@ export const tdsRegister: ReportDefinition = {
     }
 
     for (const b of bills) {
-      const head = { date: b.billDate, month: MONTH.format(b.billDate), document: b.billNumber, theirBillNo: b.supplierInvoiceNo ?? '', supplier: b.supplier.name, pan: b.supplier.pan ?? '' }
+      const head = { date: b.billDate, month: MONTH.format(b.billDate), document: b.billNumber, billNumber: b.billNumber, theirBillNo: b.supplierInvoiceNo ?? '', supplier: b.supplier.name, pan: b.supplier.pan ?? '' }
       const mine = takenOn('billId', b.id)
       const own = round2(Number(b.tdsAmount) + mine.reduce((s, t) => s + Number(t.amount), 0))
       const rate = b.tdsRate == null ? null : Number(b.tdsRate) / 100
@@ -189,7 +194,7 @@ export const tdsRegister: ReportDefinition = {
     }
 
     for (const p of payments) {
-      const head = { date: p.paymentDate, month: MONTH.format(p.paymentDate), document: p.paymentNumber, theirBillNo: p.invoice?.supplierInvoiceNo ?? '', supplier: p.supplier.name, pan: p.supplier.pan ?? '' }
+      const head = { date: p.paymentDate, month: MONTH.format(p.paymentDate), document: p.paymentNumber, billNumber: p.invoice?.billNumber ?? '', theirBillNo: p.invoice?.supplierInvoiceNo ?? '', supplier: p.supplier.name, pan: p.supplier.pan ?? '' }
       const mine = takenOn('paymentId', p.id)
       const own = round2(Number(p.tdsAmount) + mine.reduce((s, t) => s + Number(t.amount), 0))
       if (own > 0.005) {
@@ -342,6 +347,8 @@ export const tdsPendingRegister: ReportDefinition = {
     { key: 'days', label: 'Days Pending', type: 'integer', width: 12 },
     { key: 'arose', label: 'Arose On', type: 'text', width: 30 },
   ],
+  // Every field in a column of its own (owner, 14 Dec 2026).
+  register: { separateColumns: true },
   /*
    * Oldest carried, first taken (audit 14 Dec 2026). Pending Since and Arose On
    * are the carries still open: the tab used to give the first carry ever and
