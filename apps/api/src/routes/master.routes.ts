@@ -52,6 +52,7 @@ import {
   usedOnStyles,
 } from '../lib/styleLists'
 import { onStyles, resolveWashCare, saveWashCareOption, someCodes, stylesWithWashCare } from '../lib/washCare'
+import { ensureJobWorkerStore } from '../services/jobWork/stores'
 import {
   assertVersionFree,
   bomName,
@@ -601,16 +602,10 @@ router.post('/suppliers/:id/job-work-store', requirePermission(MODULE, 'create')
       'HAS_STORE',
     )
   }
-  const { companyId } = (await currentCompanyId()) as { companyId: string }
-  // "<job worker> (job work)", made unique the way the store master is: by name, ignoring capitals.
-  let name = `${supplier.name} (job work)`
-  for (let n = 2; await prisma.warehouse.findFirst({ where: { name: { equals: name, mode: 'insensitive' } }, select: { id: true } }); n++) {
-    name = `${supplier.name} (job work ${n})`
-  }
-  const store = await prisma.warehouse.create({
-    data: { companyId, code: await nextMasterCode('warehouse'), name, kind: 'JOB_WORK', jobWorkerId: supplier.id, distanceKm: distanceKm ?? null },
-  })
-  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'Warehouse', entityId: store.id, after: store })
+  // Made the same way as on saving a job worker and on their first send (services/jobWork/stores), audit row included.
+  const made = await prisma.$transaction((tx) => ensureJobWorkerStore(tx, supplier.id, { userId: req.user?.id, distanceKm: distanceKm ?? null, why: 'Create store on their supplier form' }))
+  if (!made.made) throw new AppError(`${supplier.name} already has a store: ${made.name}. Send their goods there, or add another in Masters → Warehouses.`, 409, 'HAS_STORE')
+  const store = await prisma.warehouse.findUniqueOrThrow({ where: { id: made.id } })
   res.status(201).json({ success: true, message: `${store.name} made. Goods sent to ${supplier.name} go there.`, data: store })
 })
 
@@ -705,6 +700,15 @@ router.use(
     exportSheet: {
       fileName: 'suppliers',
       build: (rows) => supplierImport.supplierWorkbook(rows, false),
+    },
+    // A job worker gets their store as soon as they are saved as one (owner, 14 Dec 2026), so
+    // nobody creates it by hand. The supplier is already saved: a store that cannot be made now
+    // is made on their first send instead, so this never fails the save.
+    afterSave: async (saved, _input, _before, req) => {
+      if (saved.isJobWorker !== true || saved.isActive === false) return
+      await prisma
+        .$transaction((tx) => ensureJobWorkerStore(tx, saved.id, { userId: req.user?.id, why: 'saved as a job worker' }))
+        .catch((err) => console.error(`[suppliers] store for job worker ${saved.id} not made now; made on their first send:`, err))
     },
   }),
 )

@@ -115,7 +115,7 @@ export function JobWorkerStore({ record }: { record: Record<string, unknown> | n
     return (
       <div className="form-readout text-muted-foreground">
         <Warehouse size={15} />
-        Save the supplier with Job Worker ticked, then create their store here.
+        Save the supplier with Job Worker ticked: their store is made then.
       </div>
     )
   }
@@ -146,8 +146,8 @@ export function JobWorkerStore({ record }: { record: Record<string, unknown> | n
         <p className="form-help !text-red-400">{problem}</p>
       ) : (
         <p className="form-help">
-          They have no store yet. It is made as &ldquo;{String(record?.name ?? 'their name')} (job work)&rdquo;, and goods
-          sent to them go there. The distance is for the e-way bill; blank counts as more than 50 km.
+          They have no store yet: it is made as &ldquo;{String(record?.name ?? 'their name')} (job work)&rdquo; on their first
+          send, or now with Create store. The distance is for the e-way bill; blank counts as more than 50 km.
         </p>
       )}
     </>

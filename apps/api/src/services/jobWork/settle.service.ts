@@ -8,6 +8,7 @@ import { createPurchaseNoteIn } from '../../routes/purchase-notes.routes'
 import { createNoteSchema } from '../../schemas/purchase-note.schemas'
 import { addLateValue, chargeFor, chargeTerms, orderChargeTerms, recordCharge } from './charges.service'
 import { lockChallans } from './locks'
+import { ensureScrapStore } from './stores'
 import { stillOut } from '../../routes/inventory.routes'
 
 /**
@@ -269,12 +270,12 @@ export async function acceptAsBGrade(tx: Tx, id: string, userId: string) {
 }
 
 /** A rejected batch scrapped (R34): to the scrap store, still rejected; its proposal stays to be raised. */
-export async function scrapRejected(tx: Tx, id: string) {
+export async function scrapRejected(tx: Tx, id: string, userId?: string | null) {
   const [p] = await lockedProposals(tx, [id])
   if (!p) throw new AppError('That is no longer on the Settle list.', 404, 'NOT_FOUND')
   if (p.kind !== 'REJECTED' || p.status !== 'OPEN' || !p.warehouseId || !p.returnLine) throw new AppError('Only a rejected batch still waiting for a decision can be scrapped here.', 400, 'NOT_REJECTED')
-  const scrap = await tx.warehouse.findFirst({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, orderBy: { code: 'asc' }, select: { id: true, name: true } })
-  if (!scrap) throw new AppError('Create a scrap store in Masters → Warehouses first: scrapped pieces go there, held as rejected, until they are disposed of.', 400, 'NO_SCRAP_STORE')
+  // Made with the first scrapped pieces when there is none yet (owner, 14 Dec 2026).
+  const scrap = await ensureScrapStore(tx, { userId, why: 'the first rejected batch scrapped' })
   if (scrap.id === p.warehouseId) throw new AppError(`These pieces are already in ${scrap.name}.`, 400, 'ALREADY_SCRAPPED')
   const q = Number(p.qty)
   const key = {

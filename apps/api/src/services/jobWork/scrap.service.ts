@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { AppError } from '../../middleware/errorHandler'
 import { lockRow } from '../../lib/lockRow'
 import { balanceOf, recordMovement } from '../stock.service'
+import { ensureScrapStore } from './stores'
 
 /**
  * What became of a receipt's process loss (docs/15 §18, Phase 7; R51, section
@@ -76,10 +77,11 @@ export async function recordScrap(tx: Tx, d: z.infer<typeof recordScrapSchema>, 
   }
   let warehouseId: string | null = null
   if (d.disposal === 'SCRAP_BACK') {
+    // None picked: our scrap store, made now when there is none yet (owner, 14 Dec 2026).
     const store = d.warehouseId
       ? await tx.warehouse.findFirst({ where: { id: d.warehouseId, kind: 'SCRAP', isActive: true, jobWorkerId: null }, select: { id: true } })
-      : await tx.warehouse.findFirst({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, orderBy: { code: 'asc' }, select: { id: true } })
-    if (!store) throw new AppError('Pick one of our scrap stores, or create one in Masters → Warehouses first.', 400, 'NO_SCRAP_STORE')
+      : await ensureScrapStore(tx, { userId, why: 'the first scrap back from a job worker' })
+    if (!store) throw new AppError('That is not one of our scrap stores: pick another, or leave it empty for the usual one.', 400, 'NO_SCRAP_STORE')
     const item = await tx.item.findUnique({ where: { id: d.scrapItemId! }, select: { isActive: true, name: true, _count: { select: { variants: true } } } })
     if (!item?.isActive) throw new AppError('That scrap item is not active.', 400, 'BAD_ITEM')
     if (item._count.variants) throw new AppError(`${item.name} has colours or sizes: pick the one the scrap is.`, 400, 'HAS_VARIANTS')

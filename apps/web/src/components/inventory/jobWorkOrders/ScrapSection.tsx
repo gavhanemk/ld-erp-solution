@@ -284,7 +284,7 @@ function ScrapDialog({ line, onClose, onSaved }: { line: LossLine; onClose: () =
                 <span className="form-label">How much came back{scrapItem?.uom?.symbol ? ` (${scrapItem.uom.symbol})` : ''}</span>
                 <StepInput decimals className="form-input text-right tabular-nums" value={scrapQty} onValueChange={setScrapQty} aria-label="Scrap quantity" />
               </label>
-              <p className="text-muted-foreground self-end text-xs">Into our first scrap store, at nothing: the loss is already counted.</p>
+              <p className="text-muted-foreground self-end text-xs">Into our scrap store (made now if there is none), at nothing: the loss is already counted.</p>
             </>
           )}
           {disposal !== 'SCRAP_BACK' && (

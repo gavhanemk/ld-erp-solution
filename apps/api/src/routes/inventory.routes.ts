@@ -5571,7 +5571,7 @@ export async function createJobWorkChallan(
   if (!worker) throw new AppError('That job worker does not exist', 404, 'NOT_FOUND')
   if (!worker.isActive) throw new AppError(`${worker.name} is no longer active, so nothing can be sent to them.`, 400, 'SUPPLIER_INACTIVE')
   // Only to the job worker's own store, never another unit's (R8).
-  const toWarehouseId = await unitStoreFor(tx, data.jobWorkerId, data.toWarehouseId)
+  const toWarehouseId = await unitStoreFor(tx, data.jobWorkerId, data.toWarehouseId, userId)
   if (toWarehouseId === data.fromWarehouseId) throw new AppError('The two stores are the same, so nothing would move.', 400, 'SAME_STORE')
   const [from, to] = await Promise.all([
     tx.warehouse.findUnique({ where: { id: data.fromWarehouseId }, select: { id: true, name: true } }),
