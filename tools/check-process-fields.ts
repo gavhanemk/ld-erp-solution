@@ -33,6 +33,7 @@ import {
   vendorReturnSchema,
   workSchema,
 } from '../apps/api/src/services/floor.service'
+import { approvedBom } from './testBom'
 
 let pass = 0, fail = 0
 const check = (name: string, ok: boolean, extra?: unknown) => {
@@ -186,6 +187,7 @@ async function onDatabase() {
         const brandId = brand?.id ?? (await tx.brand.create({ data: { companyId: company.id, name: `ZZ Fields ${stamp}`, code: `ZZ${stamp.slice(-4)}`, docPrefix: `ZZ${stamp.slice(-2)}`, type: 'LD_COTTON_MILLS' } })).id
         const color = `ZZ Fields ${stamp}`
         await tx.style.update({ where: { id: style.id }, data: { colors: { push: color } } })
+        await approvedBom(tx, style.id, color)
         const fg = await tx.item.create({
           data: { code: `ZZ-FGF-${stamp}`, name: 'Fields test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate.categoryId, uomId: fgTemplate.uomId, styleId: style.id, color, standardRate: 250, hsnCode: fgTemplate.hsnCode ?? '6205', taxRateId: fgTemplate.taxRateId ?? anyRate?.id ?? null },
         })
@@ -285,6 +287,8 @@ async function onDatabase() {
         check("the transfer's own short is still settled on the transfer", settle.code === null && (await tx.processTransfer.findUniqueOrThrow({ where: { id: t3.id } })).status === 'RECEIVED', settle)
 
         // ── Close: sending on from washing asks what is asked then ──
+        // A unit is marked a job worker (Masters → Suppliers) before bundles go to it (Job Work Out, on main).
+        await tx.supplier.update({ where: { id: unit.id }, data: { isJobWorker: true } })
         const noDried = await refused(() => send([{ id: B1.id, qty: 4 }], wash.id, unitWash.id, { vendorId: unit.id, rate: 5 }))
         check('sending on from washing without "Dried" is refused', noDried.code === 'BAD_PROCESS_FIELD' && /Fill in Dried\./.test(noDried.message), noDried)
         await send([{ id: B1.id, qty: 4 }, { id: B2.id, qty: 0 }].filter((b) => b.qty), wash.id, unitWash.id, { vendorId: unit.id, rate: 5, data: { dried: true } })
