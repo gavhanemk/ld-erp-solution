@@ -67,7 +67,8 @@ export function Panel({ title, children }: { title: string; children: React.Reac
 
 export interface SheetColumn {
   key: string
-  head: string
+  /** Text, or two lines of it for a narrow column ("Overhead" over "Est."). */
+  head: React.ReactNode
   width: string
   align?: 'left' | 'right' | 'center'
 }
@@ -117,6 +118,7 @@ export function StoreSheet({
   tagline,
   extraContact,
   landscape,
+  fontSize,
 }: {
   company: Record<string, string | null>
   title: string
@@ -167,6 +169,8 @@ export function StoreSheet({
   extraContact?: Array<[string, string | null | undefined]>
   /** An A4 page on its side, for a report too wide to stand. */
   landscape?: boolean
+  /** The line table's type size, for a table of many columns. */
+  fontSize?: number
 }) {
   const cols: DocColumn[] = columns.map((c) => ({ key: c.key, head: c.head, width: c.width, align: c.align }))
   const shownBands = (bands ?? []).filter(Boolean) as SheetBand[]
@@ -218,7 +222,7 @@ export function StoreSheet({
         </div>
       )}
 
-      <DocTable columns={cols} rows={rows} minRows={minRows} />
+      <DocTable columns={cols} rows={rows} minRows={minRows} fontSize={fontSize} />
 
       {after}
 

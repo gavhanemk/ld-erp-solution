@@ -317,16 +317,23 @@ export default function StyleCostingPage() {
   }
 
   /** The figures of a row of either table, in the same columns. */
+  // Estimated and actual side by side, head by head: the estimate shaded, a rule before each head.
+  const EST = 'bg-secondary/50 text-right tabular-nums text-muted-foreground'
+  const ACT = 'text-right tabular-nums'
+  const GROUP = 'border-border border-l'
   const figureCells = (f: MasterFigures & { difference?: number | null }, made: number, opts: { open?: boolean; base: number }) => (
     <>
-      <td className="text-right tabular-nums">{pcs(f.planned)}</td>
+      <td className={`${GROUP} text-right tabular-nums`}>{pcs(f.planned)}</td>
       <td className="text-right tabular-nums">{pcs(made)}</td>
-      <td className="text-right tabular-nums">{money(f.estimate)}</td>
-      <td className="text-right tabular-nums">{money(f.material)}</td>
-      <td className="text-right tabular-nums">{money(f.labour)}</td>
-      <td className="text-right tabular-nums">{money(f.jobWork)}</td>
-      <td className="text-right tabular-nums">{money(f.overhead)}</td>
-      <td className="text-right font-semibold tabular-nums">{money(f.actual)}</td>
+      <td className={`${GROUP} ${EST}`}>{money(f.estMaterial)}</td>
+      <td className={ACT}>{money(f.material)}</td>
+      <td className={`${GROUP} ${EST}`}>{money(f.estLabour)}</td>
+      <td className={ACT}>{money(f.labour)}</td>
+      <td className={`${GROUP} ${ACT}`}>{money(f.jobWork)}</td>
+      <td className={`${GROUP} ${EST}`}>{money(f.estOverhead)}</td>
+      <td className={ACT}>{money(f.overhead)}</td>
+      <td className={`${GROUP} ${EST} font-semibold`}>{money(f.estimate)}</td>
+      <td className={`${ACT} font-semibold`}>{money(f.actual)}</td>
       <td className="whitespace-nowrap text-right text-xs tabular-nums">
         {opts.open ? <span className="text-muted-foreground">in progress</span> : f.difference == null ? <span className="text-muted-foreground">—</span> : diffCell(f.difference, opts.base)}
         {!opts.open && f.difference != null && (Math.abs(f.matQtyVar) >= 0.005 || Math.abs(f.matRateVar) >= 0.005) && (
@@ -335,25 +342,50 @@ export default function StyleCostingPage() {
           </span>
         )}
       </td>
-      <td className="text-right tabular-nums">{made > 0 ? money(f.actual / made) : '—'}</td>
+      <td className={`${GROUP} text-right tabular-nums`}>{made > 0 ? money(f.actual / made) : '—'}</td>
       <td className="text-right tabular-nums">{f.invoiced ? money(f.invoiced) : <span className="text-muted-foreground">—</span>}</td>
       <td className="text-right tabular-nums">{marginCell(f.margin, f.invoiced)}</td>
     </>
   )
+  // Two heading rows: each head over its estimated and actual columns.
+  const groupHead = (label: string, span: number) => (
+    <th colSpan={span} className={`${GROUP} border-border border-b text-center`}>
+      {label}
+    </th>
+  )
   const figureHeads = (
     <>
-      <th className="text-right">Pcs planned</th>
-      <th className="text-right">Pcs made</th>
-      <th className="text-right">Estimated</th>
-      <th className="text-right">Material</th>
-      <th className="text-right">Labour</th>
-      <th className="text-right">Job work</th>
-      <th className="text-right">Overhead</th>
+      {groupHead('Pieces', 2)}
+      {groupHead('Material', 2)}
+      {groupHead('Labour', 2)}
+      {groupHead('Job work', 1)}
+      {groupHead('Overhead', 2)}
+      {groupHead('Total cost', 3)}
+      <th rowSpan={2} className={`${GROUP} text-right align-bottom`}>
+        Actual / pc
+      </th>
+      <th rowSpan={2} className="text-right align-bottom">
+        Invoiced
+      </th>
+      <th rowSpan={2} className="text-right align-bottom">
+        Margin
+      </th>
+    </>
+  )
+  const figureSubHeads = (
+    <>
+      <th className={`${GROUP} text-right`}>Planned</th>
+      <th className="text-right">Made</th>
+      <th className={`${GROUP} ${EST}`}>Est.</th>
       <th className="text-right">Actual</th>
-      <th className="text-right">Actual − estimated</th>
-      <th className="text-right">Actual / pc</th>
-      <th className="text-right">Invoiced</th>
-      <th className="text-right">Margin</th>
+      <th className={`${GROUP} ${EST}`}>Est.</th>
+      <th className="text-right">Actual</th>
+      <th className={`${GROUP} text-right`}>Actual</th>
+      <th className={`${GROUP} ${EST}`}>Est.</th>
+      <th className="text-right">Actual</th>
+      <th className={`${GROUP} ${EST}`}>Est. (BOM)</th>
+      <th className="text-right">Actual</th>
+      <th className="text-right">Difference</th>
     </>
   )
 
@@ -521,17 +553,18 @@ export default function StyleCostingPage() {
               <p className="text-muted-foreground px-4 py-8 text-center text-sm">No style matches these filters.</p>
             ) : (
               <div className="overflow-x-auto">
-                <table className="data-table table-compact table-totals w-full min-w-[1500px]">
+                <table className="data-table table-compact table-totals w-full min-w-[1700px]">
                   <thead>
                     <tr className="bg-secondary">
-                      <th>Sr.</th>
-                      <th>Style</th>
-                      <th>Colours</th>
-                      <th className="text-right">SOs</th>
-                      <th className="text-right">MOs</th>
+                      <th rowSpan={2} className="align-bottom">Sr.</th>
+                      <th rowSpan={2} className="align-bottom">Style</th>
+                      <th rowSpan={2} className="align-bottom">Colours</th>
+                      <th rowSpan={2} className="text-right align-bottom">SOs</th>
+                      <th rowSpan={2} className="text-right align-bottom">MOs</th>
                       {figureHeads}
-                      <th className="text-right">Margin %</th>
+                      <th rowSpan={2} className="text-right align-bottom">Margin %</th>
                     </tr>
+                    <tr className="bg-secondary">{figureSubHeads}</tr>
                   </thead>
                   <tbody>
                     {styleRows.map((s, i) => (
@@ -695,15 +728,16 @@ export default function StyleCostingPage() {
                 <span className="text-muted-foreground ml-auto hidden text-xs sm:inline">One row per MO, grouped by style · ₹</span>
               </div>
               <div className="overflow-x-auto">
-                <table className="data-table table-compact table-totals w-full min-w-[1600px]">
+                <table className="data-table table-compact table-totals w-full min-w-[1800px]">
                   <thead>
                     <tr className="bg-secondary">
-                      <th>MO</th>
-                      <th>Customer</th>
-                      <th>SO</th>
-                      <th>Colours</th>
+                      <th rowSpan={2} className="align-bottom">MO</th>
+                      <th rowSpan={2} className="align-bottom">Customer</th>
+                      <th rowSpan={2} className="align-bottom">SO</th>
+                      <th rowSpan={2} className="align-bottom">Colours</th>
                       {figureHeads}
                     </tr>
+                    <tr className="bg-secondary">{figureSubHeads}</tr>
                   </thead>
                   <tbody>
                     {groups.map(({ style: s, rows }) => (

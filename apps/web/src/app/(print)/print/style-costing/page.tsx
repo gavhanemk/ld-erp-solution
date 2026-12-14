@@ -66,23 +66,26 @@ function StyleCostingPrint() {
     .filter(Boolean)
     .join('   ·   ')
 
+  // Each cost head as a pair, estimated then actual, side by side.
   const columns: SheetColumn[] = [
-    { key: 'sr', head: 'Sr.', width: '3%', align: 'center' },
-    { key: 'style', head: 'Style', width: '14%' },
-    { key: 'orders', head: 'MOs / SOs', width: '5%', align: 'right' },
-    { key: 'pieces', head: 'Pcs Planned / Made', width: '6.5%', align: 'right' },
-    { key: 'estimate', head: 'Estimated', width: '7%', align: 'right' },
-    { key: 'material', head: 'Material', width: '7%', align: 'right' },
-    { key: 'labour', head: 'Labour', width: '6%', align: 'right' },
-    { key: 'jobWork', head: 'Job Work', width: '5.5%', align: 'right' },
-    { key: 'overhead', head: 'Overhead', width: '5.5%', align: 'right' },
-    { key: 'actual', head: 'Actual', width: '7%', align: 'right' },
-    { key: 'difference', head: 'Act. − Est. (done)', width: '6.5%', align: 'right' },
-    { key: 'perPiece', head: 'Actual / Pc', width: '5.5%', align: 'right' },
-    { key: 'lost', head: 'Scrap + B (₹)', width: '5.5%', align: 'right' },
-    { key: 'invoiced', head: 'Invoiced', width: '7%', align: 'right' },
-    { key: 'margin', head: 'Margin', width: '7%', align: 'right' },
-    { key: 'marginPct', head: 'Margin %', width: '5%', align: 'right' },
+    { key: 'sr', head: 'Sr.', width: '2.5%', align: 'center' },
+    { key: 'style', head: 'Style', width: '10%' },
+    { key: 'orders', head: <>MOs<br />/ SOs</>, width: '4%', align: 'right' },
+    { key: 'pieces', head: <>Pcs Plan<br />/ Made</>, width: '4.5%', align: 'right' },
+    { key: 'estMaterial', head: <>Material<br />Est.</>, width: '6%', align: 'right' },
+    { key: 'material', head: <>Material<br />Actual</>, width: '6%', align: 'right' },
+    { key: 'estLabour', head: <>Labour<br />Est.</>, width: '5.5%', align: 'right' },
+    { key: 'labour', head: <>Labour<br />Actual</>, width: '5.5%', align: 'right' },
+    { key: 'jobWork', head: <>Job Work<br />Actual</>, width: '5%', align: 'right' },
+    { key: 'estOverhead', head: <>Overhead<br />Est.</>, width: '5.5%', align: 'right' },
+    { key: 'overhead', head: <>Overhead<br />Actual</>, width: '5.5%', align: 'right' },
+    { key: 'estimate', head: <>Total Est.<br />(BOM)</>, width: '6.5%', align: 'right' },
+    { key: 'actual', head: <>Total<br />Actual</>, width: '6.5%', align: 'right' },
+    { key: 'difference', head: <>Act. − Est.<br />(done)</>, width: '6.5%', align: 'right' },
+    { key: 'perPiece', head: <>Actual<br />/ Pc</>, width: '4.5%', align: 'right' },
+    { key: 'invoiced', head: 'Invoiced', width: '5.5%', align: 'right' },
+    { key: 'margin', head: 'Margin', width: '6%', align: 'right' },
+    { key: 'marginPct', head: <>Margin<br />%</>, width: '4.5%', align: 'right' },
   ]
   const rows: DocRow[] = styles.map((st, i) => {
     const made = st.made + st.madeB
@@ -109,11 +112,14 @@ function StyleCostingPrint() {
             <SubLine>{pcs(made)} made</SubLine>
           </>
         ),
-        estimate: money(st.estimate),
+        estMaterial: money(st.estMaterial),
         material: money(st.material),
+        estLabour: money(st.estLabour),
         labour: money(st.labour),
         jobWork: money(st.jobWork),
+        estOverhead: money(st.estOverhead),
         overhead: money(st.overhead),
+        estimate: <strong>{money(st.estimate)}</strong>,
         actual: <strong>{money(st.actual)}</strong>,
         difference: (
           <>
@@ -126,7 +132,6 @@ function StyleCostingPrint() {
           </>
         ),
         perPiece: m2(st.perPiece),
-        lost: money(st.scrappedValue + st.bGradeValue),
         invoiced: st.invoiced ? money(st.invoiced) : '—',
         margin: st.invoiced ? signed(st.margin) : '—',
         marginPct: st.marginPct == null ? '—' : `${st.marginPct.toFixed(1)}%`,
@@ -152,15 +157,17 @@ function StyleCostingPrint() {
           <SubLine>{pcs(total.made + total.madeB)} made</SubLine>
         </>
       ),
-      estimate: money(total.estimate),
+      estMaterial: money(total.estMaterial),
       material: money(total.material),
+      estLabour: money(total.estLabour),
       labour: money(total.labour),
       jobWork: money(total.jobWork),
+      estOverhead: money(total.estOverhead),
       overhead: money(total.overhead),
+      estimate: money(total.estimate),
       actual: money(total.actual),
       difference: doneMos.length ? signed(doneTotal.actual - doneTotal.estimate) : '—',
       perPiece: m2(perPiece),
-      lost: money(total.scrappedValue + total.bGradeValue),
       invoiced: money(total.invoiced),
       margin: total.invoiced ? signed(total.margin) : '—',
       marginPct: total.invoiced > 0 ? `${((total.margin / total.invoiced) * 100).toFixed(1)}%` : '—',
@@ -178,6 +185,7 @@ function StyleCostingPrint() {
       backHref="/production/style-costing"
       backLabel="Style Costing"
       bands={[{ label: 'Filters', body: filters }]}
+      fontSize={8.5}
       columns={columns}
       rows={rows}
       after={
@@ -186,7 +194,7 @@ function StyleCostingPrint() {
             All amounts in ₹, before GST. Estimated = the BOM version each MO line is made to × pieces planned. Actual = material issued less returns at
             stock cost + labour (pieces done at each step of our floor × its rate; the BOM&rsquo;s on pieces made where the floor recorded nothing) + job work
             (bills, else charges booked on returns) + the BOM&rsquo;s overhead on pieces made. An MO still in production counts so far; Act. − Est. counts
-            completed MOs only; under it, the material part from quantity (used more or less than the BOM, size by size) and from rate (issued at a price other than the BOM&rsquo;s). Scrap + B = scrapped and B-grade pieces at the BOM cost a piece. Invoiced is less credit notes; margin = invoiced − pieces
+            completed MOs only; under it, the material part from quantity (used more or less than the BOM, size by size) and from rate (issued at a price other than the BOM&rsquo;s). A BOM prices an outside step as labour, so job work has no estimate of its own. Invoiced is less credit notes; margin = invoiced − pieces
             invoiced × the actual cost a piece made of the order&rsquo;s own MOs.
           </Note>
         </div>
