@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CheckCheck, FileText, Loader2, PackageCheck } from 'lucide-react'
+import { CheckCheck, FileText, Loader2, PackageCheck, Save } from 'lucide-react'
 import { amountInWords } from '@ld-erp/shared'
 import { api, apiErrorMessage, ApiError, can, currentUser, type Paginated, type Single } from '@/lib/api'
 import { canCloseShort } from '@/lib/access'
@@ -66,6 +66,16 @@ import {
   type OverLine,
   type ShortLine,
 } from '@/components/purchase/receiving/ReceiptSections'
+import {
+  DRAFT_FILE_NOTE,
+  DRAFT_FILES_NOT_KEPT,
+  DRAFT_SAVED_MESSAGE,
+  loadGrnDraft,
+  restoreEntries,
+  saveGrnDraft,
+  stillWaiting,
+  type GrnDraftPayload,
+} from '@/components/purchase/receiving/grnDrafts'
 
 /** A PO in the picker, with each line's item and how much of it is still due. */
 type PickerLine = {
@@ -80,6 +90,11 @@ type PickerOrder = OrderOption & { poDate?: string; lines?: PickerLine[] }
  * nothing; the items are what the challan in their hand lists).
  */
 const dueLinesOf = (o: PickerOrder) => (o.lines ?? []).filter((l) => !l.shortClosed && Number(l.pendingQty) > 0)
+/** A PO loaded in full, as the picker lists it: for a draft's PO older than the picker's newest 200. */
+const pickerOf = (d: OrderDetail): PickerOrder => ({
+  ...d,
+  lines: d.lines.map((l) => ({ pendingQty: num(l.qty) - num(l.receivedQty), shortClosed: Boolean(l.shortClosed), item: { ...l.item, uom: l.uom } })),
+})
 /** Items shown in a PO's row before "+ N more". */
 const DUE_SHOWN = 3
 
@@ -97,6 +112,10 @@ const DUE_SHOWN = 3
  * Arrived lists each ticked PO's lines under its number.
  *
  * With `grnId` it corrects a receipt booked here: its POs are fixed.
+ *
+ * "Save draft" (owner, 14 Dec 2026) keeps what is typed on the server to finish
+ * later; with `draftId` the window opens filled in from that draft, and booking
+ * it removes the draft.
  */
 
 /** At most this many POs on one GRN (the server says the same). */
@@ -115,11 +134,17 @@ export function BookGrnDialog({
   onClose,
   onSaved,
   grnId,
+  draftId,
+  onDraftSaved,
 }: {
   onClose: () => void
   onSaved: (message: string, stickers?: InwardRef, receipt?: { id: string; grnNumber: string }) => void
   /** A Book GRN receipt being corrected: its POs are fixed. */
   grnId?: string
+  /** A saved draft to open filled in (Goods Receipt → Drafts → Open). */
+  draftId?: string
+  /** "Save draft" pressed and saved: the window closes and the page says where the draft is. */
+  onDraftSaved?: (message: string) => void
 }) {
   const editing = Boolean(grnId)
   const qtyRules = useQtyRules()
@@ -175,6 +200,11 @@ export function BookGrnDialog({
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [draftSaving, setDraftSaving] = useState(false)
+  /** The draft this window saves to: cleared when it was deleted meanwhile, so the next save makes a new one. */
+  const [savedDraftId, setSavedDraftId] = useState(draftId)
+  /** The supplier address a draft was saved with, chosen again when the addresses load. */
+  const [preferAddressId, setPreferAddressId] = useState<string | null>(null)
   const [facts, setFacts] = useState<{ supplier: GoodsReceiptSupplier | null; taxMode: GoodsReceiptPayload['taxMode'] } | null>(null)
 
   useEscape(() => {
@@ -226,6 +256,7 @@ export function BookGrnDialog({
         }
         return next
       })
+      return detail
     },
     [makeKey],
   )
@@ -245,7 +276,43 @@ export function BookGrnDialog({
         const live = w.data.filter((s) => s.isActive !== false)
         setWarehouses(live)
         setRetiredStores(w.data.filter((s) => s.isActive === false))
-        setWaiting([...(sent?.data ?? []), ...(partly?.data ?? [])])
+        const open = [...(sent?.data ?? []), ...(partly?.data ?? [])]
+        setWaiting(open)
+        if (!editing && draftId) {
+          // A draft: its supplier, what was typed, and each of its POs still waiting, ticked again.
+          const d = await loadGrnDraft(draftId)
+          if (gone) return
+          const p: Partial<GrnDraftPayload> = d.payload ?? {}
+          // Still waiting by the PO's own status: the picker lists hold only the newest 200 of each.
+          const keep = d.poIds.filter((id) => stillWaiting(d.orders.find((o) => o.id === id)?.status))
+          // Received in full, closed, or deleted since: named, so nobody wonders where it went.
+          const dropped = d.poIds.filter((id) => !keep.includes(id)).map((id) => d.orders.find((o) => o.id === id)?.poNumber ?? 'A PO deleted since')
+          setSupplierId(d.supplier.id)
+          setVehicleNo(p.vehicleNo ?? '')
+          setGrnDate(p.grnDate ?? '')
+          setGrnTime(p.grnTime ?? '')
+          setNotes(p.notes ?? '')
+          // Set before the POs load: a PO fills only what is still blank.
+          setDelivery({ ...BLANK_DELIVERY, ...(p.delivery ?? {}), challanNo: p.delivery?.challanNo ?? d.challanNo ?? '' })
+          setPackagesTyped(Boolean(p.packagesTyped))
+          if (p.shippingWarehouseId && live.some((s) => s.id === p.shippingWarehouseId)) setShippingWarehouseId(p.shippingWarehouseId)
+          setPreferAddressId(p.supplierAddressId || null)
+          setOverReasons(p.overReasons ?? {})
+          setCloseRest(new Set(p.closeRest ?? []))
+          setCloseRestReason(p.closeRestReason ?? '')
+          const loaded = await Promise.all(keep.map((id) => loadOrder(id, live)))
+          if (gone) return
+          // A PO too old for the picker joins its list, so it can be seen and unticked.
+          const openIds = new Set(open.map((o) => o.id))
+          const missing = loaded.filter((o) => !openIds.has(o.id))
+          if (missing.length) setWaiting((prev) => [...prev, ...missing.map(pickerOf)])
+          const lineIds = new Set(loaded.flatMap((o) => o.lines.map((l) => l.id)))
+          setEntries((prev) => ({ ...prev, ...restoreEntries(p.entries, lineIds, makeKey) }))
+          setTicked(keep)
+          if (dropped.length) {
+            setError(`${dropped.join(', ')} ${dropped.length === 1 ? 'is' : 'are'} no longer waiting for goods — left out of this draft.`)
+          }
+        }
         if (editing && grnId) {
           const res = await api.get<Single<EditingMulti>>(`/purchase/grn/${grnId}?view=editing`)
           if (gone) return
@@ -300,6 +367,8 @@ export function BookGrnDialog({
           setShippingWarehouseId(shipMatch?.id ?? orders[0]?.deliveryWarehouse?.id ?? defaultStoreId(live))
         }
       } catch (err) {
+        // A draft gone before it opened: what is typed here saves as a new receipt.
+        if (draftId) setSavedDraftId(undefined)
         if (!gone) setError(apiErrorMessage(err, 'Could not load the purchase orders. Close and try again.'))
       } finally {
         if (!gone) setLoading(false)
@@ -308,7 +377,7 @@ export function BookGrnDialog({
     return () => {
       gone = true
     }
-  }, [editing, grnId, makeKey])
+  }, [editing, grnId, draftId, loadOrder, makeKey])
 
   // ── Supplier and POs ─────────────────────────────────────────────────────────
 
@@ -393,7 +462,7 @@ export function BookGrnDialog({
     addresses: supplierAddresses,
     addressId: supplierAddressId,
     setAddressId: setSupplierAddressId,
-  } = useSupplierAddresses(supplierId || null, editing ? editingGrn?.supplierAddress : orders[0]?.supplierAddress)
+  } = useSupplierAddresses(supplierId || null, editing ? editingGrn?.supplierAddress : orders[0]?.supplierAddress, preferAddressId)
 
   // ── Rows ─────────────────────────────────────────────────────────────────────
 
@@ -581,6 +650,50 @@ export function BookGrnDialog({
     }
   }
 
+  /** "Save draft" (owner, 14 Dec 2026): what is typed, kept to finish later. Needs only the supplier and a PO. */
+  const saveDraft = async () => {
+    if (!supplierId || !ticked.length) {
+      setError('Pick the supplier and tick at least one PO to save a draft.')
+      jumpTo('bookgrn-error')
+      return
+    }
+    setDraftSaving(true)
+    setError(null)
+    try {
+      const lineIds = new Set(allLines.map((l) => l.id))
+      await saveGrnDraft({
+        id: savedDraftId,
+        kind: 'BOOK',
+        supplierId,
+        poIds: ticked,
+        challanNo: delivery.challanNo,
+        payload: {
+          v: 1,
+          entries: Object.fromEntries(Object.entries(entries).filter(([id]) => lineIds.has(id))),
+          vehicleNo,
+          grnDate,
+          grnTime,
+          notes,
+          delivery,
+          packagesTyped,
+          supplierAddressId,
+          shippingWarehouseId,
+          overReasons,
+          closeRest: [...closeRest],
+          closeRestReason,
+        },
+      })
+      onDraftSaved?.(DRAFT_SAVED_MESSAGE)
+    } catch (err) {
+      // Deleted meanwhile: the next press saves it as a new draft.
+      if (err instanceof ApiError && err.code === 'DRAFT_NOT_FOUND') setSavedDraftId(undefined)
+      setError(apiErrorMessage(err, 'Could not save the draft. Try again.'))
+      jumpTo('bookgrn-error')
+    } finally {
+      setDraftSaving(false)
+    }
+  }
+
   const review = async () => {
     setTried(true)
     if (problems.length) {
@@ -606,12 +719,19 @@ export function BookGrnDialog({
       const body = payload()
       const res = editing
         ? await api.patch<{ message?: string; data: { id: string; grnNumber: string } }>(`/purchase/grn/${grnId}`, { ...body, editReason: editReason.trim() })
-        : await api.post<{ message?: string; data: { id: string; grnNumber: string } }>('/purchase/grn', { ...body, poIds: orders.map((o) => o.id), requestId })
+        : await api.post<{ message?: string; data: { id: string; grnNumber: string } }>('/purchase/grn', {
+            ...body,
+            poIds: orders.map((o) => o.id),
+            requestId,
+            ...(savedDraftId ? { draftId: savedDraftId } : {}),
+          })
       const { failed } = (await attachmentsRef.current?.uploadPending(res.data.id)) ?? { failed: [] as string[] }
       const note = failed.length ? ` ${failed.length === 1 ? 'One file' : `${failed.length} files`} did not attach — add ${failed.length === 1 ? 'it' : 'them'} from the receipt.` : ''
       onSaved(`${res.message ?? `${res.data.grnNumber} saved.`}${note}`, { type: 'GRN', id: res.data.id }, { id: res.data.id, grnNumber: res.data.grnNumber })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : apiErrorMessage(err, 'Could not be sure the receipt was saved — check Goods Receipt before saving again.'))
+      // The draft was booked or deleted meanwhile: the next press saves a new receipt (the challan rule still refuses a second one).
+      if (err instanceof ApiError && err.code === 'DRAFT_GONE') setSavedDraftId(undefined)
       jumpTo('bookgrn-error')
       // A PO that changed meanwhile: its figures are read again.
       for (const id of ticked) loadOrder(id, stores).catch(() => {})
@@ -728,8 +848,12 @@ export function BookGrnDialog({
               ? `Correcting ${editingGrn.grnNumber} — ${poNumbers} — ${supplierName || 'supplier not named'}`
               : 'Opening the receipt…'
             : orders.length
-              ? `Against ${poNumbers} — ${supplierName}`
-              : 'One supplier challan covering several POs, booked as one goods receipt'
+              ? `${draftId ? 'Draft · ' : ''}Against ${poNumbers} — ${supplierName}`
+              : draftId
+                ? loading
+                  ? 'Opening the draft…'
+                  : 'A saved draft — tick the POs this challan covers'
+                : 'One supplier challan covering several POs, booked as one goods receipt'
         }
         saveLabel={editing ? 'Save correction' : 'Book GRN'}
         editing={editing}
@@ -737,6 +861,19 @@ export function BookGrnDialog({
         saveDisabled={saving || loading}
         onSave={() => void review()}
         onClose={onClose}
+        draftAction={
+          editing ? undefined : (
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => void saveDraft()}
+              disabled={draftSaving || saving || loading}
+              title="Keep what is typed here and finish it later — nothing is received until it is booked"
+            >
+              {draftSaving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save draft
+            </button>
+          )
+        }
       >
         <ReceiptError id="bookgrn-error" error={error} />
         <ReceiptProblems id="bookgrn-problems" problems={shown} />
@@ -751,6 +888,7 @@ export function BookGrnDialog({
           <>
             <Section icon={FileText} title="Purchase &amp; Supplier Details">
               <ReceiptFacts
+                supplierFirst
                 idPrefix="bookgrn"
                 grnNumber={editing ? (editingGrn?.grnNumber ?? '') : (nextNumbers?.grnNumber ?? '')}
                 confirmNote={!editing && Boolean(nextNumbers)}
@@ -976,6 +1114,7 @@ export function BookGrnDialog({
                   recordId={grnId}
                   onError={setError}
                   onCountChange={setAttachmentCount}
+                  fileNote={draftId ? DRAFT_FILE_NOTE : !editing && attachmentCount > 0 ? DRAFT_FILES_NOT_KEPT : undefined}
                 />
               </Section>
             )}

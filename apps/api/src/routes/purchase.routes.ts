@@ -4051,6 +4051,14 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
     userId: req.user?.id ?? null,
     load: (id) => prisma.gRN.findUniqueOrThrow({ where: { id }, include: grnInclude }),
     make: async (tx) => {
+      // Booking a saved draft (Save draft, 14 Dec 2026): held for this save and removed with it,
+      // so two people booking one draft at once save one receipt — the second is told it is gone.
+      if (data.draftId) {
+        const held = await tx.$queryRawUnsafe<Array<{ id: string }>>(`SELECT id FROM ld_erp.grn_drafts WHERE id = $1 FOR UPDATE`, data.draftId)
+        if (!held.length) {
+          throw new AppError('This draft was already booked or deleted — check Goods Receipt before saving again.', 409, 'DRAFT_GONE')
+        }
+      }
       // Locked, loaded and checked together: same supplier, goods orders still open,
       // one GST type, every ticked PO bringing something (services/grnOrders).
       const { orders, poLines, supplierId, singlePoId } = await loadReceiptOrders(tx, {
@@ -4226,6 +4234,8 @@ router.post('/grn', requirePermission(MODULE, 'create'), async (req: AuthRequest
         }
       }
 
+      // The draft it finished goes with the receipt (held above).
+      if (data.draftId) await tx.grnDraft.delete({ where: { id: data.draftId } })
       return tx.gRN.findUniqueOrThrow({ where: { id: created.id }, include: grnInclude })
     },
   })
@@ -6156,6 +6166,7 @@ export async function bookBill(
    * is refused, naming it, when nothing is.
    */
   await lockBillSources(tx, {
+    supplierId: data.supplierId,
     grnLineIds: data.lines.map((l) => l.grnLineId).filter((id): id is string => !!id),
     poLineIds: data.lines.map((l) => l.poLineId).filter((id): id is string => !!id),
   })
@@ -6673,6 +6684,7 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
     }
 
     await lockBillSources(tx, {
+      supplierId,
       grnLineIds: stockLines.map((l) => l.grnLineId).filter((id): id is string => !!id),
       poLineIds: stockLines.map((l) => l.poLineId).filter((id): id is string => !!id),
     })

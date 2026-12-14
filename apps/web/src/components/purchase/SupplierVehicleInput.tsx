@@ -38,12 +38,15 @@ export function SupplierVehicleInput({
   value,
   onChange,
   className,
+  emptyHint = 'Pick the order first',
 }: {
   supplierId: string | null | undefined
   supplierName?: string | null
   value: string
   onChange: (value: string) => void
   className?: string
+  /** What the box says before there is a supplier to list vehicles for. */
+  emptyHint?: string
 }) {
   const [vehicles, setVehicles] = useState<SupplierVehicle[]>([])
   const [loading, setLoading] = useState(false)
@@ -109,7 +112,7 @@ export function SupplierVehicleInput({
   }
 
   const count = vehicles.length
-  const placeholder = !supplierId ? 'Pick the order first' : loading ? 'Loading vehicles…' : count ? `Pick or type · ${count} saved` : 'Type the vehicle no.'
+  const placeholder = !supplierId ? emptyHint : loading ? 'Loading vehicles…' : count ? `Pick or type · ${count} saved` : 'Type the vehicle no.'
 
   return (
     <Popover.Root open={open} onOpenChange={(next) => !next && setOpen(false)}>

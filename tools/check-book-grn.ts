@@ -710,6 +710,147 @@ async function minorsSection() {
   check("a return challan's lines can name their PO (both POs of a two-PO receipt)", named.includes(P.poNumber) && named.includes(Q.poNumber), { named, bill: bill.status })
 }
 
+// ── drafts: Save draft for Receive goods and Book GRN (owner, 14 Dec 2026; plan 2026-12-14-grn-drafts) ──
+
+/** Calls the API as another signed-in person, then goes back to the tester. */
+async function asToken<T>(tok: string, fn: () => Promise<T>): Promise<T> {
+  const mine = token
+  token = tok
+  try {
+    return await fn()
+  } finally {
+    token = mine
+  }
+}
+
+/** A person who may only view Goods Receipt: a ZZTEST role (kept, reused) and a ZZTEST user (deleted after). */
+async function viewOnlyUser(): Promise<{ token: string; userId: string }> {
+  const roles = (await call('GET', '/settings/roles')).body?.data as Array<{ id: string; name: string }>
+  let role = roles.find((r) => r.name === 'ZZTEST GRN Viewer')
+  if (!role) {
+    const made = await call('POST', '/settings/roles', { name: 'ZZTEST GRN Viewer', description: 'Book GRN drafts check: view only', permissions: ['purchase.grn:view'] })
+    if (!okay(made)) throw new Error(`role: ${JSON.stringify(made.body)}`)
+    role = made.body.data
+  }
+  const email = `zztest.grnviewer.${stamp}@ldcottonmills.com`
+  const password = `Zz${stamp}view1`
+  const user = await call('POST', '/settings/users', { name: `ZZTEST GRN Viewer ${stamp}`, email, password, roleId: role!.id })
+  if (!okay(user)) throw new Error(`user: ${JSON.stringify(user.body)}`)
+  return { token: await login(email, password), userId: user.body.data.id }
+}
+
+const draftBody = (poIds: string[], extra: Record<string, unknown> = {}) => ({
+  kind: 'BOOK',
+  supplierId: ctx.s1,
+  poIds,
+  challanNo: `ZZDR-${stamp}`,
+  payload: { v: 1, entries: { someLine: [{ key: 'b1', warehouseId: ctx.storeId, received: '4' }] }, vehicleNo: 'MH04ZZ1234', notes: 'ZZTEST draft' },
+  ...extra,
+})
+
+async function draftsSection() {
+  console.log('\n── drafts')
+  const A = await makeOrder([10]), B = await makeOrder([10])
+  const before = {
+    a: lineOf(await orderNow(A.id), A.lineIds[0]),
+    b: lineOf(await orderNow(B.id), B.lineIds[0]),
+    grns: await prisma.gRN.count({ where: { supplierId: ctx.s1 } }),
+    packages: await prisma.stockPackage.count(),
+  }
+
+  const saved = await call('POST', '/purchase/grn-drafts', draftBody([A.id, B.id]))
+  check('save a Book GRN draft (2 POs): 201 with an id', saved.status === 201 && typeof saved.body?.data?.id === 'string', saved)
+  const id = saved.body?.data?.id as string | undefined
+
+  const list = (await call('GET', '/purchase/grn-drafts')).body?.data as Array<any> | undefined
+  const row = list?.find((d) => d.id === id)
+  check(
+    'the list shows it: supplier, both POs, the challan, who saved it',
+    !!row && row.kind === 'BOOK' && row.supplier?.id === ctx.s1 && JSON.stringify((row.orders ?? []).map((o: any) => o.poNumber).sort()) === JSON.stringify([A.poNumber, B.poNumber].sort()) && row.challanNo === `ZZDR-${stamp}` && !!row.createdBy?.name,
+    row,
+  )
+
+  const opened = await call('GET', `/purchase/grn-drafts/${id}`)
+  // The database keeps JSON with its keys sorted: compared by content, not key order.
+  const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)).map(([k, x]) => [k, sorted(x)])) : v)
+  check('opening it gives the payload back as saved', opened.status === 200 && JSON.stringify(sorted(opened.body?.data?.payload)) === JSON.stringify(sorted(draftBody([]).payload)), opened.body?.data?.payload)
+  // The windows decide "still waiting" from this, not from their capped picker lists (final review, 14 Dec 2026).
+  check(
+    'opening it names each PO with its status',
+    (opened.body?.data?.orders ?? []).length === 2 && (opened.body?.data?.orders ?? []).every((o: any) => o.status === 'SENT'),
+    opened.body?.data?.orders,
+  )
+
+  const after = {
+    a: lineOf(await orderNow(A.id), A.lineIds[0]),
+    b: lineOf(await orderNow(B.id), B.lineIds[0]),
+    grns: await prisma.gRN.count({ where: { supplierId: ctx.s1 } }),
+    packages: await prisma.stockPackage.count(),
+  }
+  check('a draft moves nothing: PO figures, receipts, packages unchanged', JSON.stringify(after) === JSON.stringify(before), { before, after })
+
+  await new Promise((r) => setTimeout(r, 20))
+  const again = await call('PATCH', `/purchase/grn-drafts/${id}`, draftBody([A.id, B.id], { challanNo: `ZZDR-${stamp}-2` }))
+  const reread = (await call('GET', `/purchase/grn-drafts/${id}`)).body?.data
+  check(
+    'saving again updates the same draft',
+    again.status === 200 && again.body?.data?.id === id && reread?.challanNo === `ZZDR-${stamp}-2` && new Date(reread?.updatedAt).getTime() > new Date(row?.updatedAt ?? 0).getTime(),
+    { again: again.body, challan: reread?.challanNo },
+  )
+
+  const two = await call('POST', '/purchase/grn-drafts', draftBody([A.id, B.id], { kind: 'RECEIVE' }))
+  const C = await makeOrder([5], { supplierId: ctx.s2 })
+  const other = await call('POST', '/purchase/grn-drafts', draftBody([A.id, C.id]))
+  const head = await call('POST', '/masters/items', { name: `ZZTEST Draft service ${stamp}`, type: 'CONSUMABLE', categoryId: ctx.expensesId, uomId: ctx.nos })
+  const svc = await call('POST', '/purchase/orders', { supplierId: ctx.s1, deliveryWarehouseId: ctx.storeId, isService: true, lines: [{ itemId: head.body.data.id, qty: 1, unitRate: 500, gstRate: 18 }] })
+  await call('PATCH', `/purchase/orders/${svc.body.data.id}/send`)
+  const service = await call('POST', '/purchase/grn-drafts', draftBody([A.id, svc.body.data.id]))
+  check(
+    'refusals: RECEIVE with 2 POs, another supplier\'s PO, a service PO',
+    two.body?.code === 'DRAFT_ONE_PO' && other.body?.code === 'DRAFT_PO_OTHER_SUPPLIER' && service.body?.code === 'DRAFT_PO_SERVICE',
+    { two: two.body?.code, other: other.body?.code, service: service.body?.code },
+  )
+
+  const big = await call('POST', '/purchase/grn-drafts', draftBody([A.id], { payload: { v: 1, rolls: 'x'.repeat(1_000_001) } }))
+  check('a draft over 1 MB is refused', big.status === 400 && big.body?.code === 'DRAFT_TOO_BIG', { status: big.status, code: big.body?.code })
+
+  const viewer = await viewOnlyUser()
+  const denied = await asToken(viewer.token, () => call('POST', '/purchase/grn-drafts', draftBody([A.id])))
+  const listed = await asToken(viewer.token, () => call('GET', '/purchase/grn-drafts'))
+  await call('DELETE', `/settings/users/${viewer.userId}`)
+  check('a view-only user cannot save a draft (but may see the list)', denied.status === 403 && listed.status === 200, { denied: denied.status, listed: listed.status })
+
+  const gone = await call('DELETE', `/purchase/grn-drafts/${id}`)
+  const missing = await call('GET', `/purchase/grn-drafts/${id}`)
+  check('delete: gone (404 after)', okay(gone) && missing.status === 404 && missing.body?.code === 'DRAFT_NOT_FOUND', { gone: gone.status, missing: missing.status })
+
+  // Booking a draft is the ordinary save; it removes the draft, once (plan Task 3).
+  const D = await makeOrder([10]), E = await makeOrder([10])
+  const d1 = (await call('POST', '/purchase/grn-drafts', draftBody([D.id, E.id]))).body?.data?.id
+  const booked = await bookGrn([D.id, E.id], [{ poLineId: D.lineIds[0], qty: 10 }, { poLineId: E.lineIds[0], qty: 10 }], { draftId: d1 })
+  const afterBook = await call('GET', `/purchase/grn-drafts/${d1}`)
+  check("booking with the draft's id saves the receipt and removes the draft", booked.status === 201 && afterBook.status === 404, { booked: booked.status, draft: afterBook.status })
+
+  const F = await makeOrder([10]), G = await makeOrder([10])
+  const taken = nextChallan()
+  await bookGrn([G.id], [{ poLineId: G.lineIds[0], qty: 1 }], { challanNo: taken })
+  const d2 = (await call('POST', '/purchase/grn-drafts', draftBody([F.id]))).body?.data?.id
+  const refused = await bookGrn([F.id], [{ poLineId: F.lineIds[0], qty: 5 }], { draftId: d2, challanNo: taken })
+  const kept = await call('GET', `/purchase/grn-drafts/${d2}`)
+  check('a booking refused (challan taken) keeps the draft', refused.status === 409 && kept.status === 200, { refused: refused.body?.code, draft: kept.status })
+  await call('DELETE', `/purchase/grn-drafts/${d2}`)
+
+  const H = await makeOrder([10])
+  const d3 = (await call('POST', '/purchase/grn-drafts', draftBody([H.id]))).body?.data?.id
+  const both = await Promise.all([
+    bookGrn([H.id], [{ poLineId: H.lineIds[0], qty: 4 }], { draftId: d3, requestId: `zztest-${stamp}-d3a` }),
+    bookGrn([H.id], [{ poLineId: H.lineIds[0], qty: 4 }], { draftId: d3, requestId: `zztest-${stamp}-d3b` }),
+  ])
+  const codes = both.map((r) => (r.status === 201 ? 201 : r.body?.code)).sort()
+  const hNow = lineOf(await orderNow(H.id), H.lineIds[0])
+  check('two bookings of one draft: one receipt', JSON.stringify(codes) === JSON.stringify([201, 'DRAFT_GONE'].sort()) && hNow.rec === 4, { codes, received: hNow.rec })
+}
+
 async function main() {
   const db = process.env.DATABASE_URL ?? ''
   if (!/localhost:5433\/lderp_register\b/.test(db)) { console.error('Refusing to run: DATABASE_URL is not the private test copy lderp_register.'); process.exitCode = 2; return }
@@ -729,6 +870,7 @@ async function main() {
   if (runs('chain')) await chainSection()
   if (runs('fixes')) await fixesSection()
   if (runs('minors')) await minorsSection()
+  if (runs('drafts')) await draftsSection()
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1

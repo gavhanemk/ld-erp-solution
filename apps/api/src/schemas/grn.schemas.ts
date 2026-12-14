@@ -240,6 +240,8 @@ export const createGrnSchema = z
       .optional(),
     // One per open window: a double press or a retry saves one receipt (lib/onceFor).
     requestId: z.string().optional(),
+    // The saved draft this booking finishes (Save draft, 14 Dec 2026): removed with the save.
+    draftId: z.string().min(1).optional(),
     ...grnFields,
     /*
      * "Close the rest": order lines whose balance after this receipt is not

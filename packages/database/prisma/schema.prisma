@@ -877,6 +877,8 @@ model User {
   garmentEvents GarmentEvent[] @relation("GarmentEventBy")
   handoversSent     PackageHandover[] @relation("HandoversSent")
   handoversReceived PackageHandover[] @relation("HandoversReceived")
+  grnDraftsMade     GrnDraft[]        @relation("GrnDraftCreatedBy")
+  grnDraftsUpdated  GrnDraft[]        @relation("GrnDraftUpdatedBy")
 }
 
 model Role {
@@ -1897,6 +1899,7 @@ model Supplier {
   processTransfers ProcessTransfer[] @relation("TransferVendor")
   jobWorkOrders    JobWorkOrder[]    @relation("JobWorkOrderVendor")
   grns             GRN[]             @relation("GrnSupplier")
+  grnDrafts        GrnDraft[]        @relation("GrnDraftSupplier")
   /// The store standing for this job worker's floor (normally one).
   jobWorkStores    Warehouse[]       @relation("JobWorkerStores")
   jobWorkReturns   JobWorkReturn[]   @relation("JobWorkReturnsFrom")
@@ -3326,6 +3329,35 @@ model GrnPoLot {
 
   @@unique([grnId, poId])
   @@map("grn_po_lots")
+}
+
+/// Which window a goods receipt draft was saved from (owner, 14 Dec 2026).
+enum GrnDraftKind {
+  RECEIVE
+  BOOK
+}
+
+/// A goods receipt saved part-way (docs/superpowers/specs/2026-12-12-grn-drafts-design.md):
+/// what was typed, kept as the window's own state. It changes nothing — no GRN number, stock,
+/// lots, stickers or PO figures — and nothing that reads receipts ever sees it. Booking it is the
+/// ordinary save, which removes it.
+model GrnDraft {
+  id          String       @id @default(cuid())
+  kind        GrnDraftKind
+  supplierId  String
+  supplier    Supplier     @relation("GrnDraftSupplier", fields: [supplierId], references: [id], onDelete: Cascade)
+  poIds       String[]
+  challanNo   String?
+  payload     Json
+  createdById String
+  createdBy   User         @relation("GrnDraftCreatedBy", fields: [createdById], references: [id])
+  updatedById String
+  updatedBy   User         @relation("GrnDraftUpdatedBy", fields: [updatedById], references: [id])
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([supplierId])
+  @@map("grn_drafts")
 }
 
 /// A file kept against a receipt — the challan, the supplier's invoice, a

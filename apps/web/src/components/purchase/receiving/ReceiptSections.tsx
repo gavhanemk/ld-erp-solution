@@ -61,6 +61,7 @@ export function ReceiptWindow({
   onSave,
   onClose,
   children,
+  draftAction,
 }: {
   dialogRef: RefObject<HTMLDivElement | null>
   titleId: string
@@ -73,6 +74,8 @@ export function ReceiptWindow({
   onSave: () => void
   onClose: () => void
   children: ReactNode
+  /** "Save draft" (14 Dec 2026), drawn before the main button in the header and the footer. */
+  draftAction?: ReactNode
 }) {
   useEffect(() => {
     const previous = document.body.style.overflow
@@ -102,6 +105,7 @@ export function ReceiptWindow({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            {draftAction && <div className="hidden md:block">{draftAction}</div>}
             <div className="hidden md:block">
               <button className="btn-primary" onClick={onSave} disabled={saveDisabled}>
                 {icon}
@@ -124,6 +128,7 @@ export function ReceiptWindow({
           <button className="btn-secondary" onClick={onClose} disabled={saving}>
             Cancel
           </button>
+          {draftAction}
           <button className="btn-primary" onClick={onSave} disabled={saveDisabled} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S">
             {icon}
             {saveLabel}
@@ -177,11 +182,14 @@ export function EditReasonBox({ value, onChange, id }: { value: string; onChange
 // ── Purchase & Supplier Details ────────────────────────────────────────────────
 
 /**
- * GRN No, PO No, Supplier Name, then Vehicle number, Received on, At. Two
- * groups sized by `auto-fit` with a floor, so a phone drops a column instead of
- * clipping a date to "dd-m"; `sm:contents` dissolves both groups into one row
- * from the tablet width up. The PO and supplier boxes differ per window (one PO
- * picked, or several ticked), so each window hands in its own.
+ * GRN No, PO No, Supplier Name, then Vehicle number, Received on, At — or, with
+ * `supplierFirst` (Book GRN, owner 14 Dec 2026, where the supplier drives
+ * everything): Supplier Name, GRN No, PO No, then Received on, At, Vehicle
+ * number. Two groups sized by `auto-fit` with a floor, so a phone drops a
+ * column instead of clipping a date to "dd-m"; `sm:contents` dissolves both
+ * groups into one row from the tablet width up. The PO and supplier boxes
+ * differ per window (one PO picked, or several ticked), so each window hands in
+ * its own.
  */
 export function ReceiptFacts({
   grnNumber,
@@ -197,6 +205,7 @@ export function ReceiptFacts({
   grnTime,
   onGrnTime,
   idPrefix,
+  supplierFirst = false,
 }: {
   grnNumber: string
   confirmNote: boolean
@@ -211,39 +220,62 @@ export function ReceiptFacts({
   grnTime: string
   onGrnTime: (v: string) => void
   idPrefix?: string
+  /** Book GRN: the supplier box first, and the vehicle box last (owner, 14 Dec 2026). */
+  supplierFirst?: boolean
 }) {
+  const grn = (
+    <label key="grn" className="block">
+      {/* The receipt's own number, before saving too (owner, 9 Dec 2026). */}
+      <span className="form-label">GRN No</span>
+      <input className="form-input text-muted-foreground h-9 font-mono text-xs" value={grnNumber} placeholder="—" readOnly tabIndex={-1} aria-label="GRN No" />
+      {confirmNote && <span className="text-muted-foreground mt-1 block text-[11px]">Confirmed when you save</span>}
+    </label>
+  )
+  const po = (
+    <label key="po" className="block">
+      <span className="form-label">PO No</span>
+      {poField}
+    </label>
+  )
+  const supplier = (
+    <label key="supplier" className="block">
+      <span className="form-label">Supplier Name</span>
+      {supplierField}
+    </label>
+  )
+  const vehicle = (
+    <label key="vehicle" className="block">
+      <span className="form-label">Vehicle number</span>
+      {/* This supplier's vehicles from before, or a new one typed (owner, 10 Dec 2026). */}
+      <SupplierVehicleInput
+        className="form-input h-9"
+        supplierId={supplierId}
+        supplierName={supplierName}
+        value={vehicleNo}
+        onChange={onVehicleNo}
+        emptyHint={supplierFirst ? 'Pick the supplier first' : undefined}
+      />
+    </label>
+  )
+  const date = (
+    <label key="date" className="block">
+      <span className="form-label">Received on</span>
+      <input id={idPrefix ? `${idPrefix}-date` : undefined} type="date" className="form-input h-9" value={grnDate} onChange={(e) => onGrnDate(e.target.value)} />
+    </label>
+  )
+  const time = (
+    <label key="time" className="block">
+      <span className="form-label">At</span>
+      <input id={idPrefix ? `${idPrefix}-time` : undefined} type="time" className="form-input h-9" value={grnTime} onChange={(e) => onGrnTime(e.target.value)} aria-label="Time the goods were received" />
+    </label>
+  )
   return (
     <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
       <div className="grid grid-cols-[repeat(auto-fit,minmax(105px,1fr))] gap-2.5 sm:contents">
-        {/* The receipt's own number, before saving too (owner, 9 Dec 2026). */}
-        <label className="block">
-          <span className="form-label">GRN No</span>
-          <input className="form-input text-muted-foreground h-9 font-mono text-xs" value={grnNumber} placeholder="—" readOnly tabIndex={-1} aria-label="GRN No" />
-          {confirmNote && <span className="text-muted-foreground mt-1 block text-[11px]">Confirmed when you save</span>}
-        </label>
-        <label className="block">
-          <span className="form-label">PO No</span>
-          {poField}
-        </label>
-        <label className="block">
-          <span className="form-label">Supplier Name</span>
-          {supplierField}
-        </label>
+        {supplierFirst ? [supplier, grn, po] : [grn, po, supplier]}
       </div>
       <div className="mt-2.5 grid grid-cols-[repeat(auto-fit,minmax(105px,1fr))] gap-2.5 sm:mt-0 sm:contents">
-        <label className="block">
-          <span className="form-label">Vehicle number</span>
-          {/* This supplier's vehicles from before, or a new one typed (owner, 10 Dec 2026). */}
-          <SupplierVehicleInput className="form-input h-9" supplierId={supplierId} supplierName={supplierName} value={vehicleNo} onChange={onVehicleNo} />
-        </label>
-        <label className="block">
-          <span className="form-label">Received on</span>
-          <input id={idPrefix ? `${idPrefix}-date` : undefined} type="date" className="form-input h-9" value={grnDate} onChange={(e) => onGrnDate(e.target.value)} />
-        </label>
-        <label className="block">
-          <span className="form-label">At</span>
-          <input id={idPrefix ? `${idPrefix}-time` : undefined} type="time" className="form-input h-9" value={grnTime} onChange={(e) => onGrnTime(e.target.value)} aria-label="Time the goods were received" />
-        </label>
+        {supplierFirst ? [date, time, vehicle] : [vehicle, date, time]}
       </div>
     </div>
   )
@@ -255,7 +287,7 @@ export function ReceiptFacts({
  * address changed tomorrow does not rewrite a receipt saved today), else the
  * default on file.
  */
-export function useSupplierAddresses(supplierId: string | null | undefined, snapshot: string | null | undefined) {
+export function useSupplierAddresses(supplierId: string | null | undefined, snapshot: string | null | undefined, preferId?: string | null) {
   const [addresses, setAddresses] = useState<SupplierAddressRow[]>([])
   const [addressId, setAddressId] = useState('')
   useEffect(() => {
@@ -272,7 +304,8 @@ export function useSupplierAddresses(supplierId: string | null | undefined, snap
         setAddresses(res.data)
         const shot = snapshot?.trim()
         const same = shot ? res.data.find((a) => addressLine(a) === shot) : undefined
-        setAddressId(same?.id ?? (res.data.find((a) => a.isDefault) ?? res.data[0])?.id ?? '')
+        const preferred = preferId ? res.data.find((a) => a.id === preferId) : undefined
+        setAddressId(preferred?.id ?? same?.id ?? (res.data.find((a) => a.isDefault) ?? res.data[0])?.id ?? '')
       })
       .catch(() => {
         if (!cancelled) setAddresses([])
@@ -280,7 +313,7 @@ export function useSupplierAddresses(supplierId: string | null | undefined, snap
     return () => {
       cancelled = true
     }
-  }, [supplierId, snapshot])
+  }, [supplierId, snapshot, preferId])
   return { addresses, addressId, setAddressId }
 }
 
@@ -869,6 +902,7 @@ export function NoteAndAttachments({
   onError,
   onCountChange,
   notesId,
+  fileNote,
 }: {
   notes: string
   onNotes: (v: string) => void
@@ -879,6 +913,8 @@ export function NoteAndAttachments({
   onError: (message: string) => void
   onCountChange: (n: number) => void
   notesId?: string
+  /** Said under Attachments, e.g. that a draft keeps no files (14 Dec 2026). */
+  fileNote?: string
 }) {
   return (
     <div className="border-border mt-2 grid gap-3 border-t pt-2 sm:grid-cols-2">
@@ -897,6 +933,7 @@ export function NoteAndAttachments({
             </span>
           </span>
         </div>
+        {fileNote && <p className="warn-text mb-1.5 text-xs font-medium">{fileNote}</p>}
         <AttachmentsBox ref={attachmentsRef} basePath="/purchase/grn" linkBasePath="/purchase/grn-attachments" recordId={recordId} onError={onError} onCountChange={onCountChange} />
       </div>
     </div>
