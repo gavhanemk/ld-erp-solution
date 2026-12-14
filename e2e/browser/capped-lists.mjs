@@ -209,6 +209,34 @@ try {
     await page.unroute('**/masters/warehouses?*')
     await page.keyboard.press('Escape')
   } else check('B5: setup (ZZTEST JW Unit A has a store)', false)
+
+  // ── High (capped-lists audit): Goods Receipt starts each line in the PO's delivery store, even past the first page of stores ──
+  console.log('\nGoods Receipt — the PO delivery store past the first page of stores')
+  const po = (
+    await q(`SELECT o.id, o."poNumber", w.id AS "storeId", w.name AS store FROM purchase_orders o JOIN warehouses w ON w.id = o."deliveryWarehouseId"
+             WHERE o.status::text IN ('SENT','PARTIALLY_RECEIVED') AND w."isActive" ORDER BY o."createdAt" DESC LIMIT 1`)
+  )[0]
+  if (po) {
+    const allStores = (await call('GET', '/masters/warehouses?limit=200')).body?.data ?? []
+    const theStore = allStores.find((w) => w.id === po.storeId)
+    await page.route('**/masters/warehouses?*', async (route) => {
+      const url = new URL(route.request().url())
+      const res = await route.fetch()
+      const body = await res.json()
+      if (url.searchParams.get('page') === '2') return route.fulfill({ response: res, json: { ...body, data: theStore ? [theStore] : [], pagination: { ...(body.pagination ?? {}), page: 2, pages: 2 } } })
+      const rows = (body.data ?? []).filter((w) => w.id !== po.storeId)
+      return route.fulfill({ response: res, json: { ...body, data: rows, pagination: { ...(body.pagination ?? {}), total: rows.length + 1, pages: 2 } } })
+    })
+    await page.goto(`${WEB}/purchase/grn?receive=${po.id}`, { waitUntil: 'domcontentloaded' })
+    const lineBoxes = page.locator('[role=combobox][aria-label^="Location for "]')
+    await lineBoxes.first().waitFor({ timeout: 180000 })
+    for (let t = 0; t < 40 && !(await lineBoxes.evaluateAll((els) => els.every((e) => (e.textContent || '').trim().length > 0))); t++) await page.waitForTimeout(500)
+    await page.waitForTimeout(1500)
+    const shown = await lineBoxes.evaluateAll((els) => els.map((e) => (e.textContent || '').trim()))
+    check(`Goods Receipt: ${po.poNumber}'s lines start in ${po.store}, its delivery store (off the first page of stores)`, shown.length > 0 && shown.every((t) => t === po.store), shown)
+    await page.unroute('**/masters/warehouses?*')
+    await page.keyboard.press('Escape')
+  } else check('Goods Receipt: the demo has an open PO with a delivery store', false)
 } finally {
   for (const t of tidy.reverse()) await t().catch(() => undefined)
   await browser.close()
