@@ -26,10 +26,12 @@ import {
   Layers,
 } from 'lucide-react'
 import { RollDetailsDialog } from '@/components/purchase/RollDetailsDialog'
-import { api, ApiError, currentUser, type Paginated } from '@/lib/api'
+import { api, ApiError, apiErrorMessage, currentUser, type Paginated } from '@/lib/api'
 import { canCloseShort } from '@/lib/access'
 import { ReceiveGoodsDialog } from '@/components/purchase/ReceiveGoodsDialog'
 import { BookGrnDialog } from '@/components/purchase/BookGrnDialog'
+import { GrnDraftsList } from '@/components/purchase/receiving/GrnDraftsList'
+import type { GrnDraftRow } from '@/components/purchase/receiving/grnDrafts'
 import { GrnQcDialog, QC_RESULT } from '@/components/purchase/GrnQcDialog'
 import { QcNowPrompt } from '@/components/purchase/QcNowPrompt'
 import { Pagination } from '@/components/tables/Pagination'
@@ -465,8 +467,9 @@ export default function GoodsReceiptPage() {
 
   /** The receipt being corrected, or null when the form above is closed. */
   const [editGrnId, setEditGrnId] = useState<string | null>(null)
-  // Book GRN (owner, 11 Dec 2026): one challan covering several POs — new ({}) or a correction ({ grnId }).
-  const [booking, setBooking] = useState<{ grnId?: string } | null>(null)
+  // Book GRN (owner, 11 Dec 2026): one challan covering several POs — new ({}), a correction ({ grnId })
+  // or a saved draft ({ draftId }, 14 Dec 2026).
+  const [booking, setBooking] = useState<{ grnId?: string; draftId?: string } | null>(null)
   // Roll details (10 Dec 2026): a receipt's rolls' design, shade lot and note, any time.
   const [rollsGrnId, setRollsGrnId] = useState<string | null>(null)
   const [qcGrnId, setQcGrnId] = useState<string | null>(null)
@@ -494,7 +497,10 @@ export default function GoodsReceiptPage() {
    * Opens on what is waiting, because that is the question somebody standing
    * at the gate with a delivery has. The receipts are the record afterwards.
    */
-  const [tab, setTab] = useState<'waiting' | 'receipts'>('waiting')
+  const [tab, setTab] = useState<'waiting' | 'receipts' | 'drafts'>('waiting')
+  /** Receipts saved part-way with "Save draft" (owner, 14 Dec 2026), the latest saved first. */
+  const [drafts, setDrafts] = useState<GrnDraftRow[]>([])
+  const [draftsError, setDraftsError] = useState(false)
 
   /**
    * Which of the Goods receipts table's optional columns this browser
@@ -932,6 +938,33 @@ export default function GoodsReceiptPage() {
   useEffect(() => {
     void loadWaiting()
   }, [loadWaiting])
+
+  const loadDrafts = useCallback(async () => {
+    setDraftsError(false)
+    try {
+      setDrafts((await api.get<{ data: GrnDraftRow[] }>('/purchase/grn-drafts', { fresh: true })).data)
+    } catch {
+      setDrafts([])
+      setDraftsError(true)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadDrafts()
+  }, [loadDrafts])
+
+  /** Delete, once the row has asked: the draft goes, nothing else changes. */
+  const deleteDraft = async (d: GrnDraftRow) => {
+    setError(null)
+    setMessage(null)
+    try {
+      await api.delete(`/purchase/grn-drafts/${d.id}`)
+      setMessage('Draft deleted.')
+    } catch (err) {
+      setError(apiErrorMessage(err, 'Could not delete the draft. Try again.'))
+    }
+    void loadDrafts()
+  }
 
   // Narrowing a filter while on page 3 would show an empty page 3 of a shorter
   // list, which reads as "nothing found" rather than "you moved".
@@ -1463,6 +1496,7 @@ export default function GoodsReceiptPage() {
             onClick={() => {
               void load()
               void loadWaiting()
+              void loadDrafts()
             }}
             disabled={loading}
           >
@@ -1475,9 +1509,9 @@ export default function GoodsReceiptPage() {
               onToggle={toggleReceiptColumn}
               onReset={resetReceiptColumns}
             />
-          ) : (
+          ) : tab === 'waiting' ? (
             <ColumnsButton columns={WAIT_TOGGLEABLE} visible={waitCols} onToggle={toggleWaitColumn} onReset={resetWaitColumns} />
-          )}
+          ) : null}
           <ExportButton onExport={exportList} onReport={exportReport} disabled={loading} />
           {/* One supplier challan covering several POs, as one GRN (owner, 11 Dec 2026). */}
           <button className="btn-secondary" onClick={() => setBooking({})} aria-label="Book GRN" title="One challan covering several POs of one supplier, booked as one GRN">
@@ -1532,26 +1566,31 @@ export default function GoodsReceiptPage() {
           {/* A pair of pills, not underlined tabs. They now sit in a row of
             controls, and a rule under one of them reads as a stray line rather
             than as the thing that is selected. */}
+          {/* Three on a phone fit only by their short names, sharing the row (14 Dec 2026);
+            each keeps its full name for a screen reader. */}
           <div className="bg-secondary/60 flex shrink-0 gap-1 rounded-lg p-0.5" role="tablist">
             {(
               [
-                ['waiting', 'Waiting for goods', waiting.length],
-                ['receipts', 'Goods receipts', total],
+                ['waiting', 'Waiting for goods', 'Waiting', waiting.length],
+                ['receipts', 'Goods receipts', 'Receipts', total],
+                ['drafts', 'Drafts', 'Drafts', drafts.length],
               ] as const
-            ).map(([key, label, count]) => (
+            ).map(([key, label, short, count]) => (
               <button
                 key={key}
                 type="button"
                 role="tab"
                 aria-selected={tab === key}
+                aria-label={`${label}, ${count}`}
                 onClick={() => setTab(key)}
-                className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`flex-1 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors sm:flex-none ${
                   tab === key
                     ? 'bg-primary/15 text-primary'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                {label}
+                <span className="sm:hidden">{short}</span>
+                <span className="hidden sm:inline">{label}</span>
                 <span
                   className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
                     tab === key ? 'bg-primary/20' : 'bg-secondary'
@@ -1563,6 +1602,12 @@ export default function GoodsReceiptPage() {
             ))}
           </div>
 
+          {tab === 'drafts' ? (
+            <span className="text-muted-foreground text-xs">
+              Saved part-way with &ldquo;Save draft&rdquo; — nothing is received until a draft is booked.
+            </span>
+          ) : (
+          <>
           <span className="bg-border hidden h-6 w-px shrink-0 lg:block" />
 
           {/* Search on its own line at a phone width, the two dates on the
@@ -1706,9 +1751,22 @@ export default function GoodsReceiptPage() {
                 : `${total} ${total === 1 ? 'receipt' : 'receipts'}`}
             </span>
           </div>
+          </>
+          )}
         </div>
 
-        {tab === 'waiting' ? (
+        {tab === 'drafts' && draftsError ? (
+          <p className="text-muted-foreground px-4 py-8 text-sm">Could not load the drafts. Press refresh above to try again.</p>
+        ) : tab === 'drafts' ? (
+          <GrnDraftsList
+            drafts={drafts}
+            onOpen={(d) => {
+              setMessage(null)
+              if (d.kind === 'BOOK') setBooking({ draftId: d.id })
+            }}
+            onDelete={deleteDraft}
+          />
+        ) : tab === 'waiting' ? (
           <>
             {waitingError ? (
               <p className="text-muted-foreground px-4 py-8 text-sm">
@@ -2804,7 +2862,13 @@ export default function GoodsReceiptPage() {
       {booking !== null && (
         <BookGrnDialog
           grnId={booking.grnId}
+          draftId={booking.draftId}
           onClose={() => setBooking(null)}
+          onDraftSaved={(msg) => {
+            setBooking(null)
+            setMessage(msg)
+            void loadDrafts()
+          }}
           onSaved={(msg, stickers, receipt) => {
             const corrected = Boolean(booking.grnId)
             setBooking(null)
@@ -2817,6 +2881,8 @@ export default function GoodsReceiptPage() {
             }
             void load()
             void loadWaiting()
+            // A draft booked is gone from the list.
+            void loadDrafts()
           }}
         />
       )}
