@@ -6166,6 +6166,7 @@ export async function bookBill(
    * is refused, naming it, when nothing is.
    */
   await lockBillSources(tx, {
+    supplierId: data.supplierId,
     grnLineIds: data.lines.map((l) => l.grnLineId).filter((id): id is string => !!id),
     poLineIds: data.lines.map((l) => l.poLineId).filter((id): id is string => !!id),
   })
@@ -6683,6 +6684,7 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
     }
 
     await lockBillSources(tx, {
+      supplierId,
       grnLineIds: stockLines.map((l) => l.grnLineId).filter((id): id is string => !!id),
       poLineIds: stockLines.map((l) => l.poLineId).filter((id): id is string => !!id),
     })
