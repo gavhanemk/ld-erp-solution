@@ -34,13 +34,17 @@ export interface GrnDraftRow {
   kind: GrnDraftKind
   supplier: { id: string; name: string }
   poIds: string[]
-  orders: Array<{ id: string; poNumber: string }>
+  /** Each PO with its status now: a draft opens only the ones still waiting for goods. */
+  orders: Array<{ id: string; poNumber: string; status: string }>
   challanNo: string | null
   createdBy: { name: string } | null
   updatedBy: { name: string } | null
   createdAt: string
   updatedAt: string
 }
+
+/** A PO a draft can still be booked against: sent, or part received. */
+export const stillWaiting = (status: string | undefined) => status === 'SENT' || status === 'PARTIALLY_RECEIVED'
 
 /** Saves a new draft, or the same one again when `id` is given. */
 export async function saveGrnDraft(input: {
@@ -64,15 +68,16 @@ export async function loadGrnDraft(id: string): Promise<GrnDraftRow & { payload:
 }
 
 /**
- * The saved rows of the lines still on the PO(s), each with a fresh key so a
- * row added later can never share one. Rows of lines no longer on the order
- * are left out quietly.
+ * The saved rows of the lines still on the PO(s), each with a fresh key — its
+ * rolls too — so a row or roll added later can never share one (roll keys
+ * restart at r1 on every page load). Rows of lines no longer on the order are
+ * left out quietly.
  */
 export function restoreEntries(saved: Record<string, Alloc[]> | undefined, lineIds: Set<string>, makeKey: () => string): Record<string, Alloc[]> {
   const out: Record<string, Alloc[]> = {}
   for (const [lineId, rows] of Object.entries(saved ?? {})) {
     if (!lineIds.has(lineId) || !Array.isArray(rows) || !rows.length) continue
-    out[lineId] = rows.map((a) => ({ ...a, key: makeKey() }))
+    out[lineId] = rows.map((a) => ({ ...a, key: makeKey(), ...(a.rows ? { rows: a.rows.map((r) => ({ ...r, key: makeKey() })) } : {}) }))
   }
   return out
 }
@@ -82,3 +87,6 @@ export const DRAFT_SAVED_MESSAGE = 'Draft saved — find it under Goods Receipt 
 
 /** Said under Attachments in a window opened from a draft. */
 export const DRAFT_FILE_NOTE = 'Files are not kept on a draft — attach them now.'
+
+/** Said under Attachments once a file is chosen in a new receipt (the spec: "the window says so"). */
+export const DRAFT_FILES_NOT_KEPT = 'Save draft does not keep files — attach them again when you book.'

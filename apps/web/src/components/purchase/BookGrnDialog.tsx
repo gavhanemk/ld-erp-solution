@@ -66,7 +66,16 @@ import {
   type OverLine,
   type ShortLine,
 } from '@/components/purchase/receiving/ReceiptSections'
-import { DRAFT_FILE_NOTE, DRAFT_SAVED_MESSAGE, loadGrnDraft, restoreEntries, saveGrnDraft, type GrnDraftPayload } from '@/components/purchase/receiving/grnDrafts'
+import {
+  DRAFT_FILE_NOTE,
+  DRAFT_FILES_NOT_KEPT,
+  DRAFT_SAVED_MESSAGE,
+  loadGrnDraft,
+  restoreEntries,
+  saveGrnDraft,
+  stillWaiting,
+  type GrnDraftPayload,
+} from '@/components/purchase/receiving/grnDrafts'
 
 /** A PO in the picker, with each line's item and how much of it is still due. */
 type PickerLine = {
@@ -81,6 +90,11 @@ type PickerOrder = OrderOption & { poDate?: string; lines?: PickerLine[] }
  * nothing; the items are what the challan in their hand lists).
  */
 const dueLinesOf = (o: PickerOrder) => (o.lines ?? []).filter((l) => !l.shortClosed && Number(l.pendingQty) > 0)
+/** A PO loaded in full, as the picker lists it: for a draft's PO older than the picker's newest 200. */
+const pickerOf = (d: OrderDetail): PickerOrder => ({
+  ...d,
+  lines: d.lines.map((l) => ({ pendingQty: num(l.qty) - num(l.receivedQty), shortClosed: Boolean(l.shortClosed), item: { ...l.item, uom: l.uom } })),
+})
 /** Items shown in a PO's row before "+ N more". */
 const DUE_SHOWN = 3
 
@@ -269,10 +283,10 @@ export function BookGrnDialog({
           const d = await loadGrnDraft(draftId)
           if (gone) return
           const p: Partial<GrnDraftPayload> = d.payload ?? {}
-          const openIds = new Set(open.map((o) => o.id))
-          const keep = d.poIds.filter((id) => openIds.has(id))
+          // Still waiting by the PO's own status: the picker lists hold only the newest 200 of each.
+          const keep = d.poIds.filter((id) => stillWaiting(d.orders.find((o) => o.id === id)?.status))
           // Received in full, closed, or deleted since: named, so nobody wonders where it went.
-          const dropped = d.poIds.filter((id) => !openIds.has(id)).map((id) => d.orders.find((o) => o.id === id)?.poNumber ?? 'A PO deleted since')
+          const dropped = d.poIds.filter((id) => !keep.includes(id)).map((id) => d.orders.find((o) => o.id === id)?.poNumber ?? 'A PO deleted since')
           setSupplierId(d.supplier.id)
           setVehicleNo(p.vehicleNo ?? '')
           setGrnDate(p.grnDate ?? '')
@@ -288,6 +302,10 @@ export function BookGrnDialog({
           setCloseRestReason(p.closeRestReason ?? '')
           const loaded = await Promise.all(keep.map((id) => loadOrder(id, live)))
           if (gone) return
+          // A PO too old for the picker joins its list, so it can be seen and unticked.
+          const openIds = new Set(open.map((o) => o.id))
+          const missing = loaded.filter((o) => !openIds.has(o.id))
+          if (missing.length) setWaiting((prev) => [...prev, ...missing.map(pickerOf)])
           const lineIds = new Set(loaded.flatMap((o) => o.lines.map((l) => l.id)))
           setEntries((prev) => ({ ...prev, ...restoreEntries(p.entries, lineIds, makeKey) }))
           setTicked(keep)
@@ -349,6 +367,8 @@ export function BookGrnDialog({
           setShippingWarehouseId(shipMatch?.id ?? orders[0]?.deliveryWarehouse?.id ?? defaultStoreId(live))
         }
       } catch (err) {
+        // A draft gone before it opened: what is typed here saves as a new receipt.
+        if (draftId) setSavedDraftId(undefined)
         if (!gone) setError(apiErrorMessage(err, 'Could not load the purchase orders. Close and try again.'))
       } finally {
         if (!gone) setLoading(false)
@@ -710,6 +730,8 @@ export function BookGrnDialog({
       onSaved(`${res.message ?? `${res.data.grnNumber} saved.`}${note}`, { type: 'GRN', id: res.data.id }, { id: res.data.id, grnNumber: res.data.grnNumber })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : apiErrorMessage(err, 'Could not be sure the receipt was saved — check Goods Receipt before saving again.'))
+      // The draft was booked or deleted meanwhile: the next press saves a new receipt (the challan rule still refuses a second one).
+      if (err instanceof ApiError && err.code === 'DRAFT_GONE') setSavedDraftId(undefined)
       jumpTo('bookgrn-error')
       // A PO that changed meanwhile: its figures are read again.
       for (const id of ticked) loadOrder(id, stores).catch(() => {})
@@ -1092,7 +1114,7 @@ export function BookGrnDialog({
                   recordId={grnId}
                   onError={setError}
                   onCountChange={setAttachmentCount}
-                  fileNote={draftId ? DRAFT_FILE_NOTE : undefined}
+                  fileNote={draftId ? DRAFT_FILE_NOTE : !editing && attachmentCount > 0 ? DRAFT_FILES_NOT_KEPT : undefined}
                 />
               </Section>
             )}

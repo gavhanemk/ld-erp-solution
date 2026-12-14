@@ -47,16 +47,19 @@ const ROW_SELECT = {
 
 type DraftRow = Prisma.GrnDraftGetPayload<{ select: typeof ROW_SELECT }>
 
-/** The rows the screen lists: each PO named by its number (a draft keeps only the ids), in number order. */
+/**
+ * The rows the screen lists: each PO named by its number (a draft keeps only the ids), in number order,
+ * with its status — the windows decide "still waiting" from it, not from their capped picker lists.
+ */
 async function rowsOf<T extends DraftRow>(drafts: T[]) {
   const ids = [...new Set(drafts.flatMap((d) => d.poIds))]
-  const pos = ids.length ? await prisma.purchaseOrder.findMany({ where: { id: { in: ids } }, select: { id: true, poNumber: true } }) : []
-  const number = new Map(pos.map((p) => [p.id, p.poNumber]))
+  const pos = ids.length ? await prisma.purchaseOrder.findMany({ where: { id: { in: ids } }, select: { id: true, poNumber: true, status: true } }) : []
+  const byId = new Map(pos.map((p) => [p.id, p]))
   return drafts.map((d) => ({
     ...d,
     orders: d.poIds
-      .filter((id) => number.has(id))
-      .map((id) => ({ id, poNumber: number.get(id)! }))
+      .filter((id) => byId.has(id))
+      .map((id) => ({ id, poNumber: byId.get(id)!.poNumber, status: byId.get(id)!.status as string }))
       .sort((a, b) => a.poNumber.localeCompare(b.poNumber, 'en', { numeric: true })),
   }))
 }

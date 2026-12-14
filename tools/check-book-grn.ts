@@ -774,6 +774,12 @@ async function draftsSection() {
   // The database keeps JSON with its keys sorted: compared by content, not key order.
   const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)).map(([k, x]) => [k, sorted(x)])) : v)
   check('opening it gives the payload back as saved', opened.status === 200 && JSON.stringify(sorted(opened.body?.data?.payload)) === JSON.stringify(sorted(draftBody([]).payload)), opened.body?.data?.payload)
+  // The windows decide "still waiting" from this, not from their capped picker lists (final review, 14 Dec 2026).
+  check(
+    'opening it names each PO with its status',
+    (opened.body?.data?.orders ?? []).length === 2 && (opened.body?.data?.orders ?? []).every((o: any) => o.status === 'SENT'),
+    opened.body?.data?.orders,
+  )
 
   const after = {
     a: lineOf(await orderNow(A.id), A.lineIds[0]),

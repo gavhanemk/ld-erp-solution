@@ -66,7 +66,16 @@ import {
   useStoreOptions,
   useSupplierAddresses,
 } from '@/components/purchase/receiving/ReceiptSections'
-import { DRAFT_FILE_NOTE, DRAFT_SAVED_MESSAGE, loadGrnDraft, restoreEntries, saveGrnDraft, type GrnDraftPayload } from '@/components/purchase/receiving/grnDrafts'
+import {
+  DRAFT_FILE_NOTE,
+  DRAFT_FILES_NOT_KEPT,
+  DRAFT_SAVED_MESSAGE,
+  loadGrnDraft,
+  restoreEntries,
+  saveGrnDraft,
+  stillWaiting,
+  type GrnDraftPayload,
+} from '@/components/purchase/receiving/grnDrafts'
 
 export function ReceiveGoodsDialog({
   onClose,
@@ -288,6 +297,7 @@ export function ReceiveGoodsDialog({
          * The stores are still wanted either way. Asking for one list instead
          * of three is most of the wait gone.
          */
+        let draftFailed: string | null = null
         const [w, sent, partly, draft] = await Promise.all([
           // Every page of stores: the PO's delivery store (and a saved receipt's) must not go
           // missing past the first page, or the line quietly starts in another store (capped-lists audit, High).
@@ -298,7 +308,12 @@ export function ReceiveGoodsDialog({
           editing
             ? null
             : fetchEveryPage<OrderOption>((page) => `/purchase/orders?status=PARTIALLY_RECEIVED&limit=100&view=picker&page=${page}`).then((r) => ({ data: r.rows })),
-          !editing && draftId ? loadGrnDraft(draftId) : null,
+          !editing && draftId
+            ? loadGrnDraft(draftId).catch((err) => {
+                draftFailed = apiErrorMessage(err, 'Could not open the draft.')
+                return null
+              })
+            : null,
         ])
         if (cancelled) return
         const open = [...(sent?.data ?? []), ...(partly?.data ?? [])]
@@ -319,16 +334,21 @@ export function ReceiveGoodsDialog({
           setPackagesTyped(Boolean(p.packagesTyped))
           setPreferAddressId(p.supplierAddressId || null)
           const po = draft.poIds[0]
-          if (po && open.some((o) => o.id === po)) {
+          // Still waiting by the PO's own status: the picker lists hold only the newest 100 of each.
+          if (po && stillWaiting(draft.orders.find((o) => o.id === po)?.status)) {
             draftToRestore.current = p
             setPoId(po)
           } else {
             const number = draft.orders[0]?.poNumber ?? 'Its PO'
             setError(`${number} is no longer waiting for goods — this draft cannot be booked. Delete it from Drafts.`)
           }
+        } else if (draftFailed) {
+          // Booked or deleted before it opened: nothing here is tied to it any more.
+          setSavedDraftId(undefined)
+          setError(draftFailed)
         }
-      } catch (err) {
-        if (!cancelled) setError(draftId ? apiErrorMessage(err, 'Could not open the draft.') : 'Could not load the open purchase orders.')
+      } catch {
+        if (!cancelled) setError('Could not load the open purchase orders.')
       } finally {
         if (!cancelled) setLoadingLists(false)
       }
@@ -960,6 +980,9 @@ export function ReceiveGoodsDialog({
       )
     } catch (err) {
       setError(apiErrorMessage(err))
+      // The draft was booked or deleted meanwhile: the next press saves a new receipt (the challan rule still refuses a second one).
+      if (err instanceof ApiError && err.code === 'DRAFT_GONE') setSavedDraftId(undefined)
+      showError()
     } finally {
       setSaving(false)
     }
@@ -1438,7 +1461,7 @@ export function ReceiveGoodsDialog({
                 recordId={grnId}
                 onError={setError}
                 onCountChange={setAttachmentCount}
-                fileNote={draftId ? DRAFT_FILE_NOTE : undefined}
+                fileNote={draftId ? DRAFT_FILE_NOTE : !editing && attachmentCount > 0 ? DRAFT_FILES_NOT_KEPT : undefined}
               />
             </Section>
           )}
