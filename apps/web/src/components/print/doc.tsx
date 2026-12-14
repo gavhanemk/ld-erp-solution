@@ -1097,10 +1097,10 @@ export function DocumentSheet({
 
         {footerNote && <div style={{ fontSize: '8.5px', textAlign: 'center', marginTop: '8px' }}>{footerNote}</div>}
 
-        {/* On screen only; on paper the browser prints this in every page's margin. */}
+        {/* On screen only; on paper the browser prints this in every page's margin. No
+          "A4 · page numbers print on each page" note beside it (owner, 14 Dec 2026). */}
         <div className="doc-screen-foot">
           <span>{footerLeft}</span>
-          <span>A4 · page numbers print on each page</span>
         </div>
       </div>
     </>
