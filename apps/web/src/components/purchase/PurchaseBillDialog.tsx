@@ -218,7 +218,7 @@ export interface PurchaseBill {
         category?: { itemGroup?: string; parent?: { itemGroup?: string } | null } | null
       } & ShadeFields
       /** The order line it bills; a service order's line is an expense. */
-      poLine?: { id: string; po?: { isService?: boolean } | null } | null
+      poLine?: { id: string; po?: { isService?: boolean; poNumber?: string } | null } | null
       hsnCode?: string | null
       taxableValue?: string | number
       cgst?: string | number

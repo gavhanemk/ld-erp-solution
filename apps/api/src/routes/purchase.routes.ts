@@ -5144,7 +5144,7 @@ const billInclude = {
     include: {
       // `isService` and the item's category group tell the bill window whether
       // a bill is an expense — the same rule the lists use (lib/billKind).
-      poLine: { select: { id: true, poId: true, qty: true, po: { select: { isService: true } } } },
+      poLine: { select: { id: true, poId: true, qty: true, po: { select: { isService: true, poNumber: true } } } },
       // The pack the line was billed in (qty is in pieces).
       uom: { select: { id: true, symbol: true, decimalPlaces: true } },
       item: {

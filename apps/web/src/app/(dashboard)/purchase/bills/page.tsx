@@ -23,7 +23,7 @@ import {
 import { api, ApiError, masterResource, type Paginated } from '@/lib/api'
 import { PurchaseBillDialog, type PurchaseBill } from '@/components/purchase/PurchaseBillDialog'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
-import { BillItems, BillDetailDialog, BillFilesDialog } from '@/components/purchase/BillDetail'
+import { BillItems, BillDetailDialog, BillFilesDialog, posOnBill } from '@/components/purchase/BillDetail'
 import { Pagination } from '@/components/tables/Pagination'
 import { ExportButton } from '@/components/tables/ExportButton'
 import { describeReport, downloadReport, openRegisterPrint } from '@/lib/reportDownload'
@@ -235,7 +235,7 @@ function PurchaseBillsTable() {
     { header: 'Supplier', value: (b) => b.supplier?.name ?? '' },
     { header: 'Supplier Code', value: (b) => b.supplier?.code ?? '' },
     { header: 'GSTIN', value: (b) => b.supplier?.gstin ?? '' },
-    { header: 'Order No.', value: (b) => b.po?.poNumber ?? '' },
+    { header: 'PO No', value: (b) => posOnBill(b).join(', ') },
     { header: 'Against Receipts', value: (b) => receiptsOn(b).join(', ') },
     { header: 'Subtotal', value: (b) => asNumber(b.subtotal) },
     { header: 'Discount', value: (b) => asNumber(b.discountAmount) },
@@ -756,6 +756,10 @@ function PurchaseBillsTable() {
                           </button>
                         )}
                       </dd>
+                      <dt className="text-muted-foreground">PO No</dt>
+                      <dd className="text-foreground min-w-0 font-mono">
+                        {posOnBill(bill).length ? posOnBill(bill).join(', ') : <span className="text-muted-foreground font-sans">—</span>}
+                      </dd>
                       <dt className="text-muted-foreground">Booked</dt>
                       <dd className="text-foreground min-w-0">{formatDate(bill.billDate)}</dd>
                       <dt className="text-muted-foreground">Due</dt>
@@ -849,6 +853,8 @@ function PurchaseBillsTable() {
                       what the accounts team reconciles against — the bill's
                       own number means nothing to the store. */}
                     <th className="col-wide">Against receipt</th>
+                    {/* Every PO the bill covers — a Book GRN receipt holds several (owner, 14 Dec 2026). */}
+                    <th className="col-wide">PO No</th>
                     <th>Supplier</th>
                     <th className="col-full">Booked</th>
                     <th className="col-full">Due</th>
@@ -922,6 +928,17 @@ function PurchaseBillsTable() {
                                 </span>
                               )}
                             </div>
+                          </td>
+                          <td className="col-wide text-xs">
+                            {posOnBill(bill).length ? (
+                              posOnBill(bill).map((po) => (
+                                <span key={po} className="text-foreground block font-mono">
+                                  {po}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
                           </td>
                           <td>
                             {/* Capped, because nothing else caps it. Under
@@ -997,7 +1014,7 @@ function PurchaseBillsTable() {
                         </tr>
                         {open && lines.length > 0 && (
                           <tr>
-                            <td colSpan={12} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                            <td colSpan={13} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
                               <RowPanel
                                 icon={FileText}
                                 title="Bill Items"
