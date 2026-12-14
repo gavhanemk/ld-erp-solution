@@ -16,7 +16,7 @@ import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sal
 import { createMo, createMoSchema, releaseMo } from '../apps/api/src/routes/production.routes'
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { undoLay } from '../apps/api/src/services/sticker/lay.service'
-import { layGroupSchema, laySheetGroupData, openIssues, previewLayGroup, saveLayGroup, undoLayGroup } from '../apps/api/src/services/sticker/layGroup.service'
+import { DIFFERENT_MARKER, layGroupSchema, laySheetGroupData, openIssues, previewLayGroup, saveLayGroup, undoLayGroup } from '../apps/api/src/services/sticker/layGroup.service'
 
 let pass = 0, fail = 0
 const check = (name: string, ok: boolean, extra?: unknown) => {
@@ -158,6 +158,33 @@ async function main() {
         check('White by its own ratio: 10 of A, 5 of B from 5 plies', pw.sizes.find((z) => z.sizeId === SA.id)?.good === 10 && pw.sizes.find((z) => z.sizeId === SB.id)?.good === 5, pw.sizes)
         check('Blue by its own ratio and marker: 4 of A, 8 of B from 4 plies, 12.00 m used', pb.sizes.find((z) => z.sizeId === SA.id)?.good === 4 && pb.sizes.find((z) => z.sizeId === SB.id)?.good === 8 && close(pb.rolls[0].used, 12), { sizes: pb.sizes, used: pb.rolls[0].used })
         check('the lay’s totals: 9 plies, 27 pieces, from 2 rolls', pv.totals.plies === 9 && pv.totals.pieces === 27 && pv.totals.rolls === 2, pv.totals)
+
+        // ── The same marker, or a different one (the owner, 14 Dec 2026) ──
+        const pvWhite = pv.parts.find((p) => p.issueId === white.id)!
+        const pvBlue = pv.parts.find((p) => p.issueId === blue.id)!
+        check('different: Blue’s own ratio and marker are said to need a step lay on a longer table', pvBlue.differentMarker && pvBlue.note === DIFFERENT_MARKER && !pvWhite.differentMarker && pvWhite.note === null, [pvWhite.note, pvBlue.note])
+        check('… and Blue keeps its own figures', pb.sizes.find((z) => z.sizeId === SA.id)?.good === 4 && close(pb.rolls[0].used, 12))
+        const sameRatio = [{ sizeId: SA.id, perPly: 2 }, { sizeId: SB.id, perPly: 1 }]
+        const same = await previewLayGroup(tx, mo.id, body({}, [
+          { issueId: white.id, sizes: sameRatio, rolls: [{ packageId: w1.id, plies: 5, endBit: 17.5 }] },
+          { issueId: blue.id, sizes: sameRatio, rolls: [{ packageId: b1.id, plies: 4, endBit: 20 }] },
+        ]))
+        check('the same: Blue with White’s ratio and the lay’s marker has no note', same.parts.every((p) => !p.differentMarker && p.note === null) && same.problems.length === 0, same.parts.map((p) => p.note))
+        const sameStated = await previewLayGroup(tx, mo.id, body({}, [
+          { issueId: white.id, sizes: sameRatio, rolls: [{ packageId: w1.id, plies: 5, endBit: 17.5 }] },
+          { issueId: blue.id, markerLength: 2.5, sizes: sameRatio, rolls: [{ packageId: b1.id, plies: 4, endBit: 20 }] },
+        ]))
+        check('the same: Blue giving the lay’s own marker length again is still the same marker', sameStated.parts.every((p) => !p.differentMarker))
+        const markerOnly = await previewLayGroup(tx, mo.id, body({}, [
+          { issueId: white.id, sizes: sameRatio, rolls: [{ packageId: w1.id, plies: 5, endBit: 17.5 }] },
+          { issueId: blue.id, markerLength: 3, sizes: sameRatio, rolls: [{ packageId: b1.id, plies: 4, endBit: 18 }] },
+        ]))
+        check('different: the same ratio on another marker length is a different marker', markerOnly.parts.find((p) => p.issueId === blue.id)?.differentMarker === true)
+        const ratioOnly = await previewLayGroup(tx, mo.id, body({}, [
+          { issueId: white.id, sizes: sameRatio, rolls: [{ packageId: w1.id, plies: 5, endBit: 17.5 }] },
+          { issueId: blue.id, sizes: [{ sizeId: SA.id, perPly: 1 }, { sizeId: SB.id, perPly: 2 }], rolls: [{ packageId: b1.id, plies: 4, endBit: 20 }] },
+        ]))
+        check('different: another ratio on the same marker length is a different marker', ratioOnly.parts.find((p) => p.issueId === blue.id)?.differentMarker === true)
 
         // ── What is refused ──
         const one = await refused(async () => layGroupSchema.parse({ markerLength: 2.5, parts: [{ issueId: white.id, sizes: [{ sizeId: SA.id, perPly: 1 }], rolls: [{ packageId: w1.id, plies: 1 }] }] }))

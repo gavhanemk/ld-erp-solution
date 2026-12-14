@@ -100,6 +100,24 @@ async function groupIssues(db: Db, moId: string, d: LayGroupInput) {
 
 const colourOf = (i: { cutOrderNumber: string; moLine: { color: string } | null }) => i.moLine?.color ?? i.cutOrderNumber
 
+/** Said beside a colour laid to another marker than the first colour's (the owner, 14 Dec 2026). */
+export const DIFFERENT_MARKER = 'Different marker: only possible as a step lay on a longer table'
+
+/**
+ * Whether colour `k` is laid to a different marker from the first colour's: its marker length, or
+ * what a ply of it gives of any size, is not the first colour's. Its own figures are kept either way.
+ */
+export function differentMarker(d: LayGroupInput, k: number) {
+  if (k === 0) return false
+  const first = d.parts[0]
+  const p = d.parts[k]
+  if ((p.markerLength ?? d.markerLength) !== (first.markerLength ?? d.markerLength)) return true
+  const ratio = (x: LayGroupInput['parts'][number]) => new Map(x.sizes.map((z) => [z.sizeId ?? '', z.perPly]))
+  const a = ratio(first)
+  const b = ratio(p)
+  return [...new Set([...a.keys(), ...b.keys()])].some((id) => (a.get(id) ?? 0) !== (b.get(id) ?? 0))
+}
+
 /** One colour of the lay, as an ordinary lay's input. */
 function partInput(d: LayGroupInput, i: number) {
   const p = d.parts[i]
@@ -122,8 +140,11 @@ function partInput(d: LayGroupInput, i: number) {
 /** The lay worked out as it is filled in: each colour's figures, rolls, pieces and bundles, and what would stop it. */
 export async function previewLayGroup(tx: Prisma.TransactionClient, moId: string, d: LayGroupInput) {
   const { issues, problems } = await groupIssues(tx, moId, d)
-  const parts: Array<{ issueId: string; cutOrderNumber: string; colour: string; check: LayCheck }> = []
-  for (const [k, i] of issues.entries()) parts.push({ issueId: i.id, cutOrderNumber: i.cutOrderNumber, colour: colourOf(i), check: await previewLay(tx, moId, partInput(d, k), { issueId: i.id }) })
+  const parts: Array<{ issueId: string; cutOrderNumber: string; colour: string; differentMarker: boolean; note: string | null; check: LayCheck }> = []
+  for (const [k, i] of issues.entries()) {
+    const differs = differentMarker(d, k)
+    parts.push({ issueId: i.id, cutOrderNumber: i.cutOrderNumber, colour: colourOf(i), differentMarker: differs, note: differs ? DIFFERENT_MARKER : null, check: await previewLay(tx, moId, partInput(d, k), { issueId: i.id }) })
+  }
   const all = parts.flatMap((p) => p.check.problems.map((x) => `${p.colour}: ${x}`))
   return {
     code: issues[0]?.cutOrderNumber ?? null,

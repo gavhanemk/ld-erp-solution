@@ -130,7 +130,21 @@ export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: {
 
   const issueOf = (id: string) => issues.find((i) => i.id === id)
   const on = (id: string) => parts.some((p) => p.issueId === id)
-  const toggle = (i: Issue) => setParts((ps) => (ps.some((p) => p.issueId === i.id) ? ps.filter((p) => p.issueId !== i.id) : [...ps, newPart(i)]))
+  // A colour added starts with the first colour's ratio and marker length (the owner, 14 Dec 2026).
+  const toggle = (i: Issue) =>
+    setParts((ps) => {
+      if (ps.some((p) => p.issueId === i.id)) return ps.filter((p) => p.issueId !== i.id)
+      const first = ps[0]
+      const fresh = newPart(i)
+      return [...ps, first ? { ...fresh, marker: first.marker, perPly: Object.fromEntries(Object.keys(fresh.perPly).map((id) => [id, first.perPly[id] ?? ''])) } : fresh]
+    })
+  /** A colour laid to another marker than the first colour's: its marker length, or what a ply of it gives. */
+  const differs = (p: Part) => {
+    const first = parts[0]
+    if (!first || p.issueId === first.issueId) return false
+    if ((n(p.marker) || n(marker)) !== (n(first.marker) || n(marker))) return true
+    return [...new Set([...Object.keys(first.perPly), ...Object.keys(p.perPly)])].some((id) => n(first.perPly[id] ?? '') !== n(p.perPly[id] ?? ''))
+  }
   const setPart = (id: string, patch: Partial<Part>) => setParts((ps) => ps.map((p) => (p.issueId === id ? { ...p, ...patch } : p)))
   const setRow = (id: string, k: number, patch: Partial<Row>) => setParts((ps) => ps.map((p) => (p.issueId === id ? { ...p, rows: p.rows.map((r, j) => (j === k ? { ...r, ...patch } : r)) } : p)))
 
@@ -331,6 +345,11 @@ export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: {
         return (
           <Section key={p.issueId} icon={Layers} title={`${i.colour ?? 'Colour'} · ${i.cutOrderNumber}${pc ? ` · ${pcs(pc.check.totals.pieces)} pcs from ${pc.check.totals.plies} plies` : ''}`}>
             <div data-lay-part={i.colour ?? i.cutOrderNumber} className="space-y-3">
+              {differs(p) && (
+                <p className="warn-text flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-sm" data-lay-different>
+                  <AlertTriangle size={15} className="mt-0.5 shrink-0" /> Different marker: only possible as a step lay on a longer table
+                </p>
+              )}
               <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
                 <div className="text-muted-foreground text-xs sm:col-span-2">
                   {i.jobCard ? `${i.jobCard} · ` : ''}
