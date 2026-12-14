@@ -3,7 +3,7 @@
 import { newRequestId } from '@/lib/utils'
 import { useQtyRules } from '@/lib/qtyRules'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { PackageCheck, ClipboardList, FileText, CheckCheck } from 'lucide-react'
+import { PackageCheck, ClipboardList, FileText, CheckCheck, Loader2, Save } from 'lucide-react'
 import { api, apiErrorMessage, ApiError, can, currentUser, type Paginated, type Single } from '@/lib/api'
 import { fetchEveryPage } from '@/lib/export'
 import { canCloseShort } from '@/lib/access'
@@ -66,12 +66,15 @@ import {
   useStoreOptions,
   useSupplierAddresses,
 } from '@/components/purchase/receiving/ReceiptSections'
+import { DRAFT_FILE_NOTE, DRAFT_SAVED_MESSAGE, loadGrnDraft, restoreEntries, saveGrnDraft, type GrnDraftPayload } from '@/components/purchase/receiving/grnDrafts'
 
 export function ReceiveGoodsDialog({
   onClose,
   onSaved,
   poId: startOn,
   grnId,
+  draftId,
+  onDraftSaved,
 }: {
   onClose: () => void
   /**
@@ -100,6 +103,10 @@ export function ReceiveGoodsDialog({
    * two are never both passed.
    */
   grnId?: string
+  /** A saved draft to open filled in (Goods Receipt → Drafts → Open, 14 Dec 2026): its PO is fixed. */
+  draftId?: string
+  /** "Save draft" pressed and saved: the window closes and the page says where the draft is. */
+  onDraftSaved?: (message: string) => void
 }) {
   const editing = Boolean(grnId)
   const [orders, setOrders] = useState<OrderOption[]>([])
@@ -124,6 +131,14 @@ export function ReceiveGoodsDialog({
   const [poId, setPoId] = useState(startOn ?? '')
   const [order, setOrder] = useState<OrderDetail | null>(null)
   const [loadingOrder, setLoadingOrder] = useState(false)
+
+  /** A draft being opened: what it kept, put back once its PO has drawn its lines. */
+  const draftToRestore = useRef<Partial<GrnDraftPayload> | null>(null)
+  /** The draft this window saves to: cleared when it was deleted meanwhile, so the next save makes a new one. */
+  const [savedDraftId, setSavedDraftId] = useState(draftId)
+  const [draftSaving, setDraftSaving] = useState(false)
+  /** The supplier address a draft was saved with, chosen again when the addresses load. */
+  const [preferAddressId, setPreferAddressId] = useState<string | null>(null)
 
   const [entries, setEntries] = useState<Record<string, Alloc[]>>({})
   const [vehicleNo, setVehicleNo] = useState('')
@@ -153,7 +168,7 @@ export function ReceiveGoodsDialog({
     addresses: supplierAddresses,
     addressId: supplierAddressId,
     setAddressId: setSupplierAddressId,
-  } = useSupplierAddresses(order?.supplier?.id, order?.supplierAddress)
+  } = useSupplierAddresses(order?.supplier?.id, order?.supplierAddress, preferAddressId)
 
   /*
    * Which of the mill's own stores this delivery actually arrived at — the
@@ -273,7 +288,7 @@ export function ReceiveGoodsDialog({
          * The stores are still wanted either way. Asking for one list instead
          * of three is most of the wait gone.
          */
-        const [w, sent, partly] = await Promise.all([
+        const [w, sent, partly, draft] = await Promise.all([
           // Every page of stores: the PO's delivery store (and a saved receipt's) must not go
           // missing past the first page, or the line quietly starts in another store (capped-lists audit, High).
           fetchEveryPage<Store>((page) => `/masters/warehouses?limit=200&page=${page}`).then((r) => ({ data: r.rows })),
@@ -283,16 +298,37 @@ export function ReceiveGoodsDialog({
           editing
             ? null
             : fetchEveryPage<OrderOption>((page) => `/purchase/orders?status=PARTIALLY_RECEIVED&limit=100&view=picker&page=${page}`).then((r) => ({ data: r.rows })),
+          !editing && draftId ? loadGrnDraft(draftId) : null,
         ])
         if (cancelled) return
-        setOrders([...(sent?.data ?? []), ...(partly?.data ?? [])])
+        const open = [...(sent?.data ?? []), ...(partly?.data ?? [])]
+        setOrders(open)
         // Only the stores in use. A store switched off in Masters is not
         // somewhere goods can arrive, and listing it beside the real one is
         // how a delivery ends up booked into a godown that no longer exists.
         setWarehouses(w.data.filter((x) => x.isActive !== false))
         setRetiredStores(w.data.filter((x) => x.isActive === false))
-      } catch {
-        if (!cancelled) setError('Could not load the open purchase orders.')
+        if (draft) {
+          // The paperwork now; the rows once the PO below has drawn its lines.
+          const p: Partial<GrnDraftPayload> = draft.payload ?? {}
+          setVehicleNo(p.vehicleNo ?? '')
+          setGrnDate(p.grnDate ?? '')
+          setGrnTime(p.grnTime ?? '')
+          setNotes(p.notes ?? '')
+          setDelivery({ ...BLANK_DELIVERY, ...(p.delivery ?? {}), challanNo: p.delivery?.challanNo ?? draft.challanNo ?? '' })
+          setPackagesTyped(Boolean(p.packagesTyped))
+          setPreferAddressId(p.supplierAddressId || null)
+          const po = draft.poIds[0]
+          if (po && open.some((o) => o.id === po)) {
+            draftToRestore.current = p
+            setPoId(po)
+          } else {
+            const number = draft.orders[0]?.poNumber ?? 'Its PO'
+            setError(`${number} is no longer waiting for goods — this draft cannot be booked. Delete it from Drafts.`)
+          }
+        }
+      } catch (err) {
+        if (!cancelled) setError(draftId ? apiErrorMessage(err, 'Could not open the draft.') : 'Could not load the open purchase orders.')
       } finally {
         if (!cancelled) setLoadingLists(false)
       }
@@ -300,7 +336,7 @@ export function ReceiveGoodsDialog({
     return () => {
       cancelled = true
     }
-  }, [editing])
+  }, [editing, draftId])
 
   useEffect(() => {
     // A receipt being corrected loads through the effect below instead —
@@ -376,6 +412,17 @@ export function ReceiveGoodsDialog({
             })
           )
         )
+
+        const saved = draftToRestore.current
+        if (saved) {
+          draftToRestore.current = null
+          const lineIds = new Set(detail.lines.map((l) => l.id))
+          setEntries((prev) => ({ ...prev, ...restoreEntries(saved.entries, lineIds, makeKey) }))
+          if (saved.shippingWarehouseId && warehouses.some((x) => x.id === saved.shippingWarehouseId)) setShippingWarehouseId(saved.shippingWarehouseId)
+          setOverReasons(saved.overReasons ?? {})
+          setCloseRest(new Set(saved.closeRest ?? []))
+          setCloseRestReason(saved.closeRestReason ?? '')
+        }
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof ApiError ? err.message : 'Could not open that order.')
@@ -821,6 +868,54 @@ export function ReceiveGoodsDialog({
    * Save in the preview. It runs the checks again: nothing reaches the server
    * that the form would not have sent.
    */
+  /** The error box sits at the top; Save draft is pressed at the bottom. */
+  const showError = () =>
+    requestAnimationFrame(() => dialogRef.current?.querySelector('[role="alert"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
+
+  /** "Save draft" (owner, 14 Dec 2026): what is typed, kept to finish later. Needs only the PO. */
+  const saveDraft = async () => {
+    if (!order?.supplier?.id) {
+      setError('Pick the purchase order to save a draft.')
+      showError()
+      return
+    }
+    setDraftSaving(true)
+    setError(null)
+    try {
+      const lineIds = new Set(order.lines.map((l) => l.id))
+      await saveGrnDraft({
+        id: savedDraftId,
+        kind: 'RECEIVE',
+        supplierId: order.supplier.id,
+        poIds: [order.id],
+        challanNo: delivery.challanNo,
+        payload: {
+          v: 1,
+          entries: Object.fromEntries(Object.entries(entries).filter(([id]) => lineIds.has(id))),
+          vehicleNo,
+          grnDate,
+          grnTime,
+          notes,
+          delivery,
+          packagesTyped,
+          supplierAddressId,
+          shippingWarehouseId,
+          overReasons,
+          closeRest: [...closeRest],
+          closeRestReason,
+        },
+      })
+      onDraftSaved?.(DRAFT_SAVED_MESSAGE)
+    } catch (err) {
+      // Deleted meanwhile: the next press saves it as a new draft.
+      if (err instanceof ApiError && err.code === 'DRAFT_NOT_FOUND') setSavedDraftId(undefined)
+      setError(apiErrorMessage(err, 'Could not save the draft. Try again.'))
+      showError()
+    } finally {
+      setDraftSaving(false)
+    }
+  }
+
   const save = async () => {
     const rows = checkReceipt()
     if (!rows || !order) return
@@ -835,7 +930,7 @@ export function ReceiveGoodsDialog({
           )
         : await api.post<{ message?: string; data: { id: string; grnNumber: string } }>(
             '/purchase/grn',
-            { ...paperwork, poId: order.id, requestId }
+            { ...paperwork, poId: order.id, requestId, ...(savedDraftId ? { draftId: savedDraftId } : {}) }
           )
 
       /*
@@ -1127,10 +1222,14 @@ export function ReceiveGoodsDialog({
       title={editing ? 'Correct a receipt' : 'Receive goods'}
       subtitle={
         order
-          ? `${editing ? 'Correcting' : 'Against'} ${order.poNumber} — ${order.supplier?.name ?? 'supplier not named'}`
+          ? `${editing ? 'Correcting' : draftId ? 'Draft · Against' : 'Against'} ${order.poNumber} — ${order.supplier?.name ?? 'supplier not named'}`
           : editing
             ? 'Opening the receipt…'
-            : 'Book in a delivery against a purchase order'
+            : draftId
+              ? loadingLists || loadingOrder
+                ? 'Opening the draft…'
+                : 'A saved draft'
+              : 'Book in a delivery against a purchase order'
       }
       saveLabel={editing ? 'Save correction' : 'Receive goods'}
       editing={editing}
@@ -1138,6 +1237,19 @@ export function ReceiveGoodsDialog({
       saveDisabled={saving || !order || loadingOrder}
       onSave={() => void review()}
       onClose={onClose}
+      draftAction={
+        editing ? undefined : (
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => void saveDraft()}
+            disabled={draftSaving || saving || loadingLists || loadingOrder}
+            title="Keep what is typed here and finish it later — nothing is received until it is booked"
+          >
+            {draftSaving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save draft
+          </button>
+        )
+      }
     >
           <ReceiptError error={error} />
 
@@ -1151,10 +1263,10 @@ export function ReceiveGoodsDialog({
             /* Fixed when the form was opened against an order — Receive on that
               order's row has already answered this. Only the page's own
               "Receive goods" button, which starts from no order, offers the choice. */
-                editing || startOn ? (
+                editing || startOn || draftId ? (
                   <input
                     className="form-input text-muted-foreground h-9"
-                    value={order?.poNumber ?? orders.find((o) => o.id === startOn)?.poNumber ?? ''}
+                    value={order?.poNumber ?? orders.find((o) => o.id === (startOn ?? poId))?.poNumber ?? ''}
                     placeholder="Loading…"
                     disabled
                   />
@@ -1326,6 +1438,7 @@ export function ReceiveGoodsDialog({
                 recordId={grnId}
                 onError={setError}
                 onCountChange={setAttachmentCount}
+                fileNote={draftId ? DRAFT_FILE_NOTE : undefined}
               />
             </Section>
           )}

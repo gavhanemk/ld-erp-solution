@@ -828,7 +828,9 @@ export function BookGrnDialog({
             : orders.length
               ? `${draftId ? 'Draft · ' : ''}Against ${poNumbers} — ${supplierName}`
               : draftId
-                ? 'Opening the draft…'
+                ? loading
+                  ? 'Opening the draft…'
+                  : 'A saved draft — tick the POs this challan covers'
                 : 'One supplier challan covering several POs, booked as one goods receipt'
         }
         saveLabel={editing ? 'Save correction' : 'Book GRN'}

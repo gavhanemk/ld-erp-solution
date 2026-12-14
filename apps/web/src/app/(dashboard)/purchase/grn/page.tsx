@@ -462,6 +462,8 @@ export default function GoodsReceiptPage() {
    * is the plain "Receive goods" button with nothing chosen yet.
    */
   const [dialog, setDialog] = useState<string | null>(null)
+  /** A Receive goods draft the form above opens filled in (Drafts → Open, 14 Dec 2026). */
+  const [receiveDraftId, setReceiveDraftId] = useState<string | null>(null)
   /** A receipt just saved: its stickers, ready to print. */
   const [inward, setInward] = useState<InwardRef | null>(null)
 
@@ -1763,6 +1765,10 @@ export default function GoodsReceiptPage() {
             onOpen={(d) => {
               setMessage(null)
               if (d.kind === 'BOOK') setBooking({ draftId: d.id })
+              else {
+                setReceiveDraftId(d.id)
+                setDialog('')
+              }
             }}
             onDelete={deleteDraft}
           />
@@ -2845,9 +2851,20 @@ export default function GoodsReceiptPage() {
       {dialog !== null && (
         <ReceiveGoodsDialog
           poId={dialog || undefined}
-          onClose={() => setDialog(null)}
+          draftId={receiveDraftId ?? undefined}
+          onClose={() => {
+            setDialog(null)
+            setReceiveDraftId(null)
+          }}
+          onDraftSaved={(msg) => {
+            setDialog(null)
+            setReceiveDraftId(null)
+            setMessage(msg)
+            void loadDrafts()
+          }}
           onSaved={(msg, stickers, receipt) => {
             setDialog(null)
+            setReceiveDraftId(null)
             setMessage(msg)
             setBillNow(stickers?.type === 'GRN' ? { grnId: stickers.id, message: msg } : null)
             setQcPrompt(receipt ?? null)
@@ -2856,6 +2873,8 @@ export default function GoodsReceiptPage() {
             // The order this came from may now be fully received, or may have
             // dropped to part received. Either way the list above is stale.
             void loadWaiting()
+            // A draft booked is gone from the list.
+            void loadDrafts()
           }}
         />
       )}
