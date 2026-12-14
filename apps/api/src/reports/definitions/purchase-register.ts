@@ -1,6 +1,8 @@
 import type { Prisma } from '@prisma/client'
 import type { Panel, ReportAnalysis, ReportDefinition, Tone } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
+import { EXPENSE_BILL, GOODS_BILL } from '../../lib/billKind'
+import { oneOrMany } from './note-shared'
 import {
   byMonth,
   dateRangeFilters,
@@ -68,6 +70,24 @@ export const purchaseRegister: ReportDefinition = {
       emptyLabel: 'All statuses',
       type: 'select',
       options: Object.entries(STATUS_WORDS).map(([value, label]) => ({ value, label })),
+    },
+    {
+      key: 'kind',
+      label: 'Bills',
+      type: 'select',
+      // As the two screens split them (lib/billKind): what was bought, not whether a receipt was picked.
+      options: [
+        { value: 'GOODS', label: 'Goods bills (Purchase Bills)' },
+        { value: 'EXPENSE', label: 'Expense bills (Expenses)' },
+      ],
+    },
+    {
+      key: 'warehouseId',
+      label: 'Location',
+      type: 'select',
+      // As the Expenses screen's Location: a godown, or head office for a bill booked to none.
+      options: [{ value: 'none', label: 'Head office' }],
+      optionsFrom: 'warehouses',
     },
     {
       key: 'overdue',
@@ -224,8 +244,13 @@ export const purchaseRegister: ReportDefinition = {
   async run({ tx, params, rowCap }) {
     // A parent picked brings every one of its variants.
     const itemIds = await itemAndVariants(tx, params.itemId)
+    // Goods bills or expense bills; an unknown value refused in words (audit 14 Dec 2026: the Bills screen's
+    // Report had no way to ask for goods bills only, so it listed expense bills the screen does not show).
+    const kind = oneOrMany<'GOODS' | 'EXPENSE'>(params.kind, ['GOODS', 'EXPENSE'], 'kind of bill')
+    const kindWhere = kind?.length === 1 ? [kind[0] === 'EXPENSE' ? EXPENSE_BILL : GOODS_BILL] : []
     const where: Prisma.PurchaseInvoiceWhereInput = {
       ...(params.supplierId ? { supplierId: params.supplierId } : {}),
+      ...(params.warehouseId ? { warehouseId: params.warehouseId === 'none' ? null : params.warehouseId } : {}),
       ...(params.status
         ? { status: params.status as Prisma.EnumInvoiceStatusFilter['equals'] }
         : {}),
@@ -243,11 +268,13 @@ export const purchaseRegister: ReportDefinition = {
       // object silently replaces the first. Under AND, asking for PAID and
       // overdue at once correctly returns nothing instead of quietly
       // returning one of the two filters the reader did not ask for.
-      ...(params.overdue === 'true'
+      ...(params.overdue === 'true' || kindWhere.length
         ? {
             AND: [
-              { dueDate: { lt: new Date() } },
-              { status: { in: ['UNPAID', 'PARTIAL'] as const } },
+              ...(params.overdue === 'true'
+                ? ([{ dueDate: { lt: new Date() } }, { status: { in: ['UNPAID', 'PARTIAL'] } }] satisfies Prisma.PurchaseInvoiceWhereInput[])
+                : []),
+              ...kindWhere,
             ],
           }
         : {}),

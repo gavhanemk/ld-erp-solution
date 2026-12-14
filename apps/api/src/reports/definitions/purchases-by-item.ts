@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import type { Panel, ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
-import { EXPENSE_LINE, GOODS_LINE } from '../../lib/billKind'
+import { EXPENSE_CATEGORY_SELECT, EXPENSE_LINE, GOODS_LINE, isExpenseLine } from '../../lib/billKind'
 import {
   byMonth,
   dateRangeFilters,
@@ -165,9 +165,12 @@ export const purchasesByItem: ReportDefinition = {
             ...ITEM_SHADE,
             hsnCode: true,
             uom: { select: { symbol: true } },
-            category: { select: { name: true } },
+            category: { select: { name: true, ...EXPENSE_CATEGORY_SELECT } },
           },
         },
+        // What decides Goods or Expense (lib/billKind), with the receipt it came in on.
+        grnLineId: true,
+        poLine: { select: { po: { select: { isService: true } } } },
         grnLine: { select: { grn: { select: { grnNumber: true } } } },
         bill: {
           select: {
@@ -187,7 +190,7 @@ export const purchasesByItem: ReportDefinition = {
         billNumber: l.bill.billNumber,
         supplierInvoiceNo: l.bill.supplierInvoiceNo ?? '',
         supplier: l.bill.supplier?.name ?? '',
-        kind: KIND_WORDS[l.grnLine ? 'GOODS' : 'EXPENSE'],
+        kind: KIND_WORDS[isExpenseLine(l) ? 'EXPENSE' : 'GOODS'],
         category: l.item.category?.name ?? '',
         itemCode: l.item.code,
         item: l.item.name,

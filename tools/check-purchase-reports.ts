@@ -442,6 +442,44 @@ async function main() {
     check(`GRN QC dashboard: reject rate = rejected value ÷ received value (${(want * 100).toFixed(1)}%) across ${[...units].join(' + ')}`, units.size > 1 && !!kpi && near(kpi.value, want, 0.0005), { units: [...units], kpi, want })
   }
 
+  // Goods or expense by what was bought (lib/billKind), never by whether a receipt was picked — as the Bills and Expenses screens split them.
+  {
+    const nosU = units.find((u) => /^(nos|no|pcs)$/i.test(u.symbol))!.id
+    const expCat = await prisma.itemCategory.findFirstOrThrow({ where: { isActive: true, OR: [{ parentId: null, itemGroup: 'EXPENSES' }, { parent: { itemGroup: 'EXPENSES', isActive: true } }] }, orderBy: { name: 'asc' }, select: { id: true } })
+    const head = must(await call('POST', '/masters/items', { name: `${LABEL}-EXP`, categoryId: expCat.id, uomId: nosU }), 'expense head').id as string
+    // The department that bears it (an expense line's cost centre).
+    const dept = await prisma.department.findFirstOrThrow({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true } })
+    // A goods item billed straight from the supplier's invoice (no receipt picked), and an expense head.
+    const goodsBill = await call('POST', '/purchase/bills', { supplierId, supplierInvoiceNo: `ZZRP-INV-${stamp}-G`, supplierInvoiceDate: today, lines: [{ itemId: I3, qty: 4, unitPrice: 50, gstRate: 5 }] })
+    const expBill = await call('POST', '/purchase/bills', { supplierId, supplierInvoiceNo: `ZZRP-INV-${stamp}-E`, supplierInvoiceDate: today, lines: [{ itemId: head, qty: 1, unitPrice: 1000, gstRate: 18, departmentId: dept.id }] })
+    const gNo = okay(goodsBill) ? String(goodsBill.body.data.billNumber) : '?'
+    const eNo = okay(expBill) ? String(expBill.body.data.billNumber) : '?'
+    const pbi = await call('GET', `/reports/purchases-by-item/run?${new URLSearchParams({ from: today, to: today, supplierId })}`)
+    const pRows = (pbi.body?.data?.rows ?? []) as Array<Record<string, unknown>>
+    const gRow = pRows.find((r) => r.billNumber === gNo)
+    const eRow = pRows.find((r) => r.billNumber === eNo)
+    check('Purchases by Item: Kind is by what was bought — fabric billed with no receipt is Goods, an expense head is Expense', okay(goodsBill) && okay(expBill) && gRow?.kind === 'Goods' && eRow?.kind === 'Expense', { goods: goodsBill.status, exp: expBill.status, msg: String(goodsBill.body?.message ?? expBill.body?.message ?? '').slice(0, 160), g: gRow?.kind, e: eRow?.kind })
+    const goodsOnly = await call('GET', `/reports/purchases-by-item/run?${new URLSearchParams({ from: today, to: today, supplierId, kind: 'GOODS' })}`)
+    const gk = ((goodsOnly.body?.data?.rows ?? []) as Array<Record<string, unknown>>).filter((r) => r.billNumber === gNo || r.billNumber === eNo)
+    check('Purchases by Item: Bought = Goods lists the fabric and not the expense head, and every row it lists says Goods', gk.length === 1 && gk[0].billNumber === gNo && ((goodsOnly.body?.data?.rows ?? []) as Array<Record<string, unknown>>).every((r) => r.kind === 'Goods'), gk.map((r) => ({ bill: r.billNumber, kind: r.kind })))
+    // The Purchase Register: the Bills screen's Report is goods bills only, as the screen is; the Expenses screen's is expenses only.
+    const reg = async (kind: string, extra: Record<string, string> = {}) => {
+      const r = await call('GET', `/reports/purchase-register/run?${new URLSearchParams({ from: today, to: today, supplierId, kind, ...extra })}`)
+      const nums = new Set(((r.body?.data?.rows ?? []) as Array<Record<string, unknown>>).map((x) => x.billNumber))
+      return { status: r.status, goods: nums.has(gNo), exp: nums.has(eNo), msg: r.body?.message }
+    }
+    const regGoods = await reg('GOODS')
+    const regExp = await reg('EXPENSE')
+    check('Purchase Register: Bills = Goods holds the goods bill (no receipt picked) and not the expense bill; Expenses the other way round', regGoods.status === 200 && regGoods.goods && !regGoods.exp && regExp.status === 200 && regExp.exp && !regExp.goods, { regGoods, regExp })
+    // The Expenses screen's Location filter: a godown, or "none" for head office — honoured, never dropped.
+    const eWh = (await prisma.purchaseInvoice.findFirst({ where: { billNumber: eNo }, select: { warehouseId: true } }))?.warehouseId ?? null
+    const atIts = await reg('EXPENSE', { warehouseId: eWh ?? 'none' })
+    const elsewhere = await reg('EXPENSE', { warehouseId: eWh ? 'none' : store.id })
+    check(`Purchase Register: Location (${eWh ? 'a godown' : 'head office'}) keeps the expense bill booked there and drops it elsewhere`, atIts.status === 200 && atIts.exp && elsewhere.status === 200 && !elsewhere.exp, { eWh, atIts, elsewhere })
+    const regBad = await reg('SERVICES')
+    check('Purchase Register: an unknown Bills value is refused in words (400)', regBad.status === 400, regBad)
+  }
+
   // Purchase Return Register: each challan line at the bill's rate, its debit note beside it, a cancelled challan void.
   {
     const po = await order([{ itemId: I1, qty: 20, unitRate: 100, gstRate: 5 }, { itemId: I2, qty: 10, unitRate: 20, gstRate: 12 }])
