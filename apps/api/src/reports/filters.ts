@@ -40,6 +40,10 @@ const LOOKUPS: Record<
     (await tx.brand.findUnique({ where: { id }, select: { name: true } }))?.name ?? null,
   departments: async (tx, id) =>
     (await tx.department.findUnique({ where: { id }, select: { name: true } }))?.name ?? null,
+  styles: async (tx, id) => {
+    const style = await tx.style.findUnique({ where: { id }, select: { code: true, name: true } })
+    return style ? `${style.code} — ${style.name}` : null
+  },
 }
 
 const DAY = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
@@ -69,7 +73,11 @@ async function describe(
     if (fixed) return fixed.label
     if (f.optionsFrom) {
       const lookup = LOOKUPS[f.optionsFrom]
-      if (lookup) return (await lookup(tx, raw)) ?? raw
+      if (lookup) {
+        const ids = raw.split(',').map((x) => x.trim()).filter(Boolean)
+        const names = await Promise.all(ids.map(async (id) => (await lookup(tx, id)) ?? id))
+        return names.join(', ')
+      }
     }
   }
   return raw

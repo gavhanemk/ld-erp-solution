@@ -523,6 +523,7 @@ const ACTION_LABELS: Record<string, string> = {
  */
 const ACTION_LABEL_OVERRIDES: Record<string, string> = {
   'sales.charge-gst:edit': 'Allow',
+  'masters.costing:view': 'Allow',
   'accounts.books-reopen:approve': 'Allow',
   'ai:create': 'May change records',
   'ai:edit': 'May change records',

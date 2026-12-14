@@ -27,11 +27,12 @@ import * as brokerImport from '../services/brokerImport.service'
 import * as workstationImport from '../services/workstationImport.service'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { writeAuditLog } from '../lib/audit'
-import { bomColoursOf, bomForAnyColour } from '../lib/bomColours'
+import { bomColourless, bomColoursOf, bomForAnyColour } from '../lib/bomColours'
+import { BOM_STATUSES, bomListWhere, type BomFacet } from '../lib/bomList'
 import { findHsn, loadHsnIndex, withHsnRates } from '../lib/hsn'
 import { hsnUses } from '../lib/hsnUses'
 import { AppError } from '../middleware/errorHandler'
-import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { isAdmin, maySeeCosts, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { auditExtended, auditSwitched, coloursOf, fgColourValues, itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
 import { assertNoVariantParents, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
@@ -1338,13 +1339,14 @@ router.patch('/styles/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
     const removed = style.colors.filter((c) => !kept.has(c.trim().toLowerCase()))
     if (removed.length > 0) {
       const boms = await prisma.bOM.findMany({
-        where: { ...live, color: { in: removed } },
-        select: { color: true, version: true },
+        where: { ...live, ...bomForAnyColour(removed) },
+        select: { color: true, colors: true, version: true },
       })
       if (boms.length > 0) {
-        const named = [...new Set(boms.map((b) => b.color))].join(', ')
+        const gone = new Set(removed.map((c) => c.trim().toLowerCase()))
+        const named = [...new Set(boms.flatMap((b) => bomColoursOf(b)).filter((c) => gone.has(c.trim().toLowerCase())))].join(', ')
         throw new AppError(
-          `${style.code} has a BOM for ${named}. Retire that BOM before taking the colour off the style.`,
+          `${style.code} has a BOM for ${named}. Make that BOM obsolete before taking the colour off the style.`,
           409,
           'STYLE_COLOUR_IN_USE',
         )
@@ -3871,7 +3873,6 @@ const itemNamed = (i: { name: string; designNo?: string | null; color?: string |
 
 // 'style': by style code, then colour, newest first — a style's BOMs together, as the list shows them.
 const BOM_SORT_FIELDS = ['createdAt', 'version', 'color', 'totalCost', 'status', 'style']
-const BOM_STATUSES = ['DRAFT', 'APPROVED', 'OBSOLETE']
 
 /**
  * Margin is a share of the selling price: at 20%, a ₹473.53 shirt sells for
@@ -3914,12 +3915,13 @@ async function assertCostDepartmentsExist(rows: IncomingCostLine[] | undefined) 
 }
 
 /**
- * Costing and pricing are for the people who may approve masters. Everyone
- * else still sees the materials and what they cost, but not labour, overhead,
- * margin or price — left out of the answer, not merely hidden on the screen.
+ * Costing and pricing are for the people with "See costs & margins" (Role
+ * access, 12 Dec 2026). Everyone else still sees the materials, but not
+ * labour, overhead, cost per piece, margin or price — left out of the answer,
+ * not merely hidden on the screen.
  */
 function forViewer<T extends object>(req: AuthRequest, bom: T): T {
-  if (userCan(req.user, MODULE, 'approve')) return bom
+  if (maySeeCosts(req.user)) return bom
   const {
     labourCost: _labour,
     overheadCost: _overhead,
@@ -3935,11 +3937,11 @@ function forViewer<T extends object>(req: AuthRequest, bom: T): T {
   return rest as T
 }
 
-/** Only an approver may write the costing a non-approver cannot even see. */
+/** Only someone who may approve BOMs, and may see costs, writes the costing. */
 function assertMayCost(req: AuthRequest, costLines: unknown) {
-  if (costLines !== undefined && !userCan(req.user, MODULE, 'approve')) {
+  if (costLines !== undefined && !(userCan(req.user, MODULE, 'approve') && maySeeCosts(req.user))) {
     throw new AppError(
-      'Only someone who can approve masters can enter labour and overhead costs.',
+      'Only someone who can approve BOMs and see costs & margins can enter labour and overhead costs.',
       403,
       'BOM_COSTING_FORBIDDEN',
     )
@@ -4133,67 +4135,6 @@ async function assertBomRefsExist(
   return { code: style.code }
 }
 
-/** The BOM list's dropdown filters, each a comma list in the query. */
-const BOM_FACETS = ['styles', 'colours', 'brands', 'items', 'priced'] as const
-type BomFacet = (typeof BOM_FACETS)[number]
-
-const listOf = (v: unknown) =>
-  typeof v === 'string' && v.trim() ? v.split(',').map((x) => x.trim()).filter(Boolean) : []
-
-/**
- * What the BOM list's search, status and dropdowns ask for, as a where. `skip`
- * leaves one dropdown out, so its own counts say what each of its choices
- * would show with the others as they are.
- */
-function bomListWhere(query: Record<string, unknown>, skip?: BomFacet): Record<string, unknown> {
-  const and: Record<string, unknown>[] = []
-  if (query.active === 'true') and.push({ isActive: true })
-  else if (query.active === 'false') and.push({ isActive: false })
-  if (typeof query.styleId === 'string' && query.styleId) and.push({ styleId: query.styleId })
-  // A BOM covering several colours (8 Dec 2026) is one of each colour's.
-  if (typeof query.color === 'string' && query.color) and.push(bomForAnyColour([query.color]))
-
-  // One status, or several with commas ("DRAFT,APPROVED": the ones in use and on the way).
-  if (typeof query.status === 'string' && query.status) {
-    const statuses = query.status.toUpperCase().split(',').map((x) => x.trim()).filter(Boolean)
-    const wrong = statuses.find((x) => !BOM_STATUSES.includes(x))
-    if (wrong || !statuses.length) {
-      throw new AppError(`'${query.status}' is not a BOM status. Use one of: ${BOM_STATUSES.join(', ')}.`, 400, 'INVALID_STATUS')
-    }
-    and.push({ status: statuses.length === 1 ? statuses[0] : { in: statuses } })
-  }
-
-  const q = typeof query.q === 'string' ? query.q.trim() : ''
-  if (q) {
-    and.push({
-      OR: [
-        { id: { contains: q, mode: 'insensitive' } },
-        { version: { contains: q, mode: 'insensitive' } },
-        { color: { contains: q, mode: 'insensitive' } },
-        { style: { name: { contains: q, mode: 'insensitive' } } },
-        { style: { code: { contains: q, mode: 'insensitive' } } },
-      ],
-    })
-  }
-
-  const styles = skip === 'styles' ? [] : listOf(query.styles)
-  if (styles.length) and.push({ styleId: { in: styles } })
-  const colours = skip === 'colours' ? [] : listOf(query.colours)
-  if (colours.length) {
-    // "none" is a BOM made before BOMs were per colour.
-    const named = colours.filter((c) => c !== 'none')
-    and.push({ OR: [...(named.length ? [{ color: { in: named } }] : []), ...(colours.includes('none') ? [{ color: null }] : [])] })
-  }
-  const brands = skip === 'brands' ? [] : listOf(query.brands)
-  if (brands.length) and.push({ style: { brandId: { in: brands } } })
-  const items = skip === 'items' ? [] : listOf(query.items)
-  if (items.length) and.push({ lines: { some: { componentItemId: { in: items } } } })
-  const priced = skip === 'priced' ? [] : listOf(query.priced)
-  if (priced.length === 1) and.push({ sellingPrice: priced[0] === 'yes' ? { not: null } : null })
-
-  return and.length ? { AND: and } : {}
-}
-
 /**
  * The BOM list's dropdowns: every style, colour, brand and component item the
  * BOMs on show carry, and priced or not, each with how many BOMs it would
@@ -4205,6 +4146,7 @@ router.get('/bom/facets', requirePermission(MODULE, 'view'), async (req: AuthReq
     id: true,
     styleId: true,
     color: true,
+    colors: true,
     sellingPrice: true,
     style: { select: { code: true, name: true, brand: { select: { id: true, name: true } } } },
     lines: { select: { componentItemId: true, componentItem: { select: { code: true, name: true, ...ITEM_SHADE } } } },
@@ -4224,7 +4166,10 @@ router.get('/bom/facets', requirePermission(MODULE, 'view'), async (req: AuthReq
   }
   const [styles, colours, brands, items, priced] = await Promise.all([
     tally('styles', (r) => [{ value: r.styleId, label: `${r.style.code} — ${r.style.name}` }]),
-    tally('colours', (r) => [{ value: r.color ?? 'none', label: r.color ?? 'Colour not set' }]),
+    tally('colours', (r) => {
+      const cols = r.colors.length ? r.colors : r.color ? [r.color] : []
+      return cols.length ? cols.map((c) => ({ value: c, label: c })) : [{ value: 'none', label: 'Colour not set' }]
+    }),
     tally('brands', (r) => (r.style.brand ? [{ value: r.style.brand.id, label: r.style.brand.name }] : [])),
     // Same-name fabrics told apart by their design and colour, which the menu's search finds too.
     tally('items', (r) =>
@@ -4422,20 +4367,24 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
   const before = await prisma.bOM.findUnique({ where: { id: req.params.id }, include: bomInclude })
   if (!before) throw new AppError('BOM not found', 404, 'NOT_FOUND')
 
-  // An approved BOM is what running orders are costed against. Changing its
-  // components or its labour and overhead underneath them is the whole thing the
-  // approval exists to stop; a new version starts from a copy instead. The price
-  // has its own route and stays open. Deactivating is still allowed, because
-  // that is how a master is retired.
+  // An approved BOM is what running orders are costed against, so it is
+  // frozen whole (12 Dec 2026, the owner): components, labour and overhead,
+  // routing, base size, version and notes. A change is made on a new version,
+  // copied from it. The price has its own route and stays open. Deactivating
+  // is still allowed, because that is how a master is made obsolete.
+  const changesNotes = notes !== undefined && (notes ?? '').trim() !== (before.notes ?? '').trim()
   const changesCosting =
     lines !== undefined ||
     costLines !== undefined ||
     routingId !== undefined ||
     baseSizeId !== undefined ||
     version !== undefined
-  if (before.status !== 'DRAFT' && changesCosting) {
+  const changesContent = changesCosting || changesNotes
+  if (before.status !== 'DRAFT' && changesContent) {
     throw new AppError(
-      'This BOM is approved and orders may be costed against it. Copy it to a new version to change the components.',
+      before.status === 'OBSOLETE'
+        ? 'This BOM is obsolete, so it is kept as it was. Restore it as a new version to change it.'
+        : 'This BOM is approved and orders may be costed against it, so it is frozen. Make the change on a new version (Edit makes one), then approve that.',
       409,
       'BOM_NOT_DRAFT',
     )
@@ -4570,7 +4519,7 @@ router.patch(
     }
     if (before.status === 'OBSOLETE') {
       throw new AppError(
-        'This BOM has been retired. Copy it to a new version if you want to use it again.',
+        'This BOM is obsolete. Restore it as a new version to use it again.',
         409,
         'BOM_OBSOLETE',
       )
@@ -4616,24 +4565,73 @@ router.patch(
       )
     }
 
+    // One approved BOM per style and colour (12 Dec 2026, the owner). This BOM
+    // takes its colours from every other approved BOM of the style: one left
+    // with no colour is obsolete; one with colours left stays approved for
+    // those, split ("v1.0 stays approved for Navy and Sky Blue"). BOMs made
+    // before colour was recorded form their own group, as before.
+    const mine = bomColoursOf(before)
+    const ck = (c: string) => c.trim().toLowerCase()
+    const mineKeys = new Set(mine.map(ck))
+    const madeObsolete: Array<{ id: string; version: string; colours: string[] }> = []
+    const split: Array<{ id: string; version: string; was: string[]; left: string[] }> = []
     const after = await prisma.$transaction(async (tx) => {
-      await tx.bOM.updateMany({
-        where: {
-          styleId: before.styleId,
-          // null matches null, so BOMs made before colour was recorded form
-          // their own group and are not swept up by approving a coloured one.
-          color: before.color,
-          status: 'APPROVED',
-          id: { not: before.id },
-        },
-        data: { status: 'OBSOLETE' },
+      const others = await tx.bOM.findMany({
+        where: { styleId: before.styleId, status: 'APPROVED', id: { not: before.id } },
+        select: { id: true, color: true, colors: true, version: true },
       })
+      for (const o of others) {
+        const theirs = bomColoursOf(o)
+        if (mine.length === 0) {
+          if (bomColourless(o)) {
+            await tx.bOM.update({ where: { id: o.id }, data: { status: 'OBSOLETE' } })
+            madeObsolete.push({ id: o.id, version: o.version, colours: [] })
+          }
+          continue
+        }
+        if (!theirs.some((c) => mineKeys.has(ck(c)))) continue
+        const left = theirs.filter((c) => !mineKeys.has(ck(c)))
+        if (left.length === 0) {
+          await tx.bOM.update({ where: { id: o.id }, data: { status: 'OBSOLETE' } })
+          madeObsolete.push({ id: o.id, version: o.version, colours: theirs })
+          continue
+        }
+        // Its first colour is what its name and number go by: kept if it stays,
+        // else the first colour left that no other BOM has at this version.
+        let primary = o.color && left.some((c) => ck(c) === ck(o.color!)) ? left.find((c) => ck(c) === ck(o.color!))! : null
+        if (!primary) {
+          for (const c of left) {
+            const clash = await tx.bOM.findFirst({ where: { styleId: before.styleId, color: c, version: o.version, id: { not: o.id } }, select: { id: true } })
+            if (!clash) {
+              primary = c
+              break
+            }
+          }
+        }
+        if (!primary) {
+          throw new AppError(
+            `v${o.version} is also approved for ${left.join(', ')}, and another BOM already has version ${o.version} for ${left.length === 1 ? 'that colour' : 'those colours'}. Copy v${o.version} to a new version for ${left.join(', ')} first, then approve this one.`,
+            409,
+            'BOM_SPLIT_CLASH',
+          )
+        }
+        await tx.bOM.update({ where: { id: o.id }, data: { color: primary, colors: [primary, ...left.filter((c) => c !== primary)] } })
+        split.push({ id: o.id, version: o.version, was: theirs, left: [primary, ...left.filter((c) => c !== primary)] })
+      }
       return tx.bOM.update({
         where: { id: before.id },
         data: { status: 'APPROVED', approvedById: req.user!.id, approvedAt: new Date() },
         include: bomInclude,
       })
     })
+
+    // What happened to the others, on their own records too.
+    for (const o of madeObsolete) {
+      await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'BOM', entityId: o.id, before: { status: 'APPROVED' }, after: { status: 'OBSOLETE', replacedBy: after.id } })
+    }
+    for (const o of split) {
+      await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'BOM', entityId: o.id, before: { colors: o.was }, after: { colors: o.left, gaveUpTo: after.id } })
+    }
 
     await writeAuditLog(req, {
       module: MODULE,
@@ -4646,7 +4644,13 @@ router.patch(
 
     res.json({
       success: true,
-      message: `${bomName(after.style.code, after.color)} v${after.version} is now the approved BOM.`,
+      message: [
+        mine.length
+          ? `${after.style.code} v${after.version} is now the approved BOM for ${mine.join(', ')}.`
+          : `${bomName(after.style.code, after.color)} v${after.version} is now the approved BOM.`,
+        ...madeObsolete.map((o) => `v${o.version}${o.colours.length ? ` (${o.colours.join(', ')})` : ''} is obsolete now.`),
+        ...split.map((o) => `v${o.version} stays approved for ${o.left.join(', ')}.`),
+      ].join(' '),
       data: forViewer(req, after),
     })
   },
@@ -4668,6 +4672,10 @@ router.patch(
   requirePermission(MODULE, 'approve'),
   async (req: AuthRequest, res) => {
     const { marginPercent, sellingPrice } = bomPriceSchema.parse(req.body)
+    // Pricing works from the cost, so it is for those who may see it.
+    if (!maySeeCosts(req.user)) {
+      throw new AppError('Pricing a BOM needs "See costs & margins" in Role access.', 403, 'BOM_COSTING_FORBIDDEN')
+    }
 
     const before = await prisma.bOM.findUnique({
       where: { id: req.params.id },
@@ -4677,7 +4685,7 @@ router.patch(
 
     if (before.status === 'OBSOLETE') {
       throw new AppError(
-        'This BOM has been retired, so it is no longer priced. Price the BOM that replaced it.',
+        'This BOM is obsolete, so it is no longer priced. Price the BOM in use, or restore this one as a new version.',
         409,
         'BOM_OBSOLETE',
       )
@@ -4872,12 +4880,12 @@ router.delete('/bom/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
    */
   if (req.query.permanent === 'true') {
     if (!req.user?.superAdmin && !isAdmin(req.user)) {
-      throw new AppError('Only an Admin or Super Admin can delete a BOM for good. Stop offering it instead.', 403, 'ADMIN_ONLY')
+      throw new AppError('Only an Admin or Super Admin can delete a BOM for good. Make it obsolete instead.', 403, 'ADMIN_ONLY')
     }
     const uses = await usesOfRecord(prisma, tableOf('bOM') ?? 'boms', before.id)
     const name = `${before.style.code}${before.color ? ` ${before.color}` : ''} v${before.version}`
     if (uses.length) {
-      throw new AppError(`${name} is used by ${uses.map((u) => u.label).join(', ')}, so it can't be deleted. Stop offering it instead.`, 409, 'IN_USE')
+      throw new AppError(`${name} is used by ${uses.map((u) => u.label).join(', ')}, so it can't be deleted. Make it obsolete instead.`, 409, 'IN_USE')
     }
     await prisma.bOM.delete({ where: { id: before.id } })
     await writeAuditLog(req, { module: MODULE, action: 'DELETE', entityType: 'BOM', entityId: before.id, before, after: { deleted: true } })
@@ -4902,7 +4910,7 @@ router.delete('/bom/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
 
   res.json({
     success: true,
-    message: `${bomName(before.style.code, before.color)} v${before.version} is no longer offered.`,
+    message: `${bomName(before.style.code, before.color)} v${before.version} is obsolete now: it is not offered on new orders.`,
   })
 })
 

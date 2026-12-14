@@ -60,6 +60,8 @@ function look(q: QuoteRow) {
  * with why, for the win-loss figures.
  */
 export default function QuotationsPage() {
+  // Margin over BOM cost: for those with "See costs & margins" (Role access).
+  const seeCosts = can('masters.costing', 'view')
   const { rowsPerPage } = useAppSettings()
   const [rows, setRows] = useState<QuoteRow[]>([])
   const [total, setTotal] = useState(0)
@@ -249,9 +251,11 @@ export default function QuotationsPage() {
                   <th>Customer</th>
                   <th style={{ textAlign: 'right' }}>Pieces</th>
                   <th style={{ textAlign: 'right' }}>Value before GST</th>
-                  <th className="col-wide" style={{ textAlign: 'right' }}>
-                    Margin
-                  </th>
+                  {seeCosts && (
+                    <th className="col-wide" style={{ textAlign: 'right' }}>
+                      Margin
+                    </th>
+                  )}
                   <th>Valid until</th>
                   <th>Status</th>
                   <th />
@@ -281,7 +285,9 @@ export default function QuotationsPage() {
                       </td>
                       <td className="text-right tabular-nums">{q.pieces.toLocaleString('en-IN')}</td>
                       <td className="text-right font-semibold tabular-nums">₹{money(q.taxableAmount)}</td>
-                      <td className={`col-wide text-right text-xs tabular-nums ${q.marginPercent != null && q.marginPercent < 10 ? 'warn-text' : ''}`}>{q.marginPercent != null ? `${q.marginPercent}%` : '—'}</td>
+                      {seeCosts && (
+                        <td className={`col-wide text-right text-xs tabular-nums ${q.marginPercent != null && q.marginPercent < 10 ? 'warn-text' : ''}`}>{q.marginPercent != null ? `${q.marginPercent}%` : '—'}</td>
+                      )}
                       <td className={`whitespace-nowrap text-xs ${isExpired(q) ? 'text-destructive' : ''}`}>{q.validUntil ? formatDate(q.validUntil) : '—'}</td>
                       <td>
                         <span className={s.cls} title={q.lostReason ?? undefined}>
@@ -306,7 +312,9 @@ export default function QuotationsPage() {
         <Pagination page={page} pages={Math.ceil(total / rowsPerPage) || 1} onPageChange={setPage} busy={loading} />
         <div className="border-border bg-secondary/40 flex items-start gap-2 border-t px-4 py-2">
           <Info size={14} className="text-primary mt-0.5 shrink-0" />
-          <p className="text-muted-foreground text-xs">Margin is over the BOM cost per piece, on the lines with a costed BOM. Convert to order opens the order form filled in; saving it marks the quotation won.</p>
+          <p className="text-muted-foreground text-xs">
+            {seeCosts ? 'Margin is over the BOM cost per piece, on the lines with a costed BOM. ' : ''}Convert to order opens the order form filled in; saving it marks the quotation won.
+          </p>
         </div>
       </div>
 

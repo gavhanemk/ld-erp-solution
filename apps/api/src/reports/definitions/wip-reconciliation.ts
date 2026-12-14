@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client'
 import type { Panel, ReportDefinition } from '../types'
 import { round2 } from './shared'
 import { rupees } from './inventory-shared'
+import { materialIssuedByMo } from '../../lib/moCost'
 
 /**
  * Work in progress, order by order: does it add up?
@@ -110,13 +111,9 @@ export const wipReconciliation: ReportDefinition = {
       JOIN ld_erp.finished_goods_receipts r ON r.id = l."receiptId"
       WHERE r."moId" IN (${Prisma.join(ids)}) AND r."cancelledAt" IS NULL
       GROUP BY r."moId"`
-    // Material issued on the order's requisitions, less what came back from the floor.
-    const issued = await tx.$queryRaw<Array<{ moId: string; value: number }>>`
-      SELECT mr."moId", SUM((s."outQty" - s."inQty") * COALESCE(s."unitRate", 0))::float8 AS value
-      FROM ld_erp.stock_ledger s
-      JOIN ld_erp.material_requisitions mr ON mr.id = s."referenceId"
-      WHERE s."referenceType" IN ('MATERIAL_REQUISITION', 'MR_RETURN', 'MR_RETURN_CANCELLED') AND mr."moId" IN (${Prisma.join(ids)})
-      GROUP BY mr."moId"`
+    // Material issued on the order's requisitions, less what came back from the
+    // floor: the one calculation Style Costing uses too (lib/moCost).
+    const issued = await materialIssuedByMo(tx, ids)
     // Cut panels booked into stock on the order's cutting, as they stand.
     const panels = await tx.$queryRaw<Array<{ moId: string; qty: number; value: number }>>`
       SELECT c."moId", SUM(s."inQty" - s."outQty")::float8 AS qty, SUM((s."inQty" - s."outQty") * COALESCE(s."unitRate", 0))::float8 AS value

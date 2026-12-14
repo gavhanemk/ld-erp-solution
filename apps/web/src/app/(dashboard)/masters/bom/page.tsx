@@ -20,6 +20,8 @@ import {
   PencilLine,
   Archive,
   Trash2,
+  RotateCcw,
+  Printer,
 } from 'lucide-react'
 import { api, ApiError, can, currentUser, type Paginated } from '@/lib/api'
 import { isAdminRole } from '@/lib/access'
@@ -28,6 +30,7 @@ import { useAppSettings } from '@/lib/appSettings'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { BomFormDialog, type Bom } from '@/components/masters/BomFormDialog'
+import { nextBomVersion } from '@/components/masters/bomVersion'
 import { BomDetail } from '@/components/masters/BomDetail'
 import { BomReviewDialog } from '@/components/masters/BomReviewDialog'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -35,6 +38,9 @@ import { KpiTile, TONE } from '@/components/dashboard/DashKit'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { ScrollableTable } from '@/components/tables/ScrollableTable'
 import { FilterMenu, type FilterChoice } from '@/components/masters/FilterMenu'
+import { ExportButton } from '@/components/tables/ExportButton'
+import { asDate, asNumber, downloadRows, fetchEveryPage, type ExportColumn, type ExportFormat } from '@/lib/export'
+import { describeReport, downloadReport, openRegisterPrint } from '@/lib/reportDownload'
 
 /** The six status colours are fixed; a BOM uses three of them. */
 const STATUS: Record<string, { label: string; cls: string }> = {
@@ -47,7 +53,7 @@ const STATUS: Record<string, { label: string; cls: string }> = {
 const MEANS: Record<string, string> = {
   APPROVED: 'In use',
   DRAFT: 'Not in use yet',
-  OBSOLETE: 'Replaced',
+  OBSOLETE: 'Not in use',
 }
 
 /** What the list shows: what is in use and on the way, one status, or everything. */
@@ -132,15 +138,25 @@ export default function BomPage() {
     setPage(1)
   }, [debounced, view, picked])
 
+  // Costs, margins and the BOM Register: "See costs & margins" in Role access.
+  const canCost = can('masters.costing', 'view')
+
+  /** The search, status and dropdowns as the list asks for them: the export and the report ask the same. */
+  const filterParams = useCallback(() => {
+    const params = new URLSearchParams()
+    if (debounced) params.set('q', debounced)
+    if (VIEW_STATUS[view]) params.set('status', VIEW_STATUS[view])
+    for (const f of FACETS) if (picked[f.key].length) params.set(f.key, picked[f.key].join(','))
+    return params
+  }, [debounced, view, picked])
+
   const load = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
       // A style's BOMs together, colour by colour, newest first.
       const params = new URLSearchParams({ page: String(page), limit: String(rowsPerPage), sort: 'style', order: 'asc' })
-      if (debounced) params.set('q', debounced)
-      if (VIEW_STATUS[view]) params.set('status', VIEW_STATUS[view])
-      for (const f of FACETS) if (picked[f.key].length) params.set(f.key, picked[f.key].join(','))
+      for (const [k, v] of filterParams()) params.set(k, v)
       // The dropdowns' choices for the same search, status and picks.
       const facetParams = new URLSearchParams(params)
       for (const k of ['page', 'limit', 'sort', 'order']) facetParams.delete(k)
@@ -165,11 +181,77 @@ export default function BomPage() {
     } finally {
       setLoading(false)
     }
-  }, [page, rowsPerPage, debounced, view, picked])
+  }, [page, rowsPerPage, filterParams])
 
   useEffect(() => {
     void load()
   }, [load])
+
+  /** The BOM Register's filters: the list's, with "In use and drafts" its default and "all" said out loud. */
+  const reportParams = () => {
+    const out = Object.fromEntries(filterParams()) as Record<string, string>
+    if (view === 'live') delete out.status
+    else if (view === 'all') out.status = 'all'
+    return out
+  }
+
+  /** The list as it is on screen, every page of it, as a spreadsheet. */
+  const exportList = async (format: ExportFormat) => {
+    setError(null)
+    try {
+      const base = filterParams()
+      base.set('sort', 'style')
+      base.set('order', 'asc')
+      const { rows, total, truncated } = await fetchEveryPage<Bom>((pg) => {
+        const q = new URLSearchParams(base)
+        q.set('page', String(pg))
+        q.set('limit', '200')
+        return `/masters/bom?${q}`
+      })
+      if (!rows.length) {
+        setNotice('Nothing to export — no BOM matches these filters.')
+        return
+      }
+      const costOf = (b: Bom) => (b.costPerPiece != null ? num(b.costPerPiece) : num(b.totalCost) + num(b.labourCost) + num(b.overheadCost))
+      const columns: ExportColumn<Bom>[] = [
+        { header: 'Style Code', value: (b) => b.style?.code ?? '' },
+        { header: 'Style Name', value: (b) => b.style?.name ?? '' },
+        { header: 'Brand', value: (b) => b.style?.brand?.name ?? '' },
+        { header: 'Colours', value: (b) => coloursOf(b).join(', ') || 'All colours' },
+        { header: 'Status', value: (b) => STATUS[b.status]?.label ?? b.status },
+        { header: 'Base Size', value: (b) => b.baseSize?.label ?? '' },
+        { header: 'Routing', value: (b) => (b.routing ? `${b.routing.code} — ${b.routing.name}` : '') },
+        { header: 'Components', value: (b) => b.lines?.length ?? 0 },
+        { header: 'Material / Pc', value: (b) => asNumber(b.totalCost as string | number | null) },
+        ...(canCost
+          ? ([
+              { header: 'Labour / Pc', value: (b) => asNumber(b.labourCost ?? null) },
+              { header: 'Overhead / Pc', value: (b) => asNumber(b.overheadCost ?? null) },
+              { header: 'Cost / Pc', value: (b) => costOf(b) },
+              { header: 'Selling Price', value: (b) => asNumber(b.sellingPrice ?? null) },
+              { header: 'Margin %', value: (b) => asNumber(b.marginPercent ?? null) },
+            ] as ExportColumn<Bom>[])
+          : []),
+        { header: 'Approved By', value: (b) => b.approvedBy?.name ?? '' },
+        { header: 'Approved On', value: (b) => asDate(b.approvedAt) },
+        { header: 'Note', value: (b) => b.notes ?? '' },
+      ]
+      await downloadRows({ rows, columns, name: 'bill-of-materials', sheet: 'Bill of Materials', format })
+      setNotice(truncated ? `Exported the first ${rows.length} of ${total} BOMs. Narrow the filters for the rest.` : `Exported ${rows.length} ${rows.length === 1 ? 'BOM' : 'BOMs'}.`)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not build the export.')
+    }
+  }
+
+  /** The BOM Register: every BOM listed with every line, Summary and Data. */
+  const exportReport = async () => {
+    setError(null)
+    try {
+      setNotice(describeReport(await downloadReport('bom-register', 'xlsx', reportParams())))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The report could not be built.')
+    }
+  }
 
   const act = async (run: () => Promise<unknown>) => {
     setBusy(true)
@@ -195,23 +277,36 @@ export default function BomPage() {
     const label = bomLabel(bom)
     if (
       !confirm(
-        `Stop offering ${label}?\n\nIt stays on past orders and costings. It will not be offered on new ones. You can bring it back by editing it.`,
+        `Make ${label} obsolete?\n\nIt stays on past orders and costings, and is not offered on new ones. To use it again later, choose Restore as new version.`,
       )
     )
       return
     void act(() => api.delete(`/masters/bom/${bom.id}`))
   }
 
+  // An obsolete BOM comes back only as a new draft version, copied from it, to check and approve again.
+  const mayRestore = can('masters', 'create')
+  const restore = (bom: Bom) => {
+    const label = bomLabel(bom)
+    if (!confirm(`Restore ${label} as a new version?\n\nA new draft is made from it, to check and approve. The obsolete one stays as it was, for the record.`)) return
+    void act(async () => {
+      const res = await api.post<{ data: Bom; message?: string }>(`/masters/bom/${bom.id}/copy`, { version: await nextBomVersion(bom) })
+      setEditing(res.data)
+      setDialogOpen(true)
+      return { message: `Restored as ${bomLabel(res.data)}, a draft. Check it and approve it to use it.` }
+    })
+  }
+
   // Delete for good: an Admin's or Super Admin's, and only a BOM nothing uses (the server checks and says what does).
   const mayDeleteForGood = can('masters', 'delete') && isAdminRole(currentUser()?.role)
   const removeBom = (bom: Bom) => {
     const label = bomLabel(bom)
-    if (!confirm(`Delete ${label} for good?\n\nIts lines go with it. A BOM an order or MO uses can't be deleted — stop offering it instead.`)) return
+    if (!confirm(`Delete ${label} for good?\n\nIts lines go with it. A BOM an order or MO uses can't be deleted — make it obsolete instead.`)) return
     void act(() => api.delete(`/masters/bom/${bom.id}?permanent=true`))
   }
 
   const empty = !error && boms && boms.length === 0
-  const canCost = can('masters', 'approve')
+  // Cost per piece and selling price: for those with "See costs & margins" (Role access).
   const COLS = canCost ? 9 : 7
   /** The picks as chips under the dropdowns, each with its own ×. */
   const chips = FACETS.flatMap((f) =>
@@ -245,6 +340,14 @@ export default function BomPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          <ExportButton
+            onExport={exportList}
+            onReport={canCost ? exportReport : undefined}
+            reportLabel="BOM Register (.xlsx)"
+            reportHint="Summary, costing per BOM, and every BOM's materials"
+            onPdf={canCost ? () => openRegisterPrint('bom-register', reportParams()) : undefined}
+            disabled={loading}
+          />
           <button onClick={() => void load()} className="btn-secondary" disabled={busy}>
             <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
             Refresh
@@ -288,9 +391,9 @@ export default function BomPage() {
         <KpiTile
           icon={Archive}
           tone={TONE.sky}
-          label="Retired"
+          label="Obsolete"
           value={counts ? String(counts.OBSOLETE) : '…'}
-          sub={view === 'OBSOLETE' ? 'showing only these · click to show all' : 'replaced or no longer offered · kept for the record'}
+          sub={view === 'OBSOLETE' ? 'showing only these · click to show all' : 'no longer in use · kept for the record'}
           onClick={() => pick('OBSOLETE')}
           active={view === 'OBSOLETE'}
         />
@@ -312,8 +415,8 @@ export default function BomPage() {
           <option value="live">In use and drafts</option>
           <option value="APPROVED">Approved only</option>
           <option value="DRAFT">Drafts only</option>
-          <option value="OBSOLETE">Retired only</option>
-          <option value="all">All, retired too</option>
+          <option value="OBSOLETE">Obsolete only</option>
+          <option value="all">All, obsolete too</option>
         </SmartSelect>
         {FACETS.map((f) => (
           <FilterMenu
@@ -453,6 +556,7 @@ export default function BomPage() {
                         onApprove={() => approve(bom)}
                         onCopy={() => copy(bom)}
                         onRetire={() => retire(bom)}
+                        onRestore={mayRestore ? () => restore(bom) : undefined}
                         onDelete={mayDeleteForGood ? () => removeBom(bom) : undefined}
                       />
                     </Fragment>
@@ -541,6 +645,8 @@ interface LineProps {
   onApprove: () => void
   onCopy: () => void
   onRetire: () => void
+  /** Restore an obsolete BOM as a new draft version; left out for anyone who may not create one. */
+  onRestore?: () => void
   /** Delete for good; left out for anyone but an Admin or Super Admin. */
   onDelete?: () => void
   /** The first line in the list: the one Tab lands on. */
@@ -552,7 +658,7 @@ interface LineProps {
  * means, its figures, who approved it, and what can be done to it. Opened,
  * the full detail sits under it.
  */
-function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, onCopy, onRetire, onDelete, first }: LineProps) {
+function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, onCopy, onRetire, onRestore, onDelete, first }: LineProps) {
   const status = STATUS[bom.status] ?? STATUS.DRAFT
   const material = num(bom.totalCost)
   const cost = bom.costPerPiece != null ? num(bom.costPerPiece) : material + num(bom.labourCost) + num(bom.overheadCost)
@@ -562,10 +668,13 @@ function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, 
 
   const actions: RowAction[] = [
     { key: 'edit', label: bom.status === 'APPROVED' ? 'Edit (a change makes a new version)' : 'Edit', icon: <Pencil size={14} />, onClick: onEdit },
+    // The BOM on paper, in a new tab: print it or save it as a PDF.
+    { key: 'print', label: 'Print BOM sheet', icon: <Printer size={14} />, onClick: () => window.open(`/print/bom/${bom.id}`, '_blank', 'noopener') },
     ...(mayApprove ? [{ key: 'approve', label: 'Approve', icon: <CheckCircle2 size={14} />, onClick: onApprove }] : []),
     { key: 'copy', label: 'Copy to a new version or colour', icon: <Copy size={14} />, onClick: onCopy },
+    ...(bom.status === 'OBSOLETE' && onRestore ? [{ key: 'restore', label: 'Restore as new version', icon: <RotateCcw size={14} />, onClick: onRestore }] : []),
     ...(bom.status !== 'OBSOLETE' || bom.isActive
-      ? [{ key: 'retire', label: 'Stop offering', icon: <Ban size={14} />, onClick: onRetire, danger: true }]
+      ? [{ key: 'retire', label: 'Make obsolete', icon: <Ban size={14} />, onClick: onRetire, danger: true }]
       : []),
     ...(onDelete ? [{ key: 'delete', label: 'Delete for good', icon: <Trash2 size={14} />, onClick: onDelete, danger: true }] : []),
   ]

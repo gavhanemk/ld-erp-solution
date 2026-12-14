@@ -162,6 +162,8 @@ export const navItems: NavItem[] = [
       { label: 'Manufacturing Orders', href: '/production/orders' },
       { label: 'Routings', href: '/masters/routings' },
       { label: 'Production Floor', href: '/production/floor', also: ['/production/job-cards', '/production/transfers', '/production/stages'] },
+      // A style's costing across its BOMs and MOs (12 Dec 2026).
+      { label: 'Style Costing', href: '/production/style-costing' },
     ],
   },
   {
