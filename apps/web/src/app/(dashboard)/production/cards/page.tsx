@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
-import { ArrowLeft, Camera, CheckCircle2, Eye, Loader2, Lock, RotateCcw, Save, ScanLine, Scissors } from 'lucide-react'
+import { ArrowLeft, Camera, CheckCircle2, Eye, History, Loader2, RotateCcw, Save, ScanLine, Scissors } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { StepInput } from '@/components/ui/StepInput'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -15,8 +15,9 @@ import { fieldData, fieldProblem, type CaptureField, type FieldValues } from '@/
 /*
  * Enter from card (docs/16 §22): the office types a paper card back in, in the paper's order.
  * Scan the card's QR or type its number; the work date written on it; then each row as written,
- * or totals by size when the bundle tickets were lost. Each part of a row is entered once: what a
- * phone, a floor scan or an earlier card entered shows locked, with how, who and when. A card is
+ * or totals by size when the bundle tickets were lost. A row takes several entries over time (60 back
+ * today, 40 tomorrow), each new pieces: what a phone, a floor scan or an earlier card entered shows
+ * under the row, with how, who and when, and the floor ledger refuses the same pieces twice. A card is
  * entered in parts and stays open until every bundle on it has moved on.
  */
 
@@ -25,6 +26,13 @@ interface Who {
   by: string
   at: string
   waiting?: boolean
+}
+/** Entered on a row before: its count-in or its work. */
+interface Earlier extends Who {
+  part: 'count-in' | 'work' | 'alteration'
+  day: string
+  /** "60 done, 2 damaged". */
+  pieces: string
 }
 interface CardRow {
   bundleId: string
@@ -39,8 +47,7 @@ interface CardRow {
   pending: number
   inHand: number
   rework: number
-  inLock: Who | null
-  workLock: Who | null
+  earlier: Earlier[]
 }
 interface CardData {
   code: string
@@ -88,10 +95,11 @@ const n = (s: string | undefined) => (s && s.trim() !== '' ? Math.max(0, Math.fl
 const day = (d: string) => new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
 const key = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`)
 
-function LockNote({ who }: { who: Who }) {
+/** A row's earlier entry, under its bundle: "60 done · phone · Ravi · 13 Dec 2026". */
+function EarlierNote({ e }: { e: Earlier }) {
   return (
-    <span className="text-muted-foreground flex items-center gap-1 text-[11px]" title={`Entered ${who.how}, by ${who.by} on ${day(who.at)}`}>
-      <Lock size={11} /> {who.waiting ? 'waiting for approval' : who.how} · {who.by} · {day(who.at)}
+    <span className="text-muted-foreground flex items-center gap-1 text-[11px]" data-earlier title={`${e.pieces}: entered ${e.how}, by ${e.by} on ${e.day}`}>
+      <History size={11} /> {e.pieces} · {e.waiting ? 'waiting for approval' : e.how} · {e.by} · {day(e.day)}
     </span>
   )
 }
@@ -193,7 +201,7 @@ function EnterFromCard() {
   /** Each row's live check: received = done + alter + damaged + short + still in hand. */
   const rowCheck = (r: CardRow) => {
     const v = rowVals[r.bundleId] ?? BLANK
-    const received = r.inLock ? 0 : n(v.received)
+    const received = r.pending > 0 ? n(v.received) : 0
     const counted = Math.min(received, r.pending)
     const excess = received - counted
     const done = n(v.done)
@@ -208,8 +216,8 @@ function EnterFromCard() {
     for (const r of card?.rows ?? []) {
       if (!r.sizeId) continue
       const s = m.get(r.sizeId) ?? { sizeId: r.sizeId, size: r.size ?? '—', seq: r.sizeSeq, pending: 0, inHand: 0 }
-      if (!r.inLock) s.pending += r.pending
-      if (!r.workLock) s.inHand += r.inHand
+      s.pending += r.pending
+      s.inHand += r.inHand
       m.set(r.sizeId, s)
     }
     return [...m.values()].sort((a, b) => a.seq - b.seq)
@@ -235,7 +243,7 @@ function EnterFromCard() {
         const v = rowVals[r.bundleId] ?? BLANK
         if (c.left < 0) out.push(`${r.short}: ${-c.left} more worked than ${alteration ? 'waiting to be put right' : 'in hand'}.`)
         if (c.bad > 0 && card.reasons.length && !reasonById(v.reasonNo)) out.push(`${r.short}: write the reason number for the ${c.bad} damaged or short.`)
-        if (!r.inLock && n(v.received) === 0 && c.worked > r.inHand && r.pending > 0) out.push(`${r.short}: count it in as well — only ${r.inHand} in hand.`)
+        if (n(v.received) === 0 && c.worked > r.inHand && r.pending > 0) out.push(`${r.short}: count it in as well — only ${r.inHand} in hand.`)
       }
     } else {
       const filled = Object.entries(sizeVals).filter(([, v]) => n(v.received) + n(v.done) + n(v.alter) + n(v.damaged) + n(v.short) > 0)
@@ -274,7 +282,7 @@ function EnterFromCard() {
               const v = rowVals[r.bundleId] ?? BLANK
               return {
                 bundleId: r.bundleId,
-                received: r.inLock || v.received.trim() === '' ? null : n(v.received),
+                received: r.pending <= 0 || v.received.trim() === '' ? null : n(v.received),
                 done: n(v.done),
                 alter: n(v.alter),
                 damaged: n(v.damaged),
@@ -505,20 +513,23 @@ function EnterFromCard() {
                       const v = rowVals[r.bundleId] ?? BLANK
                       const c = rowCheck(r)
                       const reason = reasonById(v.reasonNo)
-                      const workOff = !!r.workLock
+                      // Nothing left on the row: everything on it was entered and has moved on.
+                      const workOff = alteration ? r.rework <= 0 : r.pending + r.inHand <= 0
                       return (
                         <tr key={r.bundleId} data-grid-row data-card-row={r.code}>
                           <td className="font-mono text-xs">
                             <div className="font-semibold">{r.short}</div>
                             <div className="text-muted-foreground text-[11px]">{r.code}</div>
-                            {r.inLock && !alteration && <LockNote who={r.inLock} />}
-                            {r.workLock && <LockNote who={r.workLock} />}
+                            {r.earlier.slice(-3).map((e, i) => (
+                              <EarlierNote key={i} e={e} />
+                            ))}
+                            {workOff && <div className="text-muted-foreground text-[11px]" data-row-done>Nothing left to enter</div>}
                           </td>
                           <td className="text-center">{r.size ?? '—'}</td>
                           <td className="text-right tabular-nums">{alteration ? r.rework : r.sent}</td>
                           {!alteration && (
                             <td className="text-right">
-                              <StepInput className={box} aria-label={`${r.short} received`} value={r.inLock ? '' : v.received} onValueChange={(x) => setRow(r.bundleId, 'received', x)} disabled={!!r.inLock} placeholder={r.inLock ? '—' : String(r.pending)} />
+                              <StepInput className={box} aria-label={`${r.short} received`} value={r.pending <= 0 ? '' : v.received} onValueChange={(x) => setRow(r.bundleId, 'received', x)} disabled={r.pending <= 0} placeholder={r.pending <= 0 ? '—' : String(r.pending)} />
                             </td>
                           )}
                           <td className="text-right">
@@ -771,9 +782,12 @@ function EntryTable({ rows, busyId, onApprove, onUndo }: { rows: EntryRow[]; bus
 }
 
 /** P12: a damaged panel cut again from a same-shade end-bit, back into its bundle. */
+type Recut = { id: string; at: string; step: string; pieces: number; what: string | null; by: string }
+
 function RecutPanel({ onSaid }: { onSaid: (s: { tone: 'good' | 'bad'; text: string }) => void }) {
   const [code, setCode] = useState('')
-  const [opt, setOpt] = useState<{ bundleId: string; code: string; moNumber: string; steps: Array<{ stepId: string; name: string; damaged: number }> } | null>(null)
+  const [opt, setOpt] = useState<{ bundleId: string; code: string; moNumber: string; steps: Array<{ stepId: string; name: string; damaged: number }>; recuts: Recut[] } | null>(null)
+  const [takingBack, setTakingBack] = useState<Recut | null>(null)
   const [stepId, setStepId] = useState('')
   const [pieces, setPieces] = useState('1')
   const [endBit, setEndBit] = useState('')
@@ -782,13 +796,13 @@ function RecutPanel({ onSaid }: { onSaid: (s: { tone: 'good' | 'bad'; text: stri
   const [error, setError] = useState<string | null>(null)
   if (!can('production', 'create')) return null
 
-  const find = async () => {
+  const find = async (c = code) => {
     setError(null)
     try {
-      const r = await api.get<{ data: NonNullable<typeof opt> }>(`/production/cards/recut-options?code=${encodeURIComponent(code.trim())}`)
+      const r = await api.get<{ data: NonNullable<typeof opt> }>(`/production/cards/recut-options?code=${encodeURIComponent(c.trim())}`)
       setOpt(r.data)
       setStepId(r.data.steps[0]?.stepId ?? '')
-      if (!r.data.steps.length) setError(`${r.data.code} has no damaged pieces waiting at any step.`)
+      if (!r.data.steps.length && !r.data.recuts.length) setError(`${r.data.code} has no damaged pieces waiting at any step.`)
     } catch (err) {
       setOpt(null)
       setError(err instanceof ApiError ? err.message : 'Could not find that bundle.')
@@ -804,13 +818,29 @@ function RecutPanel({ onSaid }: { onSaid: (s: { tone: 'good' | 'bad'; text: stri
     try {
       const r = await api.post<{ message: string }>('/production/cards/recut', { bundleId: opt.bundleId, stepId, pieces: n(pieces), endBit: endBit.trim(), metres: Number(metres), clientKey: key() })
       onSaid({ tone: 'good', text: r.message })
-      setOpt(null)
-      setCode('')
       setEndBit('')
       setMetres('')
       setPieces('1')
+      // The bundle stays open, with its recut listed for Take back.
+      await find(opt.code)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not save the recut.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  /** A recut taken back, while its piece has not been worked on and its end-bit not used since. */
+  const takeBack = async (r: Recut, reason: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      const out = await api.post<{ message: string }>(`/production/cards/recut/${r.id}/undo`, { reason })
+      setTakingBack(null)
+      onSaid({ tone: 'good', text: out.message })
+      if (opt) await find(opt.code)
+    } catch (err) {
+      setTakingBack(null)
+      setError(err instanceof ApiError ? err.message : 'Could not take the recut back.')
     } finally {
       setBusy(false)
     }
@@ -852,6 +882,34 @@ function RecutPanel({ onSaid }: { onSaid: (s: { tone: 'good' | 'bad'; text: stri
           </div>
         </label>
       </div>
+      {!!opt?.recuts.length && (
+        <div className="space-y-1" data-recuts>
+          <p className="form-label">Recuts of {opt.code}</p>
+          {opt.recuts.map((r) => (
+            <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-1.5 text-xs" data-recut-row>
+              <span>
+                {day(r.at)} · {r.step} · {r.pieces} {r.pieces === 1 ? 'piece' : 'pieces'} · {r.what ?? ''} · {r.by}
+              </span>
+              {can('production', 'edit') && (
+                <button type="button" className="btn-secondary h-7 px-2 text-xs" disabled={busy} onClick={() => setTakingBack(r)}>
+                  <RotateCcw size={13} /> Take back
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {takingBack && (
+        <ReasonDialog
+          title="Take back the recut"
+          description="Only while the recut piece has not been worked on and the end-bit not used since. The piece goes back among the damaged; the fabric goes back on the end-bit."
+          confirmLabel="Take it back"
+          danger
+          busy={busy}
+          onConfirm={(reason) => void takeBack(takingBack, reason)}
+          onCancel={() => setTakingBack(null)}
+        />
+      )}
       {error && <p className="text-destructive text-xs">{error}</p>}
       <div className="flex items-center justify-between gap-2">
         <p className="text-muted-foreground text-xs">Same roll where possible; another roll only of the same fabric and lot. With no same-shade fabric, reject the piece for shade instead.</p>

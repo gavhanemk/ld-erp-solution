@@ -22,6 +22,7 @@ export function ContractorField({
   value,
   onChange,
   label = 'Contractor',
+  ariaLabel = 'Contractor',
 }: {
   operationId?: string | null
   /** Instead of operationId: the step, whose routing contractor is then read too. */
@@ -31,6 +32,7 @@ export function ContractorField({
   value: string
   onChange: (contractorId: string) => void
   label?: string
+  ariaLabel?: string
 }) {
   const [list, setList] = useState<Array<{ id: string; name: string }>>([])
   const [read, setRead] = useState<{ id: string; name: string } | null>(null)
@@ -55,7 +57,7 @@ export function ContractorField({
   return (
     <label className="block">
       <span className="form-label">{label}</span>
-      <SmartSelect className="form-input" value={value} onChange={(e) => onChange(e.target.value)} aria-label="Contractor">
+      <SmartSelect className="form-input" value={value} onChange={(e) => onChange(e.target.value)} aria-label={ariaLabel}>
         <option value="">{planned ? `Not said (routing: ${planned.name}, not confirmed)` : 'Not said'}</option>
         {options.map((c) => (
           <option key={c.id} value={c.id} data-sub={c.id === planned?.id ? 'On the routing' : 'Contractors master'}>

@@ -156,6 +156,8 @@ export interface FlowTransfer {
   fromStep: { id: string; name: string }
   toStep: { id: string; name: string }
   vendor: { id: string; name: string } | null
+  /** On our floor: who the bundles were given to when sent (docs/16 §22.3). */
+  contractor?: { id: string; code: string; name: string } | null
   jobWorkOrder: { id: string; orderNumber: string } | null
   lines: TransferLine[]
 }

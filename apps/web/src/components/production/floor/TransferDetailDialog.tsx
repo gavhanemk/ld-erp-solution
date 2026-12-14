@@ -61,6 +61,7 @@ export function TransferDetailDialog({
     ['From', `${t.fromStep.name}${t.fromStep.department ? ` (${t.fromStep.department.name})` : ''}`],
     ['To', t.vendor ? `${t.toStep.name} at ${t.vendor.name} (outside unit)` : `${t.toStep.name}${t.toStep.department ? ` (${t.toStep.department.name})` : ''}`],
     ['Sent on', formatDate(t.dispatchDate)],
+    ...(t.vendor ? [] : [['Given to', t.contractor ? `${t.contractor.code} ${t.contractor.name}` : '—'] as [string, React.ReactNode]]),
     ['Issued by', t.issuedBy ?? t.createdBy?.name ?? '—'],
     [t.vendor ? 'Back' : 'Received by', t.vendor ? `${pcs(got)} of ${pcs(sent)} pcs` : t.receivedBy ? `${t.receivedBy}${t.receivedAt ? `, ${formatDate(t.receivedAt)}` : ''}` : '—'],
     ['Vehicle no.', t.vehicleNo ?? '—'],

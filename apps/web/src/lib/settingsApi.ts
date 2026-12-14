@@ -13,6 +13,8 @@ export interface Company {
   confirmStickerLinkChange?: boolean
   /** The country a phone typed without its code belongs to (+91): contractors' sign-in phones (docs/16 §5.2). */
   phoneCountryCode?: string | null
+  /** The time zone the floor's days are counted in: a paper card's work date, late entries (docs/16 §22.3). */
+  timeZone?: string | null
   id: string
   name: string
   legalName: string | null

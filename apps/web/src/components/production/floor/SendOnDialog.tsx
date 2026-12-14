@@ -83,6 +83,9 @@ export function SendOnDialog({
   const toId = dest?.stepId ?? ''
   const to = toId ? (flow.steps.find((s) => s.id === toId) ?? null) : null
   const [outside, setOutside] = useState(false)
+  // On our floor, the contractor the bundles are given to: the step's planned one unless changed (docs/16 §22.3).
+  const [givenTo, setGivenTo] = useState('')
+  useEffect(() => setGivenTo(to?.contractor?.id ?? ''), [to?.id, to?.contractor?.id])
   const [vendorId, setVendorId] = useState('')
   const [terms, setTerms] = useState<Terms | null>(null)
   const [typedValue, setTypedValue] = useState('')
@@ -237,6 +240,7 @@ export function SendOnDialog({
         fromStepId: from.id,
         toStepId: to.id,
         vendorId: outside ? vendorId : null,
+        toContractorId: outside ? null : givenTo || null,
         expectedBy: outside && expectedBy ? expectedBy : null,
         lines: chosen,
         issuedBy: issuedBy.trim() || null,
@@ -385,6 +389,9 @@ export function SendOnDialog({
               <input className="form-input" value={issuedBy} maxLength={120} placeholder="Who hands them over" onChange={(e) => setIssuedBy(e.target.value)} />
             </label>
             <ContractorField operationId={from.operationId} planned={from.contractor} value={contractorId} onChange={setContractorId} label={`Contractor at ${from.name}`} />
+            {!outside && (
+              <ContractorField operationId={to.operationId} planned={to.contractor} value={givenTo} onChange={setGivenTo} label={`Given to (at ${to.name})`} ariaLabel="Given to" />
+            )}
             <label className="block">
               <span className="form-label">Note</span>
               <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} />
