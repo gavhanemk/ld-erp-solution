@@ -33,6 +33,7 @@ import {
   materialHeld,
   measureMatrix,
   stepFacts,
+  STYLE_NOT_MADE,
 } from '@/components/sampling/samplingFlow'
 import {
   materialCost,
@@ -91,7 +92,7 @@ export default function PrintSample() {
     add(
       round.revision,
       s.milestone,
-      `${style ? `${style.code} · ${style.name}` : s.styleId || 'Style pending'} · ${colourSummary(s)}`,
+      `${style ? `${style.code} · ${style.name}` : s.styleId || `Style No ${STYLE_NOT_MADE.toLowerCase()}`} · ${colourSummary(s)}`,
       SAMPLE_STATE_LABEL[round.state]
     )
     add(
@@ -281,6 +282,7 @@ export default function PrintSample() {
           ['Required by', request.requiredAt ? shortDate(request.requiredAt) : null, true],
           ['Buyer ref', request.buyerRef],
           ['Buyer style', request.buyerStyleRef],
+          ['Style No', style ? style.code : STYLE_NOT_MADE, true],
           ['Brand', request.brand.name],
           ['Owner', request.owner],
           ['Version', request.version],
@@ -292,7 +294,7 @@ export default function PrintSample() {
           body: (
             <>
               <div style={{ fontSize: '10.5px', fontWeight: 800 }}>
-                {style ? `${style.code} · ${style.name}` : 'Style not set'}
+                {style ? `${style.code} · ${style.name}` : `Style No ${STYLE_NOT_MADE.toLowerCase()}`}
               </div>
               <div style={{ marginTop: '1px' }}>
                 {styleFacts.map(([label, value]) => (

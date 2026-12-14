@@ -247,7 +247,7 @@ export const REGISTER_COLUMNS: Array<{ key: string; label: string; locked?: bool
   { key: 'brand', label: 'Brand' },
   { key: 'buyerRef', label: 'Buyer Ref' },
   { key: 'buyerStyleRef', label: 'Buyer Style' },
-  { key: 'style', label: 'Our Style' },
+  { key: 'style', label: 'Style No' },
   { key: 'season', label: 'Season' },
   { key: 'garment', label: 'Garment' },
   { key: 'owner', label: 'Owner' },
@@ -259,6 +259,32 @@ export const REGISTER_COLUMNS: Array<{ key: string; label: string; locked?: bool
 ]
 /** Off until turned on: kept on the request, rarely read from the list. */
 export const REGISTER_HIDDEN_BY_DEFAULT = ['season', 'garment', 'createdAt']
+/** A request's Style No before its style is made in Style & colours (owner, 14 Dec 2026). */
+export const STYLE_NOT_MADE = 'Not made yet'
+/** The register's Next Action for a request, in a few words. */
+export const registerNextAction = (
+  r: Pick<SampleRequest, 'cancelledAt' | 'styleId'> & {
+    rounds: Array<{ state: string; handover?: { acceptedAt?: string | null } | null }>
+  }
+) =>
+  r.cancelledAt
+    ? 'View the cancellation record'
+    : r.rounds[0]?.handover?.acceptedAt
+      ? 'Handover complete'
+      : r.rounds[0]?.handover
+        ? 'Await production acceptance'
+        : (({
+            // The specification is prepared on the request's style, so that comes first;
+            // first in the words too, which the column cuts short.
+            DRAFT: r.styleId ? 'Prepare the specification' : 'Make the Style No, then add the tech pack',
+            RELEASED: 'Continue materials, making or QC',
+            QC_FAILED: 'Inspect again or start a correction round',
+            QC_PASSED: 'Send samples to the buyer',
+            SUBMITTED: 'Record the buyer’s decision',
+            CHANGES_REQUIRED: 'Start a correction round',
+            REJECTED: 'Review feedback and next steps',
+            APPROVED: 'Reconcile material and prepare handover',
+          }) as Record<string, string>)[r.rounds[0]?.state ?? ''] ?? 'Review request'
 const round3 = (v: number) => Math.round(v * 1000) / 1000
 export const materialHeld = (m: SampleMaterial) =>
   round3(+m.issuedQty - +m.usedQty - +m.wasteQty - +m.returnedQty)
