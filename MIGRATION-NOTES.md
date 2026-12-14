@@ -46,7 +46,7 @@ a supplier, none whose supplier differs from its PO's, and `grn_po_lots` = recei
 
 ## 12 Dec 2026 — Job Work Out, Phase 4: settle, charges, bills, value
 
-**Migrations:** `20261213120000_job_work_settle_bill` and `20261213130000_pending_tds` (one table: TDS still to deduct from a supplier), on branch `feat/jwo-4-settle-bill-value` (on top of the second Phase 3 PR). Applied on demo. **Not on live.** They go on live, in that order, before this branch is merged, after Phase 3's six (on live since 12 Dec).
+**Migrations:** `20261213120000_job_work_settle_bill` and `20261213130000_pending_tds` (one table: TDS still to deduct from a supplier), on branch `feat/jwo-4-settle-bill-value` (on top of the second Phase 3 PR). Applied on demo. **On live since 14 Dec 2026**, applied before this branch was merged (backup first: `LD ERP Backups/live-before-jwo-phase4-migrations-2026-12-14.json`).
 
 Design: `docs/15-job-work-out.md` §15.
 
