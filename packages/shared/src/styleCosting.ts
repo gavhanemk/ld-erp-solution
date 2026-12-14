@@ -1,0 +1,30 @@
+/**
+ * Style Costing: how its figures are worked out, in plain words (the owner,
+ * 14 Dec 2026: "this sounds confusing and complicated, make it easy to
+ * understand"). One wording for the screen, the PDF and the Excel.
+ */
+
+/** Each term the report uses, and what it means. */
+export const STYLE_COSTING_NOTES: Array<[term: string, meaning: string]> = [
+  ['Estimated Cost', 'What the MO should cost, as per its BOM.'],
+  ['Actual Cost', 'Fabric + Trims + Accessories + Labour + Job Work + Overhead.'],
+  ['Cost Variance', 'Actual Cost − Estimated Cost. Red = it cost more than the BOM. Green = it cost less.'],
+  ['Cost per Pc and Variance', 'Shown only for finished MOs (Completed or Short-Closed), in the Grand Total too. An MO still running shows what it has cost so far.'],
+  ['Material Issued', 'All material given to the floor for the MO.'],
+  ['Material Consumed', 'What the MO really used: material issued, less what came back, less wastage and shortage.'],
+  ['Accessories', 'Packing material (poly bags, cartons, hangers). Trims are everything else except fabric.'],
+  ['Wastage and Shortage', 'Fabric metres lost at cutting, valued at the fabric’s price.'],
+  ['Damaged and Rejected Cost', 'Number of pieces × what one cut piece of the MO cost.'],
+  ['Labour', 'Pieces done at each step × the rate per piece. If nothing was recorded on the floor, the BOM’s labour.'],
+  ['Job Work', 'The job worker’s bill. Until the bill comes, the charge entered when the goods came back.'],
+  ['Overhead', 'The BOM’s overhead per piece × pieces made.'],
+]
+
+/** The notes on the Excel's column headings, by column. */
+export const STYLE_COSTING_HEAD_NOTES: Record<string, string> = {
+  estimate: 'What the MO should cost, as per its BOM.',
+  wastageMtr: 'Fabric metres lost at cutting. Wastage Cost = these metres × the fabric’s price.',
+  damagedCost: 'Damaged pieces × what one cut piece of the MO cost.',
+  rejectedCost: 'Rejected pieces × what one cut piece of the MO cost.',
+  shortageMtr: 'Fabric metres short on the rolls at cutting. Shortage Cost = these metres × the fabric’s price.',
+}

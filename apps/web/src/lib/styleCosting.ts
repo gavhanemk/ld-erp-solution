@@ -185,12 +185,3 @@ export const REGISTER_GROUPS: Array<{ label: string; tone: string; cols: Array<{
     ],
   },
 ]
-
-/** How the figures are worked out, as the Excel's notes say it. */
-export const REGISTER_NOTES = [
-  'Total Est. Cost = the MO’s own BOM version for the Order Qty (material by the BOM’s quantities size by size, at its rates; its labour and overhead). Total Actual Cost = Fabric + Trims + Accessories + Labour + Job Work + Overhead.',
-  'Cost per Pc and Cost Variance (Actual − Est.) are shown for closed MOs (Completed / Short-Closed) only. Open MOs show cost booked to date. The Grand Total’s Cost per Pc, Cost Variance and Variance % use closed MOs only.',
-  'Wastage / Shortage Qty = fabric metres from cutting, valued at the fabric’s issue rate. Damaged / Rejected Cost = pcs × the MO’s actual cost per cut pc.',
-  'Material Consumed + Wastage Cost + Shortage Cost = Fabric + Trims + Accessories Cost. Material Issued is before returns from the floor. Accessories = packing material. Red variance = over BOM, green = under BOM.',
-  'Labour = pieces done at each step of the production floor × its rate (the BOM’s, for pieces made, where the floor recorded none). Job Work = the job workers’ bills, else the charges booked on returns. Overhead = the BOM’s overhead × pieces made.',
-]

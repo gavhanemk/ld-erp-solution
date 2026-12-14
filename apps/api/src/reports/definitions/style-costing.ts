@@ -1,6 +1,7 @@
 import type { ReportColumn, ReportDefinition, ReportFilter, ReportParams } from '../types'
 import { round2 } from './shared'
 import { rupees } from './inventory-shared'
+import { STYLE_COSTING_NOTES } from '@ld-erp/shared'
 import { costingRegister } from '../../services/styleCosting.service'
 import { buildStyleCostingWorkbook, dmy } from '../workbook/styleCosting'
 
@@ -149,11 +150,7 @@ export const styleCostingReport: ReportDefinition = {
         ],
         panels: [],
         insights: [],
-        caveats: [
-          'Total Est. Cost = the MO’s own BOM version for the Order Qty. Total Actual Cost = Fabric + Trims + Accessories + Labour + Job Work + Overhead. Accessories = packing material.',
-          'Cost per Pc and Cost Variance are for closed MOs (Completed / Short-Closed) only; an open MO shows its cost booked to date.',
-          'Wastage and Shortage are fabric metres from cutting, at the fabric’s issue rate. Damaged and Rejected Cost = pcs × the MO’s actual cost per cut pc.',
-        ],
+        caveats: STYLE_COSTING_NOTES.map(([term, meaning]) => `${term}: ${meaning}`),
       },
     }
   },

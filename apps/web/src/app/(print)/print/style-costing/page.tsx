@@ -5,7 +5,8 @@ import { useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { StoreSheet, Note, longDate, INK, type SheetColumn } from '@/components/print/StoreSheet'
 import type { DocRow } from '@/components/print/doc'
-import { REGISTER_GROUPS, REGISTER_NOTES, dmy, dmyOf, registerTotal, type CostingRegister, type RegisterFigures } from '@/lib/styleCosting'
+import { STYLE_COSTING_NOTES } from '@ld-erp/shared'
+import { REGISTER_GROUPS, dmy, dmyOf, registerTotal, type CostingRegister, type RegisterFigures } from '@/lib/styleCosting'
 
 const int = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 0 })
 const two = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -158,8 +159,10 @@ function StyleCostingPrint() {
       after={
         <div style={{ marginTop: '10px' }}>
           <Note title="How figures are calculated">
-            {REGISTER_NOTES.map((n) => (
-              <div key={n}>{n}</div>
+            {STYLE_COSTING_NOTES.map(([term, meaning]) => (
+              <div key={term}>
+                <strong>{term}:</strong> {meaning}
+              </div>
             ))}
           </Note>
         </div>

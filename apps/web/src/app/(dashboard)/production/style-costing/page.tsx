@@ -1,13 +1,14 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { AlertCircle, RefreshCw, Search } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { ExportButton } from '@/components/tables/ExportButton'
 import { downloadRows, type ExportFormat } from '@/lib/export'
 import { describeReport, downloadReport } from '@/lib/reportDownload'
-import { REGISTER_GROUPS, REGISTER_NOTES, dmy, dmyOf, registerTotal, type CostingRegister, type RegisterFigures, type RegisterRow, type StyleChoice } from '@/lib/styleCosting'
+import { STYLE_COSTING_NOTES } from '@ld-erp/shared'
+import { REGISTER_GROUPS, dmy, dmyOf, registerTotal, type CostingRegister, type RegisterFigures, type RegisterRow, type StyleChoice } from '@/lib/styleCosting'
 
 const int = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 0 })
 const two = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -441,13 +442,16 @@ export default function StyleCostingPage() {
             </div>
           )}
           {/* How the figures are worked out. */}
-          <div className="border-border space-y-1 border-t px-4 py-3">
-            <p className="text-xs font-semibold">How figures are calculated</p>
-            {REGISTER_NOTES.map((n) => (
-              <p key={n} className="text-muted-foreground text-[11px] leading-relaxed">
-                {n}
-              </p>
-            ))}
+          <div className="border-border border-t px-4 py-3">
+            <p className="mb-2 text-xs font-semibold">How figures are calculated</p>
+            <dl className="grid gap-x-4 gap-y-1 text-[11px] leading-relaxed sm:grid-cols-[max-content_1fr]">
+              {STYLE_COSTING_NOTES.map(([term, meaning]) => (
+                <Fragment key={term}>
+                  <dt className="font-semibold">{term}</dt>
+                  <dd className="text-muted-foreground mb-1 sm:mb-0">{meaning}</dd>
+                </Fragment>
+              ))}
+            </dl>
           </div>
         </div>
       )}

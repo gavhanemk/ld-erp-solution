@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs'
+import { STYLE_COSTING_HEAD_NOTES, STYLE_COSTING_NOTES } from '@ld-erp/shared'
 
 /**
  * The Style Costing register as a workbook, laid out as the owner's own
@@ -71,25 +72,6 @@ export const REGISTER_COLUMNS: Col[] = [
   { key: 'closedActual', head: 'Closed Actual ₹', width: 13, kind: 'helper' },
   { key: 'closedProduced', head: 'Closed Produced', width: 13, kind: 'helper' },
   { key: 'closedEst', head: 'Closed Est. ₹', width: 13, kind: 'helper' },
-]
-
-/** The sample's notes on the column headings. */
-const NOTES: Record<string, string> = {
-  wastageMtr: 'Fabric metres lost at cutting. Wastage Cost = these metres at the fabric’s issue rate.',
-  damagedCost: 'Damaged pcs x the MO’s actual cost per cut pc.',
-  rejectedCost: 'Rejected pcs x the MO’s actual cost per cut pc.',
-  shortageMtr: 'Fabric metres short on the rolls laid. Shortage Cost = these metres at the fabric’s issue rate.',
-  estimate: 'The BOM cost of the MO’s own BOM version for the Order Qty: material by the BOM’s quantities size by size at its rates, with its labour and overhead.',
-}
-
-/** How the figures are worked out, under the table. */
-const HOW = [
-  'Total Est. Cost = the MO’s own BOM version for the Order Qty (material by the BOM’s quantities size by size, at its rates; its labour and overhead).  Total Actual Cost = Fabric + Trims + Accessories + Labour + Job Work + Overhead.',
-  'Cost per Pc and Cost Variance (Actual - Est.) are shown for closed MOs (Completed / Short-Closed) only. Open MOs show cost booked to date.',
-  'Grand Total: Cost per Pc, Cost Variance and Variance % use closed MOs only. All Grand Total cells follow the AutoFilter (SUBTOTAL).',
-  'Wastage / Shortage Qty = fabric metres from cutting, valued at the fabric’s issue rate. Damaged / Rejected Cost = pcs x the MO’s actual cost per cut pc.',
-  'Material Consumed + Wastage Cost + Shortage Cost = Fabric + Trims + Accessories Cost. Material Issued is before returns from the floor. Accessories = packing material.  Red variance = over BOM, green = under BOM.',
-  'Labour = pieces done at each step of the production floor x its rate (the BOM’s, for pieces made, where the floor recorded none). Job Work = the job workers’ bills, else the charges booked on returns. Overhead = the BOM’s overhead x pieces made.',
 ]
 
 /** An MO's status, as a pill: its ground and its ink. */
@@ -215,7 +197,7 @@ export async function buildStyleCostingWorkbook({ rows, params, company, runBy }
     cell.fill = solid(GROUPS[c.group ?? 0].fill)
     cell.alignment = { horizontal: left ? 'left' : 'right', vertical: 'bottom', wrapText: true }
     cell.border = { ...ruled, bottom: { style: 'medium', color: { argb: NAVY } } }
-    if (NOTES[c.key]) cell.note = NOTES[c.key]
+    if (STYLE_COSTING_HEAD_NOTES[c.key]) cell.note = STYLE_COSTING_HEAD_NOTES[c.key]
   })
 
   // 6… One row per MO.
@@ -341,10 +323,15 @@ export async function buildStyleCostingWorkbook({ rows, params, company, runBy }
   let at = next + 1
   ws.getCell(`A${at}`).value = 'How figures are calculated'
   ws.getCell(`A${at}`).font = font({ bold: true, color: '1F3A5F' })
-  for (const line of HOW) {
+  // Each term in bold, then what it means.
+  for (const [term, meaning] of STYLE_COSTING_NOTES) {
     at += 1
-    ws.getCell(`A${at}`).value = line
-    ws.getCell(`A${at}`).font = font({ color: '3E4856' })
+    ws.getCell(`A${at}`).value = {
+      richText: [
+        { text: `${term}: `, font: font({ bold: true, color: '1B2A3C' }) },
+        { text: meaning, font: font({ color: '3E4856' }) },
+      ],
+    }
   }
   ws.pageSetup.printArea = `A1:${lastShown}${at}`
   // One style: the file is named after it.
