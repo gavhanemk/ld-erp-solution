@@ -3,6 +3,7 @@ import { AppError } from '../../middleware/errorHandler'
 import { lockRow } from '../../lib/lockRow'
 import { getNumericPreference } from '../../lib/preferences'
 import { createOrder, sentByLine, STATUS_WORDS } from './order.service'
+import { ensureJobWorkerStore } from './stores'
 
 /**
  * Send out on an order (docs/15, Phase 2). Every challan made from a store goes
@@ -226,9 +227,10 @@ async function onOrder(
 
 /**
  * The store a challan's goods go to: the job worker's own (kind Job work, named
- * for them), and no other unit's (R8). Not named: their store, when they have one.
+ * for them), and no other unit's (R8). Not named: their store — made now, on
+ * their first send, when they have none yet (owner, 14 Dec 2026).
  */
-export async function unitStoreFor(tx: Tx, jobWorkerId: string, toWarehouseId: string | null | undefined) {
+export async function unitStoreFor(tx: Tx, jobWorkerId: string, toWarehouseId: string | null | undefined, userId?: string | null) {
   const [worker, theirs] = await Promise.all([
     tx.supplier.findUnique({ where: { id: jobWorkerId }, select: { name: true } }),
     tx.warehouse.findMany({ where: { jobWorkerId, kind: 'JOB_WORK', isActive: true }, orderBy: { code: 'asc' }, select: { id: true, name: true } }),
@@ -239,16 +241,14 @@ export async function unitStoreFor(tx: Tx, jobWorkerId: string, toWarehouseId: s
     if (!w) throw new AppError('That store does not exist', 404, 'NOT_FOUND')
     if (w.kind !== 'JOB_WORK' || w.jobWorkerId !== jobWorkerId) {
       throw new AppError(
-        `${w.name} is not ${name}'s store. Goods for ${name} go to ${theirs[0] ? theirs[0].name : 'their own store — create it from their supplier form (Masters → Suppliers → Their Store)'}.`,
+        `${w.name} is not ${name}'s store. Goods for ${name} go to ${theirs[0] ? theirs[0].name : 'their own store: leave the store empty and it is made for them as you send'}.`,
         400,
         'WRONG_UNIT_STORE',
       )
     }
     return w.id
   }
-  if (!theirs.length) {
-    throw new AppError(`${name} has no store yet. Create it from their supplier form (Masters → Suppliers → Their Store), then send.`, 400, 'NO_UNIT_STORE')
-  }
+  if (!theirs.length) return (await ensureJobWorkerStore(tx, jobWorkerId, { userId, why: `${name}'s first send` })).id
   return theirs[0].id
 }
 

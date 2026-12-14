@@ -1310,3 +1310,12 @@ On `feat/jwo-7-scrap-5c`, on top of Phase 6. Migration `20261214130000_job_work_
 ### 18.2 Checks
 
 `tools/check-job-work-out.ts` gains Phase 7: 20 panels to Unit B, 17 back with 3 process loss; selling at the unit refused while Unit B is unregistered; 1 back as 0.5 of scrap into the scrap store at nothing; our sale refused without an invoice, then 1 sold on our invoice; 0.5 sold by the (registered) job worker; 1 more refused (only 0.5 left); Table 5C shows our sale with its value against the original challan, and not the job worker's; the order lists the line with three entries; taking back the scrap moves it out of the scrap store and frees the loss.
+
+## 19. Stores made when first needed (owner, 14 Dec 2026)
+
+Owner: "can't we work without creating stores". Nobody creates a job worker's store or the scrap store by hand any more; both are made the first time they are needed, by `services/jobWork/stores.ts`, inside the save that needs them (with an audit row saying why), so a save that fails makes no store:
+
+- **A job worker's store**, "<their name> (job work)": made when a supplier is saved with **Job worker** ticked (supplier `afterSave`; a store that cannot be made then is made on the first send, so the supplier save never fails for it), and on their first Send out when they still have none (`unitStoreFor`; it was `NO_UNIT_STORE`). The supplier row is held first, so two sends at once make one store. **Create store** on the supplier form and in Send out stays, to set the distance first.
+- **The scrap store**, "Scrap Store": made with the first damaged pieces at inspection, the first rejected batch scrapped on Settle & bills, or the first scrap back from a job worker, when no active scrap store exists (it was `NO_SCRAP_STORE`). One lock for the install, so two at once make one store.
+
+Both are ordinary stores afterwards: renamed, or given a distance, in Masters → Warehouses. Checks: `tools/check-job-work-out.ts` sends to a job worker with no store (store made, challan goes there, audit row), ticks Job worker on a supplier (store made once; Create store then says HAS_STORE), and inspects damaged pieces with every scrap store switched off inside a rolled-back transaction ("Scrap Store" made, the 2 pieces held in it).

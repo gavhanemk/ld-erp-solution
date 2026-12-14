@@ -785,8 +785,8 @@ export function SendJobWorkDialog({
       if (forKind === 'SO' && !soId) return setError('Pick the sales order it is for.')
     }
     if (!fromWarehouseId) return setError('Which store does it leave?')
-    if (!toWarehouseId) return setError(`${workerName} has no store yet. Create it under Goes to, then send.`)
-    if (fromWarehouseId === toWarehouseId) return setError('It has to leave from a different store from the one it goes to.')
+    // No store yet: the server makes theirs as it sends (owner, 14 Dec 2026).
+    if (toWarehouseId && fromWarehouseId === toWarehouseId) return setError('It has to leave from a different store from the one it goes to.')
     if (atStore.length && !fromJobWorkerId) return setError(`${fromName} is a job worker's floor. Say which job worker it is being sent on from.`)
     if (fromJobWorkerId && fromJobWorkerId === jobWorkerId) return setError('It is already with that job worker. Pick the one it goes on to.')
     if (filled.length === 0) return setError(order ? 'Type how much goes now on at least one line.' : 'Add at least one item with a quantity.')
@@ -822,7 +822,7 @@ export function SendJobWorkDialog({
         moId: quick && forKind === 'MO' ? moId : null,
         soId: quick && forKind === 'SO' ? soId : null,
         fromWarehouseId,
-        toWarehouseId,
+        toWarehouseId: toWarehouseId || null,
         fromJobWorkerId: atStore.length ? fromJobWorkerId || null : null,
         fifoReason: fifoReason.trim() || null,
         expectedBackOn: expectedBackOn || null,
@@ -1081,9 +1081,9 @@ export function SendJobWorkDialog({
                 <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">{workerName}&apos;s store: their goods go only here.</span>
               </>
             ) : sending ? (
-              // No store yet: made here in one step, then their goods go there.
+              // No store yet: made as the goods are sent, or here first to set it up.
               <div className="rounded-md border border-amber-500/40 bg-amber-500/5 px-2.5 py-2">
-                <p className="text-xs text-amber-600">{workerName} has no store yet.</p>
+                <p className="text-xs text-amber-600">{workerName} has no store yet. It is made for them when you send.</p>
                 <button type="button" className="btn-secondary mt-1.5 h-7 text-xs" onClick={() => void createStore()} disabled={makingStore}>
                   {makingStore ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />} Create store
                 </button>

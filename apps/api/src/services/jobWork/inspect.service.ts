@@ -10,6 +10,7 @@ import { cleanEWayNo, eWayFor } from './eway'
 import { firstChallanOf, unitStoreFor } from './sendOut'
 import { kindOf, namedReasons } from './lossReasons'
 import { assertOurStore } from './ourStore'
+import { ensureScrapStore } from './stores'
 import { chargeFor, chargeTerms, earnsCharge, propose, recordCharge, undoChargesOf, type ChargeTerms } from './charges.service'
 import { partsForValue } from '../stock.service'
 
@@ -358,13 +359,8 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
     if (l.passedWarehouseId && l.passedQty > 0) await assertOurStore(tx, l.passedWarehouseId, 'Passed goods')
   }
 
-  // Damaged pieces go to the scrap store (owner, 12 Dec 2026): there has to be one.
-  const scrap = data.lines.some((l) => l.damagedQty > 0)
-    ? await tx.warehouse.findFirst({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, orderBy: { code: 'asc' }, select: { id: true, name: true } })
-    : null
-  if (data.lines.some((l) => l.damagedQty > 0) && !scrap) {
-    throw new AppError('Create a scrap store in Masters → Warehouses first: damaged pieces go there, held as rejected, until they are disposed of.', 400, 'NO_SCRAP_STORE')
-  }
+  // Damaged pieces go to the scrap store (owner, 12 Dec 2026), made with the first of them when there is none (14 Dec 2026).
+  const scrap = data.lines.some((l) => l.damagedQty > 0) ? await ensureScrapStore(tx, { userId, why: 'the first damaged pieces at inspection' }) : null
 
   const when = data.inspectionDate ?? new Date()
   const inspectionNumber = await nextDocumentNumber(tx, 'JWQ', when)
@@ -572,7 +568,7 @@ export async function sendForRework(tx: Tx, returnId: string, data: z.infer<type
   const from = [...new Set(picked.map((p) => p.line.warehouseId))]
   if (from.length > 1) throw new AppError('Rework that is held in two stores goes on two challans: one store a challan.', 400, 'ONE_STORE')
 
-  const toWarehouseId = await unitStoreFor(tx, r.challan.jobWorkerId, null)
+  const toWarehouseId = await unitStoreFor(tx, r.challan.jobWorkerId, null, user.id)
   const now = new Date()
   // Until the CA answers (docs/15 §9 E), rework keeps the first challan's GST dates and is named after it.
   const first = await firstChallanOf(tx, r.challan.id)

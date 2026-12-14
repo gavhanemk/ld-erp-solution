@@ -308,7 +308,7 @@ router.post('/settle/:proposalId/b-grade', requirePermission(MODULE, 'approve'),
 
 /** POST /settle/:proposalId/scrap — a rejected batch to the scrap store; its proposal stays. */
 router.post('/settle/:proposalId/scrap', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
-  const p = await run((tx) => scrapRejected(tx, req.params.proposalId))
+  const p = await run((tx) => scrapRejected(tx, req.params.proposalId, req.user?.id))
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkProposal', entityId: p.id, after: { scrappedTo: p.scrapStore } })
   res.json({ success: true, message: `${Number(p.qty)} rejected ${p.returnLine?.item.name ?? 'pieces'} moved to ${p.scrapStore}. Raise the debit note when ready.` })
 })

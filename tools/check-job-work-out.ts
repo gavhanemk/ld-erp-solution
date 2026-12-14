@@ -37,6 +37,7 @@ import { jobWorkBillRates, jobWorkLost } from '../apps/api/src/reports/definitio
 import { tdsPendingRegister } from '../apps/api/src/reports/definitions/tds-register'
 import { postDocument } from '../apps/api/src/services/accounts/posting.service'
 import { recordMovement } from '../apps/api/src/services/stock.service'
+import { inspect as inspectService, inspectSchema } from '../apps/api/src/services/jobWork/inspect.service'
 import { inventoryValue } from '../apps/api/src/services/accounts/finalAccounts.service'
 import { itc04Received } from '../apps/api/src/reports/definitions/itc04-received'
 import { itc04Sent } from '../apps/api/src/reports/definitions/itc04-sent'
@@ -1139,7 +1140,6 @@ async function phaseTwo(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
     if (!s.isJobWorker) await call('PATCH', `/masters/suppliers/${s.id}`, { isJobWorker: true })
     return s
   }
-  const C = await jobWorker('C', 'Maharashtra', '27')
   const D = await jobWorker('D', 'Gujarat', '24')
   if (!(await prisma.warehouse.count({ where: { jobWorkerId: D.id, isActive: true } }))) await call('POST', `/masters/suppliers/${D.id}/job-work-store`, { distanceKm: 300 })
   const emb = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWEMB' } })
@@ -1159,8 +1159,33 @@ async function phaseTwo(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
     const toPlain = await out({ jobWorkerId: A.supplier.id, operationId: emb.id, toWarehouseId: plainStore.id, lines: line(1) })
     check('nor to an ordinary store of ours', toPlain.status === 400 && toPlain.body?.code === 'WRONG_UNIT_STORE', [toPlain.status, toPlain.body?.code])
   }
-  const noStore = await out({ jobWorkerId: C.id, operationId: emb.id, lines: line(1) })
-  check('a job worker with no store yet: refused, saying to create it', noStore.status === 400 && noStore.body?.code === 'NO_UNIT_STORE', [noStore.status, noStore.body?.code])
+  // A job worker with no store yet: theirs is made as the goods go (owner, 14 Dec 2026). Each run
+  // uses job workers of its own, switched off at the end, so the demo's own are never touched.
+  const stamp = Date.now().toString(36)
+  const fresh = await prisma.supplier.create({ data: { code: `ZZJW-N${stamp}`, name: `ZZTEST JW New ${stamp}`, category: 'SERVICE', state: 'Maharashtra', stateCode: '27', isJobWorker: true } })
+  const ticked = await prisma.supplier.create({ data: { code: `ZZJW-T${stamp}`, name: `ZZTEST JW Ticked ${stamp}`, category: 'SERVICE', state: 'Gujarat', stateCode: '24' } })
+  try {
+    const firstSend = await out({ jobWorkerId: fresh.id, operationId: emb.id, lines: line(1) })
+    const madeStore = await prisma.warehouse.findFirst({ where: { jobWorkerId: fresh.id, kind: 'JOB_WORK', isActive: true }, select: { id: true, name: true } })
+    check('a job worker with no store yet: the goods go, and their store is made with the send', firstSend.status === 201 && madeStore?.name === `${fresh.name} (job work)`, [firstSend.status, firstSend.body?.code, firstSend.body?.message, madeStore?.name])
+    const sentTo = okay(firstSend) ? await prisma.jobWorkChallan.findUnique({ where: { id: firstSend.body.data.id }, select: { toWarehouseId: true } }) : null
+    check('…and the challan goes to that store', !!madeStore && sentTo?.toWarehouseId === madeStore.id, [sentTo?.toWarehouseId, madeStore?.id])
+    const madeAudit = madeStore ? await prisma.auditLog.findFirst({ where: { entityType: 'Warehouse', entityId: madeStore.id, action: 'CREATE' } }) : null
+    check('…with an audit row saying why it was made', /first send/.test(JSON.stringify(madeAudit?.after ?? '')), madeAudit?.after)
+    if (okay(firstSend)) await cancelChallan(firstSend.body.data.id)
+    // Ticked as a job worker on the supplier form: their store is made on the save, once.
+    const tick = await call('PATCH', `/masters/suppliers/${ticked.id}`, { isJobWorker: true })
+    const tickedStore = await prisma.warehouse.findFirst({ where: { jobWorkerId: ticked.id, kind: 'JOB_WORK', isActive: true }, select: { name: true } })
+    check('a supplier saved with Job worker ticked gets their store on the save', okay(tick) && tickedStore?.name === `${ticked.name} (job work)`, [tick.status, tick.body?.message, tickedStore?.name])
+    const again = await call('PATCH', `/masters/suppliers/${ticked.id}`, { isJobWorker: true })
+    const storesNow = await prisma.warehouse.count({ where: { jobWorkerId: ticked.id } })
+    check('…and saving them again makes no second store', okay(again) && storesNow === 1, [again.status, storesNow])
+    const button = await call('POST', `/masters/suppliers/${ticked.id}/job-work-store`, {})
+    check('Create store on their form now says they already have one', button.status === 409 && button.body?.code === 'HAS_STORE', [button.status, button.body?.code])
+  } finally {
+    await prisma.warehouse.updateMany({ where: { jobWorkerId: { in: [fresh.id, ticked.id] } }, data: { isActive: false } })
+    await prisma.supplier.updateMany({ where: { id: { in: [fresh.id, ticked.id] } }, data: { isActive: false } })
+  }
 
   // ── R1: a Quick order made with the challan ──
   console.log('\nQuick order (R1)')
@@ -1643,22 +1668,21 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
     offered.some((x: any) => x.id === workmanship.id && x.paidBy === 'VENDOR') && offered.some((x: any) => x.id === unitDamage.id) && !offered.some((x: any) => x.id === fabricOnly.id || x.id === switchedOff.id),
     offered.map((x: any) => x.name),
   )
-  // Damaged pieces go to a scrap store (owner, 12 Dec 2026), refused while there is none. Only the
-  // check's own scrap stores are switched off for that, for a moment; a real one there means it is skipped.
-  const activeScraps = await prisma.warehouse.findMany({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, select: { id: true, name: true } })
-  if (activeScraps.every((s) => s.name.startsWith('ZZTEST'))) {
-    await prisma.warehouse.updateMany({ where: { id: { in: activeScraps.map((s) => s.id) } }, data: { isActive: false } })
-    try {
-      const noScrap = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 588, damagedQty: 2, damagedReasonId: unitDamage.id, checks: checksOk }])
-      check(
-        'with no scrap store, damaged pieces are refused: "Create a scrap store in Masters → Warehouses first"',
-        noScrap.status === 400 && noScrap.body?.code === 'NO_SCRAP_STORE' && /Create a scrap store in Masters → Warehouses first/.test(noScrap.body?.message ?? ''),
-        [noScrap.status, noScrap.body?.code, noScrap.body?.message],
-      )
-    } finally {
-      await prisma.warehouse.updateMany({ where: { id: { in: activeScraps.map((s) => s.id) } }, data: { isActive: true } })
-    }
-  } else console.log('SKIP  a scrap store of the demo\'s own is in use: the refusal is not tried (not counted)')
+  // Damaged pieces go to a scrap store (owner, 12 Dec 2026), made with the first of them when there is
+  // none (14 Dec 2026). Tried in a transaction rolled back at the end: no store on the shared demo changes.
+  const me = await prisma.user.findFirstOrThrow({ where: { email: globalThis.process.env.E2E_EMAIL }, select: { id: true } })
+  const noScrap = await prisma
+    .$transaction(async (tx) => {
+      await tx.warehouse.updateMany({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, data: { isActive: false } })
+      const data = inspectSchema.parse({ returnId: ret1, requestId: rid(), lines: [{ returnLineId: line1.id, inspectedQty: 590, passedQty: 588, damagedQty: 2, damagedReasonId: unitDamage.id, checks: checksOk }] })
+      await inspectService(tx, data, me.id)
+      const made = await tx.warehouse.findFirst({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, select: { id: true, name: true } })
+      const held = made ? await tx.stockLedger.aggregate({ where: { warehouseId: made.id }, _sum: { inQty: true, outQty: true } }) : null
+      throw Object.assign(new Error('ROLLBACK'), { result: { made, held: held ? Number(held._sum.inQty ?? 0) - Number(held._sum.outQty ?? 0) : null } })
+    }, { timeout: 60_000, maxWait: 20_000 })
+    .then(() => null, (e: any) => e?.result ?? { error: e?.code ?? e?.message })
+  check('with no scrap store, damaged pieces are not refused: "Scrap Store" is made with them', /^Scrap Store( \d+)?$/.test(noScrap?.made?.name ?? ''), noScrap)
+  check('…and the 2 damaged pieces are held in it', noScrap?.held === 2, noScrap)
   let scrapStore = await prisma.warehouse.findFirst({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, orderBy: { code: 'asc' }, select: { id: true, name: true } })
   if (!scrapStore) {
     const made = await call('POST', '/masters/warehouses', { name: 'ZZTEST Scrap Store', kind: 'SCRAP' })
