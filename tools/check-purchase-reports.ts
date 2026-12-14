@@ -567,7 +567,8 @@ async function main() {
   // Every field in a column of its own on screen and paper; PO, GRN and bill numbers by the screens' names (owner, 14 Dec 2026).
   {
     const WANT: Record<string, string[]> = {
-      'purchase-register': ['Purchase Bill No.', 'Purchase Bill Date', 'Supplier Bill No.', 'PO No.', 'GRN No.', 'TDS Section'],
+      'purchase-register': ['Purchase Bill No.', 'Purchase Bill Date', 'Supplier Bill No.', 'PO No.', 'GRN No.', 'TDS Section', 'Supplier State', 'Place of Supply', 'Tax Type'],
+      'purchase-register?section=hsn': ['HSN / SAC', 'GST %', 'UQC', 'Taxable Value', 'CGST', 'SGST', 'IGST', 'Total GST'],
       'purchases-by-item': ['Purchase Bill No.', 'Supplier Bill No.', 'PO No.', 'GRN No.'],
       'goods-receipt-register': ['GRN No.', 'PO No.', 'Purchase Bill No(s).', 'Supplier Bill No(s).'],
       'grn-qc-register': ['GRN No.', 'PO No.', 'Purchase Bill No(s).'],
@@ -594,6 +595,37 @@ async function main() {
     }
     check('Every purchase report prints every field in a column of its own (nothing under anything, nothing left out)', Object.keys(stacked).length === 0, stacked)
     check('Every purchase report names its numbers as the screens do — Purchase Bill No., Supplier Bill No., PO No., GRN No.', Object.keys(missing).length === 0, missing)
+
+    // Purchase Register: the supplier's state, the place of supply and the tax type on every bill.
+    {
+      const preg = await call('GET', `/reports/purchase-register/run?${new URLSearchParams({ from: today, to: today, supplierId })}`)
+      const regRows = (preg.body?.data?.rows ?? []) as Array<Record<string, unknown>>
+      const b1row = regRows.find((r) => r.billNumber === bill1.billNumber)
+      const sup = await prisma.supplier.findUnique({ where: { id: supplierId }, select: { stateCode: true, gstin: true } })
+      const company = await prisma.company.findFirst({ select: { stateCode: true, gstin: true } })
+      const supCode = sup?.stateCode ?? sup?.gstin?.slice(0, 2) ?? ''
+      const posCode = company?.stateCode ?? company?.gstin?.slice(0, 2) ?? ''
+      check(`Purchase Register: Supplier State ${supCode}, Place of Supply ${posCode} and Tax Type on each bill (B1 within the state)`, !!b1row && String(b1row.supplierState).startsWith(supCode) && String(b1row.placeOfSupply).startsWith(posCode) && b1row.taxType === 'Intra-state (CGST + SGST)', b1row && { supplierState: b1row.supplierState, placeOfSupply: b1row.placeOfSupply, taxType: b1row.taxType })
+
+      // HSN Summary: the register's own lines, grouped by HSN, GST rate and unit — every group's figures the same.
+      const hsn = await call('GET', `/reports/purchase-register/run?${new URLSearchParams({ section: 'hsn', from: today, to: today, supplierId })}`)
+      const hsnRows = (hsn.body?.data?.rows ?? []) as Array<Record<string, unknown>>
+      const want = new Map<string, { taxable: number; cgst: number; sgst: number; igst: number; qty: number }>()
+      for (const r of regRows) {
+        if (r.status === 'CANCELLED' || r.gstRate == null || r.taxable == null) continue
+        const charge = String(r.description ?? '').startsWith('Charge')
+        const key = `${charge ? 'Charges (no HSN)' : String(r.hsn || 'No HSN')}|${Number(r.gstRate)}|${charge ? '' : String(r.unit ?? '')}`
+        const e = want.get(key) ?? { taxable: 0, cgst: 0, sgst: 0, igst: 0, qty: 0 }
+        e.taxable += Number(r.taxable ?? 0); e.cgst += Number(r.cgst ?? 0); e.sgst += Number(r.sgst ?? 0); e.igst += Number(r.igst ?? 0); e.qty += charge ? 0 : Number(r.qty ?? 0)
+        want.set(key, e)
+      }
+      const got = new Map(hsnRows.map((r) => [`${r.hsn}|${Number(r.gstRate)}|${String(r.uqc ?? '')}`, r]))
+      const diffs = [...want].filter(([k, w]) => {
+        const g = got.get(k)
+        return !g || !near(g.taxable, w.taxable, 0.02) || !near(g.cgst, w.cgst, 0.02) || !near(g.sgst, w.sgst, 0.02) || !near(g.igst, w.igst, 0.02) || !near(g.qty ?? 0, w.qty, 0.002) || !near(g.gst, w.cgst + w.sgst + w.igst, 0.02)
+      }).map(([k, w]) => ({ k, want: w, got: got.get(k) && { taxable: got.get(k)!.taxable, cgst: got.get(k)!.cgst, qty: got.get(k)!.qty } }))
+      check(`Purchase Register → HSN Summary: ${want.size} HSN × rate × unit groups, each adding to the register's own lines`, hsn.status === 200 && want.size > 0 && hsnRows.length === want.size && diffs.length === 0, { status: hsn.status, msg: hsn.body?.message, groups: want.size, rows: hsnRows.length, diffs: diffs.slice(0, 4) })
+    }
 
     // The numbers themselves, against what this run booked: B1 is G1 (one receipt over PO1 and PO2); B2 is G2 on PO1.
     const pbi = (await run('purchases-by-item')).mine

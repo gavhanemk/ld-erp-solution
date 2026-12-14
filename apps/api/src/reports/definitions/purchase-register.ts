@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client'
 import type { Panel, ReportAnalysis, ReportDefinition, Tone } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
 import { EXPENSE_BILL, GOODS_BILL } from '../../lib/billKind'
+import { fromGstin, stateName } from '../../lib/gstStates'
 import { oneOrMany } from './note-shared'
 import {
   byMonth,
@@ -115,6 +116,10 @@ export const purchaseRegister: ReportDefinition = {
     { key: 'supplierInvoiceDate', label: 'Supplier Bill Date', type: 'date', width: 11 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 30 },
     { key: 'gstin', label: 'GSTIN', type: 'text', width: 17 },
+    // Where the supplier is, where the goods were supplied to, and so which GST applies (14 Dec 2026).
+    { key: 'supplierState', label: 'Supplier State', type: 'text', width: 20 },
+    { key: 'placeOfSupply', label: 'Place of Supply', type: 'text', width: 20 },
+    { key: 'taxType', label: 'Tax Type', type: 'text', width: 22 },
     { key: 'poNumber', label: 'PO No.', type: 'text', width: 15 },
     { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 15 },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 13 },
@@ -304,8 +309,8 @@ export const purchaseRegister: ReportDefinition = {
         status: true,
         isReverseCharge: true,
         notes: true,
-        supplier: { select: { name: true, gstin: true } },
-        po: { select: { poNumber: true } },
+        supplier: { select: { name: true, gstin: true, stateCode: true } },
+        po: { select: { poNumber: true, placeOfSupplyCode: true } },
         charges: {
           select: { amount: true, gstRate: true, cgst: true, sgst: true, igst: true, chargeType: { select: { name: true } } },
         },
@@ -336,6 +341,11 @@ export const purchaseRegister: ReportDefinition = {
     type BillRow = (typeof bills)[number]
     const poOf = (b: BillRow, l: BillRow['lines'][number]) => l.poLine?.po.poNumber ?? l.grnLine?.poLine?.po.poNumber ?? b.po?.poNumber ?? ''
 
+    // Our own state: the place of supply of goods delivered to us, unless the PO named another.
+    const company = await tx.company.findFirst({ select: { stateCode: true, gstin: true } })
+    const ownState = company?.stateCode ?? fromGstin(company?.gstin)?.stateCode ?? null
+    const stateOf = (code?: string | null) => (code ? `${code} – ${stateName(code) ?? 'unknown state'}` : '')
+
     for (const [n, b] of bills.entries()) {
       const cancelled = b.status === 'CANCELLED'
       const lines = cancelled ? [] : b.lines
@@ -351,6 +361,15 @@ export const purchaseRegister: ReportDefinition = {
         supplierInvoiceDate: b.supplierInvoiceDate,
         supplier: b.supplier?.name ?? '',
         gstin: b.supplier?.gstin ?? '',
+        supplierState: stateOf(b.supplier?.stateCode ?? fromGstin(b.supplier?.gstin)?.stateCode),
+        placeOfSupply: stateOf(b.po?.placeOfSupplyCode ?? ownState),
+        taxType: cancelled
+          ? ''
+          : Number(b.igst) > 0
+            ? 'Inter-state (IGST)'
+            : Number(b.cgst) + Number(b.sgst) > 0
+              ? 'Intra-state (CGST + SGST)'
+              : 'No GST',
         // Every PO the bill draws on; each line row then names its own.
         poNumber: [...new Set(b.lines.map((l) => poOf(b, l)).filter(Boolean))].join(', ') || (b.po?.poNumber ?? ''),
         status: b.status,
@@ -802,3 +821,107 @@ function summaryOf(bills: BillFigures[]): ReportAnalysis {
   }
 }
 
+/**
+ * The Purchase Register's GST by HSN (owner, 14 Dec 2026: SAB-style). Built from the register's own lines, so
+ * the two never disagree: grouped by HSN / SAC, GST rate and unit. A charge has no HSN of its own and is
+ * grouped as a charge; charges without GST and cancelled bills carry no GST and are left out.
+ */
+export const purchaseHsnSummary: ReportDefinition = {
+  id: 'purchase-hsn-summary',
+  module: 'purchase',
+  title: 'HSN Summary',
+  description: 'The purchase register’s GST by HSN / SAC code, rate and unit — quantity, taxable value, CGST, SGST and IGST.',
+  filters: purchaseRegister.filters,
+  columns: [
+    { key: 'hsn', label: 'HSN / SAC', type: 'text', width: 16 },
+    { key: 'gstRate', label: 'GST %', type: 'percent', width: 8 },
+    { key: 'uqc', label: 'UQC', type: 'text', width: 8 },
+    { key: 'qty', label: 'Total Qty', type: 'qty', unitKey: 'uqc', total: 'sum' },
+    { key: 'taxable', label: 'Taxable Value', type: 'money', total: 'sum' },
+    { key: 'cgst', label: 'CGST', type: 'money', total: 'sum' },
+    { key: 'sgst', label: 'SGST', type: 'money', total: 'sum' },
+    { key: 'igst', label: 'IGST', type: 'money', total: 'sum' },
+    { key: 'gst', label: 'Total GST', type: 'money', total: 'sum' },
+    { key: 'value', label: 'Total Value', type: 'money', total: 'sum' },
+    { key: 'lines', label: 'Lines', type: 'integer', total: 'sum' },
+    // One bill can sit under several codes, so this does not add down.
+    { key: 'bills', label: 'Bills', type: 'integer', total: 'none' },
+  ],
+  register: { noun: { one: 'HSN line', many: 'HSN lines' }, separateColumns: true, monthKey: false },
+
+  async run(ctx) {
+    const reg = await purchaseRegister.run(ctx)
+    type Group = { hsn: string; gstRate: number; uqc: string; qty: number; taxable: number; cgst: number; sgst: number; igst: number; lines: number; bills: Set<string> }
+    const groups = new Map<string, Group>()
+    for (const r of reg.rows) {
+      if (r.status === 'CANCELLED' || r.gstRate == null || r.taxable == null) continue
+      const charge = String(r.description ?? '').startsWith('Charge')
+      const hsn = charge ? 'Charges (no HSN)' : String(r.hsn || 'No HSN')
+      const uqc = charge ? '' : String(r.unit ?? '')
+      const key = `${hsn}|${Number(r.gstRate)}|${uqc}`
+      const g = groups.get(key) ?? { hsn, gstRate: Number(r.gstRate), uqc, qty: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, lines: 0, bills: new Set<string>() }
+      g.qty += charge ? 0 : Number(r.qty ?? 0)
+      g.taxable += Number(r.taxable ?? 0)
+      g.cgst += Number(r.cgst ?? 0)
+      g.sgst += Number(r.sgst ?? 0)
+      g.igst += Number(r.igst ?? 0)
+      g.lines += 1
+      g.bills.add(String(r.billNumber))
+      groups.set(key, g)
+    }
+    const rows = [...groups.values()]
+      .sort((a, b) => a.hsn.localeCompare(b.hsn) || a.gstRate - b.gstRate || a.uqc.localeCompare(b.uqc))
+      .map((g) => {
+        const gst = round2(g.cgst + g.sgst + g.igst)
+        return {
+          hsn: g.hsn,
+          gstRate: g.gstRate,
+          uqc: g.uqc,
+          qty: g.uqc ? Math.round(g.qty * 1000) / 1000 : null,
+          taxable: round2(g.taxable),
+          cgst: round2(g.cgst),
+          sgst: round2(g.sgst),
+          igst: round2(g.igst),
+          gst,
+          value: round2(g.taxable + gst),
+          lines: g.lines,
+          bills: g.bills.size,
+        }
+      })
+    const taxable = round2(rows.reduce((t, r) => t + r.taxable, 0))
+    const gst = round2(rows.reduce((t, r) => t + r.gst, 0))
+    const codes = new Set(rows.map((r) => r.hsn)).size
+    return {
+      rows,
+      analysis: {
+        headline: rows.length
+          ? `₹${taxable.toLocaleString('en-IN')} taxable and ₹${gst.toLocaleString('en-IN')} GST across ${codes} ${codes === 1 ? 'code' : 'codes'}.`
+          : 'No GST on any bill in this period.',
+        kpis: [
+          { label: 'Taxable value', value: rows.length ? taxable : null, format: 'money', basis: 'on the bills, before GST' },
+          { label: 'Total GST', value: rows.length ? gst : null, format: 'money', basis: 'CGST + SGST + IGST' },
+          { label: 'HSN / SAC codes', value: rows.length ? codes : null, format: 'integer', basis: `${rows.length} ${rows.length === 1 ? 'line' : 'lines'} by rate and unit` },
+        ],
+        panels: (
+          [
+            {
+              title: 'Taxable value by HSN',
+              question: 'ranking',
+              format: 'money',
+              points: topWithRest(
+                [...new Set(rows.map((r) => r.hsn))].map((h) => ({ label: h, value: round2(rows.filter((r) => r.hsn === h).reduce((t, r) => t + r.taxable, 0)) })),
+                10,
+              ),
+            },
+          ] as Panel[]
+        ).filter((p) => p.points.length > 0),
+        insights: [],
+        caveats: [
+          'Built from the Purchase Register’s own lines, with its filters: every figure here adds to the register’s.',
+          'A charge (freight, packing) carries no HSN of its own and is grouped as a charge. Charges without GST and cancelled bills carry no GST and are left out.',
+          ...(reg.totalRows ? [`Built from the first ${reg.rows.length.toLocaleString('en-IN')} register lines: narrow the period for every bill.`] : []),
+        ],
+      },
+    }
+  },
+}

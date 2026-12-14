@@ -1,6 +1,6 @@
 import type { ReportDefinition, ReportParams } from './types'
 import { resolveSection, type ResolvedReport } from './sections'
-import { purchaseRegister } from './definitions/purchase-register'
+import { purchaseHsnSummary, purchaseRegister } from './definitions/purchase-register'
 import { supplierOutstanding } from './definitions/supplier-outstanding'
 import { goodsReceiptRegister } from './definitions/goods-receipt-register'
 import { purchaseOrderStatus } from './definitions/purchase-order-status'
@@ -37,7 +37,14 @@ export const REPORTS: ReportDefinition[] = [
   // Booking Register (Purchases by Item); old links to them land on these.
   // Two additions since: the TDS Register (nothing else lists the tax kept back
   // from suppliers) and the Purchase Return Register (14 Dec 2026) — ten in all.
-  purchaseRegister,
+  // The bills, and their GST by HSN (14 Dec 2026): one report, two tabs.
+  withSections(
+    { id: purchaseRegister.id, module: purchaseRegister.module, title: purchaseRegister.title, description: purchaseRegister.description },
+    [
+      { key: 'bills', label: 'Bills', report: purchaseRegister },
+      { key: 'hsn', label: 'HSN Summary', report: purchaseHsnSummary },
+    ],
+  ),
   purchasesByItem,
   goodsReceiptRegister,
   grnQcRegister,
