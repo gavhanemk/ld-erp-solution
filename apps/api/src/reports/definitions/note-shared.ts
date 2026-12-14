@@ -8,7 +8,7 @@ import type {
 } from '@prisma/client'
 import type { ReportColumn, ReportFilter, ReportParams, Tone } from '../types'
 import { AppError } from '../../middleware/errorHandler'
-import { dayRange, LINE_DOCS_SELECT } from './shared'
+import { billOfBrand, dayRange, LINE_DOCS_SELECT } from './shared'
 
 /**
  * What every report about purchase adjustments shares.
@@ -236,6 +236,8 @@ export function noteWhere(
     ...(treatments ? { gstTreatment: { in: treatments } } : {}),
     ...(params.reason ? { reason: params.reason as PurchaseNoteReason } : {}),
     ...(params.supplierId ? { supplierId: params.supplierId } : {}),
+    // For a brand: the note's bill has something bought for it.
+    ...(params.brandId ? { bill: billOfBrand(params.brandId) } : {}),
     ...(params.warehouseId
       ? { AND: [{ OR: [{ warehouseId: params.warehouseId }, { purchaseReturn: { lines: { some: { warehouseId: params.warehouseId } } } }] }] }
       : {}),

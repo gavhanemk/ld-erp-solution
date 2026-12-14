@@ -15,6 +15,8 @@ import {
   shadeOf,
   supplierFilter,
   topWithRest,
+  grnLineOfBrand,
+  purchaseBrandFilter,
 } from './shared'
 import { heldOf, readQc, QC_RESULT_WORDS } from '../../services/grnQc.service'
 import { REASON_RULES } from '../../services/purchaseNote.service'
@@ -49,7 +51,9 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
   const grnWhere: Prisma.GRNWhereInput = {
     // The receipt's own supplier, the same for one PO or several (Book GRN, 11 Dec 2026).
     ...(params.supplierId ? { supplierId: params.supplierId } : {}),
-    ...(itemIds ? { lines: { some: { itemId: { in: itemIds } } } } : {}),
+    ...(itemIds || params.brandId
+      ? { lines: { some: { ...(itemIds ? { itemId: { in: itemIds } } : {}), ...(params.brandId ? grnLineOfBrand(params.brandId) : {}) } } }
+      : {}),
   }
   const where: Prisma.InwardQCWhereInput = {
     ...(range ? { inspectionDate: range } : {}),
@@ -82,13 +86,13 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
           grnNumber: true,
           grnDate: true,
           challanNo: true,
-          po: { select: GRN_ORDER_SELECT },
+          po: { select: { ...GRN_ORDER_SELECT, brandId: true } },
           supplier: { select: { name: true } },
           lines: {
             select: {
               id: true,
               // The PO each line came on: a Book GRN receipt has several.
-              poLine: { select: { po: { select: GRN_ORDER_SELECT } } },
+              poLine: { select: { po: { select: { ...GRN_ORDER_SELECT, brandId: true } } } },
               unitRate: true,
               uomFactor: true,
               item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
@@ -163,6 +167,8 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
           item: info?.item.name ?? '',
           ...shadeOf(info?.item),
           itemId: l.itemId,
+          // The brand the line was bought for: its PO's, or the receipt's for a line with none.
+          brandId: (info?.poLine ? info.poLine.po?.brandId : c.grn.po?.brandId) ?? null,
           uom: info?.item.uom?.symbol ?? '',
           received: l.receivedQty,
           approved: l.approvedQty,
@@ -197,6 +203,7 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
         }
       })
       .filter((r) => !itemIds || itemIds.includes(r.itemId))
+      .filter((r) => !params.brandId || r.brandId === params.brandId)
   })
 
   return { rows, totalRows }
@@ -208,6 +215,7 @@ const common = {
     ...dateRangeFilters,
     supplierFilter,
     itemFilter,
+    purchaseBrandFilter,
     { ...searchFilter, help: 'GRN, challan or order number, or supplier name' },
   ],
 }

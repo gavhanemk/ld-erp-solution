@@ -17,6 +17,8 @@ import {
   sumByItem,
   supplierFilter,
   topWithRest,
+  billOfBrand,
+  purchaseBrandFilter,
 } from './shared'
 import { NOTE_STATUS_TONES, NOTE_STATUS_WORDS, oneOrMany } from './note-shared'
 
@@ -62,6 +64,7 @@ export const purchaseReturnRegister: ReportDefinition = {
     ...dateRangeFilters,
     supplierFilter,
     itemFilter,
+    purchaseBrandFilter,
     {
       key: 'status',
       label: 'Challan',
@@ -205,6 +208,8 @@ export const purchaseReturnRegister: ReportDefinition = {
     const where: Prisma.PurchaseReturnWhereInput = {
       ...(statuses ? { status: { in: statuses } } : {}),
       ...(params.supplierId ? { supplierId: params.supplierId } : {}),
+      // For a brand: the bill the goods go back against has something bought for it.
+      ...(params.brandId ? { bill: billOfBrand(params.brandId) } : {}),
       ...(range ? { returnDate: range } : {}),
       ...(itemIds || params.warehouseId
         ? {

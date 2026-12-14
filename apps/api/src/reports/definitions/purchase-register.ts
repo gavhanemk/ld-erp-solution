@@ -17,6 +17,8 @@ import {
   shadeColumns,
   shadeOf,
   topWithRest,
+  billOfBrand,
+  purchaseBrandFilter,
 } from './shared'
 
 /** Settled is green, part paid is the ordinary case, unpaid is waiting. */
@@ -65,6 +67,7 @@ export const purchaseRegister: ReportDefinition = {
     ...dateRangeFilters,
     supplierFilter,
     itemFilter,
+    purchaseBrandFilter,
     {
       key: 'status',
       label: 'Payment status',
@@ -223,7 +226,11 @@ export const purchaseRegister: ReportDefinition = {
     // Goods bills or expense bills; an unknown value refused in words (audit 14 Dec 2026: the Bills screen's
     // Report had no way to ask for goods bills only, so it listed expense bills the screen does not show).
     const kind = oneOrMany<'GOODS' | 'EXPENSE'>(params.kind, ['GOODS', 'EXPENSE'], 'kind of bill')
-    const kindWhere = kind?.length === 1 ? [kind[0] === 'EXPENSE' ? EXPENSE_BILL : GOODS_BILL] : []
+    const kindWhere: Prisma.PurchaseInvoiceWhereInput[] = [
+      ...(kind?.length === 1 ? [kind[0] === 'EXPENSE' ? EXPENSE_BILL : GOODS_BILL] : []),
+      // Bought for a brand: the bill listed whole, as the Item filter lists it.
+      ...(params.brandId ? [billOfBrand(params.brandId)] : []),
+    ]
     const where: Prisma.PurchaseInvoiceWhereInput = {
       ...(params.supplierId ? { supplierId: params.supplierId } : {}),
       ...(params.warehouseId ? { warehouseId: params.warehouseId === 'none' ? null : params.warehouseId } : {}),

@@ -14,6 +14,8 @@ import {
   topWithRest,
   docNumbers,
   LINE_DOCS_SELECT,
+  billOfBrand,
+  purchaseBrandFilter,
 } from './shared'
 
 /**
@@ -48,6 +50,7 @@ export const supplierOutstanding: ReportDefinition = {
     { key: 'asOn', label: 'As on', type: 'date', help: 'Leave blank for today' },
     ...dateRangeFilters,
     supplierFilter,
+    purchaseBrandFilter,
     {
       key: 'bucket',
       label: 'Ageing',
@@ -130,12 +133,14 @@ export const supplierOutstanding: ReportDefinition = {
           status: { not: 'CANCELLED' },
           billDate: { ...(range ?? {}), lte: range?.lte && range.lte < asOnEnd ? range.lte : asOnEnd },
           ...(params.supplierId ? { supplierId: params.supplierId } : {}),
+          ...(params.brandId ? { AND: [billOfBrand(params.brandId)] } : {}),
           ...search,
         }
       : {
           // Today: what is still owed, and paid bills a note took below nothing (the supplier owes us).
           OR: [{ status: { in: ['UNPAID', 'PARTIAL'] } }, { status: 'PAID', noteAdjustment: { gt: 0 } }],
           ...(params.supplierId ? { supplierId: params.supplierId } : {}),
+          ...(params.brandId ? { AND: [billOfBrand(params.brandId)] } : {}),
           // The same clauses the Supplier Payments screen runs, so the Export
           // button there reports on exactly the bills it is showing.
           ...(range ? { billDate: range } : {}),
@@ -207,7 +212,8 @@ export const supplierOutstanding: ReportDefinition = {
     }).filter((r) => Math.abs(r.balance) >= 0.005)
 
     // Posted notes with no bill behind them: what they take off is owed to us until set against a bill.
-    const loose = await tx.purchaseNote.findMany({
+    // A note with no bill has no PO behind it, so no brand: none with a brand picked.
+    const loose = params.brandId ? [] : await tx.purchaseNote.findMany({
       where: {
         billId: null,
         status: 'POSTED',

@@ -12,6 +12,7 @@ import {
   searchFilter,
   supplierFilter,
   topWithRest,
+  purchaseBrandFilter,
 } from './shared'
 import {
   NOTE_REASON_WORDS,
@@ -82,6 +83,7 @@ export const noteRegister: ReportDefinition = {
     noteStatusFilter,
     locationFilter,
     itemFilter,
+    purchaseBrandFilter,
     sizeFilter,
     gstTreatmentFilter,
     postedOnlyFilter,

@@ -17,6 +17,8 @@ import {
   shadeOf,
   sumByItem,
   topWithRest,
+  grnLineOfBrand,
+  purchaseBrandFilter,
 } from './shared'
 import { qcByGrnLine } from '../../services/grnQc.service'
 
@@ -78,6 +80,7 @@ export const goodsReceiptRegister: ReportDefinition = {
     ...dateRangeFilters,
     supplierFilter,
     itemFilter,
+    purchaseBrandFilter,
     {
       key: 'status',
       label: 'Status',
@@ -186,7 +189,9 @@ export const goodsReceiptRegister: ReportDefinition = {
       ...(range ? { grnDate: range } : {}),
       // The same two clauses the Goods Receipt list runs, so the Export button
       // on that screen reports on exactly the rows it is showing.
-      ...(itemIds ? { lines: { some: { itemId: { in: itemIds } } } } : {}),
+      ...(itemIds || params.brandId
+        ? { lines: { some: { ...(itemIds ? { itemId: { in: itemIds } } : {}), ...(params.brandId ? grnLineOfBrand(params.brandId) : {}) } } }
+        : {}),
       ...(params.q
         ? {
             OR: [
@@ -210,7 +215,7 @@ export const goodsReceiptRegister: ReportDefinition = {
         grnDate: true,
         challanNo: true,
         status: true,
-        po: { select: GRN_ORDER_SELECT },
+        po: { select: { ...GRN_ORDER_SELECT, brandId: true } },
         supplier: { select: { name: true } },
         lines: {
           select: {
@@ -222,7 +227,7 @@ export const goodsReceiptRegister: ReportDefinition = {
             unitRate: true,
             uomFactor: true,
             // With the PO it is on: a Book GRN receipt's lines are on several.
-            poLine: { select: { unitRate: true, discount: true, uomFactor: true, po: { select: GRN_ORDER_SELECT } } },
+            poLine: { select: { unitRate: true, discount: true, uomFactor: true, po: { select: { ...GRN_ORDER_SELECT, brandId: true } } } },
             billLines: {
               where: { bill: { status: { not: 'CANCELLED' } } },
               select: {
@@ -243,7 +248,11 @@ export const goodsReceiptRegister: ReportDefinition = {
 
     const all = receipts.flatMap((g) =>
       // With an item picked, its lines only (audit 14 Dec 2026: the other lines of its receipts came too).
-      (itemIds ? g.lines.filter((l) => itemIds.includes(l.itemId)) : g.lines).map((l) => {
+      // With an item or a brand picked, its lines only (a brand: the line's PO, or the receipt's for a line with none).
+      g.lines
+        .filter((l) => !itemIds || itemIds.includes(l.itemId))
+        .filter((l) => !params.brandId || (l.poLine ? l.poLine.po?.brandId : g.po?.brandId) === params.brandId)
+        .map((l) => {
         const received = Number(l.receivedQty)
         const cancelledReceipt = g.status === 'CANCELLED'
         const billedQty = round2(l.billLines.reduce((s, b) => s + Number(b.qty), 0))

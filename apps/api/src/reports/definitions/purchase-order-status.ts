@@ -14,6 +14,7 @@ import {
   shadeOf,
   supplierFilter,
   topWithRest,
+  purchaseBrandFilter,
 } from './shared'
 
 /*
@@ -76,6 +77,7 @@ export const purchaseOrderStatus: ReportDefinition = {
     ...dateRangeFilters,
     supplierFilter,
     itemFilter,
+    purchaseBrandFilter,
     {
       key: 'status',
       label: 'Order Status',
@@ -174,6 +176,7 @@ export const purchaseOrderStatus: ReportDefinition = {
         isService: false,
         status: { in: wanted as Prisma.EnumPurchaseOrderStatusFilter['in'] },
         ...(params.supplierId ? { supplierId: params.supplierId } : {}),
+        ...(params.brandId ? { brandId: params.brandId } : {}),
         ...(range ? { poDate: range } : {}),
         ...(params.q
           ? {

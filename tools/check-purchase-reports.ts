@@ -663,6 +663,53 @@ async function main() {
     check('TDS Register: every row names its purchase bill — the bill itself, or the bill a payment settled', tdsRows.length > 0 && tdsRows.every((r) => r.billNumber && (r.billNumber === r.document || r.billNumber === billOfPayment.get(String(r.document)))), tdsRows.map((r) => ({ document: r.document, bill: r.billNumber })))
   }
 
+  // Brand: a purchase's brand is the one on its PO. PO1 for a brand, PO2 for none — every report keeps PO1's and drops PO2's.
+  {
+    const brand = await prisma.brand.findFirst({ where: { isActive: true, type: { not: 'VHAGAR' } }, orderBy: { name: 'asc' }, select: { id: true, name: true } })
+    const before = await prisma.purchaseOrder.findMany({ where: { id: { in: [PO1.id, PO2.id] } }, select: { id: true, brandId: true } })
+    if (brand) {
+      await prisma.purchaseOrder.update({ where: { id: PO1.id }, data: { brandId: brand.id } })
+      await prisma.purchaseOrder.update({ where: { id: PO2.id }, data: { brandId: null } })
+      const b = brand.id
+      const byBrand = async (id: string, extra: Record<string, string> = {}) => {
+        const [rid, qs] = id.split('?')
+        const r = await call('GET', `/reports/${rid}/run?${new URLSearchParams({ ...Object.fromEntries(new URLSearchParams(qs ?? '')), from: today, to: today, supplierId, brandId: b, ...extra })}`)
+        return { status: r.status, rows: (r.body?.data?.rows ?? []) as Array<Record<string, unknown>>, sums: r.body?.data?.register?.totals?.grand?.sums ?? {}, msg: r.body?.message }
+      }
+      const brandBills = new Set((await prisma.purchaseInvoice.findMany({ where: { OR: [{ po: { brandId: b } }, { lines: { some: { OR: [{ poLine: { po: { brandId: b } } }, { grnLine: { poLine: { po: { brandId: b } } } }] } } }] }, select: { billNumber: true } })).map((x) => x.billNumber))
+
+      const pos = await byBrand('purchase-order-status')
+      check('Brand: PO Status keeps PO1 (the brand\'s) and drops PO2', pos.status === 200 && pos.rows.some((r) => r.poNumber === PO1.poNumber) && !pos.rows.some((r) => r.poNumber === PO2.poNumber), { status: pos.status, msg: pos.msg, pos: [...new Set(pos.rows.map((r) => r.poNumber))] })
+      const pbi = await byBrand('purchases-by-item')
+      const pbiB1 = pbi.rows.filter((r) => r.billNumber === bill1.billNumber).map((r) => String(r.item).slice(-2))
+      check('Brand: Purchases by Item keeps B1\'s PO1 lines (items 1, 2) and drops its PO2 line (item 3)', pbi.status === 200 && pbiB1.includes('-1') && pbiB1.includes('-2') && !pbiB1.includes('-3'), { status: pbi.status, b1: pbiB1 })
+      const grn = await byBrand('goods-receipt-register')
+      const g1 = grn.rows.filter((r) => r.grnNumber === G1.grnNumber).map((r) => String(r.item).slice(-2))
+      check('Brand: Goods Receipt Register keeps G1\'s PO1 lines and drops its PO2 line; G2 (PO1) stays', grn.status === 200 && g1.includes('-1') && !g1.includes('-3') && grn.rows.some((r) => r.grnNumber === G2.grnNumber), { status: grn.status, g1 })
+      const reg = await byBrand('purchase-register')
+      const regBills = [...new Set(reg.rows.map((r) => String(r.billNumber)))]
+      check('Brand: Purchase Register lists only bills with something bought for the brand (B1, B2 in)', reg.status === 200 && regBills.includes(bill1.billNumber) && regBills.includes(bill2.billNumber) && regBills.every((n) => brandBills.has(n)), { status: reg.status, regBills, brandBills: [...brandBills] })
+      const hsn = await byBrand('purchase-register?section=hsn')
+      check('Brand: the HSN Summary adds to the brand\'s register', hsn.status === 200 && near(hsn.sums.taxable, Number(reg.sums.taxable ?? 0), 0.02), { hsn: hsn.sums.taxable, reg: reg.sums.taxable })
+      const out = await byBrand('supplier-outstanding', { from: '', to: '' })
+      check('Brand: Supplier Outstanding lists only the brand\'s bills (B1 in)', out.status === 200 && out.rows.some((r) => r.billNumber === bill1.billNumber) && out.rows.every((r) => brandBills.has(String(r.billNumber))), { status: out.status, bills: out.rows.map((r) => r.billNumber || r.noteNumber) })
+      const onBills: Array<[string, string]> = [['note-register', 'billNumber'], ['tds-register', 'billNumber'], ['purchase-return-register', 'billNumber']]
+      for (const [id, key] of onBills) {
+        const x = await byBrand(id)
+        check(`Brand: ${id} keeps only rows on the brand's bills`, x.status === 200 && x.rows.every((r) => brandBills.has(String(r[key]))), { status: x.status, msg: x.msg, outside: x.rows.filter((r) => !brandBills.has(String(r[key]))).map((r) => r[key]) })
+      }
+      const qc = await byBrand('grn-qc-register')
+      const qcOut = await Promise.all(qc.rows.map(async (r) => {
+        const l = await prisma.gRNLine.findFirst({ where: { grn: { grnNumber: String(r.grnNumber) }, item: { code: String(r.itemCode) } }, select: { poLine: { select: { po: { select: { brandId: true } } } }, grn: { select: { po: { select: { brandId: true } } } } } })
+        return (l?.poLine?.po.brandId ?? l?.grn.po?.brandId) === b ? null : `${r.grnNumber} ${r.itemCode}`
+      }))
+      check('Brand: GRN QC Register keeps only lines bought for the brand', qc.status === 200 && qcOut.every((x) => x === null), { status: qc.status, outside: qcOut.filter(Boolean) })
+      const ind = await byBrand('indent-against-po')
+      check('Brand: Indent against PO takes the filter', ind.status === 200, { status: ind.status, msg: ind.msg })
+      for (const x of before) await prisma.purchaseOrder.update({ where: { id: x.id }, data: { brandId: x.brandId } })
+    } else check('Brand: a non-VHAGAR brand exists on the test copy', false, null)
+  }
+
   // CSV dates are India's: a receipt saved at 01:00 on 1 Dec (India) is 30 Nov on the UTC server.
   {
     const po = await order([{ itemId: I3, qty: 2, unitRate: 50, gstRate: 5 }])

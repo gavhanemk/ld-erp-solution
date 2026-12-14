@@ -16,6 +16,7 @@ import {
   shadeOf,
   sumByItem,
   supplierFilter,
+  purchaseBrandFilter,
 } from './shared'
 
 /*
@@ -59,6 +60,7 @@ export const indentAgainstPo: ReportDefinition = {
     ...dateRangeFilters,
     supplierFilter,
     itemFilter,
+    purchaseBrandFilter,
     {
       key: 'stage',
       label: 'Stage',
@@ -142,6 +144,10 @@ export const indentAgainstPo: ReportDefinition = {
       ...(itemIds ? { itemId: { in: itemIds } } : {}),
       ...(params.supplierId
         ? { poLines: { some: { po: { ...liveOrder, supplierId: params.supplierId } } } }
+        : {}),
+      // For a brand: the requisition's MO is for it, or a PO raised against the line is.
+      ...(params.brandId
+        ? { AND: [{ OR: [{ mr: { mo: { brandId: params.brandId } } }, { poLines: { some: { po: { ...liveOrder, brandId: params.brandId } } } }] }] }
         : {}),
       ...(params.q
         ? {

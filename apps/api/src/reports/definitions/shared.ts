@@ -129,6 +129,35 @@ export function topWithRest(
 
 export const round2 = (n: number) => Math.round(n * 100) / 100
 
+// ── Brand ───────────────────────────────────────────────────────────────────
+
+/**
+ * The purchase reports' Brand filter (owner, 14 Dec 2026). A purchase's brand is the in-house brand on its
+ * PO — the only purchase document that records one — so every document is read through its lines' POs.
+ */
+export const purchaseBrandFilter: ReportFilter = {
+  key: 'brandId',
+  label: 'Brand',
+  type: 'select',
+  optionsFrom: 'brands',
+  help: 'Bought for this brand, as set on the PO',
+}
+
+/** A bill line bought for a brand: its PO line's PO, or its receipt line's. */
+export const billLineOfBrand = (brandId: string): Prisma.PurchaseInvoiceLineWhereInput => ({
+  OR: [{ poLine: { po: { brandId } } }, { grnLine: { poLine: { po: { brandId } } } }],
+})
+
+/** A bill with anything bought for a brand — its own PO, or any line's. Listed whole, as the Item filter lists it. */
+export const billOfBrand = (brandId: string): Prisma.PurchaseInvoiceWhereInput => ({
+  OR: [{ po: { brandId } }, { lines: { some: billLineOfBrand(brandId) } }],
+})
+
+/** A receipt line bought for a brand: its PO line's PO, or the receipt's own PO for a line with none. */
+export const grnLineOfBrand = (brandId: string): Prisma.GRNLineWhereInput => ({
+  OR: [{ poLine: { po: { brandId } } }, { poLineId: null, grn: { po: { brandId } } }],
+})
+
 // ── A bill line's PO and GRN ────────────────────────────────────────────────
 
 /** What a bill line's PO No. and GRN No. are read from: its own PO line, or its receipt line's (Book GRN). */

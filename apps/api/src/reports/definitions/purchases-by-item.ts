@@ -17,6 +17,8 @@ import {
   shadeOf,
   supplierFilter,
   topWithRest,
+  billLineOfBrand,
+  purchaseBrandFilter,
 } from './shared'
 
 /** Goods came in on a receipt; an expense — power, rent, a repair — did not. */
@@ -47,6 +49,7 @@ export const purchasesByItem: ReportDefinition = {
     ...dateRangeFilters,
     supplierFilter,
     itemFilter,
+    purchaseBrandFilter,
     {
       key: 'kind',
       label: 'Bought',
@@ -129,8 +132,14 @@ export const purchasesByItem: ReportDefinition = {
       ...(itemIds ? { itemId: { in: itemIds } } : {}),
       // Goods or expenses by what was bought, not by whether a receipt was
       // picked (lib/billKind) — the same rule as the two bill screens.
-      ...(params.kind === 'GOODS' ? { AND: [GOODS_LINE] } : {}),
-      ...(params.kind === 'EXPENSE' ? { AND: [EXPENSE_LINE] } : {}),
+      AND: [
+        ...(params.kind === 'GOODS' ? [GOODS_LINE] : []),
+        ...(params.kind === 'EXPENSE' ? [EXPENSE_LINE] : []),
+        // Bought for a brand: the line's PO (or its receipt line's), else the bill's own PO.
+        ...(params.brandId
+          ? [{ OR: [billLineOfBrand(params.brandId), { poLineId: null, grnLineId: null, bill: { po: { brandId: params.brandId } } }] }]
+          : []),
+      ],
     }
 
     const cancelled = await tx.purchaseInvoice.count({

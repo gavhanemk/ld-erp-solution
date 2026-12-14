@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import type { Exception, Panel, ReportDefinition } from '../types'
-import { byMonth, dateRangeFilters, dayRange, istDayEnd, istDaysBetween, periodLabel, round2, searchFilter, supplierFilter, topWithRest } from './shared'
+import { byMonth, dateRangeFilters, dayRange, istDayEnd, istDaysBetween, periodLabel, round2, searchFilter, supplierFilter, topWithRest, billOfBrand, purchaseBrandFilter } from './shared'
 
 /**
  * Every rupee of TDS kept back from a supplier, by section, supplier and
@@ -47,6 +47,7 @@ export const tdsRegister: ReportDefinition = {
   filters: [
     ...dateRangeFilters,
     supplierFilter,
+    purchaseBrandFilter,
     {
       key: 'source',
       label: 'Deducted',
@@ -100,6 +101,7 @@ export const tdsRegister: ReportDefinition = {
       status: { not: 'CANCELLED' },
       tdsAmount: { gt: 0 },
       ...(params.supplierId ? { supplierId: params.supplierId } : {}),
+      ...(params.brandId ? { AND: [billOfBrand(params.brandId)] } : {}),
       ...(range ? { billDate: range } : {}),
       ...(q
         ? {
@@ -115,6 +117,8 @@ export const tdsRegister: ReportDefinition = {
       status: 'POSTED',
       tdsAmount: { gt: 0 },
       ...(params.supplierId ? { supplierId: params.supplierId } : {}),
+      // A payment's brand is its bill's.
+      ...(params.brandId ? { invoice: billOfBrand(params.brandId) } : {}),
       ...(range ? { paymentDate: range } : {}),
       ...(q
         ? {
