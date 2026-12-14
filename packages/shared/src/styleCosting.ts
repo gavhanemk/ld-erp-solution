@@ -6,7 +6,7 @@
 
 /** Each term the report uses, and what it means. */
 export const STYLE_COSTING_NOTES: Array<[term: string, meaning: string]> = [
-  ['Estimated Cost', 'What the MO should cost, as per its BOM.'],
+  ['Estimated Cost', 'The BOM’s cost for one piece (Fabric + Trims + Accessories + Labour + Overhead, as entered when the BOM was made) × Order Qty. Job work for an outside process is entered on the BOM as that process’s labour. Material follows the BOM’s quantity for each size.'],
   ['Actual Cost', 'Fabric + Trims + Accessories + Labour + Job Work + Overhead.'],
   ['Cost Variance', 'Actual Cost − Estimated Cost. Red = it cost more than the BOM. Green = it cost less.'],
   ['Cost per Pc and Variance', 'Shown only for finished MOs (Completed or Short-Closed), in the Grand Total too. An MO still running shows what it has cost so far.'],
@@ -22,7 +22,7 @@ export const STYLE_COSTING_NOTES: Array<[term: string, meaning: string]> = [
 
 /** The notes on the Excel's column headings, by column. */
 export const STYLE_COSTING_HEAD_NOTES: Record<string, string> = {
-  estimate: 'What the MO should cost, as per its BOM.',
+  estimate: 'The BOM’s cost for one piece (Fabric + Trims + Accessories + Labour + Overhead, as entered when the BOM was made) × Order Qty, from the MO’s own BOM version.',
   wastageMtr: 'Fabric metres lost at cutting. Wastage Cost = these metres × the fabric’s price.',
   damagedCost: 'Damaged pieces × what one cut piece of the MO cost.',
   rejectedCost: 'Rejected pieces × what one cut piece of the MO cost.',
