@@ -296,6 +296,16 @@ async function main() {
     const itemRow = (byItem.body?.data?.rows ?? []).find((r: Record<string, unknown>) => r.billNumber === bill1.billNumber)
     check('Notes report: with an item picked, a ₹749 claim on two items counts that item\'s ₹224 (Item Value, Net); Note Total stays ₹749', okay(twoItems) && !!itemRow && near(itemRow.itemValue, 224) && near(itemRow.net, 224) && near(itemRow.total, 749) && near(byItem.body?.data?.register?.totals?.grand?.sums?.net, 224), { status: twoItems.status, row: itemRow && { itemValue: itemRow.itemValue, net: itemRow.net, total: itemRow.total } })
     if (okay(twoItems)) await call('DELETE', `/purchase/notes/${twoItems.body.data.id}`)
+    // Months are India's: a return saved at 00:30 on 1 Dec (India) is 30 Nov on the UTC server, and its note is dated with it.
+    if (okay(claim) && okay(theirs)) {
+      await prisma.purchaseNote.update({ where: { id: claim.body.data.id }, data: { noteDate: new Date('2026-12-01T00:30:00+05:30') } })
+      await prisma.purchaseNote.update({ where: { id: theirs.body.data.id }, data: { noteDate: new Date('2026-11-20T12:00:00+05:30') } })
+    }
+    const byMonthRun = await notesRun(`q=${encodeURIComponent(bill2.billNumber)}`)
+    const points = (byMonthRun.body?.data?.analysis?.trend?.points ?? []) as Array<{ label: string; value: number }>
+    const dec = points.find((pt) => /^Dec/.test(pt.label))
+    const nov = points.find((pt) => /^Nov/.test(pt.label))
+    check('Notes report: the month chart reads India months — a note dated 1 Dec 00:30 (India) is in December (₹525), not November', !!dec && near(dec.value, 525) && !!nov && near(nov.value, -210), { points, tz: Intl.DateTimeFormat().resolvedOptions().timeZone })
     for (const n of [claim, theirs]) if (okay(n)) await call('DELETE', `/purchase/notes/${n.body.data.id}`)
   }
 

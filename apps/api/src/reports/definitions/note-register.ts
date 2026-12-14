@@ -3,6 +3,7 @@ import type { Exception, Panel, ReportDefinition } from '../types'
 import {
   byMonth,
   dateRangeFilters,
+  istYmd,
   itemAndVariants,
   itemFilter,
   mean,
@@ -249,7 +250,8 @@ export const noteRegister: ReportDefinition = {
      * credit notes and no debit ones from the debit series entirely, and the
      * two lines would stop being comparable at the same label.
      */
-    const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    // India's month, on any server (audit 14 Dec 2026: on the UTC server a note dated 00:30 on the 1st fell in the month before).
+    const monthKey = (d: Date) => istYmd(d).slice(0, 7)
     const monthKeys = [...new Set(notes.map((n) => monthKey(n.noteDate)))].sort()
     const monthLabel = (key: string) => {
       const [y, m] = key.split('-').map(Number)
