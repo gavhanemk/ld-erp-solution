@@ -10,6 +10,7 @@ import { peekStyleCode } from '../lib/masterCode'
 import { createItemRecord } from '../lib/itemMaster'
 import { colourMaster } from '../lib/styleColours'
 import { addParameterValue } from '../lib/parameterValues'
+import { styleInclude } from '../lib/styleSave'
 import {
   SAMPLE_MATERIAL_TYPES,
   normaliseSpec,
@@ -707,6 +708,19 @@ router.get(
     })
   }
 )
+/**
+ * The request's own style whole, for Edit style, which opens the Masters style
+ * form on it (14 Dec 2026): read with Sampling rights, as only this request's.
+ */
+router.get('/:id/style', async (req, res) => {
+  const request = await prisma.sampleRequest.findUnique({
+    where: { id: req.params.id },
+    select: { style: { include: styleInclude } },
+  })
+  if (!request) throw new AppError('Sample request not found', 404, 'NOT_FOUND')
+  if (!request.style) throw new AppError('This request has no style yet.', 404, 'NO_STYLE')
+  res.json({ success: true, data: request.style })
+})
 /**
  * The production routings the request's style could take, best fit first
  * (routingsFor, as an order is offered them), for a round's route to start

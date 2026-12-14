@@ -399,6 +399,16 @@ interface MasterFormDialogProps<T> {
   stacked?: boolean
   /** Opens an existing record in this form instead — "View / edit" on a look-alike found on Save. */
   onOpenExisting?: (row: Record<string, unknown>) => void
+  /**
+   * Saves through another door: the same form on another screen (a sample's
+   * style, 14 Dec 2026) whose save does more than the master's. In place of
+   * the resource's own create and update.
+   */
+  save?: (payload: Record<string, unknown>) => Promise<{ notice?: string } | void>
+  /** That screen's words for the window and its button ("Create development style"). */
+  heading?: string
+  subheading?: string
+  submitLabel?: string
 }
 
 export function MasterFormDialog<T extends { id: string }>({
@@ -415,6 +425,10 @@ export function MasterFormDialog<T extends { id: string }>({
   onCreated,
   stacked = false,
   onOpenExisting,
+  save,
+  heading: headingText,
+  subheading,
+  submitLabel,
 }: MasterFormDialogProps<T>) {
   const isEdit = Boolean(record)
   const client = useMemo(() => masterResource<T>(resource), [resource])
@@ -895,7 +909,9 @@ export function MasterFormDialog<T extends { id: string }>({
     try {
       const payload = buildPayload()
       let notice: string | undefined
-      if (isEdit && record) {
+      if (save) {
+        notice = (await save(payload))?.notice
+      } else if (isEdit && record) {
         notice = (await client.update(record.id, payload as Partial<T>))?.notice
       } else {
         const created = await client.create(payload as Partial<T>)
@@ -1020,7 +1036,7 @@ export function MasterFormDialog<T extends { id: string }>({
       })
 
   const HeaderIcon = RESOURCE_ICONS[resource] ?? Database
-  const heading = isEdit ? `Edit ${title}` : `New ${title}`
+  const heading = headingText ?? (isEdit ? `Edit ${title}` : `New ${title}`)
   const code = isEdit ? (fields.find((f) => f.generated) ?? null) : null
   const codeValue = code ? String(values[code.name] ?? '') : ''
 
@@ -1046,7 +1062,7 @@ export function MasterFormDialog<T extends { id: string }>({
     // Not greyed while saving: the spinner says it is on its way, and a second press is let go (inFlight).
     <button type="submit" form={formId} className="btn-primary" aria-busy={saving} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S">
       {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
-      {isEdit ? 'Save changes' : `Save ${sentenceCase(title)}`}
+      {submitLabel ?? (isEdit ? 'Save changes' : `Save ${sentenceCase(title)}`)}
     </button>
   )
 
@@ -1094,13 +1110,14 @@ export function MasterFormDialog<T extends { id: string }>({
                 {heading}
               </h2>
               <p className="text-muted-foreground mt-0.5 truncate text-[13px]">
-                {isEdit
+                {subheading ??
+                  (isEdit
                   ? codeValue
                     ? `${codeValue} · changes apply to new documents from now on`
                     : 'Changes apply to new documents from now on'
                   : // Only masters with a code field get one made up, so "the code
                     // is given by the system" was wrong on every form without one.
-                    'Nothing is saved until you press Save'}
+                    'Nothing is saved until you press Save')}
               </p>
             </div>
           </div>

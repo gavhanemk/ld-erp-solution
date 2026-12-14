@@ -1,17 +1,16 @@
 'use client'
 import { useState } from 'react'
-import { Link2, LockKeyhole, Palette, Pencil, Plus, Shirt, X } from 'lucide-react'
+import { Link2, LockKeyhole, Pencil, Plus, Shirt } from 'lucide-react'
 import { STYLE_STAGE_LABEL, type StyleStage } from '@ld-erp/shared'
-import { focusNextBox } from '@/lib/keys'
+import { api, apiErrorMessage } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
-import { SuggestInput } from '@/components/ui/SuggestInput'
-import { NextStyleCode } from '@/components/masters/NextStyleCode'
+import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { Section } from '@/components/purchase/Section'
 import { Field } from './SampleSpecEditor'
-import { FORM_GRID_3 } from './spec/parts'
-import { addColours, distinctValues, draftLoss, refitText, styleRules } from './samplingFlow'
+import { draftLoss, refitText, styleRules } from './samplingFlow'
+import { sampleStyleFields } from './sampleStyleFields'
 import type { Lookups, SampleRequest } from './types'
 
 /** In sampling reads as waiting (amber), production as done (green), as the badge colours mean. */
@@ -87,9 +86,20 @@ export function SampleStyleCard({
       setBusy(false)
     }
   }
+  // The style whole, for Edit style and Add colour: the request holds only a few of its fields.
+  const [whole, setWhole] = useState<Record<string, unknown> | null>(null)
   const open = (next: Opened) => {
     setError('')
+    setWhole(null)
     setOpened(next)
+    if (next === 'edit' || next === 'colour')
+      api
+        .get<{ data: Record<string, unknown> }>(`/sampling/${request.id}/style`, { fresh: true })
+        .then((r) => setWhole(r.data))
+        .catch((e) => {
+          setOpened(null)
+          setError(apiErrorMessage(e, 'Could not open the style. Try again.'))
+        })
   }
   const close = () => {
     if (busy) return
@@ -242,25 +252,41 @@ export function SampleStyleCard({
             {error}
           </p>
         )}
-        {(opened === 'create' || opened === 'edit' || opened === 'colour') && (
-          <StyleWindow
-            mode={opened}
-            request={request}
-            lookups={lookups}
-            sampledColours={rules.sampledColours}
-            sizeRunFixed={rules.sizeRunFixed}
-            busy={busy}
-            error={error}
+        {(opened === 'create' || ((opened === 'edit' || opened === 'colour') && whole)) && (
+          // The Masters style form itself (owner, 14 Dec 2026), saved through the
+          // request: linked to it, in development, the draft refitted, all at once.
+          <MasterFormDialog<{ id: string }>
+            open
             onClose={close}
-            onSave={(data) =>
-              void run(opened === 'create' ? 'CREATE_STYLE' : 'UPDATE_STYLE', data, (r) =>
+            onSaved={() => {}}
+            resource="styles"
+            fields={sampleStyleFields({ brandName: request.brand.name, requestId: request.id })}
+            record={opened === 'create' ? null : (whole as { id: string })}
+            title="Style"
+            columns={4}
+            wide
+            heading={opened === 'create' ? 'Create development style' : opened === 'colour' ? 'Add colour' : 'Edit style'}
+            subheading={`${request.brand.name} · for ${request.number} ${request.title}`}
+            submitLabel={opened === 'create' ? 'Create development style' : 'Save style'}
+            initialValues={{
+              brandId: request.brandId,
+              name: request.buyerStyleRef || request.title,
+              category: request.garmentCategory ?? '',
+              season: request.season ?? '',
+              isActive: true,
+            }}
+            save={async (payload) => {
+              // The code is the server's and the brand the request's: neither is sent.
+              const { code: _code, codePreview: _preview, brandId: _brand, ...data } = payload
+              const action = opened === 'create' ? 'CREATE_STYLE' : 'UPDATE_STYLE'
+              const updated = await post(action, data)
+              const cleared = refitText(updated.events.find((e) => e.action === action)?.detail.data?.refit)
+              const said =
                 opened === 'create'
-                  ? `${r.style?.code ?? 'The style'} was created in sampling. The specification now follows it.`
-                  : opened === 'colour'
-                    ? `Colours added to ${r.style?.code ?? 'the style'}.`
-                    : `${r.style?.code ?? 'The style'} was updated. The draft specification keeps what still fits.`
-              )
-            }
+                  ? `${updated.style?.code ?? 'The style'} was created in sampling. The specification now follows it.`
+                  : `${updated.style?.code ?? 'The style'} was updated. The draft specification keeps what still fits.`
+              notify(cleared ? `${said} ${cleared}` : said)
+            }}
           />
         )}
         {opened === 'link' && (
@@ -289,385 +315,6 @@ const runName = (lookups: Lookups, id: string | null) =>
   lookups.sizeGroups.find((g) => g.id === id)?.name ?? (id ? 'Size run' : 'Not set')
 const runSizes = (lookups: Lookups, id: string | null) =>
   id ? lookups.sizes.filter((s) => s.sizeGroupId === id).map((s) => s.code) : []
-
-/**
- * Making a development style, changing it, or adding colours to it. Opens on
- * the first box; Enter goes from box to box and Ctrl+S saves.
- */
-function StyleWindow({
-  mode,
-  request,
-  lookups,
-  sampledColours,
-  sizeRunFixed,
-  busy,
-  error,
-  onClose,
-  onSave,
-}: {
-  mode: 'create' | 'edit' | 'colour'
-  request: SampleRequest
-  lookups: Lookups
-  sampledColours: string[]
-  sizeRunFixed: string
-  busy: boolean
-  error: string
-  onClose: () => void
-  onSave: (data: Record<string, unknown>) => void
-}) {
-  const style = mode === 'create' ? null : request.style
-  const [name, setName] = useState(
-    style?.name ?? (request.buyerStyleRef || request.title).slice(0, 200)
-  )
-  const [category, setCategory] = useState(
-    (mode === 'create' ? request.garmentCategory : style?.category) ?? ''
-  )
-  const [season, setSeason] = useState((mode === 'create' ? request.season : style?.season) ?? '')
-  const [sizeGroupId, setSizeGroupId] = useState(style?.sizeGroupId ?? '')
-  const [colours, setColours] = useState<string[]>(style?.colors ?? [])
-  const [typed, setTyped] = useState('')
-  const [problem, setProblem] = useState('')
-  // A change that would clear part of the draft, waiting for a yes.
-  const [pending, setPending] = useState<{ data: Record<string, unknown>; loss: string } | null>(
-    null
-  )
-  // The draft is refitted to the style as saved: say first what that clears.
-  const save = (data: Record<string, unknown>, list: string[]) => {
-    const loss = draftLoss(request, { colors: list, sizeGroupId }, lookups.sizes)
-    if (loss) setPending({ data, loss })
-    else onSave(data)
-  }
-  // In "Add colour" every colour already on the style stays; in "Edit style"
-  // only the ones a released round was made in.
-  const kept = mode === 'colour' ? (style?.colors ?? []) : sampledColours
-  const keptNote =
-    mode === 'colour'
-      ? 'Already on the style'
-      : 'Sampled in a released round, so it stays on the style'
-  const runs =
-    sizeGroupId && !lookups.sizeGroups.some((g) => g.id === sizeGroupId)
-      ? [...lookups.sizeGroups, { id: sizeGroupId, name: runName(lookups, sizeGroupId) }]
-      : lookups.sizeGroups
-  const submit = () => {
-    setProblem('')
-    // A colour typed but not yet added is meant to be on the list.
-    let list = colours
-    if (typed.trim()) {
-      const added = addColours(colours, typed)
-      if (added.problem) return setProblem(added.problem)
-      list = added.colours
-      setColours(list)
-      setTyped('')
-    }
-    if (mode === 'colour') {
-      if (list.length === (style?.colors.length ?? 0))
-        return setProblem('Type a new colour, then add it.')
-      return onSave({ colors: list })
-    }
-    if (!name.trim()) return setProblem('Name the style. The buyer’s style name or number will do.')
-    if (mode === 'create' && !category.trim())
-      return setProblem(
-        'Name the garment. Its first letters go into the style code, which cannot change later.'
-      )
-    if (!sizeGroupId) return setProblem('Choose the size run the sample is cut in.')
-    if (!list.length) return setProblem('Add at least one colour.')
-    // Sent as typed: a box the person emptied stays empty rather than being
-    // filled again from the request.
-    if (mode === 'create')
-      return save(
-        {
-          name: name.trim(),
-          category: category.trim(),
-          season: season.trim() || null,
-          sizeGroupId,
-          colors: list,
-        },
-        list
-      )
-    if (!style) return
-    // Only what changed: the server checks each change against what was sampled.
-    const data: Record<string, unknown> = {}
-    if (name.trim() !== style.name) data.name = name.trim()
-    if ((category.trim() || null) !== (style.category || null))
-      data.category = category.trim() || null
-    if ((season.trim() || null) !== (style.season || null)) data.season = season.trim() || null
-    if (sizeGroupId !== style.sizeGroupId) data.sizeGroupId = sizeGroupId
-    if (list.join('\n') !== style.colors.join('\n')) data.colors = list
-    if (!Object.keys(data).length) return setProblem('Nothing has been changed yet.')
-    save(data, list)
-  }
-  const title =
-    mode === 'create' ? 'Create development style' : mode === 'edit' ? 'Edit style' : 'Add colour'
-  const sizes = runSizes(lookups, sizeGroupId)
-  return (
-    <FormFrame
-      icon={mode === 'edit' ? Pencil : mode === 'colour' ? Plus : Shirt}
-      title={title}
-      subtitle={
-        style
-          ? `${style.code} · ${style.name}`
-          : `${request.brand.name} · for ${request.number} ${request.title}`
-      }
-      width={mode === 'colour' ? 'max-w-3xl' : 'max-w-5xl'}
-      busy={busy}
-      error={problem || error}
-      onClose={onClose}
-      primary={
-        <button type="submit" form="sample-style-form" className="btn-primary" disabled={busy}>
-          {busy
-            ? 'Saving…'
-            : mode === 'create'
-              ? 'Create development style'
-              : mode === 'edit'
-                ? 'Save style changes'
-                : 'Add colours'}
-        </button>
-      }
-      footer={
-        <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
-          Cancel
-        </button>
-      }
-      footerNote={
-        mode === 'create'
-          ? undefined
-          : 'The draft specification keeps what still fits the style; a colour or size it no longer has is cleared, with the material lines for that colour only.'
-      }
-    >
-      <form
-        id="sample-style-form"
-        onSubmit={(e) => {
-          e.preventDefault()
-          // Opened over the workspace: the submit stays with this window.
-          e.stopPropagation()
-          submit()
-        }}
-      >
-        <fieldset disabled={busy} className="space-y-3">
-          {mode !== 'colour' && (
-            <Section icon={Shirt} title="Style">
-            <div className={FORM_GRID_3}>
-              <Field
-                label="Style name"
-                required
-              >
-                <input
-                  className="form-input"
-                  required
-                  maxLength={200}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </Field>
-              <Field
-                label="Garment category"
-                required={mode === 'create'}
-                hint={
-                  mode === 'create'
-                    ? 'Goes into the style code.'
-                    : undefined
-                }
-              >
-                <SuggestInput
-                  className="form-input"
-                  maxLength={100}
-                  placeholder="e.g. Shirt"
-                  value={category}
-                  onValueChange={setCategory}
-                  suggestions={distinctValues(lookups.styles.map((s) => s.category)).map(
-                    (value) => ({
-                      value,
-                    })
-                  )}
-                />
-              </Field>
-              <Field label="Season">
-                <SuggestInput
-                  className="form-input"
-                  maxLength={50}
-                  placeholder="e.g. SS-27"
-                  value={season}
-                  onValueChange={setSeason}
-                  suggestions={distinctValues(lookups.styles.map((s) => s.season)).map((value) => ({
-                    value,
-                  }))}
-                />
-              </Field>
-              <Field
-                label="Size run"
-                required
-                hint={
-                  mode === 'edit' && sizeRunFixed
-                    ? sizeRunFixed
-                    : sizes.length
-                      ? `Sizes: ${sizes.join(', ')}`
-                      : undefined
-                }
-              >
-                <SmartSelect
-                  className="form-input"
-                  value={sizeGroupId}
-                  disabled={mode === 'edit' && !!sizeRunFixed}
-                  onChange={(e) => setSizeGroupId(e.target.value)}
-                >
-                  <option value="">Pick a size run</option>
-                  {runs.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name}
-                    </option>
-                  ))}
-                </SmartSelect>
-              </Field>
-              {mode === 'create' && (
-                <div className="min-w-0">
-                  <span className="form-label">Style code</span>
-                  {/* Asked of the request, so sampling rights are enough to see it. */}
-                  <NextStyleCode
-                    endpoint={`/sampling/${request.id}/next-style-code`}
-                    brandId={request.brandId}
-                    category={category}
-                    season={season}
-                  />
-                  <span className="text-muted-foreground mt-1.5 block text-xs leading-snug">
-                    Made by the ERP. It cannot be changed later.
-                  </span>
-                </div>
-              )}
-            </div>
-            </Section>
-          )}
-          <Section icon={Palette} title="Colours">
-            <ColourChips
-              value={colours}
-              onChange={setColours}
-              typed={typed}
-              onTyped={setTyped}
-              kept={kept}
-              keptNote={keptNote}
-              onProblem={setProblem}
-            />
-          </Section>
-        </fieldset>
-      </form>
-      {pending && (
-        <ReasonDialog
-          title="Clear part of the draft specification?"
-          description={`${pending.loss} The style as saved does not have those colours or sizes.`}
-          confirmLabel={mode === 'create' ? 'Create and clear them' : 'Save and clear them'}
-          cancelLabel="Go back"
-          danger
-          requireReason={false}
-          busy={busy}
-          onCancel={() => setPending(null)}
-          onConfirm={() => {
-            const data = pending.data
-            setPending(null)
-            onSave(data)
-          }}
-        />
-      )}
-    </FormFrame>
-  )
-}
-
-/**
- * Colours as chips: typed into the box and added with Enter or the button,
- * several at once with commas, each removed with its own cross. Enter in an
- * empty box goes on to the next box, as everywhere else.
- */
-function ColourChips({
-  value,
-  onChange,
-  typed,
-  onTyped,
-  kept,
-  keptNote,
-  onProblem,
-}: {
-  value: string[]
-  onChange: (colours: string[]) => void
-  typed: string
-  onTyped: (text: string) => void
-  /** Colours that cannot be taken off here. */
-  kept: string[]
-  keptNote: string
-  onProblem: (message: string) => void
-}) {
-  const isKept = (c: string) => kept.some((k) => k.toLowerCase() === c.toLowerCase())
-  const add = () => {
-    const result = addColours(value, typed)
-    onProblem(result.problem)
-    if (result.problem) return
-    onChange(result.colours)
-    onTyped('')
-  }
-  return (
-    <div className="space-y-2">
-      <span className="form-label">
-        Colours
-        <span className="text-primary ml-1" aria-label="required">
-          *
-        </span>
-      </span>
-      {value.length ? (
-        <ul className="flex flex-wrap gap-1.5" aria-label="Colours on the style">
-          {value.map((c) => (
-            <li key={c} className="badge-neutral">
-              {c}
-              {isKept(c) ? (
-                <span title={keptNote}>
-                  <LockKeyhole size={12} aria-label={keptNote} />
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className="btn-ghost p-0.5"
-                  aria-label={`Remove ${c}`}
-                  onClick={() => onChange(value.filter((x) => x !== c))}
-                >
-                  <X size={12} />
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="text-muted-foreground text-xs">
-          No colours yet. Add each colour the buyer wants sampled.
-        </p>
-      )}
-      <div className="flex gap-2">
-        <input
-          className="form-input"
-          aria-label="New colour"
-          placeholder="e.g. White, Navy"
-          maxLength={200}
-          // Enter adds the colour here; the form-wide Enter is left out.
-          data-enter-own
-          value={typed}
-          onChange={(e) => onTyped(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return
-            e.preventDefault()
-            if (typed.trim()) add()
-            else focusNextBox(e.currentTarget)
-          }}
-        />
-        <button
-          type="button"
-          className="btn-secondary shrink-0"
-          disabled={!typed.trim()}
-          onClick={add}
-        >
-          <Plus size={15} /> Add colour
-        </button>
-      </div>
-      <p className="text-muted-foreground text-xs">
-        Press Enter to add.
-      </p>
-    </div>
-  )
-}
 
 /** A style we already have: a re-sample, or one no open request is developing. */
 function LinkWindow({

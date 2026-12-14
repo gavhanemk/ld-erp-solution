@@ -769,6 +769,7 @@ export function ValuePicker({
   onAdded,
   hideLabel = false,
   owner = 'item',
+  addValue,
 }: {
   parameter: Parameter
   values: Value[]
@@ -778,6 +779,8 @@ export function ValuePicker({
   readOnly: boolean
   mayAdd: boolean
   onAdded: (v: Value) => void
+  /** Adds a value another way than Masters' own (a sample's colour, 14 Dec 2026): the code is made from the name. */
+  addValue?: (name: string) => Promise<Value>
   /** The form gives the field its own label (the Style form's Colours, 8 Dec 2026). */
   hideLabel?: boolean
   /** What the values are picked for, in the remove button's words. */
@@ -935,6 +938,7 @@ export function ValuePicker({
             }}
             onCancel={() => setAdding(null)}
             note="Added to Masters → Parameters, and picked here."
+            addValue={addValue}
           />
         </div>
       )}
@@ -1105,6 +1109,7 @@ export function NewValueBox({
   onCancel,
   note,
   initialName = '',
+  addValue,
 }: {
   parameter: Parameter
   onAdded: (v: Value) => void
@@ -1112,6 +1117,8 @@ export function NewValueBox({
   note?: string
   /** The name searched for, to start with. */
   initialName?: string
+  /** Adds it another way than Masters' own (a sample's colour): no code box, the code is made from the name. */
+  addValue?: (name: string) => Promise<Value>
 }) {
   const [name, setName] = useState(initialName)
   const [code, setCode] = useState('')
@@ -1134,8 +1141,10 @@ export function NewValueBox({
     setBusy(true)
     setProblem(null)
     try {
-      const r = await api.post<{ data: Value }>('/masters/parameter-values', { parameterId: parameter.id, name: typed, ...(code.trim() ? { code: code.trim() } : {}) })
-      onAdded({ id: r.data.id, name: r.data.name, code: r.data.code })
+      const v = addValue
+        ? await addValue(typed)
+        : (await api.post<{ data: Value }>('/masters/parameter-values', { parameterId: parameter.id, name: typed, ...(code.trim() ? { code: code.trim() } : {}) })).data
+      onAdded({ id: v.id, name: v.name, code: v.code })
     } catch (err) {
       // "Colour has Teal (TEA) already." — the server's words, beside the box.
       setProblem(apiErrorMessage(err, `Could not add the ${word}. Is the API running?`))
@@ -1168,24 +1177,27 @@ export function NewValueBox({
               setName(e.target.value)
               setProblem(null)
             }}
-            onKeyDown={(e) => keys(e, false)}
+            // With no code box after it, Enter here adds it.
+            onKeyDown={(e) => keys(e, Boolean(addValue))}
           />
         </label>
-        <label className="min-w-[8rem] flex-1">
-          <span className="text-muted-foreground mb-1 block text-xs">Short code (optional)</span>
-          <input
-            className="form-input h-9 font-mono uppercase placeholder:font-sans placeholder:normal-case"
-            value={code}
-            maxLength={12}
-            placeholder="From the name"
-            data-enter-own
-            onChange={(e) => {
-              setCode(e.target.value)
-              setProblem(null)
-            }}
-            onKeyDown={(e) => keys(e, true)}
-          />
-        </label>
+        {!addValue && (
+          <label className="min-w-[8rem] flex-1">
+            <span className="text-muted-foreground mb-1 block text-xs">Short code (optional)</span>
+            <input
+              className="form-input h-9 font-mono uppercase placeholder:font-sans placeholder:normal-case"
+              value={code}
+              maxLength={12}
+              placeholder="From the name"
+              data-enter-own
+              onChange={(e) => {
+                setCode(e.target.value)
+                setProblem(null)
+              }}
+              onKeyDown={(e) => keys(e, true)}
+            />
+          </label>
+        )}
         <button type="button" className="btn-primary h-9 px-3 text-xs" aria-busy={busy} onClick={() => void add()}>
           {busy ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />} Add
         </button>
@@ -1194,8 +1206,10 @@ export function NewValueBox({
         </button>
       </div>
       <p className="form-help">
-        {note ?? 'Added to Masters → Parameters for every item, and ticked here.'} The short code goes into the variant&apos;s code; left empty, one is made from the
-        name.
+        {note ?? 'Added to Masters → Parameters for every item, and ticked here.'}{' '}
+        {addValue
+          ? 'Its short code is made from the name.'
+          : 'The short code goes into the variant’s code; left empty, one is made from the name.'}
       </p>
       {problem && (
         <p className="mt-1 flex items-center gap-1.5 text-xs text-red-400" role="alert">

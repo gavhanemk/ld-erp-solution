@@ -33,18 +33,27 @@ export function StyleColourPicker({
   value,
   onChange,
   styleId,
+  mayAdd: mayAddHere,
+  addColour,
 }: {
   value: unknown
   onChange: (v: string[]) => void
   /** The style being edited; none for a new one. */
   styleId?: string
+  /**
+   * A sample's style form (14 Dec 2026): whoever may make the sample's style
+   * adds the buyer's colour, through the sample's own door. Masters → Styles
+   * leaves both out: the Parameters right, and Masters' own add.
+   */
+  mayAdd?: boolean
+  addColour?: (name: string) => Promise<Value>
 }) {
   const list = Array.isArray(value) ? (value as string[]) : typeof value === 'string' && value ? value.split(',').map((s) => s.trim()).filter(Boolean) : []
   const [data, setData] = useState<Data | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
-  const mayAdd = can('masters.parameters', 'create')
+  const mayAdd = mayAddHere ?? can('masters.parameters', 'create')
 
   useEffect(() => {
     let live = true
@@ -111,9 +120,9 @@ export function StyleColourPicker({
     setBusy(c)
     setNote(null)
     try {
-      const r = await api.post<{ data: Value }>('/masters/parameter-values', { parameterId: data.parameterId, name: c })
-      setData((d) => (d ? { ...d, values: [...d.values, { id: r.data.id, name: r.data.name, code: r.data.code }] } : d))
-      setNote(`${r.data.name} (${r.data.code}) added to Masters → Parameters → Colour.`)
+      const v = addColour ? await addColour(c) : (await api.post<{ data: Value }>('/masters/parameter-values', { parameterId: data.parameterId, name: c })).data
+      setData((d) => (d ? { ...d, values: [...d.values, { id: v.id, name: v.name, code: v.code }] } : d))
+      setNote(`${v.name} (${v.code}) added to Masters → Parameters → Colour.`)
     } catch (err) {
       setNote(apiErrorMessage(err, `Could not add ${c} to Colours. Is the API running?`))
     } finally {
@@ -143,6 +152,7 @@ export function StyleColourPicker({
         onAdded={added}
         hideLabel
         owner="style"
+        addValue={addColour}
       />
       {master.length === 0 && <p className="text-muted-foreground text-sm">No colours in Masters → Parameters yet.</p>}
       {others.length > 0 && (

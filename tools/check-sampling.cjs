@@ -1415,6 +1415,12 @@ async function main() {
   check('an older sample style keeps a colour typed before the Colours master', () =>
     assert.deepEqual(keptTyped.colors, ['White', 'ZZ Typed Before', 'Navy'])
   )
+  // Edit style opens the Masters form on the style whole, read with Sampling rights.
+  const wholeStyle = await call('GET', `/${doc.id}/style`, undefined, samplerOnly)
+  check('the sample reads its own style whole for Edit style', () => {
+    assert.equal(wholeStyle.status, 200, JSON.stringify(wholeStyle.body))
+    assert.deepEqual([wholeStyle.body.data.code, wholeStyle.body.data.gsm, wholeStyle.body.data.composition], [formMade.code, 120, '100% Cotton'])
+  })
   doc = keptDoc
   const styleAudit = () =>
     db.auditLog.findMany({
