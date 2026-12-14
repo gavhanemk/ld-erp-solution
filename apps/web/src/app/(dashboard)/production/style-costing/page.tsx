@@ -229,13 +229,13 @@ export default function StyleCostingPage() {
         </div>
       </div>
 
-      {/* The filters: every style, or one; then colour, customer, SO, MO and dates. */}
-      <div className="glass-card space-y-3 p-4">
+      {/* The filters, in one row (owner, 14 Dec 2026): style, colour, customer, SO, MO and dates, each labelled, all one height; on a narrow screen they wrap. */}
+      <div className="glass-card p-4">
         <div className="flex flex-wrap items-end gap-3">
-          <label className="block w-full sm:w-96">
+          <label className="block w-full sm:w-auto sm:flex-[2_1_14rem]">
             <span className="form-label">Style</span>
             <SmartSelect
-              className="form-input"
+              className="form-input h-9"
               value={styleId}
               onChange={(e) => {
                 setStyleId(e.target.value)
@@ -251,9 +251,9 @@ export default function StyleCostingPage() {
               ))}
             </SmartSelect>
           </label>
-          <label className="block w-full sm:w-52">
+          <label className="block w-full sm:w-auto sm:flex-[1_1_8rem]">
             <span className="form-label">Colour</span>
-            <SmartSelect className="form-input" value={colour} onChange={(e) => setColour(e.target.value)} aria-label="Colour">
+            <SmartSelect className="form-input h-9" value={colour} onChange={(e) => setColour(e.target.value)} aria-label="Colour">
               <option value="">All colours</option>
               {(picked?.colours.length ? picked.colours : choices.colours).map((c) => (
                 <option key={c} value={c}>
@@ -262,37 +262,47 @@ export default function StyleCostingPage() {
               ))}
             </SmartSelect>
           </label>
-        </div>
-        <div className="border-border flex w-full flex-wrap items-center gap-2 border-t pt-3">
-          <SmartSelect className="form-input h-9 w-full sm:w-56" value={customerId} onChange={(e) => setCustomerId(e.target.value)} aria-label="Customer">
-            <option value="">Every customer</option>
-            {choices.customers.map(([id, name]) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </SmartSelect>
-          <div className="bg-field border-field-edge flex w-full items-center gap-2 rounded-lg border px-3 py-1.5 sm:w-36">
-            <Search size={14} className="text-muted-foreground shrink-0" />
-            <input className="text-foreground placeholder:text-muted-foreground w-full border-0 bg-transparent text-sm outline-none" placeholder="SO no." value={soQuery} onChange={(e) => setSoQuery(e.target.value)} aria-label="SO number" />
-          </div>
-          <div className="bg-field border-field-edge flex w-full items-center gap-2 rounded-lg border px-3 py-1.5 sm:w-36">
-            <Search size={14} className="text-muted-foreground shrink-0" />
-            <input className="text-foreground placeholder:text-muted-foreground w-full border-0 bg-transparent text-sm outline-none" placeholder="MO no." value={moQuery} onChange={(e) => setMoQuery(e.target.value)} aria-label="MO number" />
-          </div>
-          <label className="text-muted-foreground flex items-center gap-1.5 text-xs">
-            From
-            <input type="date" className="form-input h-9 w-36" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="From date" />
+          <label className="block w-full sm:w-auto sm:flex-[1.4_1_10rem]">
+            <span className="form-label">Customer</span>
+            <SmartSelect className="form-input h-9" value={customerId} onChange={(e) => setCustomerId(e.target.value)} aria-label="Customer">
+              <option value="">Every customer</option>
+              {choices.customers.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </SmartSelect>
           </label>
-          <label className="text-muted-foreground flex items-center gap-1.5 text-xs">
-            To
-            <input type="date" className="form-input h-9 w-36" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label="To date" />
+          <label className="block w-full sm:w-auto sm:flex-[1_1_6.5rem]">
+            <span className="form-label">SO No.</span>
+            <span className="bg-field border-field-edge flex h-9 items-center gap-2 rounded-lg border px-3">
+              <Search size={14} className="text-muted-foreground shrink-0" />
+              <input className="text-foreground placeholder:text-muted-foreground w-full min-w-0 border-0 bg-transparent text-sm outline-none" placeholder="SO no." value={soQuery} onChange={(e) => setSoQuery(e.target.value)} aria-label="SO number" />
+            </span>
           </label>
-          {filtered && (
-            <button type="button" className="text-primary text-xs hover:underline" onClick={clear}>
-              Clear
-            </button>
-          )}
+          <label className="block w-full sm:w-auto sm:flex-[1_1_6.5rem]">
+            <span className="form-label">MO No.</span>
+            <span className="bg-field border-field-edge flex h-9 items-center gap-2 rounded-lg border px-3">
+              <Search size={14} className="text-muted-foreground shrink-0" />
+              <input className="text-foreground placeholder:text-muted-foreground w-full min-w-0 border-0 bg-transparent text-sm outline-none" placeholder="MO no." value={moQuery} onChange={(e) => setMoQuery(e.target.value)} aria-label="MO number" />
+            </span>
+          </label>
+          <label className="block w-full sm:w-auto sm:flex-[1_1_8.75rem]">
+            <span className="form-label">From</span>
+            <input type="date" className="form-input h-9 w-full" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="From date" />
+          </label>
+          {/* Clear sits in To's label line, so it never takes a place of its own in the row. */}
+          <div className="block w-full sm:w-auto sm:flex-[1_1_8.75rem]">
+            <span className="form-label flex items-center justify-between gap-2">
+              <label htmlFor="style-costing-to">To</label>
+              {filtered && (
+                <button type="button" className="text-primary text-xs font-normal hover:underline" onClick={clear}>
+                  Clear
+                </button>
+              )}
+            </span>
+            <input id="style-costing-to" type="date" className="form-input h-9 w-full" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label="To date" />
+          </div>
         </div>
       </div>
 
