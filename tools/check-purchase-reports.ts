@@ -324,9 +324,11 @@ async function main() {
     const saved = await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: bill10.id }, select: { taxableAmount: true, cgst: true, sgst: true, igst: true, roundOff: true, totalAmount: true, charges: { select: { amount: true, cgst: true, sgst: true, igst: true } } } })
     const noGst = saved.charges.filter((c) => Number(c.cgst) + Number(c.sgst) + Number(c.igst) === 0).reduce((t, c) => t + Number(c.amount), 0)
     const gstBase = Number(saved.taxableAmount) - noGst
-    const row = ((await run('purchase-register', { q: bill10.billNumber })).all.rows as Array<Record<string, unknown>>).find((r) => r.billNumber === bill10.billNumber && r.total !== undefined)
-    const adds = row ? Number(row.taxable) + Number(row.gst) + Number(row.nonGst ?? 0) + Number(row.roundOff ?? 0) : NaN
-    check(`Purchase Register: Taxable is the GST base (₹${gstBase}); ₹${noGst} freight without GST shows on its own; the row adds to the bill total`, !!row && noGst > 0 && near(row.taxable, gstBase) && near(row.nonGst, noGst) && near(adds, Number(saved.totalAmount)), row && { taxable: row.taxable, nonGst: row.nonGst, gst: row.gst, total: row.total, adds, saved: { taxable: Number(saved.taxableAmount), noGst } })
+    // The bill's rows together (its lines, then each charge on a row of its own).
+    const rowsOf10 = ((await run('purchase-register', { q: bill10.billNumber })).all.rows as Array<Record<string, unknown>>).filter((r) => r.billNumber === bill10.billNumber)
+    const sum10 = (k: string) => rowsOf10.reduce((t, r) => t + Number(r[k] ?? 0), 0)
+    const adds = sum10('taxable') + sum10('gst') + sum10('nonGst') + sum10('roundOff')
+    check(`Purchase Register: Taxable is the GST base (₹${gstBase}); ₹${noGst} freight without GST shows on its own; the rows add to the bill total`, rowsOf10.length > 0 && noGst > 0 && near(sum10('taxable'), gstBase) && near(sum10('nonGst'), noGst) && near(adds, Number(saved.totalAmount)), { taxable: sum10('taxable'), nonGst: sum10('nonGst'), gst: sum10('gst'), adds, total: Number(saved.totalAmount), rows: rowsOf10.length })
   }
 
   // Pending TDS on a bill or payment (#165): a delete undoes it rather than failing, an edit keeps what was taken.

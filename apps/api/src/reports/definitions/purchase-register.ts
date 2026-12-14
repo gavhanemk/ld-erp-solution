@@ -169,6 +169,13 @@ export const purchaseRegister: ReportDefinition = {
       'unit',
       'rate',
       'gross',
+      'addLess',
+      'taxable',
+      'nonGst',
+      'cgst',
+      'sgst',
+      'igst',
+      'gst',
     ],
     /*
      * Twenty columns across a landscape A4, which is only possible because
@@ -264,12 +271,14 @@ export const purchaseRegister: ReportDefinition = {
     const live: Prisma.PurchaseInvoiceWhereInput = {
       AND: [where, { status: { not: 'CANCELLED' } }],
     }
-    const [lineRows, emptyBills, cancelledBills] = await Promise.all([
+    const [lineRows, chargeRows, emptyBills, cancelledBills] = await Promise.all([
       tx.purchaseInvoiceLine.count({ where: { bill: live } }),
+      // A charge prints a row of its own on a bill with lines.
+      tx.purchaseInvoiceCharge.count({ where: { bill: { AND: [live, { lines: { some: {} } }] } } }),
       tx.purchaseInvoice.count({ where: { AND: [live, { lines: { none: {} } }] } }),
       tx.purchaseInvoice.count({ where: { AND: [where, { status: 'CANCELLED' }] } }),
     ])
-    const totalRows = lineRows + emptyBills + cancelledBills
+    const totalRows = lineRows + chargeRows + emptyBills + cancelledBills
 
     const bills = await tx.purchaseInvoice.findMany({
       where,
@@ -300,7 +309,7 @@ export const purchaseRegister: ReportDefinition = {
         supplier: { select: { name: true, gstin: true } },
         po: { select: { poNumber: true } },
         charges: {
-          select: { amount: true, cgst: true, sgst: true, igst: true, chargeType: { select: { name: true } } },
+          select: { amount: true, gstRate: true, cgst: true, sgst: true, igst: true, chargeType: { select: { name: true } } },
         },
         lines: {
           orderBy: { sortOrder: 'asc' },
@@ -311,6 +320,10 @@ export const purchaseRegister: ReportDefinition = {
             unitPrice: true,
             uomFactor: true,
             gstRate: true,
+            taxableValue: true,
+            cgst: true,
+            sgst: true,
+            igst: true,
             item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
             poLine: { select: { po: { select: { poNumber: true } } } },
             grnLine: { select: { grn: { select: { grnNumber: true } }, poLine: { select: { po: { select: { poNumber: true } } } } } },
@@ -330,7 +343,7 @@ export const purchaseRegister: ReportDefinition = {
       const lines = cancelled ? [] : b.lines
       // A whole bill or none of it: half a bill under the cap would print
       // totals that its own lines do not add up to.
-      if (rows.length + Math.max(1, lines.length) > rowCap) break
+      if (rows.length + (lines.length ? lines.length + b.charges.length : 1) > rowCap) break
 
       const document = {
         sr: n + 1,
@@ -401,14 +414,8 @@ export const purchaseRegister: ReportDefinition = {
         .filter(Boolean)
         .join(' · ')
 
-      const totals = {
-        addLess,
-        taxable,
-        nonGst,
-        cgst,
-        sgst,
-        igst,
-        gst: round2(cgst + sgst + igst),
+      // What only the bill as a whole has: printed on its first row.
+      const billLevel = {
         roundOff,
         total: Number(b.totalAmount),
         tds,
@@ -422,13 +429,20 @@ export const purchaseRegister: ReportDefinition = {
       }
 
       if (lines.length === 0) {
-        rows.push({ ...document, ...totals })
+        rows.push({ ...document, addLess, taxable, nonGst, cgst, sgst, igst, gst: round2(cgst + sgst + igst), ...billLevel })
         continue
       }
 
-      lines.forEach((l, i) => {
+      /*
+       * Each line its own taxable value (after its share of any discount) and GST, as the bill priced it;
+       * each charge a row of its own. The rows then add down to the bill: Σ Taxable = its GST base, Σ GST =
+       * its GST, Σ Charges without GST, and Taxable + GST + those + Round Off = Bill Total.
+       */
+      const lineRows: Array<Record<string, unknown>> = lines.map((l, i) => {
         const description = l.description?.trim() ?? ''
-        rows.push({
+        const lineTaxable = round2(Number(l.taxableValue))
+        const [lc, ls, li] = [Number(l.cgst), Number(l.sgst), Number(l.igst)]
+        return {
           ...document,
           poNumber: poOf(b, l),
           grnNumber: l.grnLine?.grn.grnNumber ?? '',
@@ -443,21 +457,59 @@ export const purchaseRegister: ReportDefinition = {
           unit: l.item.uom?.symbol ?? '',
           rate: round2(ratePerPiece(l)),
           gross: gross[i],
-          ...(i === 0 ? totals : {}),
-        })
+          addLess: round2(lineTaxable - gross[i]),
+          taxable: lineTaxable,
+          cgst: lc,
+          sgst: ls,
+          igst: li,
+          gst: round2(lc + ls + li),
+        }
       })
+      const chargeRows: Array<Record<string, unknown>> = b.charges.map((c) => {
+        const free = noGst(c)
+        const [cc, cs, ci] = [Number(c.cgst), Number(c.sgst), Number(c.igst)]
+        return {
+          ...document,
+          item: c.chargeType.name,
+          description: free ? 'Charge — no GST' : 'Charge',
+          gstRate: free ? null : Number(c.gstRate) / 100,
+          addLess: free ? null : round2(Number(c.amount)),
+          taxable: free ? null : round2(Number(c.amount)),
+          nonGst: free ? round2(Number(c.amount)) : null,
+          cgst: free ? null : cc,
+          sgst: free ? null : cs,
+          igst: free ? null : ci,
+          gst: free ? null : round2(cc + cs + ci),
+        }
+      })
+      const billRows = [...lineRows, ...chargeRows]
+      // Paise the bill rounded at its own level (never more than a few): kept on its first row, so every
+      // column still adds to the bill's own figure.
+      const sum = (k: string) => billRows.reduce((t, r) => t + Number(r[k] ?? 0), 0)
+      const first = billRows[0]
+      for (const [k, want] of [['taxable', taxable], ['cgst', cgst], ['sgst', sgst], ['igst', igst]] as const) {
+        const gap = round2(want - sum(k))
+        if (Math.abs(gap) >= 0.01) first[k] = round2(Number(first[k] ?? 0) + gap)
+      }
+      first.addLess = round2(Number(first.taxable ?? 0) - Number(first.gross ?? 0))
+      first.gst = round2(Number(first.cgst ?? 0) + Number(first.sgst ?? 0) + Number(first.igst ?? 0))
+      Object.assign(first, billLevel)
+      rows.push(...billRows)
     }
 
-    // One entry per bill — its first line, which carries its figures.
-    const perBill: BillFigures[] = rows
-      .filter((r, i) => i === 0 || r.billNumber !== rows[i - 1].billNumber)
-      .map((r) => ({
+    // One entry per bill: its rows added up, and the figures only its first row carries.
+    const byBill = new Map<string, Array<Record<string, unknown>>>()
+    for (const r of rows) byBill.set(String(r.billNumber), [...(byBill.get(String(r.billNumber)) ?? []), r])
+    const add = (list: Array<Record<string, unknown>>, k: string) => round2(list.reduce((t, r) => t + Number(r[k] ?? 0), 0))
+    const perBill: BillFigures[] = [...byBill.values()]
+      .map((list) => ({ r: list[0], list }))
+      .map(({ r, list }) => ({
         billDate: r.billDate as Date,
         supplier: String(r.supplier ?? ''),
-        taxable: Number(r.taxable ?? 0),
-        cgst: Number(r.cgst ?? 0),
-        sgst: Number(r.sgst ?? 0),
-        igst: Number(r.igst ?? 0),
+        taxable: add(list, 'taxable'),
+        cgst: add(list, 'cgst'),
+        sgst: add(list, 'sgst'),
+        igst: add(list, 'igst'),
         total: Number(r.total ?? 0),
         paid: Number(r.paid ?? 0),
         balance: Number(r.balance ?? 0),
