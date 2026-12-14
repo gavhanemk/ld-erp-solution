@@ -260,7 +260,9 @@ function Mini({ label, className = '', children }: { label: string; className?: 
  * BOM on its Pricing step over this form, and the saved price comes back into
  * every line that uses it. A buyer's own deal is the line's discount. Only a
  * style with no BOM yet takes a typed rate. The margin over cost shows under
- * the rate. A
+ * the rate. A job-work quotation (picked as Type, or set by a job-work
+ * customer) takes a typed job charge instead: the BOM's price and cost are the
+ * garment's, fabric and all, and the customer sends the fabric. A
  * style not in the master yet is added from the dropdown without leaving the
  * form. GST is shown as the order will charge it. Saved as a draft, or saved
  * and marked sent once it has gone to the buyer.
@@ -304,6 +306,8 @@ export function QuotationDialog({
   const [nextNumber, setNextNumber] = useState('')
   const [validUntil, setValidUntil] = useState(inDays(15))
   const [isJobWork, setIsJobWork] = useState(false)
+  /** Type picked by hand, or from the saved quotation: no longer follows the customer. */
+  const [typeTouched, setTypeTouched] = useState(false)
   const [customerRef, setCustomerRef] = useState('')
   const [salesperson, setSalesperson] = useState('')
   // The Salesperson box: Masters → Salespersons, added to and changed from here (9 Dec 2026).
@@ -355,6 +359,7 @@ export function QuotationDialog({
     setQuoteDate(today())
     setValidUntil(inDays(15))
     setIsJobWork(false)
+    setTypeTouched(false)
     setCustomerRef('')
     setSalesperson('')
     setBillDiscount('')
@@ -397,6 +402,7 @@ export function QuotationDialog({
           setQuoteDate(day(s.quoteDate))
           setValidUntil(day(s.validUntil))
           setIsJobWork(s.isJobWork)
+          setTypeTouched(true)
           setCustomerRef(s.customerRef ?? '')
           setSalesperson(s.salesperson ?? '')
           setBillDiscount(Number(s.discountAmount) > 0 ? String(Number(s.discountAmount)) : '')
@@ -629,7 +635,8 @@ export function QuotationDialog({
         const colour = color
         const linked = st ? (st.items.find((i) => same(i.color, colour)) ?? st.items.find((i) => !i.color) ?? (st.items.length === 1 ? st.items[0] : undefined)) : undefined
         const sibling = ls.find((o) => o.key !== key && o.itemId && same(o.styleCode, styleCode))
-        const bom = st ? pickBom(st.boms, colour) : null
+        // Job work bills a job charge, typed: the BOM's price is the garment's, fabric and all.
+        const bom = st && !isJobWork ? pickBom(st.boms, colour) : null
         // Without a linked item, the item whose name carries the style's
         // garment type ("Trouser" → Men's Cotton Trouser) when only one does.
         // The item already on the line stays only while it is that garment,
@@ -659,6 +666,31 @@ export function QuotationDialog({
           next.rateFromBom = false
         }
         return next
+  }
+
+  /**
+   * Own order or job work. A job-work quotation bills a job charge on the
+   * customer's fabric, so a rate that is a BOM's garment price is cleared for
+   * the job charge to be typed; made an own order again, every line with a
+   * BOM takes the BOM's price, as it does there.
+   */
+  const changeType = (job: boolean) => {
+    setIsJobWork(job)
+    setLines((ls) =>
+      ls.map((l) => {
+        const st = styles.find((x) => same(x.code, l.styleCode))
+        const b = st ? pickBom(st.boms, l.color) : null
+        if (!b) return l
+        return job ? { ...l, unitPrice: '', rateFromBom: false } : { ...l, unitPrice: b.price != null ? String(b.price) : '', rateFromBom: true }
+      }),
+    )
+  }
+
+  /** The customer picked: a job-work customer makes it a job-work quotation, until Type is picked by hand. */
+  const pickCustomer = (id: string, list = customers) => {
+    setCustomerId(id)
+    const c = list.find((x) => x.id === id)
+    if (c && !typeTouched && (c.type === 'JOB_WORK') !== isJobWork) changeType(c.type === 'JOB_WORK')
   }
 
   /** A style picked (or its one colour, on a style without the colour list): the row is one line again. */
@@ -740,7 +772,8 @@ export function QuotationDialog({
       const rate = Number(l.unitPrice) || 0
       const disc = Math.min(100, Number(l.discount) || 0)
       const style = l.styleCode.trim() ? (styleByCode.get(l.styleCode.trim().toLowerCase()) ?? null) : null
-      return { l, item, style, run, fixed, groupId, dropped, qty, rate, disc, bom: style ? pickBom(style.boms, l.color) : null }
+      // On job work the rate is a typed job charge: no BOM price, lock or margin.
+      return { l, item, style, run, fixed, groupId, dropped, qty, rate, disc, bom: style && !isJobWork ? pickBom(style.boms, l.color) : null }
     })
     // The same engine the server prices the quotation with, and the order
     // made from it: discounts, each line's GST, each charge as its row says.
@@ -791,7 +824,7 @@ export function QuotationDialog({
           : noSizes
             ? { text: `${noSizes.l.styleCode || noSizes.item?.code || 'A line'}: type its pieces size by size, under the line.`, lineKey: noSizes.l.key }
             : unfinished
-              ? { text: 'Every line needs pieces and a rate.', lineKey: unfinished.l.key }
+              ? { text: `Every line needs pieces and ${isJobWork ? 'a job charge' : 'a rate'}.`, lineKey: unfinished.l.key }
               : validUntil && validUntil < quoteDate
                 ? { text: 'It cannot expire before it is made.' }
                 : chargeNoType
@@ -941,7 +974,7 @@ export function QuotationDialog({
                       id="qt-customer"
                       className="form-input pl-9"
                       value={customerId}
-                      onChange={(e) => setCustomerId(e.target.value)}
+                      onChange={(e) => pickCustomer(e.target.value)}
                       // A customer not yet in Masters is added here, without leaving the quotation.
                       createNoun="customer"
                       onCreate={can('masters', 'create') ? (typed) => setCustomerForm({ typed }) : undefined}
@@ -991,7 +1024,15 @@ export function QuotationDialog({
                     </SmartSelect>
                   </Field>
                   <Field label="Type" htmlFor="qt-type">
-                    <SmartSelect id="qt-type" className="form-input" value={isJobWork ? 'job' : 'own'} onChange={(e) => setIsJobWork(e.target.value === 'job')}>
+                    <SmartSelect
+                      id="qt-type"
+                      className="form-input"
+                      value={isJobWork ? 'job' : 'own'}
+                      onChange={(e) => {
+                        changeType(e.target.value === 'job')
+                        setTypeTouched(true)
+                      }}
+                    >
                       <option value="own">Own order</option>
                       <option value="job">Job work</option>
                     </SmartSelect>
@@ -1010,7 +1051,14 @@ export function QuotationDialog({
 
               <Section icon={Package} title="Garments and rates" actions={<span className="text-muted-foreground text-xs tabular-nums">{totals.pieces.toLocaleString('en-IN')} pcs</span>}>
                 <p className="text-muted-foreground mb-2.5 text-xs">
-                  Pick the style and colour, and the rate comes from the selling price on its BOM. To change that price, use <b className="text-foreground font-medium">Change price on BOM</b> under the rate. For one buyer&apos;s special deal, give a discount in Disc %.
+                  {isJobWork ? (
+                    <>Job work: the customer sends the fabric, so type the job charge per piece. The BOM&apos;s selling price is for our own garments and is not used here.</>
+                  ) : (
+                    <>
+                      Pick the style and colour, and the rate comes from the selling price on its BOM. To change that price, use <b className="text-foreground font-medium">Change price on BOM</b> under the rate. For one buyer&apos;s
+                      special deal, give a discount in Disc %.
+                    </>
+                  )}
                 </p>
                 <div className="border-border overflow-x-auto rounded-lg border">
                   <table className="w-full min-w-[1080px] table-fixed border-collapse text-sm">
@@ -1022,7 +1070,7 @@ export function QuotationDialog({
                           ['Colour', 'w-32'],
                           ['Item billed as', 'w-56'],
                           ['Pieces', 'w-24 text-right'],
-                          ['Rate ₹/pc', 'w-40 text-right'],
+                          [isJobWork ? 'Job charge ₹/pc' : 'Rate ₹/pc', 'w-40 text-right'],
                           ['Disc %', 'w-20 text-right'],
                           ['GST', 'w-14 text-right'],
                           ['Amount', 'w-28 text-right'],
@@ -1168,7 +1216,7 @@ export function QuotationDialog({
                                   <StepInput decimals className={`${cell} text-right tabular-nums`} value={p.l.unitPrice} placeholder="0.00" onValueChange={(v) => setLine(p.l.key, { unitPrice: v, rateFromBom: false })} aria-label={`Row ${i + 1} rate`} />
                                 )}
                                 <div className="mt-0.5 space-y-0.5 text-right text-[10px] leading-snug">
-                                  {!st ? null : !p.bom ? (
+                                  {!st || isJobWork ? null : !p.bom ? (
                                     <span className={draftBom(st.boms, p.l.color) ? 'warn-text' : 'text-muted-foreground'}>
                                       {(() => {
                                         const d = draftBom(st.boms, p.l.color)
@@ -1302,7 +1350,7 @@ export function QuotationDialog({
                     onDone={(c) => {
                       // Saved in Masters → Customers: in the list, picked, and their GST read again.
                       setCustomers((list) => [...list.filter((x) => x.id !== c.id), c].sort((a, b) => a.name.localeCompare(b.name)))
-                      setCustomerId(c.id)
+                      pickCustomer(c.id, [c])
                       setCustomerVersion((v) => v + 1)
                     }}
                   />
