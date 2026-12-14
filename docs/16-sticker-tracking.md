@@ -1512,8 +1512,8 @@ A bundle not there is refused with where it is, in the scan box's own sentence. 
 
 ### 18.3 Migrations (local only)
 
-- `20261213100500_sticker_regroup_enums`: `REGROUP` and `WashLotStatus`, alone, as Postgres needs.
-- `20261213100600_sticker_wash_lots`: the `wash_lots` table; `washLotId` on bundles and floor events; `operations.worksInLots` (default off); the `WL` series for every company. Also in `seed-core.ts` and Settings' series labels.
+- `20261214150500_sticker_regroup_enums`: `REGROUP` and `WashLotStatus`, alone, as Postgres needs.
+- `20261214150600_sticker_wash_lots`: the `wash_lots` table; `washLotId` on bundles and floor events; `operations.worksInLots` (default off); the `WL` series for every company. Also in `seed-core.ts` and Settings' series labels.
 
 Both are additive. They were applied with `migrate deploy` to the demo, clean and both live-copy databases, and `migrate diff` shows only the old drift. On live they go after Phases 3 and 4's five, with "APPROVED FOR LIVE".
 

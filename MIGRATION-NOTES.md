@@ -149,8 +149,8 @@ Design: `docs/15-job-work-out.md` §15.
 
 **Migrations**, on branch `feat/sticker-tracking-phase-5` (stacked on Phases 3 and 4). Local only; not on live. They go on live after Phases 3 and 4's five, and only after "APPROVED FOR LIVE".
 
-- `20261213100500_sticker_regroup_enums`: `WipEventType` gains `REGROUP`; the new enum `WashLotStatus`. In a migration of their own, as Postgres needs.
-- `20261213100600_sticker_wash_lots`:
+- `20261214150500_sticker_regroup_enums`: `WipEventType` gains `REGROUP`; the new enum `WashLotStatus`. In a migration of their own, as Postgres needs.
+- `20261214150600_sticker_wash_lots`:
   - the `wash_lots` table;
   - `production_bundles.washLotId` and `wip_events.washLotId` (nullable, indexed, restrict);
   - `operations.worksInLots` (default false);
