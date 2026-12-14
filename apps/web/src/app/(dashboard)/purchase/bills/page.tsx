@@ -226,9 +226,9 @@ function PurchaseBillsTable() {
    * to double.
    */
   const EXPORT_COLUMNS: ExportColumn<PurchaseBill>[] = [
-    { header: 'Their Bill No.', value: (b) => b.supplierInvoiceNo ?? '' },
-    { header: 'Their Bill Date', value: (b) => asDate(b.supplierInvoiceDate) },
-    { header: 'Our Ref', value: (b) => b.billNumber },
+    { header: 'Supplier Bill No', value: (b) => b.supplierInvoiceNo ?? '' },
+    { header: 'Supplier Bill Date', value: (b) => asDate(b.supplierInvoiceDate) },
+    { header: 'Purchase Bill No', value: (b) => b.billNumber },
     { header: 'Booked On', value: (b) => asDate(b.billDate) },
     { header: 'Due', value: (b) => asDate(b.dueDate) },
     { header: 'Status', value: (b) => STATUS[b.status]?.label ?? b.status },
@@ -715,7 +715,9 @@ function PurchaseBillsTable() {
                     </div>
 
                     <dl className="mt-2.5 grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
-                      <dt className="text-muted-foreground">Their invoice</dt>
+                      <dt className="text-muted-foreground">Purchase Bill No</dt>
+                      <dd className="text-foreground min-w-0 font-mono">{bill.billNumber}</dd>
+                      <dt className="text-muted-foreground">Supplier Bill No</dt>
                       <dd className="text-foreground min-w-0">
                         {bill.supplierInvoiceNo ? (
                           <>
@@ -846,8 +848,10 @@ function PurchaseBillsTable() {
                       both sides quote. Ours is the book reference beside it —
                       the old ERP printed one value in both places and lost the
                       distinction entirely. */}
-                    <th>Bill no.</th>
-                    <th className="col-full">Our ref</th>
+                    <th title="The supplier's own number on their bill, and its date">Supplier Bill No</th>
+                    <th className="col-full" title="Our number for the bill, given when it was booked">
+                      Purchase Bill No
+                    </th>
                     {/* The receipts this bill settles. The old ERP called it
                       Reference# and put a GRN number in it, because that is
                       what the accounts team reconciles against — the bill's
