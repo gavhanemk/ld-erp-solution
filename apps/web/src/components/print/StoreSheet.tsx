@@ -146,6 +146,7 @@ export function StoreSheet({
     shade?: boolean
     spans?: Record<string, number>
     covered?: string[]
+    colSpans?: Record<string, number>
   }>
   /** Ruled empty rows — only for a sheet meant to be written on (a count sheet). */
   minRows?: number

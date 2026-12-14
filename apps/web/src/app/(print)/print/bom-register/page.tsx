@@ -1,10 +1,10 @@
 'use client'
 
-import { Fragment, Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { StoreSheet, Note, money, longDate, shortDate, INK, type SheetColumn } from '@/components/print/StoreSheet'
-import { DocTable, Eyebrow, type DocRow } from '@/components/print/doc'
+import type { DocRow } from '@/components/print/doc'
 
 /** A row of the BOM Register's Costing summary tab: one BOM and its figures per piece. */
 interface BomCosting {
@@ -56,15 +56,11 @@ const pct = (f: number | null | undefined) => (f == null ? '—' : `${(f * 100).
 const q4 = (n: number | null | undefined) => (n == null ? '' : n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 4 }))
 
 /**
- * The BOM Register on paper (14 Dec 2026, the owner: "page 1 not looking
- * professional … a proper structured table, the style no., and against each
- * style its costing per piece — not the process detail"):
- *
- *   - under the letterhead, straight away, one table of every BOM's costing
- *     per piece — style no., colour, version, material, labour, overhead,
- *     cost, price and margin;
- *   - then each BOM's materials in a ruled table — item, unit, quantity per
- *     piece, rate, amount — with its costing totalled under them.
+ * The BOM Register on paper (14 Dec 2026, the owner: "a proper structured
+ * table, the style no., and against each style its costing per piece — not
+ * the process detail … one single table, style-wise costing"): under the
+ * letterhead, one ruled table, style after style — each with its materials
+ * (item, unit, quantity per piece, rate, amount) and its costing under them.
  *
  * Black and white, every cell ruled, one figure to a cell. The rows are the
  * BOM Register report's own (Reports → Production), so the paper, the
@@ -109,56 +105,88 @@ function BomRegisterPrint() {
   const boms = summary.rows
   const filters = summary.appliedFilters.length ? summary.appliedFilters.map((f) => `${f.label}: ${f.value}`).join('   ·   ') : 'In use and drafts — every style'
 
-  // Page 1: every BOM's costing per piece, one ruled row each.
+  /*
+   * One table, grouped by style (14 Dec 2026, the owner: "one single table,
+   * style-wise costing"): each BOM opens with a shaded row naming the style,
+   * then its materials, then its costing — material total, labour, overhead,
+   * cost per piece, price and margin. Its Sr., Style No., Colour and Ver. run
+   * down beside all of them, so every row of a style reads as that style's.
+   */
   const columns: SheetColumn[] = [
     { key: 'sr', head: 'Sr.', width: '4%', align: 'center' },
-    { key: 'style', head: 'Style No.', width: '10%' },
-    { key: 'name', head: 'Style Name', width: '19%' },
-    { key: 'colour', head: 'Colour', width: '10%' },
-    { key: 'ver', head: 'Ver.', width: '4%', align: 'center' },
-    { key: 'status', head: 'Status', width: '8%' },
-    { key: 'material', head: 'Material', width: '8%', align: 'right' },
-    { key: 'labour', head: 'Labour', width: '7%', align: 'right' },
-    { key: 'overhead', head: 'Overhead', width: '8.5%', align: 'right' },
-    { key: 'cost', head: 'Cost / Pc', width: '8%', align: 'right' },
-    { key: 'price', head: 'Price', width: '7%', align: 'right' },
-    { key: 'margin', head: 'Margin', width: '6.5%', align: 'right' },
+    { key: 'style', head: 'Style No.', width: '11%' },
+    { key: 'colour', head: 'Colour', width: '9%' },
+    { key: 'ver', head: 'Ver.', width: '6%', align: 'center' },
+    { key: 'code', head: 'Item Code', width: '11%' },
+    { key: 'item', head: 'Item / Cost', width: '27%' },
+    { key: 'unit', head: 'Unit', width: '5%', align: 'center' },
+    { key: 'qty', head: 'Qty / Pc', width: '8%', align: 'right' },
+    { key: 'rate', head: 'Rate (₹)', width: '8%', align: 'right' },
+    { key: 'amount', head: 'Amount / Pc (₹)', width: '11%', align: 'right' },
   ]
-  const rows: DocRow[] = boms.map((b) => ({
-    key: b.bom,
-    muted: b.status === 'OBSOLETE',
-    cells: {
-      sr: b.sr,
-      style: b.styleCode,
-      name: b.styleName,
-      colour: b.colours,
-      ver: b.version.replace(/^v/, ''),
-      status: STATUS_WORD[b.status],
-      material: money(b.materialPc),
-      labour: money(b.labourPc),
-      overhead: money(b.overheadPc),
-      cost: <strong>{money(b.costPc)}</strong>,
-      price: m2(b.sellingPrice),
-      margin: pct(b.marginPct),
-    },
-  }))
-
-  // Then each BOM: its materials, ruled, and its costing totalled under them.
-  const matColumns = [
-    { key: 'sr', head: 'Sr.', weight: 4, align: 'center' as const },
-    { key: 'code', head: 'Item Code', weight: 12 },
-    { key: 'item', head: 'Item', weight: 34 },
-    { key: 'unit', head: 'Unit', weight: 6, align: 'center' as const },
-    { key: 'qty', head: 'Qty / Pc', weight: 11, align: 'right' as const },
-    { key: 'rate', head: 'Rate (₹)', weight: 11, align: 'right' as const },
-    { key: 'amount', head: 'Amount / Pc (₹)', weight: 13, align: 'right' as const },
-  ]
-  const blank = { sr: '', code: '', unit: '', qty: '', rate: '' }
-  const totalRow = (key: string, label: string, value: React.ReactNode, strong = false): DocRow => ({
-    key,
-    total: strong,
-    cells: { ...blank, item: strong ? <strong>{label}</strong> : label, amount: strong ? <strong>{value}</strong> : value },
-  })
+  const LEFT = ['sr', 'style', 'colour', 'ver']
+  const blank = { code: '', unit: '', qty: '', rate: '' }
+  const rows: DocRow[] = []
+  for (const b of boms) {
+    const mine = lines.filter((l) => l.bom === b.bom && l.itemCode)
+    const costing: Array<[string, React.ReactNode, boolean]> = [
+      ['Material total', money(b.materialPc), false],
+      ['Labour', money(b.labourPc), false],
+      ['Overhead', money(b.overheadPc), false],
+      ['COST PER PIECE', `₹ ${money(b.costPc)}`, true],
+      ['Selling price (before GST)', b.sellingPrice == null ? 'Not priced' : money(b.sellingPrice), false],
+      ['Margin', pct(b.marginPct), false],
+    ]
+    const height = 1 + mine.length + costing.length
+    // The style's own row: its name and where the BOM stands, across the item columns.
+    rows.push({
+      key: `${b.bom}-head`,
+      // Ruled above like a total, so each style starts as its own block; not shaded, as the cells beside run down the block.
+      total: true,
+      muted: b.status === 'OBSOLETE',
+      spans: Object.fromEntries(LEFT.map((k) => [k, height])),
+      colSpans: { code: 6 },
+      cells: {
+        sr: <strong>{b.sr}</strong>,
+        style: <strong>{b.styleCode}</strong>,
+        colour: <strong>{b.colours}</strong>,
+        ver: <strong>{b.version.replace(/^v/, '')}</strong>,
+        code: (
+          <>
+            <strong>{b.styleName}</strong>
+            <span>
+              {'   ·   '}
+              {STATUS_WORD[b.status]}
+              {b.baseSize ? `   ·   Base size ${b.baseSize}` : ''}
+              {b.approvedOn ? `   ·   Approved ${shortDate(b.approvedOn)}${b.approvedBy ? `, ${b.approvedBy}` : ''}` : ''}
+            </span>
+          </>
+        ),
+      },
+    })
+    mine.forEach((l, i) =>
+      rows.push({
+        key: `${b.bom}-${i}`,
+        covered: LEFT,
+        cells: {
+          code: l.itemCode ?? '',
+          item: `${l.item}${l.whose === 'Customer’s' ? ' (customer’s)' : ''}`,
+          unit: l.unit ?? '',
+          qty: q4(l.qtyPerPc),
+          rate: l.whose === 'Customer’s' ? '—' : m2(l.rate),
+          amount: l.whose === 'Customer’s' ? '—' : m2(l.amount),
+        },
+      }),
+    )
+    for (const [label, value, strong] of costing)
+      rows.push({
+        key: `${b.bom}-${label}`,
+        covered: LEFT,
+        total: label === 'Material total' || strong,
+        shade: strong,
+        cells: { ...blank, item: label, amount: value },
+      })
+  }
 
   return (
     <StoreSheet
@@ -173,59 +201,13 @@ function BomRegisterPrint() {
       columns={columns}
       rows={rows}
       after={
-        <>
-          {boms.map((b) => {
-            const mine = lines.filter((l) => l.bom === b.bom && l.itemCode)
-            const bomRows: DocRow[] = mine.map((l, i) => ({
-              key: `${b.bom}-${i}`,
-              cells: {
-                sr: l.line ?? i + 1,
-                code: l.itemCode ?? '',
-                item: `${l.item}${l.whose === 'Customer’s' ? ' (customer’s)' : ''}`,
-                unit: l.unit ?? '',
-                qty: q4(l.qtyPerPc),
-                rate: l.whose === 'Customer’s' ? '—' : m2(l.rate),
-                amount: l.whose === 'Customer’s' ? '—' : m2(l.amount),
-              },
-            }))
-            bomRows.push(
-              totalRow(`${b.bom}-m`, 'Material total', money(b.materialPc), true),
-              totalRow(`${b.bom}-l`, 'Labour', money(b.labourPc)),
-              totalRow(`${b.bom}-o`, 'Overhead', money(b.overheadPc)),
-              totalRow(`${b.bom}-c`, 'COST PER PIECE', `₹ ${money(b.costPc)}`, true),
-              totalRow(`${b.bom}-p`, 'Selling price (before GST)', b.sellingPrice == null ? 'Not priced' : money(b.sellingPrice)),
-              totalRow(`${b.bom}-g`, 'Margin', pct(b.marginPct)),
-            )
-            return (
-              <Fragment key={b.bom}>
-                {/* A short BOM keeps its heading and table on one page; a long one runs on, heading kept with its first rows. */}
-                <div style={{ marginTop: '12px', breakInside: mine.length <= 18 ? 'avoid-page' : 'auto' }}>
-                  <div style={{ breakAfter: 'avoid-page' }}>
-                    <Eyebrow>
-                      {b.sr}. {b.styleCode} — {b.styleName}
-                    </Eyebrow>
-                    <div style={{ fontSize: '9px', marginTop: '1px' }}>
-                      Colour: <strong>{b.colours}</strong>   ·   Version: <strong>{b.version}</strong>   ·   Status: <strong>{STATUS_WORD[b.status]}</strong>
-                      {b.baseSize ? <>   ·   Base size: <strong>{b.baseSize}</strong></> : null}
-                      {b.approvedOn ? <>   ·   Approved: <strong>{shortDate(b.approvedOn)}{b.approvedBy ? `, ${b.approvedBy}` : ''}</strong></> : null}
-                    </div>
-                  </div>
-                  <div style={{ marginTop: '3px' }}>
-                    <DocTable columns={matColumns} rows={bomRows} fontSize={8.5} />
-                  </div>
-                  {b.note && <div style={{ fontSize: '8.5px', marginTop: '2px' }}>Note: {b.note}</div>}
-                </div>
-              </Fragment>
-            )
-          })}
-          <div style={{ marginTop: '12px' }}>
-            <Note title="About these figures">
-              Every figure is per piece of the BOM&rsquo;s own garment; nothing is added up across BOMs. Rates are the BOM&rsquo;s own, set when it was costed.
-              Labour and overhead are each one figure for the piece, as costed on the BOM. A customer&rsquo;s material on job work is at no cost to us.
-              {summary.truncated ? ' This register holds the first 10,000 lines only: narrow the filters for the rest.' : ''}
-            </Note>
-          </div>
-        </>
+        <div style={{ marginTop: '10px' }}>
+          <Note title="About these figures">
+            Every figure is per piece of the style&rsquo;s own garment; nothing is added up across styles. Rates are the BOM&rsquo;s own, set when it was
+            costed. Labour and overhead are each one figure for the piece, as costed on the BOM. A customer&rsquo;s material on job work is at no cost to us.
+            {summary.truncated ? ' This register holds the first 10,000 lines only: narrow the filters for the rest.' : ''}
+          </Note>
+        </div>
       }
       signatures={[
         { role: 'Prepared by', who: null },

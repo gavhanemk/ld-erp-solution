@@ -366,6 +366,8 @@ export interface DocRow {
   spans?: Record<string, number>
   /** Cells covered by a span from a row above, so not drawn here. */
   covered?: string[]
+  /** Cells that run across the columns to their right: { item: 5 } spans this and the next four (a group's heading row). */
+  colSpans?: Record<string, number>
 }
 
 /**
@@ -464,13 +466,18 @@ export function DocTable({
         {rows.map((r, n) => (
           <Fragment key={r.key}>
             <tr>
-              {columns.map((c, i) =>
-                r.covered?.includes(c.key) ? null : (
-                  <td key={c.key} rowSpan={r.spans?.[c.key]} className={r.shade ? 'doc-shade' : undefined} style={td(c, i, r)}>
+              {columns.map((c, i) => {
+                if (r.covered?.includes(c.key)) return null
+                // Covered by a cell to its left running across.
+                const across = columns.findIndex((x, j) => j < i && (r.colSpans?.[x.key] ?? 1) > i - j && !r.covered?.includes(x.key))
+                if (across >= 0) return null
+                const wide = r.colSpans?.[c.key] ?? 1
+                return (
+                  <td key={c.key} rowSpan={r.spans?.[c.key]} colSpan={wide > 1 ? wide : undefined} className={r.shade ? 'doc-shade' : undefined} style={td(c, i + wide - 1, r)}>
                     {r.cells[c.key] ?? ''}
                   </td>
-                ),
-              )}
+                )
+              })}
             </tr>
             {pageFills
               ?.filter(([after]) => after === n)
