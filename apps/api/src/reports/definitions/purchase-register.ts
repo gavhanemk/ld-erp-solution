@@ -74,6 +74,7 @@ export const purchaseRegister: ReportDefinition = {
     {
       key: 'kind',
       label: 'Bills',
+      emptyLabel: 'Goods and expense bills',
       type: 'select',
       // As the two screens split them (lib/billKind): what was bought, not whether a receipt was picked.
       options: [

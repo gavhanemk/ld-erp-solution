@@ -35,8 +35,8 @@ export const REPORTS: ReportDefinition[] = [
   // GRN Against Bill (Goods Receipt Register), Rejected on QC (GRN QC
   // Register), Pending PO Items (Purchase Order Status) and the Expenses
   // Booking Register (Purchases by Item); old links to them land on these.
-  // The TDS Register is the one addition since: nothing else lists the tax
-  // kept back from suppliers.
+  // Two additions since: the TDS Register (nothing else lists the tax kept back
+  // from suppliers) and the Purchase Return Register (14 Dec 2026) — ten in all.
   purchaseRegister,
   purchasesByItem,
   goodsReceiptRegister,

@@ -200,14 +200,32 @@ export function FilterBar({
       )
     }
 
+    // A date on its own ("As on", "Approved On") says what it is: a bare date box beside the period read as a
+    // second "to" date (14 Dec 2026).
+    if (f.type === 'date') {
+      return (
+        <label key={f.key} className="flex shrink-0 items-center gap-1.5">
+          <span className="text-muted-foreground text-xs">{f.label}</span>
+          <input
+            type="date"
+            title={f.help}
+            aria-label={f.label}
+            className={`${CONTROL} w-[9rem]`}
+            value={values[f.key] ?? ''}
+            onChange={(e) => set(f.key, e.target.value)}
+          />
+        </label>
+      )
+    }
+
     return (
       <input
         key={f.key}
-        type={f.type === 'date' ? 'date' : 'text'}
+        type="text"
         title={f.help}
         aria-label={f.label}
-        className={`${CONTROL} ${f.type === 'text' ? 'w-[11rem]' : 'w-[9rem]'}`}
-        placeholder={f.type === 'text' ? (f.help ?? 'Search…') : undefined}
+        className={`${CONTROL} w-[11rem]`}
+        placeholder={f.help ?? 'Search…'}
         value={values[f.key] ?? ''}
         onChange={(e) => set(f.key, e.target.value)}
       />

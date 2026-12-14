@@ -77,6 +77,7 @@ export const purchaseReturnRegister: ReportDefinition = {
     {
       key: 'reason',
       label: 'Why',
+      emptyLabel: 'All reasons',
       type: 'select',
       options: RETURN_REASONS.map((value) => ({ value, label: REASON_RULES[value].label })),
     },
