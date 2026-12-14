@@ -17,6 +17,7 @@ import { createMo, createMoSchema, releaseMo } from '../apps/api/src/routes/prod
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { undoLay } from '../apps/api/src/services/sticker/lay.service'
 import { DIFFERENT_MARKER, layGroupSchema, laySheetGroupData, openIssues, previewLayGroup, saveLayGroup, undoLayGroup } from '../apps/api/src/services/sticker/layGroup.service'
+import { approvedBom } from './testBom'
 
 let pass = 0, fail = 0
 const check = (name: string, ok: boolean, extra?: unknown) => {
@@ -83,6 +84,7 @@ async function main() {
         // One style in two colours.
         const colours = [`ZZ White ${stamp}`, `ZZ Blue ${stamp}`]
         await tx.style.update({ where: { id: style.id }, data: { colors: { push: colours } } })
+        await approvedBom(tx, style.id, colours)
         const fgs = []
         for (const [k, color] of colours.entries()) {
           fgs.push(

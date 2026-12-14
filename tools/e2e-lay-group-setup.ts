@@ -10,6 +10,7 @@ import { prisma } from '../packages/database/src/index'
 import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sales.routes'
 import { createMo, createMoSchema, releaseMo } from '../apps/api/src/routes/production.routes'
 import { applyRouting } from '../apps/api/src/services/route.service'
+import { approvedBom } from './testBom'
 
 async function main() {
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
@@ -32,6 +33,7 @@ async function main() {
       const cutter = await tx.contractor.create({ data: { code: `ZZL-${stamp}`.slice(0, 20), name: `ZZTEST Lay cutter ${stamp}`, operationIds: [cutOp.id] } })
       const colours = [`ZZTEST White ${stamp}`, `ZZTEST Blue ${stamp}`]
       await tx.style.update({ where: { id: style.id }, data: { colors: { push: colours } } })
+      await approvedBom(tx, style.id, colours)
       const fgs = []
       for (const [k, color] of colours.entries()) {
         fgs.push(
