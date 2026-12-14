@@ -6,7 +6,7 @@ import { z, ZodError } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { samplingEnabled } from '../lib/pilot'
 import { crudRouter, type DeleteUse } from '../lib/crud'
-import { nextBrandCode, nextMasterCode, peekStyleCode, takeStyleCode } from '../lib/masterCode'
+import { nextBrandCode, nextMasterCode, peekStyleCode } from '../lib/masterCode'
 import { createRouting, deleteRouting, bomFabrics, fabricStock, routingInclude, updateRouting } from '../services/routing.service'
 import { similarRoutings } from '../services/routingSimilarity.service'
 import { styleOrderStages } from '../services/styleOrders.service'
@@ -37,22 +37,21 @@ import { auditExtended, auditSwitched, coloursOf, fgColourValues, itemAfterSave,
 import { assertNoVariantParents, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { styleInDevelopment } from '../lib/styleStage'
-import { colourCheck, colourMaster, resolveStyleColours, useMasterSpelling } from '../lib/styleColours'
+import { colourCheck, colourMaster, useMasterSpelling } from '../lib/styleColours'
 import {
   addUsedOnStyles,
   bomFabricSuggestion,
   dropdownValueOnSave,
   isStyleList,
   renameStyleListValue,
-  resolveStyleFabric,
-  resolveStyleLists,
   STYLE_LISTS,
   STYLE_LIST_KEYS,
   styleFabricItems,
   usedOnStyles,
 } from '../lib/styleLists'
-import { onStyles, resolveWashCare, saveWashCareOption, someCodes, stylesWithWashCare } from '../lib/washCare'
+import { onStyles, saveWashCareOption, someCodes, stylesWithWashCare } from '../lib/washCare'
 import { ensureJobWorkerStore } from '../services/jobWork/stores'
+import { createStyleRecord, newStyleRoutingSchema, prepareStyleInput, styleInclude, type NewStyleRouting } from '../lib/styleSave'
 import {
   assertVersionFree,
   bomName,
@@ -1529,19 +1528,7 @@ router.get('/styles/routing-choices', requirePermission(MODULE, 'view'), async (
   res.json({ success: true, data: { own: own.map(choiceOf), shared: shared.map(choiceOf) } })
 })
 
-const styleInclude = {
-  sizeGroup: { select: { id: true, name: true } },
-  brand: { select: { id: true, name: true } },
-  fabricItem: { select: { id: true, code: true, name: true } },
-}
-
-/**
- * A routing made on the New Style form (8 Dec 2026), sent with the style. It
- * is saved with the style or not at all: nothing reaches Routing Masters until
- * the style is saved. `forThisStyle`: for the style being made, whose id it
- * takes once the style has one.
- */
-const newStyleRoutingSchema = createRoutingSchema.innerType().extend({ forThisStyle: z.boolean().optional() })
+// How a style is saved lives in lib/styleSave, which a sample's style uses too (14 Dec 2026).
 
 router.use(
   '/styles',
@@ -1560,47 +1547,16 @@ router.use(
     // 12 Dec 2026), so a save that fails gives the number back. A code given
     // (an import of existing styles) is kept.
     create: async ({ data, req }) => {
-      const { newRouting, ...style } = data as Record<string, unknown> & { newRouting?: z.infer<typeof newStyleRoutingSchema> }
-      const made = await prisma.$transaction(async (tx) => {
-        const code = typeof style.code === 'string' && style.code ? style.code : await takeStyleCode(tx, style)
-        const created = await tx.style.create({ data: { ...style, code } as Prisma.StyleUncheckedCreateInput, include: styleInclude })
-        if (!newRouting) return { created, routing: null }
-        const { forThisStyle, ...routingData } = newRouting
-        const { routing } = await createRouting(
-          tx,
-          {
-            ...routingData,
-            styleId: forThisStyle ? created.id : (routingData.styleId ?? null),
-            category: forThisStyle ? null : (routingData.category ?? null),
-          },
-          req.user!.id,
-        )
-        return { created, routing }
-      }, ROUTING_TX)
+      const { newRouting, ...style } = data as Record<string, unknown> & { newRouting?: NewStyleRouting }
+      const made = await prisma.$transaction((tx) => createStyleRecord(tx, style, newRouting, req.user!.id), ROUTING_TX)
       if (made.routing)
         await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'Routing', entityId: made.routing.id, after: made.routing })
       return { created: made.created }
     },
     // The brand picked decides the kind (LD Cotton Mills, VHAGAR, Custom),
     // which labels, prices and reports go by. A style must have one or the other.
-    beforeSave: async (input, before) => {
-      // Colours from the Colours master, in its spelling; one the style already had may stay as it is.
-      const coloured = Array.isArray(input.colors)
-        ? { ...input, colors: await resolveStyleColours(input.colors as string[], (before?.colors as string[] | undefined) ?? []) }
-        : input
-      // Wash care, garment, collar, sleeve and fit from Dropdown Lists, and the fabric from
-      // Raw Materials → Fabric; a word the style already had may stay (lib/washCare, lib/styleLists).
-      const data = await resolveStyleFabric(await resolveStyleLists(await resolveWashCare(coloured, before), before), before)
-      // A routing chosen for the style must be a shared one, in use.
-      if (typeof data.assignedRoutingId === 'string' && data.assignedRoutingId) await assertAssignable(prisma, data.assignedRoutingId)
-      if (typeof data.brandId === 'string' && data.brandId) {
-        const brand = await prisma.brand.findUnique({ where: { id: data.brandId }, select: { type: true, isActive: true } })
-        if (!brand) throw new AppError('That brand is not in the Brands master.', 400, 'BRAND_NOT_FOUND')
-        return { data: { ...data, brandType: brand.type } }
-      }
-      if (!before && !data.brandType) throw new AppError('Pick the brand the style is made under.', 400, 'BRAND_REQUIRED')
-      return { data }
-    },
+    // Colours, lists, fabric, routing and brand as every style is saved (lib/styleSave).
+    beforeSave: async (input, before) => ({ data: await prepareStyleInput(input, before ?? null) }),
     filters: {
       brandType: { where: (v) => ({ brandType: { in: v } }), facets: ['brandType'] },
       // By the brand itself: Stich Code's styles apart from LD Cotton Mills'.
