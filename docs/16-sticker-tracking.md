@@ -1803,7 +1803,7 @@ Additive only: two new tables and three nullable columns; no existing row change
 
 ## 23. Phase 9 as built: a lay of several colours (14 Dec 2026)
 
-Branch `feat/sticker-tracking-phase-9`, stacked on Phase 8. The owner asked to keep the option of several colours laid together on one marker, as many factories do for small colour quantities. His answers (14 Dec 2026): only **one order's colours** share a lay; **each colour keeps its own ratio**; built as Phase 9 on the sticker stack. Local only: not pushed, no pull request, nothing on live.
+Branch `feat/sticker-tracking-phase-9`, stacked on Phase 8. The owner asked to keep the option of several colours laid together on one marker, as many factories do for small colour quantities. The owner's answers (14 Dec 2026): only **one order's colours** share a lay; **each colour keeps its own ratio**; built as Phase 9 on the sticker stack. Local only: not pushed, no pull request, nothing on live.
 
 ### 23.1 How it works
 
