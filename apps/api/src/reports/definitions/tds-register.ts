@@ -16,7 +16,7 @@ import { byMonth, dateRangeFilters, dayRange, periodLabel, round2, searchFilter,
 
 const SOURCE_WORDS: Record<string, string> = { BILL: 'On the bill', PAYMENT: 'At payment' }
 
-const MONTH = new Intl.DateTimeFormat('en-IN', { month: 'short', year: 'numeric' })
+const MONTH = new Intl.DateTimeFormat('en-IN', { month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })
 
 export const tdsRegister: ReportDefinition = {
   id: 'tds-register',
@@ -111,6 +111,7 @@ export const tdsRegister: ReportDefinition = {
             take: rowCap,
             orderBy: [{ billDate: 'desc' }, { billNumber: 'desc' }],
             select: {
+              id: true,
               billNumber: true,
               billDate: true,
               supplierInvoiceNo: true,
@@ -129,53 +130,81 @@ export const tdsRegister: ReportDefinition = {
             take: rowCap,
             orderBy: [{ paymentDate: 'desc' }, { paymentNumber: 'desc' }],
             select: {
+              id: true,
               paymentNumber: true,
               paymentDate: true,
               amount: true,
               tdsAmount: true,
-              invoice: { select: { supplierInvoiceNo: true } },
+              invoice: { select: { supplierInvoiceNo: true, taxableAmount: true, totalAmount: true } },
               supplier: { select: { name: true, pan: true } },
             },
           })
         : Promise.resolve([]),
     ])
 
-    const rows = [
-      ...bills.map((b) => ({
-        date: b.billDate,
-        month: MONTH.format(b.billDate),
-        document: b.billNumber,
-        theirBillNo: b.supplierInvoiceNo ?? '',
-        source: SOURCE_WORDS.BILL,
-        supplier: b.supplier.name,
-        pan: b.supplier.pan ?? '',
-        section: b.tdsSectionRef?.section ?? b.tdsSection ?? '',
-        sectionLabel: b.tdsSectionRef?.label ?? '',
-        amount: round2(Number(b.taxableAmount)),
-        rate: b.tdsRate == null ? null : Number(b.tdsRate) / 100,
-        tds: round2(Number(b.tdsAmount)),
-      })),
-      // Taken at payment: deducted on what the payment settled, cash and tax
-      // together. No section was recorded with it, so none is shown.
-      ...payments.map((p) => ({
-        date: p.paymentDate,
-        month: MONTH.format(p.paymentDate),
-        document: p.paymentNumber,
-        theirBillNo: p.invoice?.supplierInvoiceNo ?? '',
-        source: SOURCE_WORDS.PAYMENT,
-        supplier: p.supplier.name,
-        pan: p.supplier.pan ?? '',
-        section: '',
-        sectionLabel: '',
-        amount: round2(Number(p.amount) + Number(p.tdsAmount)),
-        rate: null,
-        tds: round2(Number(p.tdsAmount)),
-      })),
-    ].sort((a, b) => b.date.getTime() - a.date.getTime())
+    /*
+     * Each row's TDS is its base × its rate (audit 14 Dec 2026). A bill's TDS can hold more than its own
+     * deduction: pending TDS carried from earlier bills and taken here, and a catch-up on the year's earlier
+     * bills when this one crosses the section's limit. Those are rows of their own, each with the base its
+     * TDS was worked on; TDS kept back at payment is based on the bill's taxable value that payment
+     * settled, not on cash plus GST.
+     */
+    const taken = await tx.pendingTds.findMany({
+      where: {
+        amount: { lt: 0 },
+        OR: [{ billId: { in: bills.map((b) => b.id) } }, { paymentId: { in: payments.map((p) => p.id) } }],
+      },
+      select: { amount: true, billId: true, paymentId: true, tdsSection: { select: { section: true, label: true, rate: true } } },
+    })
+    const takenOn = (key: 'billId' | 'paymentId', id: string) => taken.filter((t) => t[key] === id)
+
+    type Row = { date: Date; month: string; document: string; theirBillNo: string; source: string; supplier: string; pan: string; section: string; sectionLabel: string; amount: number | null; rate: number | null; tds: number }
+    const rows: Row[] = []
+    const pendingRows = (base: Omit<Row, 'source' | 'section' | 'sectionLabel' | 'amount' | 'rate' | 'tds'>, source: string, list: typeof taken) => {
+      for (const t of list) {
+        const tds = round2(-Number(t.amount))
+        const rate = t.tdsSection ? Number(t.tdsSection.rate) / 100 : null
+        rows.push({ ...base, source, section: t.tdsSection?.section ?? '', sectionLabel: t.tdsSection?.label ?? '', amount: rate ? round2(tds / rate) : null, rate, tds })
+      }
+    }
+
+    for (const b of bills) {
+      const head = { date: b.billDate, month: MONTH.format(b.billDate), document: b.billNumber, theirBillNo: b.supplierInvoiceNo ?? '', supplier: b.supplier.name, pan: b.supplier.pan ?? '' }
+      const mine = takenOn('billId', b.id)
+      const own = round2(Number(b.tdsAmount) + mine.reduce((s, t) => s + Number(t.amount), 0))
+      const rate = b.tdsRate == null ? null : Number(b.tdsRate) / 100
+      const taxable = round2(Number(b.taxableAmount))
+      const section = { section: b.tdsSectionRef?.section ?? b.tdsSection ?? '', sectionLabel: b.tdsSectionRef?.label ?? '' }
+      if (own > 0.005) {
+        const onThis = rate ? round2(taxable * rate) : own
+        if (rate && own > onThis + 0.5) {
+          rows.push({ ...head, ...section, source: SOURCE_WORDS.BILL, amount: taxable, rate, tds: onThis })
+          const extra = round2(own - onThis)
+          rows.push({ ...head, ...section, source: 'On the bill — catch-up on earlier bills', amount: round2(extra / rate), rate, tds: extra })
+        } else {
+          rows.push({ ...head, ...section, source: SOURCE_WORDS.BILL, amount: taxable, rate, tds: own })
+        }
+      }
+      pendingRows(head, 'On the bill — pending TDS taken', mine)
+    }
+
+    for (const p of payments) {
+      const head = { date: p.paymentDate, month: MONTH.format(p.paymentDate), document: p.paymentNumber, theirBillNo: p.invoice?.supplierInvoiceNo ?? '', supplier: p.supplier.name, pan: p.supplier.pan ?? '' }
+      const mine = takenOn('paymentId', p.id)
+      const own = round2(Number(p.tdsAmount) + mine.reduce((s, t) => s + Number(t.amount), 0))
+      if (own > 0.005) {
+        // The bill's taxable value this payment settled: (cash + TDS) out of the bill total.
+        const total = Number(p.invoice?.totalAmount ?? 0)
+        const base = total > 0 ? round2(Number(p.invoice?.taxableAmount ?? 0) * ((Number(p.amount) + Number(p.tdsAmount)) / total)) : null
+        rows.push({ ...head, source: SOURCE_WORDS.PAYMENT, section: '', sectionLabel: '', amount: base, rate: base ? round2((own / base) * 10000) / 10000 : null, tds: own })
+      }
+      pendingRows(head, 'At payment — pending TDS taken', mine)
+    }
+    rows.sort((a, b) => b.date.getTime() - a.date.getTime())
 
     // ── The position ──────────────────────────────────────────────────────
     const totalTds = round2(rows.reduce((s, r) => s + r.tds, 0))
-    const totalOn = round2(rows.reduce((s, r) => s + r.amount, 0))
+    const totalOn = round2(rows.reduce((s, r) => s + (r.amount ?? 0), 0))
     const suppliers = new Set(rows.map((r) => r.supplier))
     const noPan = rows.filter((r) => !r.pan.trim())
     const noPanTds = round2(noPan.reduce((s, r) => s + r.tds, 0))

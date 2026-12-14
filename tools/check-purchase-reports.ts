@@ -255,11 +255,14 @@ async function main() {
     const g5 = await gl(G5.id)
     const B3 = must(await call('POST', '/purchase/bills', { supplierId, supplierInvoiceNo: `ZZRP-INV-${stamp}-3`, supplierInvoiceDate: today, lines: [{ itemId: I2, grnLineId: at(g5, I2), qty: 10, unitPrice: 20, gstRate: 12 }] }), 'B3')
     const bill3 = (B3.bill ?? B3) as { id: string; billNumber: string }
-    must(await call('POST', '/purchase/payments', { billId: bill3.id, amount: 100, tdsAmount: 10, mode: 'CASH', paymentDate: today }), 'payment with TDS')
+    const pay3 = must(await call('POST', '/purchase/payments', { billId: bill3.id, amount: 100, tdsAmount: 10, mode: 'CASH', paymentDate: today }), 'payment with TDS') as { paymentNumber: string }
     const across = (r: Record<string, unknown>) => Number(r.total ?? 0) - Number(r.tds ?? 0) - Number(r.adjusted ?? 0) - Number(r.paid ?? 0) - Number(r.balance ?? 0)
     const reg = (await run('purchase-register')).mine.find((r) => r.billNumber === bill3.billNumber && r.total !== undefined)
     check('Purchase Register: TDS kept back at payment shows, so the row adds across (224 = 10 TDS + 100 paid + 114 owed)', !!reg && near(across(reg), 0) && near(reg.balance, 114), reg && { total: reg.total, tds: reg.tds, paid: reg.paid, balance: reg.balance })
     const out = ((await run('supplier-outstanding')).all.rows as Array<Record<string, unknown>>).find((r) => r.billNumber === bill3.billNumber)
+    // TDS Register: TDS at payment is deducted on the bill's taxable value that payment settled: 200 × 110/224 = 98.21.
+    const tdsRow = ((await run('tds-register', { q: pay3.paymentNumber })).all.rows as Array<Record<string, unknown>>).find((r) => r.document === pay3.paymentNumber)
+    check('TDS Register: TDS at payment is on the taxable value it settled (₹98.21 for ₹10), not cash plus GST (₹110)', !!tdsRow && near(tdsRow.amount, 98.21) && near(tdsRow.tds, 10), tdsRow && { amount: tdsRow.amount, rate: tdsRow.rate, tds: tdsRow.tds })
     check('Supplier Outstanding: the row adds across (TDS and notes shown beside Paid)', !!out && near(across(out), 0) && near(out.balance, 114), out && { total: out.total, tds: out.tds, adjusted: out.adjusted, paid: out.paid, balance: out.balance })
   }
 
