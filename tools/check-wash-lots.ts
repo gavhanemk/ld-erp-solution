@@ -42,6 +42,7 @@ import {
   undoClose,
   undoSplit,
 } from '../apps/api/src/services/sticker/washLot.service'
+import { approvedBom } from './testBom'
 
 let pass = 0, fail = 0
 const check = (name: string, ok: boolean, extra?: unknown) => {
@@ -113,6 +114,7 @@ async function main() {
         const brandId = brand?.id ?? (await tx.brand.create({ data: { companyId: company.id, name: `ZZ Lots ${stamp}`, code: `ZZ${stamp.slice(-4)}`, docPrefix: `ZZ${stamp.slice(-2)}`, type: 'LD_COTTON_MILLS' } })).id
         const color = `ZZ Lots ${stamp}`
         await tx.style.update({ where: { id: style.id }, data: { colors: { push: color } } })
+        await approvedBom(tx, style.id, color)
         const fg = await tx.item.create({
           data: { code: `ZZ-FGL-${stamp}`, name: 'Lots test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate.categoryId, uomId: fgTemplate.uomId, styleId: style.id, color, standardRate: 250, hsnCode: fgTemplate.hsnCode ?? '6205', taxRateId: fgTemplate.taxRateId ?? anyRate?.id ?? null },
         })
@@ -279,6 +281,8 @@ async function main() {
         await closeWashLot(tx, l2.id, closeBy([{ bundleId: B1.id, out: 11 }, { bundleId: B2.id, out: 11 }, { bundleId: B3.id, out: 10 }]), user.id)
 
         // ── A lot at a wash unit: closed through the unit's return ──
+        // A unit is marked a job worker (Masters → Suppliers) before bundles go to it (Job Work Out, on main).
+        await tx.supplier.update({ where: { id: unit.id }, data: { isJobWorker: true } })
         await move(ids3, wash.id, unitWash.id, { vendorId: unit.id, rate: 4 })
         const l3 = (await startWashLot(tx, mo.id, startSchema.parse({ stepId: unitWash.id, bundleIds: ids3 }), user.id)).lot
         check('a lot at a wash unit names the unit', l3.vendorId === unit.id)
