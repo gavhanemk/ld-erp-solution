@@ -6,14 +6,18 @@
  *
  *   npx tsx ../../tools/check-paper-cards.ts
  *
- * Checks: the print and its versions (P2, P8); entering a card row by row, from
- * paper, confirmed when signed; each part of a row entered once — a second copy,
- * a phone entry first, an offline phone save arriving later (P1); totals by size
+ * Checks: the floor's days in the company's time zone (Settings → Company); the
+ * contractor the bundles were given to when sent, printed on the card; the print
+ * and its versions (P8); entering a card row by row, from paper, confirmed when
+ * signed; a row taking several entries over time, never the same pieces twice —
+ * a second copy, a phone entry first, an offline phone save arriving later (P1,
+ * P2); totals by size
  * on one card and across a contractor's open cards (P3, P4); the contractor's
  * own figure beside the office count (P5); more than sent held as excess (P6);
  * the work date's rules and a late entry waiting for approval (P7); a changed
  * contractor (P9) and a helper's name (P10); the alteration card (P11); a recut
- * from a same-shade end-bit, refused for another shade (P12); goods off the
+ * from a same-shade end-bit, refused for another shade, and taken back while
+ * nothing has moved on (P12); goods off the
  * premises refused (P16); the open-cards report (P17, P13) and the contractor
  * day list (P23); taking an entry back (P19); the lay sheet and a roll not on
  * it (P21); an end-bit found again by its PK number (P22); one card per step
@@ -37,13 +41,13 @@ import { floorPerformance } from '../apps/api/src/reports/definitions/floor-perf
 import { floorContractorDay, floorOpenCards } from '../apps/api/src/reports/definitions/floor-cards'
 import { ROW_CAP } from '../apps/api/src/reports/types'
 import { plannedLinks } from './backfill-trace-links'
+import { daysIn, floorDays } from '../apps/api/src/services/sticker/floorDays'
 import {
   approveEntry,
   cardEntrySchema,
   cardPrintData,
   cardView,
   enterCard,
-  istDay,
   laySheetData,
   parseCardCode,
   planEntry,
@@ -53,6 +57,7 @@ import {
   recut,
   recutSchema,
   undoEntry,
+  undoRecut,
 } from '../apps/api/src/services/sticker/paperCards.service'
 
 let pass = 0, fail = 0
@@ -107,7 +112,9 @@ async function main() {
   const sewOp = await prisma.operation.findFirstOrThrow({ where: { kind: 'STITCHING', isActive: true } })
   const manager = { userId: user.id, mayApprove: true }
   const staff = { userId: user.id, mayApprove: false }
-  const today = istDay(new Date())
+  // The check sets the company's time zone to India's in its transaction: its days are counted there.
+  const zone = daysIn('Asia/Kolkata')
+  const today = zone.day(new Date())
 
   try {
     await prisma.$transaction(
@@ -178,7 +185,10 @@ async function main() {
           (await dispatch(tx, mo.id, dispatchSchema.parse({ fromStepId: from, toStepId: to, lines: bundles.map((b) => ({ bundleId: b.id, qty: b.qty })), ...extra }), user.id)).transfer
         const T1 = await send([A1, A2, B1])
         const T2 = await send([A3, B2])
-        const T3 = await send([B3], { dispatchDate: daysAgo(6) })
+        // Sent six days ago, given to C2 rather than the routing's C1 (the owner, 14 Dec 2026).
+        const T3 = await send([B3], { dispatchDate: daysAgo(6), toContractorId: C2.id })
+        check('bundles sent with nobody picked are given to the step’s planned contractor (C1)', T1.contractorId === C1.id && T2.contractorId === C1.id, [T1.contractorId, T2.contractorId])
+        check('… and to the contractor the office picked when sending (C2)', T3.contractorId === C2.id, T3.contractorId)
         const held = async (bundleId: string, bucket: 'WIP' | 'DONE' | 'DAMAGED' | 'SHORT' | 'REWORK', stepId = sew.id) =>
           (await tx.wipEntry.aggregate({ where: { bundleId, stepId, bucket, vendorId: null }, _sum: { qty: true } }))._sum.qty ?? 0
         const lineOf = async (transferId: string, bundleId: string) => tx.processTransferLine.findFirstOrThrow({ where: { transferId, bundleId } })
@@ -202,8 +212,18 @@ async function main() {
         const oldPrint = await refused(() => cardPrintData(tx, T1.id, 'WORK', 1))
         check('P8 … and cannot be printed again either', oldPrint.code === 'CARD_REPLACED', oldPrint)
         check('a scanned code reads its number and version', JSON.stringify(parseCardCode(`${T1.transferNumber}#V2`)) === JSON.stringify({ number: T1.transferNumber, kind: 'WORK', version: 2 }))
+        // ── The floor's days: the company's time zone, from Settings → Company, never from code ──
+        await tx.company.update({ where: { id: company.id }, data: { timeZone: null } })
+        const noZone = await refused(() => cardView(tx, T1.transferNumber))
+        check('with no time zone in Settings → Company, a card is not entered: it asks for it', noZone.code === 'NO_TIME_ZONE' && noZone.message.includes('Settings → Company'), noZone)
+        const lateEvening = new Date(Date.UTC(2026, 11, 13, 20, 0))
+        await tx.company.update({ where: { id: company.id }, data: { timeZone: 'Europe/London' } })
+        const inLondon = (await floorDays(tx)).day(lateEvening)
+        await tx.company.update({ where: { id: company.id }, data: { timeZone: 'Asia/Kolkata' } })
+        const inIndia = (await floorDays(tx)).day(lateEvening)
+        check('the floor’s day is the company’s: 20:00 UTC on 13 Dec is the 13th in London, the 14th in India', inLondon === '2026-12-13' && inIndia === '2026-12-14', [inLondon, inIndia])
         const view = await cardView(tx, T1.transferNumber)
-        check('the bare number opens the newest version, rows in the paper’s order, nothing locked', view.version === 2 && view.rows.map((r) => r.bundleId).join() === [A1.id, A2.id, B1.id].join() && view.rows.every((r) => !r.inLock && !r.workLock))
+        check('the bare number opens the newest version, rows in the paper’s order, nothing entered on them yet', view.version === 2 && view.rows.map((r) => r.bundleId).join() === [A1.id, A2.id, B1.id].join() && view.rows.every((r) => !r.earlier.length))
         check('P15 a card is for one step: the stage it was sent to', view.step.id === sew.id)
 
         // ── The work date (P7) ──
@@ -226,13 +246,13 @@ async function main() {
         const ev1 = await tx.wipEvent.findMany({ where: { cardEntryId: e1.entry.id }, orderBy: { createdAt: 'asc' } })
         check('a card row is counted in and worked: 11 in, 7 done, 1 back for alteration, 1 damaged, 2 still in hand', (await held(A1.id, 'DONE')) === 7 && (await held(A1.id, 'REWORK')) === 1 && (await held(A1.id, 'DAMAGED')) === 1 && (await held(A1.id, 'WIP')) === 2)
         check('every floor event it made names the card entry, the typist, and is from paper, confirmed when signed', ev1.length === 2 && ev1.every((e) => e.contractorSource === 'PAPER' && e.contractorId === C1.id && e.createdById === user.id), ev1.map((e) => [e.type, e.contractorSource]))
-        check('the work date is the event date; the process field and the helper’s name are kept', ev1.every((e) => istDay(e.eventDate) === today) && JSON.stringify(ev1.find((e) => e.type === 'PROCESS')?.data).includes('M-12') && ev1.every((e) => (e.notes ?? '').includes('Helper: Ramesh')), ev1.map((e) => [e.eventDate, e.notes]))
+        check('the work date is the event date; the process field and the helper’s name are kept', ev1.every((e) => zone.day(e.eventDate) === today) && JSON.stringify(ev1.find((e) => e.type === 'PROCESS')?.data).includes('M-12') && ev1.every((e) => (e.notes ?? '').includes('Helper: Ramesh')), ev1.map((e) => [e.eventDate, e.notes]))
         check('P10 the helper’s name goes in a note; the work stays the card contractor’s', ev1.every((e) => e.contractorId === C1.id))
         check('the transfer line shows the 11 counted in', (await lineOf(T1.id, A1.id)).receivedQty === 11)
 
-        // ── P1: the same work entered twice ──
-        const twice = await refused(() => enter({ card: `${T1.transferNumber}#V2`, workDate: new Date(), rows: [{ bundleId: A1.id, done: 2 }] }))
-        check('P1 a second copy of the card: the row’s work is refused, naming the paper entry, who and when', twice.code === 'ALREADY_ENTERED' && twice.message.includes('paper card') && twice.message.includes(user.name), twice)
+        // ── P1: the same work entered twice. A row takes more entries, never more than is there. ──
+        const twice = await refused(() => enter({ card: `${T1.transferNumber}#V2`, workDate: new Date(), rows: [{ bundleId: A1.id, done: 7 }] }))
+        check('P1 a second copy of the card: its 7 done again are more than the 2 in hand, refused naming the paper entry, who and when', twice.code === 'ALREADY_ENTERED' && twice.message.includes('paper card') && twice.message.includes(user.name) && twice.message.includes('7 done'), twice)
         const twiceIn = await refused(() => enter({ card: `${T1.transferNumber}#V2`, workDate: new Date(), rows: [{ bundleId: A1.id, received: 11 }] }))
         check('P1 … and its count-in', twiceIn.code === 'ALREADY_ENTERED', twiceIn)
         // A2 counted in at the desk, then worked on a contractor's phone.
@@ -241,11 +261,16 @@ async function main() {
         await runAs(user.id, () => recordWork(tx, mo.id, sew.id, workSchema.parse({ lines: [{ bundleId: A2.id, done: 3 }] }), user.id), C1.id)
         const phoneIn = await refused(() => enter({ card: `${T1.transferNumber}#V2`, workDate: new Date(), rows: [{ bundleId: A2.id, received: 11 }] }))
         check('P1 counted in at the desk first: the card’s count-in is refused, naming the floor scan', phoneIn.code === 'ALREADY_ENTERED' && phoneIn.message.includes('floor scan'), phoneIn)
-        const phoneWork = await refused(() => enter({ card: `${T1.transferNumber}#V2`, workDate: new Date(), rows: [{ bundleId: A2.id, done: 5 }] }))
-        check('P1 worked on the phone first: the card’s work is refused, naming the phone', phoneWork.code === 'ALREADY_ENTERED' && phoneWork.message.includes('phone'), phoneWork)
+        const phoneWork = await refused(() => enter({ card: `${T1.transferNumber}#V2`, workDate: new Date(), rows: [{ bundleId: A2.id, done: 11 }] }))
+        check('P1 worked on the phone first: the card’s 11 done, the phone’s 3 among them, are more than the 8 in hand, refused naming the phone', phoneWork.code === 'ALREADY_ENTERED' && phoneWork.message.includes('phone') && phoneWork.message.includes('3 done'), phoneWork)
         const v2view = await cardView(tx, T1.transferNumber)
         const a2row = v2view.rows.find((r) => r.bundleId === A2.id)!
-        check('the screen shows those rows locked, with how, who and when', a2row.inLock?.how === 'floor scan' && a2row.workLock?.how === 'phone' && v2view.rows.find((r) => r.bundleId === A1.id)!.workLock?.how.startsWith('paper card') === true, a2row)
+        const a1row = v2view.rows.find((r) => r.bundleId === A1.id)!
+        check(
+          'the screen shows under each row what was entered before, how, who and when, and what it can still take',
+          a2row.earlier.some((e) => e.part === 'count-in' && e.how === 'floor scan' && e.received === 11) && a2row.earlier.some((e) => e.part === 'work' && e.how === 'phone' && e.done === 3) && a2row.inHand === 8 && a2row.pending === 0 && a1row.earlier.some((e) => e.part === 'work' && e.how.startsWith('paper card') && e.done === 7) && a1row.inHand === 2,
+          a2row,
+        )
 
         // ── P5: the contractor's own figure beside the office count ──
         const e5 = await enter({ card: `${T1.transferNumber}#V2`, workDate: new Date(), signed: true, rows: [{ bundleId: B1.id, received: 11, done: 9, contractorDone: 11, reasonId: rStitch.id }] })
@@ -274,27 +299,34 @@ async function main() {
         // ── P4: loose pieces across a contractor's open cards ──
         const e4 = await enter({ card: `${T1.transferNumber}#V3`, workDate: new Date(), acrossCards: true, signed: true, sizes: [{ sizeId: SA.id, done: 3 }] })
         const split4 = (e4.plan?.lines ?? []).map((l) => [l.code, l.done])
-        check('P4 size A’s 3 done shared over the open cards, oldest bundle first: A1 2, A2 1 (A3 entered already on its card)', (await held(A1.id, 'WIP')) === 0 && (await held(A2.id, 'DONE')) === 4 && split4.length === 2, split4)
+        check('P4 size A’s 3 done shared over the open cards, oldest bundle first: A1 2, A2 1', (await held(A1.id, 'WIP')) === 0 && (await held(A2.id, 'DONE')) === 4 && split4.length === 2, split4)
 
         // ── P9: the contractor changed only with a reason ──
         await printCard(tx, T3.id, printCardSchema.parse({}), user.id)
-        const noReason = await refused(() => enter({ card: T3.transferNumber, workDate: daysAgo(1), contractorId: C2.id, rows: [{ bundleId: B3.id, received: 11 }] }))
+        const t3print = await cardPrintData(tx, T3.id, 'WORK', 1)
+        check('the card prints the contractor the bundles were given to (C2), not the routing’s', t3print.card.contractor?.includes(C2.name) === true, t3print.card.contractor)
+        check('… and the card entry starts with them', (await cardView(tx, T3.transferNumber)).contractor?.id === C2.id)
+        const noReason = await refused(() => enter({ card: T3.transferNumber, workDate: daysAgo(1), contractorId: C1.id, rows: [{ bundleId: B3.id, received: 11 }] }))
         check('P9 another contractor than the card’s needs a reason', noReason.code === 'CONTRACTOR_REASON', noReason)
 
         // ── P7: a late card waits for approval ──
         const tooEarly = await refused(() => enter({ card: T3.transferNumber, workDate: daysAgo(7), rows: [{ bundleId: B3.id, received: 11 }] }))
         check('P7 a work date before the card was sent (six days ago) is refused', tooEarly.code === 'WORK_DATE_BEFORE', tooEarly)
-        const late = await enter({ card: T3.transferNumber, workDate: daysAgo(5), contractorId: C2.id, contractorChangeReason: 'C1 was on leave that week', signed: true, rows: [{ bundleId: B3.id, received: 11, done: 6 }] }, staff)
+        const late = await enter({ card: T3.transferNumber, workDate: daysAgo(5), contractorId: C1.id, contractorChangeReason: 'C2 was on leave that week', signed: true, rows: [{ bundleId: B3.id, received: 11, done: 6 }] }, staff)
         check('P7 entered five days after the work date by an operator: it waits for approval and records nothing yet', late.entry.status === 'PENDING' && (await held(B3.id, 'WIP')) === 0 && (await tx.wipEvent.count({ where: { cardEntryId: late.entry.id } })) === 0)
         const waitView = await cardView(tx, T3.transferNumber)
-        check('P1 the waiting entry locks its row on the screen', waitView.rows[0].inLock?.waiting === true && waitView.rows[0].workLock?.waiting === true)
+        check(
+          'P1 the waiting entry shows under its row and holds back what it counts in, so it still goes in when approved',
+          waitView.rows[0].earlier.some((e) => e.waiting && e.part === 'count-in' && e.received === 11) && waitView.rows[0].earlier.some((e) => e.waiting && e.part === 'work' && e.done === 6) && waitView.rows[0].pending === 0,
+          waitView.rows[0],
+        )
         const meanwhile = await refused(() => enter({ card: T3.transferNumber, workDate: daysAgo(1), rows: [{ bundleId: B3.id, received: 11 }] }))
         check('P1 … and the same card entered again meanwhile is refused', meanwhile.code === 'ALREADY_ENTERED', meanwhile)
         const notMgr = await refused(() => approveEntry(tx, late.entry.id, staff))
         check('P7 only a production manager approves it', notMgr.code === 'NEEDS_APPROVAL', notMgr)
         const ok = await approveEntry(tx, late.entry.id, manager)
         const evLate = await tx.wipEvent.findMany({ where: { cardEntryId: late.entry.id } })
-        check('P7 approved: it counts, dated the work date, under the contractor named with its reason (P9)', ok.status === 'POSTED' && (await held(B3.id, 'DONE')) === 6 && evLate.every((e) => istDay(e.eventDate) === istDay(daysAgo(5)) && e.contractorId === C2.id) && ok.contractorChangeReason === 'C1 was on leave that week', evLate.map((e) => [e.eventDate, e.contractorId]))
+        check('P7 approved: it counts, dated the work date, under the contractor named with its reason (P9)', ok.status === 'POSTED' && (await held(B3.id, 'DONE')) === 6 && evLate.every((e) => zone.day(e.eventDate) === zone.day(daysAgo(5)) && e.contractorId === C1.id) && ok.contractorChangeReason === 'C2 was on leave that week', evLate.map((e) => [e.eventDate, e.contractorId]))
 
         // ── P1: an offline phone save that arrives after the card ──
         const offline = await refused(() => runAs(user.id, () => recordWork(tx, mo.id, sew.id, workSchema.parse({ lines: [{ bundleId: A3.id, done: 1 }], capturedAt: daysAgo(0.02) }), user.id), C1.id))
@@ -328,6 +360,33 @@ async function main() {
         const planned = await plannedLinks(tx)
         check('P12 … a link the backfill also works out from the records', planned.some((l) => l.eventType === 'RECUT' && l.parentCode === ownRoll.code && l.childCode === A1.code))
 
+        // ── A recut taken back, while nothing has moved on (the owner, 14 Dec 2026) ──
+        const rollQty = async () => Number((await tx.stockPackage.findUniqueOrThrow({ where: { id: ownRoll.id } })).qty)
+        // A panel of B2 torn at stitching, recut from the same end-bit: the end-bit has moved on since A1's recut.
+        await recordWork(tx, mo.id, sew.id, workSchema.parse({ lines: [{ bundleId: B2.id, done: 0, damaged: 1, damagedReasonId: rStitch.id }] }), user.id)
+        const rcB = await recut(tx, recutSchema.parse({ bundleId: B2.id, stepId: sew.id, pieces: 1, endBit: ownRoll.code, metres: 0.3 }), user.id)
+        if (rcB.duplicate) throw new Error('a recut came back as a duplicate')
+        const usedSince = await refused(() => undoRecut(tx, rc.event.id, 'Cut from the wrong end-bit', user.id))
+        check('a recut whose end-bit was used since stands, naming that use', usedSince.code === 'ROLL_MOVED_ON' && usedSince.message.includes(B2.code), usedSince)
+        await undoRecut(tx, rcB.event.id, 'Recut by mistake', user.id)
+        check('… that later recut taken back first: B2’s piece among the damaged again, its 0.3 back on the end-bit', (await held(B2.id, 'DAMAGED')) === 1 && (await held(B2.id, 'WIP')) === 10 && (await rollQty()) === 4.6, [await held(B2.id, 'DAMAGED'), await held(B2.id, 'WIP'), await rollQty()])
+        const takenBack = await undoRecut(tx, rc.event.id, 'Cut from the wrong end-bit', user.id)
+        const rcLinkAfter = await tx.traceLink.findFirst({ where: { eventType: 'RECUT', eventId: rc.event.id } })
+        check(
+          'then A1’s recut taken back: its piece among the damaged again, the fabric back on the end-bit, the trace link undone',
+          (await held(A1.id, 'DAMAGED')) === 1 && (await held(A1.id, 'WIP')) === 0 && (await rollQty()) === 5 && !!rcLinkAfter?.reversedAt && takenBack.endBit === ownRoll.code,
+          [await held(A1.id, 'DAMAGED'), await held(A1.id, 'WIP'), await rollQty(), rcLinkAfter?.reversedAt],
+        )
+        const plannedAfter = await plannedLinks(tx)
+        check('… and the backfill works it out as undone too', plannedAfter.some((l) => l.eventType === 'RECUT' && l.eventId === rc.event.id && !!l.reversedAt))
+        const takenTwice = await refused(() => undoRecut(tx, rc.event.id, 'Again', user.id))
+        check('… a recut taken back once is not taken back again', takenTwice.code === 'ALREADY_UNDONE', takenTwice)
+        const rc2 = await recut(tx, recutSchema.parse({ bundleId: A1.id, stepId: sew.id, pieces: 1, endBit: ownRoll.code, metres: 0.4 }), user.id)
+        if (rc2.duplicate) throw new Error('a recut came back as a duplicate')
+        await recordWork(tx, mo.id, sew.id, workSchema.parse({ lines: [{ bundleId: A1.id, done: 1 }] }), user.id)
+        const workedOn = await refused(() => undoRecut(tx, rc2.event.id, 'Too late', user.id))
+        check('… once the recut piece has been worked on, the recut stands', workedOn.code === 'MOVED_ON' && (await held(A1.id, 'DONE')) === 11, workedOn)
+
         // ── P16: goods leaving the premises ──
         const T4 = await send([{ ...A1, qty: 3 }], { vendorId: unit.id }, away.id, sew.id)
         const off = await refused(() => printCard(tx, T4.id, printCardSchema.parse({}), user.id))
@@ -355,6 +414,7 @@ async function main() {
         check('P17 the open-cards report lists a card with pieces still out, its contractor and stage', !!t1Open && t1Open.stage === sew.name && String(t1Open.contractor).includes(C1.name), t1Open)
         check('P17 … flagged when open longer than the set days (sent six days ago)', t3Open?.late === 'LATE' && t1Open?.late === 'OK', [t1Open?.late, t3Open?.late])
         check('P13 pieces in hand keep the card open (B3: 5 still in hand)', Number(t3Open?.pieces) === 5, t3Open)
+        check('P17 … under the contractor the bundles were given to (C2 on T3)', String(t3Open?.contractor).includes(C2.name), t3Open?.contractor)
         const dayRows = (await run(floorContractorDay as never, { day: today })).rows
         const c1Day = dayRows.find((r) => String(r.contractor).includes(C1.name))
         check('P23 the day list: sent to the contractor, done, still out, open cards', !!c1Day && Number(c1Day.sent) >= 53 && Number(c1Day.done) > 0 && Number(c1Day.out) > 0 && Number(c1Day.cards) >= 1, c1Day)
@@ -362,6 +422,17 @@ async function main() {
         const howRows = (await run(entries as never, { from: today, to: today })).rows
         const mine = howRows.filter((r) => r.stage === sew.name)
         check('how entries were made: paper, phone and floor scan counted apart', mine.reduce((s, r) => s + Number(r.paper), 0) >= 4 && mine.reduce((s, r) => s + Number(r.phone), 0) >= 2 && mine.reduce((s, r) => s + Number(r.scan), 0) >= 1, mine)
+
+        // ── P2: one row, several entries over time (the owner, 14 Dec 2026: 60 back today, 40 tomorrow) ──
+        // B3 on T3: 11 counted in and 6 done five days ago (P7, approved); the other 5 come back four days later.
+        const p2row = (await cardView(tx, T3.transferNumber)).rows.find((r) => r.bundleId === B3.id)!
+        check('P2 after its first entry the row stays open, showing it: 6 done, 5 still in hand', p2row.inHand === 5 && p2row.earlier.some((e) => e.part === 'work' && e.done === 6 && !e.waiting), p2row)
+        const rest = await enter({ card: T3.transferNumber, workDate: daysAgo(1), signed: true, rows: [{ bundleId: B3.id, done: 5 }] })
+        check('P2 … the rest back days later: the same row of the same card takes a second entry, 5 done, under the card’s contractor', rest.entry.status === 'POSTED' && (await held(B3.id, 'DONE')) === 11 && (await held(B3.id, 'WIP')) === 0 && rest.entry.contractorId === C2.id)
+        const restAgain = await refused(() => enter({ card: T3.transferNumber, workDate: new Date(), rows: [{ bundleId: B3.id, done: 5 }] }))
+        check('P2 … what was entered once is not entered again: the 5 typed a second time are refused, naming both entries', restAgain.code === 'ALREADY_ENTERED' && restAgain.message.includes('6 done') && restAgain.message.includes('5 done'), restAgain)
+        const p2end = (await cardView(tx, T3.transferNumber)).rows.find((r) => r.bundleId === B3.id)!
+        check('P2 … and the row has nothing left to take, its two entries shown', p2end.inHand === 0 && p2end.pending === 0 && p2end.earlier.filter((e) => e.part === 'work').length === 2, p2end)
 
         // ── The lay sheet (P21, P22) ──
         const issue = await tx.cuttingOrder.create({

@@ -188,6 +188,7 @@ try {
     await page.getByRole('button', { name: new RegExp(`Send to ${f.nextStep}`) }).first().click()
     await page.getByRole('button', { name: 'Send all' }).last().click()
     check('Send on asks what washing records when sent on', await visible(page.getByText('Fill in Dried.')))
+    check('…and who the bundles are given to at the next stage (docs/16 §22.3)', await visible(page.getByText(`Given to (at ${f.nextStep})`)))
     await (await onScreen(page.getByRole('group', { name: 'Dried' }))).getByRole('button', { name: 'Yes' }).click()
     check('…and with "Dried" answered, it no longer asks', !(await page.getByText('Fill in Dried.').count()))
     await shot(page, 'p4-send-on-dried-light')

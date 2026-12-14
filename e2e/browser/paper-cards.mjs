@@ -4,8 +4,9 @@
 //
 // The card's window prints the work card (QR with its version, a row per bundle); printing it again asks why and reads
 // Duplicate 2. Enter from card: the old version refused, the newest opened; Save says what is missing; a row entered
-// from paper, then locked; totals by size with the split shown first; an entry taken back. The lay sheet prints. The
-// reports: how entries were made, open work cards, the contractor day list. Settings → Preferences has Paper cards.
+// from paper, showing under it, and the rest of it entered later on the same row (P2); totals by size with the split
+// shown first; an entry taken back. The lay sheet prints. The reports: how entries were made, open work cards, the
+// contractor day list. Settings → Preferences has Paper cards; Settings → Company has the time zone.
 // On a phone (390 px) the screen fits. Screenshots to E2E_SHOTS.
 import { createRequire } from 'node:module'
 import { mkdirSync } from 'node:fs'
@@ -79,6 +80,7 @@ try {
     await row.click()
     const btn = page.getByRole('button', { name: `Work card for ${num}` })
     check('the card’s window offers the work card', await visible(btn))
+    check('… and says who the bundles were given to: the stitching step’s contractor, picked by default', await visible(page.getByText('Given to', { exact: true })) && (await visible(page.getByText(`${f.contractor.code} ${f.contractor.name}`).first())))
     const first = await popup(page, () => btn.click(), `[data-work-card="${num}#V1"]`, 'WORK CARD')
     check('the work card prints: version 1 in its QR, a row per bundle', first.ok && first.rows === 3 && first.qr > 0, JSON.stringify(first))
     await btn.click()
@@ -111,9 +113,18 @@ try {
     await page.getByRole('button', { name: 'Save card' }).click()
     check('the row is entered from paper', await visible(page.locator('[data-card-said]').getByText(/counted in/), 60_000), await page.locator('[data-card-said]').innerText().catch(() => ''))
     const row1 = page.locator(`[data-card-row="${B1.code}"]`)
-    check('… and its parts now show locked: from this paper card, by whom', await visible(row1.getByText(/paper card/)) && (await page.getByLabel(`${s1} done`, { exact: true }).isDisabled()))
+    check(
+      '… it shows under the row, from this paper card and by whom; the row still takes its 1 in hand, nothing more to count in',
+      (await visible(row1.locator('[data-earlier]').getByText(/paper card/))) && (await page.getByLabel(`${s1} received`, { exact: true }).isDisabled()) && !(await page.getByLabel(`${s1} done`, { exact: true }).isDisabled()),
+    )
     const ev = await q(`SELECT e."contractorSource" s, e."cardEntryId" c FROM wip_events e JOIN wip_entries x ON x."eventId" = e.id WHERE x."bundleId" = $1 AND e.type = 'PROCESS' AND e."reversedAt" IS NULL`, [B1.id])
     check('in the floor ledger it is from paper, confirmed because the card was signed', ev.length > 0 && ev.every((r) => r.s === 'PAPER' && r.c), JSON.stringify(ev))
+
+    // P2: the last piece comes back later, entered on the same row.
+    await page.getByLabel(`${s1} done`, { exact: true }).fill('1')
+    await page.getByRole('button', { name: 'Save card' }).click()
+    check('P2 the same row takes a second entry: the last piece back, 1 done', await visible(page.locator('[data-card-said]').getByText(/: 1 done\./), 60_000), await page.locator('[data-card-said]').innerText().catch(() => ''))
+    check('… both entries show under the row, and it has nothing left to enter', (await row1.locator('[data-earlier]').count()) >= 3 && (await visible(row1.locator('[data-row-done]'), 60_000)))
 
     // Totals by size: B2 and B3's tickets lost.
     await page.getByRole('tab', { name: /Totals by size/ }).click()
@@ -163,6 +174,8 @@ try {
     check('the contractor day list names the stitcher', await visible(page.getByText(f.contractor.name).first(), 120_000))
     await page.goto(`${WEB}/settings/preferences`)
     check('Settings → Preferences has the paper card settings', await visible(page.getByText('Second language on work cards'), 120_000) && (await visible(page.getByText('Days before a card entry needs approval'))))
+    await page.goto(`${WEB}/settings/company`)
+    check('Settings → Company has the time zone the floor’s days are counted in, set on the demo', (await visible(page.getByText('Time zone', { exact: true }), 120_000)) && (await visible(page.getByText('Asia/Kolkata').first())))
     await shot(page, 'p8-settings')
     await page.context().close()
   }

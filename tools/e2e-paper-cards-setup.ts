@@ -31,6 +31,8 @@ async function main() {
 
   const out = await prisma.$transaction(
     async (tx) => {
+      // The floor's days are the company's (Settings → Company): the demo's is India's, set once if empty.
+      if (!(await tx.company.findFirst({ select: { timeZone: true } }))?.timeZone) await tx.company.updateMany({ data: { timeZone: 'Asia/Kolkata' } })
       const count = await tx.contractor.count()
       const contractor = await tx.contractor.create({ data: { code: `ZZP-${stamp}`.slice(0, 20), name: `ZZTEST Paper stitcher ${stamp}`, operationIds: [sewOp.id] } })
       const color = `ZZTEST Paper ${stamp}`
