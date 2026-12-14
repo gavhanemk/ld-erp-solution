@@ -491,8 +491,14 @@ export interface ReportDefinition {
    * a sheet to each, named by tab, whichever tab it was exported from.
    */
   workbookAllTabs?: boolean
-  /** False: the workbook holds the tabs' rows only, no Summary sheet (Style Costing: "two sheets, nothing else"). */
+  /** False: the workbook holds the tabs' rows only, no Summary sheet. */
   workbookSummary?: false
+  /**
+   * A workbook of the report's own design, in place of the register workbook
+   * (Style Costing, laid out as the owner's sample): built from the rows as
+   * run, with the filters asked for and who exported it.
+   */
+  workbook?: (ctx: { rows: Array<Record<string, unknown>>; params: ReportParams; company: { name: string } | null; runBy: string }) => Promise<Buffer>
   title: string
   description: string
   columns: ReportColumn[]

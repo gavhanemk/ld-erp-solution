@@ -3,21 +3,45 @@
 import { Suspense, useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
-import { StoreSheet, Note, money, longDate, shortDate, INK, type SheetColumn } from '@/components/print/StoreSheet'
-import { SubLine, type DocRow } from '@/components/print/doc'
-import { sumFigures, type MasterCosting } from '@/lib/styleCosting'
+import { StoreSheet, Note, longDate, INK, type SheetColumn } from '@/components/print/StoreSheet'
+import type { DocRow } from '@/components/print/doc'
+import { REGISTER_GROUPS, REGISTER_NOTES, dmy, dmyOf, registerTotal, type CostingRegister, type RegisterFigures } from '@/lib/styleCosting'
 
-const pcs = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 2 })
-const m2 = (n: number | null | undefined) => (n == null ? '—' : money(n))
-const made = (f: { made: number; madeB: number }) => f.made + f.madeB
-const signed = (n: number | null | undefined) => (n == null ? '—' : `${n > 0 ? '+' : n < 0 ? '−' : ''}${money(Math.abs(n))}`)
+const int = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 0 })
+const two = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${two(Math.abs(n))}`
 
 /**
- * Style Costing — the master report on paper (14 Dec 2026, the owner: "for
- * the PDF, one row per style"; "show only actual cost per style"): every
- * style the filters leave, one ruled row each — its orders, pieces made,
- * actual cost head by head, sales and margin — and the grand total, on an A4 page on its side, in black and
- * white. The rows are the screen's own (GET /production/style-costing/master).
+ * Each column's share of the sheet's width: wide enough for the longest word
+ * of its heading and its widest figure, the names narrower, so all 36 fit an
+ * A3 page on its side.
+ */
+const WEIGHT: Record<string, number> = {
+  sr: 4, styleCode: 10, styleName: 11, customer: 10.5, soNumber: 11, moNumber: 11.5, date: 10, colours: 8, bomVersion: 5.5, status: 9,
+  orderQty: 6, producedQty: 7.5, pendingQty: 6.5,
+  fabricIssuedMtr: 7, fabricConsumedMtr: 7.5, materialIssued: 9.5, materialConsumed: 9.5,
+  fabric: 9.5, trims: 8, accessories: 10, labour: 9.5, jobWork: 8, overhead: 8,
+  wastageMtr: 6.5, wastageCost: 8, damagedQty: 6.5, damagedCost: 8, rejectedQty: 7.5, rejectedCost: 8, shortageMtr: 7.5, shortageCost: 8,
+  estimate: 10, actual: 10.5, costPerPc: 8, variance: 9, variancePct: 7.5,
+}
+
+/** The headings as the sample types them ("Order Qty"), smaller, broken only between words. */
+const HEAD: React.CSSProperties = { textTransform: 'none', letterSpacing: 0, fontSize: '6.5px', overflowWrap: 'normal', wordBreak: 'normal', padding: '3px 2px' }
+
+/** A figure of a row or of the Grand Total, as its column prints it. */
+function figure(key: string, kind: string, f: RegisterFigures): React.ReactNode {
+  const v = f[key as keyof RegisterFigures]
+  if (key === 'costPerPc') return v == null ? '' : two(v)
+  if (key === 'variance') return v == null ? '' : signed(v)
+  if (key === 'variancePct') return v == null ? '' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(1)}%`
+  return kind === 'int' ? int(v ?? 0) : two(v ?? 0)
+}
+
+/**
+ * Style Costing on paper: the register as the screen shows it — one row per
+ * MO in the owner's sample's six column groups, the Grand Total and how the
+ * figures are worked out — on an A3 page on its side, in black and white.
+ * The rows are the screen's own (GET /production/style-costing/register).
  */
 export default function StyleCostingPrintPage() {
   // Reading the address needs a boundary to wait inside, as the other printed sheets have.
@@ -31,11 +55,11 @@ export default function StyleCostingPrintPage() {
 function StyleCostingPrint() {
   const search = useSearchParams()
   const query = search.toString()
-  const [data, setData] = useState<MasterCosting | null>(null)
+  const [data, setData] = useState<CostingRegister | null>(null)
   const [company, setCompany] = useState<Record<string, string | null> | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
-    Promise.all([api.get<{ data: MasterCosting }>(`/production/style-costing/master${query ? `?${query}` : ''}`), api.get<{ data: Record<string, string | null> }>('/masters/company')])
+    Promise.all([api.get<{ data: CostingRegister }>(`/production/style-costing/register${query ? `?${query}` : ''}`), api.get<{ data: Record<string, string | null> }>('/masters/company')])
       .then(([m, c]) => {
         setData(m.data)
         setCompany(c.data)
@@ -45,119 +69,98 @@ function StyleCostingPrint() {
   if (error) return <p style={{ padding: 48, color: INK }}>{error}</p>
   if (!data || !company) return <p style={{ padding: 48, color: INK }}>Opening the Style Costing…</p>
 
-  const styles = data.styles
-  const total = sumFigures(styles)
-  const making = data.mos.filter((r) => r.kind === 'MO' && r.made + r.madeB > 0)
-  const madeAll = making.reduce((t, r) => t + r.made + r.madeB, 0)
-  const perPiece = madeAll > 0 ? making.reduce((t, r) => t + r.actual, 0) / madeAll : null
+  const rows = data.rows
+  const total = registerTotal(rows)
+  const cols = REGISTER_GROUPS.flatMap((g) => g.cols)
 
-  // What the paper covers, in words.
+  // What the paper covers, in words, as the Excel's second line says it.
   const s = (k: string) => search.get(k) ?? ''
-  const customerName = s('customer') ? (data.mos.find((r) => r.customerId === s('customer'))?.customer ?? 'one customer') : ''
-  const filters = [
-    s('style') && styles[0] ? `Style: ${styles[0].styleCode} — ${styles[0].styleName}` : 'Every style',
-    s('colour') && `Colour: ${s('colour')}`,
-    customerName && `Customer: ${customerName}`,
-    s('so') && `SO No.: ${s('so')}`,
-    s('mo') && `MO No.: ${s('mo')}`,
-    s('from') && s('to') ? `${shortDate(s('from'))} to ${shortDate(s('to'))}` : s('from') ? `From ${shortDate(s('from'))}` : s('to') ? `Up to ${shortDate(s('to'))}` : 'Every date',
-  ]
-    .filter(Boolean)
-    .join('   ·   ')
+  const covers: string[] = []
+  if (data.styles.length === 1) {
+    const st = data.styles[0]
+    covers.push(`Style: ${st.styleCode} — ${st.styleName}`)
+    if (st.activeBoms.length) covers.push(`Active BOM: ${st.activeBoms.map((b) => `${b.version}${b.approvedAt ? ` (${dmyOf(b.approvedAt)})` : ''}`).join(', ')}`)
+  } else covers.push(`Styles: ${data.styles.length}`)
+  if (s('colour')) covers.push(`Colour: ${s('colour')}`)
+  if (s('customer')) covers.push(`Customer: ${rows.find((r) => r.customerId === s('customer'))?.customer ?? 'one customer'}`)
+  if (s('so')) covers.push(`SO No.: ${s('so')}`)
+  if (s('mo')) covers.push(`MO No.: ${s('mo')}`)
+  covers.push(`Period: ${data.period.from ? `${dmy(data.period.from)} to ${dmy(data.period.to)}` : `up to ${dmy(data.period.to)}`}`)
 
-  // Actual cost only, head by head.
-  const columns: SheetColumn[] = [
-    { key: 'sr', head: 'Sr.', width: '3%', align: 'center' },
-    { key: 'style', head: 'Style', width: '17%' },
-    { key: 'orders', head: <>MOs<br />/ SOs</>, width: '5%', align: 'right' },
-    { key: 'pieces', head: <>Pcs<br />Made</>, width: '6%', align: 'right' },
-    { key: 'material', head: 'Material', width: '9%', align: 'right' },
-    { key: 'labour', head: 'Labour', width: '8%', align: 'right' },
-    { key: 'jobWork', head: 'Job Work', width: '7.5%', align: 'right' },
-    { key: 'overhead', head: 'Overhead', width: '7.5%', align: 'right' },
-    { key: 'actual', head: <>Total<br />Actual Cost</>, width: '9%', align: 'right' },
-    { key: 'perPiece', head: <>Actual<br />/ Pc</>, width: '6.5%', align: 'right' },
-    { key: 'invoiced', head: 'Invoiced', width: '8.5%', align: 'right' },
-    { key: 'margin', head: 'Margin', width: '8.5%', align: 'right' },
-    { key: 'marginPct', head: <>Margin<br />%</>, width: '5.5%', align: 'right' },
-  ]
-  const rows: DocRow[] = styles.map((st, i) => {
-    return {
-      key: st.styleId,
+  // Each column's share of the width, as a percentage.
+  const weights = cols.reduce((t, c) => t + (WEIGHT[c.key] ?? 8), 0)
+  const columns: SheetColumn[] = cols.map((c) => ({
+    key: c.key,
+    head: c.head,
+    width: `${(((WEIGHT[c.key] ?? 8) / weights) * 100).toFixed(3)}%`,
+    align: c.kind === 'text' ? 'left' : 'right',
+  }))
+
+  const docRows: DocRow[] = rows.map((r) => ({
+    key: r.moId,
+    cells: Object.fromEntries(
+      cols.map((c) => {
+        switch (c.key) {
+          case 'sr':
+            return [c.key, r.sr]
+          // Numbers and dates kept whole on one line.
+          case 'moNumber':
+            return [c.key, <strong key="mo" style={{ whiteSpace: 'nowrap' }}>{r.moNumber}</strong>]
+          case 'soNumber':
+            return [c.key, <span key="so" style={{ whiteSpace: 'nowrap' }}>{r.soNumber ?? '—'}</span>]
+          case 'date':
+            return [c.key, <span key="date" style={{ whiteSpace: 'nowrap' }}>{dmyOf(r.date)}</span>]
+          case 'styleCode':
+          case 'styleName':
+          case 'customer':
+          case 'colours':
+          case 'bomVersion':
+          case 'status':
+            return [c.key, r[c.key]]
+          case 'actual':
+            return [c.key, <strong key="actual">{two(r.actual)}</strong>]
+          default:
+            return [c.key, figure(c.key, c.kind, r)]
+        }
+      }),
+    ),
+  }))
+  if (rows.length) {
+    docRows.push({
+      key: 'total',
+      total: true,
+      shade: true,
       cells: {
-        sr: i + 1,
-        style: (
-          <>
-            <strong>{st.styleCode}</strong>
-            <SubLine>{st.styleName}</SubLine>
-            {st.colours && <SubLine>{st.colours}</SubLine>}
-          </>
-        ),
-        orders: (
-          <>
-            {st.mos}
-            <SubLine>{st.sos} SO{st.sos === 1 ? '' : 's'}</SubLine>
-          </>
-        ),
-        pieces: pcs(made(st)),
-        material: money(st.material),
-        labour: money(st.labour),
-        jobWork: money(st.jobWork),
-        overhead: money(st.overhead),
-        actual: <strong>{money(st.actual)}</strong>,
-        perPiece: m2(st.perPiece),
-        invoiced: st.invoiced ? money(st.invoiced) : '—',
-        margin: st.invoiced ? signed(st.margin) : '—',
-        marginPct: st.marginPct == null ? '—' : `${st.marginPct.toFixed(1)}%`,
+        styleCode: 'Grand Total',
+        styleName: `${rows.length} record${rows.length === 1 ? '' : 's'}`,
+        ...Object.fromEntries(cols.slice(10).map((c) => [c.key, figure(c.key, c.kind, total)])),
       },
-    }
-  })
-  rows.push({
-    key: 'total',
-    total: true,
-    shade: true,
-    cells: {
-      sr: '',
-      style: `Grand total · ${styles.length} style${styles.length === 1 ? '' : 's'}`,
-      orders: (
-        <>
-          {styles.reduce((t, x) => t + x.mos, 0)}
-          <SubLine>{styles.reduce((t, x) => t + x.sos, 0)} SOs</SubLine>
-        </>
-      ),
-      pieces: pcs(made(total)),
-      material: money(total.material),
-      labour: money(total.labour),
-      jobWork: money(total.jobWork),
-      overhead: money(total.overhead),
-      actual: money(total.actual),
-      perPiece: m2(perPiece),
-      invoiced: money(total.invoiced),
-      margin: total.invoiced ? signed(total.margin) : '—',
-      marginPct: total.invoiced > 0 ? `${((total.margin / total.invoiced) * 100).toFixed(1)}%` : '—',
-    },
-  })
+    })
+  }
 
   return (
     <StoreSheet
       company={company}
       landscape
-      title="Style Costing"
-      number={`${styles.length} style${styles.length === 1 ? '' : 's'}`}
+      paper="A3"
+      title="Master Style-wise Production Costing Report"
+      number={`${rows.length} MO${rows.length === 1 ? '' : 's'}`}
       dateLabel="As on"
       date={longDate(new Date().toISOString()) ?? ''}
       backHref="/production/style-costing"
       backLabel="Style Costing"
-      bands={[{ label: 'Filters', body: filters }]}
+      bands={[{ label: 'Covers', body: covers.join('   |   ') }]}
+      fontSize={6.5}
+      groups={REGISTER_GROUPS.map((g) => ({ label: g.label, span: g.cols.length }))}
+      headStyle={HEAD}
       columns={columns}
-      rows={rows}
+      rows={docRows}
       after={
         <div style={{ marginTop: '10px' }}>
-          <Note title="How these figures are worked out">
-            All amounts in ₹, before GST. Actual cost = material issued less returns at stock cost + labour (pieces done at each step of our floor × its
-            rate; the BOM&rsquo;s on pieces made where the floor recorded nothing) + job work (bills, else charges booked on returns) + the BOM&rsquo;s overhead
-            on pieces made; an MO still in production counts its cost so far. Pieces made include B-grade. Invoiced is less credit notes; margin = invoiced −
-            pieces invoiced × the actual cost a piece made of the order&rsquo;s own MOs.
+          <Note title="How figures are calculated">
+            {REGISTER_NOTES.map((n) => (
+              <div key={n}>{n}</div>
+            ))}
           </Note>
         </div>
       }

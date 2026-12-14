@@ -1,42 +1,19 @@
 import type { ReportColumn, ReportDefinition, ReportFilter, ReportParams } from '../types'
-import { withSections } from '../sections'
 import { round2 } from './shared'
 import { rupees } from './inventory-shared'
-import { masterCosting } from '../../services/styleCosting.service'
+import { costingRegister } from '../../services/styleCosting.service'
+import { buildStyleCostingWorkbook, dmy } from '../workbook/styleCosting'
 
 /**
- * Style Costing — the master report (14 Dec 2026, the owner: "every style in
- * one report, filters to see their data; not a report per style, not data
- * spread over sheets — one row per style, and one row per MO, two sheets in
- * one workbook"). The Production → Style Costing screen's own figures
- * (services/styleCosting masterCosting), for every style with an MO or a
- * sales order, narrowed by the filters:
- *
- *   - Style-wise: one row per style — orders, pieces, estimated and actual
- *     cost head by head, losses, sales and margin;
- *   - MO-wise: one row per MO — the same for the MO, its sales order's sales
- *     shared across the order's MOs by pieces planned.
- *
- * Its workbook is those two sheets and nothing else.
+ * Style Costing — the register, as the owner's own sample lays it out
+ * ("Master Style Costing - Sample Export.xlsx", 14 Dec 2026: "create exact
+ * same report"): one row per MO of every style the filters leave — the order
+ * and its production, material issued and consumed, the actual cost head by
+ * head, wastage, damage, rejection and shortage, and the total against the
+ * BOM. The Production → Style Costing screen's own rows
+ * (services/styleCosting costingRegister). Its workbook is the sample's
+ * design, every style on the one sheet.
  */
-
-const RIGHTS: Array<[string, string]> = [
-  ['production.style-costing', 'view'],
-  ['masters.costing', 'view'],
-]
-const MO_STATUS: Record<string, string> = {
-  DRAFT: 'Draft',
-  RELEASED: 'Released',
-  CUTTING: 'Cutting',
-  STITCHING: 'Stitching',
-  FINISHING: 'Finishing',
-  QC: 'QC',
-  PACKING: 'Packing',
-  COMPLETED: 'Completed',
-  CLOSED: 'Closed',
-  NOT_STARTED: 'Not in production yet',
-  INVOICED: 'Invoiced without an SO',
-}
 
 const FILTERS: ReportFilter[] = [
   { key: 'style', label: 'Style', type: 'select', optionsFrom: 'styles', wide: true, emptyLabel: 'Every style' },
@@ -61,211 +38,123 @@ const filterOf = (p: ReportParams) => ({
 
 const money = (key: string, label: string, total: 'sum' | 'none' = 'sum'): ReportColumn => ({ key, label, type: 'money', total })
 const pcs = (key: string, label: string): ReportColumn => ({ key, label, type: 'integer', total: 'sum' })
-/** The cost columns both sheets share, in the same order. */
-const COST_COLUMNS: ReportColumn[] = [
-  pcs('planned', 'Pcs Planned'),
-  pcs('cut', 'Pcs Cut'),
-  pcs('made', 'Pcs Made (A)'),
-  pcs('madeB', 'Pcs Made (B)'),
-  pcs('damaged', 'Pcs Damaged'),
-  pcs('rejected', 'Pcs Rejected'),
-  pcs('scrapped', 'Pcs Scrapped'),
-  // Each cost head as a pair, estimated then actual, for comparing side by side.
-  money('estFabric', 'Fabric (Estimated)'),
-  money('fabric', 'Fabric (Actual)'),
-  money('estTrims', 'Trims & Accessories (Estimated)'),
-  money('trims', 'Trims & Accessories (Actual)'),
-  money('estPacking', 'Packing Material (Estimated)'),
-  money('packing', 'Packing Material (Actual)'),
-  money('estMaterial', 'Material Total (Estimated)'),
-  money('material', 'Material Total (Actual)'),
-  money('estLabour', 'Labour (Estimated)'),
-  money('labour', 'Labour (Actual)'),
-  money('jobWork', 'Job Work (Actual)'),
-  money('estOverhead', 'Overhead (Estimated)'),
-  money('overhead', 'Overhead (Actual)'),
-  money('estimate', 'Total Cost (Estimated, BOM)'),
-  money('actual', 'Total Cost (Actual)'),
-  money('difference', 'Actual − Estimated (completed)'),
-  money('matQtyVar', 'Material Diff — Quantity (completed)'),
-  money('matRateVar', 'Material Diff — Rate (completed)'),
-  money('perPiece', 'Actual Cost / Pc Made', 'none'),
-  money('overPlan', 'Material Beyond Plan'),
-  money('scrappedValue', 'Scrapped Value'),
-  money('bGradeValue', 'B-grade Value'),
-  { key: 'ordered', label: 'Pcs Ordered', type: 'qty', total: 'sum' },
-  money('orderValue', 'Order Value'),
-  { key: 'invoicedQty', label: 'Pcs Invoiced', type: 'qty', total: 'sum' },
-  money('invoiced', 'Invoiced'),
-  money('costOfSold', 'Cost of Pcs Invoiced'),
-  money('margin', 'Gross Margin'),
-]
-/** The Style-wise sheet: actual cost only (the owner, 14 Dec 2026: "show only actual cost per style"). */
-const ESTIMATE_KEYS = new Set(['estFabric', 'estTrims', 'estPacking', 'estMaterial', 'estLabour', 'estOverhead', 'estimate', 'difference', 'matQtyVar', 'matRateVar'])
-const ACTUAL_COLUMNS = COST_COLUMNS.filter((c) => !ESTIMATE_KEYS.has(c.key))
-const STYLE_CAVEATS = [
-  'Actual = material issued less returns at stock cost, labour (pieces done at each step of our floor × its rate; the BOM’s on pieces made where the floor recorded nothing), job work (bills, else charges booked on returns) and the BOM’s overhead on pieces made. A style with an MO still in production shows its cost so far.',
-  'Sales are before GST; invoiced is less credit notes. Gross margin = invoiced − pieces invoiced × the actual cost a piece made of the order’s own MOs.',
-  'Damaged, rejected, scrapped and B-grade pieces are valued at the BOM cost a piece. The MO-wise sheet sets each MO’s actual cost beside its BOM estimate.',
-]
-const CAVEATS = [
-  'Estimated = the BOM version each MO line is made to × pieces planned. Actual = material issued less returns at stock cost, labour (pieces done at each step of our floor × its rate; the BOM’s on pieces made where the floor recorded nothing), job work (bills, else charges booked on returns) and the BOM’s overhead on pieces made.',
-  'An MO still in production shows its cost so far; actual − estimated counts completed MOs only. Material is estimated from the BOM’s quantities size by size (as the plan and the issue take them) at the BOM’s rates; its difference is split into quantity (used more or less than planned, at the BOM’s rate) and rate (issued at a price other than the BOM’s).',
-  'Sales are before GST; invoiced is less credit notes. Gross margin = invoiced − pieces invoiced × the actual cost a piece made of the order’s own MOs.',
-  'Damaged, rejected, scrapped and B-grade pieces are valued at the BOM cost a piece.',
-]
+const mtr = (key: string, label: string): ReportColumn => ({ key, label, type: 'qty', unit: 'mtr', total: 'sum' })
 
-// ── Sheet 1: Style-wise, one row per style ─────────────────────────────────
+/** The day as it reads in India. */
+const istDay = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10)
 
-const styleWise: ReportDefinition = {
+export const styleCostingReport: ReportDefinition = {
   id: 'style-costing',
   module: 'production',
+  rights: [
+    ['production.style-costing', 'view'],
+    ['masters.costing', 'view'],
+  ],
   title: 'Style Costing',
-  description: 'One row per style: its SOs and MOs, pieces, actual cost head by head, losses, sales and gross margin.',
+  description:
+    'One row per MO of every style: the order and its production, material issued and consumed, the actual cost head by head, wastage, damage, rejection and shortage, and the total against the BOM — narrowed by style, colour, customer, SO, MO and dates.',
   filters: FILTERS,
   columns: [
-    { key: 'sr', label: 'Sr. No.', type: 'integer', width: 7, total: 'none' },
-    { key: 'styleCode', label: 'Style No.', type: 'text', width: 14 },
+    { key: 'sr', label: 'Sr.', type: 'integer', width: 5, total: 'none' },
+    { key: 'styleCode', label: 'Style Code', type: 'text', width: 11 },
     { key: 'styleName', label: 'Style Name', type: 'text', width: 30 },
-    { key: 'brand', label: 'Brand', type: 'text', width: 14 },
-    { key: 'colours', label: 'Colours', type: 'text', width: 22 },
-    { key: 'customers', label: 'Customers', type: 'integer', total: 'none' },
-    { key: 'sos', label: 'SOs', type: 'integer', total: 'sum' },
-    { key: 'mos', label: 'MOs', type: 'integer', total: 'sum' },
-    { key: 'mosDone', label: 'MOs Completed', type: 'integer', total: 'sum' },
-    ...ACTUAL_COLUMNS,
-    { key: 'marginPct', label: 'Margin %', type: 'percent', total: 'none' },
+    { key: 'customer', label: 'Customer Name', type: 'text', width: 24 },
+    { key: 'soText', label: 'SO No.', type: 'text', width: 13 },
+    { key: 'moNumber', label: 'MO No.', type: 'text', width: 13 },
+    { key: 'date', label: 'Production Date', type: 'date' },
+    { key: 'colours', label: 'Colour', type: 'text', width: 11 },
+    { key: 'bomVersion', label: 'BOM Ver.', type: 'text', width: 8 },
+    { key: 'status', label: 'Status', type: 'text', width: 13 },
+    pcs('orderQty', 'Order Qty'),
+    pcs('producedQty', 'Produced Qty'),
+    pcs('pendingQty', 'Pending Qty'),
+    mtr('fabricIssuedMtr', 'Fabric Issued (Mtr)'),
+    mtr('fabricConsumedMtr', 'Fabric Consumed (Mtr)'),
+    money('materialIssued', 'Material Issued ₹'),
+    money('materialConsumed', 'Material Consumed ₹'),
+    money('fabric', 'Fabric Cost ₹'),
+    money('trims', 'Trims Cost ₹'),
+    money('accessories', 'Accessories Cost ₹'),
+    money('labour', 'Labour Cost ₹'),
+    money('jobWork', 'Job Work Cost ₹'),
+    money('overhead', 'Overhead Cost ₹'),
+    mtr('wastageMtr', 'Wastage Qty (Mtr)'),
+    money('wastageCost', 'Wastage Cost ₹'),
+    pcs('damagedQty', 'Damaged Qty'),
+    money('damagedCost', 'Damaged Cost ₹'),
+    pcs('rejectedQty', 'Rejected Qty'),
+    money('rejectedCost', 'Rejected Cost ₹'),
+    mtr('shortageMtr', 'Shortage Qty (Mtr)'),
+    money('shortageCost', 'Shortage Cost ₹'),
+    money('estimate', 'Total Est. Cost ₹'),
+    money('actual', 'Total Actual Cost ₹'),
+    money('costPerPc', 'Cost per Pc ₹', 'none'),
+    money('variance', 'Cost Variance ₹'),
+    { key: 'variancePct', label: 'Variance %', type: 'percent', total: 'none' },
   ],
   grids: false,
   register: {
-    noun: { one: 'style', many: 'styles' },
+    noun: { one: 'MO', many: 'MOs' },
     print: [
       { key: 'sr', label: 'Sr.' },
       { key: 'styleCode', sub: ['styleName'], label: 'Style', wrap: true, wide: true },
-      { key: 'mos', sub: ['sos'], label: 'MOs', subLabel: 'SOs' },
-      { key: 'made', sub: ['madeB'], label: 'Pcs Made', subLabel: 'B-grade' },
-      { key: 'material' },
+      { key: 'moNumber', sub: ['soText'], label: 'MO No.', subLabel: 'SO No.' },
+      { key: 'customer', wrap: true, wide: true },
+      { key: 'status' },
+      { key: 'orderQty', sub: ['producedQty'], label: 'Order Qty', subLabel: 'Produced' },
+      { key: 'fabric' },
+      { key: 'trims' },
+      { key: 'accessories' },
       { key: 'labour' },
       { key: 'jobWork' },
       { key: 'overhead' },
+      { key: 'estimate' },
       { key: 'actual' },
-      { key: 'perPiece', label: 'Actual / Pc' },
-      { key: 'invoiced' },
-      { key: 'margin', sub: ['marginPct'], label: 'Margin' },
+      { key: 'variance' },
     ],
     monthKey: false,
   },
+  workbook: (ctx) => buildStyleCostingWorkbook(ctx),
   async run({ params, rowCap }) {
-    const m = await masterCosting(filterOf(params))
-    const rows = m.styles.map((s, i) => ({ ...s, sr: i + 1, marginPct: s.marginPct == null ? null : round2(s.marginPct) / 100 }))
-    const sum = (k: string) => round2(rows.reduce((t, r) => t + Number((r as Record<string, unknown>)[k] ?? 0), 0))
-    const invoiced = sum('invoiced')
-    const margin = sum('margin')
+    const reg = await costingRegister(filterOf(params))
+    const bomOf = new Map(
+      reg.styles.map((s) => [s.styleId, s.activeBoms.map((b) => `${b.version}${b.approvedAt ? ` (${dmy(istDay(new Date(b.approvedAt)))})` : ''}`).join(', ')]),
+    )
+    const rows = reg.rows.map((r) => ({
+      ...r,
+      day: istDay(r.date),
+      soText: r.soNumber ?? '—',
+      activeBom: bomOf.get(r.styleId) ?? '',
+    }))
+    const sum = (k: 'actual' | 'estimate') => round2(rows.reduce((t, r) => t + r[k], 0))
+    const closed = rows.filter((r) => r.closed)
+    const variance = round2(closed.reduce((t, r) => t + (r.variance ?? 0), 0))
     return {
       rows: rows.slice(0, rowCap),
       totalRows: rows.length > rowCap ? rows.length : undefined,
       analysis: {
-        headline: rows.length ? `${rows.length} ${rows.length === 1 ? 'style' : 'styles'}: actual cost so far ${rupees(sum('actual'))} on ${sum('made') + sum('madeB')} pieces made.` : 'No style matches these filters.',
+        headline: rows.length
+          ? `${rows.length} ${rows.length === 1 ? 'MO' : 'MOs'} of ${reg.styles.length} ${reg.styles.length === 1 ? 'style' : 'styles'}: actual cost ${rupees(sum('actual'))} against an estimate of ${rupees(sum('estimate'))}.`
+          : 'No MO matches these filters.',
         kpis: [
-          { label: 'Styles', value: rows.length, format: 'integer', basis: `${sum('mos')} MOs, ${sum('sos')} SOs` },
-          { label: 'Actual cost so far', value: sum('actual'), format: 'money', basis: `${sum('made') + sum('madeB')} pieces made` },
-          { label: 'Invoiced', value: invoiced, format: 'money', basis: 'before GST, less credit notes' },
-          { label: 'Gross margin', value: invoiced > 0 ? margin : null, format: 'money', basis: invoiced > 0 ? `${((margin / invoiced) * 100).toFixed(1)}% of invoiced` : 'nothing invoiced', tone: invoiced > 0 ? (margin < 0 ? 'bad' : 'good') : undefined },
+          { label: 'MOs', value: rows.length, format: 'integer', basis: `${closed.length} closed` },
+          { label: 'Total actual cost', value: sum('actual'), format: 'money', basis: `estimated ${rupees(sum('estimate'))}` },
+          {
+            label: 'Cost variance (closed MOs)',
+            value: closed.length ? variance : null,
+            format: 'money',
+            basis: closed.length ? 'actual − estimated' : 'no MO closed yet',
+            tone: closed.length ? (variance > 0 ? 'bad' : 'good') : undefined,
+          },
         ],
         panels: [],
         insights: [],
-        caveats: STYLE_CAVEATS,
+        caveats: [
+          'Total Est. Cost = the MO’s own BOM version for the Order Qty. Total Actual Cost = Fabric + Trims + Accessories + Labour + Job Work + Overhead. Accessories = packing material.',
+          'Cost per Pc and Cost Variance are for closed MOs (Completed / Short-Closed) only; an open MO shows its cost booked to date.',
+          'Wastage and Shortage are fabric metres from cutting, at the fabric’s issue rate. Damaged and Rejected Cost = pcs × the MO’s actual cost per cut pc.',
+        ],
       },
     }
   },
 }
-
-// ── Sheet 2: MO-wise, one row per MO ───────────────────────────────────────
-
-const moWise: ReportDefinition = {
-  id: 'style-costing',
-  module: 'production',
-  title: 'Style Costing',
-  description: 'One row per MO of every style: customer, SO, pieces, estimated and actual cost head by head, losses, and its order’s sales shared by pieces planned.',
-  filters: FILTERS,
-  columns: [
-    { key: 'styleCode', label: 'Style No.', type: 'text', width: 14 },
-    { key: 'styleName', label: 'Style Name', type: 'text', width: 30 },
-    { key: 'moNumber', label: 'MO No.', type: 'text', width: 15 },
-    { key: 'date', label: 'Date', type: 'date' },
-    { key: 'statusText', label: 'Status', type: 'text', width: 14 },
-    { key: 'customer', label: 'Customer', type: 'text', width: 26 },
-    { key: 'soNumber', label: 'SO No.', type: 'text', width: 15 },
-    { key: 'colours', label: 'Colours', type: 'text', width: 18 },
-    { key: 'boms', label: 'BOM', type: 'text', width: 8 },
-    ...COST_COLUMNS,
-    { key: 'labourBasisText', label: 'Labour From', type: 'text', width: 14 },
-    { key: 'note', label: 'Note', type: 'text', width: 40 },
-  ],
-  grids: false,
-  register: {
-    documentKey: 'styleCode',
-    noun: { one: 'style', many: 'styles' },
-    lineKeys: ['moNumber', 'date', 'statusText', 'customer', 'soNumber', 'planned', 'made', 'estimate', 'material', 'labour', 'jobWork', 'overhead', 'actual', 'invoiced', 'margin', 'note'],
-    print: [
-      { key: 'styleCode', sub: ['styleName'], label: 'Style', wrap: true, wide: true },
-      { key: 'moNumber', sub: ['date', 'statusText'], label: 'MO', subLabel: 'Date · Status' },
-      { key: 'customer', sub: ['soNumber'], subLabel: 'SO', wrap: true, wide: true },
-      { key: 'planned', sub: ['made'], label: 'Pcs', subLabel: 'Made' },
-      { key: 'estimate', label: 'Estimated' },
-      { key: 'material' },
-      { key: 'labour' },
-      { key: 'jobWork' },
-      { key: 'overhead' },
-      { key: 'actual' },
-      { key: 'invoiced' },
-      { key: 'margin' },
-    ],
-    noteKey: 'note',
-    monthKey: false,
-  },
-  async run({ params, rowCap }) {
-    const m = await masterCosting(filterOf(params))
-    const rows = m.mos.map((r) => ({
-      ...r,
-      statusText: MO_STATUS[String(r.status)] ?? String(r.status),
-      labourBasisText: r.labourBasis === 'FLOOR' ? 'Production floor' : r.labourBasis === 'BOM' ? 'BOM, pieces made' : '',
-      note: [
-        r.kind === 'SO_ONLY' ? 'Sales order not in production yet.' : '',
-        r.kind === 'INVOICE_ONLY' ? 'Invoiced without a sales order.' : '',
-        r.salesShared ? 'Its order’s sales shared across the order’s MOs by pieces planned.' : '',
-        r.kind === 'MO' && !r.done ? 'In production: cost so far.' : '',
-      ]
-        .filter(Boolean)
-        .join(' '),
-    }))
-    return {
-      rows: rows.slice(0, rowCap),
-      totalRows: rows.length > rowCap ? rows.length : undefined,
-      analysis: {
-        headline: rows.length ? `${m.mos.filter((r) => r.kind === 'MO').length} MOs of ${m.styles.length} ${m.styles.length === 1 ? 'style' : 'styles'}.` : 'No MO matches these filters.',
-        kpis: [{ label: 'MOs', value: m.mos.filter((r) => r.kind === 'MO').length, format: 'integer', basis: `${m.styles.length} styles` }],
-        panels: [],
-        insights: [],
-        caveats: CAVEATS,
-      },
-    }
-  },
-}
-
-export const styleCostingReport = withSections(
-  {
-    id: 'style-costing',
-    module: 'production',
-    rights: RIGHTS,
-    workbookAllTabs: true,
-    workbookSummary: false,
-    title: 'Style Costing',
-    description:
-      'Every style’s costing in one report: one row per style and one row per MO — orders, pieces, estimated and actual cost head by head, losses, sales and gross margin — narrowed by style, colour, customer, SO, MO and dates.',
-  },
-  [
-    { key: 'styles', label: 'Style-wise', report: styleWise },
-    { key: 'mos', label: 'MO-wise', report: moWise },
-  ],
-)

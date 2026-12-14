@@ -118,7 +118,10 @@ export function StoreSheet({
   tagline,
   extraContact,
   landscape,
+  paper,
   fontSize,
+  groups,
+  headStyle,
 }: {
   company: Record<string, string | null>
   title: string
@@ -167,10 +170,16 @@ export function StoreSheet({
   /** Letterhead extras, for the tax invoice: a line under the name, more contact rows. */
   tagline?: string | null
   extraContact?: Array<[string, string | null | undefined]>
-  /** An A4 page on its side, for a report too wide to stand. */
+  /** The page on its side, for a report too wide to stand. */
   landscape?: boolean
+  /** A3 for a report wider still; A4 by default. */
+  paper?: 'A4' | 'A3'
   /** The line table's type size, for a table of many columns. */
   fontSize?: number
+  /** A row of headings over the column headings, each over the next `span` columns. */
+  groups?: Array<{ label: React.ReactNode; span: number }>
+  /** The column headings' own look. */
+  headStyle?: React.CSSProperties
 }) {
   const cols: DocColumn[] = columns.map((c) => ({ key: c.key, head: c.head, width: c.width, align: c.align }))
   const shownBands = (bands ?? []).filter(Boolean) as SheetBand[]
@@ -192,6 +201,7 @@ export function StoreSheet({
       tagline={tagline}
       extraContact={extraContact}
       landscape={landscape}
+      paper={paper}
     >
       {party && (
         <PartyBlock heading={party.heading} name={party.name} code={party.code} meta={party.meta}>
@@ -222,7 +232,7 @@ export function StoreSheet({
         </div>
       )}
 
-      <DocTable columns={cols} rows={rows} minRows={minRows} fontSize={fontSize} />
+      <DocTable columns={cols} rows={rows} minRows={minRows} fontSize={fontSize} groups={groups} headStyle={headStyle} />
 
       {after}
 

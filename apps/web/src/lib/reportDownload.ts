@@ -61,8 +61,8 @@ export async function downloadReport(
   }
 }
 
-/** Reports printed on a sheet of their own (every tab on one paper) rather than as the plain register. */
-const OWN_PRINT: Record<string, string> = { 'bom-register': '/print/bom-register' }
+/** Reports printed on a sheet of their own rather than as the plain register: the BOM Register (every tab on one paper), the Style Costing register (A3). */
+const OWN_PRINT: Record<string, string> = { 'bom-register': '/print/bom-register', 'style-costing': '/print/style-costing' }
 
 /**
  * Opens a register's printed page in a new tab, with the same filters, and
