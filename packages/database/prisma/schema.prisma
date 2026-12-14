@@ -869,6 +869,8 @@ model User {
   transfersCancelled   ProcessTransfer[]      @relation("TransferCancelledBy")
   transferValuesTyped    ProcessTransfer[]    @relation("TransferValueTypedBy")
   transferValuesApproved ProcessTransfer[]    @relation("TransferValueApprovedBy")
+  jobWorkScrapsMade      JobWorkScrap[]       @relation("JobWorkScrapCreatedBy")
+  jobWorkScrapsCancelled JobWorkScrap[]       @relation("JobWorkScrapCancelledBy")
   jobWorkOrdersMade    JobWorkOrder[]         @relation("JobWorkOrderCreatedBy")
   jobCardsMade         JobCard[]              @relation("JobCardCreatedBy")
   packageMoves StockPackageMove[] @relation("PackageMovesBy")
@@ -1445,6 +1447,7 @@ model Item {
   jobWorkChallanLines JobWorkChallanLine[] @relation("JobWorkChallanLines")
   jobWorkReturnLines  JobWorkReturnLine[]  @relation("JobWorkReturnLines")
   jobWorkFloorProposals JobWorkProposal[]  @relation("JobWorkProposalItem")
+  jobWorkScrapsAs       JobWorkScrap[]     @relation("JobWorkScrapItem")
   fgReceiptLines      FinishedGoodsReceiptLine[] @relation("FGRLineItem")
   challanLines        DeliveryChallanLine[]      @relation("DCLineItem")
   quoteLines          SalesQuotationLine[]       @relation("QuoteLineItem")
@@ -1960,6 +1963,7 @@ model Warehouse {
   defaultForBrands Brand[] @relation("BrandDefaultStore")
   jobWorkCharges   JobWorkCharge[]   @relation("JobWorkChargeStore")
   jobWorkProposals JobWorkProposal[] @relation("JobWorkProposalStore")
+  jobWorkScraps JobWorkScrap[] @relation("JobWorkScrapStore")
   @@index([jobWorkerId])
   @@map("warehouses")
   customerMaterialReceipts CustomerGRN[]    @relation("CustomerMaterialReceipts")
@@ -5074,6 +5078,7 @@ model JobWorkReturnLine {
   lostPaidBy   LossPaidBy?
   charges      JobWorkCharge[]
   proposals    JobWorkProposal[]
+  scraps       JobWorkScrap[]
   @@index([orderLineId])
   @@index([damagedReasonId])
   @@map("job_work_return_lines")
@@ -9314,4 +9319,43 @@ model FloorChallanValue {
 
   @@index([moLineId, fromStepId])
   @@map("floor_challan_values")
+}
+
+/// What became of a receipt line's process loss (Job Work Out Phase 7, R51; section 143(5)).
+enum JobWorkScrapDisposal {
+  SCRAP_BACK         // came back as scrap, into a scrap store, as a scrap item at nothing
+  SOLD_BY_JOB_WORKER // a registered job worker sold it at the unit, paying the tax
+  SOLD_BY_US         // sold from the unit on our own invoice (ITC-04 Table 5C)
+}
+
+/// A receipt line's process loss, disposed of: back as scrap, or sold at the unit (Phase 7).
+model JobWorkScrap {
+  id            String               @id @default(cuid())
+  returnLineId  String
+  returnLine    JobWorkReturnLine    @relation(fields: [returnLineId], references: [id], onDelete: Restrict)
+  disposal      JobWorkScrapDisposal
+  /// Of the process loss, in the unit the goods went out in.
+  qty           Decimal              @db.Decimal(12, 3)
+  /// SCRAP_BACK: the scrap item, how much of it, and the scrap store it came into.
+  scrapItemId   String?
+  scrapItem     Item?                @relation("JobWorkScrapItem", fields: [scrapItemId], references: [id], onDelete: Restrict)
+  scrapQty      Decimal?             @db.Decimal(12, 3)
+  warehouseId   String?
+  warehouse     Warehouse?           @relation("JobWorkScrapStore", fields: [warehouseId], references: [id], onDelete: Restrict)
+  /// Sold: the invoice it went on (ours for SOLD_BY_US, theirs when sold by the job worker), and its taxable value.
+  invoiceNo     String?
+  invoiceDate   DateTime?
+  value         Decimal?             @db.Decimal(12, 2)
+  notes         String?
+  createdById   String
+  createdBy     User                 @relation("JobWorkScrapCreatedBy", fields: [createdById], references: [id])
+  createdAt     DateTime             @default(now())
+  cancelledAt   DateTime?
+  cancelledById String?
+  cancelledBy   User?                @relation("JobWorkScrapCancelledBy", fields: [cancelledById], references: [id])
+  cancelReason  String?
+
+  @@index([returnLineId])
+  @@index([disposal, invoiceDate])
+  @@map("job_work_scrap")
 }

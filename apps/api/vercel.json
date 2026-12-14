@@ -11,5 +11,6 @@
   "functions": {
     "api/index.js": { "maxDuration": 800 }
   },
+  "crons": [{ "path": "/api/cron/job-work-alerts", "schedule": "0 3 * * *" }],
   "rewrites": [{ "source": "/(.*)", "destination": "/api" }]
 }

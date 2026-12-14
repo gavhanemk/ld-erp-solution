@@ -20,6 +20,8 @@ const TABLES = {
   inwardQc: 'inward_qc',
   purchaseBill: 'purchase_invoices',
   jobWorkReturn: 'job_work_returns',
+  jobWorkReturnLine: 'job_work_return_lines',
+  jobWorkScrap: 'job_work_scrap',
   floorReturn: 'floor_returns',
   jobWorkOrder: 'job_work_orders',
   jobWorkInspection: 'job_work_inspections',

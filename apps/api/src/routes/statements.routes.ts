@@ -5,6 +5,7 @@ import { AppError } from '../middleware/errorHandler'
 import { getPrintHeader } from '../lib/printData'
 import { MOVEMENT_DOC_JOIN, PARTY_KIND_LABEL, documentLabel, type PartyKind } from '../services/movementDocs.service'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
+import { floorOrderFigures } from '../services/jobWork/lineFigures.service'
 
 /**
  * Statements to hand to someone outside the mill: a customer asking what has
@@ -259,7 +260,8 @@ router.get('/customer/:customerId', requirePermission(MODULE, 'view'), async (re
  *
  * A job worker's account of material: every challan sent to them in the
  * period, line by line, with what came back against it on which return, what
- * they wasted or spoiled, and what they still hold.
+ * they wasted, spoiled or lost, and what they still hold — and, since Job Work
+ * Out Phase 6, the Production Floor's pieces at them (R17's figures).
  */
 router.get('/job-worker/:supplierId', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const worker = await prisma.supplier.findUnique({
@@ -306,6 +308,7 @@ router.get('/job-worker/:supplierId', requirePermission(MODULE, 'view'), async (
                 receivedQty: true,
                 wastedQty: true,
                 damagedQty: true,
+                lostQty: true,
                 item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
                 warehouse: { select: { name: true } },
                 jobWorkReturn: { select: { returnNumber: true, returnDate: true, theirChallanNo: true } },
@@ -342,6 +345,8 @@ router.get('/job-worker/:supplierId', requirePermission(MODULE, 'view'), async (
           accounted: r3(accounted),
           wasted: r3(l.returnLines.reduce((s, r) => s + Number(r.wastedQty), 0)),
           damaged: r3(l.returnLines.reduce((s, r) => s + Number(r.damagedQty), 0)),
+          // Written off as lost when the challan was closed by hand (Phase 4).
+          lost: r3(l.returnLines.reduce((s, r) => s + Number(r.lostQty), 0)),
           pending,
           rate,
           pendingValue: rate === null ? null : r2(pending * rate),
@@ -358,6 +363,7 @@ router.get('/job-worker/:supplierId', requirePermission(MODULE, 'view'), async (
             receivedUom: r.item.uom?.symbol ?? '',
             wasted: r3(Number(r.wastedQty)),
             damaged: r3(Number(r.damagedQty)),
+            lost: r3(Number(r.lostQty)),
             store: r.warehouse.name,
           })),
         }
@@ -393,6 +399,7 @@ router.get('/job-worker/:supplierId', requirePermission(MODULE, 'view'), async (
       accounted: number
       wasted: number
       damaged: number
+      lost: number
       pending: number
       pendingValue: number
     }
@@ -411,6 +418,7 @@ router.get('/job-worker/:supplierId', requirePermission(MODULE, 'view'), async (
         accounted: 0,
         wasted: 0,
         damaged: 0,
+        lost: 0,
         pending: 0,
         pendingValue: 0,
       }
@@ -418,11 +426,48 @@ router.get('/job-worker/:supplierId', requirePermission(MODULE, 'view'), async (
       t.accounted = r3(t.accounted + l.accounted)
       t.wasted = r3(t.wasted + l.wasted)
       t.damaged = r3(t.damaged + l.damaged)
+      t.lost = r3(t.lost + l.lost)
       t.pending = r3(t.pending + l.pending)
       t.pendingValue = r2(t.pendingValue + (l.pendingValue ?? 0))
       perItem.set(k, t)
     }
   }
+
+  // The Production Floor's pieces at them: each order with a challan in the period (R17, in pieces).
+  const floorOrders = await prisma.jobWorkOrder.findMany({
+    where: { vendorId: worker.id, source: 'FLOOR', transfers: { some: { cancelledAt: null, dispatchDate: { ...(from ? { gte: from } : {}), lte: to } } } },
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true,
+      orderNumber: true,
+      expectedBy: true,
+      mo: { select: { moNumber: true } },
+      step: { select: { name: true } },
+      transfers: { where: { cancelledAt: null }, orderBy: { dispatchDate: 'asc' }, select: { transferNumber: true, dispatchDate: true, valuePerPiece: true } },
+    },
+  })
+  const floorFig = await floorOrderFigures(prisma, { id: { in: floorOrders.map((o) => o.id) } })
+  const floor = floorOrders
+    .map((o) => {
+      const f = floorFig.get(o.id)
+      const valued = [...o.transfers].reverse().find((t) => t.valuePerPiece != null)
+      return {
+        id: o.id,
+        orderNumber: o.orderNumber,
+        mo: o.mo?.moNumber ?? null,
+        step: o.step?.name ?? '',
+        firstChallan: o.transfers[0]?.transferNumber ?? null,
+        firstDate: o.transfers[0]?.dispatchDate ?? null,
+        expectedBy: o.expectedBy,
+        sent: f?.sent ?? 0,
+        passed: f?.passed ?? 0,
+        failed: f?.rejected ?? 0,
+        damaged: f?.damaged ?? 0,
+        pending: f?.pending ?? 0,
+        pendingValue: valued && f ? r2(f.pending * Number(valued.valuePerPiece)) : null,
+      }
+    })
+    .filter((o) => !openOnly || o.pending > 0)
 
   res.json({
     success: true,
@@ -432,12 +477,14 @@ router.get('/job-worker/:supplierId', requirePermission(MODULE, 'view'), async (
       period: { from, to },
       openOnly,
       challans: list,
+      floor,
       items: [...perItem.values()].sort((a, b) => a.item.localeCompare(b.item) || a.code.localeCompare(b.code)),
       totals: {
         challans: list.length,
         open: list.filter((c) => c.state !== 'SETTLED').length,
         overdue: list.filter((c) => c.state === 'OVERDUE').length,
-        pendingValue: r2([...perItem.values()].reduce((s, t) => s + t.pendingValue, 0)),
+        pendingValue: r2([...perItem.values()].reduce((s, t) => s + t.pendingValue, 0) + floor.reduce((s, o) => s + (o.pendingValue ?? 0), 0)),
+        piecesOut: floor.reduce((s, o) => s + o.pending, 0),
       },
     },
   })

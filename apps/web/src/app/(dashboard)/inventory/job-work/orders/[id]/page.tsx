@@ -11,6 +11,7 @@ import { CancelInspectionDialog, InspectDialog } from '@/components/inventory/jo
 import { ReceiveJobWorkDialog, SendJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
 import { StickersReady } from '@/components/packages/StickersReady'
 import { SettleTab } from '@/components/inventory/jobWorkOrders/SettleTab'
+import { ScrapSection } from '@/components/inventory/jobWorkOrders/ScrapSection'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import {
   ORDER_STATUS,
@@ -448,6 +449,9 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
             )}
           </div>
           )}
+
+          {/* What became of each receipt's process loss (Phase 7). */}
+          {!floor && <ScrapSection orderId={order.id} />}
 
           <div className="glass-card p-4">
             <h2 className="mb-2 text-sm font-semibold">History</h2>
