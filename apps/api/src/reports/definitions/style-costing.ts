@@ -100,6 +100,14 @@ const COST_COLUMNS: ReportColumn[] = [
   money('costOfSold', 'Cost of Pcs Invoiced'),
   money('margin', 'Gross Margin'),
 ]
+/** The Style-wise sheet: actual cost only (the owner, 14 Dec 2026: "show only actual cost per style"). */
+const ESTIMATE_KEYS = new Set(['estFabric', 'estTrims', 'estPacking', 'estMaterial', 'estLabour', 'estOverhead', 'estimate', 'difference', 'matQtyVar', 'matRateVar'])
+const ACTUAL_COLUMNS = COST_COLUMNS.filter((c) => !ESTIMATE_KEYS.has(c.key))
+const STYLE_CAVEATS = [
+  'Actual = material issued less returns at stock cost, labour (pieces done at each step of our floor × its rate; the BOM’s on pieces made where the floor recorded nothing), job work (bills, else charges booked on returns) and the BOM’s overhead on pieces made. A style with an MO still in production shows its cost so far.',
+  'Sales are before GST; invoiced is less credit notes. Gross margin = invoiced − pieces invoiced × the actual cost a piece made of the order’s own MOs.',
+  'Damaged, rejected, scrapped and B-grade pieces are valued at the BOM cost a piece. The MO-wise sheet sets each MO’s actual cost beside its BOM estimate.',
+]
 const CAVEATS = [
   'Estimated = the BOM version each MO line is made to × pieces planned. Actual = material issued less returns at stock cost, labour (pieces done at each step of our floor × its rate; the BOM’s on pieces made where the floor recorded nothing), job work (bills, else charges booked on returns) and the BOM’s overhead on pieces made.',
   'An MO still in production shows its cost so far; actual − estimated counts completed MOs only. Material is estimated from the BOM’s quantities size by size (as the plan and the issue take them) at the BOM’s rates; its difference is split into quantity (used more or less than planned, at the BOM’s rate) and rate (issued at a price other than the BOM’s).',
@@ -113,7 +121,7 @@ const styleWise: ReportDefinition = {
   id: 'style-costing',
   module: 'production',
   title: 'Style Costing',
-  description: 'One row per style: its SOs and MOs, pieces, estimated and actual cost head by head, losses, sales and gross margin.',
+  description: 'One row per style: its SOs and MOs, pieces, actual cost head by head, losses, sales and gross margin.',
   filters: FILTERS,
   columns: [
     { key: 'sr', label: 'Sr. No.', type: 'integer', width: 7, total: 'none' },
@@ -125,7 +133,7 @@ const styleWise: ReportDefinition = {
     { key: 'sos', label: 'SOs', type: 'integer', total: 'sum' },
     { key: 'mos', label: 'MOs', type: 'integer', total: 'sum' },
     { key: 'mosDone', label: 'MOs Completed', type: 'integer', total: 'sum' },
-    ...COST_COLUMNS,
+    ...ACTUAL_COLUMNS,
     { key: 'marginPct', label: 'Margin %', type: 'percent', total: 'none' },
   ],
   grids: false,
@@ -135,8 +143,7 @@ const styleWise: ReportDefinition = {
       { key: 'sr', label: 'Sr.' },
       { key: 'styleCode', sub: ['styleName'], label: 'Style', wrap: true, wide: true },
       { key: 'mos', sub: ['sos'], label: 'MOs', subLabel: 'SOs' },
-      { key: 'planned', sub: ['made'], label: 'Pcs', subLabel: 'Made' },
-      { key: 'estimate', label: 'Estimated' },
+      { key: 'made', sub: ['madeB'], label: 'Pcs Made', subLabel: 'B-grade' },
       { key: 'material' },
       { key: 'labour' },
       { key: 'jobWork' },
@@ -158,16 +165,16 @@ const styleWise: ReportDefinition = {
       rows: rows.slice(0, rowCap),
       totalRows: rows.length > rowCap ? rows.length : undefined,
       analysis: {
-        headline: rows.length ? `${rows.length} ${rows.length === 1 ? 'style' : 'styles'}: cost so far ${rupees(sum('actual'))} against an estimate of ${rupees(sum('estimate'))}.` : 'No style matches these filters.',
+        headline: rows.length ? `${rows.length} ${rows.length === 1 ? 'style' : 'styles'}: actual cost so far ${rupees(sum('actual'))} on ${sum('made') + sum('madeB')} pieces made.` : 'No style matches these filters.',
         kpis: [
           { label: 'Styles', value: rows.length, format: 'integer', basis: `${sum('mos')} MOs, ${sum('sos')} SOs` },
-          { label: 'Actual cost so far', value: sum('actual'), format: 'money', basis: `estimated ${rupees(sum('estimate'))}` },
+          { label: 'Actual cost so far', value: sum('actual'), format: 'money', basis: `${sum('made') + sum('madeB')} pieces made` },
           { label: 'Invoiced', value: invoiced, format: 'money', basis: 'before GST, less credit notes' },
           { label: 'Gross margin', value: invoiced > 0 ? margin : null, format: 'money', basis: invoiced > 0 ? `${((margin / invoiced) * 100).toFixed(1)}% of invoiced` : 'nothing invoiced', tone: invoiced > 0 ? (margin < 0 ? 'bad' : 'good') : undefined },
         ],
         panels: [],
         insights: [],
-        caveats: CAVEATS,
+        caveats: STYLE_CAVEATS,
       },
     }
   },

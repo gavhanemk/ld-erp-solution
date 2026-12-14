@@ -388,6 +388,34 @@ export default function StyleCostingPage() {
       <th className="text-right">Difference</th>
     </>
   )
+  // The Style-wise table: actual cost only, head by head (the owner, 14 Dec 2026: "show only actual cost per style").
+  // Actual / pc as the server and the PDF work it out: the cost of MOs that made pieces over those pieces.
+  const actualCells = (f: MasterFigures, made: number, perPc: number | null) => (
+    <>
+      <td className={`${GROUP} ${ACT}`}>{pcs(made)}</td>
+      <td className={`${GROUP} ${ACT}`}>{money(f.material)}</td>
+      <td className={ACT}>{money(f.labour)}</td>
+      <td className={ACT}>{money(f.jobWork)}</td>
+      <td className={ACT}>{money(f.overhead)}</td>
+      <td className={`${ACT} font-semibold`}>{money(f.actual)}</td>
+      <td className={`${GROUP} ${ACT}`}>{perPc == null ? '—' : money(perPc)}</td>
+      <td className={ACT}>{f.invoiced ? money(f.invoiced) : <span className="text-muted-foreground">—</span>}</td>
+      <td className={ACT}>{marginCell(f.margin, f.invoiced)}</td>
+    </>
+  )
+  const actualHeads = (
+    <>
+      <th className={`${GROUP} text-right`}>Pcs made</th>
+      <th className={`${GROUP} text-right`}>Material</th>
+      <th className="text-right">Labour</th>
+      <th className="text-right">Job work</th>
+      <th className="text-right">Overhead</th>
+      <th className="text-right">Total actual cost</th>
+      <th className={`${GROUP} text-right`}>Actual / pc</th>
+      <th className="text-right">Invoiced</th>
+      <th className="text-right">Margin</th>
+    </>
+  )
 
   return (
     <div className="space-y-5">
@@ -553,18 +581,17 @@ export default function StyleCostingPage() {
               <p className="text-muted-foreground px-4 py-8 text-center text-sm">No style matches these filters.</p>
             ) : (
               <div className="overflow-x-auto">
-                <table className="data-table table-compact table-totals w-full min-w-[1700px]">
+                <table className="data-table table-compact table-totals w-full min-w-[1200px]">
                   <thead>
                     <tr className="bg-secondary">
-                      <th rowSpan={2} className="align-bottom">Sr.</th>
-                      <th rowSpan={2} className="align-bottom">Style</th>
-                      <th rowSpan={2} className="align-bottom">Colours</th>
-                      <th rowSpan={2} className="text-right align-bottom">SOs</th>
-                      <th rowSpan={2} className="text-right align-bottom">MOs</th>
-                      {figureHeads}
-                      <th rowSpan={2} className="text-right align-bottom">Margin %</th>
+                      <th>Sr.</th>
+                      <th>Style</th>
+                      <th>Colours</th>
+                      <th className="text-right">SOs</th>
+                      <th className="text-right">MOs</th>
+                      {actualHeads}
+                      <th className="text-right">Margin %</th>
                     </tr>
-                    <tr className="bg-secondary">{figureSubHeads}</tr>
                   </thead>
                   <tbody>
                     {styleRows.map((s, i) => (
@@ -582,7 +609,7 @@ export default function StyleCostingPage() {
                           {s.mos}
                           {s.mos > 0 && <span className="text-muted-foreground block text-[11px]">{s.mosDone} done</span>}
                         </td>
-                        {figureCells(s, s.made + s.madeB, { base: s.doneEstimate })}
+                        {actualCells(s, s.made + s.madeB, s.perPiece)}
                         <td className="text-right tabular-nums">{s.marginPct == null ? '—' : pct(s.marginPct)}</td>
                       </tr>
                     ))}
@@ -594,7 +621,7 @@ export default function StyleCostingPage() {
                       </td>
                       <td className="text-right tabular-nums">{sos}</td>
                       <td className="text-right tabular-nums">{mos.length}</td>
-                      {figureCells({ ...total, difference: doneMos.length ? doneTotal.actual - doneTotal.estimate : null }, total.made + total.madeB, { base: doneTotal.estimate })}
+                      {actualCells(total, total.made + total.madeB, perPiece)}
                       <td className="text-right tabular-nums">{pct(marginPct)}</td>
                     </tr>
                   </tfoot>
@@ -603,8 +630,8 @@ export default function StyleCostingPage() {
             )}
             <p className="border-border text-muted-foreground border-t px-4 py-2.5 text-[11px]">
               Actual = material issued less returns at stock cost + labour (pieces done at each step of our floor × its rate) + job work (bills, else the
-              charges booked on returns) + the BOM&rsquo;s overhead on pieces made. Actual − estimated counts completed MOs only. Invoiced is before GST, less
-              credit notes; margin = invoiced − pieces invoiced × the actual cost a piece made of the order&rsquo;s own MOs.
+              charges booked on returns) + the BOM&rsquo;s overhead on pieces made; an MO still in production counts its cost so far. Pieces made include
+              B-grade. Invoiced is before GST, less credit notes; margin = invoiced − pieces invoiced × the actual cost a piece made of the order&rsquo;s own MOs.
             </p>
           </div>
 
