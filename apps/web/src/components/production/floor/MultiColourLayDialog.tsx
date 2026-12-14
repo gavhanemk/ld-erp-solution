@@ -121,6 +121,13 @@ export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: {
       .catch(() => setReasons([]))
   }, [moId, startIssueId])
 
+  // The cutter the issue names, picked to start with: the rolls are usually with them.
+  useEffect(() => {
+    const name = issues.find((i) => i.id === startIssueId)?.cutterName?.trim().toLowerCase()
+    const c = name ? contractors.find((x) => x.name.trim().toLowerCase() === name) : null
+    if (c) setContractorId((now) => now || c.id)
+  }, [issues, contractors, startIssueId])
+
   const issueOf = (id: string) => issues.find((i) => i.id === id)
   const on = (id: string) => parts.some((p) => p.issueId === id)
   const toggle = (i: Issue) => setParts((ps) => (ps.some((p) => p.issueId === i.id) ? ps.filter((p) => p.issueId !== i.id) : [...ps, newPart(i)]))
@@ -244,7 +251,7 @@ export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: {
               title="The lay sheet with every colour ticked, for the cutter to fill in"
               onClick={() => window.open(`/print/lay-sheet/${sheetIds[0]}${sheetIds.length > 1 ? `?with=${sheetIds.slice(1).join(',')}` : ''}`, '_blank', 'noopener')}
             >
-              <FileSpreadsheet size={15} /> Lay sheet
+              <FileSpreadsheet size={15} /> Lay sheet, all colours
             </button>
           )}
         </>
