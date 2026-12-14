@@ -817,6 +817,32 @@ async function draftsSection() {
   const gone = await call('DELETE', `/purchase/grn-drafts/${id}`)
   const missing = await call('GET', `/purchase/grn-drafts/${id}`)
   check('delete: gone (404 after)', okay(gone) && missing.status === 404 && missing.body?.code === 'DRAFT_NOT_FOUND', { gone: gone.status, missing: missing.status })
+
+  // Booking a draft is the ordinary save; it removes the draft, once (plan Task 3).
+  const D = await makeOrder([10]), E = await makeOrder([10])
+  const d1 = (await call('POST', '/purchase/grn-drafts', draftBody([D.id, E.id]))).body?.data?.id
+  const booked = await bookGrn([D.id, E.id], [{ poLineId: D.lineIds[0], qty: 10 }, { poLineId: E.lineIds[0], qty: 10 }], { draftId: d1 })
+  const afterBook = await call('GET', `/purchase/grn-drafts/${d1}`)
+  check("booking with the draft's id saves the receipt and removes the draft", booked.status === 201 && afterBook.status === 404, { booked: booked.status, draft: afterBook.status })
+
+  const F = await makeOrder([10]), G = await makeOrder([10])
+  const taken = nextChallan()
+  await bookGrn([G.id], [{ poLineId: G.lineIds[0], qty: 1 }], { challanNo: taken })
+  const d2 = (await call('POST', '/purchase/grn-drafts', draftBody([F.id]))).body?.data?.id
+  const refused = await bookGrn([F.id], [{ poLineId: F.lineIds[0], qty: 5 }], { draftId: d2, challanNo: taken })
+  const kept = await call('GET', `/purchase/grn-drafts/${d2}`)
+  check('a booking refused (challan taken) keeps the draft', refused.status === 409 && kept.status === 200, { refused: refused.body?.code, draft: kept.status })
+  await call('DELETE', `/purchase/grn-drafts/${d2}`)
+
+  const H = await makeOrder([10])
+  const d3 = (await call('POST', '/purchase/grn-drafts', draftBody([H.id]))).body?.data?.id
+  const both = await Promise.all([
+    bookGrn([H.id], [{ poLineId: H.lineIds[0], qty: 4 }], { draftId: d3, requestId: `zztest-${stamp}-d3a` }),
+    bookGrn([H.id], [{ poLineId: H.lineIds[0], qty: 4 }], { draftId: d3, requestId: `zztest-${stamp}-d3b` }),
+  ])
+  const codes = both.map((r) => (r.status === 201 ? 201 : r.body?.code)).sort()
+  const hNow = lineOf(await orderNow(H.id), H.lineIds[0])
+  check('two bookings of one draft: one receipt', JSON.stringify(codes) === JSON.stringify([201, 'DRAFT_GONE'].sort()) && hNow.rec === 4, { codes, received: hNow.rec })
 }
 
 async function main() {
