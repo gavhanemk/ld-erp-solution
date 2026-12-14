@@ -226,6 +226,27 @@ async function main() {
     check('Purchase Order Status: the 10 mtr closed short shows, with its reason', !!row && near(row.shortClosedQty, 10) && /balance not coming/.test(String(row.shortCloseReason ?? '')), row && { shortClosedQty: row.shortClosedQty, reason: row.shortCloseReason })
   }
 
+  // GRN QC Register: rejects used after all are not owed back; a cancelled check adds nothing.
+  {
+    const receiveOne = async (qty: number, n: number) => {
+      const po = await order([{ itemId: I3, qty, unitRate: 50, gstRate: 5 }])
+      const g = must(await call('POST', '/purchase/grn', { poId: po.id, challanNo: `ZZRP-${stamp}-${n}`, challanDate: today, lines: [{ poLineId: po.lines[0].id, warehouseId: store.id, receivedQty: qty }] }), `G${n}`) as { id: string; grnNumber: string }
+      return { g, line: (await gl(g.id))[0].id }
+    }
+    const A6 = await receiveOne(30, 6)
+    const qc1 = must(await call('POST', '/purchase/qc', { grnId: A6.g.id, lines: [{ grnLineId: A6.line, rejectedQty: 10, reasonCode: 'QUALITY_REJECTION', reason: 'ZZTEST shade off' }] }), 'QC 1') as { id: string }
+    must(await call('POST', `/purchase/qc/${qc1.id}/use`, { grnLineId: A6.line, qty: 10, reason: 'ZZTEST shade fine for this order after all' }), 'use after all')
+    const qcRow = (await run('grn-qc-register', { q: A6.g.grnNumber })).all.rows.find((r: Record<string, unknown>) => r.grnNumber === A6.g.grnNumber)
+    check('GRN QC Register: 10 mtr rejected, all used after all — nothing still to send back', !!qcRow && near(qcRow.rejected, 10) && near(qcRow.toReturn, 0) && near(qcRow.toReturnValue, 0), qcRow && { rejected: qcRow.rejected, toReturn: qcRow.toReturn, value: qcRow.toReturnValue })
+    check('GRN QC Register: rejected value 10 mtr × ₹50 = ₹500', !!qcRow && near(qcRow.rejectedValue, 500), qcRow && { rejectedValue: qcRow.rejectedValue })
+
+    const A7 = await receiveOne(20, 7)
+    const qc2 = must(await call('POST', '/purchase/qc', { grnId: A7.g.id, lines: [{ grnLineId: A7.line, rejectedQty: 5, reasonCode: 'QUALITY_REJECTION', reason: 'ZZTEST holes' }] }), 'QC 2') as { id: string }
+    must(await call('POST', `/purchase/qc/${qc2.id}/cancel`, { reason: 'ZZTEST checked the wrong roll' }), 'cancel QC 2')
+    const { all } = await run('grn-qc-register', { q: A7.g.grnNumber })
+    check('GRN QC Register: a cancelled check adds nothing to Rejected', near(grandQty(all, 'rejected'), 0), { rejected: grandQty(all, 'rejected'), rows: all.rows.length })
+  }
+
   // ── What the final audit found on the money side (14 Dec 2026) ──
   // A bill part-paid with TDS kept back at payment: every row adds across (total − TDS − notes − paid = outstanding).
   {

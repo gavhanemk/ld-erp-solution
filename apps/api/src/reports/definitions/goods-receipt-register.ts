@@ -6,6 +6,7 @@ import {
   byMonth,
   dateRangeFilters,
   dayRange,
+  istDaysBetween,
   mean,
   round2,
   supplierFilter,
@@ -52,7 +53,6 @@ const BILLING_TONE: Record<string, Tone> = {
   BILLED: 'good',
 }
 
-const DAY = 86_400_000
 
 /**
  * What actually arrived, one row per item on each receipt — and whether the
@@ -101,7 +101,8 @@ export const goodsReceiptRegister: ReportDefinition = {
     { key: 'item', label: 'Item', type: 'text', width: 30 },
     ...shadeColumns,
     { key: 'uom', label: 'UOM', type: 'text', width: 8 },
-    { key: 'ordered', label: 'Ordered', type: 'qty', total: 'sum' },
+    // The PO line's quantity, repeated on every delivery against it: not added down (audit 14 Dec 2026).
+    { key: 'ordered', label: 'Ordered', type: 'qty', total: 'none' },
     { key: 'received', label: 'Received', type: 'qty', total: 'sum' },
     { key: 'rejected', label: 'Rejected', type: 'qty', total: 'sum' },
     { key: 'accepted', label: 'Into Stock', type: 'qty', total: 'sum' },
@@ -160,7 +161,9 @@ export const goodsReceiptRegister: ReportDefinition = {
   register: {
     documentKey: 'grnNumber',
     noun: { one: 'GRN', many: 'GRNs' },
-    documentColumns: ['grnDate', 'grnNumber', 'poNumber', 'supplier', 'challanNo'],
+    documentColumns: ['grnDate', 'grnNumber', 'supplier', 'challanNo'],
+    // Listed so the numbering has no gap, counted nowhere: its quantities are blank (audit 14 Dec 2026).
+    void: { key: 'status', value: 'CANCELLED', word: 'cancelled' },
   },
 
   async run({ tx, params, rowCap }) {
@@ -202,6 +205,7 @@ export const goodsReceiptRegister: ReportDefinition = {
         supplier: { select: { name: true } },
         lines: {
           select: {
+            itemId: true,
             orderedQty: true,
             receivedQty: true,
             rejectedQty: true,
@@ -224,11 +228,9 @@ export const goodsReceiptRegister: ReportDefinition = {
       },
     })
 
-    const today = new Date()
-    const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate())
-
     const all = receipts.flatMap((g) =>
-      g.lines.map((l) => {
+      // With an item picked, its lines only (audit 14 Dec 2026: the other lines of its receipts came too).
+      (itemIds ? g.lines.filter((l) => itemIds.includes(l.itemId)) : g.lines).map((l) => {
         const received = Number(l.receivedQty)
         const cancelledReceipt = g.status === 'CANCELLED'
         const billedQty = round2(l.billLines.reduce((s, b) => s + Number(b.qty), 0))
@@ -241,7 +243,6 @@ export const goodsReceiptRegister: ReportDefinition = {
           receiptRate > 0
             ? receiptRate
             : round2((Number(l.poLine?.unitRate ?? 0) / (Number(l.poLine?.uomFactor ?? 1) || 1)) * (1 - Number(l.poLine?.discount ?? 0) / 100))
-        const day = new Date(g.grnDate.getFullYear(), g.grnDate.getMonth(), g.grnDate.getDate())
         return {
           grnDate: g.grnDate,
           grnNumber: g.grnNumber,
@@ -273,10 +274,8 @@ export const goodsReceiptRegister: ReportDefinition = {
               : billedQty < received
                 ? 'PART_BILLED'
                 : 'BILLED',
-          daysUnbilled:
-            unbilledQty > 0
-              ? Math.max(0, Math.floor((startOfToday.getTime() - day.getTime()) / DAY))
-              : 0,
+          // In India's days (the live API runs on UTC).
+          daysUnbilled: unbilledQty > 0 ? Math.max(0, istDaysBetween(g.grnDate)) : 0,
         }
       })
     )
@@ -354,8 +353,11 @@ export const goodsReceiptRegister: ReportDefinition = {
       )
     }
 
+    const BLANK_WHEN_CANCELLED = ['ordered', 'received', 'rejected', 'accepted', 'billedQty', 'unbilledQty', 'unbilledValue', 'daysUnbilled'] as const
+    const printed = rows.map((r) => (r.status === 'CANCELLED' ? { ...r, ...Object.fromEntries(BLANK_WHEN_CANCELLED.map((k) => [k, null])) } : r))
+
     return {
-      rows,
+      rows: printed,
       totalRows,
       analysis: {
         exceptions: [

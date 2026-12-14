@@ -5,6 +5,7 @@ import {
   byMonth,
   dateRangeFilters,
   dayRange,
+  istDaysBetween,
   itemAndVariants,
   itemFilter,
   ratio,
@@ -15,7 +16,7 @@ import {
   supplierFilter,
   topWithRest,
 } from './shared'
-import { readQc, QC_RESULT_WORDS } from '../../services/grnQc.service'
+import { heldOf, readQc, QC_RESULT_WORDS } from '../../services/grnQc.service'
 import { REASON_RULES } from '../../services/purchaseNote.service'
 import { GRN_ORDER_SELECT, ordersOfReceipt, poNumbersText } from '../../lib/grnOrders'
 
@@ -28,7 +29,6 @@ const RESULT_TONE: Record<string, Tone> = {
 
 const RESULT_WORDS: Record<string, string> = { ...QC_RESULT_WORDS, CANCELLED: 'Cancelled' }
 
-const DAY = 86_400_000
 
 /**
  * Every line of every quality check in the period, with what came back from
@@ -90,6 +90,7 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
               // The PO each line came on: a Book GRN receipt has several.
               poLine: { select: { po: { select: GRN_ORDER_SELECT } } },
               unitRate: true,
+              uomFactor: true,
               item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
               warehouse: { select: { name: true } },
             },
@@ -128,28 +129,26 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
     }
   }
 
-  const today = new Date()
-  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate())
-
   const rows = checks.flatMap((c) => {
     const d = readQc(c.checklistData)
     if (!d) return []
     const lineInfo = new Map(c.grn.lines.map((l) => [l.id, l]))
     const status = d.cancelled ? 'CANCELLED' : c.result
-    const qcDay = new Date(
-      c.inspectionDate.getFullYear(),
-      c.inspectionDate.getMonth(),
-      c.inspectionDate.getDate()
-    )
+    // Rejected goods held (in their store as grade R, or moved to a reject godown) keep their own
+    // tally of what was used after all and sent back — the Rejected Goods screen reads the same.
+    const tracked = d.hold === 'SAME_STORE' || !!d.rejectWarehouseId
     return d.lines
       .map((l) => {
         const info = lineInfo.get(l.grnLineId)
         const back = returned.get(l.grnLineId)
-        const rate = Number(info?.unitRate ?? 0)
-        // A return challan can also carry goods that were never rejected on
-        // QC, so what counts against the rejection is capped at it.
-        const sentBack = d.cancelled ? 0 : round2(Math.min(l.rejectedQty, back?.qty ?? 0))
-        const toReturn = d.cancelled ? 0 : round2(Math.max(0, l.rejectedQty - sentBack))
+        // Per piece: QC counts pieces, a receipt line is priced per pack (audit 14 Dec 2026: a box of 144 at
+        // ₹432 valued 288 rejected pieces at ₹1,24,416 instead of ₹864).
+        const rate = Number(info?.unitRate ?? 0) / (Number(info?.uomFactor ?? 1) || 1)
+        // Held goods: what is left of them (rejected − used after all − sent back), as the Rejected Goods
+        // screen says. Older checks, only noted: a return challan can also carry goods that were never
+        // rejected, so what counts against the rejection is capped at it, and what was used is not owed back.
+        const sentBack = d.cancelled ? 0 : tracked ? round2(l.returnedQty ?? 0) : round2(Math.min(l.rejectedQty, back?.qty ?? 0))
+        const toReturn = d.cancelled ? 0 : tracked ? round2(Math.max(0, heldOf(l))) : round2(Math.max(0, l.rejectedQty - (l.usedQty ?? 0) - sentBack))
         return {
           qcDate: c.inspectionDate,
           grnNumber: c.grn.grnNumber,
@@ -186,10 +185,8 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
           toReturn,
           toReturnValue: round2(toReturn * rate),
           returnNumbers: back ? [...back.numbers].join(', ') : '',
-          daysWaiting:
-            toReturn > 0
-              ? Math.max(0, Math.floor((startOfToday.getTime() - qcDay.getTime()) / DAY))
-              : 0,
+          // In India's days (the live API runs on UTC).
+          daysWaiting: toReturn > 0 ? Math.max(0, istDaysBetween(c.inspectionDate)) : 0,
           inspectedBy: c.inspectedBy ?? '',
           status,
         }
@@ -285,7 +282,8 @@ export const grnQcRegister: ReportDefinition = {
   register: {
     documentKey: 'grnNumber',
     noun: { one: 'GRN', many: 'GRNs' },
-    documentColumns: ['grnNumber', 'grnDate', 'poNumber', 'supplier'],
+    documentColumns: ['grnNumber', 'grnDate', 'supplier'],
+    void: { key: 'status', value: 'CANCELLED', word: 'cancelled' },
   },
 
   async run(ctx) {
@@ -348,8 +346,12 @@ export const grnQcRegister: ReportDefinition = {
         )
     }
 
+    // A cancelled check prints its lines with no figures, so nothing can add it (audit 14 Dec 2026).
+    const BLANK_WHEN_CANCELLED = ['received', 'approved', 'rejected', 'rejectRate', 'rejectedValue', 'sentBack', 'toReturn', 'toReturnValue', 'daysWaiting'] as const
+    const printed = rows.map((r) => (r.status === 'CANCELLED' ? { ...r, ...Object.fromEntries(BLANK_WHEN_CANCELLED.map((k) => [k, null])) } : r))
+
     return {
-      rows,
+      rows: printed,
       totalRows,
       analysis: {
         headline:
