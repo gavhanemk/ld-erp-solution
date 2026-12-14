@@ -196,31 +196,87 @@ export function seasonYear(season: unknown, now = new Date()): string {
 }
 
 /**
- * A style's code: brand, garment, year, then the next number for those three
- * — LD-SH-2601 to LD-SH-2605 are taken, so the next LD Cotton Mills shirt for
- * a 26 season is LD-SH-2606. Read from the codes already there, like every
- * other code here, so an imported style counts too. The database keeps codes
- * unique; `attempt` steps past one somebody else has just taken.
+ * Our own style code (owner, 12 Dec 2026): LDCM, the garment, the season's
+ * year and a running number — LDCM-SH-2701, LDCM-SH-2702, LDCM-TR-2701. One
+ * run per garment and year, across every brand (the brand is on the style).
+ * Styles coded before keep their codes; a style imported with its own keeps it.
  */
-export async function nextStyleCode(data: Record<string, unknown>, attempt = 0): Promise<string> {
-  const brand =
-    typeof data.brandId === 'string' && data.brandId
-      ? await prisma.brand.findUnique({ where: { id: data.brandId }, select: { name: true, type: true, code: true } })
-      : null
-  // The brand's own code (Masters → In House Brands), else one made from its name.
-  const prefix = brand ? (brand.code || brandCode(brand.name, brand.type)) : (STYLE_BRAND[String(data.brandType)] ?? 'LD')
-  const stem = `${prefix}-${await garmentCodeFor(data.category)}-${seasonYear(data.season)}`
-  const rows = await prisma.style.findMany({ where: { code: { startsWith: stem } }, select: { code: true } })
-  const highest = rows.reduce((max, r) => {
+export const STYLE_CODE_PREFIX = 'LDCM'
+/**
+ * Each run's counter is a row of number_series, `STYLE-<garment>` for that
+ * year: locked while a number is taken, and never stepped back, so a style
+ * deleted for good does not give its number away. Kept out of Settings.
+ */
+export const STYLE_SERIES = 'STYLE-'
+
+async function styleRun(data: Record<string, unknown>, db: Db) {
+  const garment = await garmentCodeFor(data.category, db)
+  const year = seasonYear(data.season)
+  return { garment, year, stem: `${STYLE_CODE_PREFIX}-${garment}-${year}` }
+}
+const styleCodeOf = (stem: string, n: number) => `${stem}${String(n).padStart(2, '0')}`
+
+/** The highest number on a style already coded in this run (none: 0). */
+async function highestInRun(db: Db, stem: string): Promise<number> {
+  const rows = await db.style.findMany({ where: { code: { startsWith: stem } }, select: { code: true } })
+  return rows.reduce((max, r) => {
     const tail = r.code.slice(stem.length)
-    if (!/^\d+$/.test(tail)) return max
-    const n = Number.parseInt(tail, 10)
-    return n > max ? n : max
+    return /^\d+$/.test(tail) ? Math.max(max, Number.parseInt(tail, 10)) : max
   }, 0)
-  // A retry reads the codes again, so the one just taken is already counted:
-  // no number is skipped. Only a third try steps further, in case the other
-  // save is not yet visible.
-  return `${stem}${String(highest + 1 + Math.max(0, attempt - 1)).padStart(2, '0')}`
+}
+
+/** The first number from `n` that no style has, as a code. */
+async function freeStyleCode(db: Db, stem: string, n: number): Promise<{ code: string; n: number }> {
+  while (await db.style.findUnique({ where: { code: styleCodeOf(stem, n) }, select: { id: true } })) n++
+  return { code: styleCodeOf(stem, n), n }
+}
+
+/**
+ * The code the next style will get, without taking it: the forms show it
+ * before saving. Somebody saving first moves it on.
+ */
+export async function peekStyleCode(data: Record<string, unknown>, db: Db = prisma): Promise<string> {
+  const { garment, year, stem } = await styleRun(data, db)
+  const company = await db.company.findFirst({ select: { id: true } })
+  const series = company
+    ? await db.numberSeries.findUnique({
+        where: { companyId_docType_financialYear: { companyId: company.id, docType: STYLE_SERIES + garment, financialYear: year } },
+        select: { lastNumber: true },
+      })
+    : null
+  // From where takeStyleCode counts: the run's counter once it is open, else the codes already there.
+  return (await freeStyleCode(db, stem, (series ? series.lastNumber : await highestInRun(db, stem)) + 1)).code
+}
+
+/**
+ * Takes the next code for a new style, inside the transaction that saves it.
+ * The run's counter is locked until that transaction ends, so two styles
+ * saved at once get consecutive numbers; a save that fails gives its number
+ * back with the rest of the transaction; a code already on a style (an
+ * import) is stepped past.
+ */
+export async function takeStyleCode(tx: Prisma.TransactionClient, data: Record<string, unknown>): Promise<string> {
+  const { garment, year, stem } = await styleRun(data, tx)
+  const company = await tx.company.findFirst({ select: { id: true } })
+  if (!company) throw new Error('The company profile is not set up yet, so a style cannot be coded.')
+  const key = { companyId: company.id, docType: STYLE_SERIES + garment, financialYear: year }
+  // Opened by the run's first style, from the codes already there; the second of two at once finds it made.
+  await tx.numberSeries.createMany({
+    data: [{ ...key, prefix: `${STYLE_CODE_PREFIX}-${garment}-`, separator: '', padding: 2, lastNumber: await highestInRun(tx, stem) }],
+    skipDuplicates: true,
+  })
+  const [locked] = await tx.$queryRaw<Array<{ id: string; lastNumber: number }>>`
+    SELECT id, "lastNumber" FROM ld_erp.number_series
+    WHERE "companyId" = ${key.companyId} AND "docType" = ${key.docType} AND "financialYear" = ${key.financialYear}
+    FOR UPDATE`
+  const next = await freeStyleCode(tx, stem, locked.lastNumber + 1)
+  await tx.numberSeries.update({ where: { id: locked.id }, data: { lastNumber: next.n } })
+  return next.code
+}
+
+/** Kept for older callers: the code the next style will get (see peekStyleCode). */
+export async function nextStyleCode(data: Record<string, unknown>, _attempt = 0): Promise<string> {
+  return peekStyleCode(data)
 }
 
 export async function nextMasterCode(

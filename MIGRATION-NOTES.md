@@ -7,6 +7,25 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 14 Dec 2026 — Sample job work laid out like Job Work Out
+
+**Migrations:** `20261212180000_sample_job_work_dispatch` and `20261212180100_sample_job_return_paperwork`
+**Branch:** `feat/sampling-cleanup`. Design: `docs/superpowers/specs/2026-12-12-sample-job-work-link-design.md`.
+
+**What they change:** additive only; existing rows keep the new columns empty.
+- `sample_job_works` gets 7 nullable columns for the dispatch details a Job Work Out challan carries:
+  `transporter`, `lrNumber`, `lrDate`, `eWayBillNo`, `eWayBillDate`, and the e-way answer frozen when it
+  went out, `eWayRequired` and `eWayReason`.
+- `sample_job_returns` gets 5 nullable columns for the receipt's paperwork: `theirChallanDate`,
+  `noDocumentReason` (an unregistered unit with no challan says why), `vehicleNo`, `lrNumber`, `eWayBillNo`.
+- A challan's lines may now carry a value per piece inside the existing `cells` JSON; no column for it.
+
+**On live:** applied before the branch is merged (migration guard), with a backup first
+(`LD ERP Backups/live-before-sampling-cleanup-2026-12-14.json`). Nothing to do after pulling but
+`pnpm --filter @ld-erp/database exec prisma generate`.
+
+---
+
 ## 14 Dec 2026 — Save draft for Receive goods and Book GRN
 
 **Migration:** `20261214140000_grn_drafts` (first written as `20261214120000_grn_drafts`; renamed on the rebase
@@ -19,9 +38,8 @@ Job Work migration already on live)
 - New table `grn_drafts`: kind, supplier, PO ids, challan, the window's state as JSON, who saved it and when.
 - Nothing that reads receipts ever reads it.
 
-**On live:** not applied. It goes on live **before** this branch is merged, only after the owner writes
-APPROVED FOR LIVE, with a backup first. `migrate status` on live should show it as the only pending one.
-Merging first stops the Render API build (migration guard) until it is applied — as happened with #162.
+**On live:** applied 14 Dec 2026, just after #170 was merged, with a backup first
+(`LD ERP Backups/live-before-grn-drafts-migration-2026-12-14.json`); the API was then redeployed.
 
 **Rollback:** drop the table and the type. No receipt depends on them; open drafts are lost.
 
@@ -319,6 +337,20 @@ the floor joins (Phase 5), after that deploy.
   from before a Legacy order. Free-text processes that match no process in Masters →
   Processes are listed first and mapped with `--map="<text>=<code>"`. On the 8 Dec
   copy of live there were no challans at all.
+
+---
+
+## 11 Dec 2026 — Sampling: recycle bin for sample requests
+
+**Migration:** `20261211100000_sample_request_recycle_bin`
+**Branch:** `feat/sample-page-layout`
+**What it changes** (additive: two empty columns and an index; no existing row
+is changed): `sample_requests.deletedAt` and `sample_requests.deletedById`
+(both nullable). A request never released can be moved to the recycle bin from
+the sample register, restored from Settings → Recycle bin, or deleted for good.
+Every existing request has a NULL `deletedAt`, meaning "not deleted".
+**Status: applied to the live database on 11 Dec 2026** (after a backup; the
+migration count read 176/176). Nothing more to do on live before merging.
 
 ---
 

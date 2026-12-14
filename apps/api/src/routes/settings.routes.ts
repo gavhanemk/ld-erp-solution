@@ -38,6 +38,7 @@ import { checkStorageAccess } from '../lib/storage'
 import { getStorageConfig, saveStorageConfig, type StorageConfig } from '../lib/storageConfig'
 import { testAssistant } from '../services/ai.service'
 import { forgetAccess, expandGrants } from '../lib/access'
+import { STYLE_SERIES } from '../lib/masterCode'
 import { ACCESS_CATALOG, ACTIONS, ACTION_LABELS as CATALOG_ACTION_LABELS, CATALOG_PERMISSIONS, SUPER_ROLE } from '../lib/accessCatalog'
 
 const router = Router()
@@ -836,7 +837,8 @@ async function shownNumbers(s: { docType: string; prefix: string; separator: str
 
 router.get('/number-series', requirePermission(SETTINGS, 'view'), async (_req, res) => {
   const series = await prisma.numberSeries.findMany({
-    where: { companyId: await companyId() },
+    // The style codes' counters (LDCM-SH-2701) are not document numbering: never renamed or moved by hand.
+    where: { companyId: await companyId(), NOT: { docType: { startsWith: STYLE_SERIES } } },
     orderBy: [{ financialYear: 'desc' }, { docType: 'asc' }],
   })
 

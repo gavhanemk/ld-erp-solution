@@ -190,9 +190,6 @@ export function RequestColours({ request }: { request: SampleRequest }) {
   return (
     <div className="glass-card space-y-2 p-4">
       <h2 className="font-semibold">Colours of this request</h2>
-      <p className="text-muted-foreground text-xs">
-        Each colour as its latest round left it: a colour made again carries on in the next round.
-      </p>
       <div className="overflow-x-auto">
         <table className="data-table w-full">
           <thead>
@@ -365,7 +362,6 @@ export function QcWindow({
       title="Record QC"
       subtitle={`${plural(colours.length, 'colour')} · ${pieces(finished.reduce((t, c) => t + c.done, 0))} finished`}
       submit="Save QC"
-      note="A colour passes with every reading within tolerance and a piece passed; it goes to the buyer. A colour that fails is made again in the next round."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -450,7 +446,7 @@ export function QcWindow({
         )
       })}
       <Section icon={ClipboardCheck} title="The inspection">
-        <Field label="What the inspection found" required hint="And what happens to pieces that did not pass.">
+        <Field label="What the inspection found" required>
           <textarea className="form-input" maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </Field>
       </Section>
@@ -538,7 +534,6 @@ export function DispatchWindow({
       title="Send samples to the buyer"
       subtitle={`${pieces(sum(cells))} passed QC and not sent yet`}
       submit="Send on a challan"
-      note="Numbered from the Sample Delivery Challan series. Print it to go with the samples; no stock moves and nothing is billed."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -570,11 +565,11 @@ export function DispatchWindow({
         <Field label={mode === 'COURIER' ? 'AWB / docket no.' : 'Reference'}>
           <input className="form-input" maxLength={60} value={awb} onChange={(e) => setAwb(e.target.value)} />
         </Field>
-        <Field label="Declared value, ₹" hint="Left empty, the challan says the samples have no commercial value.">
+        <Field label="Declared value, ₹" hint="Empty: no commercial value.">
           <StepInput className="form-input" decimals value={value} onValueChange={setValue} />
         </Field>
         {showCharge && (
-          <Field label="Courier charge, ₹" hint="What sending them cost the sample.">
+          <Field label="Courier charge, ₹">
             <StepInput className="form-input" decimals value={charge} onValueChange={setCharge} />
           </Field>
         )}
@@ -594,7 +589,7 @@ export function DispatchWindow({
         values={grid.values}
         onChange={grid.set}
       />
-      <Field label="Note" hint="Pieces kept back in the sample room, say so here.">
+      <Field label="Note">
         <input className="form-input" maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />
       </Field>
     </MakingWindow>
@@ -655,7 +650,6 @@ export function DecisionWindow({
       title="Record the buyer’s decision"
       subtitle="Colour by colour, as the buyer gives it"
       submit="Save decision"
-      note="The round is decided once every colour that passed QC has a word. Colours to change, or that failed QC, are made again in the next round; a colour not sent is dropped instead."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -785,7 +779,7 @@ export function DropWindow({
           ))}
         </SmartSelect>
       </Field>
-      <Field label="Why" required hint="The buyer dropped it, it is not worth making again…">
+      <Field label="Why" required>
         <textarea className="form-input" maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
       </Field>
     </MakingWindow>
@@ -821,7 +815,7 @@ export function CancelDispatchWindow({
       }
       width="max-w-xl"
     >
-      <Field label="Why" required hint="Sent by mistake, courier not booked…">
+      <Field label="Why" required>
         <textarea className="form-input" maxLength={500} autoFocus value={reason} onChange={(e) => setReason(e.target.value)} />
       </Field>
     </MakingWindow>

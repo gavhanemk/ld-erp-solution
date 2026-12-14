@@ -134,11 +134,6 @@ export function SampleStyleCard({
       }
     >
       <div className="space-y-4">
-        <p className="text-muted-foreground text-sm">
-          {style
-            ? 'Every round of this request samples this style. The specification takes its colours and size run from here.'
-            : 'Usually the buyer’s style is new to us: create a development style from the tech pack. For a re-sample, use a style we already have.'}
-        </p>
         {style ? (
           <div className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -183,12 +178,6 @@ export function SampleStyleCard({
                 </p>
               )}
             </div>
-            {style.stage === 'DEVELOPMENT' && (
-              <p className="text-muted-foreground text-xs">
-                In sampling: kept off sales orders, BOMs and production until its sample is approved
-                and handed over.
-              </p>
-            )}
             {!style.isActive && (
               <p className="warn-text text-sm">
                 This style has been switched off in Masters → Styles.
@@ -198,11 +187,6 @@ export function SampleStyleCard({
         ) : (
           <div className="border-border rounded-lg border border-dashed p-4">
             <p className="font-medium">No style yet</p>
-            <p className="text-muted-foreground mt-1 text-sm">
-              {canEdit
-                ? 'The specification is prepared on the request’s style, so set it before the specification.'
-                : 'The style is set from the tech pack before the specification is prepared.'}
-            </p>
             {canEdit && (
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
@@ -446,7 +430,7 @@ function StyleWindow({
       }
       footerNote={
         mode === 'create'
-          ? 'Made in sampling for this request. It reaches orders and production only after its sample is approved and handed over.'
+          ? undefined
           : 'The draft specification keeps what still fits the style; a colour or size it no longer has is cleared, with the material lines for that colour only.'
       }
     >
@@ -466,11 +450,6 @@ function StyleWindow({
               <Field
                 label="Style name"
                 required
-                hint={
-                  mode === 'create'
-                    ? 'Taken from the buyer’s style reference or the request title. Change it if needed.'
-                    : undefined
-                }
               >
                 <input
                   className="form-input"
@@ -485,7 +464,7 @@ function StyleWindow({
                 required={mode === 'create'}
                 hint={
                   mode === 'create'
-                    ? 'Its first letters go into the style code (SH for Shirt), which cannot change later.'
+                    ? 'Goes into the style code.'
                     : undefined
                 }
               >
@@ -522,7 +501,7 @@ function StyleWindow({
                     ? sizeRunFixed
                     : sizes.length
                       ? `Sizes: ${sizes.join(', ')}`
-                      : 'The sizes the sample can be cut in, from Masters → Size runs.'
+                      : undefined
                 }
               >
                 <SmartSelect
@@ -550,8 +529,7 @@ function StyleWindow({
                     season={season}
                   />
                   <span className="text-muted-foreground mt-1.5 block text-xs leading-snug">
-                    From the brand, garment category and season, the way Masters → Styles codes a
-                    style. It cannot be changed once the style is saved.
+                    Made by the ERP. It cannot be changed later.
                   </span>
                 </div>
               )}
@@ -685,7 +663,7 @@ function ColourChips({
         </button>
       </div>
       <p className="text-muted-foreground text-xs">
-        Press Enter to add. Separate several colours with commas. Up to 30 colours.
+        Press Enter to add.
       </p>
     </div>
   )
@@ -793,7 +771,7 @@ function LinkWindow({
             <Field
               label="Style"
               required
-              hint="Active styles of this brand. A production style makes this a re-sample. A style another open request is developing is sampled from that request."
+              hint="Active styles of this brand."
             >
               <SmartSelect
                 className="form-input"

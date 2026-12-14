@@ -6,7 +6,6 @@ import { api, apiErrorMessage } from '@/lib/api'
 import {
   StoreSheet,
   Eyebrow,
-  Fact,
   PartyLine,
   longDate,
   shortDate,
@@ -15,7 +14,6 @@ import {
   INK,
 } from '@/components/print/StoreSheet'
 import {
-  SAMPLE_ATTACHMENT_KINDS,
   SAMPLE_MATERIAL_SOURCE_LABEL,
   SAMPLE_STATE_LABEL,
   STYLE_STAGE_LABEL,
@@ -24,14 +22,12 @@ import {
   normaliseQc,
   SAMPLE_COLOUR_RESULT_LABEL,
   SAMPLE_DISPATCH_MODE_LABEL,
-  type SampleAttachmentKind,
 } from '@ld-erp/shared'
 import {
   colourGrid,
   colourSummary,
   eventLabel,
   eventNote,
-  fileScope,
   lineColour,
   lineItem,
   materialHeld,
@@ -48,12 +44,10 @@ import type { Lookups, SampleRequest, SampleRound } from '@/components/sampling/
 import { Box, DocTable, HAIR, LINE, SubLine, type DocColumn, type DocRow } from '@/components/print/doc'
 import { itemShade } from '@/lib/items'
 
-/** A file as the printed record has it: what it is and when it came, never where it is kept. */
+/** A file as the printed record has it: its name and when it came, never where it is kept. */
 interface PrintedFile {
   id: string
   roundId: string | null
-  kind: SampleAttachmentKind
-  kindLabel: string
   fileName: string
   createdAt: string
 }
@@ -244,12 +238,8 @@ export default function PrintSample() {
     )
   }
   const style = request.style
-  // Kinds in their usual order (tech pack first), oldest first within each.
-  const files = [...(request.attachments ?? [])].sort(
-    (a, b) =>
-      SAMPLE_ATTACHMENT_KINDS.indexOf(a.kind) - SAMPLE_ATTACHMENT_KINDS.indexOf(b.kind) ||
-      a.createdAt.localeCompare(b.createdAt)
-  )
+  // Oldest first, as they came.
+  const files = [...(request.attachments ?? [])].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
   const buyer = request.customer
   // Where the buyer is billed, else where their samples go.
   const buyerAddress =
@@ -337,14 +327,12 @@ export default function PrintSample() {
           {[...request.rounds].reverse().map((round) => (
             <SpecBlock key={round.id} round={round} lookups={lookups} />
           ))}
-          <Box title="Tech pack files" style={{ marginTop: '7px' }}>
+          <Box title="Files" style={{ marginTop: '7px' }}>
             {files.length ? (
               files.map((f) => (
-                <Fact
-                  key={f.id}
-                  label={f.kindLabel}
-                  value={`${f.fileName} · ${fileScope(f, request.rounds)} · ${longDate(f.createdAt) ?? ''}`}
-                />
+                <div key={f.id}>
+                  {f.fileName} · {longDate(f.createdAt) ?? ''}
+                </div>
               ))
             ) : (
               <div>No files attached.</div>

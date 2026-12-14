@@ -1,6 +1,6 @@
 'use client'
-import { useState } from 'react'
-import { Clock3, Factory, Printer, type LucideIcon } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ChevronDown, Clock3, Factory, FileText, Layers, Printer, Send, Truck, Undo2, type LucideIcon } from 'lucide-react'
 import {
   cellKey,
   jobOutstanding,
@@ -9,8 +9,9 @@ import {
   type MakingFigures,
   type MakingStep,
 } from '@ld-erp/shared'
-import { apiErrorMessage } from '@/lib/api'
-import { formatDate, formatRupees } from '@/lib/utils'
+import Link from 'next/link'
+import { api, apiErrorMessage, can, currentUser } from '@/lib/api'
+import { cn, formatDate, formatRupees } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
@@ -19,10 +20,15 @@ import { Field } from './SampleSpecEditor'
 import {
   makingBlocker,
   makingOf,
+  receiveCheck,
   MAKING_UNDO_LABEL,
   stepFacts,
+  stepDoneMessage,
+  stepDoneNow,
+  stepDoneText,
+  stepFolds,
   stepStatus,
-  stepTodos,
+  type StepDoneResult,
 } from './samplingFlow'
 import { plural } from './specRules'
 import type {
@@ -52,6 +58,8 @@ type Open =
   | { kind: 'CHARGE'; jobWorkId: string; returnId: string }
   | { kind: 'UNDO'; undo: UndoKind; id: string; what: string }
 
+/** Who is recording: the "by" boxes start with their name. */
+const me = () => (currentUser()?.name as string | undefined) ?? ''
 /** Today as the date box shows it. */
 export const today = () => new Date().toLocaleDateString('en-CA')
 const pieces = (n: number) => plural(n, 'piece')
@@ -64,6 +72,7 @@ export function SampleMaking({
   canEdit,
   canCost,
   record,
+  stepDone,
   say,
 }: {
   request: SampleRequest
@@ -77,6 +86,8 @@ export function SampleMaking({
   canCost: boolean
   /** One making action; throws the server's sentence when refused. */
   record: (action: string, data: unknown) => Promise<SampleRequest>
+  /** Step done at a step of our own floor; throws the server's sentence when refused. */
+  stepDone: (stageId: string) => Promise<StepDoneResult>
   /** What the page says once a record is saved. */
   say: (message: string) => void
 }) {
@@ -113,7 +124,7 @@ export function SampleMaking({
           <WorkWindow
             stage={round.stages[i]}
             step={steps[i]}
-            defaultBy={lookups.contractors.find((c) => c.id === round.stages[i].contractorId)?.name ?? ''}
+            defaultBy={lookups.contractors.find((c) => c.id === round.stages[i].contractorId)?.name ?? me()}
             cellName={cellName}
             onClose={close}
             save={(d) =>
@@ -159,8 +170,9 @@ export function SampleMaking({
         const i = round.stages.findIndex((s) => s.id === open.stageId)
         return (
           <JobSendWindow
+            requestId={request.id}
+            forText={`Sample ${request.number} · Round ${round.revision}`}
             stage={round.stages[i]}
-            before={round.stages[i - 1]}
             step={steps[i]}
             lookups={lookups}
             cellName={cellName}
@@ -230,11 +242,6 @@ export function SampleMaking({
 
   return (
     <div className="space-y-4">
-      <p className="text-muted-foreground text-sm">
-        Each step works on the pieces the step before handed on, colour by colour and size by size.
-        Work done on our floor is recorded at the step; a step done outside sends its pieces to the
-        unit on a job-work challan and records what comes back. Sample pieces are not stock.
-      </p>
       {making && blocker && (
         <p className="bg-muted/40 flex items-start gap-2 rounded-lg p-3 text-sm">
           <Clock3 size={15} className="mt-0.5 shrink-0" />
@@ -259,6 +266,7 @@ export function SampleMaking({
           blocked={!!blocker && i === 0}
           costing={costing}
           onOpen={setOpen}
+          onDone={async () => say(stepDoneMessage(await stepDone(stage.id)))}
         />
       ))}
       {openWindow}
@@ -293,6 +301,7 @@ function StepCard({
   blocked,
   costing,
   onOpen,
+  onDone,
 }: {
   round: SampleRound
   stage: SampleStage
@@ -305,13 +314,24 @@ function StepCard({
   blocked: boolean
   costing: boolean
   onOpen: (o: Open) => void
+  /** Step done here: throws the server's sentence when refused. */
+  onDone: () => Promise<void>
 }) {
+  const [more, setMore] = useState(false)
+  const [finishing, setFinishing] = useState(false)
+  const [doneError, setDoneError] = useState('')
   const step = steps[index]
   const f = stepFacts(stage, lookups)
   const next = round.stages[index + 1]
   const status = stepStatus(step, !!next)
-  const todos = stepTodos(round, steps, index)
   const t = step.total
+  // Finished: one line with what it came to; its name opens it again.
+  const folds = stepFolds(status)
+  const [unfolded, setUnfolded] = useState(!folds)
+  useEffect(() => setUnfolded(!folds), [folds])
+  const doneLine = step.wholeStep
+    ? `Recorded whole: ${stage.doneQty ?? 0} done · ${stage.rejectedQty ?? 0} rejected${stage.completedAt ? ` · ${formatDate(stage.completedAt)}` : ''}`
+    : `Done: ${pieces(t.done)}${t.rejected ? `, ${t.rejected} rejected` : ''}${next ? `, handed on to ${next.name}.` : ', ready for QC.'}${stage.completedAt ? ` ${formatDate(stage.completedAt)}.` : ''}`
   const incoming = round.transfers.filter((x) => x.toStageId === stage.id && !x.undoneAt && !x.receivedOn)
   const jobs = round.jobWorks.filter((j) => j.stageId === stage.id)
   const charges = jobs
@@ -333,145 +353,185 @@ function StepCard({
   // material (STEP_WORK, JOB_SEND); pieces already made go on regardless.
   const canRecord = making && !step.wholeStep
   const canWork = canRecord && !blocked
+  // One click on our own floor: what waits here taken in, worked and handed on.
+  const now = stepDoneNow(round, steps, index)
+  const showDone = !!now && (index === 0 ? canWork : canRecord)
+  const finish = async () => {
+    setFinishing(true)
+    setDoneError('')
+    try {
+      await onDone()
+    } catch (e) {
+      setDoneError(e instanceof Error ? e.message : apiErrorMessage(e))
+    } finally {
+      setFinishing(false)
+    }
+  }
+  // Part of a step, rejects or a shortfall: the step's own windows, behind More
+  // while Step done covers the step.
+  const detail = [
+    canWork && !step.outside && t.here > 0 && (
+      <button key="work" type="button" className="btn-secondary" onClick={() => onOpen({ kind: 'WORK', stageId: stage.id })}>
+        Record part or rejects
+      </button>
+    ),
+    ...(making
+      ? incoming.map((x) => (
+          <button key={x.id} type="button" className="btn-secondary" onClick={() => onOpen({ kind: 'RECEIVE', transferId: x.id })}>
+            Count in {pieces(x.cells.reduce((s, c) => s + c.qty, 0))} from {round.stages.find((s) => s.id === x.fromStageId)?.name}
+          </button>
+        ))
+      : []),
+    canRecord && t.ready > 0 && next && next.execution !== 'OUTSOURCED' && (
+      <button key="send" type="button" className="btn-secondary" onClick={() => onOpen({ kind: 'SEND', fromStageId: stage.id })}>
+        Hand on to {next.name}
+      </button>
+    ),
+  ].filter(Boolean)
+  const doneBy = lookups.contractors.find((c) => c.id === stage.contractorId)?.name ?? ''
   return (
     <div className="glass-card space-y-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">
-          {stage.sequence}. {stage.name}
-        </h2>
+        {folds ? (
+          <h2 className="font-semibold">
+            <button
+              type="button"
+              aria-expanded={unfolded}
+              onClick={() => setUnfolded((u) => !u)}
+              className="flex items-center gap-2 text-left"
+            >
+              <ChevronDown
+                size={16}
+                className={cn('text-muted-foreground shrink-0 transition-transform', !unfolded && '-rotate-90')}
+              />
+              {stage.sequence}. {stage.name}
+            </button>
+          </h2>
+        ) : (
+          <h2 className="font-semibold">
+            {stage.sequence}. {stage.name}
+          </h2>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <span className={f.outside ? 'badge-purple' : 'badge-neutral'}>{f.doneAt}</span>
           <span className={STATUS_BADGE[status]}>{status}</span>
         </div>
       </div>
-      {f.process ? (
-        <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Fact label="Process" value={f.process} />
-          <Fact label="Department" value={f.department || 'Not set'} />
-          <Fact label={f.outside ? 'Outside unit' : 'Contractor'} value={f.who} />
-          {labour}
-          {f.instructions && (
-            <div className="sm:col-span-2 lg:col-span-4">
-              <Fact label="Instructions" value={f.instructions} />
-            </div>
-          )}
-        </dl>
+      {folds && !unfolded ? (
+        <p className="text-muted-foreground text-sm">{doneLine}</p>
       ) : (
         <>
-          <p className="text-muted-foreground text-xs">
-            Released before routes named a process: the step’s name is its record.
-          </p>
-          {labour && <dl>{labour}</dl>}
+          {f.process ? (
+            <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <Fact label="Process" value={f.process} />
+              <Fact label="Department" value={f.department || 'Not set'} />
+              <Fact label={f.outside ? 'Outside unit' : 'Contractor'} value={f.who} />
+              {labour}
+              {f.instructions && (
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <Fact label="Instructions" value={f.instructions} />
+                </div>
+              )}
+            </dl>
+          ) : (
+            <>
+              <p className="text-muted-foreground text-xs">
+                Released before routes named a process: the step’s name is its record.
+              </p>
+              {labour && <dl>{labour}</dl>}
+            </>
+          )}
+
+          {step.wholeStep ? (
+            <p className="text-sm">
+              Recorded whole before work was recorded by colour and size: {stage.doneQty ?? 0} done ·{' '}
+              {stage.rejectedQty ?? 0} rejected
+              {stage.responsible ? ` · ${stage.responsible}` : ''}
+              {stage.completedAt ? ` · ${formatDate(stage.completedAt)}` : ''}
+              {stage.notes ? ` · ${stage.notes}` : ''}
+            </p>
+          ) : step.started || step.total.toSend > 0 ? (
+            <CellTable step={step} cellName={cellName} />
+          ) : (
+            <p className="text-muted-foreground text-sm">
+              {index === 0 ? 'Nothing recorded yet.' : `Waiting for pieces from ${round.stages[index - 1].name}.`}
+            </p>
+          )}
+
+          {step.complete && !step.wholeStep && (
+            <p className="text-muted-foreground text-sm">
+              {!next
+                ? `Done: ${pieces(t.done)} finished${t.rejected ? `, ${t.rejected} rejected` : ''}, ready for QC.`
+                : t.ready > 0
+                  ? `Every piece that reached it is worked: ${t.done} done${t.rejected ? `, ${t.rejected} rejected` : ''}; ${t.ready} still to go on to ${next.name}.`
+                  : `Done: ${pieces(t.done)}${t.rejected ? `, ${t.rejected} rejected` : ''}, handed on to ${next.name}.`}
+              {stage.completedAt && !(next && t.ready > 0) ? ` ${formatDate(stage.completedAt)}.` : ''}
+            </p>
+          )}
+          {making && blocked && (
+            <p className="text-muted-foreground text-xs">
+              Issue the material first, or mark what is not needed.
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            {showDone && (
+              <>
+                <button type="button" className="btn-primary" disabled={finishing} onClick={() => void finish()}>
+                  {finishing ? 'Saving…' : 'Step done'}
+                </button>
+                <span className="text-muted-foreground text-sm">{stepDoneText(now!, doneBy)}</span>
+              </>
+            )}
+            {canRecord && t.ready > 0 && next?.execution === 'OUTSOURCED' && (
+              <button type="button" className="btn-primary" onClick={() => onOpen({ kind: 'JOB_SEND', stageId: next.id })}>
+                Send out for {next.name}
+              </button>
+            )}
+            {(index === 0 ? canWork : canRecord) && step.outside && t.toSend > 0 && (
+              <button type="button" className="btn-primary" onClick={() => onOpen({ kind: 'JOB_SEND', stageId: stage.id })}>
+                Send out to the unit
+              </button>
+            )}
+            {making &&
+              jobs
+                .filter((j) => !j.cancelledAt && jobOutstanding(j).some((c) => c.out > 0))
+                .map((j) => (
+                  <button
+                    key={j.id}
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => onOpen({ kind: 'JOB_RETURN', jobWorkId: j.id })}
+                  >
+                    Receive from {j.vendor?.name ?? 'the unit'} ({j.number})
+                  </button>
+                ))}
+            {costing && showLabour && (
+              <button type="button" className="btn-ghost" onClick={() => onOpen({ kind: 'LABOUR', stageId: stage.id })}>
+                {Number(stage.labourAmount) > 0 ? 'Change labour' : 'Enter labour'}
+              </button>
+            )}
+            {showDone && detail.length > 0 && (
+              <button type="button" className="btn-ghost text-xs" aria-expanded={more} onClick={() => setMore((m) => !m)}>
+                {more ? 'Less' : 'More'}
+              </button>
+            )}
+          </div>
+          {doneError && <p className="text-destructive text-sm">{doneError}</p>}
+          {detail.length > 0 && (!showDone || more) && <div className="flex flex-wrap gap-2">{detail}</div>}
+
+          <StepRecords
+            round={round}
+            stage={stage}
+            jobs={jobs}
+            cellName={cellName}
+            making={making}
+            costing={costing}
+            showCharge={showLabour}
+            onOpen={onOpen}
+          />
         </>
       )}
-
-      {step.wholeStep ? (
-        <p className="text-sm">
-          Recorded whole before work was recorded by colour and size: {stage.doneQty ?? 0} done ·{' '}
-          {stage.rejectedQty ?? 0} rejected
-          {stage.responsible ? ` · ${stage.responsible}` : ''}
-          {stage.completedAt ? ` · ${formatDate(stage.completedAt)}` : ''}
-          {stage.notes ? ` · ${stage.notes}` : ''}
-        </p>
-      ) : step.started || step.total.toSend > 0 ? (
-        <CellTable step={step} cellName={cellName} />
-      ) : (
-        <p className="text-muted-foreground text-sm">
-          {index === 0 ? 'Nothing recorded yet.' : `Waiting for pieces from ${round.stages[index - 1].name}.`}
-        </p>
-      )}
-
-      {/* Said to whoever can act on it; to anyone else the table says where it stands. */}
-      {making && todos.length > 0 && (
-        <div className="bg-muted/40 rounded-lg p-3 text-sm">
-          <span className="font-medium">What to do now: </span>
-          {todos.map((x) => x.text).join(' ')}
-        </div>
-      )}
-      {step.complete && !step.wholeStep && (
-        <p className="text-muted-foreground text-sm">
-          {!next
-            ? `Done: ${pieces(t.done)} finished${t.rejected ? `, ${t.rejected} rejected` : ''}, ready for QC.`
-            : t.ready > 0
-              ? `Every piece that reached it is worked: ${t.done} done${t.rejected ? `, ${t.rejected} rejected` : ''}; ${t.ready} still to go on to ${next.name}.`
-              : `Done: ${pieces(t.done)}${t.rejected ? `, ${t.rejected} rejected` : ''}, handed on to ${next.name}.`}
-          {stage.completedAt && !(next && t.ready > 0) ? ` ${formatDate(stage.completedAt)}.` : ''}
-        </p>
-      )}
-      {making && blocked && (
-        <p className="text-muted-foreground text-xs">
-          Issue the material in Material preparation first, or mark what is not needed.
-        </p>
-      )}
-
-      <div className="flex flex-wrap gap-2">
-        {canWork && !step.outside && t.here > 0 && (
-          <button type="button" className="btn-primary" onClick={() => onOpen({ kind: 'WORK', stageId: stage.id })}>
-            Record work
-          </button>
-        )}
-        {making &&
-          incoming.map((x) => (
-            <button
-              key={x.id}
-              type="button"
-              className="btn-primary"
-              onClick={() => onOpen({ kind: 'RECEIVE', transferId: x.id })}
-            >
-              Count in {pieces(x.cells.reduce((s, c) => s + c.qty, 0))} from{' '}
-              {round.stages.find((s) => s.id === x.fromStageId)?.name}
-            </button>
-          ))}
-        {canRecord && t.ready > 0 && next && (
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() =>
-              onOpen(
-                next.execution === 'OUTSOURCED'
-                  ? { kind: 'JOB_SEND', stageId: next.id }
-                  : { kind: 'SEND', fromStageId: stage.id }
-              )
-            }
-          >
-            {next.execution === 'OUTSOURCED' ? `Send out for ${next.name}` : `Hand on to ${next.name}`}
-          </button>
-        )}
-        {(index === 0 ? canWork : canRecord) && step.outside && t.toSend > 0 && (
-          <button type="button" className="btn-primary" onClick={() => onOpen({ kind: 'JOB_SEND', stageId: stage.id })}>
-            Send out to the unit
-          </button>
-        )}
-        {making &&
-          jobs
-            .filter((j) => !j.cancelledAt && jobOutstanding(j).some((c) => c.out > 0))
-            .map((j) => (
-              <button
-                key={j.id}
-                type="button"
-                className="btn-primary"
-                onClick={() => onOpen({ kind: 'JOB_RETURN', jobWorkId: j.id })}
-              >
-                Receive from {j.vendor?.name ?? 'the unit'} ({j.number})
-              </button>
-            ))}
-        {costing && showLabour && (
-          <button type="button" className="btn-ghost" onClick={() => onOpen({ kind: 'LABOUR', stageId: stage.id })}>
-            {Number(stage.labourAmount) > 0 ? 'Change labour' : 'Enter labour'}
-          </button>
-        )}
-      </div>
-
-      <StepRecords
-        round={round}
-        stage={stage}
-        jobs={jobs}
-        cellName={cellName}
-        making={making}
-        costing={costing}
-        showCharge={showLabour}
-        onOpen={onOpen}
-      />
     </div>
   )
 }
@@ -616,14 +676,22 @@ function StepRecords({
         ? undefined
         : { kind: 'UNDO', undo: 'JOB_SEND', id: j.id, what: `Challan ${j.number}` },
       extra: (
-        <a
-          className="btn-ghost text-xs"
-          href={`/print/sample-job-work/${j.id}`}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Printer size={13} /> Challan
-        </a>
+        <>
+          <a
+            className="btn-ghost text-xs"
+            href={`/print/sample-job-work/${j.id}`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <Printer size={13} /> Challan
+          </a>
+          {/* The same challan among Job Work Out's, for whoever sees that page. */}
+          {can('inventory.job-work', 'view') && (
+            <Link className="btn-ghost text-xs" href={`/inventory/job-work?view=challans&jw=${encodeURIComponent(j.number)}#sample-challans`}>
+              In Job Work Out
+            </Link>
+          )}
+        </>
       ),
     })
     for (const r of j.returns) {
@@ -633,7 +701,7 @@ function StepRecords({
         key: r.id,
         at: r.createdAt,
         text: `${j.number} · ${formatDate(r.receivedOn)} · Back: ${accepted} accepted${rejected ? `, ${rejected} rejected` : ''}${
-          r.theirChallanNo ? ` · their challan ${r.theirChallanNo}` : ''
+          r.theirChallanNo ? ` · their challan ${r.theirChallanNo}` : r.noDocumentReason ? ` · no document: ${r.noDocumentReason}` : ''
         }${showCharge && r.chargeAmount !== undefined && Number(r.chargeAmount) > 0 ? ` · charged ${formatRupees(+r.chargeAmount)}` : ''}${
           r.notes ? ` · ${r.notes}` : ''
         }`,
@@ -717,7 +785,7 @@ export function MakingWindow({
   title: string
   subtitle: string
   submit: string
-  note: string
+  note?: string
   busy: boolean
   error: string
   onClose: () => void
@@ -930,14 +998,13 @@ function WorkWindow({
       title={`Record work · ${stage.name}`}
       subtitle={`${pieces(step.total.here)} here to work on`}
       submit="Save work"
-      note="Done pieces wait here until they are handed on. Rejected pieces leave the sample."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
       onSubmit={() => void submit()}
     >
       <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
-        <Field label="Done by" required hint="The tailor, cutter or contractor’s man.">
+        <Field label="Done by" required>
           <input className="form-input" maxLength={100} value={doneBy} autoFocus onChange={(e) => setDoneBy(e.target.value)} />
         </Field>
         <DateField label="Date" value={on} onChange={setOn} />
@@ -975,7 +1042,7 @@ function SendWindow({
 }) {
   const cells = step.cells.filter((c) => c.ready > 0)
   const grid = useGrid(Object.fromEntries(cells.map((c) => [cellKey(c), { qty: String(c.ready) }])))
-  const [by, setBy] = useState('')
+  const [by, setBy] = useState(me)
   const [on, setOn] = useState(today())
   const [notes, setNotes] = useState('')
   const s = useSave()
@@ -1007,13 +1074,6 @@ function SendWindow({
       title={`Hand on to ${to.name}`}
       subtitle={`From ${from.name} · ${pieces(step.total.ready)} done here`}
       submit="Hand on"
-      note={
-        !sameDepartment
-          ? `${to.name} counts the pieces in when they arrive.`
-          : from.departmentId
-            ? `${to.name} is the same department: the pieces are counted in there at once.`
-            : `Neither step names a department, so the pieces are counted in at ${to.name} at once.`
-      }
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -1054,7 +1114,7 @@ function ReceiveWindow({
   save: (d: unknown) => Promise<void>
 }) {
   const grid = useGrid(Object.fromEntries(transfer.cells.map((c) => [cellKey(c), { qty: String(c.qty) }])))
-  const [by, setBy] = useState('')
+  const [by, setBy] = useState(me)
   const [on, setOn] = useState(today())
   const [reason, setReason] = useState('')
   const s = useSave()
@@ -1086,7 +1146,6 @@ function ReceiveWindow({
       title={`Count in at ${to.name}`}
       subtitle={`From ${from.name} · sent ${formatDate(transfer.sentOn)} by ${transfer.sentBy}`}
       submit="Count in"
-      note="Count what arrived. Fewer than were sent is recorded as short, with the reason."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -1113,17 +1172,47 @@ function ReceiveWindow({
   )
 }
 
+type EWay = { required: boolean; blocks: boolean; reason: string }
+/** Whether an e-way bill is needed and why, in Job Work Out's words. */
+function EWayBox({ eWay, asked }: { eWay: EWay | null; asked: boolean }) {
+  if (!asked) return <p className="text-muted-foreground text-sm">Pick the job worker to see whether an e-way bill is needed.</p>
+  if (!eWay) return <p className="text-muted-foreground text-sm">Checking whether an e-way bill is needed…</p>
+  return (
+    <p
+      className={cn(
+        'border-border rounded-lg border px-3 py-2 text-sm',
+        eWay.blocks ? 'text-destructive' : eWay.required ? 'warn-text' : 'text-muted-foreground'
+      )}
+    >
+      {eWay.blocks
+        ? `${eWay.reason}. Send out is stopped without the number.`
+        : eWay.required
+          ? `${eWay.reason}. Add the number before the goods leave.`
+          : eWay.reason}
+    </p>
+  )
+}
+const shown = 'form-input bg-muted/40 block cursor-default'
+
+/**
+ * Send out for job work, laid out as Job Work Out's own window (owner, 12 Dec
+ * 2026): the job worker, the process and what it is for; the pieces with their
+ * value; the dispatch details and the e-way bill, by Job Work Out's rule.
+ */
 function JobSendWindow({
+  requestId,
+  forText,
   stage,
-  before,
   step,
   lookups,
   cellName,
   onClose,
   save,
 }: {
+  requestId: string
+  /** "Sample SMP-2627-0006 · Round 1". */
+  forText: string
   stage: SampleStage
-  before: SampleStage | undefined
   step: MakingStep
   lookups: Lookups
   cellName: (c: MakingCellKey) => string
@@ -1131,100 +1220,234 @@ function JobSendWindow({
   save: (d: unknown) => Promise<void>
 }) {
   const cells = step.cells.filter((c) => c.toSend > 0)
-  const grid = useGrid(Object.fromEntries(cells.map((c) => [cellKey(c), { qty: String(c.toSend) }])))
-  // The route's unit, while it is still in use; otherwise one is picked.
-  const [vendorId, setVendorId] = useState(
-    lookups.jobWorkers.some((v) => v.id === stage.vendorId) ? (stage.vendorId ?? '') : ''
-  )
-  const [by, setBy] = useState('')
+  const grid = useGrid(Object.fromEntries(cells.map((c) => [cellKey(c), { qty: String(c.toSend), value: '' }])))
+  // As Job Work Out sends: to a job worker; the unit the route names stays offered.
+  const units = lookups.jobWorkers.filter((v) => v.isJobWorker || v.id === stage.vendorId)
+  const [vendorId, setVendorId] = useState(units.some((v) => v.id === stage.vendorId) ? (stage.vendorId ?? '') : '')
   const [on, setOn] = useState(today())
   const [due, setDue] = useState('')
   const [vehicle, setVehicle] = useState('')
-  const [value, setValue] = useState('')
+  const [transporter, setTransporter] = useState('')
+  const [lrNumber, setLrNumber] = useState('')
+  const [lrDate, setLrDate] = useState('')
+  const [eWayNo, setEWayNo] = useState('')
+  const [eWayDate, setEWayDate] = useState('')
   const [notes, setNotes] = useState('')
   const s = useSave()
-  const rows = cells.map((c) => ({ c, qty: num(grid.values[cellKey(c)]?.qty) }))
+  const rows = cells.map((c) => {
+    const v = grid.values[cellKey(c)] ?? {}
+    return { c, qty: num(v.qty), value: v.value ?? '' }
+  })
+  const lineValue = (r: (typeof rows)[number]) =>
+    r.value === '' ? 0 : Math.round(r.qty * Number(r.value) * 100) / 100
+  const total = Math.round(rows.reduce((t, r) => t + lineValue(r), 0) * 100) / 100
+  const valued = rows.some((r) => r.qty > 0 && r.value !== '')
+  const sending = rows.reduce((t, r) => t + r.qty, 0)
+  // Asked again as the job worker or the value changes.
+  const [eWay, setEWay] = useState<EWay | null>(null)
+  useEffect(() => {
+    setEWay(null)
+    if (!vendorId) return
+    let live = true
+    const t = setTimeout(() => {
+      api
+        .get<{ data: EWay }>(
+          `/sampling/${requestId}/e-way-check?jobWorkerId=${encodeURIComponent(vendorId)}&value=${total}`
+        )
+        .then((res) => live && setEWay(res.data))
+        .catch(() => live && setEWay(null))
+    }, 400)
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
+  }, [requestId, vendorId, total])
+  const cleanNo = eWayNo.replace(/\s+/g, '')
+  const over = rows.find((r) => r.qty > r.c.toSend)
   const submit = () =>
     s.run(
       !vendorId
-        ? 'Pick the outside unit.'
+        ? 'Pick the job worker.'
         : rows.some((r) => !whole(r.qty))
           ? 'Pieces are whole numbers.'
-          : rows.find((r) => r.qty > r.c.toSend)
-            ? `Only ${rows.find((r) => r.qty > r.c.toSend)!.c.toSend} of ${cellName(rows.find((r) => r.qty > r.c.toSend)!.c)} can go out.`
-            : !rows.some((r) => r.qty > 0)
+          : over
+            ? `Only ${over.c.toSend} of ${cellName(over.c)} can go out.`
+            : !sending
               ? 'Say how many pieces go out.'
-              : !by.trim()
-                ? 'Say who is sending them.'
-                : due && due < on
+              : rows.some((r) => r.value !== '' && !(Number(r.value) >= 0))
+                ? 'The value per piece is a sum in rupees.'
+                : due && due < (on || today())
                   ? 'The day it is due back is before it goes out.'
-                  : value !== '' && !(Number(value) >= 0)
-                    ? 'The declared value is a sum in rupees.'
-                    : '',
+                  : cleanNo && !/^\d{12}$/.test(cleanNo)
+                    ? `${cleanNo} is not an e-way bill number: it is 12 digits.`
+                    : eWay?.required && eWay.blocks && !cleanNo
+                      ? `${eWay.reason}. Type the e-way bill number to send it out.`
+                      : '',
       () =>
         save({
           stageId: stage.id,
           vendorId,
-          cells: rows.filter((r) => r.qty > 0).map((r) => ({ colour: r.c.colour, sizeId: r.c.sizeId, qty: r.qty })),
-          sentBy: by.trim(),
+          // Each line keeps its own value per piece, so the challan prints it as given.
+          cells: rows
+            .filter((r) => r.qty > 0)
+            .map((r) => ({
+              colour: r.c.colour,
+              sizeId: r.c.sizeId,
+              qty: r.qty,
+              ...(r.value === '' ? {} : { value: Math.round(Number(r.value) * 100) / 100 }),
+            })),
+          sentBy: me() || 'Sampling',
           sentOn: on || undefined,
           expectedBack: due || null,
           vehicleNo: vehicle.trim(),
-          declaredValue: value === '' ? null : Math.round(Number(value) * 100) / 100,
+          transporter: transporter.trim(),
+          lrNumber: lrNumber.trim(),
+          lrDate: lrDate || null,
+          eWayBillNo: cleanNo,
+          eWayBillDate: eWayDate || null,
+          declaredValue: valued ? total : null,
           notes: notes.trim(),
         })
     )
   return (
     <MakingWindow
       id="sample-job-send-form"
-      title={`Send out for ${stage.name}`}
-      subtitle={before ? `Done at ${before.name}: ${pieces(step.total.toSend)}` : `${pieces(step.total.toSend)} to go out`}
-      submit="Send on a challan"
-      note="Numbered from the job-work series. Print the challan to go with the pieces; no stock moves."
+      icon={Send}
+      title="Send out for job work"
+      subtitle={`${stage.name} · ${forText}`}
+      submit="Send out"
+      note={`${pieces(sending)} · ${valued ? formatRupees(total) : 'no commercial value'}`}
       busy={s.busy}
       error={s.error}
       onClose={onClose}
       onSubmit={() => void submit()}
-      width="max-w-4xl"
+      width="max-w-5xl"
+      sections
     >
-      <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
-        <Field label="Outside unit" required>
-          <SmartSelect className="form-input" value={vendorId} autoFocus onChange={(e) => setVendorId(e.target.value)}>
-            <option value="">Pick the unit</option>
-            {lookups.jobWorkers.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.name}
-              </option>
-            ))}
-          </SmartSelect>
-        </Field>
-        <Field label="Sent by" required>
-          <input className="form-input" maxLength={100} value={by} onChange={(e) => setBy(e.target.value)} />
-        </Field>
-        <DateField label="Date sent" value={on} onChange={setOn} />
-        <Field label="Due back">
-          <input className="form-input" type="date" min={on} value={due} onChange={(e) => setDue(e.target.value)} />
-        </Field>
-        <Field label="Vehicle no.">
-          <input className="form-input" maxLength={30} value={vehicle} onChange={(e) => setVehicle(e.target.value)} />
-        </Field>
-        <Field label="Declared value, ₹" hint="Left empty, the challan says the pieces have no commercial value.">
-          <StepInput className="form-input" decimals value={value} onValueChange={setValue} />
-        </Field>
-      </div>
-      <CellInputs
-        rows={cells.map((c) => ({ key: cellKey(c), label: cellName(c), hint: `${c.toSend} can go`, max: c.toSend }))}
-        columns={[{ key: 'qty', head: 'Pieces' }]}
-        values={grid.values}
-        onChange={grid.set}
-      />
-      <Field label="Note">
-        <input className="form-input" maxLength={500} value={notes} onChange={(e) => setNotes(e.target.value)} />
-      </Field>
+      <Section icon={Factory} title="Job worker">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2 lg:grid-cols-4">
+          <Field label="Job worker" required>
+            {units.length ? (
+              <SmartSelect className="form-input" value={vendorId} autoFocus onChange={(e) => setVendorId(e.target.value)}>
+                <option value="">Pick the job worker</option>
+                {units.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </SmartSelect>
+            ) : (
+              <p className="warn-text text-sm">
+                No job workers yet: switch on “Job worker” for a supplier in Masters → Suppliers.
+              </p>
+            )}
+          </Field>
+          <Field label="Process">
+            <span className={shown}>{stepFacts(stage, lookups).process || stage.name}</span>
+          </Field>
+          <Field label="For">
+            <span className={shown}>{forText}</span>
+          </Field>
+          <Field label="Due back" hint="As agreed with the job worker.">
+            <input className="form-input" type="date" min={on || today()} value={due} onChange={(e) => setDue(e.target.value)} />
+          </Field>
+          <DateField label="Date sent" value={on} onChange={setOn} />
+          <Field label="Sent by">
+            <span className={shown}>{me() || '—'}</span>
+          </Field>
+          <div className="md:col-span-2">
+            <Field label="Note">
+              <input className="form-input" maxLength={500} value={notes} onChange={(e) => setNotes(e.target.value)} />
+            </Field>
+          </div>
+        </div>
+      </Section>
+      <Section icon={Layers} title="Pieces">
+        <div className="overflow-x-auto">
+          <table className="data-table w-full">
+            <thead>
+              <tr>
+                <th>Colour · size</th>
+                <th className="text-right">Can go</th>
+                <th className="text-right">Send now</th>
+                <th className="text-right">Value per piece, ₹</th>
+                <th className="text-right">Value</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={cellKey(r.c)}>
+                  <td className="font-medium">{cellName(r.c)}</td>
+                  <td className="text-right tabular-nums">{r.c.toSend}</td>
+                  <td className="w-32">
+                    <StepInput
+                      className="form-input h-9 text-right"
+                      aria-label={`Send now, ${cellName(r.c)}`}
+                      max={r.c.toSend}
+                      value={grid.values[cellKey(r.c)]?.qty ?? ''}
+                      onValueChange={(v) => grid.set(cellKey(r.c), 'qty', v)}
+                    />
+                  </td>
+                  <td className="w-36 min-w-[6.5rem]">
+                    <StepInput
+                      className="form-input h-9 text-right"
+                      aria-label={`Value per piece, ${cellName(r.c)}`}
+                      decimals
+                      value={r.value}
+                      onValueChange={(v) => grid.set(cellKey(r.c), 'value', v)}
+                    />
+                  </td>
+                  <td className="text-right tabular-nums">{r.value === '' ? '—' : formatRupees(lineValue(r))}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="table-totals">
+                <td>Total</td>
+                <td />
+                <td className="text-right tabular-nums">{sending}</td>
+                <td />
+                <td className="text-right tabular-nums">{valued ? formatRupees(total) : '—'}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <p className="text-muted-foreground mt-2 text-xs">Value left empty: no commercial value.</p>
+      </Section>
+      <Section icon={Truck} title="Dispatch">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2 lg:grid-cols-4">
+          <Field label="Vehicle number">
+            <input className="form-input" maxLength={30} value={vehicle} onChange={(e) => setVehicle(e.target.value)} />
+          </Field>
+          <Field label="Transporter">
+            <input className="form-input" maxLength={100} value={transporter} onChange={(e) => setTransporter(e.target.value)} />
+          </Field>
+          <Field label="LR number">
+            <input className="form-input" maxLength={50} value={lrNumber} onChange={(e) => setLrNumber(e.target.value)} />
+          </Field>
+          <Field label="LR date">
+            <input className="form-input" type="date" max={today()} value={lrDate} onChange={(e) => setLrDate(e.target.value)} />
+          </Field>
+          <div className="md:col-span-2 lg:col-span-4">
+            <EWayBox eWay={eWay} asked={!!vendorId} />
+          </div>
+          <Field label="E-way bill no." hint="12 digits">
+            <input className="form-input" maxLength={30} value={eWayNo} onChange={(e) => setEWayNo(e.target.value)} />
+          </Field>
+          <Field label="E-way bill date">
+            <input className="form-input" type="date" max={today()} value={eWayDate} onChange={(e) => setEWayDate(e.target.value)} />
+          </Field>
+        </div>
+      </Section>
     </MakingWindow>
   )
 }
 
+/**
+ * Receive back, laid out as Job Work Out's own window (owner, 12 Dec 2026): the
+ * receipt, their paperwork (or why an unregistered unit has none), and what
+ * came back colour by colour and size by size, with the live check.
+ */
 function JobReturnWindow({
   job,
   stage,
@@ -1247,9 +1470,14 @@ function JobReturnWindow({
     rejected: 'rejected',
     max: (row) => out.find((c) => cellKey(c) === row)?.out ?? 0,
   })
-  const [by, setBy] = useState('')
   const [on, setOn] = useState(today())
   const [theirs, setTheirs] = useState('')
+  const [theirDate, setTheirDate] = useState('')
+  const [noDocument, setNoDocument] = useState(false)
+  const [why, setWhy] = useState('')
+  const [vehicle, setVehicle] = useState('')
+  const [lrNumber, setLrNumber] = useState('')
+  const [eWayNo, setEWayNo] = useState('')
   const [charge, setCharge] = useState('')
   const [notes, setNotes] = useState('')
   const s = useSave()
@@ -1258,72 +1486,126 @@ function JobReturnWindow({
     return { c, accepted: num(v.accepted), rejected: num(v.rejected) }
   })
   const rejected = rows.reduce((t, r) => t + r.rejected, 0)
+  const live = receiveCheck(rows.map((r) => ({ out: r.c.out, accepted: r.accepted, rejected: r.rejected })))
+  const cleanNo = eWayNo.replace(/\s+/g, '')
+  const over = rows.find((r) => r.accepted + r.rejected > r.c.out)
   const submit = () =>
     s.run(
       rows.some((r) => !whole(r.accepted) || !whole(r.rejected))
         ? 'Pieces are whole numbers.'
-        : rows.find((r) => r.accepted + r.rejected > r.c.out)
-          ? `Only ${rows.find((r) => r.accepted + r.rejected > r.c.out)!.c.out} of ${cellName(rows.find((r) => r.accepted + r.rejected > r.c.out)!.c)} are still out.`
+        : over
+          ? `Only ${over.c.out} of ${cellName(over.c)} are still out.`
           : !rows.some((r) => r.accepted + r.rejected > 0)
             ? 'Say how many pieces came back.'
-            : !by.trim()
-              ? 'Say who received them.'
-              : charge !== '' && !(Number(charge) >= 0)
-                ? 'The charge is a sum in rupees.'
-                : rejected > 0 && notes.trim().length < SAMPLE_REASON_MIN
-                  ? 'Say what was wrong with the rejected pieces, or that they did not come back.'
-                  : '',
+            : (noDocument ? why.trim().length < 5 : !theirs.trim())
+              ? 'Type their challan number — or, for an unregistered unit with no paper, say why there is none.'
+              : cleanNo && !/^\d{12}$/.test(cleanNo)
+                ? `${cleanNo} is not an e-way bill number: it is 12 digits.`
+                : charge !== '' && !(Number(charge) >= 0)
+                  ? 'The charge is a sum in rupees.'
+                  : rejected > 0 && notes.trim().length < SAMPLE_REASON_MIN
+                    ? 'Say what was wrong with the rejected pieces, or that they did not come back.'
+                    : '',
       () =>
         save({
           jobWorkId: job.id,
           cells: rows
             .filter((r) => r.accepted + r.rejected > 0)
             .map((r) => ({ colour: r.c.colour, sizeId: r.c.sizeId, accepted: r.accepted, rejected: r.rejected })),
-          receivedBy: by.trim(),
+          receivedBy: me() || 'Sampling',
           receivedOn: on || undefined,
-          theirChallanNo: theirs.trim(),
+          theirChallanNo: noDocument ? '' : theirs.trim(),
+          theirChallanDate: noDocument ? null : theirDate || null,
+          noDocumentReason: noDocument ? why.trim() : '',
+          vehicleNo: vehicle.trim(),
+          lrNumber: lrNumber.trim(),
+          eWayBillNo: cleanNo,
           chargeAmount: charge === '' ? 0 : Math.round(Number(charge) * 100) / 100,
           notes: notes.trim(),
         })
     )
+  const receiving = rows.filter((r) => r.accepted + r.rejected > 0).length
   return (
     <MakingWindow
       id="sample-job-return-form"
-      title={`Receive from ${job.vendor?.name ?? 'the unit'}`}
+      icon={Undo2}
+      title="Receive back"
       subtitle={`${job.number} · ${stage.name} · sent ${formatDate(job.sentOn)}`}
-      submit="Save receipt"
-      note="Accepted pieces wait at this step to be handed on. Rejected covers pieces spoilt or not returned."
+      submit="Receive back"
+      note={`${receiving} of ${plural(rows.length, 'colour · size line')} being received`}
       busy={s.busy}
       error={s.error}
       onClose={onClose}
       onSubmit={() => void submit()}
+      width="max-w-5xl"
+      sections
     >
-      <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
-        <Field label="Received by" required>
-          <input className="form-input" maxLength={100} value={by} autoFocus onChange={(e) => setBy(e.target.value)} />
-        </Field>
-        <DateField label="Date" value={on} onChange={setOn} />
-        <Field label="Their challan no.">
-          <input className="form-input" maxLength={50} value={theirs} onChange={(e) => setTheirs(e.target.value)} />
-        </Field>
-        {showCharge && (
-          <Field label="Their charge, ₹" hint="For the pieces back on this receipt.">
-            <StepInput className="form-input" decimals value={charge} onValueChange={setCharge} />
+      <Section icon={Undo2} title="Receipt">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2 lg:grid-cols-4">
+          <Field label="Job worker">
+            <span className={shown}>{job.vendor?.name ?? 'The unit'}</span>
           </Field>
-        )}
-      </div>
-      <CellInputs
-        rows={out.map((c) => ({ key: cellKey(c), label: cellName(c), hint: `${c.out} still out`, max: c.out }))}
-        columns={[
-          { key: 'accepted', head: 'Accepted' },
-          { key: 'rejected', head: 'Rejected' },
-        ]}
-        values={grid.values}
-        onChange={grid.set}
-      />
-      <Field label={rejected > 0 ? 'What was wrong with the rejected pieces' : 'Note'} required={rejected > 0}>
-        <textarea className="form-input" maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />
-      </Field>
+          <DateField label="Receipt date" value={on} onChange={setOn} />
+          <Field label="Received by">
+            <span className={shown}>{me() || '—'}</span>
+          </Field>
+          {showCharge && (
+            <Field label="Their charge, ₹">
+              <StepInput className="form-input" decimals value={charge} onValueChange={setCharge} />
+            </Field>
+          )}
+          <div className="md:col-span-2 lg:col-span-4">
+            <Field label={rejected > 0 ? 'What was wrong with the rejected pieces' : 'Note'} required={rejected > 0}>
+              <input className="form-input" maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />
+            </Field>
+          </div>
+        </div>
+      </Section>
+      <Section icon={FileText} title="Their paperwork">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2 lg:grid-cols-4">
+          {noDocument ? (
+            <div className="md:col-span-2">
+              <Field label="Why there is no challan" required>
+                <input className="form-input" maxLength={300} value={why} autoFocus onChange={(e) => setWhy(e.target.value)} />
+              </Field>
+            </div>
+          ) : (
+            <>
+              <Field label="Their challan no." required hint="As on their paperwork">
+                <input className="form-input" maxLength={50} value={theirs} autoFocus onChange={(e) => setTheirs(e.target.value)} />
+              </Field>
+              <Field label="Their challan date">
+                <input className="form-input" type="date" max={today()} value={theirDate} onChange={(e) => setTheirDate(e.target.value)} />
+              </Field>
+            </>
+          )}
+          <label className="flex items-center gap-2 self-end pb-2 text-sm md:col-span-2">
+            <input type="checkbox" checked={noDocument} onChange={(e) => setNoDocument(e.target.checked)} />
+            No document — an unregistered unit
+          </label>
+          <Field label="Vehicle number">
+            <input className="form-input" maxLength={30} value={vehicle} onChange={(e) => setVehicle(e.target.value)} />
+          </Field>
+          <Field label="LR number">
+            <input className="form-input" maxLength={50} value={lrNumber} onChange={(e) => setLrNumber(e.target.value)} />
+          </Field>
+          <Field label="Their e-way bill no." hint="When they needed one">
+            <input className="form-input" maxLength={30} value={eWayNo} onChange={(e) => setEWayNo(e.target.value)} />
+          </Field>
+        </div>
+      </Section>
+      <Section icon={Layers} title="What came back">
+        <CellInputs
+          rows={out.map((c) => ({ key: cellKey(c), label: cellName(c), hint: `Still out ${c.out}`, max: c.out }))}
+          columns={[
+            { key: 'accepted', head: 'Received' },
+            { key: 'rejected', head: 'Rejected' },
+          ]}
+          values={grid.values}
+          onChange={grid.set}
+        />
+        <p className={cn('mt-2 text-sm', live.ok ? 'text-primary' : 'text-destructive')}>{live.text}</p>
+      </Section>
     </MakingWindow>
   )
 }
@@ -1354,7 +1636,6 @@ function ChargeWindow({
       title={`Charge · ${job.number}`}
       subtitle={`${job.vendor?.name ?? 'The unit'} · back ${formatDate(receivedOn)}`}
       submit="Save charge"
-      note="Only the charge changes; the pieces on the receipt stay as they are."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -1364,7 +1645,7 @@ function ChargeWindow({
       <Field label="Their charge, ₹" required>
         <StepInput className="form-input" decimals autoFocus value={amount} onValueChange={setAmount} />
       </Field>
-      <Field label="Why it changed" hint="Their bill came, a rate was agreed…">
+      <Field label="Why it changed">
         <input className="form-input" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} />
       </Field>
     </MakingWindow>
@@ -1397,7 +1678,6 @@ function LabourWindow({
       title={`Labour · ${stage.name}`}
       subtitle="What this step’s labour cost the sample"
       submit="Save labour"
-      note="Goes into the sample’s cost. An outside unit’s charge is entered when its pieces come back."
       busy={s.busy}
       error={s.error}
       onClose={onClose}
@@ -1407,7 +1687,7 @@ function LabourWindow({
       <Field label="Labour, ₹" required>
         <StepInput className="form-input" decimals autoFocus value={amount} onValueChange={setAmount} />
       </Field>
-      <Field label="Note" hint="Who was paid.">
+      <Field label="Note">
         <input className="form-input" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} />
       </Field>
     </MakingWindow>

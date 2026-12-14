@@ -369,7 +369,7 @@ async function main() {
     assert.deepEqual([stages()[0].doneQty, stages()[0].rejectedQty], [3, 1])
     assert.match(lateIssue.body.message, /before making starts/)
   })
-  const ret = (job, cells, extra = {}) => ({ jobWorkId: job.id, cells, receivedBy: 'Suresh', chargeAmount: 0, notes: '', ...extra })
+  const ret = (job, cells, extra = {}) => ({ jobWorkId: job.id, cells, receivedBy: 'Suresh', theirChallanNo: 'EMB-1', chargeAmount: 0, notes: '', ...extra })
   await act('JOB_RETURN', ret(firstJob, [{ colour: 'White', sizeId: M, accepted: 1, rejected: 0 }], { theirChallanNo: 'EMB-77' }))
   const overBack = await act('JOB_RETURN', ret(firstJob, [{ colour: 'White', sizeId: M, accepted: 2, rejected: 0 }]), 409)
   const rejectNoNote = await act('JOB_RETURN', ret(firstJob, [{ colour: 'White', sizeId: M, accepted: 0, rejected: 1 }]), 409)
@@ -391,7 +391,7 @@ async function main() {
       doc.rounds[0].jobWorks[0].returns.map((r) => [+r.chargeAmount, r.theirChallanNo]),
       [
         [0, 'EMB-77'],
-        [150.5, null],
+        [150.5, 'EMB-1'],
       ]
     )
   })
@@ -583,6 +583,223 @@ async function main() {
   })
   await act('MATERIAL', { materialId: doc.rounds[0].materials[0].id, kind: 'USE', qty: 5, reason: 'Made into the sample' })
   await act('CANCEL', 'Whole-step check complete')
+
+  // ── Step done: one click per step on our own floor ────────────────────────────
+  // Counts in what waits for the step (and what came back from an outside unit
+  // before it), records every piece there done, and hands them on to the next
+  // step on our floor. Each part is its own record, taken back as usual.
+  doc = await newRequest('Step done check')
+  await act('LINK_STYLE', { styleId: 'sample-style' })
+  await act('RELEASE', spec)
+  const [cut2, emb2, sti2, press2] = stages()
+  const stepDone = async (stage, status = 200, version = doc.version) => {
+    const r = await call('POST', `/sampling/${doc.id}/step-done`, { version, roundId: doc.rounds[0].id, stageId: stage.id })
+    expect(r, status)
+    if (status === 200) doc = r.body.data
+    return r
+  }
+  const tailor = await db.contractor.findUnique({ where: { id: 'sample-tailor' }, select: { name: true } })
+  const live = (rows) => rows.filter((x) => !x.undoneAt)
+
+  const beforeMaterial = await stepDone(cut2, 409)
+  check('Step done waits for the material like Record work', () =>
+    assert.equal(beforeMaterial.body.code, 'MATERIAL_NOT_ISSUED')
+  )
+  await buyAndIssue(doc.rounds[0].materials[0], 10)
+
+  const cutDone = await stepDone(cut2)
+  check('Step done at cutting: every piece done by whoever records it; the next step is outside, so nothing is handed on', () => {
+    const works = live(doc.rounds[0].works).filter((w) => w.stageId === cut2.id)
+    assert.equal(works.length, 1)
+    assert.equal(works[0].doneBy, 'Test manager')
+    assert.equal(works[0].cells.reduce((t, c) => t + c.done, 0), 4)
+    assert.equal(works[0].cells.reduce((t, c) => t + c.rejected, 0), 0)
+    assert.equal(live(doc.rounds[0].transfers).length, 0)
+    assert.equal(steps()[0].total.ready, 4)
+    assert.deepEqual(cutDone.body.done, { stage: cut2.name, countedIn: 0, worked: 4, handedOnTo: null, handedOn: 0 })
+  })
+
+  const outsideDone = await stepDone(emb2, 409)
+  check('Step done is for our own floor: an outside step is sent out and received back', () =>
+    assert.equal(outsideDone.body.code, 'OUTSIDE_STEP')
+  )
+  const cells4 = [
+    { colour: 'White', sizeId: M, qty: 2 },
+    { colour: 'White', sizeId: L, qty: 1 },
+    { colour: 'Blue', sizeId: M, qty: 1 },
+  ]
+  await act('JOB_SEND', { stageId: emb2.id, vendorId: 'sample-embroidery-unit', cells: cells4, sentBy: 'Ramesh', declaredValue: null, notes: '', vehicleNo: '', expectedBack: null })
+  const job2 = doc.rounds[0].jobWorks.at(-1)
+  await act('JOB_RETURN', {
+    jobWorkId: job2.id,
+    cells: cells4.map((c) => ({ colour: c.colour, sizeId: c.sizeId, accepted: c.qty, rejected: 0 })),
+    receivedBy: 'Ramesh',
+    theirChallanNo: 'EMB-2',
+    chargeAmount: 0,
+    notes: '',
+  })
+
+  const versionBefore = doc.version
+  const staleDone = await stepDone(sti2, 409, versionBefore - 1)
+  check('Step done on an old copy of the sample is refused', () => assert.equal(staleDone.body.code, 'STALE_SAMPLE'))
+
+  const stiDone = await stepDone(sti2)
+  check('Step done at stitching takes in what came back from the unit, works it, and hands it on within its department', () => {
+    const r = doc.rounds[0]
+    const handOn = live(r.transfers).filter((t) => t.fromStageId === emb2.id)
+    assert.equal(handOn.length, 1)
+    assert.ok(handOn[0].receivedOn, 'counted in at stitching')
+    const works = live(r.works).filter((w) => w.stageId === sti2.id)
+    assert.equal(works.length, 1)
+    assert.equal(works[0].doneBy, tailor.name)
+    const toPress = live(r.transfers).filter((t) => t.fromStageId === sti2.id)
+    assert.equal(toPress.length, 1)
+    assert.ok(toPress[0].receivedOn, 'one department: counted in at once')
+    assert.equal(steps()[3].total.here, 4)
+    // Each part is its own record and event, so each is taken back on its own.
+    assert.equal(doc.version, versionBefore + 4)
+    assert.deepEqual(stiDone.body.done, { stage: sti2.name, countedIn: 4, worked: 4, handedOnTo: press2.name, handedOn: 4 })
+  })
+
+  await stepDone(press2)
+  const nothingLeft = await stepDone(press2, 409)
+  check('Step done at the last step finishes the making; again, nothing is waiting', () => {
+    assert.deepEqual(steps().map((s) => s.complete), [true, true, true, true])
+    assert.equal(nothingLeft.body.code, 'NOTHING_HERE')
+    assert.match(nothingLeft.body.message, new RegExp(`Nothing is waiting at ${press2.name}`))
+  })
+  const lastWork = live(doc.rounds[0].works).find((w) => w.stageId === press2.id)
+  await act('MAKING_UNDO', { kind: 'WORK', id: lastWork.id, reason: 'Pressed again tomorrow' })
+  check('what Step done recorded is taken back like any record', () => {
+    assert.equal(steps()[3].total.here, 4)
+    assert.equal(steps()[3].complete, false)
+  })
+  await act('MATERIAL', { materialId: doc.rounds[0].materials[0].id, kind: 'USE', qty: 10, reason: 'Made into the sample' })
+  await act('CANCEL', 'Step done check complete')
+
+  // ── Send out like Job Work Out: its job workers, dispatch details and e-way bill ──
+  doc = await newRequest('Send out check')
+  await act('LINK_STYLE', { styleId: 'sample-style' })
+  await act('RELEASE', spec)
+  const [cut3, emb3] = stages()
+  await buyAndIssue(doc.rounds[0].materials[0], 10)
+  await stepDone(cut3)
+  // A job worker in another state (Gujarat), and a supplier who is neither a job worker nor the route's unit.
+  const far = await db.supplier.create({
+    data: { code: 'EX-FAR-' + stamp, name: 'Far Embroidery ' + stamp, category: 'SERVICE', stateCode: '24', gstin: '24EXFAR0001A1Z9', isJobWorker: true },
+  })
+  const send3 = (vendorId, cells, extra = {}) => ({ stageId: emb3.id, vendorId, cells, sentBy: 'Test manager', expectedBack: null, ...extra })
+  const whiteM = [{ colour: 'White', sizeId: M, qty: 2 }]
+  const rest = [
+    { colour: 'White', sizeId: L, qty: 1 },
+    { colour: 'Blue', sizeId: M, qty: 1 },
+  ]
+  const farCheck = await call('GET', `/sampling/${doc.id}/e-way-check?jobWorkerId=${far.id}&value=500`)
+  const nearCheck = await call('GET', `/sampling/${doc.id}/e-way-check?jobWorkerId=sample-embroidery-unit&value=400`)
+  check('the e-way box asks Job Work Out’s rule: another state needs one at any value', () => {
+    expect(farCheck, 200)
+    assert.equal(farCheck.body.data.required, true)
+    assert.equal(farCheck.body.data.blocks, true)
+    assert.match(farCheck.body.data.reason, /another state/)
+    expect(nearCheck, 200)
+    assert.equal(nearCheck.body.data.required, false)
+    assert.match(nearCheck.body.data.reason, /^Not needed: within the state, value ₹400/)
+  })
+  const notJobWorker = await act('JOB_SEND', send3('sample-fabric-mill', whiteM), 400)
+  const noEWay = await act('JOB_SEND', send3(far.id, whiteM, { declaredValue: 500 }), 400)
+  const badEWay = await act('JOB_SEND', send3(far.id, whiteM, { declaredValue: 500, eWayBillNo: '12345' }), 400)
+  check('sent like Job Work Out: a job worker or the route’s own unit, and the e-way bill where it is needed', () => {
+    assert.equal(notJobWorker.body.code, 'NOT_JOB_WORKER')
+    assert.match(notJobWorker.body.message, /not marked as a job worker/)
+    assert.equal(noEWay.body.code, 'EWAY_REQUIRED')
+    assert.equal(badEWay.body.code, 'EWAY_NO_BAD')
+  })
+  await act(
+    'JOB_SEND',
+    send3('sample-embroidery-unit', whiteM, {
+      declaredValue: 400,
+      vehicleNo: 'MH12AB1234',
+      transporter: 'Example Transport',
+      lrNumber: 'LR-77',
+      lrDate: today,
+    })
+  )
+  const valued = [
+    { ...rest[0], value: 200 },
+    { ...rest[1], value: 300 },
+  ]
+  // The total sent is wrong on purpose: the lines' own values decide it.
+  await act('JOB_SEND', send3(far.id, valued, { declaredValue: 1, eWayBillNo: '1234 5678 9012', eWayBillDate: today }))
+  const [nearJob, farJob] = doc.rounds[0].jobWorks.slice(-2)
+  check('a sample challan keeps its dispatch details and the e-way answer, frozen', () => {
+    assert.equal(nearJob.transporter, 'Example Transport')
+    assert.equal(nearJob.lrNumber, 'LR-77')
+    assert.equal(String(nearJob.lrDate).slice(0, 10), today)
+    assert.equal(nearJob.eWayRequired, false)
+    assert.match(nearJob.eWayReason, /^Not needed: within the state/)
+    assert.equal(farJob.eWayBillNo, '123456789012')
+    assert.deepEqual(farJob.cells.map((c) => [c.colour, c.qty, c.value]), [
+      ['White', 1, 200],
+      ['Blue', 1, 300],
+    ])
+    assert.equal(Number(farJob.declaredValue), 500)
+    assert.equal(farJob.eWayRequired, true)
+    assert.match(farJob.eWayReason, /another state/)
+  })
+  // ── Receive back like Job Work Out: their paperwork, or why there is none ──
+  const back3 = (job, cells, extra = {}) => ({
+    jobWorkId: job.id,
+    cells: cells.map((c) => ({ colour: c.colour, sizeId: c.sizeId, accepted: c.qty, rejected: 0 })),
+    receivedBy: 'Test manager',
+    chargeAmount: 0,
+    notes: '',
+    ...extra,
+  })
+  const noPaper = await act('JOB_RETURN', back3(nearJob, whiteM), 400)
+  const shortWhy = await act('JOB_RETURN', back3(nearJob, whiteM, { noDocumentReason: 'none' }), 400)
+  await act('JOB_RETURN', back3(nearJob, whiteM, { noDocumentReason: 'Unregistered unit, no paper' }))
+  await act(
+    'JOB_RETURN',
+    back3(farJob, rest, {
+      theirChallanNo: 'FAR-9',
+      theirChallanDate: today,
+      vehicleNo: 'GJ01CD5678',
+      lrNumber: 'LR-88',
+      eWayBillNo: '2109 8765 4321',
+    })
+  )
+  const [nearBack] = doc.rounds[0].jobWorks.find((j) => j.id === nearJob.id).returns
+  const [farBack] = doc.rounds[0].jobWorks.find((j) => j.id === farJob.id).returns
+  check('received back like Job Work Out: their challan, or for an unregistered unit why there is none', () => {
+    assert.equal(noPaper.body.code, 'THEIR_CHALLAN')
+    assert.match(noPaper.body.message, /^Type their challan number/)
+    assert.equal(shortWhy.body.code, 'THEIR_CHALLAN')
+    assert.equal(nearBack.noDocumentReason, 'Unregistered unit, no paper')
+    assert.equal(nearBack.theirChallanNo, null)
+    assert.equal(farBack.theirChallanNo, 'FAR-9')
+    assert.equal(String(farBack.theirChallanDate).slice(0, 10), today)
+    assert.equal(farBack.vehicleNo, 'GJ01CD5678')
+    assert.equal(farBack.lrNumber, 'LR-88')
+    assert.equal(farBack.eWayBillNo, '210987654321')
+  })
+  const nearPrint = await call('GET', `/sampling/job-work/${nearJob.id}/print`)
+  check('the sample challan prints its dispatch details, the e-way answer and the receipt paperwork', () => {
+    expect(nearPrint, 200)
+    const j = nearPrint.body.data.job
+    assert.equal(j.transporter, 'Example Transport')
+    assert.equal(j.lrNumber, 'LR-77')
+    assert.match(j.eWayReason, /^Not needed/)
+    assert.equal(j.returns[0].noDocumentReason, 'Unregistered unit, no paper')
+    assert.equal(nearPrint.body.data.template.title, 'DELIVERY CHALLAN')
+  })
+  const farPrint = await call('GET', `/sampling/job-work/${farJob.id}/print`)
+  check('the print has each line’s own value, not an average', () => {
+    expect(farPrint, 200)
+    assert.deepEqual(farPrint.body.data.job.cells.map((c) => c.value), [200, 300])
+  })
+  await act('MATERIAL', { materialId: doc.rounds[0].materials[0].id, kind: 'USE', qty: 10, reason: 'Made into the sample' })
+  await act('CANCEL', 'Send out check complete')
+  await db.supplier.update({ where: { id: far.id }, data: { isActive: false } })
 
   await db.operation.update({ where: { id: pressOp.id }, data: { isActive: false } })
   console.log(`\n${passed} making checks passed on local lderp_sampling. Shared database never accessed.`)

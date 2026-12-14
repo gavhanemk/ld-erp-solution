@@ -9,7 +9,6 @@ const {
   styleRules,
   withRequestStyle,
   addColours,
-  fileCounts,
   fileScope,
   filesFullText,
   draftLoss,
@@ -101,7 +100,7 @@ round.materials = [
 ]
 check('released sample opens material preparation before making', () => {
   assert.equal(sampleFlow(request).section, 'Materials')
-  assert.match(makingBlocker(round), /Issue all planned materials/)
+  assert.equal(makingBlocker(round), 'Issue the materials, or mark what is not needed, before making starts.')
 })
 round.materials[0].issuedQty = '5'
 check('issued material unlocks the first making step', () => {
@@ -370,11 +369,7 @@ check('colours are added once each, however they are capitalised', () => {
   const full = Array.from({ length: 30 }, (_, i) => `C${i}`)
   assert.match(addColours(full, 'One more').problem, /30 colours/)
 })
-check('files are counted by kind and named by what they are filed against', () => {
-  const counts = fileCounts([{ kind: 'TECH_PACK' }, { kind: 'PHOTO' }, { kind: 'TECH_PACK' }])
-  assert.equal(counts.TECH_PACK, 2)
-  assert.equal(counts.PHOTO, 1)
-  assert.equal(counts.DISPATCH, 0)
+check('a file is named by what it was filed against', () => {
   const rounds = [{ id: 'r2', revision: 2 }]
   assert.equal(fileScope({ roundId: null }, rounds), 'Whole request')
   assert.equal(fileScope({ roundId: 'r2' }, rounds), 'Round 2')
@@ -383,10 +378,10 @@ check('history reads file and style actions in words', () => {
   assert.equal(eventLabel('CREATE_STYLE'), 'Development style created')
   const at = (action, data) => ({ id: '1', action, createdAt: '', detail: { data } })
   const rounds = [{ id: 'r1', revision: 1 }]
-  assert.equal(
-    eventNote(at('ATTACH', { fileName: 'pack.pdf', kind: 'TECH_PACK', roundId: null }), rounds),
-    'pack.pdf · Tech pack · Whole request'
-  )
+  // One plain Files box (12 Dec 2026): a file is named, and a round only when it was filed against one.
+  assert.equal(eventNote(at('ATTACH', { fileName: 'pack.pdf', kind: 'TECH_PACK', roundId: null }), rounds), 'pack.pdf')
+  assert.equal(eventNote(at('ATTACH', { fileName: 'fit.pdf', kind: 'PHOTO', roundId: 'r1' }), rounds), 'fit.pdf · Round 1')
+  assert.equal(eventNote(at('DETACH', { fileName: 'fit.pdf', kind: 'PHOTO', reason: 'Wrong file' }), rounds), 'fit.pdf · Reason: Wrong file')
   assert.equal(
     eventNote(at('LINK_STYLE', { before: null, after: { code: 'EX-SH-2701' } }), rounds),
     'No style → EX-SH-2701'
@@ -422,7 +417,7 @@ check('an approved round of a style made in sampling is handed over like any oth
   const flow = sampleFlow({ styleId: 'dev', style: devStyle, rounds: [approved], cancelledAt: null, costFinalisedAt: '2026-11-21' })
   assert.equal(flow.section, 'Handover')
   assert.match(flow.title, /production package/)
-  assert.match(flow.description, /a style made in sampling becomes a production style/)
+  assert.match(flow.description, /BOM and routing for each approved colour/)
   // Prepared: production waits for Masters to approve the drafts.
   const waiting = sampleFlow({
     styleId: 'dev',
@@ -562,23 +557,21 @@ check('what a style change cleared is said in the history', () => {
     'From round 1 · 3 material lines carried over · Reason: Buyer wants a longer body'
   )
 })
-check('five files of a kind fit the whole request and each round, said plainly when full', () => {
-  const rounds = [{ id: 'r2', revision: 2 }]
-  const five = (roundId, removable) =>
-    Array.from({ length: 5 }, () => ({ kind: 'PHOTO', roundId, removable }))
-  assert.equal(filesFullText(five('r2', false), 'PHOTO', '', rounds), '')
-  assert.equal(filesFullText(five('r2', false), 'TECH_PACK', 'r2', rounds), '')
-  assert.match(
-    filesFullText(five('r2', false), 'PHOTO', 'r2', rounds),
-    /^Round 2 already has 5 photo files, kept as the record of what was made\. File the new one against the whole request or a later round\.$/
+check('twenty files fit a request, any kind or round, said plainly when full (12 Dec 2026)', () => {
+  assert.equal(require('@ld-erp/shared').SAMPLE_MAX_FILES, 20)
+  const twenty = (removable) => Array.from({ length: 20 }, (_, i) => ({ kind: i % 2 ? 'PHOTO' : 'OTHER', roundId: i % 3 ? null : 'r2', removable }))
+  assert.equal(filesFullText(twenty(true).slice(1)), '')
+  assert.equal(filesFullText(twenty(false)), 'This request already has 20 files, kept as the record of what was made.')
+  assert.equal(
+    filesFullText([...twenty(false).slice(1), { kind: 'OTHER', roundId: null, removable: true }]),
+    'This request already has 20 files. Remove one before adding another.'
   )
-  const oneRemovable = [
-    ...five(null, false).slice(1),
-    { kind: 'PHOTO', roundId: null, removable: true },
-  ]
-  assert.match(
-    filesFullText(oneRemovable, 'PHOTO', '', rounds),
-    /^The whole request already has 5 photo files\. Remove one/
+  // A request from before the limit may hold more: it is told how many, and how many to remove.
+  const over = [...twenty(false), ...twenty(true).slice(0, 3)]
+  assert.equal(filesFullText(over), 'This request already has 23 files (20 at most). Remove 4 before adding another.')
+  assert.equal(
+    filesFullText([...twenty(false), ...twenty(false).slice(0, 3)]),
+    'This request already has 23 files (20 at most), kept as the record of what was made.'
   )
 })
 
@@ -703,7 +696,6 @@ check('the editor keeps a saved round exactly as the server has it', () => {
     measurements: false,
     materials: false,
     route: false,
-    review: false,
   })
 })
 check('a round with no colours yet starts with the whole size run switched on', () => {
@@ -967,20 +959,28 @@ check('picking a process fills the step from the Operation master', () => {
     ['IN_HOUSE', null, null]
   )
 })
-check('each gap opens the tab that fixes it', () => {
+check('each gap opens the part that fixes it, on one page of four parts', () => {
   const sections = ['style', 'details', 'colours', 'measurements', 'materials', 'route']
   assert.deepEqual(
     sections.map((s) => spec2.GAP_TAB[s]),
     ['style', 'style', 'style', 'measurements', 'materials', 'route']
   )
   assert.deepEqual(
-    spec2.SPEC_TABS.map((t) => t.title),
-    ['Style & colours', 'Measurements', 'Materials', 'Route', 'Review & release']
+    spec2.SPEC_PARTS.map((t) => t.title),
+    ['Style & colours', 'Measurements', 'Materials', 'Route']
   )
   const empty = shared.normaliseSpec({})
   const byTab = spec2.gapsByTab(spec2.releaseGaps(empty, ctxOf()))
   assert.ok(byTab.style.length && byTab.materials.length && byTab.route.length)
-  assert.equal(byTab.review.length, 0)
+  assert.equal('review' in byTab, false)
+  // A draft opens with the parts still to finish unfolded, the finished ones folded.
+  assert.deepEqual(spec2.openParts(byTab), ['style', 'materials', 'route'])
+  assert.deepEqual(spec2.openParts(spec2.gapsByTab([])), [])
+  // Alt+A from outside every part adds in the first part that is open, never in a folded one.
+  const button = (name, disabled, folded) => ({ name, disabled, closest: (s) => (s === '[hidden]' && folded ? {} : null) })
+  const adds = [button('colour', false, true), button('measurement', true, false), button('material', false, false)]
+  assert.equal(spec2.openAdd(adds)?.name, 'material')
+  assert.equal(spec2.openAdd(adds.slice(0, 2)), undefined)
 })
 check('a complete round has nothing left; release gaps add the cutting rule', () => {
   assert.deepEqual(spec2.releaseGaps(sample(), ctxOf()), [])
@@ -1013,7 +1013,6 @@ check('a change shows on its own tab only', () => {
     measurements: false,
     materials: false,
     route: true,
-    review: false,
   })
   assert.deepEqual(spec2.moveRow([1, 2, 3], 0, -1), [1, 2, 3])
   assert.deepEqual(spec2.moveRow([1, 2, 3], 2, -1), [1, 3, 2])
@@ -1116,7 +1115,7 @@ check('a draft says what its saved specification still needs, tab by tab', () =>
   assert.equal(left.title, 'Prepare the sample specification')
   assert.equal(
     left.description,
-    'The saved draft still has items to finish under Materials (1) and Route (1). Save as you go, and release once nothing is left.'
+    'Still to finish: Materials (1) and Route (1).'
   )
   // Material the buyer sends needs a buyer on the request.
   const sent = sample()
@@ -1704,7 +1703,7 @@ check('a step done with pieces still to hand on says so; a line is not waived on
   assert.equal(flow.materialActions(started, short).kinds[0], 'ISSUE')
 })
 check(
-  'material still to issue says how many lines and that the first issue names the store',
+  'material still to issue says how many lines, in few words',
   () => {
     const set = releasedSet()
     // Bought and received in full (phase 3), so what is left is issuing it.
@@ -1719,12 +1718,9 @@ check(
     })
     const f = sampleFlow({ ...v2Request(sample()), rounds: [set] })
     assert.equal(f.section, 'Materials')
-    assert.match(f.description, /1 of 2 material lines is not fully issued yet\./)
-    assert.match(f.description, /Pick the store at each line’s first issue\./)
-    set.materials[0].warehouseId = 'w1'
-    assert.doesNotMatch(
-      sampleFlow({ ...v2Request(sample()), rounds: [set] }).description,
-      /Pick the store/
+    assert.equal(
+      f.description,
+      'Issue the materials, or mark what is not needed, before making starts. 1 of 2 lines still to issue.'
     )
   }
 )
@@ -2349,7 +2345,7 @@ check('a waived line holds nothing back, and is offered to waive only before mak
   // The making gate passes a waived line by.
   const released = { ...r, materials: [{ ...short, waivedAt: '2026-11-17' }] }
   assert.equal(makingBlocker(released), '')
-  assert.match(makingBlocker({ ...r, materials: [short] }), /waive what is not needed/)
+  assert.match(makingBlocker({ ...r, materials: [short] }), /mark what is not needed/)
 })
 check('leftovers are closed out once the buyer has decided or the request is cancelled', () => {
   const pool = {
@@ -2771,6 +2767,222 @@ check('a tab says in a word where the round is, and waits for release while it i
   assert.equal(flow.groupEntry(making, made), 'Quality')
   assert.equal(flow.groupEntry(buyer, made), 'Buyer review')
   assert.equal(flow.groupEntry(request, made), 'Brief')
+})
+// Materials in one go (12 Dec 2026): every line issued, or every line's use recorded, in one save.
+const bulkLine = (over = {}) => ({
+  id: 'b',
+  component: 'Body',
+  source: 'PURCHASE',
+  itemId: 'fab',
+  item: { name: 'Poplin', uom: { symbol: 'm' } },
+  plannedQty: '5',
+  issuedQty: '0',
+  usedQty: '0',
+  wasteQty: '0',
+  returnedQty: '0',
+  warehouseId: null,
+  ...over,
+})
+const bulkOpen = { state: 'RELEASED', stages: [{ completedAt: null }], handover: null }
+check('Issue all: every line that can be issued, with its store and what it still needs', () => {
+  const body = bulkLine()
+  // The same fabric from the same sample store: it gets what the body leaves.
+  const lining = bulkLine({ id: 'l', component: 'Lining', plannedQty: '2' })
+  const label = bulkLine({ id: 'lb', component: 'Label', source: 'BUYER_SUPPLIED', itemId: 'lbl', plannedQty: '2' })
+  const facing = bulkLine({ id: 'f', component: 'Facing', source: 'STORE', itemId: 'pop', plannedQty: '3' })
+  // Issued in full: not offered. Part issued: its own store, nothing to pick.
+  const done = bulkLine({ id: 'd', component: 'Thread', itemId: 'thr', plannedQty: '1', issuedQty: '1', warehouseId: 'ss' })
+  const part = bulkLine({ id: 'p', component: 'Pocket', itemId: 'pkt', plannedQty: '2', issuedQty: '1', warehouseId: 'ss2' })
+  const round = { ...bulkOpen, materials: [body, lining, label, facing, done, part] }
+  const request = {
+    pool: {
+      stores: [
+        { itemId: 'fab', warehouseId: 'ss', available: 6 },
+        { itemId: 'pkt', warehouseId: 'ss2', available: 4 },
+      ],
+      buyerStores: [{ itemId: 'lbl', warehouseId: 'ss', available: 5 }],
+    },
+  }
+  const stores = [{ id: 'ss' }, { id: 'ss2' }]
+  const free = { pop: [{ id: 'main', free: 1.5 }, { id: 'main2', free: 10 }] }
+  const rows = flow.issueAllRows(request, round, stores, free)
+  assert.deepEqual(
+    rows.map((r) => [r.line.id, r.storeId, r.qty, r.pickStore, r.remaining, r.room]),
+    [
+      // Room: what the store has for the row after the rows above (bought material has no plan cap).
+      ['b', 'ss', '5', true, 5, 6],
+      ['l', 'ss', '1', true, 2, 1],
+      ['lb', 'ss', '2', true, 2, 2],
+      // From our store: the main store with the most of it free.
+      ['f', 'main2', '3', true, 3, 3],
+      ['p', 'ss2', '1', false, 1, 4],
+    ]
+  )
+  // A hint only where a row is filled in short, saying why.
+  assert.deepEqual(rows.map((r) => r.hint), ['', 'Only 1 m left here after the lines above', '', '', ''])
+  // What a store has for a line, when the store is changed in its row.
+  assert.equal(flow.issueRoom(request, facing, 'main', free), 1.5)
+  assert.equal(flow.issueRoom(request, body, 'ss2', free), 0)
+  // Nothing in any store yet: no quantity filled in, and the store still offered.
+  const none = flow.issueAllRows({ pool: { stores: [], buyerStores: [] } }, { ...bulkOpen, materials: [body] }, stores, {})
+  assert.deepEqual(none.map((r) => [r.storeId, r.qty]), [['', '']])
+})
+check('Issue all: lines of one material in one store share what the store has, whatever their source', () => {
+  const two = (source, itemId) => [
+    bulkLine({ id: 'a', component: 'Body', source, itemId, plannedQty: '6' }),
+    bulkLine({ id: 'b', component: 'Pocket', source, itemId, plannedQty: '6' }),
+  ]
+  const request = {
+    pool: {
+      stores: [{ itemId: 'fab', warehouseId: 'ss', available: 10 }],
+      buyerStores: [{ itemId: 'lbl', warehouseId: 'ss', available: 10 }],
+    },
+  }
+  const free = { pop: [{ id: 'main', free: 10 }] }
+  for (const [source, itemId] of [['PURCHASE', 'fab'], ['BUYER_SUPPLIED', 'lbl'], ['STORE', 'pop']]) {
+    const rows = flow.issueAllRows(request, { ...bulkOpen, materials: two(source, itemId) }, [{ id: 'ss' }], free)
+    assert.deepEqual(rows.map((r) => r.qty), ['6', '4'], source)
+    assert.equal(rows[1].room, 4, source)
+  }
+  // Moving a row to another store fills it from what that store has after the rows above.
+  const rows = flow.issueAllRows(request, { ...bulkOpen, materials: two('STORE', 'pop') }, [], {
+    pop: [{ id: 'main', free: 10 }, { id: 'main2', free: 3 }],
+  })
+  const moved = flow.issueRowAt(request, rows, 1, 'main2', { pop: [{ id: 'main', free: 10 }, { id: 'main2', free: 3 }] })
+  assert.deepEqual([moved.storeId, moved.qty, moved.room, moved.max, moved.hint], ['main2', '3', 3, 3, 'Only 3 m here'])
+  const back = flow.issueRowAt(request, rows, 1, 'main', { pop: [{ id: 'main', free: 10 }] })
+  assert.deepEqual([back.qty, back.room], ['4', 4])
+})
+check('Issue all: pieces from our store are filled in whole', () => {
+  const buttons = bulkLine({
+    source: 'STORE',
+    itemId: 'btn',
+    plannedQty: '18.9',
+    item: { name: 'Button', decimalPlaces: null, uom: { symbol: 'pcs', decimalPlaces: 0 } },
+  })
+  const [row] = flow.issueAllRows({ pool: null }, { ...bulkOpen, materials: [buttons] }, [], { btn: [{ id: 'main', free: 40 }] })
+  assert.deepEqual([row.qty, row.max, row.hint], ['18', 18, 'Whole pcs only'])
+})
+check('Issue all: a line is named with its colour', () => {
+  const navy = bulkLine({ colour: 'Navy' })
+  const row = { line: navy, storeId: '', pickStore: true, qty: '2', max: 6, room: 6, remaining: 5 }
+  assert.equal(flow.issueBatch([row]).problem, 'Body (Navy): pick the store.')
+})
+check('Issue all: what is saved, and what stops the save', () => {
+  const body = bulkLine()
+  const part = bulkLine({ id: 'p', component: 'Pocket', warehouseId: 'ss2', issuedQty: '1' })
+  const row = (line, over) => ({ line, storeId: 'ss', pickStore: true, qty: '2', max: 6, remaining: 5, ...over })
+  assert.deepEqual(flow.issueBatch([row(body), row(part, { storeId: 'ss2', pickStore: false, qty: '1' }), row(body, { qty: '' })]), {
+    lines: [
+      { materialId: 'b', kind: 'ISSUE', qty: 2, warehouseId: 'ss' },
+      { materialId: 'p', kind: 'ISSUE', qty: 1 },
+    ],
+    problem: '',
+  })
+  assert.equal(flow.issueBatch([row(body, { storeId: '' })]).problem, 'Body: pick the store.')
+  assert.equal(flow.issueBatch([row(body, { qty: '7' })]).problem, 'Body: no more than 6 m in that store.')
+  assert.equal(flow.issueBatch([row(body, { qty: '' })]).problem, 'Fill in what to issue.')
+})
+check('Record use: every line holding material, all of it used unless typed otherwise', () => {
+  const held = bulkLine({ issuedQty: '5', usedQty: '1' })
+  const empty = bulkLine({ id: 'n', component: 'Lining' })
+  // Not before making starts: what is held then is still to be made with, or returned.
+  assert.deepEqual(flow.usageRows({ ...bulkOpen, materials: [held, empty] }), [])
+  const making = { ...bulkOpen, stages: [{ completedAt: '2026-12-12' }] }
+  const rows = flow.usageRows({ ...making, materials: [held, empty] })
+  assert.deepEqual(rows.map((r) => [r.line.id, r.held, r.used, r.waste]), [['b', 4, '4', '']])
+  assert.deepEqual(flow.usageBatch([{ line: held, held: 4, used: '3.5', waste: '0.5' }]), {
+    lines: [
+      { materialId: 'b', kind: 'USE', qty: 3.5 },
+      { materialId: 'b', kind: 'WASTE', qty: 0.5 },
+    ],
+    problem: '',
+  })
+  assert.equal(flow.usageBatch([{ line: held, held: 4, used: '4', waste: '1' }]).problem, 'Body: no more than the 4 m it holds.')
+  assert.equal(flow.usageBatch([{ line: held, held: 4, used: '', waste: '' }]).problem, 'Fill in what was used.')
+})
+// Step done (12 Dec 2026): what one click does at a step of our own floor.
+check('Step done: what one click takes in, works and hands on at each step', () => {
+  // Cutting → Stitching (our floor) → Embroidery (outside) → Checking.
+  const set = releasedSet()
+  set.materials[0].issuedQty = '5.2'
+  const W = (sizeId, extra) => ({ colour: 'White', sizeId, ...extra })
+  const N = (extra) => ({ colour: 'Navy', sizeId: 'm', ...extra })
+  const now = (i) => flow.stepDoneNow(set, flow.makingOf(set), i)
+  assert.deepEqual(now(0), { takeIn: 0, work: 4, handOn: 4, to: 'Stitching' })
+  // Nothing has reached stitching; an outside step is sent out and received, not "done".
+  assert.equal(now(1), null)
+  assert.equal(now(2), null)
+  // Part cut: the rest is worked, and everything done goes on.
+  set.works = [{ id: 'w1', stageId: 'st-0', cells: [W('m', { done: 2, rejected: 0 }), W('l', { done: 0, rejected: 1 })] }]
+  assert.deepEqual(now(0), { takeIn: 0, work: 1, handOn: 3, to: 'Stitching' })
+  // Handed on to another department: stitching counts them in and works them; the next step is outside.
+  set.works.push({ id: 'w2', stageId: 'st-0', cells: [N({ done: 1, rejected: 0 })] })
+  const both = [W('m', { qty: 2 }), N({ qty: 1 })]
+  set.transfers = [{ id: 't1', fromStageId: 'st-0', toStageId: 'st-1', cells: both, receivedCells: null }]
+  assert.equal(now(0), null)
+  assert.deepEqual(now(1), { takeIn: 3, work: 3, handOn: 0, to: '' })
+  // Back from the unit: checking takes in what came back and finishes it.
+  set.transfers[0].receivedCells = both
+  set.works.push({ id: 'w3', stageId: 'st-1', cells: [W('m', { done: 2, rejected: 0 }), N({ done: 1, rejected: 0 })] })
+  set.jobWorks = [
+    { id: 'j1', number: 'JW-1', stageId: 'st-2', vendor: { name: 'Example Embroidery' }, cells: both, cancelledAt: null, returns: [
+      { id: 'r1', cells: [W('m', { accepted: 1, rejected: 1 }), N({ accepted: 1, rejected: 0 })] },
+    ] },
+  ]
+  assert.deepEqual(now(3), { takeIn: 2, work: 2, handOn: 0, to: '' })
+  // A step recorded whole takes nothing more.
+  assert.equal(flow.stepDoneNow({ ...set, stages: set.stages.map((s, i) => (i === 3 ? { ...s, wholeStep: true } : s)) }, flow.makingOf(set), 3), null)
+})
+check('Receive back says what this receipt settles, as Job Work Out does', () => {
+  assert.deepEqual(flow.receiveCheck([{ out: 2, accepted: 2, rejected: 0 }, { out: 2, accepted: 1, rejected: 0 }]), {
+    ok: true,
+    text: 'Settled 3 = 3 received + 0 rejected ✓ · 1 still out after this',
+  })
+  assert.deepEqual(flow.receiveCheck([{ out: 2, accepted: 1, rejected: 1 }]), {
+    ok: true,
+    text: 'Settled 2 = 1 received + 1 rejected ✓ · nothing still out after this',
+  })
+  assert.equal(flow.receiveCheck([{ out: 1, accepted: 2, rejected: 0 }]).ok, false)
+  assert.equal(flow.receiveCheck([{ out: 1, accepted: 0, rejected: 0 }]).ok, false)
+})
+check('a finished step folds to one line; one with pieces still to go on stays open', () => {
+  assert.deepEqual(
+    ['Done', 'Recorded whole', 'Done, to hand on', 'In progress', 'Not started'].map(flow.stepFolds),
+    [true, true, false, false, false]
+  )
+})
+check('Step done: its caption says what the click records', () => {
+  assert.equal(
+    flow.stepDoneText({ takeIn: 0, work: 4, handOn: 4, to: 'Stitching' }, 'Example Tailor'),
+    '4 pieces done by Example Tailor, then on to Stitching.'
+  )
+  assert.equal(flow.stepDoneText({ takeIn: 3, work: 3, handOn: 0, to: '' }, ''), '3 pieces done.')
+  assert.equal(flow.stepDoneText({ takeIn: 0, work: 0, handOn: 2, to: 'Press' }, ''), '2 pieces on to Press.')
+  assert.equal(flow.stepDoneText({ takeIn: 0, work: 1, handOn: 1, to: 'Press' }, ''), '1 piece done, then on to Press.')
+  // What the page says once it is saved, from the server's own count.
+  assert.equal(flow.stepDoneMessage({ stage: 'Cutting', countedIn: 0, worked: 4, handedOnTo: 'Stitching', handedOn: 4 }), 'Cutting: 4 pieces done and handed on to Stitching.')
+  assert.equal(flow.stepDoneMessage({ stage: 'Press', countedIn: 4, worked: 4, handedOnTo: null, handedOn: 0 }), 'Press: 4 pieces done.')
+  assert.equal(flow.stepDoneMessage({ stage: 'Cutting', countedIn: 0, worked: 0, handedOnTo: 'Stitching', handedOn: 2 }), 'Cutting: 2 pieces handed on to Stitching.')
+})
+check('the link to a challan in Job Work Out is offered to whoever may open Job Work Out', () => {
+  const making = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '../apps/web/src/components/sampling/SampleMaking.tsx'),
+    'utf8'
+  )
+  assert.match(making, /can\('inventory\.job-work', 'view'\) && \(\s*<Link[^>]*\/inventory\/job-work\?view=challans/)
+})
+check('Send out has its date, who sends it and the note at the top, as every process window does', () => {
+  const making = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '../apps/web/src/components/sampling/SampleMaking.tsx'),
+    'utf8'
+  )
+  const send = making.slice(making.indexOf('function JobSendWindow'), making.indexOf('function JobReturnWindow'))
+  const top = send.slice(send.indexOf('title="Job worker"'), send.indexOf('title="Pieces"'))
+  assert.match(top, /<DateField label="Date sent"/)
+  assert.match(top, /label="Sent by"/)
+  assert.match(top, /label="Note"/)
+  assert.match(send, /sentOn: on \|\| undefined/)
 })
 // The sampling lists, kept between samples (11 Dec 2026): read once while fresh, shown at once after.
 ;(async () => {

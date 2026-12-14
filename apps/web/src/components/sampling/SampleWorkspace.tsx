@@ -65,13 +65,16 @@ import {
   stateBadge,
   stepFacts,
   storeNote,
+  usageRows,
   withRequestStyle,
   type MaterialKind,
+  type StepDoneResult,
   type SampleSection,
 } from './samplingFlow'
 import { limitDecimals, materialCost, MATERIAL_COST_LABEL, plural, rateFigure } from './specRules'
 import { SampleRequestEditor } from './SampleRequestEditor'
 import { SampleFiles } from './SampleFiles'
+import { IssueAllWindow, UseAllWindow, type BatchLine } from './SampleMaterialBatch'
 import { SampleStyleCard } from './SampleStyleCard'
 import { SampleMaking } from './SampleMaking'
 import { SampleCosting } from './SampleCost'
@@ -141,8 +144,17 @@ export function SampleWorkspace({
     [message, setMessage] = useState(''),
     // What the server allowed but wants said, such as a route with no check.
     [warnings, setWarnings] = useState<string[]>([])
+  // A "saved" line fades after a few seconds (owner, 12 Dec 2026: less text): the
+  // Next bar and the badges already show what changed. Errors and warnings stay.
+  useEffect(() => {
+    if (!message) return
+    const t = setTimeout(() => setMessage(''), 5000)
+    return () => clearTimeout(t)
+  }, [message])
   // The material line whose issue, use or return window is open.
   const [recording, setRecording] = useState('')
+  // Every line at once: the issue window, or the what-was-used window.
+  const [batch, setBatch] = useState<'' | 'ISSUE' | 'USE'>('')
   // The QC, dispatch, decision or challan-cancel window that is open.
   const [review, setReview] = useState<
     | { kind: 'QC' | 'DISPATCH' | 'DECIDE' | 'DROP' }
@@ -265,6 +277,46 @@ export function SampleWorkspace({
       `${MATERIAL_KIND_LABEL[d.kind]}: ${d.qty} ${m.item?.uom?.symbol ?? ''} of ${m.item?.name ?? 'the material'} recorded. The next action is shown below.`
     )
   }
+  /** Several lines in one save, all or none: the window shows a refusal, naming the line. */
+  const recordMaterials = async (lines: BatchLine[], note: string) => {
+    setError('')
+    setMessage('')
+    setWarnings([])
+    try {
+      const res = await api.post<{ data: SampleRequest }>(`/sampling/${request.id}/materials`, {
+        version: versionRef.current,
+        roundId: round.id,
+        lines,
+        ...(note ? { note } : {}),
+      })
+      versionRef.current = res.data.version
+      setRequest(res.data)
+    } catch (e) {
+      const stale = e instanceof ApiError && e.code === 'STALE_SAMPLE'
+      throw new Error(stale ? STALE_TEXT : apiErrorMessage(e))
+    }
+    const parts = new Set(lines.map((l) => l.materialId)).size
+    setMessage(`${batch === 'ISSUE' ? 'Issued' : 'Recorded'}: ${plural(parts, 'line')}.`)
+    setBatch('')
+  }
+  /** Step done at a step of our own floor: the step card shows a refusal under its button. */
+  const stepDone = async (stageId: string) => {
+    setError('')
+    setMessage('')
+    setWarnings([])
+    try {
+      const res = await api.post<{ data: SampleRequest; done: StepDoneResult }>(
+        `/sampling/${request.id}/step-done`,
+        { version: versionRef.current, roundId: round.id, stageId }
+      )
+      versionRef.current = res.data.version
+      setRequest(res.data)
+      return res.done
+    } catch (e) {
+      const stale = e instanceof ApiError && e.code === 'STALE_SAMPLE'
+      throw new Error(stale ? STALE_TEXT : apiErrorMessage(e))
+    }
+  }
   const held = materialHeld
   /** The request as the server has it now: after an order is raised in Purchase, say. */
   const reload = async () => {
@@ -331,6 +383,10 @@ export function SampleWorkspace({
   const storeNamed = (id: string) => lookups.warehouses.find((w) => w.id === id)?.name ?? 'The sample store'
   const waivingLine = waiving ? round.materials.find((m) => m.id === waiving) : undefined
   const recordingLine = recording ? round.materials.find((m) => m.id === recording) : undefined
+  const canIssueAll =
+      canRecord && round.materials.some((m) => materialActions(round, m).kinds.includes('ISSUE')),
+    // Once making has started (usageRows): before then what is held is still to be made with.
+    canUseAll = canRecord && usageRows(round).length > 0
   const showValue = round.materials.some((m) => m.issuedValue !== undefined)
   const sizeRunName = (id: string) => lookups.sizeGroups.find((g) => g.id === id)?.name ?? id
   const sizeName = (id: string) => lookups.sizes.find((z) => z.id === id)?.code ?? 'Size no longer in use'
@@ -755,12 +811,6 @@ export function SampleWorkspace({
             </div>
             {tab === 'Sourcing' && (
               <div className="space-y-3">
-                <p className="text-muted-foreground text-sm">
-                  Material we buy for this sample is ordered on purchase orders that name this
-                  request, delivered to the sample store, and received there against the order. What
-                  is on order and received is read off those orders. Material the buyer sends comes
-                  in on a customer goods receipt instead.
-                </p>
                 {round.state === 'DRAFT' ? (
                   <div className="glass-card flex items-start gap-3 p-5 text-sm">
                     <PackageOpen size={18} className="text-muted-foreground shrink-0" />
@@ -939,36 +989,49 @@ export function SampleWorkspace({
                         ? 'Clear the ticks'
                         : 'Tick every line to order'}
                     </button>
-                    <p className="text-muted-foreground text-xs">
-                      Tick the lines one supplier sends, then raise their order. The rest stay here
-                      until they are ordered.
-                    </p>
                   </div>
                 )}
                 {!canBuy && toOrder.length > 0 && latest && !request.cancelledAt && (
                   <p className="text-muted-foreground text-sm">
-                    {plural(toOrder.length, 'line')} still to order. Raising a purchase order needs
-                    purchase rights; the purchase team can pick these under Select from sample needs
-                    on the order form.
+                    {plural(toOrder.length, 'line')} still to order. The purchase team raises the order.
                   </p>
                 )}
               </div>
             )}
             {tab === 'Materials' && (
               <div className="space-y-3">
-                <p className="text-muted-foreground text-sm">
-                  A sample’s material is issued from the sample store, up to what this request
-                  bought and received there (what an earlier round left counts too). Each line
-                  is issued from one store, picked at its first issue. Record use or waste
-                  against that issue; it does not deduct stock again. Return unused material to
-                  the store it came from. A line not needed after all can be waived before making
-                  starts.
-                </p>
                 {costFinal && edit && round.materials.length > 0 && (
                   <p className="text-muted-foreground text-sm">
-                    The costs are finalised: material is not issued or recorded until they are reopened in
-                    Costing.
+                    Costs are final. Reopen them in Costing to issue or record material.
                   </p>
+                )}
+                {(canIssueAll || canUseAll) && (
+                  <div className="flex flex-wrap gap-2">
+                    {canIssueAll && (
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => {
+                          setError('')
+                          setBatch('ISSUE')
+                        }}
+                      >
+                        Issue all materials
+                      </button>
+                    )}
+                    {canUseAll && (
+                      <button
+                        type="button"
+                        className={canIssueAll ? 'btn-secondary' : 'btn-primary'}
+                        onClick={() => {
+                          setError('')
+                          setBatch('USE')
+                        }}
+                      >
+                        Record what was used
+                      </button>
+                    )}
+                  </div>
                 )}
                 {round.materials.length === 0 ? (
                   <div className="glass-card flex items-start gap-3 p-5 text-sm">
@@ -1149,10 +1212,10 @@ export function SampleWorkspace({
                       <>
                         <p className="text-muted-foreground text-sm">
                           {closeBlocked
-                            ? 'Bought and received for this request, not yet issued. It is kept for this round and the next; once the buyer has decided, what is left can be closed out.'
+                            ? 'Kept for the next round until the buyer decides.'
                             : costFinal
-                              ? 'The costs are finalised, so what is left can only be moved to a general store, by someone with inventory rights. To count it as used in the sample, reopen the costs first.'
-                              : 'Close out what nobody needs any more: used in the sample, or moved to a general store at what it is carried at.'}
+                              ? 'Costs are final: what is left can only go to a general store.'
+                              : 'Close out what is not needed: used in the sample, or moved to a general store.'}
                         </p>
                         <div className="overflow-x-auto">
                         <table className="data-table w-full">
@@ -1255,6 +1318,7 @@ export function SampleWorkspace({
                   setWarnings([])
                   return post(action, data)
                 }}
+                stepDone={stepDone}
                 say={setMessage}
               />
             )}
@@ -1292,11 +1356,6 @@ export function SampleWorkspace({
             )}
             {tab === 'Buyer review' && (
               <div className="space-y-4">
-                <p className="text-muted-foreground text-sm">
-                  The buyer decides colour by colour. What passed QC goes on a Sample Delivery
-                  Challan; a colour to change, or that failed QC, is made again in the next round.
-                  Handover prepares a planning reference; it does not create or release a bulk order.
-                </p>
                 <RequestColours request={request} />
                 {round.qc && (
                   <div className="glass-card space-y-3 p-4">
@@ -1357,7 +1416,7 @@ export function SampleWorkspace({
                   (['APPROVED', 'CHANGES_REQUIRED', 'REJECTED'].includes(round.state) || qcFailed) &&
                   !round.handover && (
                     <p className="text-muted-foreground text-sm">
-                      The costs are finalised: reopen them in Costing to start another round.
+                      Costs are final. Reopen them in Costing to start another round.
                     </p>
                   )}
                 {edit &&
@@ -1573,6 +1632,18 @@ export function SampleWorkspace({
           onClose={() => setRecording('')}
           save={(d) => recordMaterial(recordingLine, d)}
         />
+      )}
+      {batch === 'ISSUE' && (
+        <IssueAllWindow
+          request={request}
+          round={round}
+          lookups={lookups}
+          onClose={() => setBatch('')}
+          save={recordMaterials}
+        />
+      )}
+      {batch === 'USE' && (
+        <UseAllWindow round={round} onClose={() => setBatch('')} save={recordMaterials} />
       )}
       {/* The purchase order form itself, opened on the ticked lines: the order is
         Purchase's document, with Purchase's own rules, and the link back to this
@@ -2025,7 +2096,6 @@ function MaterialWindow({
           Cancel
         </button>
       }
-      footerNote="Issue takes it out of store stock; use and waste are recorded against what was issued."
     >
       <form
         id="sample-material-form"
@@ -2087,11 +2157,6 @@ function MaterialWindow({
               <Field
                 label="Store"
                 required
-                hint={
-                  line.source === 'BUYER_SUPPLIED'
-                    ? 'Where the buyer’s material was received. Every later issue and return of this line goes through it.'
-                    : 'Every later issue and return of this line goes through the same store.'
-                }
               >
                 <SmartSelect
                   className="form-input"
@@ -2191,13 +2256,12 @@ function ReasonAction({ label, save }: { label: string; save: (s: string) => voi
       <h3 className="font-semibold">{label}</h3>
       <p className="text-muted-foreground text-sm">
         {label === 'Cancel request'
-          ? 'Account for material first. Include what will happen to any samples already made; the request and its history will be retained.'
-          : 'Start a new draft using this round’s specification. Update the design or milestone there; this round and its feedback remain in the history.'}
+          ? 'The request and its history are kept.'
+          : 'The new round starts from this round’s specification.'}
       </p>
       <Field
         label="Reason and sample disposition"
         required
-        hint="Describe what needs to change or what happens to the existing samples."
       >
         <textarea
           className="form-input"
@@ -2260,11 +2324,6 @@ function WaiveWindow({
           Cancel
         </button>
       }
-      footerNote={
-        undo
-          ? 'The line goes back on the list to issue before making starts.'
-          : 'Making can start without it. Anything already bought for it stays in the sample store for this request.'
-      }
     >
       <form
         id="sample-waive-form"
@@ -2283,7 +2342,7 @@ function WaiveWindow({
               {line.waivedBy ? ` (${line.waivedBy})` : ''}.
             </p>
           ) : (
-            <Field label="Why it is not needed" required hint="The buyer dropped it, another material does instead…">
+            <Field label="Why it is not needed" required>
               <textarea
                 className="form-input"
                 value={reason}

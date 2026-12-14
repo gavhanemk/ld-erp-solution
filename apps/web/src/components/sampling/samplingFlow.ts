@@ -1,6 +1,5 @@
 import {
-  SAMPLE_ATTACHMENT_KINDS,
-  SAMPLE_ATTACHMENT_KIND_LABEL,
+  SAMPLE_MAX_FILES,
   SAMPLE_MATERIAL_TYPES,
   cellCount,
   SAMPLE_CHARGE_LABEL,
@@ -17,6 +16,8 @@ import {
   handoverReady,
   makingLedger,
   makingStarted,
+  qtyPlaces,
+  roundDownToPlaces,
   piecesFor,
   type MakingStep,
   sampleOrdered,
@@ -27,7 +28,6 @@ import {
   sizesInUse,
   totalPieces,
   type SampleAttachment,
-  type SampleAttachmentKind,
   type SampleItemOption,
   type SampleMaterialType,
   type SampleRequestStyle,
@@ -42,7 +42,7 @@ import type {
   SampleRequest,
   SampleRound,
 } from './types'
-import { gapsByTab, joinAnd, plural, pointsOf, releaseGaps, SPEC_TABS } from './specRules'
+import { gapsByTab, joinAnd, plural, pointsOf, releaseGaps, SPEC_PARTS } from './specRules'
 
 export const SAMPLE_SECTIONS = [
   {
@@ -274,7 +274,7 @@ const shortLines = (round: Pick<SampleRound, 'materials'>) => round.materials.fi
 export function makingBlocker(round: Pick<SampleRound, 'state' | 'stages' | 'materials'>) {
   if (round.state === 'DRAFT') return 'Release the specification before making starts.'
   if (!round.stages[0]?.completedAt && shortLines(round).length)
-    return 'Issue all planned materials, or waive what is not needed, before the first step is made. Material given back cannot be counted.'
+    return 'Issue the materials, or mark what is not needed, before making starts.'
   return ''
 }
 
@@ -351,6 +351,46 @@ export function stepTodos(
     )
   return out
 }
+/** What one Step done click does at a step: pieces taken in, worked, and handed on (to `to`). */
+export type StepDoneNow = { takeIn: number; work: number; handOn: number; to: string }
+/**
+ * What Step done would do at a step of our own floor, as the server does it
+ * (actOnStepDone): take in what came back from an outside unit just before it
+ * and what was handed on to it, work every piece there, and hand them on to
+ * the next step when that is on our floor too. Null when there is nothing to
+ * do, or the step is outside or recorded whole.
+ */
+export function stepDoneNow(round: MakingRoundView, steps: MakingStep[], i: number): StepDoneNow | null {
+  const step = steps[i]
+  if (!step || step.outside || step.wholeStep || round.stages[i]?.wholeStep) return null
+  const before = round.stages[i - 1]
+  const next = round.stages[i + 1]
+  const t = step.total
+  const takeIn = (before?.execution === 'OUTSOURCED' ? steps[i - 1].total.ready : 0) + t.coming
+  const work = t.here + takeIn
+  const handOn = next && next.execution !== 'OUTSOURCED' ? t.ready + work : 0
+  if (!takeIn && !work && !handOn) return null
+  return { takeIn, work, handOn, to: handOn ? next.name : '' }
+}
+/** What the server did on Step done (POST /sampling/:id/step-done). */
+export type StepDoneResult = {
+  stage: string
+  countedIn: number
+  worked: number
+  handedOnTo: string | null
+  handedOn: number
+}
+/** What the page says once Step done is saved. */
+export function stepDoneMessage(d: StepDoneResult) {
+  const on = d.handedOnTo ? `handed on to ${d.handedOnTo}` : ''
+  if (!d.worked) return `${d.stage}: ${pieces(d.handedOn)} ${on}.`
+  return `${d.stage}: ${pieces(d.worked)} done${on ? ` and ${on}` : ''}.`
+}
+/** The line beside Step done: what the click records, and by whom. */
+export function stepDoneText(now: StepDoneNow, doneBy: string) {
+  if (!now.work) return `${pieces(now.handOn)} on to ${now.to}.`
+  return `${pieces(now.work)} done${doneBy ? ` by ${doneBy}` : ''}${now.handOn ? `, then on to ${now.to}` : ''}.`
+}
 /**
  * A step's state in a word or two, for its badge. Done when every piece that
  * reached it is worked; while some of those still wait to go on, it says so.
@@ -359,6 +399,24 @@ export function stepStatus(step: MakingStep, hasNext = false) {
   if (step.wholeStep) return step.complete ? 'Recorded whole' : 'Not started'
   if (step.complete) return hasNext && step.total.ready > 0 ? 'Done, to hand on' : 'Done'
   return step.started ? 'In progress' : 'Not started'
+}
+/** A finished step folds to one line on the Making page; one with pieces still to go on stays open. */
+export const stepFolds = (status: string) => status === 'Done' || status === 'Recorded whole'
+/**
+ * Receive back's live check, as Job Work Out's: what this receipt settles, and
+ * what is still out after it. Not ok while nothing comes back or a colour and
+ * size takes more than is out.
+ */
+export function receiveCheck(rows: Array<{ out: number; accepted: number; rejected: number }>) {
+  const accepted = rows.reduce((t, r) => t + r.accepted, 0)
+  const rejected = rows.reduce((t, r) => t + r.rejected, 0)
+  const settled = accepted + rejected
+  const left = rows.reduce((t, r) => t + Math.max(0, r.out - r.accepted - r.rejected), 0)
+  const ok = settled > 0 && rows.every((r) => r.accepted + r.rejected <= r.out)
+  return {
+    ok,
+    text: `Settled ${settled} = ${accepted} received + ${rejected} rejected ${ok ? '✓' : '✗'} · ${left ? left : 'nothing'} still out after this`,
+  }
 }
 /** The next thing to do on the route: the first step with something waiting on it. */
 export function makingNext(round: MakingRoundView, steps = makingOf(round)) {
@@ -442,22 +500,22 @@ export function sampleFlow(
     section = 'Brief'
     title = 'Confirm the style for this request'
     description =
-      'Earlier rounds were made in a style this request does not name yet. Use that style for the request in Request & tech pack, then prepare this round’s specification.'
+      'Use the style the earlier rounds were made in, then prepare this round’s specification.'
   } else if (round.state === 'DRAFT' && !request.styleId) {
     section = 'Brief'
     title = 'Add the tech pack and set the style'
     description =
-      'Attach the buyer’s tech pack, then create a development style for this request or use an existing one. The specification is prepared on that style.'
+      'Add the buyer’s files, then create a style or pick an existing one.'
   } else if (round.state === 'DRAFT' && sizes) {
     // The tabs of the editor that still have something to finish, as its review lists them.
     const byTab = gapsByTab(draftGaps(request, round, sizes))
-    const open = SPEC_TABS.filter((t) => byTab[t.key].length)
+    const open = SPEC_PARTS.filter((t) => byTab[t.key].length)
     if (!open.length) {
       title = `Release round ${round.revision} for sampling`
       description =
-        'The saved specification has everything a release needs. Review it, then release it: that freezes it and starts material issue and making. Releasing needs sampling approval.'
+        'Everything is filled in. Review it and release it.'
     } else
-      description = `The saved draft still has items to finish under ${joinAnd(open.map((t) => `${t.title} (${byTab[t.key].length})`))}. Save as you go, and release once nothing is left.`
+      description = `Still to finish: ${joinAnd(open.map((t) => `${t.title} (${byTab[t.key].length})`))}.`
   } else if (round.state === 'RELEASED') {
     // Where the round's records have it, as QC reads it (a step recorded whole
     // that rejected everything leaves the steps after it nothing to record).
@@ -484,20 +542,18 @@ export function sampleFlow(
         ? [
             blocker,
             short.every((m) => +m.issuedQty < +m.plannedQty)
-              ? `${short.length} of ${plural(round.materials.length, 'material line')} ${short.length === 1 ? 'is' : 'are'} not fully issued yet.`
-              : `${short.length} of ${plural(round.materials.length, 'material line')} ${short.length === 1 ? 'is' : 'are'} short of the plan: issue again what was given back.`,
-            // Each line's store is named at its first issue (STORE_REQUIRED).
-            short.some((m) => !m.warehouseId) ? 'Pick the store at each line’s first issue.' : '',
+              ? `${short.length} of ${plural(round.materials.length, 'line')} still to issue.`
+              : `${short.length} of ${plural(round.materials.length, 'line')} short of the plan: issue again what was given back.`,
           ]
             .filter(Boolean)
             .join(' ')
         : (next?.description ??
-          'Record the work at each step colour by colour and size by size, and hand what is done on to the next step.')
+          'Record the work at each step and hand it on to the next.')
     } else if (made.length && made.at(-1)!.total.done === 0 && !round.qc) {
       section = 'Quality'
       title = 'Nothing finished to inspect'
       description =
-        'Every piece was rejected in making. Record the inspection as failed, then start a new round to make it again, or cancel the request.'
+        'Every piece was rejected. Record QC as failed, then start a new round or cancel the request.'
     } else {
       section = 'Quality'
       // A failed inspection from before failing had a state of its own.
@@ -513,7 +569,7 @@ export function sampleFlow(
     section = 'Quality'
     title = 'Resolve the QC findings'
     description =
-      'No colour passed QC. Put the pieces right and record a corrected inspection, or start a new round to make them again. The failed inspection stays in the history.'
+      'No colour passed QC. Fix the pieces and record QC again, or start a new round.'
   } else if (
     round.state === 'REJECTED' &&
     handoverReady(request.rounds).ready &&
@@ -719,7 +775,7 @@ function handoverWords(request: SampleRequest, round: SampleRound) {
 
 /** What preparing the handover does, as the flow says it. */
 export const HANDOVER_FLOW_TEXT =
-  'For each colour the buyer approved, make a draft BOM from the sample or pick one Masters has approved, and give the style its routing; a style made in sampling becomes a production style. Production accepts once Masters has approved the BOMs.'
+  'Prepare the BOM and routing for each approved colour. Production accepts once Masters approves the BOMs.'
 
 /**
  * What the request's style card may offer, by the rules CREATE_STYLE,
@@ -837,16 +893,6 @@ export function distinctValues(values: Array<string | null | undefined>) {
   return [...seen.values()].sort((a, b) => a.localeCompare(b))
 }
 
-/** How many files of each kind a request has, every kind listed. */
-export function fileCounts(files: Array<Pick<SampleAttachment, 'kind'>>) {
-  const counts = Object.fromEntries(SAMPLE_ATTACHMENT_KINDS.map((k) => [k, 0])) as Record<
-    SampleAttachmentKind,
-    number
-  >
-  for (const f of files) if (f.kind in counts) counts[f.kind]++
-  return counts
-}
-
 /** What a file is filed against: the whole request, or one round. */
 export function fileScope(
   file: Pick<SampleAttachment, 'roundId'>,
@@ -856,32 +902,19 @@ export function fileScope(
   return round ? `Round ${round.revision}` : 'Whole request'
 }
 
-/** Files of one kind against the whole request, and against each round. */
-export const MAX_FILES_EACH = 5
-/** Whether a file counts against the five of this kind filed where `roundId` says ('' the whole request). */
-export const filedHere =
-  (kind: SampleAttachmentKind, roundId: string) => (file: Pick<SampleAttachment, 'kind' | 'roundId'>) =>
-    file.kind === kind && (file.roundId ?? '') === roundId
-
 /**
- * What to say when no more files of this kind fit where they are being filed,
- * or '' while they do. In the server's words, and "remove one" only when one
- * can be removed.
+ * What to say when the request's Files box is full (SAMPLE_MAX_FILES, any
+ * kind, anywhere filed), or '' while it is not. In the server's words, and
+ * "remove one" only when one can be removed.
  */
-export function filesFullText(
-  files: Array<Pick<SampleAttachment, 'kind' | 'roundId' | 'removable'>>,
-  kind: SampleAttachmentKind,
-  roundId: string,
-  rounds: Array<Pick<SampleRound, 'id' | 'revision'>>
-) {
-  const here = files.filter(filedHere(kind, roundId))
-  if (here.length < MAX_FILES_EACH) return ''
-  const where = roundId ? fileScope({ roundId }, rounds) : 'The whole request'
-  const what = `${MAX_FILES_EACH} ${SAMPLE_ATTACHMENT_KIND_LABEL[kind].toLowerCase()} files`
-  const elsewhere = roundId ? 'the whole request or a later round' : 'the round it is for'
-  return here.every((f) => f.removable === false)
-    ? `${where} already has ${what}, kept as the record of what was made. File the new one against ${elsewhere}.`
-    : `${where} already has ${what}. Remove one before adding another, or file the new one against ${elsewhere}.`
+export function filesFullText(files: Array<Pick<SampleAttachment, 'removable'>>) {
+  if (files.length < SAMPLE_MAX_FILES) return ''
+  // A request from before the limit may hold more than it allows.
+  const has = `This request already has ${files.length} files${files.length > SAMPLE_MAX_FILES ? ` (${SAMPLE_MAX_FILES} at most)` : ''}`
+  const remove = files.length - SAMPLE_MAX_FILES + 1
+  return files.every((f) => f.removable === false)
+    ? `${has}, kept as the record of what was made.`
+    : `${has}. Remove ${remove === 1 ? 'one' : remove} before adding another.`
 }
 
 /**
@@ -1267,6 +1300,199 @@ export function issueCap(
   )
 }
 
+// ── Materials in one go (12 Dec 2026) ─────────────────────────────────────────
+
+/** What a main store has free of each item, per store, for lines from our store. */
+export type MainFree = Record<string, Array<{ id: string; free: number }>>
+/** A row of the Issue all window: one line, the store it is issued from and how much. */
+export type IssueRow = {
+  line: SampleMaterial
+  storeId: string
+  /** The line has nothing out yet, so its store is picked here. */
+  pickStore: boolean
+  qty: string
+  /** What that store has for the line. */
+  max: number
+  /** What it had left for this row after the rows above, when filled in. */
+  room: number
+  remaining: number
+  /** Why the row was filled in short of what it still needs; '' when it was not. */
+  hint: string
+}
+/** A row of the Record use window: one line holding material. */
+export type UseRow = { line: SampleMaterial; held: number; used: string; waste: string }
+/** Batch lines for POST /sampling/:id/materials, or why they cannot be saved yet. */
+type MaterialBatch = {
+  lines: Array<{ materialId: string; kind: MaterialKind; qty: number; warehouseId?: string }>
+  problem: string
+}
+/** A line as a refusal names it: its part, else its material, with its colour (actOnMaterials). */
+const partOf = (m: SampleMaterial) =>
+  `${m.component || m.item?.name || 'A line'}${m.colour?.trim() ? ` (${m.colour.trim()})` : ''}`
+const unitOf = (m: SampleMaterial) => m.item?.uom?.symbol ?? ''
+/**
+ * What a store holds that a line draws on, before the line's own limit: what
+ * the request bought there, the buyer's stock there, or a main store's free stock.
+ */
+function storeHolds(request: Pick<SampleRequest, 'pool'>, m: SampleMaterial, storeId: string, free: MainFree) {
+  if (!m.itemId || !storeId) return 0
+  const at = (s: { itemId: string; warehouseId: string }) => s.itemId === m.itemId && s.warehouseId === storeId
+  if (m.source === 'STORE') return free[m.itemId]?.find((s) => s.id === storeId)?.free ?? 0
+  if (m.source === 'BUYER_SUPPLIED') return request.pool?.buyerStores?.find(at)?.available ?? 0
+  return request.pool?.stores.find(at)?.available ?? 0
+}
+/** Our own stock leaves a main store in the item's unit: whole where it is counted whole. */
+const inUnit = (m: SampleMaterial, qty: number) =>
+  m.source === 'STORE' ? roundDownToPlaces(round3(qty), qtyPlaces(m.item)) : round3(qty)
+const sharedKey = (m: SampleMaterial, storeId: string) => `${m.source}|${m.itemId}|${storeId}`
+/** What a store has for a line: issueCap, and for a line from our store what is free there too. */
+export function issueRoom(
+  request: Pick<SampleRequest, 'pool'>,
+  m: SampleMaterial,
+  storeId: string,
+  free: MainFree
+) {
+  const cap = issueCap(request, m, storeId)
+  if (m.source !== 'STORE') return cap
+  return inUnit(m, Math.min(cap, storeHolds(request, m, storeId, free)))
+}
+/** One row at a store, filled from what the store has after `taken` by other rows. */
+function rowAt(
+  request: Pick<SampleRequest, 'pool'>,
+  m: SampleMaterial,
+  at: { storeId: string; pickStore: boolean; remaining: number },
+  free: MainFree,
+  taken: number
+): IssueRow {
+  const holds = storeHolds(request, m, at.storeId, free)
+  const max = at.storeId ? issueRoom(request, m, at.storeId, free) : 0
+  const room = inUnit(m, Math.max(0, Math.min(max, holds - taken)))
+  const qty = inUnit(m, Math.min(at.remaining, room))
+  const unit = unitOf(m)
+  const hint =
+    !at.storeId || qty >= at.remaining
+      ? ''
+      : room < max
+        ? `Only ${room} ${unit} left here after the lines above`
+        : holds >= at.remaining
+          ? `Whole ${unit} only`
+          : `Only ${room} ${unit} here`
+  return { line: m, ...at, qty: qty > 0 ? String(qty) : '', max, room, hint }
+}
+/** A row moved to another store: filled from what that store has after the other rows. */
+export function issueRowAt(
+  request: Pick<SampleRequest, 'pool'>,
+  rows: IssueRow[],
+  i: number,
+  storeId: string,
+  free: MainFree
+): IssueRow {
+  const r = rows[i]
+  const key = sharedKey(r.line, storeId)
+  const taken = rows.reduce(
+    (t, x, at) => (at !== i && sharedKey(x.line, x.storeId) === key ? t + (Number(x.qty) || 0) : t),
+    0
+  )
+  return rowAt(request, r.line, { storeId, pickStore: r.pickStore, remaining: r.remaining }, free, taken)
+}
+/**
+ * Every line that can be issued now, each with its store and as much of what
+ * it still needs as that store has. A store is picked as the single issue
+ * window picks it; lines of one material from one store share what it has.
+ */
+export function issueAllRows(
+  request: Pick<SampleRequest, 'pool'>,
+  round: Pick<SampleRound, 'state' | 'stages' | 'handover' | 'materials'> &
+    Partial<Pick<SampleRound, 'works' | 'jobWorks'>>,
+  sampleStores: Array<{ id: string }>,
+  free: MainFree
+): IssueRow[] {
+  const taken: Record<string, number> = {}
+  const rows: IssueRow[] = []
+  for (const m of round.materials) {
+    const allowed = materialActions(round, m)
+    if (!allowed.kinds.includes('ISSUE')) continue
+    let storeId = m.warehouseId ?? ''
+    if (allowed.needsStore) {
+      if (m.source === 'STORE') {
+        const mains = [...(free[m.itemId ?? ''] ?? [])].sort((a, b) => b.free - a.free)
+        storeId = m.warehouseId ?? mains[0]?.id ?? ''
+      } else
+        storeId =
+          (m.warehouseId && sampleStores.some((w) => w.id === m.warehouseId) && issueCap(request, m, m.warehouseId) > 0
+            ? m.warehouseId
+            : undefined) ??
+          sampleStores.find((w) => issueCap(request, m, w.id) > 0)?.id ??
+          sampleStores.find((w) => round.materials.some((x) => x.warehouseId === w.id))?.id ??
+          (sampleStores.length === 1 ? sampleStores[0].id : '')
+    }
+    const key = sharedKey(m, storeId)
+    const row = rowAt(
+      request,
+      m,
+      { storeId, pickStore: allowed.needsStore, remaining: allowed.remaining },
+      free,
+      taken[key] ?? 0
+    )
+    taken[key] = round3((taken[key] ?? 0) + (Number(row.qty) || 0))
+    rows.push(row)
+  }
+  return rows
+}
+/** The Issue all rows as batch lines: blank rows are left out. */
+export function issueBatch(rows: IssueRow[]): MaterialBatch {
+  const lines: MaterialBatch['lines'] = []
+  for (const r of rows) {
+    const qty = Number(r.qty)
+    if (!(qty > 0)) continue
+    if (r.pickStore && !r.storeId) return { lines: [], problem: `${partOf(r.line)}: pick the store.` }
+    if (qty > r.max + 1e-9)
+      return {
+        lines: [],
+        problem: `${partOf(r.line)}: no more than ${r.max} ${unitOf(r.line)} in that store.`,
+      }
+    lines.push({
+      materialId: r.line.id,
+      kind: 'ISSUE',
+      qty,
+      ...(r.pickStore ? { warehouseId: r.storeId } : {}),
+    })
+  }
+  return lines.length ? { lines, problem: '' } : { lines, problem: 'Fill in what to issue.' }
+}
+/**
+ * Every line holding material, all of it used unless typed otherwise. Only once
+ * making has started: before then what is held is still to be made with, or returned.
+ */
+export function usageRows(
+  round: Pick<SampleRound, 'state' | 'stages' | 'handover' | 'materials'> &
+    Partial<Pick<SampleRound, 'works' | 'jobWorks'>>
+): UseRow[] {
+  if (!makingStarted(round)) return []
+  return round.materials
+    .filter((m) => materialActions(round, m).kinds.includes('USE'))
+    .map((m) => {
+      const held = materialHeld(m)
+      return { line: m, held, used: String(held), waste: '' }
+    })
+}
+/** The Record use rows as batch lines: a use and a waste per line, nothing for a blank. */
+export function usageBatch(rows: UseRow[]): MaterialBatch {
+  const lines: MaterialBatch['lines'] = []
+  for (const r of rows) {
+    const used = Number(r.used) || 0
+    const waste = Number(r.waste) || 0
+    if (round3(used + waste) > r.held + 1e-9)
+      return {
+        lines: [],
+        problem: `${partOf(r.line)}: no more than the ${r.held} ${unitOf(r.line)} it holds.`,
+      }
+    if (used > 0) lines.push({ materialId: r.line.id, kind: 'USE', qty: used })
+    if (waste > 0) lines.push({ materialId: r.line.id, kind: 'WASTE', qty: waste })
+  }
+  return lines.length ? { lines, problem: '' } : { lines, problem: 'Fill in what was used.' }
+}
+
 // ── Sourcing (phase 3) ────────────────────────────────────────────────────────
 
 /** Where one line of the sample BOM stands with its buying. */
@@ -1407,7 +1633,7 @@ export function orderSummary(o: SampleOrderLine, unit = '') {
 /** History lines in words rather than action codes. */
 /** What finalising the costs asks for, before handover. */
 export const COSTING_TEXT =
-  'Add any charges still to come (testing, pattern, couriers), check the cost sheet, then finalise it; finalising needs sampling approval. The buyer’s Sample charges statement prints from it.'
+  'Add any charges still to come, check the cost sheet, then finalise it.'
 
 /**
  * Why the costs cannot be finalised yet, by the rules FINALISE_COST applies;
@@ -1527,8 +1753,6 @@ export function eventNote(
 ): string | null {
   const d = e.detail.data ?? {}
   const text = (v: unknown) => (typeof v === 'string' ? v : '')
-  const kind = (v: unknown) =>
-    SAMPLE_ATTACHMENT_KIND_LABEL[v as SampleAttachmentKind] ?? (text(v) || 'File')
   const code = (v: unknown) =>
     v && typeof v === 'object' && 'code' in v ? String((v as { code: unknown }).code) : 'No style'
   const count = (v: unknown) => (typeof v === 'number' ? v : 0)
@@ -1685,10 +1909,11 @@ export function eventNote(
       ]
         .filter(Boolean)
         .join(' · ')
+    // One plain Files box (12 Dec 2026): the file by name, and its round only when filed against one.
     case 'ATTACH':
-      return `${text(d.fileName)} · ${kind(d.kind)} · ${fileScope({ roundId: text(d.roundId) || null }, rounds)}`
+      return text(d.roundId) ? `${text(d.fileName)} · ${fileScope({ roundId: text(d.roundId) }, rounds)}` : text(d.fileName)
     case 'DETACH':
-      return `${text(d.fileName)} · ${kind(d.kind)} · Reason: ${text(d.reason)}`
+      return `${text(d.fileName)} · Reason: ${text(d.reason)}`
     // A style action refits the draft: what that cleared follows the change.
     case 'CREATE_STYLE':
       return [

@@ -338,6 +338,125 @@ async function main() {
     assert.match(fromFloor.body.message, /production/)
   })
 
+  // ── Several lines in one go: issue the round's material, then record what was used ──
+  const snap = await db.item.create({
+    data: {
+      code: 'EX-SNP-' + stamp,
+      name: 'Snap button ' + stamp,
+      type: 'TRIM',
+      categoryId: 'sample-category-trims',
+      uomId: 'sample-uom-pcs',
+      decimalPlaces: 0,
+    },
+  })
+  await rack(snap.id, 20, 2, null)
+  let bulk = (
+    await call('POST', '/sampling', {
+      clientKey: crypto.randomUUID(),
+      title: `Material in one go ${stamp}`,
+      customerId: 'sample-buyer',
+      brandId: 'sample-brand',
+      owner: 'Test manager',
+      brief: 'Everything issued in one save.',
+      buyerRef: 'EXAMPLE-REF',
+      requiredAt: null,
+    })
+  ).body.data
+  const act3 = async (action, data = {}) => {
+    const r = await call('POST', `/sampling/${bulk.id}/actions`, { version: bulk.version, roundId: bulk.rounds[0].id, action, data })
+    assert.equal(r.status, 200, JSON.stringify(r.body))
+    bulk = r.body.data
+  }
+  await act3('LINK_STYLE', { styleId: 'sample-style' })
+  await act3('RELEASE', {
+    ...spec,
+    materials: [line('Facing', 'sample-fabric-2', 1, 'STORE'), { ...line('Placket', snap.id, 3, 'STORE'), colour: 'White' }],
+  })
+  const lineOf = (component) => bulk.rounds[0].materials.find((m) => m.component === component)
+  const facingLine = lineOf('Facing')
+  const snapLine = lineOf('Placket')
+  check('a line says how finely its material is counted, so the screen fills in whole pieces', () => {
+    assert.equal(snapLine.item.decimalPlaces, 0)
+    assert.ok('decimalPlaces' in facingLine.item.uom)
+  })
+  const batch = async (lines, status, version = bulk.version, note) => {
+    const r = await call(
+      'POST',
+      `/sampling/${bulk.id}/materials`,
+      { version, roundId: bulk.rounds[0].id, lines, ...(note ? { note } : {}) },
+      MERCH
+    )
+    assert.equal(r.status, status, JSON.stringify(r.body))
+    if (status === 200) bulk = r.body.data
+    return r
+  }
+  const issueAll = (snaps) => [
+    { materialId: facingLine.id, kind: 'ISSUE', qty: 2, warehouseId: GENERAL_STORE },
+    { materialId: snapLine.id, kind: 'ISSUE', qty: snaps, warehouseId: GENERAL_STORE },
+  ]
+
+  const versionBefore = bulk.version
+  const tooMany = await batch(issueAll(7), 409)
+  const untouched = await db.sampleMaterial.findMany({
+    where: { id: { in: [facingLine.id, snapLine.id] } },
+    select: { issuedQty: true },
+  })
+  check('one line wrong: nothing is issued, and the message names the line', () => {
+    assert.equal(tooMany.body.code, 'STORE_PLAN')
+    assert.match(tooMany.body.message, /^Placket \(White\): /)
+    assert.deepEqual(untouched.map((m) => Number(m.issuedQty)), [0, 0])
+    assert.equal(bulk.version, versionBefore)
+  })
+
+  const stale = await batch(issueAll(6), 409, versionBefore - 1)
+  check('a batch on an old copy of the sample is refused', () => {
+    assert.equal(stale.body.code, 'STALE_SAMPLE')
+  })
+
+  await batch(issueAll(6), 200)
+  const issuedEvents = await db.sampleEvent.findMany({
+    where: { requestId: bulk.id, action: 'MATERIAL' },
+    orderBy: { version: 'asc' },
+  })
+  check('every line issued in one save, each recorded as usual', () => {
+    assert.equal(Number(lineOf('Facing').issuedQty), 2)
+    assert.equal(Number(lineOf('Placket').issuedQty), 6)
+    assert.equal(lineOf('Placket').warehouseId, GENERAL_STORE)
+    assert.equal(bulk.version, versionBefore + 2)
+    assert.deepEqual(issuedEvents.map((e) => [e.detail.data.kind, e.detail.data.reason]), [
+      ['ISSUE', 'Issued for the sample'],
+      ['ISSUE', 'Issued for the sample'],
+    ])
+  })
+
+  await batch(
+    [
+      { materialId: facingLine.id, kind: 'USE', qty: 1.8 },
+      { materialId: facingLine.id, kind: 'WASTE', qty: 0.2 },
+      { materialId: snapLine.id, kind: 'USE', qty: 6 },
+    ],
+    200,
+    bulk.version,
+    'Cut and stitched'
+  )
+  const useEvents = await db.sampleEvent.findMany({
+    where: { requestId: bulk.id, action: 'MATERIAL', version: { gt: versionBefore + 2 } },
+    orderBy: { version: 'asc' },
+  })
+  check('what was used and wasted, for every line in one save', () => {
+    assert.equal(Number(lineOf('Facing').usedQty), 1.8)
+    assert.equal(Number(lineOf('Facing').wasteQty), 0.2)
+    assert.equal(Number(lineOf('Placket').usedQty), 6)
+    assert.deepEqual(useEvents.map((e) => e.detail.data.reason), ['Cut and stitched', 'Cut and stitched', 'Cut and stitched'])
+  })
+
+  const empty = await batch([], 400)
+  const huge = await batch(Array.from({ length: 101 }, () => ({ materialId: facingLine.id, kind: 'USE', qty: 0.001 })), 400)
+  check('an empty batch, or one of over 100 entries, is refused', () => {
+    assert.equal(empty.status, 400)
+    assert.equal(huge.status, 400)
+  })
+
   server.close()
   console.log(`${passed} store material checks passed on local lderp_sampling. Shared database never accessed.`)
 }

@@ -100,10 +100,6 @@ export function MeasurementsTab({
           </button>
         }
       >
-        <p className="text-muted-foreground mb-3 text-xs">
-          One row per point, with a target for each size made. Enter goes down a size’s column;
-          Alt+A adds a point.
-        </p>
         {!columns.length && (
           <p className="border-border text-muted-foreground mb-3 rounded-lg border border-dashed p-3 text-xs">
             No sizes yet. Each size with pieces in Style & colours gets a column of targets here.

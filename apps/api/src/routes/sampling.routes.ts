@@ -6,14 +6,14 @@ import { AppError } from '../middleware/errorHandler'
 import { writeAuditLog } from '../lib/audit'
 import { samplingEnabled } from '../lib/pilot'
 import { removeObject, signedDownloadUrl, signedUploadUrl, storagePathFor } from '../lib/storage'
-import { nextStyleCode } from '../lib/masterCode'
+import { peekStyleCode } from '../lib/masterCode'
 import { createItemRecord } from '../lib/itemMaster'
 import {
-  SAMPLE_ATTACHMENT_KIND_LABEL,
   SAMPLE_MATERIAL_TYPES,
   normaliseSpec,
   qtyCells,
   returnCells,
+  sendCells,
 } from '@ld-erp/shared'
 import { getPrintHeader } from '../lib/printData'
 import {
@@ -21,11 +21,15 @@ import {
   sampleActionSchema,
   sampleAttachmentListSchema,
   sampleItemSearchSchema,
+  sampleMaterialBatchSchema,
+  sampleStepDoneSchema,
   sampleUploadUrlSchema,
 } from '../schemas/sampling.schemas'
 import {
   SAMPLE_FILE_FOLDER,
+  actOnMaterials,
   actOnSample,
+  actOnStepDone,
   attachmentLock,
   createSample,
   fileLimitProblem,
@@ -60,6 +64,7 @@ import {
   restoreSample,
 } from '../services/sampleBin.service'
 import { handoverStanding, handoverWithoutMoney } from '../services/sampleHandover.service'
+import { sampleEWay } from '../services/sampleMaking.service'
 import { routingsFor } from '../services/route.service'
 import { sampleNeeds } from '../services/sampleSourcing.service'
 import { activeSampleStores } from '../lib/sampleStore'
@@ -323,14 +328,11 @@ router.get('/:id/print', async (req: AuthRequest, res) => {
       }),
       sampleLookups(tx),
     ])
-    // Names and kinds only: a printed sheet cannot open a file, and storage
-    // paths are not for paper.
+    // Names only (one plain Files box, 12 Dec 2026): a printed sheet cannot
+    // open a file, and storage paths are not for paper.
     const attachments = request.attachments.map((f) => ({
       id: f.id,
       roundId: f.roundId,
-      kind: f.kind,
-      kindLabel:
-        SAMPLE_ATTACHMENT_KIND_LABEL[f.kind as keyof typeof SAMPLE_ATTACHMENT_KIND_LABEL] ?? f.kind,
       fileName: f.fileName,
       createdAt: f.createdAt,
     }))
@@ -381,12 +383,12 @@ router.get('/job-work/:jobId/print', async (req, res) => {
       returns: {
         where: { undoneAt: null },
         orderBy: { createdAt: 'asc' },
-        select: { id: true, cells: true, receivedOn: true, theirChallanNo: true, receivedBy: true },
+        select: { id: true, cells: true, receivedOn: true, theirChallanNo: true, noDocumentReason: true, receivedBy: true },
       },
     },
   })
   if (!job) throw new AppError('That challan does not exist.', 404, 'NOT_FOUND')
-  const cells = qtyCells(job.cells)
+  const cells = sendCells(job.cells)
   const sizes = await prisma.size.findMany({
     where: { id: { in: [...new Set(cells.map((c) => c.sizeId))] } },
     select: { id: true, code: true, sequence: true },
@@ -410,6 +412,15 @@ router.get('/job-work/:jobId/print', async (req, res) => {
 const seesCosts = (req: AuthRequest) =>
   userCan(req.user, 'sampling', 'approve') || userCan(req.user, 'accounts', 'view')
 const COSTS_HIDDEN = 'You need sampling approve or accounts view permission to see what a sample cost.'
+
+// Send out's e-way box: Job Work Out's rule on the job worker and the declared value.
+router.get('/:id/e-way-check', async (req: AuthRequest, res) => {
+  const q = z
+    .object({ jobWorkerId: z.string().trim().min(1).max(100), value: z.coerce.number().min(0).max(1e10).default(0) })
+    .parse(req.query)
+  const data = await prisma.$transaction((tx) => sampleEWay(tx, q.jobWorkerId, q.value))
+  res.json({ success: true, data })
+})
 
 /**
  * How much of an item each main store has free for a sample line "From our
@@ -625,15 +636,13 @@ router.post(
       throw new AppError('That round is not on this request.', 409, 'SAMPLE_RULE')
     // Refused early so nobody sends a file only to be turned away; ATTACH
     // counts again under the request's lock, which is the check that holds.
-    if (d.kind) {
-      const roundId = d.roundId || null
-      const here = await prisma.sampleAttachment.findMany({
-        where: { requestId: request.id, kind: d.kind, roundId },
-        select: { roundId: true, kind: true, createdAt: true },
-      })
-      const full = fileLimitProblem(request, here, d.kind, roundId)
-      if (full) throw new AppError(full, 409, 'TOO_MANY_FILES')
-    }
+    // Every file of the request counts, whatever it is (12 Dec 2026).
+    const here = await prisma.sampleAttachment.findMany({
+      where: { requestId: request.id },
+      select: { roundId: true, kind: true, createdAt: true },
+    })
+    const full = fileLimitProblem(request, here)
+    if (full) throw new AppError(full, 409, 'TOO_MANY_FILES')
     const path = storagePathFor(SAMPLE_FILE_FOLDER, request.id, d.fileName)
     const { uploadUrl } = await signedUploadUrl(path)
     res.json({ success: true, data: { uploadUrl, storagePath: path, fileName: d.fileName } })
@@ -661,7 +670,7 @@ router.get(
     if (!request) throw new AppError('Sample request not found', 404, 'NOT_FOUND')
     res.json({
       success: true,
-      data: { code: await nextStyleCode({ brandId: request.brandId, ...q }) },
+      data: { code: await peekStyleCode({ brandId: request.brandId, ...q }) },
     })
   }
 )
@@ -807,6 +816,38 @@ router.get('/:id', async (req: AuthRequest, res) =>
     ),
   })
 )
+// Several material lines in one save, all or nothing: the round's issue, or what was used.
+router.post('/:id/materials', async (req: AuthRequest, res) => {
+  const cmd = sampleMaterialBatchSchema.parse(req.body)
+  const row = await prisma.$transaction(
+    (tx) => actOnMaterials(tx, req.params.id, cmd, req.user!),
+    T
+  )
+  await writeAuditLog(req, {
+    module: 'sampling',
+    action: 'UPDATE',
+    entityType: 'SampleRequest',
+    entityId: row.id,
+    after: { version: row.version, action: 'MATERIAL', roundId: cmd.roundId, lines: cmd.lines.length },
+  })
+  res.json({ success: true, data: visible(row, req) })
+})
+// Step done: what waits at a step of our own floor, worked and handed on, in one click.
+router.post('/:id/step-done', async (req: AuthRequest, res) => {
+  const cmd = sampleStepDoneSchema.parse(req.body)
+  const { row, done } = await prisma.$transaction(
+    (tx) => actOnStepDone(tx, req.params.id, cmd, req.user!),
+    T
+  )
+  await writeAuditLog(req, {
+    module: 'sampling',
+    action: 'UPDATE',
+    entityType: 'SampleRequest',
+    entityId: row.id,
+    after: { version: row.version, action: 'STEP_DONE', roundId: cmd.roundId, ...done },
+  })
+  res.json({ success: true, data: visible(row, req), done })
+})
 router.post('/:id/actions', async (req: AuthRequest, res) => {
   const cmd = sampleActionSchema.parse(req.body)
   const after: SampleAfterCommit = { removeObjects: [] }

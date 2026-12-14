@@ -29,37 +29,23 @@ import {
 } from '@ld-erp/shared'
 import type { Lookups, LookupOperation } from './types'
 
-// ── Tabs ─────────────────────────────────────────────────────────────────────
+// ── Parts ────────────────────────────────────────────────────────────────────
 
-export type SpecTab = 'style' | 'measurements' | 'materials' | 'route' | 'review'
-export const SPEC_TABS: ReadonlyArray<{ key: SpecTab; title: string; hint: string }> = [
-  {
-    key: 'style',
-    title: 'Style & colours',
-    hint: 'The documents to follow, and how many pieces of each colour and size to make.',
-  },
-  {
-    key: 'measurements',
-    title: 'Measurements',
-    hint: 'The points QC measures, with a target for each size. Every colour is measured alike.',
-  },
-  {
-    key: 'materials',
-    title: 'Materials',
-    hint: 'Everything one piece uses. The quantity the round needs is worked out from the pieces.',
-  },
-  {
-    key: 'route',
-    title: 'Route',
-    hint: 'The processes the sample goes through, in order, and who does each one.',
-  },
-  {
-    key: 'review',
-    title: 'Review & release',
-    hint: 'What is still missing. Release freezes this round and starts the making.',
-  },
+/** The specification's parts, one page of folding panels (owner, 12 Dec 2026). */
+export type SpecTab = 'style' | 'measurements' | 'materials' | 'route'
+export const SPEC_PARTS: ReadonlyArray<{ key: SpecTab; title: string }> = [
+  { key: 'style', title: 'Style & colours' },
+  { key: 'measurements', title: 'Measurements' },
+  { key: 'materials', title: 'Materials' },
+  { key: 'route', title: 'Route' },
 ]
-/** The tab that fixes each part of the specification the gaps name. */
+/** The parts a draft opens unfolded: those still to finish. */
+export const openParts = (byTab: Record<SpecTab, SampleSpecGap[]>) =>
+  SPEC_PARTS.filter((p) => byTab[p.key].length > 0).map((p) => p.key)
+/** Alt+A's add button: the first that can be pressed and is not in a folded part. */
+export const openAdd = <B extends { disabled: boolean; closest: (selector: string) => unknown }>(buttons: B[]) =>
+  buttons.find((b) => !b.disabled && !b.closest('[hidden]'))
+/** The part that fixes each part of the specification the gaps name. */
 export const GAP_TAB: Record<SampleSpecSection, SpecTab> = {
   style: 'style',
   details: 'style',
@@ -74,7 +60,6 @@ export function gapsByTab(gaps: SampleSpecGap[]) {
     measurements: [],
     materials: [],
     route: [],
-    review: [],
   }
   for (const g of gaps) out[GAP_TAB[g.section]].push(g)
   return out
@@ -410,7 +395,6 @@ export function changedTabs(now: SampleSpecification, saved: SampleSpecification
     measurements: !same(now.measurements, saved.measurements),
     materials: !same(now.materials, saved.materials),
     route: !same(now.route, saved.route),
-    review: false,
   } satisfies Record<SpecTab, boolean>
 }
 

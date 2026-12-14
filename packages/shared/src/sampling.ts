@@ -579,6 +579,12 @@ export const SAMPLE_ATTACHMENT_KIND_LABEL: Record<SampleAttachmentKind, string> 
   DISPATCH: 'Dispatch slip',
   OTHER: 'Other',
 }
+/**
+ * One plain Files box on a sample (owner, 12 Dec 2026): no kinds to pick, and
+ * up to this many files on a request, whatever they are or wherever filed.
+ * The kinds stay on files filed before; a new one is kept as OTHER.
+ */
+export const SAMPLE_MAX_FILES = 20
 
 /** One file kept against a sample request, or against one of its rounds. */
 export interface SampleAttachment {

@@ -5,9 +5,9 @@ import { userCan, type AuthRequest } from '../middleware/auth'
 import { nextDocumentNumber } from '../lib/docNumber'
 import { ITEM_SHADE } from '../lib/fabric'
 import { pickAVariantText, variantParentsAmong, type VariantParent } from '../lib/variants'
-import { CODE_ATTEMPTS, nextStyleCode } from '../lib/masterCode'
+import { takeStyleCode } from '../lib/masterCode'
 import { listSpelling } from '../lib/styleLists'
-import { MAX_FILE_BYTES, MAX_FILES_PER_DOCUMENT, removeObject, statObject } from '../lib/storage'
+import { MAX_FILE_BYTES, removeObject, statObject } from '../lib/storage'
 import { lockedBalanceOf, recordMovement, transferStock } from './stock.service'
 import { packageRule, positionOf } from './package.service'
 import { getPreference } from '../lib/preferences'
@@ -29,8 +29,8 @@ export const storeLineStores: Prisma.WarehouseWhereInput = {
 import { checkRouteSteps } from './route.service'
 import { assertContractorsFit } from './routing.service'
 import { liveSampleOrders, sampleOrderLine, sampleOrderSelect } from './sampleSourcing.service'
-import { MAKING_COST_ACTIONS, actOnMaking, syncMaking } from './sampleMaking.service'
-import { jobOutstanding, makingStarted } from '../../../../packages/shared/src/sampleMaking'
+import { MAKING_COST_ACTIONS, actOnMaking, makingSteps, syncMaking } from './sampleMaking.service'
+import { jobOutstanding, makingStarted, qtyCells } from '../../../../packages/shared/src/sampleMaking'
 import {
   colourKey,
   colourOutcomes,
@@ -41,7 +41,7 @@ import { COST_ACTIONS, COST_FINAL_TEXT, actOnCost, changesCost } from './sampleC
 import { actOnHandover, handoverBomStatus } from './sampleHandover.service'
 import {
   OVERRIDE_REASON_MIN,
-  SAMPLE_ATTACHMENT_KIND_LABEL,
+  SAMPLE_MAX_FILES,
   SAMPLE_MATERIAL_TYPES,
   asMaterialSource,
   cellCount,
@@ -67,6 +67,8 @@ import {
   sampleActionSchema,
   sampleSpecificationSchema,
   sampleMaterialSchema,
+  sampleMaterialBatchSchema,
+  sampleStepDoneSchema,
   sampleWaiveSchema,
   sampleCloseOutSchema,
   sampleDraftSchema,
@@ -107,7 +109,9 @@ export const sampleItemSelect = {
   type: true,
   departmentId: true,
   standardRate: true,
-  uom: { select: { id: true, name: true, symbol: true } },
+  // How finely it is counted (qtyPlaces): pieces from our store are issued whole.
+  decimalPlaces: true,
+  uom: { select: { id: true, name: true, symbol: true, decimalPlaces: true } },
 } satisfies Prisma.ItemSelect
 export const sampleInclude = {
   // With where its samples go, for the delivery challan's address.
@@ -885,20 +889,19 @@ export function attachmentLock(
   const round = file.roundId ? request.rounds.find((x) => x.id === file.roundId) : undefined
   if (round && releasedWith(round))
     return `Round ${round.revision} was released with this file, so it is kept as the record of what was made.`
-  // A tech pack is the request's, not one round's: kept once any round has
-  // been released on it, so a newer one added before round 2 is kept by it.
-  if (!file.roundId && file.kind === 'TECH_PACK' && request.rounds.some(releasedWith))
-    return 'A round has been released on this tech pack, so it is kept. Add the newer version beside it instead.'
+  // A file of the whole request (one plain Files box, 12 Dec 2026: the tech
+  // pack and whatever else came with it) is kept once any round has been
+  // released with it on the request, so a newer one added before round 2 is kept by it.
+  if (!file.roundId && request.rounds.some(releasedWith))
+    return 'A round was released with this file on the request, so it is kept. Add a newer version beside it instead.'
   return null
 }
 
 /**
- * Why one more file of this kind cannot be filed here, or null while it can.
- *
- * Five of a kind against the whole request, and five against each round: a
- * photo of round 3 must not be refused because rounds 1 and 2 already have
- * theirs, which could never be removed. Upload-url asks first, so nobody
- * sends a file only to be turned away, and ATTACH again under the lock.
+ * Why one more file cannot be filed on the request, or null while it can:
+ * SAMPLE_MAX_FILES a request, whatever they are and wherever filed (one plain
+ * Files box, 12 Dec 2026). Upload-url asks first, so nobody sends a file only
+ * to be turned away, and ATTACH again under the lock.
  */
 export function fileLimitProblem(
   request: {
@@ -906,19 +909,15 @@ export function fileLimitProblem(
     cancelledAt: Date | null
     rounds: Array<RoundState & { handover: unknown }>
   },
-  files: Array<{ roundId: string | null; kind: string; createdAt: Date }>,
-  kind: SampleAttachmentKind,
-  roundId: string | null
+  files: Array<{ roundId: string | null; kind: string; createdAt: Date }>
 ): string | null {
-  const here = files.filter((f) => f.kind === kind && (f.roundId ?? null) === roundId)
-  if (here.length < MAX_FILES_PER_DOCUMENT) return null
-  const round = roundId ? request.rounds.find((x) => x.id === roundId) : undefined
-  const where = round ? `Round ${round.revision} of ${request.number}` : request.number
-  const what = `${MAX_FILES_PER_DOCUMENT} ${SAMPLE_ATTACHMENT_KIND_LABEL[kind].toLowerCase()} files`
+  if (files.length < SAMPLE_MAX_FILES) return null
+  // A request from before the limit may hold more than it allows.
+  const has = `${request.number} already has ${files.length} files${files.length > SAMPLE_MAX_FILES ? ` (${SAMPLE_MAX_FILES} at most)` : ''}`
+  const remove = files.length - SAMPLE_MAX_FILES + 1
   // "Remove one" only when one can be removed.
-  if (here.every((f) => attachmentLock(request, f)))
-    return `${where} already has ${what}, kept as the record of what was made. File the new one against ${roundId ? 'the whole request or a later round' : 'the round it is for'}.`
-  return `${where} already has ${what}. Remove one before adding another.`
+  if (files.every((f) => attachmentLock(request, f))) return `${has}, kept as the record of what was made.`
+  return `${has}. Remove ${remove === 1 ? 'one' : remove} before adding another.`
 }
 
 /**
@@ -1037,12 +1036,12 @@ function otherRequestsOn(tx: Tx, styleId: string, requestId: string) {
   })
 }
 
-let savepoints = 0
 /**
  * The style a request makes for itself, coded the way the Styles master codes
- * one (brand, garment, season, number). It is made inside the request's own
- * transaction, where a clash on the code would otherwise abort everything, so
- * each try is wrapped in a savepoint and the next number is tried instead.
+ * one (LDCM-SH-2701, 12 Dec 2026). Its number is taken from the run's counter
+ * inside the request's own transaction, which holds the counter until it ends:
+ * two at once get consecutive numbers, and a request that fails gives its
+ * number back.
  */
 async function createDevelopmentStyle(
   tx: Tx,
@@ -1058,28 +1057,11 @@ async function createDevelopmentStyle(
 ) {
   // The garment in Masters → Dropdown Lists' spelling when the list has it (2 Dec 2026); a new word is kept as typed.
   data = { ...data, category: await listSpelling('GARMENT_TYPE', data.category, tx) }
-  for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
-    const code = await nextStyleCode(data, attempt)
-    const savepoint = `sample_style_${++savepoints}`
-    await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`)
-    try {
-      const style = await tx.style.create({
-        data: { ...data, code, stage: 'DEVELOPMENT' },
-        select: sampleStyleSelect,
-      })
-      await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`)
-      return style
-    } catch (err) {
-      await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`)
-      await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`)
-      const e = err as { code?: string; meta?: { target?: unknown } }
-      if (e?.code !== 'P2002' || !String(e.meta?.target ?? '').includes('code')) throw err
-    }
-  }
-  return fail(
-    'Another style took the next code at the same moment. Save again.',
-    'STYLE_CODE_TAKEN'
-  )
+  const code = await takeStyleCode(tx, data)
+  return tx.style.create({
+    data: { ...data, code, stage: 'DEVELOPMENT' },
+    select: sampleStyleSelect,
+  })
 }
 const styleFacts = (s: {
   name: string
@@ -1816,7 +1798,7 @@ export async function actOnSample(
           'BAD_STORAGE_PATH'
         )
       const kind = d.kind as SampleAttachmentKind
-      const full = fileLimitProblem(request, request.attachments, kind, roundId)
+      const full = fileLimitProblem(request, request.attachments)
       if (full) throw new AppError(full, 409, 'TOO_MANY_FILES')
       // Ignoring capitals, as a Windows disk does: one stored file, one row.
       if (
@@ -2075,6 +2057,136 @@ export async function actOnSample(
   await event(tx, id, request.version, cmd.action, actor, { roundId: eventRoundId, data: detail })
   return sampleDetail(tx, id, { pool: true })
 }
+const BATCH_REASON = {
+  ISSUE: 'Issued for the sample',
+  RETURN: 'Returned to the store',
+  USE: 'Used in the sample',
+  WASTE: 'Wasted in making',
+} as const
+/**
+ * Several material lines saved together, in the caller's transaction so it is
+ * all or nothing. Each line goes through MATERIAL as if saved on its own, so
+ * the rules are the same; a line refused names itself.
+ */
+export async function actOnMaterials(
+  tx: Tx,
+  id: string,
+  cmd: z.infer<typeof sampleMaterialBatchSchema>,
+  actor: Actor
+) {
+  const named = await tx.sampleMaterial.findMany({
+    where: { id: { in: cmd.lines.map((l) => l.materialId) } },
+    select: { id: true, component: true, colour: true, item: { select: { name: true } } },
+  })
+  // As the window names it: lines of one part and material differ by colour.
+  const label = (materialId: string) => {
+    const m = named.find((x) => x.id === materialId)
+    const colour = m?.colour?.trim()
+    return `${m?.component || m?.item?.name || 'A line'}${colour ? ` (${colour})` : ''}`
+  }
+  let version = cmd.version
+  let row: Awaited<ReturnType<typeof actOnSample>> | undefined
+  for (const l of cmd.lines) {
+    const data = { ...l, reason: cmd.note || BATCH_REASON[l.kind] }
+    try {
+      row = await actOnSample(tx, id, { version, roundId: cmd.roundId, action: 'MATERIAL', data }, actor)
+    } catch (e) {
+      if (!(e instanceof AppError) || e.code === 'STALE_SAMPLE') throw e
+      throw new AppError(`${label(l.materialId)}: ${e.message}`, e.statusCode, e.code, e.data)
+    }
+    version = row.version
+  }
+  return row!
+}
+/**
+ * Step done (owner, 12 Dec 2026: making in one click per step). On a step of
+ * our own floor, in the caller's transaction: what came back from an outside
+ * unit just before it is handed on to it, everything handed on to it is
+ * counted in, in full, every piece there is recorded done, and they are handed
+ * on to the next step when that is on our floor too (an outside step gets its
+ * challan from its own card). Each part goes through its own making action, so
+ * the rules are the same, and each is a record taken back on its own.
+ */
+export async function actOnStepDone(
+  tx: Tx,
+  id: string,
+  cmd: z.infer<typeof sampleStepDoneSchema>,
+  actor: Actor
+) {
+  await tx.$queryRaw`SELECT id FROM ld_erp.sample_requests WHERE id = ${id} FOR UPDATE`
+  let row = await sampleDetail(tx, id)
+  if (row.version !== cmd.version)
+    fail('This sample changed in another window. Refresh it before saving.', 'STALE_SAMPLE')
+  const roundOf = () => {
+    const r = row.rounds.find((x) => x.id === cmd.roundId)
+    if (!r) fail('That round is not on this request.')
+    return r!
+  }
+  const stages = [...roundOf().stages].sort((a, b) => a.sequence - b.sequence)
+  const at = stages.findIndex((s) => s.id === cmd.stageId)
+  if (at < 0) fail('That step is not on this round’s route.', 'NO_STEP')
+  const stage = stages[at],
+    before = stages[at - 1],
+    next = stages[at + 1]
+  if (stage.execution === 'OUTSOURCED')
+    fail(`${stage.name} is done outside: send its pieces to the unit, then record what comes back.`, 'OUTSIDE_STEP')
+  if (stage.wholeStep) fail(`${stage.name} was recorded whole; nothing more is recorded on it.`)
+  // Done by the step's own contractor, else whoever records it.
+  const contractor = stage.contractorId
+    ? await tx.contractor.findUnique({ where: { id: stage.contractorId }, select: { name: true } })
+    : null
+  const doneBy = contractor?.name ?? actor.name
+  let version = cmd.version
+  const run = async (action: 'STEP_SEND' | 'STEP_RECEIVE' | 'STEP_WORK', data: unknown) => {
+    row = await actOnSample(tx, id, { version, roundId: cmd.roundId, action, data }, actor)
+    version = row.version
+  }
+  const stepOf = (stageId: string) => makingSteps(roundOf()).find((s) => s.stageId === stageId)!
+  const sum = (cells: Array<{ qty: number }>) => cells.reduce((t, c) => t + c.qty, 0)
+  // What has arrived at the step, counted in: what this click took in is the difference.
+  const arrived = () =>
+    roundOf()
+      .transfers.filter((t) => t.toStageId === stage.id && !t.undoneAt && t.receivedOn)
+      .reduce((t, x) => t + sum(qtyCells(x.receivedCells)), 0)
+  const arrivedBefore = arrived()
+  if (before?.execution === 'OUTSOURCED') {
+    const back = stepOf(before.id).cells.filter((c) => c.ready > 0)
+    if (back.length)
+      await run('STEP_SEND', {
+        fromStageId: before.id,
+        cells: back.map((c) => ({ colour: c.colour, sizeId: c.sizeId, qty: c.ready })),
+        sentBy: actor.name,
+        notes: '',
+      })
+  }
+  for (const t of roundOf().transfers.filter((x) => x.toStageId === stage.id && !x.undoneAt && !x.receivedOn))
+    await run('STEP_RECEIVE', { transferId: t.id, cells: qtyCells(t.cells), receivedBy: actor.name, shortReason: '' })
+  const here = stepOf(stage.id).cells.filter((c) => c.here > 0)
+  if (here.length)
+    await run('STEP_WORK', {
+      stageId: stage.id,
+      cells: here.map((c) => ({ colour: c.colour, sizeId: c.sizeId, done: c.here, rejected: 0 })),
+      doneBy,
+      notes: '',
+    })
+  const ready = next && next.execution !== 'OUTSOURCED' ? stepOf(stage.id).cells.filter((c) => c.ready > 0) : []
+  if (ready.length)
+    await run('STEP_SEND', {
+      fromStageId: stage.id,
+      cells: ready.map((c) => ({ colour: c.colour, sizeId: c.sizeId, qty: c.ready })),
+      sentBy: actor.name,
+      notes: '',
+    })
+  const countedIn = arrived() - arrivedBefore,
+    worked = here.reduce((t, c) => t + c.here, 0),
+    handedOn = ready.reduce((t, c) => t + c.ready, 0)
+  if (!countedIn && !worked && !handedOn)
+    fail(`Nothing is waiting at ${stage.name}.`, 'NOTHING_HERE')
+  return {
+    row,
+    done: { stage: stage.name, countedIn, worked, handedOnTo: handedOn ? next!.name : null, handedOn },
+  }
+}
 
 export async function sampleLookups(tx: Tx) {
   const [customers, brands, styles, sizes, items, warehouses, boms, routings] = await Promise.all([
@@ -2165,7 +2277,7 @@ export async function sampleLookups(tx: Tx) {
       // allow; service suppliers (embroidery, washing units) are listed first.
       tx.supplier.findMany({
         where: { isActive: true },
-        select: { id: true, code: true, name: true, category: true },
+        select: { id: true, code: true, name: true, category: true, isJobWorker: true },
         orderBy: { name: 'asc' },
       }),
       // For adding a material that is not in the masters yet.

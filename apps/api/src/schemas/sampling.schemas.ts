@@ -248,6 +248,24 @@ export const sampleMaterialSchema = z.object({
   // keeps it, and every later issue and return goes through it.
   warehouseId: id.optional(),
 })
+/** Several material lines saved together, all or nothing: the round's issue, or what was used. */
+export const sampleMaterialBatchSchema = z.object({
+  version: z.number().int().min(0),
+  roundId: id,
+  lines: z
+    .array(sampleMaterialSchema.omit({ reason: true }))
+    .min(1, 'Fill in at least one line')
+    // Each entry runs the whole single-line save: a sample BOM's use and waste fit well within it.
+    .max(100, 'Save at most 100 entries at a time'),
+  // One note for every line; each kind has its own when none is typed.
+  note: z.string().trim().max(500).optional(),
+})
+/** Step done: everything waiting at a step of our own floor, worked and handed on, in one click. */
+export const sampleStepDoneSchema = z.object({
+  version: z.number().int().min(0),
+  roundId: id,
+  stageId: id,
+})
 /** A line not needed after all, or needed again (undo). */
 export const sampleWaiveSchema = z
   .object({
@@ -328,16 +346,24 @@ export const sampleReceiveSchema = z
     shortReason: note(500),
   })
   .strict()
+/** A line going out: its pieces and, when it has one, its value per piece. */
+const sendCell = z.object({ ...cell, qty: pieces, value: money.optional() }).strict()
 /** Pieces given to a step's outside unit on a job-work challan. */
 export const sampleJobSendSchema = z
   .object({
     stageId: id,
     vendorId: id,
-    cells: qtyCells,
+    cells: z.array(sendCell).min(1, 'Say how many pieces').max(MAX_CELLS),
     sentBy: person,
     sentOn: day,
     expectedBack: z.string().date('Give the date as a date').nullable().default(null),
     vehicleNo: note(30),
+    // The dispatch details a Job Work Out challan carries.
+    transporter: note(100),
+    lrNumber: note(50),
+    lrDate: z.string().date('Give the date as a date').nullable().default(null),
+    eWayBillNo: note(30),
+    eWayBillDate: z.string().date('Give the date as a date').nullable().default(null),
     declaredValue: money.nullable().default(null),
     notes: note(500),
   })
@@ -353,6 +379,12 @@ export const sampleJobReturnSchema = z
     receivedBy: person,
     receivedOn: day,
     theirChallanNo: note(50),
+    // Their paperwork, as Job Work Out's Receive back asks it.
+    theirChallanDate: z.string().date('Give the date as a date').nullable().default(null),
+    noDocumentReason: note(300),
+    vehicleNo: note(30),
+    lrNumber: note(50),
+    eWayBillNo: note(30),
     chargeAmount: money.default(0),
     notes: note(1000),
   })
@@ -534,7 +566,8 @@ export const sampleAttachSchema = z
   .object({
     fileName: z.string().trim().min(1, 'The file needs a name').max(255),
     storagePath: z.string().min(1).max(1024),
-    kind: sampleAttachmentKindSchema,
+    // One plain Files box (12 Dec 2026) sends no kind: kept as OTHER. Still taken when given.
+    kind: sampleAttachmentKindSchema.default('OTHER'),
     roundId: id.nullable().optional(),
   })
   .strict()

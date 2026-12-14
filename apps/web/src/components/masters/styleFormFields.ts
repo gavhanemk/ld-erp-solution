@@ -73,8 +73,8 @@ const listSelect = (name: string, label: string, list: string, example: string, 
  */
 export const styleFormFields: FormField[] = [
   /*
-   * The code is made by the system, never typed: brand, garment type and
-   * season year, then the next number — LD-SH-2606 — so no two styles share
+   * The code is made by the system, never typed: LDCM, garment type and
+   * season year, then the next number — LDCM-SH-2706 — so no two styles share
    * one and every code reads the same way. While adding, the box shows the
    * code the style will get; once saved it sits in the title bar, locked,
    * because it is on documents by then.
@@ -87,7 +87,7 @@ export const styleFormFields: FormField[] = [
     section: 'Style',
     showIf: (v) => !v.code,
     readout: (v) => createElement(NextStyleCode, { brandId: v.brandId, category: v.category, season: v.season }),
-    help: 'Given on save, from brand, garment type and season',
+    help: 'Given on save: LDCM, garment type, season year and a running number',
   },
   {
     name: 'name',

@@ -7,9 +7,9 @@ import { cn } from '@/lib/utils'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 
 /*
- * Pieces every tab of the specification editor uses: the table heading, a
+ * Pieces every part of the specification editor uses: the table heading, a
  * row's move and remove buttons, the "are you sure" before something typed is
- * thrown away, and the list of what a tab still lacks.
+ * thrown away, and the list of what a part still lacks.
  */
 
 /**
@@ -182,7 +182,7 @@ export function sameBoxOnLine(e: KeyboardEvent<HTMLElement>) {
   }
 }
 
-/** What a tab still lacks before release, in the gaps' own words. */
+/** What a part still lacks before release, in the gaps' own words. */
 export function TabGaps({ gaps, children }: { gaps: SampleSpecGap[]; children?: ReactNode }) {
   if (!gaps.length && !children) return null
   return (

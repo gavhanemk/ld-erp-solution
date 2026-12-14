@@ -13,6 +13,7 @@ import { SendJobWorkDialog, ReceiveJobWorkDialog } from '@/components/inventory/
 import { JobWorkOrdersTab } from '@/components/inventory/jobWorkOrders/JobWorkOrdersTab'
 import { ToInspectTab } from '@/components/inventory/jobWorkOrders/ToInspectTab'
 import { CloseByHandDialog } from '@/components/inventory/jobWorkOrders/CloseByHandDialog'
+import { SampleChallans } from '@/components/inventory/SampleChallans'
 import type { ToInspect } from '@/components/inventory/jobWorkOrders/orderTypes'
 import { SettleTab } from '@/components/inventory/jobWorkOrders/SettleTab'
 import { FilterMenu, type FilterChoice } from '@/components/masters/FilterMenu'
@@ -1649,6 +1650,8 @@ function JobWorkScreen() {
             )}
             <Pagination page={page} pages={pages} onPageChange={setPage} />
           </div>
+          {/* Sample pieces out with job workers, sent and received on the sample. */}
+          <SampleChallans search={search} />
         </>
       )}
 

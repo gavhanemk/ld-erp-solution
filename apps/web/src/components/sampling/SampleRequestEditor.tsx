@@ -42,7 +42,7 @@ export function TechPackFields({
 }) {
   return (
     <>
-      <Field label="Buyer style reference" hint="The buyer’s own style name or number, as on their tech pack.">
+      <Field label="Buyer style reference">
         <input
           className="form-input"
           maxLength={100}

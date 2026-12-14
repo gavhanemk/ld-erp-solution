@@ -1,6 +1,6 @@
 'use client'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { CheckCircle2, ChevronLeft, ChevronRight, Save, Send } from 'lucide-react'
+import { CheckCircle2, ChevronDown, Save, Send } from 'lucide-react'
 import type {
   SampleItemOption,
   SampleRequestStyle,
@@ -16,8 +16,10 @@ import {
   fromSpec,
   gapsByTab,
   mergeItems,
+  openAdd,
+  openParts,
   releaseGaps,
-  SPEC_TABS,
+  SPEC_PARTS,
   toSpec,
   type LiveMasters,
   type SpecDraft,
@@ -27,16 +29,17 @@ import { StyleColoursTab } from './spec/StyleColoursTab'
 import { MeasurementsTab } from './spec/MeasurementsTab'
 import { MaterialsTab } from './spec/MaterialsTab'
 import { RouteTab } from './spec/RouteTab'
-import { ReviewTab } from './spec/ReviewTab'
 
 // The labelled box the sampling screens share; it lives with the editor's parts.
 export { Field } from './spec/parts'
 
 /**
- * A draft round's specification, in five tabs: style and colours (with the
- * colour × size grid), measurements, the sample BOM, the making route, and the
- * review that releases it. The draft is saved as a whole from any tab (Ctrl+S,
- * or Save draft), and a dot on a tab marks changes there not saved yet.
+ * A draft round's specification on one page of four folding parts (owner, 12
+ * Dec 2026: one layer of tabs fewer): style and colours (with the colour × size
+ * grid), measurements, the sample BOM and the making route. Each part's header
+ * says Done or how much is still to fill; a draft opens with the unfinished
+ * parts unfolded. The draft is saved as a whole (Ctrl+S, or Save draft), a dot
+ * on a part marks changes there not saved yet, and Release is at the foot.
  *
  * What is typed is held as the editor's own draft (specRules) and sent as the
  * specification the server keeps; the gaps and quantities on screen come from
@@ -135,13 +138,30 @@ export function SampleSpecEditor({
   )
   const gaps = useMemo(() => releaseGaps(spec, ctx, live), [spec, ctx, live])
   const byTab = gapsByTab(gaps)
-  // A draft opens where there is something left to do.
-  const [tab, setTab] = useState<SpecTab>(
-    () => SPEC_TABS.find((t) => byTab[t.key].length)?.key ?? 'review'
-  )
-  const at = SPEC_TABS.findIndex((t) => t.key === tab)
+  // A draft opens with the parts still to finish unfolded.
+  const [open, setOpen] = useState<Set<SpecTab>>(() => new Set(openParts(byTab)))
+  const toggle = (key: SpecTab) =>
+    setOpen((was) => {
+      const next = new Set(was)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  const partRefs = useRef<Partial<Record<SpecTab, HTMLElement | null>>>({})
+  // Release stays a button to press: with something missing it opens what to finish.
+  const [releaseNote, setReleaseNote] = useState('')
+  useEffect(() => {
+    if (!gaps.length) setReleaseNote('')
+  }, [gaps.length])
 
   const [confirming, setConfirming] = useState(false)
+  const tryRelease = () => {
+    if (!gaps.length) return setConfirming(true)
+    const left = SPEC_PARTS.filter((p) => byTab[p.key].length)
+    setOpen((was) => new Set([...was, ...left.map((p) => p.key)]))
+    setReleaseNote(`Still to finish: ${left.map((p) => `${p.title} (${byTab[p.key].length})`).join(', ')}.`)
+    setTimeout(() => partRefs.current[left[0].key]?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
+  }
   const saveDraft = async () => {
     const result = await save(spec)
     if (result) setDraft((d) => fromSpec(result, { runSizeIds, previous: d, operations }))
@@ -155,11 +175,10 @@ export function SampleSpecEditor({
   const panelRef = useRef<HTMLDivElement>(null)
   const onFormKey = (e: KeyboardEvent<HTMLFormElement>) => {
     if (e.defaultPrevented || !matches(e, 'alt+a')) return
-    const panel = panelRef.current
+    // The part the cursor is in adds its own line.
+    const panel = (e.target as HTMLElement).closest<HTMLElement>('[data-spec-part]') ?? panelRef.current
     if (!panel || (e.target as HTMLElement).closest('[data-grid]')) return
-    const add = [...panel.querySelectorAll<HTMLButtonElement>('[data-grid-add]')].find(
-      (b) => !b.disabled
-    )
+    const add = openAdd([...panel.querySelectorAll<HTMLButtonElement>('[data-grid-add]')])
     if (!add) return
     e.preventDefault()
     const rows = () => [...panel.querySelectorAll<HTMLElement>('[data-grid] [data-grid-row]')]
@@ -175,7 +194,49 @@ export function SampleSpecEditor({
     }, 60)
   }
 
-  const current = SPEC_TABS[at]
+  const partBody = (key: SpecTab) => {
+    switch (key) {
+      case 'style':
+        return (
+          <StyleColoursTab
+            draft={draft}
+            update={update}
+            lookups={lookups}
+            requestStyle={requestStyle}
+            runSizeIds={runSizeIds}
+            gaps={byTab.style}
+            itemName={itemName}
+            onChooseStyle={onChooseStyle}
+          />
+        )
+      case 'measurements':
+        return <MeasurementsTab draft={draft} update={update} lookups={lookups} gaps={byTab.measurements} />
+      case 'materials':
+        return (
+          <MaterialsTab
+            draft={draft}
+            update={update}
+            spec={spec}
+            lookups={lookups}
+            items={items}
+            onItemsFound={onItemsFound}
+            hasBuyer={hasBuyer}
+            gaps={byTab.materials}
+          />
+        )
+      case 'route':
+        return (
+          <RouteTab
+            draft={draft}
+            update={update}
+            lookups={lookups}
+            requestId={requestId}
+            styleCode={requestStyle?.code ?? null}
+            gaps={byTab.route}
+          />
+        )
+    }
+  }
   return (
     <fieldset disabled={busy} className="glass-card min-w-0 overflow-hidden">
       <form
@@ -184,130 +245,74 @@ export function SampleSpecEditor({
         onKeyDown={onFormKey}
         className="min-w-0"
       >
-        <div
-          role="tablist"
-          aria-label="Specification"
-          className="border-border bg-muted/30 flex gap-1 overflow-x-auto border-b px-3 pt-3"
-        >
-          {SPEC_TABS.map((t, i) => {
-            const open = byTab[t.key].length
-            const active = t.key === tab
+        <div ref={panelRef} className="min-w-0 space-y-3 p-4 sm:p-5">
+          {SPEC_PARTS.map((p, i) => {
+            const left = byTab[p.key].length
+            const unfolded = open.has(p.key)
             return (
-              <button
-                key={t.key}
-                type="button"
-                role="tab"
-                id={`spec-tab-${t.key}`}
-                aria-selected={active}
-                aria-controls="spec-panel"
-                tabIndex={active ? 0 : -1}
-                onClick={() => setTab(t.key)}
-                className={cn(
-                  'flex shrink-0 items-center gap-2 rounded-t-lg border border-b-0 px-3 py-2 text-sm',
-                  active
-                    ? 'border-border bg-card text-foreground font-medium'
-                    : 'text-muted-foreground hover:text-foreground border-transparent'
-                )}
+              <section
+                key={p.key}
+                data-spec-part
+                ref={(el) => {
+                  partRefs.current[p.key] = el
+                }}
+                className="border-border min-w-0 scroll-mt-24 rounded-xl border"
               >
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-current text-xs">
-                  {t.key !== 'review' && !open ? <CheckCircle2 size={13} /> : i + 1}
-                </span>
-                {t.title}
-                {changed[t.key] && (
-                  <span
-                    className="bg-primary h-1.5 w-1.5 shrink-0 rounded-full"
-                    role="img"
-                    aria-label="changes not saved yet"
-                    title="Changes not saved yet"
-                  />
-                )}
-                {t.key !== 'review' && open > 0 && (
-                  <span className="badge-warning" title={`${open} still to finish`}>
-                    {open}
+                <button
+                  type="button"
+                  aria-expanded={unfolded}
+                  aria-controls={`spec-part-${p.key}`}
+                  onClick={() => toggle(p.key)}
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left"
+                >
+                  {left ? (
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-current text-xs">
+                      {i + 1}
+                    </span>
+                  ) : (
+                    <CheckCircle2 size={24} className="text-primary shrink-0" aria-label="Done" />
+                  )}
+                  <span className="font-semibold">{p.title}</span>
+                  {changed[p.key] && (
+                    <span
+                      className="bg-primary h-1.5 w-1.5 shrink-0 rounded-full"
+                      role="img"
+                      aria-label="changes not saved yet"
+                      title="Changes not saved yet"
+                    />
+                  )}
+                  <span className="ml-auto flex shrink-0 items-center gap-2">
+                    {left ? (
+                      <span className="badge-warning">{left} to fill</span>
+                    ) : (
+                      <span className="badge-success">Done</span>
+                    )}
+                    <ChevronDown
+                      size={16}
+                      className={cn('text-muted-foreground transition-transform', unfolded && 'rotate-180')}
+                    />
                   </span>
-                )}
-                {t.key === 'review' && !gaps.length && <span className="badge-success">Ready</span>}
-              </button>
+                </button>
+                {/* A folded part stays on the page, hidden, so nothing typed in it is lost. */}
+                <div
+                  id={`spec-part-${p.key}`}
+                  hidden={!unfolded}
+                  className="border-border min-w-0 space-y-4 border-t p-4"
+                >
+                  {partBody(p.key)}
+                </div>
+              </section>
             )
           })}
         </div>
 
-        <div
-          ref={panelRef}
-          role="tabpanel"
-          id="spec-panel"
-          aria-labelledby={`spec-tab-${tab}`}
-          className="min-w-0 space-y-4 p-4 sm:p-5"
-        >
-          <div>
-            <p className="text-muted-foreground text-xs font-medium">
-              Specification {at + 1} of {SPEC_TABS.length}
-            </p>
-            <h3 className="mt-0.5 text-lg font-semibold">{current.title}</h3>
-            <p className="text-muted-foreground mt-0.5 text-sm">{current.hint}</p>
-          </div>
-          {tab === 'style' && (
-            <StyleColoursTab
-              draft={draft}
-              update={update}
-              lookups={lookups}
-              requestStyle={requestStyle}
-              runSizeIds={runSizeIds}
-              gaps={byTab.style}
-              itemName={itemName}
-              onChooseStyle={onChooseStyle}
-            />
-          )}
-          {tab === 'measurements' && (
-            <MeasurementsTab
-              draft={draft}
-              update={update}
-              lookups={lookups}
-              gaps={byTab.measurements}
-            />
-          )}
-          {tab === 'materials' && (
-            <MaterialsTab
-              draft={draft}
-              update={update}
-              spec={spec}
-              lookups={lookups}
-              items={items}
-              onItemsFound={onItemsFound}
-              hasBuyer={hasBuyer}
-              gaps={byTab.materials}
-            />
-          )}
-          {tab === 'route' && (
-            <RouteTab
-              draft={draft}
-              update={update}
-              lookups={lookups}
-              requestId={requestId}
-              styleCode={requestStyle?.code ?? null}
-              gaps={byTab.route}
-            />
-          )}
-          {tab === 'review' && (
-            <ReviewTab
-              spec={spec}
-              gaps={gaps}
-              lookups={lookups}
-              canRelease={!!release}
-              onGo={setTab}
-            />
-          )}
-        </div>
-
         <div className="border-border bg-muted/20 flex flex-wrap items-center justify-between gap-3 border-t p-4">
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={at === 0}
-            onClick={() => setTab(SPEC_TABS[at - 1].key)}
-          >
-            <ChevronLeft size={15} /> Back
-          </button>
+          <p className={cn('min-w-0 text-sm', releaseNote ? 'warn-text' : 'text-muted-foreground')}>
+            {releaseNote ||
+              (!gaps.length && !release
+                ? 'Ready. Releasing needs sampling approval: save the draft, and someone who can approve releases it.'
+                : '')}
+          </p>
           <div className="flex flex-wrap items-center gap-2">
             {dirty && <span className="text-muted-foreground mr-2 text-xs">Unsaved changes</span>}
             <button
@@ -320,29 +325,10 @@ export function SampleSpecEditor({
             >
               <Save size={15} /> {busy ? 'Saving…' : 'Save draft'}
             </button>
-            {tab !== 'review' ? (
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => setTab(SPEC_TABS[at + 1].key)}
-              >
-                {SPEC_TABS[at + 1].key === 'review'
-                  ? 'Review specification'
-                  : `Next: ${SPEC_TABS[at + 1].title}`}
-                <ChevronRight size={15} />
+            {release && (
+              <button type="button" className="btn-primary" onClick={tryRelease}>
+                <Send size={15} /> Release for sampling
               </button>
-            ) : (
-              release && (
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={gaps.length > 0}
-                  title={gaps.length ? 'Finish the items listed above first' : undefined}
-                  onClick={() => setConfirming(true)}
-                >
-                  <Send size={15} /> Release for sampling
-                </button>
-              )
             )}
           </div>
         </div>

@@ -315,6 +315,7 @@ async function main() {
             jobWorkId: job.id,
             cells: out.map(({ qty, ...c }) => ({ ...c, accepted: qty, rejected: 0 })),
             receivedBy: 'Example operator',
+            theirChallanNo: 'EX-BACK-' + st.sequence,
           })
         }
       } else {
@@ -1325,7 +1326,8 @@ async function main() {
   })
   check('the merchandiser makes a development style for the request', () => {
     assert.equal(devStyle.stage, 'DEVELOPMENT')
-    assert.match(devStyle.code, /^EX-SH-27\d{2,}$/)
+    // Our own code (12 Dec 2026): LDCM, the garment, the season's year, a running number.
+    assert.match(devStyle.code, /^LDCM-SH-27\d{2,}$/)
     assert.equal(devStyle.brandId, 'sample-brand')
     assert.equal(devStyle.brandType, 'CUSTOM')
     assert.equal(devStyle.category, 'Shirt')
@@ -1671,38 +1673,39 @@ async function main() {
     assert.equal(doc.events[0].detail.data.reason, 'Wrong photo')
   })
 
-  // Five of a kind per request, counted again under the request's lock.
+  // One plain Files box (12 Dec 2026): twenty files a request, whatever they are
+  // and wherever filed, counted again under the request's lock. The screen sends no kind.
   const others = []
-  for (let i = 1; i <= 5; i++) {
-    const p = await upload(doc.id, `note ${i}.pdf`, `Fictional note ${i}`, { kind: 'OTHER' })
-    await action('ATTACH', { fileName: `note ${i}.pdf`, storagePath: p, kind: 'OTHER' })
+  const room = 20 - doc.attachments.length
+  for (let i = 1; i <= room; i++) {
+    const p = await upload(doc.id, `note ${i}.pdf`, `Fictional note ${i}`)
+    await action('ATTACH', { fileName: `note ${i}.pdf`, storagePath: p })
     others.push(doc.attachments.find((x) => x.storagePath === p))
   }
-  r = await call('POST', `/${doc.id}/attachments/upload-url`, {
+  check('a file sent with no kind is kept as Other', () => assert.equal(others[0].kind, 'OTHER'))
+  r = await call('POST', `/${doc.id}/attachments/upload-url`, { fileName: 'note 6.pdf', sizeBytes: 10 })
+  const roundLink = await call('POST', `/${doc.id}/attachments/upload-url`, {
     fileName: 'note 6.pdf',
     sizeBytes: 10,
-    kind: 'OTHER',
-  })
-  check('a sixth file of one kind is refused before it is sent', () => {
-    assert.equal(r.status, 409)
-    assert.equal(r.body.code, 'TOO_MANY_FILES')
-  })
-  const sixth = await upload(doc.id, 'note 6.pdf', 'Fictional note 6')
-  const sixthRefused = await action(
-    'ATTACH',
-    { fileName: 'note 6.pdf', storagePath: sixth, kind: 'OTHER' },
-    409
-  )
-  check('and refused again when filed, while other kinds are still allowed', () =>
-    assert.equal(sixthRefused.body.code, 'TOO_MANY_FILES')
-  )
-  // Five for the whole request, and five for each round.
-  r = await call('POST', `/${doc.id}/attachments/upload-url`, {
-    fileName: 'note 6.pdf',
-    sizeBytes: 10,
-    kind: 'OTHER',
+    kind: 'PHOTO',
     roundId: draftRound.id,
   })
+  check('a twenty-first file is refused before it is sent, whatever its kind or round', () => {
+    assert.equal(r.status, 409)
+    assert.equal(r.body.code, 'TOO_MANY_FILES')
+    assert.match(r.body.message, / already has 20 files\. Remove one before adding another\.$/)
+    assert.equal(roundLink.status, 409)
+  })
+  check('a request from before the limit, holding more, is told how many it has and how many to remove', () => {
+    const { fileLimitProblem } = require('../apps/api/src/services/sampling.service.ts')
+    const old = { number: 'SMP-OLD', cancelledAt: null, rounds: [] }
+    const files = Array.from({ length: 23 }, () => ({ roundId: null, kind: 'OTHER', createdAt: new Date() }))
+    assert.equal(fileLimitProblem(old, files), 'SMP-OLD already has 23 files (20 at most). Remove 4 before adding another.')
+  })
+  // Room again: the notes past the first two go before release.
+  for (const n of others.splice(2)) await action('DETACH', { attachmentId: n.id, reason: 'Too many notes' })
+  const sixth = await upload(doc.id, 'note 6.pdf', 'Fictional note 6')
+  // A file can still be filed against one round (the records of older screens).
   await action('ATTACH', {
     fileName: 'note 6.pdf',
     storagePath: sixth,
@@ -1710,10 +1713,24 @@ async function main() {
     roundId: draftRound.id,
   })
   const roundNote = doc.attachments.find((x) => x.storagePath === sixth)
-  check('the sixth of a kind is filed against a round, which counts its own five', () => {
-    assert.equal(r.status, 200, JSON.stringify(r.body))
-    assert.equal(roundNote.roundId, draftRound.id)
-  })
+  check('a file can still be filed against one round', () => assert.equal(roundNote.roundId, draftRound.id))
+  // A file is refused when filed too, not only before it is sent: two sent
+  // while there was room for one, the second filed after the first.
+  const fill = []
+  while (doc.attachments.length < 19) {
+    const p = await upload(doc.id, `filler ${fill.length}.pdf`, `Fictional filler ${fill.length}`)
+    await action('ATTACH', { fileName: `filler ${fill.length}.pdf`, storagePath: p })
+    fill.push(doc.attachments.find((x) => x.storagePath === p))
+  }
+  const lastA = await upload(doc.id, 'last a.pdf', 'Fictional last a')
+  const lastB = await upload(doc.id, 'last b.pdf', 'Fictional last b')
+  await action('ATTACH', { fileName: 'last a.pdf', storagePath: lastA })
+  const lateRefused = await action('ATTACH', { fileName: 'last b.pdf', storagePath: lastB }, 409)
+  check('and refused again when filed, under the request’s lock', () =>
+    assert.equal(lateRefused.body.code, 'TOO_MANY_FILES')
+  )
+  for (const f of [...fill, doc.attachments.find((x) => x.storagePath === lastA)])
+    await action('DETACH', { attachmentId: f.id, reason: 'Tidy before release' })
   const patternPath = await upload(doc.id, 'pattern v1.pdf', 'Fictional pattern', {
     kind: 'PATTERN',
     roundId: draftRound.id,
@@ -1774,18 +1791,18 @@ async function main() {
   })
   const newerTech = doc.attachments.find((x) => x.storagePath === newerPath)
   r = await call('GET', `/${doc.id}/attachments`)
-  check('what a round was released with is kept; a file added after it can still go', () => {
+  check('every file a round was released with is kept, of any kind; one added after it can still go', () => {
     const byId = Object.fromEntries(r.body.data.map((x) => [x.id, x]))
     assert.equal(byId[filed.id].removable, false)
-    assert.match(byId[filed.id].lockedReason, /tech pack/)
+    assert.match(byId[filed.id].lockedReason, /released/)
     assert.equal(byId[releasedPattern.id].removable, false)
     assert.equal(byId[roundNote.id].removable, false)
+    assert.equal(byId[others[1].id].removable, false)
     assert.equal(byId[releasedPhoto.id].removable, true)
     assert.equal(byId[newerTech.id].removable, true)
-    assert.equal(byId[others[1].id].removable, true)
     // The request itself carries the same answer, so no second call is needed.
     assert.equal(doc.attachments.find((x) => x.id === filed.id).removable, false)
-    assert.equal(doc.attachments.find((x) => x.id === others[1].id).lockedReason, null)
+    assert.match(doc.attachments.find((x) => x.id === others[1].id).lockedReason, /released/)
   })
   await action(
     'DETACH',
@@ -1800,7 +1817,8 @@ async function main() {
     )
     assert.equal(onDisk(fitPath), false)
   })
-  await action('DETACH', { attachmentId: others[0].id, reason: 'Duplicate note' })
+  const keptNote = await action('DETACH', { attachmentId: others[0].id, reason: 'Duplicate note' }, 409)
+  check('a note that was on the request at release is kept too', () => assert.equal(keptNote.body.code, 'FILE_KEPT'))
 
   // What a released round was made in stays true of the style.
   await action('UPDATE_STYLE', { colors: ['Olive'] }, 409)
@@ -1811,11 +1829,11 @@ async function main() {
     assert.deepEqual(doc.style.colors, ['Navy', 'Sand'])
   )
   r = await call('GET', `/${doc.id}/print`, undefined, viewOnly)
-  check('the printed record names the style and lists files by name and kind only', () => {
+  check('the printed record names the style and lists files by name only', () => {
     assert.equal(r.body.data.request.style.code, devStyle.code)
     const printed = r.body.data.request.attachments.find((x) => x.id === filed.id)
     assert.equal(printed.fileName, 'Buyer tech pack.pdf')
-    assert.equal(printed.kindLabel, 'Tech pack')
+    assert.equal(printed.kindLabel, undefined)
     assert.equal(printed.storagePath, undefined)
   })
 
@@ -2062,8 +2080,8 @@ async function main() {
   await action('DETACH', { attachmentId: others[1].id, reason: 'Tidy up' }, 409)
   await action('UPDATE_STYLE', { colors: ['Navy', 'Sand', 'Rust'] }, 409)
   check('cancelling keeps every file on the request', () => {
-    // Tech pack and its newer version, four notes, the round's note and pattern.
-    assert.equal(doc.attachments.length, 8)
+    // Tech pack and its newer version, two notes, the round's note and pattern.
+    assert.equal(doc.attachments.length, 6)
     assert.equal(onDisk(techPath), true)
   })
   const intakeEvents = await db.sampleEvent.findMany({

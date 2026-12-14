@@ -50,6 +50,15 @@ function cellsOf<T extends MakingCellKey>(raw: unknown, read: (o: Record<string,
   })
 }
 export const qtyCells = (raw: unknown) => cellsOf<MakingQtyCell>(raw, (o) => ({ qty: whole(o.qty) }))
+/** A job-work challan's line: its pieces and, when it was given one, its value per piece in rupees. */
+export interface MakingSendCell extends MakingQtyCell {
+  value?: number
+}
+export const sendCells = (raw: unknown) =>
+  cellsOf<MakingSendCell>(raw, (o) => ({
+    qty: whole(o.qty),
+    ...(typeof o.value === 'number' && Number.isFinite(o.value) ? { value: o.value } : {}),
+  }))
 export const workCells = (raw: unknown) =>
   cellsOf<MakingWorkCell>(raw, (o) => ({ done: whole(o.done), rejected: whole(o.rejected) }))
 export const returnCells = (raw: unknown) =>

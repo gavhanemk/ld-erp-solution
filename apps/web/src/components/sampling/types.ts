@@ -55,7 +55,8 @@ export interface Lookups {
   /** Floor contractors, with the processes each one takes. */
   contractors: LookupContractor[]
   /** Outside units a step can go to: every supplier in use, service suppliers first. */
-  jobWorkers: Array<Choice & { code: string; category: string }>
+  /** Suppliers in use; Send out offers the ones ticked Job worker, as Job Work Out does. */
+  jobWorkers: Array<Choice & { code: string; category: string; isJobWorker?: boolean }>
   /** For adding a material the masters do not have yet. */
   itemCategories: Array<Choice & { parentId: string | null; departmentId: string | null }>
   uoms: Array<Choice & { symbol: string }>
@@ -127,7 +128,9 @@ export interface SampleMaterial {
     departmentId?: string | null
     /** Decimal: arrives as text. */
     standardRate?: string | number | null
-    uom: { id?: string; name?: string; symbol: string } | null
+    /** How finely it is counted (qtyPlaces): the item's own, else its unit's. */
+    decimalPlaces?: number | null
+    uom: { id?: string; name?: string; symbol: string; decimalPlaces?: number | null } | null
   } | null
   /** Its store; purpose SAMPLING for a sample store. */
   warehouse: { name: string; purpose?: 'GENERAL' | 'SAMPLING' } | null
@@ -205,6 +208,8 @@ export interface SampleJobReturn {
   id: string
   cells: MakingReturnCell[]
   theirChallanNo: string | null
+  /** An unregistered unit with no paper: why there is none. */
+  noDocumentReason?: string | null
   receivedBy: string
   receivedOn: string
   /** What the unit charged (₹): sent to those who record it, and to accounts. */
