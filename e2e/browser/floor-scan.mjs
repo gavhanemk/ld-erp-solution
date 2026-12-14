@@ -24,9 +24,12 @@ const SHOTS = process.env.E2E_SHOTS || ''
 if (SHOTS) mkdirSync(SHOTS, { recursive: true })
 let pass = 0, fail = 0
 const check = (name, ok, extra = '') => { ok ? pass++ : fail++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra && !ok ? `  — ${extra}` : ''}`) }
+// The setup below blocks for seconds: the API closes the idle connection meanwhile, and the next
+// request on it is reset. Such a request is sent once more, on a new connection.
+const call = (url, init) => fetch(url, init).catch((e) => (e?.cause?.code === 'ECONNRESET' ? fetch(url, init) : Promise.reject(e)))
 const adminToken = await adminLogin(db)
 const A = async (m, p, b) => {
-  const r = await fetch(`${API}${p}`, { method: m, headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` }, body: b ? JSON.stringify(b) : undefined })
+  const r = await call(`${API}${p}`, { method: m, headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` }, body: b ? JSON.stringify(b) : undefined })
   return { status: r.status, body: await r.json().catch(() => null) }
 }
 const stamp = Date.now().toString(36).toUpperCase()
@@ -49,7 +52,7 @@ const setup = spawnSync(process.execPath, [resolve(repo, 'node_modules/tsx/dist/
 const f = JSON.parse((setup.stdout || '').trim().split('\n').pop() || 'null')
 check('bundles for the test contractors', !!f?.transfer?.lines?.length && !!f.jobCardId, (setup.stderr || '').slice(-300))
 
-const session = await (await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: process.env.E2E_EMAIL, password: process.env.E2E_PASSWORD }) })).json()
+const session = await (await call(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: process.env.E2E_EMAIL, password: process.env.E2E_PASSWORD }) })).json()
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const office = async ({ theme = 'dark' } = {}) => {
   const ctx = await browser.newContext({ viewport: { width: 1366, height: 860 } })
