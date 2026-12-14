@@ -1431,7 +1431,7 @@ It appears in Record work, Back from a unit, Send on, and My Work's Record work 
 
 ### 17.3 Migration (local only)
 
-`20261213100400_sticker_process_fields`: `operations.captureFields` and `wip_events.data`, both nullable JSON. Additive: no existing row changes, and old code never writes them. Applied with `migrate deploy` to the demo, clean and both live-copy databases. `migrate diff` shows only the old drift. On live: after Phase 3's four, with "APPROVED FOR LIVE", in the §13.5 order.
+`20261214150400_sticker_process_fields`: `operations.captureFields` and `wip_events.data`, both nullable JSON. Additive: no existing row changes, and old code never writes them. Applied with `migrate deploy` to the demo, clean and both live-copy databases. `migrate diff` shows only the old drift. On live: after Phase 3's four, with "APPROVED FOR LIVE", in the §13.5 order.
 
 ### 17.4 Checks
 

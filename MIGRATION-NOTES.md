@@ -149,7 +149,7 @@ Design: `docs/15-job-work-out.md` §15.
 
 **Migration**, on branch `feat/sticker-tracking-phase-4` (stacked on Phase 3). Local only; not on live. It goes on live after Phase 3's four, and only after "APPROVED FOR LIVE".
 
-- `20261213100400_sticker_process_fields`:
+- `20261214150400_sticker_process_fields`:
   - `operations.captureFields` (JSON, nullable): the fields recorded at a process (washing's recipe, load no., shrinkage), set in Masters → Processes;
   - `wip_events.data` (JSON, nullable): the values a floor save recorded, each with the label and unit it had then.
 
