@@ -38,9 +38,8 @@ Job Work migration already on live)
 - New table `grn_drafts`: kind, supplier, PO ids, challan, the window's state as JSON, who saved it and when.
 - Nothing that reads receipts ever reads it.
 
-**On live:** not applied. It goes on live **before** this branch is merged, only after the owner writes
-APPROVED FOR LIVE, with a backup first. `migrate status` on live should show it as the only pending one.
-Merging first stops the Render API build (migration guard) until it is applied — as happened with #162.
+**On live:** applied 14 Dec 2026, just after #170 was merged, with a backup first
+(`LD ERP Backups/live-before-grn-drafts-migration-2026-12-14.json`); the API was then redeployed.
 
 **Rollback:** drop the table and the type. No receipt depends on them; open drafts are lost.
 
