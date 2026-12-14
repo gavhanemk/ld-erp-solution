@@ -263,6 +263,26 @@ async function main() {
     check('Supplier Outstanding: the row adds across (TDS and notes shown beside Paid)', !!out && near(across(out), 0) && near(out.balance, 114), out && { total: out.total, tds: out.tds, adjusted: out.adjusted, paid: out.paid, balance: out.balance })
   }
 
+  // Purchase Adjustment Register (notes): the screens' filters work, and its total nets the two directions.
+  {
+    const notesRun = (qs: string) => call('GET', `/reports/note-register/run?${qs}`)
+    const debitScreen = await notesRun('type=OUR_DEBIT_NOTE,SUPPLIER_DEBIT_NOTE,OTHER&status=DRAFT,SUBMITTED,APPROVED,REJECTED')
+    const waitingCard = await notesRun('type=OUR_DEBIT_NOTE,SUPPLIER_DEBIT_NOTE,OTHER&gstTreatment=NOT_REVIEWED&status=DRAFT,SUBMITTED,APPROVED,REJECTED,POSTED')
+    check('Notes report: the Debit Notes screen\'s filters (kind and status lists, GST treatment) run', okay(debitScreen) && okay(waitingCard), { a: debitScreen.status, b: waitingCard.status, msg: debitScreen.body?.message?.slice(0, 120) })
+    const bad = await notesRun('type=DEBIT')
+    check('Notes report: an unknown filter value is refused in words (400), not a crash', bad.status === 400 && /Unknown document type/.test(String(bad.body?.message ?? '')), { status: bad.status, msg: bad.body?.message })
+    // Our claim of ₹525 (5 mtr × ₹100 + 5%) takes off; the supplier's debit note of ₹210 adds on: ₹315 off, not ₹735.
+    const b2Line = (await prisma.purchaseInvoiceLine.findFirst({ where: { billId: bill2.id }, select: { id: true } }))!.id
+    const note = (body: Record<string, unknown>) => call('POST', '/purchase/notes', { supplierId, billId: bill2.id, noteDate: today, ...body })
+    const claim = await note({ docType: 'OUR_DEBIT_NOTE', issuedBy: 'OUR_COMPANY', reason: 'DAMAGED_MATERIAL', lines: [{ itemId: I1, billLineId: b2Line, qty: 5, unitPrice: 100, gstRate: 5 }] })
+    const theirs = await note({ docType: 'SUPPLIER_DEBIT_NOTE', issuedBy: 'SUPPLIER', reason: 'OTHER', reasonNote: 'ZZTEST freight under-billed', supplierDocNo: `ZZRP-SDN-${stamp}`, lines: [{ itemId: I1, billLineId: b2Line, qty: 1, unitPrice: 200, gstRate: 5 }] })
+    const mineNotes = await notesRun(`q=${encodeURIComponent(bill2.billNumber)}`)
+    const got = Number(mineNotes.body?.data?.register?.totals?.grand?.sums?.net)
+    const gross = mineNotes.body?.data?.register?.totals?.grand?.sums?.total
+    check('Notes report: a ₹525 claim and a ₹210 supplier debit note net to ₹315 off; Note Total is not added across directions', okay(claim) && okay(theirs) && near(got, 315) && gross === undefined, { claim: claim.status, theirs: theirs.status, msg: JSON.stringify(claim.body?.errors ?? claim.body?.fieldErrors ?? claim.body).slice(0, 300), got, gross, rows: mineNotes.body?.data?.rows?.length })
+    for (const n of [claim, theirs]) if (okay(n)) await call('DELETE', `/purchase/notes/${n.body.data.id}`)
+  }
+
   // Drafts never show: a draft (on a PO still open) is not a receipt.
   {
     const open = await order([{ itemId: I3, qty: 5, unitRate: 50, gstRate: 5 }])

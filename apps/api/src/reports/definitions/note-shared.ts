@@ -2,10 +2,12 @@ import type { Prisma } from '@prisma/client'
 import type {
   PurchaseAdjustmentDoc,
   PurchaseAdjustmentIssuer,
+  PurchaseGstTreatment,
   PurchaseNoteReason,
   PurchaseNoteStatus,
 } from '@prisma/client'
 import type { ReportColumn, ReportFilter, ReportParams, Tone } from '../types'
+import { AppError } from '../../middleware/errorHandler'
 import { dayRange } from './shared'
 
 /**
@@ -99,7 +101,7 @@ export const ISSUER_WORDS: Record<PurchaseAdjustmentIssuer, string> = {
 }
 
 /** The statuses that still stand. A cancelled or refused note claims nothing. */
-export const STANDING: PurchaseNoteStatus[] = ['DRAFT', 'SUBMITTED', 'APPROVED', 'POSTED']
+export const STANDING: PurchaseNoteStatus[] = ['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'POSTED']
 
 // ── Filters ─────────────────────────────────────────────────────────────────
 
@@ -166,6 +168,32 @@ export const sizeFilter: ReportFilter = {
   help: 'Hides the small ones',
 }
 
+/** Accounts' GST view of a note — what the screen's "Waiting on Accounts" card asks for. */
+export const gstTreatmentFilter: ReportFilter = {
+  key: 'gstTreatment',
+  label: 'GST treatment',
+  type: 'select',
+  options: [
+    { value: 'NOT_REVIEWED', label: 'Not reviewed by Accounts' },
+    { value: 'GST_CREDIT_NOTE', label: 'GST credit note (s.34(1))' },
+    { value: 'GST_DEBIT_NOTE', label: 'GST debit note (s.34(3))' },
+    { value: 'ITC_REVERSAL_ONLY', label: 'Input credit reversed by us' },
+    { value: 'NO_GST_IMPACT', label: 'Commercial only — no GST effect' },
+  ],
+}
+
+/**
+ * One value or several, comma-separated, each checked against what it may be (audit 14 Dec 2026: the notes
+ * screens send "DRAFT,SUBMITTED,…" and a kind list, which went to the database as one value and failed).
+ */
+function oneOrMany<T extends string>(raw: string | undefined, allowed: readonly string[], what: string): T[] | undefined {
+  const values = (raw ?? '').split(',').map((v) => v.trim()).filter(Boolean)
+  if (!values.length) return undefined
+  const unknown = values.filter((v) => !allowed.includes(v))
+  if (unknown.length) throw new AppError(`Unknown ${what}: ${unknown.join(', ')}`, 400, 'BAD_FILTER')
+  return values as T[]
+}
+
 export const postedOnlyFilter: ReportFilter = {
   key: 'postedOnly',
   label: 'Posted only',
@@ -186,21 +214,26 @@ export const postedOnlyFilter: ReportFilter = {
  */
 export function noteWhere(
   params: ReportParams,
-  docType?: PurchaseAdjustmentDoc,
+  /** One kind, or several comma-separated (the Debit Notes screen lists three). */
+  docType?: string,
   /** The Item filter's item and its variants (shared.ts itemAndVariants); the item alone when not given. */
   itemIds?: string[] | null
 ): Prisma.PurchaseNoteWhereInput {
   const items = itemIds ?? (params.itemId ? [params.itemId] : null)
   const range = dayRange(params)
   const min = params.minAmount ? SIZE_BANDS[params.minAmount] : undefined
+  const kinds = oneOrMany<PurchaseAdjustmentDoc>(docType, Object.keys(NOTE_TYPE_WORDS), 'document type')
+  const statuses = oneOrMany<PurchaseNoteStatus>(params.status, Object.keys(NOTE_STATUS_WORDS), 'status')
+  const treatments = oneOrMany<PurchaseGstTreatment>(params.gstTreatment, gstTreatmentFilter.options!.map((o) => o.value), 'GST treatment')
 
   return {
-    ...(docType ? { docType } : {}),
-    ...(params.status
-      ? { status: params.status as PurchaseNoteStatus }
+    ...(kinds ? { docType: { in: kinds } } : {}),
+    ...(statuses
+      ? { status: { in: statuses } }
       : params.postedOnly === 'true'
         ? { status: 'POSTED' as const }
         : { status: { in: STANDING } }),
+    ...(treatments ? { gstTreatment: { in: treatments } } : {}),
     ...(params.reason ? { reason: params.reason as PurchaseNoteReason } : {}),
     ...(params.supplierId ? { supplierId: params.supplierId } : {}),
     ...(params.warehouseId ? { warehouseId: params.warehouseId } : {}),

@@ -71,6 +71,10 @@ async function describe(
     // that claims to cover more than it does.
     const fixed = f.options?.find((o) => o.value === raw)
     if (fixed) return fixed.label
+    if (f.options && raw.includes(',')) {
+      const words = raw.split(',').map((v) => f.options!.find((o) => o.value === v.trim())?.label)
+      if (words.every(Boolean)) return words.join(', ')
+    }
     if (f.optionsFrom) {
       const lookup = LOOKUPS[f.optionsFrom]
       if (lookup) {

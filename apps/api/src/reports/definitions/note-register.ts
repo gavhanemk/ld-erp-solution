@@ -19,6 +19,8 @@ import {
   noteStatusFilter,
   noteTypeFilter,
   noteWhere,
+  gstTreatmentFilter,
+  signedEffect,
   postedOnlyFilter,
   reasonFilter,
   sizeFilter,
@@ -79,6 +81,7 @@ export const noteRegister: ReportDefinition = {
     locationFilter,
     itemFilter,
     sizeFilter,
+    gstTreatmentFilter,
     postedOnlyFilter,
     searchFilter,
   ],
@@ -94,9 +97,13 @@ export const noteRegister: ReportDefinition = {
     { key: 'reason', label: 'What Happened', type: 'text', width: 22 },
     { key: 'detail', label: 'Detail', type: 'text', width: 30 },
     { key: 'lines', label: 'Lines', type: 'integer', width: 7 },
-    { key: 'taxable', label: 'Taxable', type: 'money', total: 'sum' },
-    { key: 'tax', label: 'Tax', type: 'money', total: 'sum' },
-    { key: 'total', label: 'Note Total', type: 'money', total: 'sum' },
+    { key: 'effect', label: 'Effect', type: 'text', width: 20 },
+    // Each note's own amounts; not added down — a supplier's debit note adds to what we owe, a claim takes off it.
+    { key: 'taxable', label: 'Taxable', type: 'money', total: 'none' },
+    { key: 'tax', label: 'Tax', type: 'money', total: 'none' },
+    { key: 'total', label: 'Note Total', type: 'money', total: 'none' },
+    // What the notes do to what we owe, added the right way: reductions plus, increases minus.
+    { key: 'net', label: 'Net Reduction', type: 'money', total: 'sum' },
     statusColumn,
     { key: 'waiting', label: 'Days Waiting', type: 'integer', width: 12 },
     { key: 'godown', label: 'Godown', type: 'text', width: 20 },
@@ -131,7 +138,7 @@ export const noteRegister: ReportDefinition = {
 
   async run({ tx, params, rowCap }) {
     // A parent picked in the Item filter brings every one of its variants.
-    const where = noteWhere(params, params.type as PurchaseAdjustmentDoc | undefined, await itemAndVariants(tx, params.itemId))
+    const where = noteWhere(params, params.type, await itemAndVariants(tx, params.itemId))
 
     const totalRows = await tx.purchaseNote.count({ where })
     const notes = await tx.purchaseNote.findMany({
@@ -152,36 +159,40 @@ export const noteRegister: ReportDefinition = {
       reason: NOTE_REASON_WORDS[n.reason],
       detail: n.reasonNote ?? '',
       lines: n._count.lines,
+      effect: n.effect === 'REDUCES_PAYABLE' ? 'Reduces what we owe' : n.effect === 'INCREASES_PAYABLE' ? 'Adds to what we owe' : '',
       taxable: round2(Number(n.taxableAmount)),
       tax: taxOf(n),
       total: round2(Number(n.totalAmount)),
+      net: signedEffect(n),
       status: n.status,
-      waiting: waitingDays(n) ?? 0,
+      // Blank once nothing is waiting (posted or cancelled), as the caveat says.
+      waiting: waitingDays(n),
       godown: n.warehouse?.name ?? '',
       raisedBy: n.createdBy?.name ?? '',
     }))
 
     // ── The position ──────────────────────────────────────────────────────
-    const claimed = round2(rows.reduce((s, r) => s + r.total, 0))
+    // Net of the two directions: a ₹10,000 claim and a ₹4,000 supplier debit note take ₹6,000 off, not ₹14,000.
+    const claimed = round2(rows.reduce((s, r) => s + r.net, 0))
     const reducesTotal = round2(notes.reduce((s, n) => s + reducesAmount(n), 0))
     const increasesTotal = round2(notes.reduce((s, n) => s + increasesAmount(n), 0))
     const reducesNotes = notes.filter((n) => n.effect === 'REDUCES_PAYABLE')
     const increasesNotes = notes.filter((n) => n.effect === 'INCREASES_PAYABLE')
 
     const posted = notes.filter((n) => n.status === 'POSTED')
-    const postedAmount = round2(posted.reduce((s, n) => s + Number(n.totalAmount), 0))
+    const postedAmount = round2(posted.reduce((s, n) => s + signedEffect(n), 0))
 
     const waitingNotes = notes.filter((n) => waitingDays(n) !== null)
-    const waitingAmount = round2(waitingNotes.reduce((s, n) => s + Number(n.totalAmount), 0))
+    const waitingAmount = round2(waitingNotes.reduce((s, n) => s + signedEffect(n), 0))
 
     const drafts = notes.filter((n) => n.status === 'DRAFT')
-    const draftAmount = round2(drafts.reduce((s, n) => s + Number(n.totalAmount), 0))
+    const draftAmount = round2(drafts.reduce((s, n) => s + signedEffect(n), 0))
 
     const agreedNotTaken = notes.filter((n) => n.status === 'APPROVED')
-    const agreedAmount = round2(agreedNotTaken.reduce((s, n) => s + Number(n.totalAmount), 0))
+    const agreedAmount = round2(agreedNotTaken.reduce((s, n) => s + signedEffect(n), 0))
 
     const unlinked = notes.filter((n) => !n.bill)
-    const unlinkedAmount = round2(unlinked.reduce((s, n) => s + Number(n.totalAmount), 0))
+    const unlinkedAmount = round2(unlinked.reduce((s, n) => s + signedEffect(n), 0))
 
     const oldestWaiting = waitingNotes.reduce((m, n) => Math.max(m, waitingDays(n) ?? 0), 0)
 
@@ -190,7 +201,7 @@ export const noteRegister: ReportDefinition = {
     const byReason = new Map<PurchaseNoteReason, number>()
     const byStatus = new Map<PurchaseNoteStatus, number>()
     for (const n of notes) {
-      const v = Number(n.totalAmount)
+      const v = signedEffect(n)
       bySupplier.set(n.supplier.name, (bySupplier.get(n.supplier.name) ?? 0) + v)
       byReason.set(n.reason, (byReason.get(n.reason) ?? 0) + v)
       byStatus.set(n.status, (byStatus.get(n.status) ?? 0) + v)

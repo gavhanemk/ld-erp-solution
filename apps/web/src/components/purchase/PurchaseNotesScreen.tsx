@@ -383,7 +383,7 @@ function PurchaseNotesScreenInner({ moduleType }: { moduleType: NoteScreen }) {
     try {
       setMessage(
         describeReport(
-          await downloadReport('note-register', 'xlsx', { ...filters(), type: moduleType })
+          await downloadReport('note-register', 'xlsx', { ...filters(), type: words.kinds.join(',') })
         )
       )
     } catch (err) {
