@@ -253,6 +253,8 @@ const transferInclude = {
   fromStep: { select: { id: true, name: true, departmentId: true, department: { select: { name: true } } } },
   toStep: { select: { id: true, name: true, kind: true, isQcStep: true, departmentId: true, department: { select: { name: true } } } },
   vendor: { select: { id: true, name: true, gstin: true, address: true, city: true, state: true, stateCode: true } },
+  /** On our floor: who the bundles were given to (docs/16 §22.3). */
+  contractor: { select: { id: true, code: true, name: true } },
   jobWorkOrder: { select: { id: true, orderNumber: true, rate: true } },
   jobCard: {
     select: {

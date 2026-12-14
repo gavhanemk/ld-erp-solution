@@ -4,6 +4,7 @@ import { isWashSymbol } from '@ld-erp/shared'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { RETURN_REASONS } from './purchase-return.schemas'
 import { templateSchema } from '../services/sticker/captureFields'
+import { isTimeZone } from '../services/sticker/floorDays'
 
 // ─────────────────────────────────────────────────────────────
 // Shared field helpers
@@ -1007,6 +1008,15 @@ export const updateCompanySchema = z.object({
     .max(8)
     .refine((v) => v === '' || countryCode(v) !== null, 'Enter the country code as + and up to 4 numbers, for example +91')
     .transform((v) => countryCode(v))
+    .optional()
+    .nullable(),
+  // The time zone the floor's days are counted in: a paper card's work date, late entries (docs/16 §22.3).
+  timeZone: z
+    .string()
+    .trim()
+    .max(64)
+    .refine((v) => v === '' || isTimeZone(v), 'Pick the time zone from the list')
+    .transform((v) => v || null)
     .optional()
     .nullable(),
   currentFY: z

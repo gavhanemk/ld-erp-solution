@@ -402,7 +402,7 @@ export const PREFERENCES: PreferenceDefinition[] = [
   {
     key: 'cardSecondLanguage',
     label: 'Second language on work cards',
-    help: 'Printed under the English on work cards and lay sheets: the column heads and the boxes to fill in. Reason names stay as in Masters → Loss Reasons.',
+    help: 'Printed under the English on work cards and lay sheets: the column heads and the boxes to fill in. Reason names stay as in Masters → Loss Reasons. Leave it at None until a native speaker has checked the words of that language; they are all in one file, card-words.json, and are corrected there.',
     group: 'Paper cards',
     type: 'select',
     default: 'none',

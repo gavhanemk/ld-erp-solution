@@ -22,6 +22,8 @@ import {
   recut,
   recutOptions,
   recutSchema,
+  undoRecut,
+  undoRecutSchema,
   undoEntry,
 } from '../services/sticker/paperCards.service'
 
@@ -166,6 +168,13 @@ router.post('/cards/recut', requirePermission(MODULE, 'create'), async (req: Aut
 })
 
 /** GET /cards/lay-sheet/:cuttingOrderId — what the lay sheet prints for a cutting issue. */
+/** POST /cards/recut/:eventId/undo — a recut taken back, while nothing has moved on (the owner, 14 Dec 2026). */
+router.post('/cards/recut/:eventId/undo', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const { reason } = undoRecutSchema.parse(req.body)
+  const out = await prisma.$transaction((tx) => undoRecut(tx, req.params.eventId, reason, req.user!.id), T)
+  res.json({ success: true, message: `${out.code}: the recut is taken back. ${out.metres} ${out.unit} back on ${out.endBit}; the piece is among the damaged at ${out.step} again.` })
+})
+
 router.get('/cards/lay-sheet/:cuttingOrderId', requirePermission(MODULE, 'view'), async (req, res) => {
   const header = await getPrintHeader('PTC')
   res.json({ success: true, data: { ...header, ...(await laySheetData(prisma, req.params.cuttingOrderId)) } })

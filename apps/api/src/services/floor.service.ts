@@ -12,6 +12,7 @@ import { nextChallanNo } from './challanNo'
 import { bomValueUpTo, challanValueFor, floorOrderFor } from './jobWork/floorOrder.service'
 import { isFloorLive } from './jobWork/floorOrders'
 import { dropCharges, orderChargeTerms, propose, recordCharge, undoChargesOf } from './jobWork/charges.service'
+import { givenTo } from './sticker/givenTo'
 
 /**
  * The floor: what happens to an order's pieces between cutting and packing.
@@ -131,6 +132,8 @@ export const dispatchSchema = z.object({
   toStepId: z.string().optional().nullable(),
   /** The outside unit, when the next step is done outside. Its rate comes from the rate card (R55), never from here. */
   vendorId: z.string().optional().nullable(),
+  /** On our floor: the contractor the bundles are given to; the step's planned one when not said (docs/16 §22.3). */
+  toContractorId: z.string().min(1).nullish(),
   expectedBy: z.coerce.date().optional().nullable(),
   lines: z.array(z.object({ bundleId: z.string().min(1), qty: pcs })).min(1, 'Pick the bundles going'),
   issuedBy: person,
@@ -338,6 +341,7 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
       fromStepId: from.id,
       toStepId: to.id,
       vendorId,
+      contractorId: vendorId ? null : await givenTo(tx, to.id, d.toContractorId),
       jobWorkOrderId,
       ...(value ?? {}),
       jobCardId: jobCard?.id ?? null,

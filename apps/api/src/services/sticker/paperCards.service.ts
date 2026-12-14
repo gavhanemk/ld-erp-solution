@@ -8,8 +8,9 @@ import { balancesOf, lockMo, postEvent, reverseEvent, type BalanceRow } from '..
 import { lockPackage, recordPackageMove } from '../package.service'
 import { lossReasonsFor } from '../jobWork/lossReasons'
 import { fieldsAt, readTemplate, valuesField } from './captureFields'
-import { writeLinks } from './traceLinks.service'
+import { reverseLinks, writeLinks } from './traceLinks.service'
 import type { CardCovers } from './paperGuard'
+import { floorDays, type FloorDays } from './floorDays'
 
 /*
  * Paper cards and office entry (docs/16 §22): every floor step works without a phone.
@@ -19,8 +20,8 @@ import type { CardCovers } from './paperGuard'
  * the process's own fields, signature boxes, and a QR with the card's version.
  * Every print is a new version and only the newest is entered, so a lost card
  * that turns up later is refused (P8). The office types the card back in the
- * paper's order; each part of a row — the count-in, the work — is entered once,
- * whoever entered it first (P1). What a card says goes through the same floor
+ * paper's order; a row takes several entries over time, each new pieces, and the
+ * floor ledger refuses more than is there (P1, P2). What a card says goes through the same floor
  * functions as a phone or a supervisor, run as the card's entry, so every floor
  * event names it and is put down as from paper.
  */
@@ -60,8 +61,11 @@ export async function cardSettings() {
   }
 }
 
-/** A day as the floor counts it: the date in India. */
-export const istDay = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10)
+/**
+ * The day a work date stands for: one typed without a time ("2026-12-14") is that day, wherever the
+ * floor is; one with a time is its day in the company's time zone (Settings → Company).
+ */
+const workDayOf = (d: Date, days: FloorDays) => (d.getTime() % 86_400_000 === 0 ? d.toISOString().slice(0, 10) : days.day(d))
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000)
 
 // ─── The card ───────────────────────────────────────────────────
@@ -72,6 +76,8 @@ const transferSelect = {
   moId: true,
   status: true,
   vendorId: true,
+  /** Who the bundles were given to when sent (docs/16 §22.3). */
+  contractor: { select: { id: true, code: true, name: true, ratePerPiece: true } },
   dispatchDate: true,
   issuedBy: true,
   createdBy: { select: { name: true } },
@@ -112,6 +118,12 @@ const transferSelect = {
 
 type CardTransfer = Prisma.ProcessTransferGetPayload<{ select: typeof transferSelect }>
 type CardLine = CardTransfer['lines'][number]
+
+/**
+ * The contractor a card names: the one the bundles were given to when the office sent them, else —
+ * on a transfer sent before that was asked — the step's planned contractor (docs/16 §22.3).
+ */
+const cardContractor = (t: CardTransfer) => t.contractor ?? t.toStep.contractor
 
 /** Goods leaving our premises go on a job-work challan, never a floor card (P16, GST). */
 function refuseOffPremises(t: { transferNumber: string; vendorId: string | null }) {
@@ -197,10 +209,11 @@ async function currentCard(db: Db, t: CardTransfer, kind: FloorCardKind, version
     )
   }
   if (version != null && version !== last.version) {
+    const on = version < last.version ? await floorDays(db).then((f) => ` on ${f.day(last.createdAt)}`, () => '') : ''
     throw new AppError(
       version > last.version
         ? `${t.transferNumber} has no ${printWord(version)}.`
-        : `This is ${printWord(version)} of ${t.transferNumber}. It was printed again (${printWord(last.version)}) on ${istDay(last.createdAt)}${last.reason ? ` — ${last.reason}` : ''}, so only that one is entered.`,
+        : `This is ${printWord(version)} of ${t.transferNumber}. It was printed again (${printWord(last.version)})${on}${last.reason ? ` — ${last.reason}` : ''}, so only that one is entered.`,
       409,
       'CARD_REPLACED',
     )
@@ -225,7 +238,8 @@ export async function cardPrintData(db: Db, transferId: string, kind: FloorCardK
   const fields = fieldsAt(readTemplate(t.toStep.operation?.captureFields), 'work')
   const original = kind === 'ALTERATION' ? await latestCard(db, t.id, 'WORK') : null
   const styles = [...new Set(t.lines.map((l) => `${l.bundle.moLine.style.code} · ${l.bundle.moLine.color}`))]
-  const rate = settings.showRate ? Number(t.toStep.ratePerPiece ?? t.toStep.contractor?.ratePerPiece ?? 0) || null : null
+  const given = cardContractor(t)
+  const rate = settings.showRate ? Number(t.toStep.ratePerPiece ?? given?.ratePerPiece ?? 0) || null : null
   return {
     code: cardCode(t.transferNumber, kind, card.version),
     kind,
@@ -239,7 +253,7 @@ export async function cardPrintData(db: Db, transferId: string, kind: FloorCardK
       moNumber: t.mo.moNumber,
       fromStep: t.fromStep.name,
       step: t.toStep.name,
-      contractor: t.toStep.contractor ? `${t.toStep.contractor.code} ${t.toStep.contractor.name}` : null,
+      contractor: given ? `${given.code} ${given.name}` : null,
       sentOn: t.dispatchDate,
       sentBy: t.issuedBy ?? t.createdBy.name,
       styles,
@@ -293,36 +307,95 @@ function whoOf(e: Prisma.WipEventGetPayload<{ select: typeof eventWho }>): Who {
   return { how: how === 'paper' && card ? `paper card ${card.transfer.transferNumber}${card.version > 1 ? ` (duplicate ${card.version})` : ''}` : how, by: e.createdBy.name, at: e.createdAt }
 }
 
-/** For each bundle on a card: who counted it in, and who entered work on it since the card was printed (P1). */
-async function locksFor(db: Db, t: CardTransfer, card: { id: string; createdAt: Date }, kind: FloorCardKind, bundleIds: string[]) {
+/** Something entered on a card row before: its count-in or its work, how, by whom, when, and the pieces. */
+type Earlier = Who & { part: 'count-in' | 'work' | 'alteration'; received: number; done: number; alter: number; damaged: number; short: number }
+
+/** A card row's history, and what card entries waiting for approval hold back from it. */
+type RowHistory = { earlier: Earlier[]; heldIn: number; heldWork: number }
+
+/** "60 done, 2 damaged". */
+const piecesOf = (e: Earlier) =>
+  [
+    e.received && `${e.received} counted in`,
+    e.done && `${e.done} ${e.part === 'alteration' ? 'put right' : 'done'}`,
+    e.alter && `${e.alter} to alter`,
+    e.damaged && `${e.damaged} damaged`,
+    e.short && `${e.short} short`,
+  ]
+    .filter(Boolean)
+    .join(', ')
+
+/** "60 done — phone, by Ravi on 2026-12-13; 20 done — paper card …". */
+const earlierWords = (es: Earlier[], days: FloorDays) => es.map((e) => `${piecesOf(e)} — ${e.how}, by ${e.by} on ${days.day(e.at)}`).join('; ')
+
+/**
+ * For each bundle on a card: what was entered on it already — its count-in, and the work entered at its
+ * step since the card was printed, by phone, floor scan or card — and what card entries waiting for
+ * approval hold back from it. A row takes several entries over time, each one new pieces (the owner,
+ * 14 Dec 2026: 60 back today, 40 tomorrow); what is entered once is not entered again, because the floor
+ * ledger's balance refuses more than is there (P1, P2).
+ */
+async function rowHistory(db: Db, t: CardTransfer, card: { id: string; createdAt: Date }, kind: FloorCardKind, bundleIds: string[]) {
   const [counts, works, waiting] = await Promise.all([
     db.wipEntry.findMany({
       where: { bundleId: { in: bundleIds }, qty: { gt: 0 }, event: { transferId: t.id, type: { in: ['RECEIVE', 'SHORT'] }, reversedAt: null } },
       orderBy: { createdAt: 'asc' },
-      select: { bundleId: true, event: { select: eventWho } },
+      select: { bundleId: true, bucket: true, qty: true, event: { select: eventWho } },
     }),
     db.wipEntry.findMany({
-      where: { bundleId: { in: bundleIds }, stepId: t.toStep.id, eventType: kind === 'ALTERATION' ? 'REWORK_DONE' : 'PROCESS', createdAt: { gt: card.createdAt }, event: { reversedAt: null } },
+      where: { bundleId: { in: bundleIds }, stepId: t.toStep.id, qty: { gt: 0 }, eventType: kind === 'ALTERATION' ? 'REWORK_DONE' : 'PROCESS', createdAt: { gt: card.createdAt }, event: { reversedAt: null } },
       orderBy: { createdAt: 'asc' },
-      select: { bundleId: true, event: { select: eventWho } },
+      select: { bundleId: true, bucket: true, qty: true, event: { select: eventWho } },
     }),
     db.cardEntry.findMany({ where: { cardId: card.id, status: 'PENDING' }, orderBy: { createdAt: 'asc' }, select: { createdAt: true, enteredById: true, figures: true } }),
   ])
   const typists = new Map((await db.user.findMany({ where: { id: { in: waiting.map((w) => w.enteredById) } }, select: { id: true, name: true } })).map((u) => [u.id, u.name]))
-  const inLock = new Map<string, Who>()
-  const workLock = new Map<string, Who>()
-  for (const c of counts) if (!inLock.has(c.bundleId)) inLock.set(c.bundleId, whoOf(c.event))
-  for (const w of works) if (!workLock.has(w.bundleId)) workLock.set(w.bundleId, whoOf(w.event))
-  for (const p of waiting) {
-    const covers = (p.figures as { covers?: CardCovers } | null)?.covers ?? { in: [], work: [] }
-    const who: Who = { how: 'this card, waiting for approval', by: typists.get(p.enteredById) ?? 'the office', at: p.createdAt, waiting: true }
-    for (const id of covers.in) if (!inLock.has(id)) inLock.set(id, who)
-    for (const id of covers.work) if (!workLock.has(id)) workLock.set(id, who)
+  const out = new Map<string, RowHistory>(bundleIds.map((id) => [id, { earlier: [], heldIn: 0, heldWork: 0 }]))
+  const byEvent = new Map<string, Earlier>()
+  const note = (bundleId: string, eventId: string, part: Earlier['part'], who: Who) => {
+    const k = `${bundleId}|${eventId}`
+    let e = byEvent.get(k)
+    if (!e) {
+      e = { ...who, part, received: 0, done: 0, alter: 0, damaged: 0, short: 0 }
+      byEvent.set(k, e)
+      out.get(bundleId)?.earlier.push(e)
+    }
+    return e
   }
-  return { inLock, workLock }
+  for (const c of counts) {
+    const e = note(c.bundleId, c.event.id, 'count-in', whoOf(c.event))
+    if (c.bucket === 'WIP') e.received += c.qty
+    else e.short += c.qty
+  }
+  for (const w of works) {
+    const e = note(w.bundleId, w.event.id, kind === 'ALTERATION' ? 'alteration' : 'work', whoOf(w.event))
+    if (w.bucket === 'DONE') e.done += w.qty
+    else if (w.bucket === 'REWORK') e.alter += w.qty
+    else if (w.bucket === 'SHORT') e.short += w.qty
+    else e.damaged += w.qty
+  }
+  // An entry waiting for approval holds back what it would count in and work, so it still goes in when approved.
+  for (const p of waiting) {
+    const who: Who = { how: 'this card, waiting for approval', by: typists.get(p.enteredById) ?? 'the office', at: p.createdAt, waiting: true }
+    for (const l of ((p.figures as { lines?: PlanLine[] } | null)?.lines ?? []) as PlanLine[]) {
+      const h = out.get(l.bundleId)
+      if (!h) continue
+      const w = worked(l)
+      if (l.inQty) h.earlier.push({ ...who, part: 'count-in', received: l.inQty, done: 0, alter: 0, damaged: 0, short: 0 })
+      if (w) h.earlier.push({ ...who, part: kind === 'ALTERATION' ? 'alteration' : 'work', received: 0, done: l.done, alter: l.alter, damaged: l.damaged, short: l.short + l.diffShort })
+      h.heldIn += l.inQty
+      h.heldWork += Math.max(0, w - l.inQty)
+    }
+  }
+  return out
 }
 
-const lockWords = (code: string, part: string, w: Who) => `${code}: its ${part} was already entered — ${w.how}, by ${w.by} on ${istDay(w.at)}. It is not entered twice.`
+const NO_HISTORY: RowHistory = { earlier: [], heldIn: 0, heldWork: 0 }
+
+/** What a card row can still take: count-in over what is on its way, work over what is in hand (or back to be put right). */
+function rowRoom(r: { pending: number; inHand: number; rework: number }, h: RowHistory) {
+  return { pending: Math.max(0, r.pending - h.heldIn), inHand: Math.max(0, r.inHand - h.heldWork), rework: Math.max(0, r.rework - h.heldWork) }
+}
 
 /** A card as the "Enter from card" screen shows it: the paper's rows in the paper's order, with what is locked. */
 export async function cardView(db: Db, raw: string) {
@@ -332,9 +405,10 @@ export async function cardView(db: Db, raw: string) {
   if (t.status === 'CANCELLED') throw new AppError(`${t.transferNumber} was cancelled.`, 409, 'CANCELLED')
   const card = await currentCard(db, t, code.kind, code.version)
   const ids = rowsOf(card).map((r) => r.bundleId)
-  const [held, locks, reasons, settings, entries] = await Promise.all([
+  const days = await floorDays(db)
+  const [held, history, reasons, settings, entries] = await Promise.all([
     balancesOf(db, t.moId),
-    locksFor(db, t, card, code.kind, ids),
+    rowHistory(db, t, card, code.kind, ids),
     reasonKey(db),
     cardSettings(),
     db.cardEntry.findMany({
@@ -355,11 +429,13 @@ export async function cardView(db: Db, raw: string) {
     printedAt: card.createdAt,
     transfer: { id: t.id, number: t.transferNumber, moId: t.moId, moNumber: t.mo.moNumber, fromStep: t.fromStep.name, sentOn: t.dispatchDate },
     step: { id: t.toStep.id, name: t.toStep.name },
-    contractor: t.toStep.contractor ? { id: t.toStep.contractor.id, code: t.toStep.contractor.code, name: t.toStep.contractor.name } : null,
+    contractor: cardContractor(t) ? { id: cardContractor(t)!.id, code: cardContractor(t)!.code, name: cardContractor(t)!.name } : null,
     rows: ids
       .map((id) => {
         const r = out.get(id)!
         const l = r.line
+        const h = history.get(id) ?? NO_HISTORY
+        const room = rowRoom(r, h)
         return {
           bundleId: id,
           code: l.bundle.code,
@@ -370,11 +446,12 @@ export async function cardView(db: Db, raw: string) {
           sizeSeq: l.bundle.size?.sequence ?? 0,
           printed: printed.get(id) ?? 0,
           sent: l.dispatchedQty,
-          pending: r.pending,
-          inHand: r.inHand,
-          rework: r.rework,
-          inLock: locks.inLock.get(id) ?? null,
-          workLock: locks.workLock.get(id) ?? null,
+          // What the row can still take, less what entries waiting for approval hold back.
+          pending: room.pending,
+          inHand: room.inHand,
+          rework: room.rework,
+          /** What was entered on the row before (P1, P2): it takes more entries, never the same pieces twice. */
+          earlier: h.earlier.map((e) => ({ ...e, day: days.day(e.at), pieces: piecesOf(e) })),
         }
       })
       .sort((a, b) => a.bundleNo - b.bundleNo),
@@ -487,12 +564,13 @@ export async function planEntry(tx: Tx, d: CardEntryInput, opts: { approving?: b
   if (kind === 'ALTERATION' && d.sizes.length) throw new AppError('An alteration card is entered bundle by bundle.', 400, 'BY_SIZE_WORK_ONLY')
   if (d.rows.length && d.sizes.length) throw new AppError('Enter the card row by row, or as totals by size — not both.', 400, 'ROWS_AND_SIZES')
 
-  // Who did it (P9).
-  const printedOn = t.toStep.contractor?.id ?? null
+  // Who did it: the contractor the card names, the one the bundles were given to; another only with a reason (P9).
+  const printed = cardContractor(t)
+  const printedOn = printed?.id ?? null
   const contractorId = d.contractorId === undefined ? printedOn : (d.contractorId ?? null)
   if (contractorId !== printedOn && (d.contractorChangeReason ?? '').length < 5) {
     throw new AppError(
-      `The card names ${t.toStep.contractor ? `${t.toStep.contractor.code} ${t.toStep.contractor.name}` : 'no contractor'}. Say why the work is put down to ${contractorId ? 'another contractor' : 'nobody'}.`,
+      `The card names ${printed ? `${printed.code} ${printed.name}` : 'no contractor'}. Say why the work is put down to ${contractorId ? 'another contractor' : 'nobody'}.`,
       400,
       'CONTRACTOR_REASON',
     )
@@ -502,10 +580,11 @@ export async function planEntry(tx: Tx, d: CardEntryInput, opts: { approving?: b
     if (!c?.isActive) throw new AppError('That contractor is not in use.', 400, 'BAD_CONTRACTOR')
   }
 
-  // The work date (P7): from the card; never after today.
+  // The work date (P7): from the card; never after today. Days are the company's (Settings → Company).
   const settings = await cardSettings()
-  const today = istDay(new Date())
-  const workDay = istDay(d.workDate)
+  const days = await floorDays(tx)
+  const today = days.day(new Date())
+  const workDay = workDayOf(d.workDate, days)
   if (workDay > today) throw new AppError(`The work date ${workDay} is after today. Enter the date written on the card.`, 400, 'WORK_DATE_AHEAD')
 
   // The cards whose bundles this entry may touch: this one, or — totals by size across cards (P4) —
@@ -519,17 +598,21 @@ export async function planEntry(tx: Tx, d: CardEntryInput, opts: { approving?: b
     }
   }
   const held = await balancesOf(tx, t.moId)
-  type Slot = { t: CardTransfer; line: CardLine; pending: number; inHand: number; rework: number; inLock: Who | null; workLock: Who | null }
+  // Each row: what it can still take, and what was entered on it before — its count-ins, its work.
+  type Slot = { t: CardTransfer; line: CardLine; pending: number; inHand: number; rework: number; counted: Earlier[]; worked: Earlier[] }
   const slots: Slot[] = []
   for (const p of pool) {
     const ids = rowsOf(p.card).map((r) => r.bundleId)
-    const locks = await locksFor(tx, p.t, p.card, kind, ids)
+    const history = await rowHistory(tx, p.t, p.card, kind, ids)
     const out = new Map(outRows(p.t, held, kind).map((r) => [r.bundleId, r]))
     for (const id of ids) {
       const r = out.get(id)
-      if (r) slots.push({ t: p.t, line: r.line, pending: r.pending, inHand: r.inHand, rework: r.rework, inLock: locks.inLock.get(id) ?? null, workLock: locks.workLock.get(id) ?? null })
+      if (!r) continue
+      const h = history.get(id) ?? NO_HISTORY
+      slots.push({ t: p.t, line: r.line, ...rowRoom(r, h), counted: h.earlier.filter((e) => e.part === 'count-in'), worked: h.earlier.filter((e) => e.part !== 'count-in') })
     }
   }
+  const before = (es: Earlier[]) => earlierWords(es.slice(-3), days)
   const lineFor = (s: Slot): PlanLine => ({
     transferId: s.t.id,
     transferNumber: s.t.transferNumber,
@@ -562,12 +645,21 @@ export async function planEntry(tx: Tx, d: CardEntryInput, opts: { approving?: b
       let toCount = z.received ?? 0
       if (toCount > 0) {
         for (const [i, s] of mine.entries()) {
-          if (s.inLock || !toCount) continue
+          if (!toCount) break
           const n = Math.min(toCount, s.pending)
           got[i].inQty = n
           toCount -= n
         }
         if (toCount > 0) {
+          const counted = mine.flatMap((s) => s.counted)
+          if (counted.length) {
+            // Pieces counted in before are not counted in again (P1, P2).
+            throw new AppError(
+              `${name}: ${z.received} entered as received, but only ${z.received! - toCount} ${z.received! - toCount === 1 ? 'is' : 'are'} still on the way. Counted in before: ${before(counted)}. Enter only the pieces counted in this time.`,
+              409,
+              'ALREADY_ENTERED',
+            )
+          }
           // More counted in than these cards sent: held as excess, not added (P6).
           got[got.length - 1].excess = toCount
         }
@@ -577,15 +669,17 @@ export async function planEntry(tx: Tx, d: CardEntryInput, opts: { approving?: b
         let left = z[part]
         for (const [i, s] of mine.entries()) {
           if (!left) break
-          if (s.workLock) continue
           const room = s.inHand + got[i].inQty - worked(got[i])
           const n = Math.min(left, Math.max(0, room))
           got[i][part] += n
           left -= n
         }
         if (left > 0) {
-          const inHand = mine.filter((s) => !s.workLock).reduce((a, s, i) => a + s.inHand + got[i].inQty, 0)
-          throw new AppError(`${name}: ${z.done + z.alter + z.damaged + z.short} entered as worked, but only ${inHand} ${inHand === 1 ? 'is' : 'are'} in hand on ${d.acrossCards ? `the open cards at ${t.toStep.name}` : t.transferNumber}.`, 400, 'MORE_THAN_IN_HAND')
+          const inHand = mine.reduce((a, s, i) => a + s.inHand + got[i].inQty, 0)
+          const workedBefore = mine.flatMap((s) => s.worked)
+          const words = `${name}: ${z.done + z.alter + z.damaged + z.short} entered as worked, but only ${inHand} ${inHand === 1 ? 'is' : 'are'} in hand on ${d.acrossCards ? `the open cards at ${t.toStep.name}` : t.transferNumber}.`
+          if (workedBefore.length) throw new AppError(`${words} Entered before: ${before(workedBefore)}. Enter only the pieces back this time: the same pieces are not entered twice.`, 409, 'ALREADY_ENTERED')
+          throw new AppError(words, 400, 'MORE_THAN_IN_HAND')
         }
       }
       for (const g of got) g.reasonId = g.damaged + g.short > 0 ? (z.reasonId ?? null) : null
@@ -603,14 +697,26 @@ export async function planEntry(tx: Tx, d: CardEntryInput, opts: { approving?: b
       const code = s.line.bundle.code
       if (kind === 'ALTERATION') {
         if (r.received || r.alter || r.short) throw new AppError(`${code}: an alteration card records the pieces put right and those damaged.`, 400, 'ALTERATION_PARTS')
-        if (r.done + r.damaged > 0 && s.workLock) throw new AppError(lockWords(code, 'alteration', s.workLock), 409, 'ALREADY_ENTERED')
-        if (r.done + r.damaged > s.rework) throw new AppError(`${code}: ${r.done + r.damaged} entered, but ${s.rework} ${s.rework === 1 ? 'is' : 'are'} waiting to be put right at ${t.toStep.name}.`, 400, 'MORE_THAN_IN_HAND')
+        if (r.done + r.damaged > s.rework) {
+          const words = `${code}: ${r.done + r.damaged} entered, but ${s.rework} ${s.rework === 1 ? 'is' : 'are'} waiting to be put right at ${t.toStep.name}.`
+          if (s.worked.length) throw new AppError(`${words} Entered before: ${before(s.worked)}. Enter only the pieces back this time: the same pieces are not entered twice.`, 409, 'ALREADY_ENTERED')
+          throw new AppError(words, 400, 'MORE_THAN_IN_HAND')
+        }
         l.done = r.done
         l.damaged = r.damaged
         l.reasonId = r.damaged ? (r.reasonId ?? null) : null
       } else {
         if (r.received != null && r.received > 0) {
-          if (s.inLock) throw new AppError(lockWords(code, 'count-in', s.inLock), 409, 'ALREADY_ENTERED')
+          // A row is counted in over several entries, never the same pieces twice (P1, P2).
+          if (s.counted.length && r.received > s.pending) {
+            throw new AppError(
+              s.pending
+                ? `${code}: ${r.received} entered as received, but only ${s.pending} ${s.pending === 1 ? 'is' : 'are'} still on the way. Counted in before: ${before(s.counted)}. Enter only the pieces counted in this time.`
+                : `${code}: everything sent was counted in already — ${before(s.counted)}. Nothing more is on its way, and the same pieces are not counted in twice.`,
+              409,
+              'ALREADY_ENTERED',
+            )
+          }
           l.inQty = Math.min(r.received, s.pending)
           l.excess = r.received - l.inQty
         }
@@ -622,8 +728,15 @@ export async function planEntry(tx: Tx, d: CardEntryInput, opts: { approving?: b
         l.contractorDone = r.contractorDone ?? null
         l.diffShort = r.contractorDone != null && r.contractorDone > r.done ? r.contractorDone - r.done : 0
         l.reasonId = l.damaged + l.short + l.diffShort > 0 ? (r.reasonId ?? null) : null
-        if (worked(l) > 0 && s.workLock) throw new AppError(lockWords(code, 'work', s.workLock), 409, 'ALREADY_ENTERED')
         const inHand = s.inHand + l.inQty
+        if (worked(l) > inHand && s.worked.length) {
+          // More than is in hand, on a row with work entered before: the same pieces again (P1).
+          throw new AppError(
+            `${code}: ${worked(l)} entered as worked, but ${inHand} ${inHand === 1 ? 'is' : 'are'} in hand at ${t.toStep.name}. Entered before on this row: ${before(s.worked)}. Enter only the pieces back this time: the same pieces are not entered twice.`,
+            409,
+            'ALREADY_ENTERED',
+          )
+        }
         if (worked(l) > inHand) {
           throw new AppError(
             `${code}: ${worked(l)} entered as worked${l.diffShort ? ` (with ${l.diffShort} short against the contractor's figure)` : ''}, but ${inHand} ${inHand === 1 ? 'is' : 'are'} in hand at ${t.toStep.name}${s.pending - l.inQty > 0 ? `, ${s.pending - l.inQty} not counted in` : ''}.`,
@@ -644,8 +757,8 @@ export async function planEntry(tx: Tx, d: CardEntryInput, opts: { approving?: b
     orderBy: { eventDate: 'desc' },
     select: { eventDate: true, type: true },
   })
-  if (last && workDay < istDay(last.eventDate)) {
-    throw new AppError(`The work date ${workDay} is before these bundles' last entry, on ${istDay(last.eventDate)}. Check the date on the card.`, 400, 'WORK_DATE_BEFORE')
+  if (last && workDay < workDayOf(last.eventDate, days)) {
+    throw new AppError(`The work date ${workDay} is before these bundles' last entry, on ${workDayOf(last.eventDate, days)}. Check the date on the card.`, 400, 'WORK_DATE_BEFORE')
   }
   const late = daysBetween(workDay, today) > settings.lateDays && !opts.approving
   const excess = lines.filter((l) => l.excess > 0).map((l) => ({ code: l.code, qty: l.excess }))
@@ -767,7 +880,7 @@ export async function enterCard(tx: Tx, d: CardEntryInput, by: { userId: string;
       stepId: p.t.toStep.id,
       workDate: d.workDate,
       contractorId: p.contractorId,
-      contractorChangeReason: p.contractorId !== (p.t.toStep.contractor?.id ?? null) ? (d.contractorChangeReason ?? null) : null,
+      contractorChangeReason: p.contractorId !== (cardContractor(p.t)?.id ?? null) ? (d.contractorChangeReason ?? null) : null,
       signed: d.signed,
       bySize: d.sizes.length > 0,
       figures: { lines: p.lines, excess: p.excess, covers: p.covers, input: { ...d, workDate: d.workDate.toISOString() } } as unknown as Prisma.InputJsonValue,
@@ -980,6 +1093,66 @@ export async function recut(tx: Tx, d: z.infer<typeof recutSchema>, userId: stri
   return { duplicate: false as const, event, sameRoll, left, code: bundle.code, endBit: pkg.code, step: step.name }
 }
 
+export const undoRecutSchema = z.object({ reason: z.string().trim().min(5, 'Say why the recut is taken back').max(500) })
+
+/**
+ * A recut taken back (the owner, 14 Dec 2026), allowed while nothing has moved on: the recut piece is
+ * not worked on since, and the end-bit not used since. The piece goes back among the damaged at its
+ * step, the fabric back on the end-bit (on the floor with whoever held it), and the trace link is undone.
+ */
+export async function undoRecut(tx: Tx, eventId: string, reason: string, userId: string) {
+  const ev = await tx.wipEvent.findUnique({ where: { id: eventId }, select: { id: true, type: true, moId: true, reversedAt: true, step: { select: { name: true } } } })
+  if (!ev || ev.type !== 'RECUT') throw new AppError('That recut was not found.', 404, 'NOT_FOUND')
+  if (ev.reversedAt) throw new AppError('That recut was already taken back.', 409, 'ALREADY_UNDONE')
+  await lockMo(tx, ev.moId)
+  const used = await tx.stockPackageMove.findFirst({ where: { referenceType: 'RECUT', referenceId: ev.id, type: 'CONSUMED' } })
+  if (!used) throw new AppError('The end-bit of that recut was not found.', 404, 'NOT_FOUND')
+  const pkg = await lockPackage(tx, used.packageId)
+  // The end-bit is as the recut left it: what was left on it, where it was. A later use taken back since is no move.
+  const leftOn = Number(used.balanceAfter)
+  const asLeft =
+    Math.abs(Number(pkg.qty) - leftOn) < 0.0005 &&
+    (leftOn > 0.0005 ? pkg.status === 'ON_FLOOR' && pkg.holderKind === used.holderKind && pkg.holderId === used.holderId : pkg.status === 'EMPTY')
+  if (!asLeft) {
+    // A reprint or a corrected note is not a move of the cloth.
+    const last = await tx.stockPackageMove.findFirst({ where: { packageId: pkg.id, type: { notIn: ['PRINTED', 'EDITED'] } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+    throw new AppError(`${pkg.code} has been used since the recut${last?.referenceNumber ? ` (${last.referenceNumber})` : ''}, so the recut stands. Take that back first.`, 409, 'ROLL_MOVED_ON')
+  }
+  // The piece first: refused once it has been worked on.
+  try {
+    await reverseEvent(tx, ev.id, `Recut taken back: ${reason}`, userId)
+  } catch (err) {
+    if (err instanceof AppError && err.code === 'NOT_ENOUGH_PIECES') throw new AppError(`The recut piece of ${used.referenceNumber ?? 'that bundle'} has been worked on since, so the recut stands. Undo that work first.`, 409, 'MOVED_ON')
+    throw err
+  }
+  const metres = r3(-Number(used.qty))
+  const back = r3(Number(pkg.qty) + metres)
+  const holder = { kind: used.holderKind, id: used.holderId }
+  await tx.stockPackage.update({
+    where: { id: pkg.id },
+    data: pkg.status === 'EMPTY' ? { qty: back, status: 'ON_FLOOR', holderKind: holder.kind, holderId: holder.id, heldSince: new Date() } : { qty: back },
+  })
+  await recordPackageMove(tx, {
+    packageId: pkg.id,
+    type: 'CORRECTED',
+    qty: metres,
+    balanceAfter: back,
+    warehouseId: pkg.warehouseId,
+    referenceType: 'RECUT_UNDO',
+    referenceId: ev.id,
+    referenceNumber: used.referenceNumber,
+    notes: `Recut for ${used.referenceNumber ?? 'a bundle'} taken back (${reason}): ${metres} ${pkg.item.uom?.symbol ?? 'm'} back on the end-bit`,
+    userId,
+    holderKind: holder.kind,
+    holderId: holder.id,
+    link: false,
+  })
+  const at = (await tx.wipEvent.findUniqueOrThrow({ where: { id: ev.id }, select: { reversedAt: true } })).reversedAt ?? new Date()
+  await reverseLinks(tx, 'RECUT', [ev.id], { at })
+  await syncProgress(tx, ev.moId)
+  return { code: used.referenceNumber ?? '', endBit: pkg.code, metres, unit: pkg.item.uom?.symbol ?? 'm', step: ev.step?.name ?? '' }
+}
+
 // ─── The lay sheet (docs/16 §22, cutting) ───────────────────────
 
 /** A size's share of the lay as planned: { sizeId or code → pieces }, as the cutting issue keeps it. */
@@ -1069,10 +1242,18 @@ export async function recutOptions(db: Db, code: string) {
   if (!bundle) throw new AppError(`No bundle ${code.trim()}.`, 404, 'NOT_FOUND')
   const held = await balancesOf(db, bundle.moId)
   const steps = await db.mOStep.findMany({ where: { moId: bundle.moId }, orderBy: { sequence: 'asc' }, select: { id: true, name: true } })
+  const recuts = await db.wipEvent.findMany({
+    where: { type: 'RECUT', reversedAt: null, entries: { some: { bundleId: bundle.id } } },
+    orderBy: { createdAt: 'desc' },
+    take: 20,
+    select: { id: true, createdAt: true, reason: true, step: { select: { name: true } }, createdBy: { select: { name: true } }, entries: { where: { bundleId: bundle.id, bucket: 'WIP' }, select: { qty: true } } },
+  })
   return {
     bundleId: bundle.id,
     code: bundle.code,
     moNumber: bundle.mo.moNumber,
+    /** Recuts of the bundle that stand, each with Take back (the owner, 14 Dec 2026). */
+    recuts: recuts.map((r) => ({ id: r.id, at: r.createdAt, step: r.step?.name ?? '', pieces: r.entries.reduce((s, e) => s + e.qty, 0), what: r.reason, by: r.createdBy.name })),
     steps: steps
       .map((s) => ({ stepId: s.id, name: s.name, damaged: held.filter((r) => r.stepId === s.id && r.bundleId === bundle.id && r.bucket === 'DAMAGED' && !r.vendorId).reduce((a, r) => a + r.qty, 0) }))
       .filter((s) => s.damaged > 0),

@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import type { ReportDefinition } from '../types'
-import { istDayEnd, istDayStart } from './shared'
-import { cardCode, cardSettings, istDay } from '../../services/sticker/paperCards.service'
+import { cardCode, cardSettings } from '../../services/sticker/paperCards.service'
+import { floorDays } from '../../services/sticker/floorDays'
 
 type Tx = Prisma.TransactionClient
 
@@ -23,6 +23,8 @@ async function openCardRows(tx: Tx, opts: { stepIds?: string[] } = {}) {
       toStepId: true,
       mo: { select: { moNumber: true, status: true } },
       toStep: { select: { name: true, contractor: { select: { id: true, code: true, name: true } } } },
+      // Who the bundles were given to when sent; else, on an older transfer, the step's planned contractor.
+      contractor: { select: { id: true, code: true, name: true } },
       lines: { select: { bundleId: true, dispatchedQty: true, receivedQty: true, shortQty: true, excessQty: true } },
       floorCards: { where: { kind: 'WORK' }, orderBy: { version: 'desc' }, take: 1, select: { id: true, version: true, createdAt: true, _count: { select: { entries: { where: { status: { in: ['POSTED', 'PENDING'] } } } } } } },
     },
@@ -68,14 +70,15 @@ async function openCardRows(tx: Tx, opts: { stepIds?: string[] } = {}) {
     }
     if (!pieces) continue
     const card = t.floorCards[0]
+    const given = t.contractor ?? t.toStep.contractor
     out.push({
       id: t.id,
       card: card ? cardCode(t.transferNumber, 'WORK', card.version) : t.transferNumber,
       mo: t.mo.moNumber,
       stepId: t.toStepId,
       stage: t.toStep.name,
-      contractorId: t.toStep.contractor?.id ?? null,
-      contractor: t.toStep.contractor ? `${t.toStep.contractor.code} ${t.toStep.contractor.name}` : 'No contractor named',
+      contractorId: given?.id ?? null,
+      contractor: given ? `${given.code} ${given.name}` : 'No contractor named',
       sentOn: t.dispatchDate,
       bundles,
       pieces,
@@ -172,9 +175,11 @@ export const floorContractorDay: ReportDefinition = {
   pivot: { rows: ['contractor'], values: ['sent', 'done', 'out'], note: 'The day, contractor by contractor.' },
 
   async run({ tx, params, rowCap }) {
-    const day = params.day || istDay(new Date())
-    const from = istDayStart(day)
-    const to = istDayEnd(day)
+    // The company's days (Settings → Company).
+    const days = await floorDays(tx)
+    const day = params.day || days.day(new Date())
+    const from = days.start(day)
+    const to = days.end(day)
     const steps = await tx.mOStep.findMany({ where: { contractorId: { not: null } }, select: { id: true, contractorId: true } })
     const stepContractor = new Map(steps.map((s) => [s.id, s.contractorId!]))
     const names = new Map((await tx.contractor.findMany({ select: { id: true, code: true, name: true } })).map((c) => [c.id, `${c.code} ${c.name}`]))
@@ -189,9 +194,9 @@ export const floorContractorDay: ReportDefinition = {
     // Sent to them that day: pieces put on the way to their stages.
     const sent = await tx.wipEntry.findMany({
       where: { eventType: 'DISPATCH', bucket: 'TRANSIT', qty: { gt: 0 }, vendorId: null, event: { reversedAt: null, eventDate: { gte: from, lte: to } } },
-      select: { stepId: true, qty: true },
+      select: { stepId: true, qty: true, event: { select: { transfer: { select: { contractorId: true } } } } },
     })
-    for (const s of sent) at(stepContractor.get(s.stepId) ?? null).sent += s.qty
+    for (const s of sent) at(s.event.transfer?.contractorId ?? stepContractor.get(s.stepId) ?? null).sent += s.qty
     // Back from them that day: work recorded at their stages, put down to whoever did it.
     const back = await tx.wipEntry.findMany({
       where: { eventType: 'PROCESS', qty: { gt: 0 }, vendorId: null, bucket: { in: ['DONE', 'DAMAGED', 'REJECTED', 'SHORT'] }, event: { reversedAt: null, eventDate: { gte: from, lte: to } } },
