@@ -108,6 +108,7 @@ export const purchaseRegister: ReportDefinition = {
     { key: 'gross', label: 'Gross Amount', type: 'money', total: 'sum', width: 14 },
     { key: 'addLess', label: 'Add / Less', type: 'money', total: 'sum', width: 12 },
     { key: 'taxable', label: 'Taxable Amount', type: 'money', total: 'sum', width: 14 },
+    { key: 'nonGst', label: 'Charges without GST', type: 'money', total: 'sum', width: 12 },
     { key: 'cgst', label: 'CGST', type: 'money', total: 'sum', width: 12 },
     { key: 'sgst', label: 'SGST', type: 'money', total: 'sum', width: 12 },
     { key: 'igst', label: 'IGST', type: 'money', total: 'sum', width: 12 },
@@ -198,7 +199,7 @@ export const purchaseRegister: ReportDefinition = {
       { key: 'qty' },
       { key: 'rate' },
       { key: 'gross', label: 'Gross' },
-      { key: 'addLess' },
+      { key: 'addLess', under: 'nonGst', underLabel: 'No GST' },
       { key: 'taxable', label: 'Taxable' },
       { key: 'cgst', under: 'sgst', underLabel: 'SGST' },
       { key: 'igst' },
@@ -299,7 +300,7 @@ export const purchaseRegister: ReportDefinition = {
         supplier: { select: { name: true, gstin: true } },
         po: { select: { poNumber: true } },
         charges: {
-          select: { amount: true, chargeType: { select: { name: true } } },
+          select: { amount: true, cgst: true, sgst: true, igst: true, chargeType: { select: { name: true } } },
         },
         lines: {
           orderBy: { sortOrder: 'asc' },
@@ -356,7 +357,11 @@ export const purchaseRegister: ReportDefinition = {
       const ratePerPiece = (l: (typeof lines)[number]) => Number(l.unitPrice) / (Number(l.uomFactor) || 1)
       const gross = lines.map((l) => round2(Number(l.qty) * ratePerPiece(l)))
       const grossTotal = round2(gross.reduce((s, g) => s + g, 0))
-      const taxable = Number(b.taxableAmount)
+      // A charge with no GST on it is not part of the GST base: it is printed on its own.
+      const noGst = (c: (typeof b.charges)[number]) => Number(c.cgst) + Number(c.sgst) + Number(c.igst) === 0
+      const nonGst = round2(b.charges.filter(noGst).reduce((s, c) => s + Number(c.amount), 0))
+      const billTaxable = Number(b.taxableAmount)
+      const taxable = round2(billTaxable - nonGst)
       const cgst = Number(b.cgst)
       const sgst = Number(b.sgst)
       const igst = Number(b.igst)
@@ -375,9 +380,9 @@ export const purchaseRegister: ReportDefinition = {
        */
       const addLess = round2(taxable - grossTotal)
       const chargeTotal = round2(b.charges.reduce((s, c) => s + Number(c.amount), 0))
-      const discount = round2(grossTotal + chargeTotal - taxable)
+      const discount = round2(grossTotal + chargeTotal - billTaxable)
       const addLessParts = [
-        ...b.charges.map((c) => `${c.chargeType.name} ${signed(Number(c.amount))}`),
+        ...b.charges.map((c) => `${c.chargeType.name} ${signed(Number(c.amount))}${noGst(c) ? ' (no GST)' : ''}`),
         ...(Math.abs(discount) >= 0.01 ? [`Discount ${signed(-discount)}`] : []),
       ]
 
@@ -399,6 +404,7 @@ export const purchaseRegister: ReportDefinition = {
       const totals = {
         addLess,
         taxable,
+        nonGst,
         cgst,
         sgst,
         igst,

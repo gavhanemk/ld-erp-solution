@@ -283,6 +283,44 @@ async function main() {
     for (const n of [claim, theirs]) if (okay(n)) await call('DELETE', `/purchase/notes/${n.body.data.id}`)
   }
 
+  // The Excel Data sheet never adds metres and pieces into one total.
+  {
+    const nos = units.find((u) => /^(nos|no|pcs)$/i.test(u.symbol))!.id
+    const I5 = must(await call('POST', '/masters/items', { name: `${LABEL}-5`, type: 'RAW_MATERIAL', categoryId: fabric.id, uomId: nos }), 'item nos').id as string
+    const PO9 = await order([{ itemId: I5, qty: 12, unitRate: 10, gstRate: 12 }])
+    const G9 = must(await call('POST', '/purchase/grn', { poId: PO9.id, challanNo: `ZZRP-${stamp}-9`, challanDate: today, lines: [{ poLineId: PO9.lines[0].id, warehouseId: store.id, receivedQty: 12 }] }), 'G9') as { id: string }
+    const g9 = await gl(G9.id)
+    must(await call('POST', '/purchase/bills', { supplierId, supplierInvoiceNo: `ZZRP-INV-${stamp}-9`, supplierInvoiceDate: today, lines: [{ itemId: I5, grnLineId: at(g9, I5), qty: 12, unitPrice: 10, gstRate: 12 }] }), 'B9')
+    const r = await fetch(`${API}/reports/purchase-register/export?format=xlsx&from=${today}&to=${today}&supplierId=${supplierId}&q=ZZRP-INV-${stamp}`, { headers: { authorization: `Bearer ${token}` } })
+    const ExcelJS = (await import('exceljs')).default
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(Buffer.from(await r.arrayBuffer()) as any)
+    const ws = wb.getWorksheet('Data')!
+    const head = (ws.getRow(1).values as unknown[]).map((v) => String(v ?? ''))
+    const qtyCol = head.indexOf('Qty')
+    const last = ws.getRow(ws.rowCount)
+    const cell = last.getCell(qtyCol).value as unknown
+    const text = typeof cell === 'string' ? cell : JSON.stringify(cell)
+    check('Excel: the Data sheet totals Qty unit by unit when units differ (never metres + pieces in one figure)', r.ok && /mtr/.test(text) && /nos|pcs|no/.test(text) && !/SUBTOTAL/.test(text), { status: r.status, qtyCol, text })
+  }
+
+  // A charge with no GST is not in Taxable: Taxable is the GST base, as in GSTR-2B.
+  {
+    const chargeTypes = must(await call('GET', '/masters/charge-types?limit=100'), 'charge types') as Array<{ id: string; name: string; isActive?: boolean; applyOnPurchase?: boolean }>
+    const freight = chargeTypes.find((c) => c.isActive !== false && c.applyOnPurchase !== false) ?? chargeTypes[0]
+    const PO10 = await order([{ itemId: I1, qty: 10, unitRate: 100, gstRate: 5 }])
+    const G10 = must(await call('POST', '/purchase/grn', { poId: PO10.id, challanNo: `ZZRP-${stamp}-10`, challanDate: today, lines: [{ poLineId: PO10.lines[0].id, warehouseId: store.id, receivedQty: 10 }] }), 'G10') as { id: string }
+    const g10 = await gl(G10.id)
+    const B10 = must(await call('POST', '/purchase/bills', { supplierId, supplierInvoiceNo: `ZZRP-INV-${stamp}-10`, supplierInvoiceDate: today, lines: [{ itemId: I1, grnLineId: at(g10, I1), qty: 10, unitPrice: 100, gstRate: 5 }], charges: [{ chargeTypeId: freight.id, amount: 100, taxOverride: { gstApplicable: false, mode: 'NONE', treatment: 'NON_TAXABLE', gstRate: 0, taxCategory: 'NON_GST', reason: 'ZZTEST freight carries no GST' } }] }), 'B10')
+    const bill10 = (B10.bill ?? B10) as { id: string; billNumber: string }
+    const saved = await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: bill10.id }, select: { taxableAmount: true, cgst: true, sgst: true, igst: true, roundOff: true, totalAmount: true, charges: { select: { amount: true, cgst: true, sgst: true, igst: true } } } })
+    const noGst = saved.charges.filter((c) => Number(c.cgst) + Number(c.sgst) + Number(c.igst) === 0).reduce((t, c) => t + Number(c.amount), 0)
+    const gstBase = Number(saved.taxableAmount) - noGst
+    const row = ((await run('purchase-register', { q: bill10.billNumber })).all.rows as Array<Record<string, unknown>>).find((r) => r.billNumber === bill10.billNumber && r.total !== undefined)
+    const adds = row ? Number(row.taxable) + Number(row.gst) + Number(row.nonGst ?? 0) + Number(row.roundOff ?? 0) : NaN
+    check(`Purchase Register: Taxable is the GST base (₹${gstBase}); ₹${noGst} freight without GST shows on its own; the row adds to the bill total`, !!row && noGst > 0 && near(row.taxable, gstBase) && near(row.nonGst, noGst) && near(adds, Number(saved.totalAmount)), row && { taxable: row.taxable, nonGst: row.nonGst, gst: row.gst, total: row.total, adds, saved: { taxable: Number(saved.taxableAmount), noGst } })
+  }
+
   // Drafts never show: a draft (on a PO still open) is not a receipt.
   {
     const open = await order([{ itemId: I3, qty: 5, unitRate: 50, gstRate: 5 }])
