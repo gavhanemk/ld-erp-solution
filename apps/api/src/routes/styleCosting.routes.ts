@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import { maySeeCosts, requirePermission, type AuthRequest } from '../middleware/auth'
 import { AppError } from '../middleware/errorHandler'
-import { costingStyles, styleCosting } from '../services/styleCosting.service'
+import { costingStyles, masterCosting, styleCosting } from '../services/styleCosting.service'
 
 /**
  * Production → Style Costing: a style's BOM costing, its manufacturing orders
@@ -19,6 +19,19 @@ const assertMaySeeCosts = (req: AuthRequest) => {
 router.get('/styles', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   assertMaySeeCosts(req)
   res.json({ success: true, data: await costingStyles(String(req.query.q ?? '')) })
+})
+
+/**
+ * GET /api/production/style-costing/master?style=&q=&colour=&customer=&so=&mo=&from=&to=
+ * — every style in one report: a row per style and a row per MO.
+ */
+router.get('/master', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  assertMaySeeCosts(req)
+  const q = (k: string) => (typeof req.query[k] === 'string' && req.query[k] ? String(req.query[k]) : undefined)
+  res.json({
+    success: true,
+    data: await masterCosting({ styleId: q('style'), styleQuery: q('q'), colour: q('colour'), customerId: q('customer'), so: q('so'), mo: q('mo'), from: q('from'), to: q('to') }),
+  })
 })
 
 /** GET /api/production/style-costing/:styleId?colour= — one style's costing. */

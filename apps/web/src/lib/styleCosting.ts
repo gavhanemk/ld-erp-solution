@@ -341,3 +341,110 @@ export function materialsByItem(materials: MaterialRow[], mos: OrderRow[]) {
   )
   return { rows, totals }
 }
+
+/** The figures every master row carries: pieces, the estimate and the actual cost head by head, losses and sales. */
+export interface MasterFigures {
+  planned: number
+  cut: number
+  made: number
+  madeB: number
+  damaged: number
+  rejected: number
+  scrapped: number
+  bGrade: number
+  estimate: number
+  estMaterial: number
+  estFabric: number
+  estTrims: number
+  estPacking: number
+  estLabour: number
+  estOverhead: number
+  fabric: number
+  trims: number
+  packing: number
+  material: number
+  labour: number
+  jobWork: number
+  overhead: number
+  actual: number
+  damagedValue: number
+  rejectedValue: number
+  scrappedValue: number
+  bGradeValue: number
+  /** Material issued beyond the MO's plan, at the rate it was issued at. */
+  overPlan: number
+  ordered: number
+  orderValue: number
+  invoicedQty: number
+  invoiced: number
+  /** Pieces invoiced × the actual cost a piece made of the order's own MOs. */
+  costOfSold: number
+  margin: number
+}
+
+/** One style in the master report: its whole history, as filtered. */
+export interface MasterStyle extends MasterFigures {
+  styleId: string
+  styleCode: string
+  styleName: string
+  brand: string
+  colours: string
+  sos: number
+  mos: number
+  mosDone: number
+  customers: number
+  doneEstimate: number
+  doneActual: number
+  /** Actual − estimated over its completed MOs; null with none completed. */
+  difference: number | null
+  perPiece: number | null
+  marginPct: number | null
+  madeAll: number
+}
+
+/**
+ * One row of the master report's MO-wise table: an MO (its order's sales
+ * shared across the order's MOs by pieces planned), an order not in
+ * production yet, or an invoice without an order.
+ */
+export interface MasterMo extends MasterFigures {
+  kind: 'MO' | 'SO_ONLY' | 'INVOICE_ONLY'
+  styleId: string
+  styleCode: string
+  styleName: string
+  brand: string
+  moId: string | null
+  moNumber: string | null
+  date: string
+  status: string
+  done: boolean
+  soNumber: string | null
+  customerId: string | null
+  customer: string
+  jobWorkOrder: boolean
+  colours: string
+  boms: string
+  labourBasis: 'FLOOR' | 'BOM' | 'NONE'
+  difference: number | null
+  perPiece: number | null
+  salesShared: boolean
+}
+
+export interface MasterCosting {
+  styles: MasterStyle[]
+  mos: MasterMo[]
+}
+
+/** The master figures added up. */
+export function sumFigures<T extends MasterFigures>(rows: T[]): MasterFigures {
+  const keys: Array<keyof MasterFigures> = [
+    'planned', 'cut', 'made', 'madeB', 'damaged', 'rejected', 'scrapped', 'bGrade',
+    'estimate', 'estMaterial', 'estFabric', 'estTrims', 'estPacking', 'estLabour', 'estOverhead',
+    'fabric', 'trims', 'packing', 'material', 'labour', 'jobWork', 'overhead', 'actual',
+    'damagedValue', 'rejectedValue', 'scrappedValue', 'bGradeValue', 'overPlan',
+    'ordered', 'orderValue', 'invoicedQty', 'invoiced', 'costOfSold', 'margin',
+  ]
+  const out = Object.fromEntries(keys.map((k) => [k, 0])) as unknown as MasterFigures
+  for (const r of rows) for (const k of keys) out[k] += Number(r[k] ?? 0)
+  return out
+}

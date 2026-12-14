@@ -216,6 +216,7 @@ router.get('/:id/export', async (req: AuthRequest, res) => {
     truncatedFrom: partial ? result.totalRows : undefined,
     dataName: more.length ? opened.section?.label : undefined,
     more,
+    noSummary: opened.top.workbookSummary === false,
   })
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
   res.setHeader('Content-Disposition', `attachment; filename="${name}"`)

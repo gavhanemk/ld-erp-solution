@@ -306,6 +306,8 @@ export async function buildRegisterWorkbook(opts: {
   dataName?: string
   /** The report's other tabs, a sheet each after the Data sheet: headings and rows, as plainly as Data. */
   more?: Array<{ name: string; columns: ReportColumn[]; rows: Array<Record<string, unknown>> }>
+  /** True: no Summary sheet, the rows only. */
+  noSummary?: boolean
 }): Promise<Buffer> {
   const { def, columns: cols, spec, rows, totals, analysis, grids, company, periodLabel, appliedFilters, runBy, truncatedFrom } =
     opts
@@ -341,7 +343,7 @@ export async function buildRegisterWorkbook(opts: {
   ]
 
   // Summary first, so the workbook opens on it as the report screen does.
-  buildSummarySheet(wb, lines, analysis, grids)
+  if (!opts.noSummary) buildSummarySheet(wb, lines, analysis, grids)
 
   // Data starts on the first row: the headings in row 1, the first line in
   // row 2, nothing above them. The accounts team sorts, filters and pastes

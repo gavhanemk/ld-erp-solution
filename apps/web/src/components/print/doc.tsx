@@ -818,9 +818,9 @@ export function Signatures({
 const cssString = (s: string) => JSON.stringify(s.replace(/[\r\n]+/g, ' '))
 
 /** The paper's own rules: A4, its margins, and the footer printed in them. */
-const pageRules = (footerLeft: string, pageMargin: string) => `
+const pageRules = (footerLeft: string, pageMargin: string, landscape = false) => `
 @page {
-  size: A4;
+  size: A4${landscape ? ' landscape' : ''};
   margin: ${pageMargin};
   @bottom-left {
     content: ${cssString(footerLeft.toUpperCase())};
@@ -855,11 +855,11 @@ const pageRules = (footerLeft: string, pageMargin: string) => `
  * is drawn over the app, and @page set from there would change how the app's
  * own screens print.
  */
-const sheetCss = (footerLeft: string, pageMargin = '10mm 11mm 14mm 11mm', withPage = true) => `
-${withPage ? pageRules(footerLeft, pageMargin) : ''}
+const sheetCss = (footerLeft: string, pageMargin = '10mm 11mm 14mm 11mm', withPage = true, landscape = false) => `
+${withPage ? pageRules(footerLeft, pageMargin, landscape) : ''}
 .print-toolbar {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-  width: 210mm; max-width: calc(100vw - 24px); box-sizing: border-box; margin: 0 auto 12px; padding: 8px 12px;
+  width: ${landscape ? '297mm' : '210mm'}; max-width: calc(100vw - 24px); box-sizing: border-box; margin: 0 auto 12px; padding: 8px 12px;
   background: #fff; border-radius: 6px; font: 13px "Helvetica Neue", Arial, sans-serif; color: #000;
 }
 .print-toolbar .tb-hint { color: #000; font-size: 12px; margin-right: auto; flex: 1; text-align: left; }
@@ -871,13 +871,13 @@ ${withPage ? pageRules(footerLeft, pageMargin) : ''}
 .print-toolbar .tb-primary { background: #000; border-color: #000; color: #fff; }
 .doc-options {
   display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
-  width: 210mm; max-width: calc(100vw - 24px); box-sizing: border-box; margin: 0 auto 12px; padding: 8px 12px;
+  width: ${landscape ? '297mm' : '210mm'}; max-width: calc(100vw - 24px); box-sizing: border-box; margin: 0 auto 12px; padding: 8px 12px;
   background: #fff; border-radius: 6px; font: 13px "Helvetica Neue", Arial, sans-serif; color: #000;
 }
 .doc-options select { padding: 5px 8px; border: 1px solid #000; border-radius: 6px; font: inherit; background: #fff; color: #000; }
 .doc-options label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .doc-sheet {
-  width: 210mm; min-height: 297mm; margin: 0 auto 12px; box-sizing: border-box;
+  width: ${landscape ? '297mm' : '210mm'}; min-height: ${landscape ? '210mm' : '297mm'}; margin: 0 auto 12px; box-sizing: border-box;
   padding: 10mm 11mm 8mm; background: #fff; color: #000;
   font-family: ${SANS}; font-size: 10px; line-height: 1.45;
   box-shadow: 0 2px 18px rgba(0,0,0,.35);
@@ -914,7 +914,7 @@ ${withPage ? pageRules(footerLeft, pageMargin) : ''}
     width: auto; margin: 0 !important; padding: 0 !important; box-shadow: none !important;
     /* The page less its margins, less a hair, so a short document puts its
        signatures at the foot of the page without spilling a blank one. */
-    min-height: 272mm;
+    min-height: ${landscape ? '185mm' : '272mm'};
   }
   .doc-screen-foot { display: none !important; }
   .doc-sheet table.doc-lines tr.doc-page-fill { display: table-row; }
@@ -947,6 +947,7 @@ export function DocumentSheet({
   subtitle,
   pageMargin,
   bare = false,
+  landscape = false,
   children,
 }: {
   company: CompanyInfo
@@ -977,6 +978,8 @@ export function DocumentSheet({
   pageMargin?: string
   /** No letterhead or title row: the document draws its own header (the compact tax invoice). */
   bare?: boolean
+  /** An A4 page on its side, for a report too wide to stand (the Style Costing master report). */
+  landscape?: boolean
   /** Under the company's name: "Manufacturer of: Fancy Fabrics" (the tax invoice). */
   tagline?: string | null
   /** More rows under the letterhead's contact column: [label, value] — "State", "Maharashtra, code 27". */
@@ -1005,7 +1008,7 @@ export function DocumentSheet({
 
   return (
     <>
-      <style dangerouslySetInnerHTML={{ __html: sheetCss(footerLeft, pageMargin, !preview) }} />
+      <style dangerouslySetInnerHTML={{ __html: sheetCss(footerLeft, pageMargin, !preview, landscape) }} />
       {!preview && <PrintToolbar backHref={backHref} backLabel={backLabel} copies={copies} fileName={fileName ?? number} />}
       {!preview && options && <div className="no-print doc-options">{options}</div>}
 

@@ -116,6 +116,7 @@ export function StoreSheet({
   subtitle,
   tagline,
   extraContact,
+  landscape,
 }: {
   company: Record<string, string | null>
   title: string
@@ -164,6 +165,8 @@ export function StoreSheet({
   /** Letterhead extras, for the tax invoice: a line under the name, more contact rows. */
   tagline?: string | null
   extraContact?: Array<[string, string | null | undefined]>
+  /** An A4 page on its side, for a report too wide to stand. */
+  landscape?: boolean
 }) {
   const cols: DocColumn[] = columns.map((c) => ({ key: c.key, head: c.head, width: c.width, align: c.align }))
   const shownBands = (bands ?? []).filter(Boolean) as SheetBand[]
@@ -184,6 +187,7 @@ export function StoreSheet({
       footerNote={footerNote}
       tagline={tagline}
       extraContact={extraContact}
+      landscape={landscape}
     >
       {party && (
         <PartyBlock heading={party.heading} name={party.name} code={party.code} meta={party.meta}>

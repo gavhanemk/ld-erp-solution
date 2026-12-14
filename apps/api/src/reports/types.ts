@@ -491,6 +491,8 @@ export interface ReportDefinition {
    * a sheet to each, named by tab, whichever tab it was exported from.
    */
   workbookAllTabs?: boolean
+  /** False: the workbook holds the tabs' rows only, no Summary sheet (Style Costing: "two sheets, nothing else"). */
+  workbookSummary?: false
   title: string
   description: string
   columns: ReportColumn[]

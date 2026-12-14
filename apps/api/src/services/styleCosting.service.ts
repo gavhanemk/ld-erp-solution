@@ -176,7 +176,12 @@ async function styleOrders(
   styleId: string,
   styleCode: string,
   colour: string | null,
-  opts: { keep?: (o: { customerId: string | null; customer: string; date: Date; moNumber: string; soNumber: string | null }) => boolean; materials?: boolean } = {},
+  opts: {
+    keep?: (o: { customerId: string | null; customer: string; date: Date; moNumber: string; soNumber: string | null }) => boolean
+    /** For the sales, where they are kept apart from the MOs: given the MOs kept, so an MO asked for keeps only its order. */
+    keepSale?: (r: SaleKeep, orders: Array<{ soId: string | null }>) => boolean
+    materials?: boolean
+  } = {},
 ) {
   const ck = (c: string | null | undefined) => (c ?? '').trim().toLowerCase()
   const lines = await prisma.mOLine.findMany({
@@ -457,7 +462,7 @@ async function styleOrders(
     orders,
     customers: [...byCustomer.values()].sort((a, b) => b.planned - a.planned),
     materials: opts.materials === false ? [] : await styleMaterials(styleCode, orders),
-    sales: await styleSales(styleId, colour, opts.keep),
+    sales: await styleSales(styleId, colour, opts.keepSale ? (r) => opts.keepSale!(r, orders) : opts.keep),
   }
 }
 
@@ -468,11 +473,10 @@ async function styleOrders(
  * raised without a sales order are one row of their own. Cancelled orders,
  * invoices and notes are left out.
  */
-async function styleSales(
-  styleId: string,
-  colour: string | null,
-  keep?: (o: { customerId: string | null; customer: string; date: Date; moNumber: string; soNumber: string | null }) => boolean,
-) {
+/** What a sales row is filtered by. */
+type SaleKeep = { soId: string | null; customerId: string | null; customer: string; date: Date; moNumber: string; soNumber: string | null }
+
+async function styleSales(styleId: string, colour: string | null, keep?: (o: SaleKeep) => boolean) {
   const ck = (c: string | null | undefined) => (c ?? '').trim().toLowerCase()
   const colourOk = (itemColour: string | null | undefined, lineColour?: string | null) => !colour || ck(itemColour ?? lineColour) === ck(colour)
   const [soLines, invLines, noteLines] = await Promise.all([
@@ -566,7 +570,7 @@ async function styleSales(
     // An order invoiced but with none of this style's lines left (its line taken off) still names its customer.
     .filter((r) => r.soNumber || !r.soId)
     .map((r) => ({ ...r, orderValue: round2(r.orderValue), invoiced: round2(r.invoiced) }))
-    .filter((r) => !keep || keep({ customerId: r.customerId, customer: r.customer, date: r.date, moNumber: '', soNumber: r.soNumber }))
+    .filter((r) => !keep || keep({ soId: r.soId, customerId: r.customerId, customer: r.customer, date: r.date, moNumber: '', soNumber: r.soNumber }))
     .sort((a, b) => b.date.getTime() - a.date.getTime())
 }
 
@@ -707,4 +711,234 @@ async function styleMaterials(styleCode: string, mos: Array<{ id: string; share:
         value: round2(m.value * share),
       }
     })
+}
+
+/** What the master report is narrowed by: the style (one, or words of its code or name), colour, customer, SO, MO and dates. */
+export interface MasterFilter {
+  styleId?: string
+  /** Words of a style's code or name. */
+  styleQuery?: string
+  colour?: string
+  customerId?: string
+  /** Part of an SO number. */
+  so?: string
+  /** Part of an MO number. */
+  mo?: string
+  /** The day an MO was made (an SO taken) between, yyyy-mm-dd, as the day reads in India. */
+  from?: string
+  to?: string
+}
+
+const OPEN_MO = new Set(['DRAFT', 'RELEASED', 'CUTTING', 'STITCHING', 'FINISHING', 'QC', 'PACKING'])
+
+/**
+ * The Style Costing master report (14 Dec 2026, the owner: "every style in
+ * one report, filters to see their data; one row per style, and one row per
+ * MO"): every style with an MO or a sales order, narrowed by the filters, as
+ *
+ *   - styles: one row per style — its orders, pieces, estimated and actual
+ *     cost head by head, losses, sales and margin;
+ *   - mos: one row per MO of a style — the same figures for the MO, with its
+ *     sales order's sales shared across its MOs by pieces planned; a row for
+ *     an order not in production yet, and for an invoice without an order.
+ *
+ * Every figure is styleOrders' own (the screen's), so the rows, the totals
+ * and the workbook never disagree.
+ */
+export async function masterCosting(f: MasterFilter) {
+  const colour = f.colour?.trim() || null
+  let ids: string[]
+  if (f.styleId) ids = [f.styleId]
+  else {
+    const [made, sold] = await Promise.all([
+      prisma.mOLine.findMany({ where: colour ? { color: { equals: colour, mode: 'insensitive' } } : {}, select: { styleId: true }, distinct: ['styleId'] }),
+      prisma.item.findMany({
+        where: { styleId: { not: null }, soLines: { some: { so: { status: { not: 'CANCELLED' } } } }, ...(colour ? { color: { equals: colour, mode: 'insensitive' } } : {}) },
+        select: { styleId: true },
+        distinct: ['styleId'],
+      }),
+    ])
+    ids = [...new Set([...made.map((x) => x.styleId), ...sold.map((x) => x.styleId as string)])]
+  }
+  const words = f.styleQuery?.trim()
+  const styles = await prisma.style.findMany({
+    where: { id: { in: ids }, ...(words ? { OR: [{ code: { contains: words, mode: 'insensitive' } }, { name: { contains: words, mode: 'insensitive' } }] } : {}) },
+    select: { id: true, code: true, name: true, brand: { select: { name: true } } },
+    orderBy: { code: 'asc' },
+  })
+  const moWords = f.mo?.trim().toLowerCase() || ''
+  const soWords = f.so?.trim().toLowerCase() || ''
+  const inDates = (d: Date) => (!f.from || istDay(d) >= f.from) && (!f.to || istDay(d) <= f.to)
+  const keepMo = (o: { customerId: string | null; date: Date; moNumber: string; soNumber: string | null }) =>
+    (!f.customerId || o.customerId === f.customerId) &&
+    inDates(o.date) &&
+    (!moWords || o.moNumber.toLowerCase().includes(moWords)) &&
+    (!soWords || (o.soNumber ?? '').toLowerCase().includes(soWords))
+  const keepSale = (r: SaleKeep, orders: Array<{ soId: string | null }>) =>
+    (!f.customerId || r.customerId === f.customerId) &&
+    inDates(r.date) &&
+    (!soWords || (r.soNumber ?? '').toLowerCase().includes(soWords)) &&
+    // An MO asked for: only the order it was made for.
+    (!moWords || (r.soId != null && orders.some((o) => o.soId === r.soId)))
+
+  type Money = number
+  const z = () => ({
+    planned: 0, cut: 0, made: 0, madeB: 0, damaged: 0, rejected: 0, scrapped: 0, bGrade: 0,
+    estimate: 0 as Money, estMaterial: 0, estFabric: 0, estTrims: 0, estPacking: 0, estLabour: 0, estOverhead: 0,
+    fabric: 0, trims: 0, packing: 0, material: 0, labour: 0, jobWork: 0, overhead: 0, actual: 0,
+    damagedValue: 0, rejectedValue: 0, scrappedValue: 0, bGradeValue: 0, overPlan: 0,
+    ordered: 0, orderValue: 0, invoicedQty: 0, invoiced: 0, costOfSold: 0, margin: 0,
+  })
+  type Figures = ReturnType<typeof z>
+  const add = (into: Figures, from: Partial<Figures>) => {
+    for (const k of Object.keys(from) as Array<keyof Figures>) into[k] += Number(from[k] ?? 0)
+  }
+  const tidy = (x: Figures) => {
+    for (const k of Object.keys(x) as Array<keyof Figures>) x[k] = round2(x[k])
+    return x
+  }
+
+  const styleRows = []
+  const moRows = []
+  for (const st of styles) {
+    const r = await styleOrders(st.id, st.code, colour, { keep: keepMo, keepSale, materials: true })
+    if (!r.orders.length && !r.sales.length) continue
+    // Material issued beyond the plan, MO by MO, at the rate it was issued at.
+    const overPlan = new Map<string, number>()
+    for (const m of r.materials) {
+      const over = m.issued - m.planned
+      if (over > 0.0005 && m.issued > 0.0005) overPlan.set(m.moId, (overPlan.get(m.moId) ?? 0) + over * (m.value / m.issued))
+    }
+    const perPieceOf = (mos: typeof r.orders) => {
+      const making = mos.filter((o) => o.made + o.madeB > 0)
+      const n = making.reduce((t, o) => t + o.made + o.madeB, 0)
+      return n > 0 ? making.reduce((t, o) => t + o.actual, 0) / n : null
+    }
+    const stylePerPiece = perPieceOf(r.orders)
+    const figuresOf = (o: (typeof r.orders)[number]): Partial<Figures> => {
+      const pc = o.planned > 0 ? o.estimate / o.planned : 0
+      const bGrade = Math.max(o.bGradeFloor, o.madeB)
+      return {
+        planned: o.planned, cut: o.cut, made: o.made, madeB: o.madeB, damaged: o.damaged, rejected: o.rejected, scrapped: o.scrapped, bGrade,
+        estimate: o.estimate, estMaterial: o.estMaterial, estFabric: o.estFabric, estTrims: o.estTrims, estPacking: o.estPacking, estLabour: o.estLabour, estOverhead: o.estOverhead,
+        fabric: o.fabric, trims: o.trims, packing: o.packing, material: o.actualMaterial, labour: o.labour, jobWork: o.jobWorkBilled, overhead: o.overhead, actual: o.actual,
+        damagedValue: o.damagedValue, rejectedValue: o.rejectedValue, scrappedValue: o.scrappedValue, bGradeValue: bGrade * pc,
+        overPlan: overPlan.get(o.id) ?? 0,
+      }
+    }
+
+    const total = z()
+    let done = 0
+    let doneEstimate = 0
+    let doneActual = 0
+    const soIds = new Set<string>()
+    const rowsOfStyle: Array<Record<string, unknown>> = []
+    // Each MO, with its order's sales shared across the order's MOs by pieces planned.
+    const shareOfSale = new Map<string, { share: number; sale: (typeof r.sales)[number]; perPiece: number | null }>()
+    for (const sale of r.sales) {
+      if (!sale.soId) continue
+      const mos = r.orders.filter((o) => o.soId === sale.soId)
+      const planned = mos.reduce((t, o) => t + o.planned, 0)
+      const perPiece = perPieceOf(mos) ?? stylePerPiece
+      for (const o of mos) shareOfSale.set(o.id, { share: planned > 0 ? o.planned / planned : 1 / mos.length, sale, perPiece })
+    }
+    for (const o of r.orders) {
+      const fig = figuresOf(o)
+      const isDone = !OPEN_MO.has(o.status)
+      const s = shareOfSale.get(o.id)
+      const sales: Partial<Figures> = s
+        ? (() => {
+            const invoicedQty = s.sale.invoicedQty * s.share
+            const invoiced = s.sale.invoiced * s.share
+            const costOfSold = s.perPiece == null ? 0 : invoicedQty * s.perPiece
+            return { ordered: s.sale.ordered * s.share, orderValue: s.sale.orderValue * s.share, invoicedQty, invoiced, costOfSold, margin: invoiced - costOfSold }
+          })()
+        : {}
+      const row = tidy(Object.assign(z(), fig, sales))
+      add(total, { ...fig, ...sales })
+      if (isDone) {
+        done += 1
+        doneEstimate += o.estimate
+        doneActual += o.actual
+      }
+      if (o.soId) soIds.add(o.soId)
+      const madeAll = o.made + o.madeB
+      rowsOfStyle.push({
+        kind: 'MO',
+        styleId: st.id,
+        styleCode: st.code,
+        styleName: st.name,
+        brand: st.brand?.name ?? '',
+        moId: o.id,
+        moNumber: o.moNumber,
+        date: o.date,
+        status: o.status,
+        done: isDone,
+        soNumber: o.soNumber,
+        customerId: o.customerId,
+        customer: o.customer,
+        jobWorkOrder: o.jobWork,
+        colours: o.colours.join(', '),
+        boms: o.versions.map((v) => `v${v}`).join(', '),
+        labourBasis: o.labourBasis,
+        ...row,
+        difference: isDone && o.estimate > 0 ? round2(o.actual - o.estimate) : null,
+        perPiece: madeAll > 0 ? round2(o.actual / madeAll) : null,
+        salesShared: s ? s.share < 0.999 : false,
+      })
+    }
+    // An order not in production yet, and invoices without an order: their sales, no cost.
+    for (const sale of r.sales) {
+      if (sale.soId && r.orders.some((o) => o.soId === sale.soId)) continue
+      if (sale.soId) soIds.add(sale.soId)
+      const costOfSold = stylePerPiece == null ? 0 : sale.invoicedQty * stylePerPiece
+      const sales = { ordered: sale.ordered, orderValue: sale.orderValue, invoicedQty: sale.invoicedQty, invoiced: sale.invoiced, costOfSold, margin: sale.invoiced - costOfSold }
+      add(total, sales)
+      rowsOfStyle.push({
+        kind: sale.soId ? 'SO_ONLY' : 'INVOICE_ONLY',
+        styleId: st.id,
+        styleCode: st.code,
+        styleName: st.name,
+        brand: st.brand?.name ?? '',
+        moId: null,
+        moNumber: null,
+        date: sale.date,
+        status: sale.soId ? 'NOT_STARTED' : 'INVOICED',
+        done: false,
+        soNumber: sale.soNumber,
+        customerId: sale.customerId,
+        customer: sale.customer,
+        jobWorkOrder: sale.jobWork,
+        colours: '',
+        boms: '',
+        labourBasis: 'NONE',
+        ...tidy(Object.assign(z(), sales)),
+        difference: null,
+        perPiece: null,
+        salesShared: false,
+      })
+    }
+    tidy(total)
+    const madeAll = total.made + total.madeB
+    styleRows.push({
+      styleId: st.id,
+      styleCode: st.code,
+      styleName: st.name,
+      brand: st.brand?.name ?? '',
+      colours: [...new Set(r.orders.flatMap((o) => o.colours))].join(', '),
+      sos: soIds.size,
+      mos: r.orders.length,
+      mosDone: done,
+      customers: [...new Set(rowsOfStyle.map((x) => x.customer as string).filter(Boolean))].length,
+      ...total,
+      doneEstimate: round2(doneEstimate),
+      doneActual: round2(doneActual),
+      difference: done ? round2(doneActual - doneEstimate) : null,
+      perPiece: stylePerPiece == null ? null : round2(stylePerPiece),
+      marginPct: total.invoiced > 0 ? round2((total.margin / total.invoiced) * 100) : null,
+      madeAll,
+    })
+    moRows.push(...rowsOfStyle)
+  }
+  return { styles: styleRows, mos: moRows }
 }
