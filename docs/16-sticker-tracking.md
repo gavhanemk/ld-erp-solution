@@ -1579,7 +1579,7 @@ Both are fixed on the Phase 5 branch (its fourth commit): the split writes the b
 - **Work at an outside unit** is late against its job work order's due date. One whose order names no due date is never late; it is listed apart as "No due date", with an exception on the report saying how many.
 - **Work on our floor** is late against the process's **Normal turnaround (days)**, a new box in Masters → Processes (whole days, 0–365). Left blank, the days-held setting decides, as before.
 - The Turnaround tab has a **Due by** column: the job work order, the process, or the days-held setting. The Contractor Scorecard's "On time" follows the same rule.
-- **Migration** `20261213100700_process_normal_turnaround`: `operations.normalTurnaroundDays`, nullable. Additive. Applied with `migrate deploy` to the demo, clean and both live-copy databases; `migrate diff` shows only the old drift.
+- **Migration** `20261214150700_process_normal_turnaround`: `operations.normalTurnaroundDays`, nullable. Additive. Applied with `migrate deploy` to the demo, clean and both live-copy databases; `migrate diff` shows only the old drift.
 
 | Check | Result |
 |---|---|

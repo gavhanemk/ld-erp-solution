@@ -149,7 +149,7 @@ Design: `docs/15-job-work-out.md` §15.
 
 **Migration**, on branch `feat/sticker-tracking-phase-6` (stacked on Phases 3–5). Local only; not on live. It goes on live after Phase 5's two, and only after "APPROVED FOR LIVE".
 
-- `20261213100700_process_normal_turnaround`: `operations.normalTurnaroundDays` (whole days, nullable). The Turnaround report calls in-house work late after it; blank keeps the days-held setting. Work at a unit stays late against its job work order's due date.
+- `20261214150700_process_normal_turnaround`: `operations.normalTurnaroundDays` (whole days, nullable). The Turnaround report calls in-house work late after it; blank keeps the days-held setting. Work at a unit stays late against its job work order's due date.
 
 Design: `docs/16-sticker-tracking.md` §19.5.
 
