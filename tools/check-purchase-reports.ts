@@ -379,6 +379,28 @@ async function main() {
     check(`Indent against PO: no closed requisition listed; Still to Order = Indent − (Ordered − Closed Short) on all ${rows.length} rows`, okay(r) && listedClosed === 0 && wrong.length === 0, { status: r.status, listedClosed, wrong: wrong.slice(0, 2) })
   }
 
+  // Supplier Outstanding: as on a day; a note after full payment leaves the supplier owing us.
+  {
+    const yesterday = new Date(Date.parse(today) - 86_400_000).toISOString().slice(0, 10)
+    const asOnRows = async (asOn: string) => (must(await call('GET', `/reports/supplier-outstanding/run?asOn=${asOn}&supplierId=${supplierId}&q=ZZRP-INV-${stamp}`), 'outstanding as on').rows ?? []) as Array<Record<string, unknown>>
+    const before = await asOnRows(yesterday)
+    const now = await asOnRows(today)
+    const b1Now = now.find((r) => r.billNumber === bill1.billNumber)
+    check('Supplier Outstanding as on yesterday: today\'s bills are not yet there; as on today B1 owes 4,520', !before.some((r) => r.billNumber === bill1.billNumber) && !!b1Now && near(b1Now.balance, 4520), { yesterday: before.length, b1: b1Now && b1Now.balance })
+
+    // A bill paid in full, then a ₹525 claim posted on it: the supplier owes us ₹525.
+    const PO14 = await order([{ itemId: I1, qty: 10, unitRate: 100, gstRate: 5 }])
+    const G14 = must(await call('POST', '/purchase/grn', { poId: PO14.id, challanNo: `ZZRP-${stamp}-14`, challanDate: today, lines: [{ poLineId: PO14.lines[0].id, warehouseId: store.id, receivedQty: 10 }] }), 'G14') as { id: string }
+    const B14 = must(await call('POST', '/purchase/bills', { supplierId, supplierInvoiceNo: `ZZRP-INV-${stamp}-14`, supplierInvoiceDate: today, lines: [{ itemId: I1, grnLineId: at(await gl(G14.id), I1), qty: 10, unitPrice: 100, gstRate: 5 }] }), 'B14')
+    const bill14 = (B14.bill ?? B14) as { id: string; billNumber: string }
+    must(await call('POST', '/purchase/payments', { billId: bill14.id, amount: 1050, mode: 'CASH', paymentDate: today }), 'P14')
+    const line14 = (await prisma.purchaseInvoiceLine.findFirst({ where: { billId: bill14.id }, select: { id: true } }))!.id
+    const claim = must(await call('POST', '/purchase/notes', { supplierId, billId: bill14.id, noteDate: today, docType: 'OUR_DEBIT_NOTE', issuedBy: 'OUR_COMPANY', reason: 'DAMAGED_MATERIAL', gstTreatment: 'NO_GST_IMPACT', lines: [{ itemId: I1, billLineId: line14, qty: 5, unitPrice: 100, gstRate: 5 }] }), 'claim 14') as { id: string }
+    const posted = await call('POST', `/purchase/notes/${claim.id}/post`, {})
+    const r14 = (await asOnRows(today)).find((r) => r.billNumber === bill14.billNumber)
+    check('Supplier Outstanding: a bill paid in full, then a ₹525 claim posted — the supplier owes us ₹525', okay(posted) && !!r14 && near(r14.balance, -525) && r14.bucket === 'Owed to us', { post: posted.status, msg: String(posted.body?.message ?? '').slice(0, 160), row: r14 && { balance: r14.balance, bucket: r14.bucket, adjusted: r14.adjusted } })
+  }
+
   // Drafts never show: a draft (on a PO still open) is not a receipt.
   {
     const open = await order([{ itemId: I3, qty: 5, unitRate: 50, gstRate: 5 }])
