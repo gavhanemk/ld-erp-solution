@@ -8,7 +8,8 @@ import { noteRegister } from './definitions/note-register'
 import { indentAgainstPo } from './definitions/indent-against-po'
 import { purchasesByItem } from './definitions/purchases-by-item'
 import { grnQcRegister } from './definitions/grn-qc'
-import { tdsRegister } from './definitions/tds-register'
+import { tdsPendingRegister, tdsRegister } from './definitions/tds-register'
+import { withSections } from './sections'
 import { SALES_REPORTS } from './definitions/sales'
 import { INVENTORY_REPORTS } from './definitions/inventory-reports'
 import { wipReconciliation } from './definitions/wip-reconciliation'
@@ -36,7 +37,14 @@ export const REPORTS: ReportDefinition[] = [
   indentAgainstPo,
   supplierOutstanding,
   noteRegister,
-  tdsRegister,
+  // Deducted, and what is still to deduct (owner, 12 Dec 2026): one report, two tabs.
+  withSections(
+    { id: tdsRegister.id, module: tdsRegister.module, title: tdsRegister.title, description: tdsRegister.description },
+    [
+      { key: 'deducted', label: 'Deducted', report: tdsRegister },
+      { key: 'pending', label: 'Pending', report: tdsPendingRegister },
+    ],
+  ),
   // Inventory — nine (30 Nov 2026), from eighteen: a subject answered from
   // two sides is one report with a tab for each (definitions/inventory-reports.ts).
   ...INVENTORY_REPORTS,

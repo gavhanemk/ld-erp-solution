@@ -57,6 +57,9 @@ export const NOTE_REASON_WORDS: Record<PurchaseNoteReason, string> = {
   EXCESS_BILLING: 'Excess billing',
   POST_PURCHASE_DISCOUNT: 'Discount after the bill',
   OTHER: 'Something else',
+  LOST_AT_JOB_WORKER: 'Lost at the job worker',
+  EXCESS_PROCESS_LOSS: 'Process loss above the allowance',
+  REJECTED_WORKMANSHIP: "Rejected for the job worker's workmanship",
 }
 
 /**

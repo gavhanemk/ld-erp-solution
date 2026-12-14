@@ -12,9 +12,9 @@ import { api, ApiError, apiErrorMessage, can } from '@/lib/api'
 import { SendJobWorkDialog, ReceiveJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
 import { JobWorkOrdersTab } from '@/components/inventory/jobWorkOrders/JobWorkOrdersTab'
 import { ToInspectTab } from '@/components/inventory/jobWorkOrders/ToInspectTab'
+import { CloseByHandDialog } from '@/components/inventory/jobWorkOrders/CloseByHandDialog'
 import type { ToInspect } from '@/components/inventory/jobWorkOrders/orderTypes'
-import { JobWorkDebitNoteDialog } from '@/components/inventory/JobWorkDebitNoteDialog'
-import { PurchaseBillDialog } from '@/components/purchase/PurchaseBillDialog'
+import { SettleTab } from '@/components/inventory/jobWorkOrders/SettleTab'
 import { FilterMenu, type FilterChoice } from '@/components/masters/FilterMenu'
 import { DashCard, Highlights, KpiTile, TONE, inr, qtyFmt, qtyLine } from '@/components/dashboard/DashKit'
 import { Pagination } from '@/components/tables/Pagination'
@@ -206,7 +206,7 @@ const PAGE = 50
 /** The sideways scrollbar under the Challans list: thicker, on a track, easy to catch (as Goods Receipt). */
 const EASY_SIDEWAYS_BAR = '[&::-webkit-scrollbar]:h-3 [&::-webkit-scrollbar-track]:bg-secondary [&::-webkit-scrollbar-track]:rounded-full'
 
-type View = 'orders' | 'challans' | 'inspect' | 'dashboard'
+type View = 'orders' | 'challans' | 'inspect' | 'settle' | 'dashboard'
 
 /** Per-unit totals, largest first: quantities in different units are never added. */
 function byUnit(rows: Array<{ uom: string; qty: number }>) {
@@ -220,7 +220,7 @@ function JobWorkScreen() {
   const router = useRouter()
   const pathname = usePathname()
   const asked = params.get('view')
-  const view: View = asked === 'dashboard' || asked === 'orders' || asked === 'inspect' ? asked : 'challans'
+  const view: View = asked === 'dashboard' || asked === 'orders' || asked === 'inspect' || asked === 'settle' ? asked : 'challans'
   const setView = (v: View) => {
     const next = new URLSearchParams(params.toString())
     if (v === 'challans') next.delete('view')
@@ -249,9 +249,17 @@ function JobWorkScreen() {
   const [outward, setOutward] = useState<OutwardRef | null>(null)
   /** A return just saved: stickers for what came back, ready to print. */
   const [inward, setInward] = useState<InwardRef | null>(null)
-  const [charging, setCharging] = useState<string | null>(null)
   // The job worker's processing bill being booked for a challan.
-  const [billing, setBilling] = useState<{ challanId: string; challanNumber: string; jobWorkerId: string; process: string } | null>(null)
+  // The Settle tab opened for one job worker (from a challan's row), or for all.
+  const [settleWorker, setSettleWorker] = useState<string | null>(null)
+  // …or for one order: the Production Floor's "Settle & bills" link (?view=settle&order=…).
+  const settleOrder = view === 'settle' ? params.get('order') : null
+  const showAllSettle = () => {
+    setSettleWorker(null)
+    const next = new URLSearchParams(params.toString())
+    next.delete('order')
+    router.replace(`${pathname}?${next.toString()}`, { scroll: false })
+  }
 
   const [search, setSearch] = useState('')
   const [picked, setPicked] = useState<Partial<Record<FilterKey, string[]>>>({})
@@ -539,25 +547,8 @@ function JobWorkScreen() {
     }
   }
 
-  /** The job worker will not return the rest: written off as lost there, with the reason kept. */
-  const closeShort = async (r: LineRow) => {
-    const reason = prompt(
-      `Why is ${r.challanNumber} being closed with material still out?\n\nWhat is still at ${r.jobWorkerName} is written off as lost there, on a receipt of its own.`,
-    )
-    if (!reason || reason.trim().length < 5) return
-    setBusy(r.challanId)
-    setError(null)
-    setMessage(null)
-    try {
-      const res = await api.post<{ message?: string }>(`/inventory/job-work/${r.challanId}/close`, { reason: reason.trim() })
-      await load()
-      if (res.message) setMessage(res.message)
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not close it.')
-    } finally {
-      setBusy(null)
-    }
-  }
+  /** The job worker will not return the rest: written off as lost there, with a loss reason (D2). */
+  const [closing, setClosing] = useState<{ id: string; challanNumber: string; jobWorkerName: string; stillOut: string; sentByName: string | null } | null>(null)
 
   /** A receipt entered by mistake: what it brought in goes out again, and the challan is open again. */
   const cancelReceipt = async (r: LineRow, ret: { id: string; returnNumber: string }) => {
@@ -1043,6 +1034,7 @@ function JobWorkScreen() {
               { key: 'orders', label: 'Orders', icon: ClipboardList },
               { key: 'challans', label: 'Challans', icon: List },
               { key: 'inspect', label: 'To inspect', icon: ClipboardCheck },
+              ...(can('purchase', 'view') ? [{ key: 'settle' as const, label: 'Settle & bills', icon: FileMinus }] : []),
               { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
             ] as const).map((t) => (
               <button
@@ -1090,7 +1082,7 @@ function JobWorkScreen() {
               </button>
             )}
           </div>
-        ) : (
+        ) : view === 'settle' ? null : (
           <div className="flex flex-wrap items-center gap-2">
             <button className="btn-ghost" onClick={() => void load()} disabled={loading} title="Refresh">
               <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
@@ -1125,6 +1117,20 @@ function JobWorkScreen() {
       </div>
 
       {view === 'orders' && <JobWorkOrdersTab createOpen={creatingOrder} onCreateClose={() => setCreatingOrder(false)} />}
+
+      {view === 'settle' && (
+        <>
+          {(settleWorker || settleOrder) && (
+            <p className="text-muted-foreground text-xs">
+              Showing {settleOrder ? 'one order' : 'one job worker'}.{' '}
+              <button type="button" className="text-foreground underline" onClick={showAllSettle}>
+                Show all
+              </button>
+            </p>
+          )}
+          <SettleTab key={settleOrder ?? 'all'} orderId={settleOrder ?? undefined} jobWorkerId={settleOrder ? null : settleWorker} onChanged={() => void load()} />
+        </>
+      )}
 
       {error && (
         <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
@@ -1267,17 +1273,17 @@ function JobWorkScreen() {
                         { key: 'print', label: 'View / print', icon: <Printer size={14} />, href: `/print/job-work/${r.challanId}`, newTab: true },
                       ]
                       if (r.orderId) actions.push({ key: 'order', label: `Open ${r.orderNumber}`, icon: <ClipboardList size={14} />, href: `/inventory/job-work/orders/${r.orderId}` })
-                      // The job worker's bill for their processing: an expense bill tied to this challan.
-                      if (r.status !== 'CANCELLED' && r.status !== 'PENDING_APPROVAL' && can('purchase', 'create'))
+                      // Their bill and what they pay for are settled from their charges (Phase 4, D8): the Settle tab, for this job worker.
+                      if (r.orderId && r.status !== 'CANCELLED' && r.status !== 'PENDING_APPROVAL' && can('purchase', 'view'))
                         actions.push({
-                          key: 'bill',
-                          label: r.bills.length ? 'Book another bill from the job worker' : "Book the job worker's bill",
+                          key: 'settle',
+                          label: `Settle and bill ${r.jobWorkerName}`,
                           icon: <FileText size={14} />,
-                          onClick: () => setBilling({ challanId: r.challanId, challanNumber: r.challanNumber, jobWorkerId: r.jobWorkerId, process: r.process }),
+                          onClick: () => {
+                            setSettleWorker(r.jobWorkerId)
+                            setView('settle')
+                          },
                         })
-                      // Pieces spoiled at the unit, not yet charged: a debit note to the job worker.
-                      if (all.some((l) => (l.damagedUncharged ?? 0) > 0) && can('purchase', 'create'))
-                        actions.push({ key: 'charge', label: 'Charge damage to the job worker', icon: <FileMinus size={14} />, onClick: () => setCharging(r.challanId) })
                       // Each receipt against the challan, once, for one entered by mistake.
                       const receipts = [...new Map(all.flatMap((l) => l.returns ?? []).map((x) => [x.id, x])).values()]
                       if (can('inventory', 'edit'))
@@ -1305,7 +1311,17 @@ function JobWorkScreen() {
                           key: 'close',
                           label: 'Close — the rest will not come back',
                           icon: busy === r.challanId ? <Loader2 size={14} className="animate-spin" /> : <Ban size={14} />,
-                          onClick: () => void closeShort(r),
+                          onClick: () =>
+                            setClosing({
+                              id: r.challanId,
+                              challanNumber: r.challanNumber,
+                              jobWorkerName: r.jobWorkerName,
+                              sentByName: r.sentByName,
+                              stillOut: all
+                                .filter((l) => l.stillOutQty > 0)
+                                .map((l) => `${qtyFmt(l.stillOutQty)} ${l.uom} ${l.itemName}`)
+                                .join(', '),
+                            }),
                           disabled: busy === r.challanId,
                         })
                       if (untouched)
@@ -1788,27 +1804,15 @@ function JobWorkScreen() {
         </>
       )}
 
-      {billing && (
-        <PurchaseBillDialog
-          open
-          forJobWork={billing}
-          onClose={() => setBilling(null)}
+      {closing && (
+        <CloseByHandDialog
+          challan={closing}
+          onClose={() => setClosing(null)}
           onSaved={(msg) => {
-            setBilling(null)
-            setMessage(msg ?? `The job worker's bill for ${billing.challanNumber} is booked.`)
+            setClosing(null)
+            setMessage(msg)
             void load()
           }}
-        />
-      )}
-
-      {charging && (
-        <JobWorkDebitNoteDialog
-          challanId={charging}
-          onClose={() => {
-            setCharging(null)
-            void load()
-          }}
-          onSaved={(msg) => setMessage(msg)}
         />
       )}
 

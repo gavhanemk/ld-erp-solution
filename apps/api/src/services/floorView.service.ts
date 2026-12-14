@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient, WipBucket } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { balancesOf, keyOf, sizeBalancesOf } from './wip.service'
 import { isLastStep, nextStepAfter } from './route.service'
+import { isFloorLive } from './jobWork/floorOrders'
 import { stepFigures } from './floor.service'
 import { netSizeChanges } from './sizeChanges.service'
 
@@ -160,8 +161,10 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
             billDate: true,
             reason: true,
             reversedAt: true,
-            transfer: { select: { id: true, transferNumber: true, isRework: true, jobCardId: true } },
+            transfer: { select: { id: true, transferNumber: true, isRework: true, jobCardId: true, valuePerPiece: true } },
             entries: { where: ofLine, select: { bucket: true, qty: true, vendorId: true } },
+            // What the return charged, and how much of it a bill has taken (Phase 5).
+            jobWorkCharges: { select: { qty: true, amount: true, billings: { where: { purchaseInvoice: { status: { not: 'CANCELLED' } } }, select: { qty: true } } } },
           },
         },
       },
@@ -285,6 +288,11 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         chargeQty: e.chargeQty ?? 0,
         chargeRate: Number(e.chargeRate ?? 0),
         amount: Math.round((e.chargeQty ?? 0) * Number(e.chargeRate ?? 0) * 100) / 100,
+        // Billed through Job Work Out's bills since Phase 5: the share of the charge a bill has taken.
+        billedAmount:
+          Math.round(
+            e.jobWorkCharges.reduce((t, c) => t + (Number(c.qty) > 0 ? (Number(c.amount ?? 0) * Math.min(1, c.billings.reduce((q, b) => q + Number(b.qty), 0) / Number(c.qty))) : 0), 0) * 100,
+          ) / 100,
         billNo: e.billNo,
         billDate: e.billDate,
         reason: e.reason,
@@ -292,8 +300,9 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
     return {
       id: j.id,
       orderNumber: j.orderNumber,
-      status: j.status,
-      rate: Number(j.rate),
+      // The floor's words: still taking pieces (OPEN, or IN_PROGRESS since Phase 5), closed, or cancelled.
+      status: isFloorLive(j.status) ? ('OPEN' as const) : j.status === 'CANCELLED' ? ('CANCELLED' as const) : ('CLOSED' as const),
+      rate: j.rate == null ? null : Number(j.rate),
       expectedBy: j.expectedBy,
       notes: j.notes,
       createdAt: j.createdAt,
@@ -306,10 +315,17 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
       damaged: returns.reduce((t, r) => t + r.damaged, 0),
       held: heldNow,
       charged: Math.round(returns.reduce((t, r) => t + r.amount, 0) * 100) / 100,
-      billed: Math.round(returns.filter((r) => r.billNo).reduce((t, r) => t + r.amount, 0) * 100) / 100,
+      billed: Math.round(returns.reduce((t, r) => t + (r.billNo ? r.amount : r.billedAmount), 0) * 100) / 100,
       challans: j.wipEvents
         .filter((e) => e.type === 'DISPATCH' && e.transfer && (!only || e.transfer.jobCardId === only.jobCardId))
-        .map((e) => ({ id: e.transfer!.id, number: e.transfer!.transferNumber, isRework: e.transfer!.isRework, date: e.eventDate, cancelled: !!e.reversedAt })),
+        .map((e) => ({
+          id: e.transfer!.id,
+          number: e.transfer!.transferNumber,
+          isRework: e.transfer!.isRework,
+          date: e.eventDate,
+          cancelled: !!e.reversedAt,
+          valuePerPiece: e.transfer!.valuePerPiece == null ? null : Number(e.transfer!.valuePerPiece),
+        })),
       returns,
     }
   })

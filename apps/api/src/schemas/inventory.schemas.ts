@@ -827,13 +827,6 @@ export const floorReturnSchema = z.object({
     .min(1, 'Say what came back'),
 })
 
-/** Charging a job worker for pieces damaged at their unit. */
-export const jobWorkDebitNoteSchema = z.object({
-  /** What each damaged piece is charged at, by receipt line; the challan's value when left out. */
-  rates: z.record(z.string(), z.number().min(0).max(9_999_999)).optional(),
-  gstRate: z.number().min(0).max(28).optional(),
-  notes: z.string().trim().max(1000).optional().nullable(),
-})
 
 export const cancelJobWorkChallanSchema = z.object({
   reason: z
@@ -849,6 +842,8 @@ export const closeJobWorkChallanSchema = z.object({
     .trim()
     .min(5, 'Say why it is being closed with material still out — one line is enough')
     .max(500),
+  /** Why it is lost: a reason from Masters → Loss Reasons, and so who pays (owner, 12 Dec 2026). */
+  lossReasonId: z.string({ required_error: 'Pick why it is lost — a loss reason' }).min(1, 'Pick why it is lost — a loss reason'),
 })
 
 /**

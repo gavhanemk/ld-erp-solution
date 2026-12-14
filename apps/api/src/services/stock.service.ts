@@ -487,7 +487,10 @@ export async function recordMovement(
     )
   }
   const fromInspectionHold = m.grade === 'Q' && m.referenceType === 'JOB_WORK_INSPECTION'
-  if (m.atRate !== undefined && (m.direction !== 'OUT' || (store.kind !== 'TRANSIT' && !(m.restoring && m.referenceType === 'STOCK_REALLOCATION') && !fromInspectionHold))) {
+  // Pieces a job worker pays for (rejected or damaged, held as grade R): when the debit note is
+  // raised their value leaves at what was frozen for them, as recovered (Job Work Out Phase 4).
+  const jobWorkRecovery = m.grade === 'R' && m.referenceType === 'JOB_WORK_RECOVERY'
+  if (m.atRate !== undefined && (m.direction !== 'OUT' || (store.kind !== 'TRANSIT' && !(m.restoring && m.referenceType === 'STOCK_REALLOCATION') && !fromInspectionHold && !jobWorkRecovery))) {
     throw new AppError('Only goods leaving a transit store go at their own transfer’s rate.', 500, 'RATE_NOT_ALLOWED')
   }
 
@@ -646,11 +649,11 @@ export async function recordMovement(
       throw new AppError(
         m.restoring
           ? `This share carries only ₹${before.value} of this item, less than the ${qty} going back at ₹${unitRate}. Run the Stock Reconciliation report before going on.`
-          : fromInspectionHold
-            ? `What waits for inspection here carries only ₹${before.value} of this item, less than the ${qty} going out at ₹${unitRate}. Run the Stock Reconciliation report before going on.`
+          : fromInspectionHold || jobWorkRecovery
+            ? `What is held here carries only ₹${before.value} of this item, less than the ${qty} going out at ₹${unitRate}. Run the Stock Reconciliation report before going on.`
             : `The transit store carries only ₹${before.value} of this item, less than the ${qty} going out at ₹${unitRate}. Run the Stock Reconciliation report before going on.`,
         409,
-        m.restoring ? 'SHARE_VALUE' : fromInspectionHold ? 'HOLD_VALUE' : 'TRANSIT_VALUE',
+        m.restoring ? 'SHARE_VALUE' : fromInspectionHold || jobWorkRecovery ? 'HOLD_VALUE' : 'TRANSIT_VALUE',
       )
     }
   }

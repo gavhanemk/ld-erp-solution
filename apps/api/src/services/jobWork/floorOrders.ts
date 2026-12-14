@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client'
+import type { JobWorkOrderStatus, Prisma } from '@prisma/client'
 
 /**
  * The Production Floor's own job work orders: one MO step at one outside
@@ -19,3 +19,11 @@ export function hasMoAndStep<T extends { mo: unknown; step: unknown }>(o: T): o 
 
 /** The step ids of a list of floor orders, for a query over their stages. */
 export const stepIdsOf = (orders: Array<{ stepId: string | null }>) => orders.map((o) => o.stepId).filter((id): id is string => id != null)
+
+/**
+ * A floor order still taking pieces. OPEN is the floor's word from before Job
+ * Work Out Phase 5; data step 1 turns those into IN_PROGRESS, and until it has
+ * run on a database the two are read alike (docs/15 §5.3).
+ */
+export const FLOOR_LIVE = ['IN_PROGRESS', 'OPEN'] as const satisfies JobWorkOrderStatus[]
+export const isFloorLive = (status: JobWorkOrderStatus) => (FLOOR_LIVE as readonly JobWorkOrderStatus[]).includes(status)

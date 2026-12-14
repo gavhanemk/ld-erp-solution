@@ -4,7 +4,8 @@ import { newRequestId } from '@/lib/utils'
 import { useQtyRules } from '@/lib/qtyRules'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PackageCheck, ClipboardList, FileText, CheckCheck } from 'lucide-react'
-import { api, apiErrorMessage, ApiError, can, currentUser, masterResource, type Paginated, type Single } from '@/lib/api'
+import { api, apiErrorMessage, ApiError, can, currentUser, type Paginated, type Single } from '@/lib/api'
+import { fetchEveryPage } from '@/lib/export'
 import { canCloseShort } from '@/lib/access'
 import { amountInWords } from '@ld-erp/shared'
 import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
@@ -273,17 +274,15 @@ export function ReceiveGoodsDialog({
          * of three is most of the wait gone.
          */
         const [w, sent, partly] = await Promise.all([
-          masterResource<Store>('warehouses').list({
-            limit: 100,
-          }),
+          // Every page of stores: the PO's delivery store (and a saved receipt's) must not go
+          // missing past the first page, or the line quietly starts in another store (capped-lists audit, High).
+          fetchEveryPage<Store>((page) => `/masters/warehouses?limit=200&page=${page}`).then((r) => ({ data: r.rows })),
           editing
             ? null
-            : api.get<Paginated<OrderOption>>('/purchase/orders?status=SENT&limit=100&view=picker'),
+            : fetchEveryPage<OrderOption>((page) => `/purchase/orders?status=SENT&limit=100&view=picker&page=${page}`).then((r) => ({ data: r.rows })),
           editing
             ? null
-            : api.get<Paginated<OrderOption>>(
-                '/purchase/orders?status=PARTIALLY_RECEIVED&limit=100&view=picker'
-              ),
+            : fetchEveryPage<OrderOption>((page) => `/purchase/orders?status=PARTIALLY_RECEIVED&limit=100&view=picker&page=${page}`).then((r) => ({ data: r.rows })),
         ])
         if (cancelled) return
         setOrders([...(sent?.data ?? []), ...(partly?.data ?? [])])

@@ -31,6 +31,7 @@ import {
 } from 'lucide-react'
 import { api, apiErrorMessage, ApiError, can, currentUser, masterResource, type Paginated } from '@/lib/api'
 import { isAdminRole, useAccess } from '@/lib/access'
+import { fetchEveryPage } from '@/lib/export'
 import { PreviewConfirmDialog, usePreviewConfirm, PREVIEW_NUMBER, type PrintHeader } from '@/components/print/preview'
 import { PurchaseBillDocument, type PurchaseBillPrintData } from '@/components/print/docs/PurchaseBillDocument'
 import { useEscape } from '@/lib/useEscape'
@@ -926,10 +927,11 @@ export function PurchaseBillDialog({
   useEffect(() => {
     if (!open) return
     let cancelled = false
-    masterResource<Category>('item-categories')
-      .list({ limit: 500, active: true })
+    // Every page: expense heads filed past the first 200 categories must still be told apart, or they
+    // are hidden and their department and brand boxes go — a line saved without a department (audit M1).
+    fetchEveryPage<Category>((page) => `/masters/item-categories?limit=200&active=true&page=${page}`)
       .then((r) => {
-        if (!cancelled) setCategories(r.data)
+        if (!cancelled) setCategories(r.rows)
       })
       .catch(() => {
         // Without them every item is simply listed together.

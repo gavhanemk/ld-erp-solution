@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCheck, FileText, Loader2, PackageCheck } from 'lucide-react'
 import { amountInWords } from '@ld-erp/shared'
-import { api, apiErrorMessage, ApiError, can, currentUser, masterResource, type Paginated, type Single } from '@/lib/api'
+import { api, apiErrorMessage, ApiError, can, currentUser, type Paginated, type Single } from '@/lib/api'
 import { canCloseShort } from '@/lib/access'
+import { fetchEveryPage } from '@/lib/export'
 import { newRequestId } from '@/lib/utils'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
@@ -234,7 +235,9 @@ export function BookGrnDialog({
     ;(async () => {
       try {
         const [w, sent, partly] = await Promise.all([
-          masterResource<Store>('warehouses').list({ limit: 100 }),
+          // Every page of stores: a PO's delivery store (and a saved receipt's) must not go
+          // missing past the first page, or the line quietly starts in another store (capped-lists audit, High).
+          fetchEveryPage<Store>((page) => `/masters/warehouses?limit=200&page=${page}`).then((r) => ({ data: r.rows })),
           editing ? null : api.get<Paginated<OrderOption>>('/purchase/orders?status=SENT&limit=200&view=picker'),
           editing ? null : api.get<Paginated<OrderOption>>('/purchase/orders?status=PARTIALLY_RECEIVED&limit=200&view=picker'),
         ])

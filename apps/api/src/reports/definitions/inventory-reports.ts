@@ -11,6 +11,7 @@ import { reorderStatus } from './reorder-status'
 import { materialConsumption } from './material-consumption'
 import { requisitionFulfilment } from './requisition-fulfilment'
 import { jobWorkPending } from './job-work-pending'
+import { jobWorkBillRates, jobWorkLost } from './job-work-settle'
 import { customerMaterialStock } from './customer-material-stock'
 import { jobWorkOrders } from './job-work-orders'
 import { jobWorkEWayCategories } from './job-work-eway-categories'
@@ -119,6 +120,8 @@ export const jobWorkReport = withSections(
     { key: 'customer-material', label: 'Job Work In', report: customerMaterialStock },
     { key: 'customer-orders', label: 'Customer orders: ready to close?', report: jobWorkOrders },
     { key: 'eway-categories', label: 'E-way exemption: categories', report: jobWorkEWayCategories },
+    { key: 'bill-rates', label: 'Job work bill rates', report: jobWorkBillRates },
+    { key: 'lost', label: 'Lost at job workers (ITC to review)', report: jobWorkLost },
   ],
 )
 

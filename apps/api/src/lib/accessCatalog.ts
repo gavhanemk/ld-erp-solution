@@ -213,6 +213,17 @@ export const ACCESS_CATALOG: AccessModule[] = [
         'Central stock assigned to brands: assign, move between brands, return to central stock; approved by someone else',
       ),
       s('inventory.job-work', 'Job Work Out', DOC, ['/inventory/job-work'], ['/api/inventory/job-work', '/api/inventory/floor-returns'], 'Goods sent to job workers on a Job Work Challan'),
+      {
+        ...s(
+          'inventory.job-work-write-off',
+          'Write off large job work losses',
+          ['approve'],
+          [],
+          [],
+          'Close a job work challan by hand when what is still out is worth more than the limit in Settings → Preferences → Job work: written off as lost. Given only by ticking it here: an Inventory-wide grant does not include it.',
+        ),
+        explicit: true,
+      },
       s(
         'inventory.customer-material',
         'Job Work In',

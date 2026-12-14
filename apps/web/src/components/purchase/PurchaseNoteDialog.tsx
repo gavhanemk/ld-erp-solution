@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { amountInWords } from '@ld-erp/shared'
 import { api, apiErrorMessage, ApiError, can, currentUser, masterResource } from '@/lib/api'
+import { fetchEveryPage } from '@/lib/export'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
@@ -471,7 +472,9 @@ export function PurchaseNoteDialog({
           // Every page: the list answers 200 a request, and one asked for 500
           // quietly got the first 200.
           everyItem<ItemOption>({ active: true }),
-          masterResource<Option & { isActive?: boolean }>('warehouses').list({ limit: 200 }),
+          // Every page of stores: a saved or defaulted godown past the first page must not read
+          // "Not taken out of stock" (capped-lists audit M4).
+          fetchEveryPage<Option & { isActive?: boolean }>((page) => `/masters/warehouses?limit=200&page=${page}`).then((r) => ({ data: r.rows })),
         ])
         setReasons(r.data.reasons)
         setSuppliers([...s.data].sort((a, b) => a.name.localeCompare(b.name)))

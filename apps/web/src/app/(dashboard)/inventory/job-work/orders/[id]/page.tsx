@@ -2,7 +2,7 @@
 
 import { use, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { AlertCircle, ArrowLeft, Ban, CheckCircle2, ClipboardCheck, Loader2, PackageCheck, Pencil, PencilLine, Printer, RefreshCw, Send, X } from 'lucide-react'
+import { AlertCircle, ArrowLeft, Ban, CheckCircle2, ClipboardCheck, Factory, Loader2, PackageCheck, Pencil, PencilLine, Printer, RefreshCw, Send, X } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { JobWorkOrderDialog } from '@/components/inventory/jobWorkOrders/JobWorkOrderDialog'
@@ -10,6 +10,7 @@ import { AmendOrderDialog, CancelOrderDialog } from '@/components/inventory/jobW
 import { CancelInspectionDialog, InspectDialog } from '@/components/inventory/jobWorkOrders/InspectDialog'
 import { ReceiveJobWorkDialog, SendJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
 import { StickersReady } from '@/components/packages/StickersReady'
+import { SettleTab } from '@/components/inventory/jobWorkOrders/SettleTab'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import {
   ORDER_STATUS,
@@ -76,6 +77,9 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
+  const [closing, setClosing] = useState(false)
+  // Bumped when the order changes elsewhere on the page, so the Settle section reads it again.
+  const [settleKey, setSettleKey] = useState(0)
   const [dialog, setDialog] = useState<null | 'edit' | 'amend' | 'cancel' | 'send' | 'receive'>(null)
   // A receipt being inspected, an inspection being cancelled, and stickers for what just came back.
   const [inspecting, setInspecting] = useState<string | null>(null)
@@ -127,7 +131,26 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   }
 
   const s = order ? ORDER_STATUS[order.status] : null
-  const open = order && ['RELEASED', 'IN_PROGRESS'].includes(order.status)
+  // A Production Floor order (R58): its bundles go out and come back on the floor; here it is amended, settled and billed.
+  const floor = order?.source === 'FLOOR'
+  const open = order && !floor && ['RELEASED', 'IN_PROGRESS'].includes(order.status)
+  const floorOpen = floor && ['IN_PROGRESS', 'OPEN'].includes(order.status)
+  const closeOrder = async () => {
+    if (!order) return
+    setClosing(true)
+    setError(null)
+    setMessage(null)
+    try {
+      const res = await api.post<{ message?: string }>(`/inventory/job-work/orders/${order.id}/close`, {})
+      setMessage(res.message ?? `${order.orderNumber} closed.`)
+      await load()
+      setSettleKey((k) => k + 1)
+    } catch (err) {
+      setError(apiErrorMessage(err, 'Could not close it.'))
+    } finally {
+      setClosing(false)
+    }
+  }
   // Loss and unworked are in what went out; one unit across the lines is shown, several are not added.
   const inUnits = [...new Set(order?.lines.map((l) => l.inputItem.uom?.symbol ?? '') ?? [])]
   const inUnit = order?.mode === 'SAME_ITEM' ? null : inUnits.length === 1 ? inUnits[0] : ''
@@ -161,10 +184,20 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
           <button className="btn-ghost" onClick={() => void load()} disabled={loading} title="Refresh">
             <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </button>
-          {order && (
+          {order && !floor && (
             <Link href={`/print/job-work-order/${order.id}`} target="_blank" className="btn-secondary">
               <Printer size={15} /> Print order
             </Link>
+          )}
+          {floor && order.floorLink && (
+            <Link href={order.floorLink} className="btn-secondary">
+              <Factory size={15} /> On the Production Floor
+            </Link>
+          )}
+          {floorOpen && can('purchase', 'approve') && (
+            <button className="btn-secondary" onClick={() => setDialog('amend')} title="The rate (an approved change) and the due date">
+              <PencilLine size={15} /> Amend
+            </button>
           )}
           {order?.status === 'DRAFT' && mayEdit && (
             <>
@@ -190,6 +223,12 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                 <PencilLine size={15} /> Amend
               </button>
             </>
+          )}
+          {/* Closed once nothing is out, everything is billed or waived, and every proposal decided (R38). */}
+          {order && !floor && ['RELEASED', 'IN_PROGRESS', 'COMPLETED', 'OPEN'].includes(order.status) && can('inventory', 'approve') && (
+            <button className="btn-secondary" onClick={() => void closeOrder()} disabled={closing} title="Closes it once nothing is still out, every charge is billed or waived and every item on Settle is decided">
+              {closing ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Close order
+            </button>
           )}
           {open && maySend && (
             <>
@@ -280,6 +319,14 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
             )}
           </div>
 
+          {floor && (
+            <p className="glass-card text-muted-foreground p-3 text-sm">
+              Bundles of {order.mo?.moNumber ?? 'the MO'}
+              {order.step ? ` for ${order.step.name}` : ''} go to {order.jobWorker.name} and come back on the Production Floor, on that stage&apos;s sheet. What they are owed
+              for the pieces passed, and what they pay for damaged ones, is settled and billed below.
+            </p>
+          )}
+          {!floor && (
           <div className="glass-card overflow-x-auto">
             <table className="data-table">
               <thead>
@@ -329,7 +376,9 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               </tbody>
             </table>
           </div>
+          )}
 
+          {!floor && (
           <div className="glass-card overflow-x-auto">
             <h2 className="px-4 pt-4 text-sm font-semibold">Challans</h2>
             {(order.challans ?? []).length === 0 ? (
@@ -375,7 +424,9 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               </table>
             )}
           </div>
+          )}
 
+          {!floor && (
           <div className="glass-card overflow-x-auto p-0">
             <h2 className="px-4 pt-4 text-sm font-semibold">Receipts</h2>
             {(order.receipts ?? []).length === 0 ? (
@@ -396,6 +447,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               </div>
             )}
           </div>
+          )}
 
           <div className="glass-card p-4">
             <h2 className="mb-2 text-sm font-semibold">History</h2>
@@ -417,6 +469,14 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
       )}
 
       {order && dialog === 'edit' && <JobWorkOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
+      {/* Settle (Phase 4): what the job worker pays for, charges not billed, and the bill. */}
+      {order && can('purchase', 'view') && order.status !== 'DRAFT' && order.status !== 'CANCELLED' && (
+        <div className="space-y-2">
+          <h2 className="text-base font-semibold text-foreground">Settle and bill</h2>
+          <SettleTab key={settleKey} orderId={order.id} onChanged={() => void load()} />
+        </div>
+      )}
+
       {order && dialog === 'amend' && <AmendOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
       {order && dialog === 'cancel' && <CancelOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
       {order && dialog === 'send' && (

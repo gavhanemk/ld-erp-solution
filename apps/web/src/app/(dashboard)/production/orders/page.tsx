@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, Ban, CalendarDays, CheckCircle2, Eye, Info, Pencil, Plus, RefreshCw, Search } from 'lucide-react'
+import { AlertCircle, Ban, Calculator, CalendarDays, CheckCircle2, Eye, Info, Pencil, Plus, RefreshCw, Search } from 'lucide-react'
 import { api, ApiError, can, type Paginated } from '@/lib/api'
 import { Pagination } from '@/components/tables/Pagination'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
@@ -14,6 +14,7 @@ import { PROGRESS } from '@/components/production/floor/types'
 import { ManufacturingOrderDialog } from '@/components/production/ManufacturingOrderDialog'
 import { ManufacturingOrderDetailDialog } from '@/components/production/ManufacturingOrderDetailDialog'
 import { MoDetailsDialog } from '@/components/production/MoDetailsDialog'
+import { MoCostSheetDialog } from '@/components/production/MoCostSheetDialog'
 import { BrandTag } from '@/components/sales/brand'
 
 interface MoRow {
@@ -134,6 +135,8 @@ export default function ManufacturingOrdersPage() {
 
   const [form, setForm] = useState<{ open: boolean; soId: string | null; moId: string | null }>({ open: false, soId: null, moId: null })
   const [viewId, setViewId] = useState<string | null>(null)
+  /** The MO whose cost sheet is open: BOM against actual. */
+  const [costing, setCosting] = useState<MoRow | null>(null)
   /** The order whose details window is open: plan fixed, cutting not complete. */
   const [detailsId, setDetailsId] = useState<string | null>(null)
   /** A save just made in the form, confirmed in the window it opens. */
@@ -236,6 +239,9 @@ export default function ManufacturingOrdersPage() {
 
   const rowActions = (mo: MoRow): RowAction[] => {
     const items: RowAction[] = [{ key: 'view', label: 'Open — materials and progress', icon: <Eye size={15} />, onClick: () => setViewId(mo.id) }]
+    if (mo.status !== 'DRAFT' && can('purchase', 'view')) {
+      items.push({ key: 'cost', label: 'Cost sheet — BOM against actual', icon: <Calculator size={15} />, onClick: () => setCosting(mo) })
+    }
     // Editable until the store issues material to it (or cutting or packing starts), released or not.
     if (mayEdit && mo.editable) {
       items.push({ key: 'edit', label: mo.status === 'DRAFT' ? 'Edit draft' : 'Edit', icon: <Pencil size={15} />, onClick: () => setForm({ open: true, soId: null, moId: mo.id }) })
@@ -499,6 +505,7 @@ export default function ManufacturingOrdersPage() {
           setViewId(id)
         }}
       />
+      {costing && <MoCostSheetDialog moId={costing.id} moNumber={costing.moNumber} onClose={() => setCosting(null)} />}
       <ManufacturingOrderDetailDialog
         moId={viewId}
         notice={savedNote}

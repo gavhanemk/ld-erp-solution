@@ -44,6 +44,49 @@ a supplier, none whose supplier differs from its PO's, and `grn_po_lots` = recei
 
 ---
 
+## 12 Dec 2026 — Job Work Out, Phase 5: the floor joins
+
+**Migrations:** `20261214120000_job_work_floor`, `20261214120100_job_work_order_default` and `20261214120200_floor_challan_values` (a floor challan's value when there is no approved BOM, approved before it goes), on branch `feat/jwo-5-floor` (on top of Phase 4). Applied on demo. **Not on live.** They go on live together, after Phase 4's two, right before this branch is merged — with no floor send to an outside unit until the deploy is done.
+
+Design: `docs/15-job-work-out.md` §16.
+
+**What it changes.** Adds only, and one default.
+
+- `JobWorkChargeSource` gains `FLOOR_RETURN`.
+- `process_transfers`: `valuePerPiece`, `valueSource`, `valueTypedById`, `valueApprovedById`, `valueApprovedAt` — a floor challan's value per piece.
+- `job_work_charges.wipEventId`; `job_work_proposals`: `wipEventId`, `itemId`, `sizeId` — a floor return's charges and proposals.
+- New table `floor_challan_values`, empty.
+- `job_work_orders.status` now defaults to `DRAFT` (was `OPEN`). The new code sets the status itself on every order.
+
+### What you have to do
+
+- Pull, then `pnpm --filter @ld-erp/database exec prisma generate` with your API stopped.
+- On your own database: `migrate deploy` only.
+- On live, after the deploy: data step 1 (`tools/job-work-backfill.ts --apply --step-1`, dry run first), then mark the floor's outside units **Job worker** in Masters → Suppliers.
+
+---
+
+## 12 Dec 2026 — Job Work Out, Phase 4: settle, charges, bills, value
+
+**Migrations:** `20261213120000_job_work_settle_bill` and `20261213130000_pending_tds` (one table: TDS still to deduct from a supplier), on branch `feat/jwo-4-settle-bill-value` (on top of the second Phase 3 PR). Applied on demo. **On live since 14 Dec 2026**, applied before this branch was merged (backup first: `LD ERP Backups/live-before-jwo-phase4-migrations-2026-12-14.json`).
+
+Design: `docs/15-job-work-out.md` §15.
+
+**What it changes.** Adds only; nothing is dropped or rewritten.
+
+- New tables, empty: `job_work_charges` (what we owe a job worker), `job_work_charge_billings` (how much of each a bill billed), `job_work_proposals` (what the job worker pays for, the Settle list), `job_work_bill_requests` (bills above the order's rate, waiting for approval).
+- New enums: `JobWorkChargeSource`, `JobWorkProposalKind`, `JobWorkProposalStatus`, `JobWorkBillRequestStatus`.
+- `PurchaseNoteReason` gains `LOST_AT_JOB_WORKER`, `EXCESS_PROCESS_LOSS`, `REJECTED_WORKMANSHIP`.
+- `job_work_return_lines`: `lostQty` (default 0), `lostReasonId`, `lostPaidBy` — close by hand now writes here, not to wasted.
+
+### What you have to do
+
+- Pull, then `pnpm --filter @ld-erp/database exec prisma generate` with your API stopped.
+- On your own database: `migrate deploy` only.
+- On live, after the migration and before anyone bills a job worker (Settings → Preferences → Job work, Masters): pick the **Job Work Charges head**; set the **GST % on a job work debit note** (ask the CA — until set, no job work debit note is raised); make sure the processes' **SAC** (9988 when blank) is in Masters → HSN/SAC codes with its rate; a **scrap store**; the **loss reasons**.
+
+---
+
 ## 11 Dec 2026 — Sticker tracking, Phase 2: rolls through cutting
 
 **Migrations:**
