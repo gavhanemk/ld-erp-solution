@@ -3,6 +3,7 @@ import type { Panel, ReportDefinition } from '../types'
 import {
   dateRangeFilters,
   dayRange,
+  istDaysBetween,
   mean,
   round2,
   searchFilter,
@@ -61,6 +62,9 @@ export const supplierOutstanding: ReportDefinition = {
     { key: 'daysOverdue', label: 'Days Overdue', type: 'integer', width: 13 },
     { key: 'bucket', label: 'Ageing', type: 'text', width: 14 },
     { key: 'total', label: 'Bill Total', type: 'money', total: 'sum' },
+    // So a row adds across: Bill Total − TDS − Adjusted by Notes − Paid = Outstanding (audit 14 Dec 2026).
+    { key: 'tds', label: 'TDS', type: 'money', total: 'sum' },
+    { key: 'adjusted', label: 'Adjusted by Notes', type: 'money', total: 'sum' },
     { key: 'paid', label: 'Paid', type: 'money', total: 'sum' },
     { key: 'balance', label: 'Outstanding', type: 'money', total: 'sum' },
     { key: 'isMsme', label: 'MSME', type: 'text', width: 8 },
@@ -120,22 +124,22 @@ export const supplierOutstanding: ReportDefinition = {
         billDate: true,
         dueDate: true,
         totalAmount: true,
+        tdsAmount: true,
+        noteAdjustment: true,
         paidAmount: true,
         balanceAmount: true,
+        // TDS kept back when paying (and pending TDS taken there): not in the bill's own TDS, nor in Paid, which is cash.
+        payments: { where: { status: 'POSTED' }, select: { tdsAmount: true } },
         supplier: { select: { name: true, isMsme: true } },
       },
     })
 
-    const today = new Date()
-    const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate())
-
     let rows = bills.map((b) => {
       // Aged from the due date where the supplier gave terms and from the
       // bill date where they did not — an undated bill is not "not yet due",
-      // it is due now.
-      const reference = b.dueDate ?? b.billDate
-      const refDay = new Date(reference.getFullYear(), reference.getMonth(), reference.getDate())
-      const days = Math.floor((startOfToday.getTime() - refDay.getTime()) / 86_400_000)
+      // it is due now. Counted in India's days (the live API runs on UTC).
+      const days = istDaysBetween(b.dueDate ?? b.billDate)
+      const paymentTds = b.payments.reduce((s, p) => s + Number(p.tdsAmount), 0)
       return {
         supplier: b.supplier?.name ?? '',
         billNumber: b.billNumber,
@@ -145,9 +149,13 @@ export const supplierOutstanding: ReportDefinition = {
         daysOverdue: days > 0 ? days : 0,
         bucket: bucketFor(days),
         total: Number(b.totalAmount),
+        tds: round2(Number(b.tdsAmount) + paymentTds),
+        adjusted: Number(b.noteAdjustment),
         paid: Number(b.paidAmount),
         balance: Number(b.balanceAmount),
         isMsme: b.supplier?.isMsme ? 'Yes' : '',
+        /** Days since the bill: the MSME clock runs from it, not from the due date. */
+        daysSinceBill: istDaysBetween(b.billDate),
       }
     })
 
@@ -162,9 +170,10 @@ export const supplierOutstanding: ReportDefinition = {
     const overdueAmount = round2(overdue.reduce((s, r) => s + r.balance, 0))
     const oldest = rows.reduce((m, r) => Math.max(m, r.daysOverdue), 0)
 
-    // MSME suppliers must be paid within 45 days by law, so anything past it
-    // is the one thing on this sheet that draws red.
-    const msmeLate = rows.filter((r) => r.isMsme === 'Yes' && r.daysOverdue > 45)
+    // MSME suppliers must be paid within 45 days of the bill by law (MSMED Act s.15),
+    // so anything past it is the one thing on this sheet that draws red. Counted from
+    // the bill, not the due date (audit 14 Dec 2026: from the due date it fired at day 90).
+    const msmeLate = rows.filter((r) => r.isMsme === 'Yes' && r.daysSinceBill > 45)
     const msmeLateAmount = round2(msmeLate.reduce((s, r) => s + r.balance, 0))
 
     const ageing = BUCKETS.map((b) => ({

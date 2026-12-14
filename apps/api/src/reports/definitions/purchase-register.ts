@@ -155,6 +155,7 @@ export const purchaseRegister: ReportDefinition = {
     documentKey: 'billNumber',
     noun: { one: 'bill', many: 'bills' },
     lineKeys: [
+      'poNumber',
       'grnNumber',
       'itemCode',
       'item',
@@ -181,7 +182,7 @@ export const purchaseRegister: ReportDefinition = {
      */
     print: [
       { key: 'sr', label: 'Sr.' },
-      { key: 'billNumber', sub: ['billDate', 'poNumber'], label: 'Entry No.', subLabel: 'Date' },
+      { key: 'billNumber', sub: ['billDate'], label: 'Entry No.', subLabel: 'Date' },
       {
         key: 'supplierInvoiceNo',
         sub: ['supplierInvoiceDate'],
@@ -189,7 +190,8 @@ export const purchaseRegister: ReportDefinition = {
         subLabel: 'Bill Date',
       },
       { key: 'supplier', sub: ['gstin'], subLabel: 'GSTIN', wrap: true, wide: true },
-      { key: 'item', sub: ['itemCode', 'description'], subLabel: 'Code', wrap: true, wide: true },
+      // Each line's own PO under it: one bill can be for several POs (Book GRN, 12 Dec 2026).
+      { key: 'item', sub: ['itemCode', 'poNumber', 'description'], subLabel: 'Code · PO No.', wrap: true, wide: true },
       { key: 'designNo' },
       { key: 'colour', wrap: true },
       { key: 'hsn', sub: ['gstRate'], subLabel: 'GST %' },
@@ -289,6 +291,8 @@ export const purchaseRegister: ReportDefinition = {
         noteAdjustment: true,
         paidAmount: true,
         balanceAmount: true,
+        // TDS kept back when paying: part of what settles the bill, and in neither Paid (cash) nor the bill's TDS.
+        payments: { where: { status: 'POSTED' }, select: { tdsAmount: true } },
         status: true,
         isReverseCharge: true,
         notes: true,
@@ -307,13 +311,18 @@ export const purchaseRegister: ReportDefinition = {
             uomFactor: true,
             gstRate: true,
             item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
-            grnLine: { select: { grn: { select: { grnNumber: true } } } },
+            poLine: { select: { po: { select: { poNumber: true } } } },
+            grnLine: { select: { grn: { select: { grnNumber: true } }, poLine: { select: { po: { select: { poNumber: true } } } } } },
           },
         },
       },
     })
 
     const rows: Array<Record<string, unknown>> = []
+
+    /** A line's own PO: the order line it bills, or the order line of the receipt line it bills; the bill's PO last. */
+    type BillRow = (typeof bills)[number]
+    const poOf = (b: BillRow, l: BillRow['lines'][number]) => l.poLine?.po.poNumber ?? l.grnLine?.poLine?.po.poNumber ?? b.po?.poNumber ?? ''
 
     for (const [n, b] of bills.entries()) {
       const cancelled = b.status === 'CANCELLED'
@@ -330,7 +339,8 @@ export const purchaseRegister: ReportDefinition = {
         supplierInvoiceDate: b.supplierInvoiceDate,
         supplier: b.supplier?.name ?? '',
         gstin: b.supplier?.gstin ?? '',
-        poNumber: b.po?.poNumber ?? '',
+        // Every PO the bill draws on; each line row then names its own.
+        poNumber: [...new Set(b.lines.map((l) => poOf(b, l)).filter(Boolean))].join(', ') || (b.po?.poNumber ?? ''),
         status: b.status,
         dueDate: b.dueDate,
       }
@@ -351,7 +361,10 @@ export const purchaseRegister: ReportDefinition = {
       const sgst = Number(b.sgst)
       const igst = Number(b.igst)
       const roundOff = Number(b.roundOff)
-      const tds = Number(b.tdsAmount)
+      const billTds = Number(b.tdsAmount)
+      const paymentTds = round2(b.payments.reduce((s, p) => s + Number(p.tdsAmount), 0))
+      // All TDS on the bill, so the row adds across: Total − TDS − Adjusted − Paid = Outstanding (audit 14 Dec 2026).
+      const tds = round2(billTds + paymentTds)
       const adjusted = Number(b.noteAdjustment)
 
       /*
@@ -374,7 +387,8 @@ export const purchaseRegister: ReportDefinition = {
       const note = [
         ...addLessParts,
         Math.abs(roundOff) >= 0.01 ? `Round off ${signed(roundOff)}` : '',
-        tds > 0 ? `TDS${b.tdsSection ? ` ${b.tdsSection}` : ''} ${money(tds)}` : '',
+        billTds > 0 ? `TDS${b.tdsSection ? ` ${b.tdsSection}` : ''} ${money(billTds)}` : '',
+        paymentTds > 0 ? `TDS at payment ${money(paymentTds)}` : '',
         Math.abs(adjusted) >= 0.01 ? `Adjusted by notes ${money(adjusted)}` : '',
         b.isReverseCharge ? 'Reverse charge: the GST is ours to pay and is not in the bill total' : '',
         narration,
@@ -410,6 +424,7 @@ export const purchaseRegister: ReportDefinition = {
         const description = l.description?.trim() ?? ''
         rows.push({
           ...document,
+          poNumber: poOf(b, l),
           grnNumber: l.grnLine?.grn.grnNumber ?? '',
           itemCode: l.item.code,
           item: l.item.name,

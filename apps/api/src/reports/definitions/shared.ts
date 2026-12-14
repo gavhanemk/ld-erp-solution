@@ -85,12 +85,18 @@ export function periodLabel(params: ReportParams): string {
   return 'Everything on record'
 }
 
-/** Month buckets in order, keyed yyyy-mm so they sort as text. */
+/** A moment's calendar day in India, "2026-12-14" — whatever the server's own clock. */
+export const istYmd = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+
+/** Whole days from one India calendar day to another: today − then, by default (audit 14 Dec 2026). */
+export const istDaysBetween = (then: Date, now: Date = new Date()) =>
+  Math.round((Date.parse(istYmd(now)) - Date.parse(istYmd(then))) / 86_400_000)
+
+/** Month buckets in order, keyed yyyy-mm so they sort as text — India's month, as the register's subtotals are. */
 export function byMonth<T>(rows: T[], dateOf: (r: T) => Date, valueOf: (r: T) => number) {
   const buckets = new Map<string, number>()
   for (const r of rows) {
-    const d = dateOf(r)
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    const key = istYmd(dateOf(r)).slice(0, 7)
     buckets.set(key, (buckets.get(key) ?? 0) + valueOf(r))
   }
   return [...buckets.entries()]

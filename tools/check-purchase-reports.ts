@@ -1,0 +1,260 @@
+/**
+ * Proves the purchase reports' figures against a known set of documents (owner, 14 Dec 2026: "all data
+ * calculated with accuracy, no mistake allowed"). Against a running API and the private test copy
+ * `lderp_register` only. Each run makes its own ZZTEST items, orders, receipts, bills and a payment,
+ * then reads every purchase report for them and compares each figure with the one worked out by hand.
+ * From apps/api:
+ *
+ *   DATABASE_URL="postgresql://postgres:demo@localhost:5433/lderp_register?schema=ld_erp" \
+ *   E2E_EMAIL=... E2E_PASSWORD=... E2E_API=http://localhost:5108/api \
+ *   npx tsx ../../tools/check-purchase-reports.ts [--dump]
+ *
+ * The documents (rates and GST as on the orders):
+ *   PO1: I1 100 mtr @ ₹100, 5% · I2 50 mtr @ ₹20, 12%        PO2: I3 40 mtr @ ₹50, 5%
+ *   G1 (Book GRN, PO1 + PO2): I1 60 · I2 50 · I3 40           G2 (Receive goods, PO1): I1 30, the rest (10) closed short
+ *   B1 (bill on G1, across both POs): taxable 9,000 · GST 520 · total 9,520
+ *   B2 (bill on G2): taxable 3,000 · GST 150 · total 3,150      P1: ₹5,000 paid on B1
+ */
+import { writeFileSync } from 'node:fs'
+import { prisma } from '../packages/database/src/index'
+
+const API = (process.env.E2E_API || 'http://localhost:5108/api').replace(/\/+$/, '')
+const DUMP = process.argv.includes('--dump')
+let pass = 0, fail = 0
+const check = (name: string, ok: boolean, extra?: unknown) => {
+  ok ? pass++ : fail++
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && extra !== undefined ? `  — ${JSON.stringify(extra).slice(0, 700)}` : ''}`)
+}
+type Res = { status: number; body: any }
+let token = ''
+async function call(method: string, path: string, body?: unknown): Promise<Res> {
+  const r = await fetch(`${API}${path}`, { method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body) })
+  let j: any = null
+  try { j = await r.json() } catch {}
+  return { status: r.status, body: j }
+}
+const okay = (r: Res) => r.status >= 200 && r.status < 300
+const must = (r: Res, what: string) => { if (!okay(r)) throw new Error(`${what}: ${r.status} ${JSON.stringify(r.body).slice(0, 400)}`); return r.body.data }
+const stamp = Date.now().toString().slice(-6)
+const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+const near = (a: unknown, b: number, eps = 0.005) => Math.abs(Number(a) - b) <= eps
+const LABEL = `ZZTEST Rep ${stamp}`
+
+async function main() {
+  const db = (process.env.DATABASE_URL ?? '')
+  if (!/localhost:5433\/lderp_register/.test(db)) throw new Error('Refusing: this check runs on the private test copy lderp_register only.')
+  const login = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: process.env.E2E_EMAIL, password: process.env.E2E_PASSWORD }) })
+  token = ((await login.json()) as any).accessToken
+
+  // ── the documents ──
+  const units = must(await call('GET', '/masters/uoms?limit=100'), 'uoms') as Array<{ id: string; symbol: string }>
+  const mtr = units.find((u) => u.symbol === 'mtr')!.id
+  const cats = must(await call('GET', '/masters/item-categories?limit=300'), 'categories') as Array<{ id: string; name: string; parentId: string | null; itemGroup?: string; isActive?: boolean }>
+  const fabric = cats.find((c) => c.parentId && c.isActive !== false && (c.itemGroup ?? 'RAW_MATERIALS') === 'RAW_MATERIALS' && /fabric/i.test(c.name))!
+  const store = (must(await call('GET', '/masters/warehouses?limit=50'), 'stores') as Array<{ id: string; name: string }>).find((w) => w.name === 'Store')!
+  const supplierId = (must(await call('GET', '/masters/suppliers?limit=5'), 'suppliers') as Array<{ id: string }>)[0].id
+  const supplier = must(await call('GET', `/masters/suppliers/${supplierId}`), 'supplier') as { name: string; gstin?: string | null }
+  const item = async (n: number) => must(await call('POST', '/masters/items', { name: `${LABEL}-${n}`, type: 'RAW_MATERIAL', categoryId: fabric.id, uomId: mtr }), 'item').id as string
+  const I1 = await item(1), I2 = await item(2), I3 = await item(3)
+  const order = async (lines: Array<{ itemId: string; qty: number; unitRate: number; gstRate: number }>) => {
+    const po = must(await call('POST', '/purchase/orders', { supplierId, deliveryWarehouseId: store.id, poDate: today, lines }), 'order')
+    must(await call('PATCH', `/purchase/orders/${po.id}/send`), 'send')
+    return po as { id: string; poNumber: string; lines: Array<{ id: string; itemId: string }> }
+  }
+  const PO1 = await order([{ itemId: I1, qty: 100, unitRate: 100, gstRate: 5 }, { itemId: I2, qty: 50, unitRate: 20, gstRate: 12 }])
+  const PO2 = await order([{ itemId: I3, qty: 40, unitRate: 50, gstRate: 5 }])
+  const lineOf = (po: typeof PO1, itemId: string) => po.lines.find((l) => l.itemId === itemId)!.id
+  const G1 = must(await call('POST', '/purchase/grn', {
+    poIds: [PO1.id, PO2.id], challanNo: `ZZRP-${stamp}-1`, challanDate: today,
+    lines: [
+      { poLineId: lineOf(PO1, I1), warehouseId: store.id, receivedQty: 60 },
+      { poLineId: lineOf(PO1, I2), warehouseId: store.id, receivedQty: 50 },
+      { poLineId: lineOf(PO2, I3), warehouseId: store.id, receivedQty: 40 },
+    ],
+  }), 'G1') as { id: string; grnNumber: string }
+  const G2 = must(await call('POST', '/purchase/grn', {
+    poId: PO1.id, challanNo: `ZZRP-${stamp}-2`, challanDate: today,
+    lines: [{ poLineId: lineOf(PO1, I1), warehouseId: store.id, receivedQty: 30 }],
+    closeRest: [lineOf(PO1, I1)], closeRestReason: 'ZZTEST balance not coming',
+  }), 'G2') as { id: string; grnNumber: string }
+  const gl = async (grnId: string) => prisma.gRNLine.findMany({ where: { grnId }, select: { id: true, itemId: true } })
+  const g1 = await gl(G1.id), g2 = await gl(G2.id)
+  const at = (lines: Array<{ id: string; itemId: string }>, itemId: string) => lines.find((l) => l.itemId === itemId)!.id
+  const B1 = must(await call('POST', '/purchase/bills', {
+    supplierId, supplierInvoiceNo: `ZZRP-INV-${stamp}-1`, supplierInvoiceDate: today,
+    lines: [
+      { itemId: I1, grnLineId: at(g1, I1), qty: 60, unitPrice: 100, gstRate: 5 },
+      { itemId: I2, grnLineId: at(g1, I2), qty: 50, unitPrice: 20, gstRate: 12 },
+      { itemId: I3, grnLineId: at(g1, I3), qty: 40, unitPrice: 50, gstRate: 5 },
+    ],
+  }), 'B1')
+  const B2 = must(await call('POST', '/purchase/bills', {
+    supplierId, supplierInvoiceNo: `ZZRP-INV-${stamp}-2`, supplierInvoiceDate: today,
+    lines: [{ itemId: I1, grnLineId: at(g2, I1), qty: 30, unitPrice: 100, gstRate: 5 }],
+  }), 'B2')
+  const bill1 = (B1.bill ?? B1) as { id: string; billNumber: string; totalAmount?: unknown; cgst: unknown; sgst: unknown; igst: unknown }
+  const bill2 = (B2.bill ?? B2) as typeof bill1
+  must(await call('POST', '/purchase/payments', { billId: bill1.id, amount: 5000, mode: 'CASH', paymentDate: today }), 'payment')
+  const intra = Number(bill1.cgst) > 0
+  console.log(`documents: ${PO1.poNumber}, ${PO2.poNumber} · ${G1.grnNumber} (both POs), ${G2.grnNumber} · ${bill1.billNumber}, ${bill2.billNumber} · tax ${intra ? 'CGST+SGST' : 'IGST'}`)
+
+  // ── the reports ──
+  const run = async (id: string, extra: Record<string, string> = {}) => {
+    const qs = new URLSearchParams({ from: today, to: today, supplierId, ...extra }).toString()
+    const r = must(await call('GET', `/reports/${id}/run?${qs}`), `report ${id}`)
+    const mine = (r.rows as Array<Record<string, unknown>>).filter((row) => Object.values(row).some((v) => typeof v === 'string' && v.includes(LABEL)) || [PO1.poNumber, PO2.poNumber, G1.grnNumber, G2.grnNumber, bill1.billNumber, bill2.billNumber].some((n) => Object.values(row).some((v) => typeof v === 'string' && v.includes(n))))
+    return { all: r, mine }
+  }
+  const dump: Record<string, unknown> = {}
+  const itemOf = (row: Record<string, unknown>) => String(row.item ?? row.itemName ?? '').match(new RegExp(`${LABEL}-(\\d)`))?.[1]
+  const split = (gst: number) => (intra ? { cgst: gst / 2, sgst: gst / 2, igst: 0 } : { cgst: 0, sgst: 0, igst: gst })
+
+  // Purchase Register: one row a bill line, each naming its own PO and GRN.
+  {
+    const { mine } = await run('purchase-register'); dump['purchase-register'] = mine
+    const want: Record<string, { bill: string; po: string; grn: string; qty: number; rate: number; taxable: number; gst: number }> = {
+      [`${bill1.billNumber}/1`]: { bill: bill1.billNumber, po: PO1.poNumber, grn: G1.grnNumber, qty: 60, rate: 100, taxable: 6000, gst: 300 },
+      [`${bill1.billNumber}/2`]: { bill: bill1.billNumber, po: PO1.poNumber, grn: G1.grnNumber, qty: 50, rate: 20, taxable: 1000, gst: 120 },
+      [`${bill1.billNumber}/3`]: { bill: bill1.billNumber, po: PO2.poNumber, grn: G1.grnNumber, qty: 40, rate: 50, taxable: 2000, gst: 100 },
+      [`${bill2.billNumber}/1`]: { bill: bill2.billNumber, po: PO1.poNumber, grn: G2.grnNumber, qty: 30, rate: 100, taxable: 3000, gst: 150 },
+    }
+    check('Purchase Register: one row per bill line (4)', mine.length === 4, mine.length)
+    for (const [k, w] of Object.entries(want)) {
+      const row = mine.find((r) => r.billNumber === w.bill && itemOf(r) === k.split('/')[1])
+      const s = split(w.gst)
+      check(`Purchase Register ${k}: supplier, GSTIN, PO ${w.po}, GRN ${w.grn}`, !!row && row.supplier === supplier.name && (row.gstin ?? null) === (supplier.gstin ?? null) && String(row.poNumber ?? '').includes(w.po) && String(row.grnNumber ?? '').includes(w.grn), row && { supplier: row.supplier, gstin: row.gstin, po: row.poNumber, grn: row.grnNumber })
+      check(`Purchase Register ${k}: qty ${w.qty}, rate ${w.rate}, taxable ${w.taxable}, GST ${w.gst} split right`, !!row && near(row.qty, w.qty) && near(row.rate, w.rate) && near(row.taxable, w.taxable) && near(row.gst, w.gst) && near(row.cgst, s.cgst) && near(row.sgst, s.sgst) && near(row.igst, s.igst), row && { qty: row.qty, rate: row.rate, taxable: row.taxable, gst: row.gst, cgst: row.cgst, sgst: row.sgst, igst: row.igst })
+    }
+    const sum = (k: string, bill: string) => mine.filter((r) => r.billNumber === bill).reduce((t, r) => t + Number(r[k] ?? 0), 0)
+    check('Purchase Register: B1 adds up to 9,520 (bill total counted once across its lines)', near(sum('total', bill1.billNumber), 9520), sum('total', bill1.billNumber))
+    check('Purchase Register: B1 paid 5,000, outstanding 4,520 (counted once)', near(sum('paid', bill1.billNumber), 5000) && near(sum('balance', bill1.billNumber), 4520), { paid: sum('paid', bill1.billNumber), balance: sum('balance', bill1.billNumber) })
+    check('Purchase Register: B2 total 3,150, outstanding 3,150', near(sum('total', bill2.billNumber), 3150) && near(sum('balance', bill2.billNumber), 3150), { total: sum('total', bill2.billNumber), balance: sum('balance', bill2.billNumber) })
+  }
+
+  // Goods Receipt Register: one row a receipt line, the multi-PO receipt under its supplier with each line's own PO.
+  {
+    const { mine } = await run('goods-receipt-register'); dump['goods-receipt-register'] = mine
+    const want = [
+      { grn: G1.grnNumber, item: '1', po: PO1.poNumber, ordered: 100, received: 60, billed: 60 },
+      { grn: G1.grnNumber, item: '2', po: PO1.poNumber, ordered: 50, received: 50, billed: 50 },
+      { grn: G1.grnNumber, item: '3', po: PO2.poNumber, ordered: 40, received: 40, billed: 40 },
+      { grn: G2.grnNumber, item: '1', po: PO1.poNumber, ordered: 100, received: 30, billed: 30 },
+    ]
+    check('Goods Receipt Register: one row per receipt line (4), the Book GRN included', mine.length === 4, mine.length)
+    for (const w of want) {
+      const row = mine.find((r) => r.grnNumber === w.grn && itemOf(r) === w.item)
+      check(`Goods Receipt Register ${w.grn} item ${w.item}: supplier, PO ${w.po}, received ${w.received}, billed ${w.billed}, nothing unbilled`,
+        !!row && row.supplier === supplier.name && String(row.poNumber ?? '').includes(w.po) && near(row.received, w.received) && near(row.billedQty, w.billed) && near(row.unbilledQty, 0) && near(row.unbilledValue, 0),
+        row && { supplier: row.supplier, po: row.poNumber, ordered: row.ordered, received: row.received, billed: row.billedQty, unbilled: row.unbilledQty, value: row.unbilledValue })
+    }
+  }
+
+  // Purchase Order Status: one row a PO line; I1 received 90 of 100, the 10 closed short, so nothing still due.
+  {
+    const { mine } = await run('purchase-order-status'); dump['purchase-order-status'] = mine
+    const want = [
+      { po: PO1.poNumber, item: '1', ordered: 100, received: 90, pending: 0, billed: 90, value: 10000, pendingValue: 0 },
+      { po: PO1.poNumber, item: '2', ordered: 50, received: 50, pending: 0, billed: 50, value: 1000, pendingValue: 0 },
+      { po: PO2.poNumber, item: '3', ordered: 40, received: 40, pending: 0, billed: 40, value: 2000, pendingValue: 0 },
+    ]
+    for (const w of want) {
+      const row = mine.find((r) => r.poNumber === w.po && itemOf(r) === w.item)
+      check(`Purchase Order Status ${w.po} item ${w.item}: ordered ${w.ordered}, received ${w.received}, still due ${w.pending}, billed ${w.billed}, value ${w.value}`,
+        !!row && near(row.orderedQty, w.ordered) && near(row.receivedQty, w.received) && near(row.pendingQty, w.pending) && near(row.billedQty, w.billed) && near(row.lineValue, w.value) && near(row.pendingValue, w.pendingValue),
+        row && { ordered: row.orderedQty, received: row.receivedQty, pending: row.pendingQty, billed: row.billedQty, value: row.lineValue, pendingValue: row.pendingValue, status: row.status })
+    }
+  }
+
+  // Supplier Outstanding: B1 4,520 · B2 3,150.
+  {
+    const { mine } = await run('supplier-outstanding'); dump['supplier-outstanding'] = mine
+    const b1 = mine.find((r) => r.billNumber === bill1.billNumber), b2 = mine.find((r) => r.billNumber === bill2.billNumber)
+    check('Supplier Outstanding: B1 total 9,520, paid 5,000, outstanding 4,520', !!b1 && near(b1.total, 9520) && near(b1.paid, 5000) && near(b1.balance, 4520), b1)
+    check('Supplier Outstanding: B2 total 3,150, paid 0, outstanding 3,150', !!b2 && near(b2.total, 3150) && near(b2.paid, 0) && near(b2.balance, 3150), b2)
+  }
+
+  // Purchases by Item: I1 90 mtr ₹9,000 · I2 50 mtr ₹1,000 · I3 40 mtr ₹2,000 (taxable, from the bills).
+  {
+    const { mine } = await run('purchases-by-item'); dump['purchases-by-item'] = mine
+    for (const [n, qty, value] of [['1', 90, 9000], ['2', 50, 1000], ['3', 40, 2000]] as const) {
+      const rows = mine.filter((r) => itemOf(r) === n)
+      const q = rows.reduce((t, r) => t + Number(r.qty ?? r.quantity ?? 0), 0)
+      const v = rows.reduce((t, r) => t + Number(r.taxable ?? r.value ?? r.amount ?? 0), 0)
+      check(`Purchases by Item: item ${n} ${qty} mtr worth ₹${value}`, near(q, qty) && near(v, value), { rows: rows.length, q, v, keys: rows[0] && Object.keys(rows[0]) })
+    }
+  }
+
+  // ── What the final audit found on the receipt side (14 Dec 2026) ──
+  const grandQty = (r: any, key: string, unit = 'mtr') => {
+    const g = r.register?.totals?.grand
+    const u = (g?.byUnit?.[key] as Array<{ unit: string; value: number }> | undefined)?.find((x) => x.unit === unit)
+    return u ? Number(u.value) : g?.sums?.[key] !== undefined ? Number(g.sums[key]) : 0
+  }
+  // A receipt cancelled and booked again: listed, but its quantity is not added twice.
+  {
+    const PO4 = await order([{ itemId: I3, qty: 10, unitRate: 50, gstRate: 5 }])
+    const recv = (n: number) => call('POST', '/purchase/grn', { poId: PO4.id, challanNo: `ZZRP-${stamp}-${n}`, challanDate: today, lines: [{ poLineId: PO4.lines[0].id, warehouseId: store.id, receivedQty: 10 }] })
+    const G3 = must(await recv(3), 'G3')
+    must(await call('PATCH', `/purchase/grn/${G3.id}/cancel`, { reason: 'ZZTEST wrong challan' }), 'cancel G3')
+    must(await recv(4), 'G4')
+    const { all } = await run('goods-receipt-register', { q: PO4.poNumber })
+    check('Goods Receipt Register: a cancelled receipt is not added to the totals (received 10, not 20)', near(grandQty(all, 'received'), 10), { received: grandQty(all, 'received'), rows: all.rows.length })
+  }
+  // A cancelled order adds nothing to the order value.
+  {
+    const PO5 = await order([{ itemId: I2, qty: 10, unitRate: 20, gstRate: 12 }])
+    must(await call('PATCH', `/purchase/orders/${PO5.id}/cancel`, { reason: 'ZZTEST not needed' }), 'cancel PO5')
+    const { all } = await run('purchase-order-status', { q: PO5.poNumber })
+    const value = Number(all.register?.totals?.grand?.sums?.lineValue ?? 0)
+    check('Purchase Order Status: a cancelled PO adds nothing to Order Value', near(value, 0), { value, rows: all.rows.length })
+  }
+  // The ordered quantity of a PO line is not added up once per delivery against it.
+  {
+    const { all } = await run('goods-receipt-register', { itemId: I1 })
+    check('Goods Receipt Register: "Ordered" is not totalled across deliveries (it repeats the PO line)', grandQty(all, 'ordered') === 0 || near(grandQty(all, 'ordered'), 100), { ordered: grandQty(all, 'ordered') })
+  }
+  // The Item filter shows that item's lines only.
+  {
+    const { all } = await run('goods-receipt-register', { itemId: I2 })
+    const others = (all.rows as Array<Record<string, unknown>>).filter((r) => !String(r.item ?? '').includes(`${LABEL}-2`))
+    check('Goods Receipt Register: the Item filter shows only that item\'s lines', others.length === 0, { rows: all.rows.length, others: others.length })
+  }
+  // What was closed short shows on the order.
+  {
+    const { mine } = await run('purchase-order-status')
+    const row = mine.find((r) => r.poNumber === PO1.poNumber && itemOf(r) === '1')
+    check('Purchase Order Status: the 10 mtr closed short shows, with its reason', !!row && near(row.shortClosedQty, 10) && /balance not coming/.test(String(row.shortCloseReason ?? '')), row && { shortClosedQty: row.shortClosedQty, reason: row.shortCloseReason })
+  }
+
+  // ── What the final audit found on the money side (14 Dec 2026) ──
+  // A bill part-paid with TDS kept back at payment: every row adds across (total − TDS − notes − paid = outstanding).
+  {
+    const PO6 = await order([{ itemId: I2, qty: 10, unitRate: 20, gstRate: 12 }])
+    const G5 = must(await call('POST', '/purchase/grn', { poId: PO6.id, challanNo: `ZZRP-${stamp}-5`, challanDate: today, lines: [{ poLineId: PO6.lines[0].id, warehouseId: store.id, receivedQty: 10 }] }), 'G5')
+    const g5 = await gl(G5.id)
+    const B3 = must(await call('POST', '/purchase/bills', { supplierId, supplierInvoiceNo: `ZZRP-INV-${stamp}-3`, supplierInvoiceDate: today, lines: [{ itemId: I2, grnLineId: at(g5, I2), qty: 10, unitPrice: 20, gstRate: 12 }] }), 'B3')
+    const bill3 = (B3.bill ?? B3) as { id: string; billNumber: string }
+    must(await call('POST', '/purchase/payments', { billId: bill3.id, amount: 100, tdsAmount: 10, mode: 'CASH', paymentDate: today }), 'payment with TDS')
+    const across = (r: Record<string, unknown>) => Number(r.total ?? 0) - Number(r.tds ?? 0) - Number(r.adjusted ?? 0) - Number(r.paid ?? 0) - Number(r.balance ?? 0)
+    const reg = (await run('purchase-register')).mine.find((r) => r.billNumber === bill3.billNumber && r.total !== undefined)
+    check('Purchase Register: TDS kept back at payment shows, so the row adds across (224 = 10 TDS + 100 paid + 114 owed)', !!reg && near(across(reg), 0) && near(reg.balance, 114), reg && { total: reg.total, tds: reg.tds, paid: reg.paid, balance: reg.balance })
+    const out = ((await run('supplier-outstanding')).all.rows as Array<Record<string, unknown>>).find((r) => r.billNumber === bill3.billNumber)
+    check('Supplier Outstanding: the row adds across (TDS and notes shown beside Paid)', !!out && near(across(out), 0) && near(out.balance, 114), out && { total: out.total, tds: out.tds, adjusted: out.adjusted, paid: out.paid, balance: out.balance })
+  }
+
+  // Drafts never show: a draft (on a PO still open) is not a receipt.
+  {
+    const open = await order([{ itemId: I3, qty: 5, unitRate: 50, gstRate: 5 }])
+    const d = await call('POST', '/purchase/grn-drafts', { kind: 'BOOK', supplierId, poIds: [open.id], challanNo: `ZZRP-DRAFT-${stamp}`, payload: { v: 1, entries: {} } })
+    const { all } = await run('goods-receipt-register', { q: `ZZRP-DRAFT-${stamp}` })
+    check('a saved draft is not in the Goods Receipt Register', okay(d) && !JSON.stringify(all.rows).includes(`ZZRP-DRAFT-${stamp}`), all.rows.length)
+    if (okay(d)) await call('DELETE', `/purchase/grn-drafts/${d.body.data.id}`)
+  }
+
+  if (DUMP) writeFileSync('purchase-reports-dump.json', JSON.stringify(dump, null, 2))
+  console.log(`\n${pass} passed, ${fail} failed`)
+}
+
+main()
+  .catch((e) => { console.error(e); fail++ })
+  .finally(async () => { await prisma.$disconnect(); process.exit(fail ? 1 : 0) })
