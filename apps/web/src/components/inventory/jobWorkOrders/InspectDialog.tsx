@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Ban, ClipboardCheck, FileText, Loader2, RotateCcw, Truck } from 'lucide-react'
+import { fetchEveryPage } from '@/lib/export'
 import { api, apiErrorMessage, currentUser, masterResource } from '@/lib/api'
 import { formatDate, newRequestId } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -57,10 +58,11 @@ const round3 = (n: number) => Math.round(n * 1000) / 1000
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 const PASSED: Check = { ok: true, qty: '', why: '' }
 
-/** Our own stores, never a job worker's: passed goods come into one of ours. */
+/** Our own stores, never a job worker's or a transit store: passed goods come into one of ours (the server checks too). */
 async function ourStores(): Promise<Store[]> {
-  const res = await masterResource<Store>('warehouses').list({ limit: 100, active: true })
-  return res.data.filter((w) => w.kind !== 'JOB_WORK')
+  // Every page: the store the goods came into must not go missing past the first (docs/16 §16.5 #8).
+  const res = await fetchEveryPage<Store>((page) => `/masters/warehouses?limit=200&active=true&page=${page}`)
+  return res.rows.filter((w) => w.kind !== 'JOB_WORK' && w.kind !== 'TRANSIT')
 }
 
 /** What each receipt now holds for rework, one group a receipt (a rework challan is one receipt's). */
@@ -480,7 +482,7 @@ export function InspectDialog({
                         </QtyBox>
                         <QtyBox label="Rejected" value={r.rejected} onChange={(v) => setRow(l.returnLineId, { rejected: v })} uom={uom} />
                         <QtyBox label="Damaged" value={r.damaged} onChange={(v) => setRow(l.returnLineId, { damaged: v })} uom={uom}>
-                          <span className="text-muted-foreground mt-1 block text-right text-[11px]">beyond repair</span>
+                          <span className="text-muted-foreground mt-1 block text-right text-[11px]">beyond repair: to the scrap store</span>
                         </QtyBox>
                         <QtyBox label="B-grade" value={r.bGrade} onChange={(v) => setRow(l.returnLineId, { bGrade: v })} uom={uom} />
                       </div>

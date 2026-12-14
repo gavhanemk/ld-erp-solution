@@ -216,7 +216,7 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
                     </td>
                   )}
                   <td className="whitespace-nowrap text-xs">{o.expectedBy ? formatDate(o.expectedBy) : <span className="text-muted-foreground">—</span>}</td>
-                  <td className="border-border bg-card sticky right-0 z-10 whitespace-nowrap border-l text-right" onClick={(e) => e.stopPropagation()}>
+                  <td className="border-border bg-card sticky right-0 z-[4] whitespace-nowrap border-l text-right" onClick={(e) => e.stopPropagation()}>
                     <ActionMenu label={`Actions for ${o.orderNumber}`} items={actions(o)} />
                   </td>
                 </tr>

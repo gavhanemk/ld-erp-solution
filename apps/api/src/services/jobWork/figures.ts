@@ -105,8 +105,8 @@ export function settleFigures(i: SettleInput): SettleFigures {
  * spoiled there; input back unworked had no work done to it. Counted in the
  * input's own unit, metres or pieces, and rounded down to the places that unit
  * is counted in (whole pieces for pieces). What is above it is "excess loss",
- * marked for the job worker's bill (Phase 4); only the loss within it is
- * ITC-04's loss.
+ * marked for the job worker's bill (Phase 4); ITC-04 still counts all of it
+ * as loss, naming the excess (docs/15 §9 F).
  */
 export function lossAgainstNorm(i: { processLoss: number; processed: number; normPct: number; places: number }) {
   const scale = 10 ** Math.min(3, Math.max(0, i.places))

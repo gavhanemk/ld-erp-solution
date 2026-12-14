@@ -188,7 +188,8 @@ the floor joins (Phase 5), after that deploy.
   cancelled together.
 - `20261212140000_job_work_excess_loss` (Phase 3 review, item 2): `job_work_return_lines.excessLossQty`
   (default 0): of a receipt line's process loss, what is above the order's allowed loss %, for
-  the job worker's bill in Phase 4. ITC-04's losses count only the loss within the allowance.
+  the job worker's bill in Phase 4. (Code review, 12 Dec: ITC-04 keeps it in losses, named as excess loss —
+  the migration's own comment says otherwise and is left as applied.)
 - `20261212150000_job_work_inspection_loss_reasons` (Phase 3 review, item 1): inspection lines
   name a reason from Masters → Loss Reasons for rejected and for damaged pieces
   (`rejectReasonId`, `damagedReasonId`, FKs to `loss_reasons` ON DELETE RESTRICT) and record who

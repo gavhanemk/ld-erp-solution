@@ -119,7 +119,17 @@ export function JobWorkOrderDialog({
       everyItem<ItemRow>({ active: true }).catch(() => [] as ItemRow[]),
       api.get<{ data: MoOption[] }>('/production/orders?open=1&limit=200').catch(() => ({ data: [] as MoOption[] })),
       api.get<{ data: SoOption[] }>('/sales/orders/options?open=1').catch(() => ({ data: [] as SoOption[] })),
-    ]).then(([s, p, i, m, o]) => {
+    ]).then(async ([s, p, i, m, o]) => {
+      // The draft's own MO or sales order, read by its id when it is not on the lists' first page:
+      // without it "whose" is lost and the save would turn the customer's material into ours.
+      const moOwn = order?.mo?.id && !m.data.some((x) => x.id === order.mo!.id)
+        ? (await api.get<{ data: MoOption[] }>(`/production/orders?id=${order.mo.id}&limit=1`).catch(() => ({ data: [] as MoOption[] }))).data
+        : []
+      const soOwn = order?.so?.id && !order.mo && !o.data.some((x) => x.id === order.so!.id)
+        ? (await api.get<{ data: SoOption[] }>(`/sales/orders/options?id=${order.so.id}`).catch(() => ({ data: [] as SoOption[] }))).data
+        : []
+      m = { data: [...m.data, ...moOwn] }
+      o = { data: [...o.data, ...soOwn] }
       if (!live) return
       // A draft keeps its job worker on the list even if they are no longer marked one.
       setWorkers(order && !s.data.some((x) => x.id === order.jobWorker.id) ? [...s.data, order.jobWorker] : s.data)

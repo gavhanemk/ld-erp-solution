@@ -102,7 +102,7 @@ router.post('/inspections', requirePermission(MODULE, 'create'), async (req: Aut
     sum('reworkQty') && `${sum('reworkQty')} for rework`,
     sum('rejectedQty') && `${sum('rejectedQty')} rejected`,
     sum('bGradeQty') && `${sum('bGradeQty')} B-grade`,
-    sum('damagedQty') && `${sum('damagedQty')} damaged`,
+    sum('damagedQty') && `${sum('damagedQty')} damaged, to ${q.scrapStore ?? 'the scrap store'}`,
   ].filter(Boolean)
   res.status(repeat ? 200 : 201).json({
     success: true,

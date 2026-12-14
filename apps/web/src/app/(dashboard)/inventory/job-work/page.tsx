@@ -1,12 +1,13 @@
 'use client'
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import {
   Printer, Plus, Search, RefreshCw, AlertCircle, Ban, X, Download, Loader2, CalendarDays, List,
   LayoutDashboard, PackageCheck, Truck, AlarmClock, ShieldAlert, Recycle, Timer, Send, Factory, Hourglass,
-  LineChart, Target, Users, PieChart as PieIcon, Layers, ArrowRight, FileMinus, FileText, CheckCircle2, ClipboardList, ClipboardCheck } from 'lucide-react'
+  LineChart, Target, Users, PieChart as PieIcon, Layers, FileMinus, FileText, CheckCircle2, ClipboardList, ClipboardCheck,
+  ChevronDown, ChevronRight } from 'lucide-react'
 import { api, ApiError, apiErrorMessage, can } from '@/lib/api'
 import { SendJobWorkDialog, ReceiveJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
 import { JobWorkOrdersTab } from '@/components/inventory/jobWorkOrders/JobWorkOrdersTab'
@@ -19,6 +20,7 @@ import { DashCard, Highlights, KpiTile, TONE, inr, qtyFmt, qtyLine } from '@/com
 import { Pagination } from '@/components/tables/Pagination'
 import { ScrollableTable } from '@/components/tables/ScrollableTable'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
+import { RowPanel } from '@/components/tables/RowPanel'
 import {
   DaysOutBars, DueDonut, GstClock, ProcessPie, SentBackTrend, WasteColumns, WorkerBars,
 } from '@/components/inventory/JobWorkCharts'
@@ -38,9 +40,10 @@ import type { OutwardRef } from '@/components/packages/packageTypes'
  * production manager asks: what is out, with whom, since when, is it late,
  * and how close is it to the GST one-year limit.
  *
- * One row per item sent, with the challan's details beside the item's, read
- * once and narrowed here so the dropdowns, their counts, the figures and the
- * dashboard all agree.
+ * Read as one row per item sent, with the challan's details beside the item's,
+ * and narrowed here so the dropdowns, their counts, the figures and the
+ * dashboard all agree. The Challans list shows them a row per challan, its
+ * items in the panel under it (12 Dec 2026, the owner: as Job Work In).
  */
 
 type Status = 'PENDING_APPROVAL' | 'SENT' | 'PARTLY_BACK' | 'CLOSED' | 'CANCELLED'
@@ -52,6 +55,18 @@ interface LineRow extends ShadeFields {
   challanDate: string
   process: string
   status: Status
+  /** What it went against: its job work order (and that order's MO or sales order). */
+  orderId: string | null
+  orderNumber: string | null
+  moNumber: string | null
+  soNumber: string | null
+  purpose: 'FRESH' | 'REWORK'
+  /** A rework challan: the challan and receipt its pieces came back on. */
+  reworkOf: { challanNumber: string; returnNumber: string } | null
+  /** Sent on from another job worker: the challans it came off. */
+  sentOnFrom: string[]
+  /** 0 the first time; 1, 2… back for rework. */
+  reworkRound: number
   cancelReason: string | null
   expectedBackOn: string | null
   vehicleNo: string | null
@@ -73,6 +88,8 @@ interface LineRow extends ShadeFields {
   itemType: string
   uom: string
   hsnCode: string | null
+  /** The item's GST rate, from the item master: shown, never charged (job work is not a supply). */
+  gstRate: number | null
   mainCategoryId: string
   mainCategoryName: string
   subCategoryId: string | null
@@ -186,6 +203,8 @@ const PRESETS = [
 ]
 
 const PAGE = 50
+/** The sideways scrollbar under the Challans list: thicker, on a track, easy to catch (as Goods Receipt). */
+const EASY_SIDEWAYS_BAR = '[&::-webkit-scrollbar]:h-3 [&::-webkit-scrollbar-track]:bg-secondary [&::-webkit-scrollbar-track]:rounded-full'
 
 type View = 'orders' | 'challans' | 'inspect' | 'dashboard'
 
@@ -240,6 +259,8 @@ function JobWorkScreen() {
   const [to, setTo] = useState('')
   const [preset, setPreset] = useState('all')
   const [page, setPage] = useState(1)
+  /** The challan whose items are open under its row. */
+  const [openChallan, setOpenChallan] = useState<string | null>(null)
 
   const today = dayKey(new Date())
 
@@ -594,6 +615,7 @@ function JobWorkScreen() {
             'Sub Category': r.subCategoryName ?? '',
             Department: r.departmentName ?? '',
             HSN: r.hsnCode ?? '',
+            'GST (%)': r.gstRate ?? '',
             Unit: r.uom,
             'Sent Qty': r.sentQty,
             Rate: r.unitRate,
@@ -863,8 +885,38 @@ function JobWorkScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [outRows, facts])
 
-  const pages = Math.ceil(shown.length / PAGE) || 1
-  const pageRows = shown.slice((page - 1) * PAGE, page * PAGE)
+  /*
+   * A row per challan, its items in the panel under it (12 Dec 2026, the owner:
+   * as Job Work In — the first row the basic details, expanded each item): the
+   * lines that pass the filters, grouped by their challan in the order they came.
+   */
+  const challansShown = useMemo(() => {
+    const m = new Map<string, LineRow[]>()
+    for (const r of shown) {
+      const g = m.get(r.challanId)
+      if (g) g.push(r)
+      else m.set(r.challanId, [r])
+    }
+    return [...m.values()]
+  }, [shown])
+  const pages = Math.ceil(challansShown.length / PAGE) || 1
+  const pageChallans = challansShown.slice((page - 1) * PAGE, page * PAGE)
+  /** A challan's own standing: its most pressing line still out (due back, GST), its value still out. */
+  const challanFact = (lines: LineRow[]) => {
+    const outs = lines.filter((l) => l.stillOutQty > 0)
+    const fs = (outs.length ? outs : lines).map(fact)
+    const rank: Record<string, number> = { overdue: 0, soon: 1, ontime: 2, nodate: 3, back: 4, pending: 5, cancelled: 6 }
+    const gstRank: Record<string, number> = { past: 0, near: 1, ok: 2, na: 3 }
+    return {
+      out: outs.length > 0,
+      due: fs.reduce((a, b) => (rank[b.due] < rank[a.due] ? b : a)).due,
+      gst: fs.reduce((a, b) => (gstRank[b.gst] < gstRank[a.gst] ? b : a)).gst,
+      daysLate: Math.max(...fs.map((x) => x.daysLate)),
+      daysOut: Math.max(...fs.map((x) => x.daysOut)),
+      gstLeft: Math.min(...fs.map((x) => x.gstLeft)),
+      valueOut: outs.reduce((t, l) => t + fact(l).valueOut, 0),
+    }
+  }
   const receivingLines = receiving?.challanId ? challanLines(receiving.challanId) : []
   /** The store each challan left from: Receive back's Into store starts there. */
   const sentFrom = useMemo(() => Object.fromEntries(rows.map((r) => [r.challanNumber, { id: r.fromWarehouseId, name: r.fromWarehouseName }])), [rows])
@@ -1163,51 +1215,71 @@ function JobWorkScreen() {
               </div>
             ) : (
               <div className={`transition-opacity ${loading ? 'opacity-60' : ''}`}>
-                <ScrollableTable>
+                {/* A size container, so "What went" can be exactly as wide as the list on screen (100cqw). */}
+                <ScrollableTable fitScreen={72} className={`[container-type:inline-size] ${EASY_SIDEWAYS_BAR}`}>
                 <table className="data-table table-compact min-w-full">
                   <thead>
                     <tr className="bg-secondary">
-                      <th className="whitespace-nowrap">Challan</th>
-                      <th className="whitespace-nowrap">Job worker</th>
-                      <th className="whitespace-nowrap">Work</th>
-                      <th className="whitespace-nowrap">Code</th>
-                      <th className="whitespace-nowrap">Item</th>
-                      <th className="whitespace-nowrap">Category</th>
-                      <th className="whitespace-nowrap">Sub-cat.</th>
-                      <th className="whitespace-nowrap">HSN</th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Sent</th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Back</th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Wasted</th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Still out</th>
-                      <th className="whitespace-nowrap">Due back</th>
-                      <th className="whitespace-nowrap">GST limit</th>
+                      <th style={{ width: 30 }} />
+                      <th className="whitespace-nowrap">Challan No.</th>
+                      <th className="whitespace-nowrap">Challan Date</th>
+                      <th className="whitespace-nowrap">Job Worker</th>
+                      <th className="leading-tight" style={{ minWidth: 72 }}>Job Work Order</th>
+                      <th className="whitespace-nowrap">Item Name</th>
+                      <th className="leading-tight" style={{ textAlign: 'right', minWidth: 72 }}>Quantity Sent</th>
+                      <th className="leading-tight" style={{ textAlign: 'right', minWidth: 84 }}>Quantity Received</th>
+                      <th className="leading-tight" style={{ textAlign: 'right', minWidth: 108 }}>Pending with Vendor</th>
+                      <th className="leading-tight" style={{ minWidth: 96 }}>Expected Return Date</th>
+                      <th className="leading-tight" style={{ minWidth: 84 }} title="Section 143: goods sent for job work must come back within a year, or tax falls due">
+                        GST Return Deadline
+                      </th>
                       <th className="whitespace-nowrap">Status</th>
-                      <th />
+                      <th className="border-border bg-secondary sticky right-0 z-10 border-l" style={{ textAlign: 'right' }}>
+                        Actions
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
-                    {pageRows.map((r, i) => {
-                      const f = fact(r)
-                      const out = r.stillOutQty > 0
+                    {pageChallans.map((lines, i) => {
+                      const r = lines[0]
+                      const all = challanLines(r.challanId)
+                      const f = challanFact(lines)
+                      const expanded = openChallan === r.challanId
+                      const toggle = () => setOpenChallan(expanded ? null : r.challanId)
                       const open = r.status === 'SENT' || r.status === 'PARTLY_BACK'
-                      const untouched = (r.status === 'SENT' || r.status === 'PENDING_APPROVAL') && challanLines(r.challanId).every((l) => l.settledQty === 0)
+                      const untouched = (r.status === 'SENT' || r.status === 'PENDING_APPROVAL') && all.every((l) => l.settledQty === 0)
+                      const sent = byUnit(lines.map((l) => ({ uom: l.uom, qty: l.sentQty })))
+                      const back = byUnit(lines.map((l) => ({ uom: l.uom, qty: l.settledQty })))
+                      const stillOut = byUnit(lines.map((l) => ({ uom: l.uom, qty: l.stillOutQty })))
+                      const sentValue = lines.reduce((t, l) => t + l.sentQty * l.unitRate, 0)
+                      const onward = lines.flatMap((l) => l.onwardTo)
+                      const stack = (xs: Array<{ uom: string; qty: number }>, strong = false) => (
+                        <div className="space-y-0.5">
+                          {xs.map((t) => (
+                            <div key={t.uom} className="whitespace-nowrap">
+                              <span className={strong ? 'font-semibold' : undefined}>{qtyFmt(t.qty)}</span> <span className="text-xs text-muted-foreground">{t.uom}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )
                       // Print is always there; cancel only while nothing has come back.
                       const actions: RowAction[] = [
                         { key: 'print', label: 'View / print', icon: <Printer size={14} />, href: `/print/job-work/${r.challanId}`, newTab: true },
                       ]
+                      if (r.orderId) actions.push({ key: 'order', label: `Open ${r.orderNumber}`, icon: <ClipboardList size={14} />, href: `/inventory/job-work/orders/${r.orderId}` })
                       // The job worker's bill for their processing: an expense bill tied to this challan.
                       if (r.status !== 'CANCELLED' && r.status !== 'PENDING_APPROVAL' && can('purchase', 'create'))
                         actions.push({
                           key: 'bill',
-                          label: r.bills.length ? "Book another bill from the job worker" : "Book the job worker's bill",
+                          label: r.bills.length ? 'Book another bill from the job worker' : "Book the job worker's bill",
                           icon: <FileText size={14} />,
                           onClick: () => setBilling({ challanId: r.challanId, challanNumber: r.challanNumber, jobWorkerId: r.jobWorkerId, process: r.process }),
                         })
                       // Pieces spoiled at the unit, not yet charged: a debit note to the job worker.
-                      if (challanLines(r.challanId).some((l) => (l.damagedUncharged ?? 0) > 0) && can('purchase', 'create'))
+                      if (all.some((l) => (l.damagedUncharged ?? 0) > 0) && can('purchase', 'create'))
                         actions.push({ key: 'charge', label: 'Charge damage to the job worker', icon: <FileMinus size={14} />, onClick: () => setCharging(r.challanId) })
                       // Each receipt against the challan, once, for one entered by mistake.
-                      const receipts = [...new Map(challanLines(r.challanId).flatMap((l) => l.returns ?? []).map((x) => [x.id, x])).values()]
+                      const receipts = [...new Map(all.flatMap((l) => l.returns ?? []).map((x) => [x.id, x])).values()]
                       if (can('inventory', 'edit'))
                         for (const ret of receipts)
                           actions.push({
@@ -1228,7 +1300,7 @@ function JobWorkScreen() {
                           disabled: busy === r.challanId,
                         })
                       // The rest will not come back: close it, written off as lost there.
-                      if (open && challanLines(r.challanId).some((l) => l.stillOutQty > 0) && can('inventory', 'approve'))
+                      if (open && all.some((l) => l.stillOutQty > 0) && can('inventory', 'approve'))
                         actions.push({
                           key: 'close',
                           label: 'Close — the rest will not come back',
@@ -1246,149 +1318,275 @@ function JobWorkScreen() {
                           disabled: busy === r.challanId,
                         })
                       return (
-                        <tr key={r.id} className={r.status === 'CANCELLED' ? 'opacity-60' : undefined} data-row tabIndex={i === 0 ? 0 : -1}>
-                          <td className="whitespace-nowrap">
-                            <a
-                              data-row-open
-                              href={`/print/job-work/${r.challanId}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="font-mono text-xs font-semibold text-teal-400 hover:underline"
-                              title="Open the printed challan"
-                            >
-                              {r.challanNumber}
-                            </a>
-                            <div className="text-[10px] text-muted-foreground" title={r.sentByName ? `Sent by ${r.sentByName}` : undefined}>
+                        <Fragment key={r.challanId}>
+                          <tr className={r.status === 'CANCELLED' ? 'opacity-60' : undefined} data-row tabIndex={i === 0 ? 0 : -1}>
+                            <td>
+                              <button
+                                type="button"
+                                className="btn-ghost p-1"
+                                onClick={toggle}
+                                aria-label={`${expanded ? 'Hide' : 'Show'} the items on ${r.challanNumber}`}
+                                aria-expanded={expanded}
+                                data-row-open
+                              >
+                                {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                              </button>
+                            </td>
+                            <td className="whitespace-nowrap">
+                              <a
+                                href={`/print/job-work/${r.challanId}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="teal-ink font-mono text-xs hover:underline"
+                                title="Open the printed challan"
+                              >
+                                {r.challanNumber}
+                              </a>
+                              {r.purpose === 'REWORK' && <span className="badge-warning ml-1.5">Rework</span>}
+                            </td>
+                            <td className="whitespace-nowrap text-sm" title={r.sentByName ? `Sent by ${r.sentByName}` : undefined}>
                               {formatDate(r.challanDate)}
-                            </div>
-                          </td>
-                          <td className="whitespace-nowrap text-sm" title={`${r.fromWarehouseName} → ${r.toWarehouseName}`}>
-                            {r.jobWorkerName}
-                            <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
-                              {r.fromJobWorkerName ?? r.fromWarehouseName} <ArrowRight size={9} /> {r.jobWorkerCity ?? r.toWarehouseName}
-                            </div>
-                            {r.fromJobWorkerName && <div className="text-[10px] text-muted-foreground">sent on from {r.fromJobWorkerName}</div>}
-                          </td>
-                          <td className="whitespace-nowrap text-xs capitalize">{r.process}</td>
-                          <td className="whitespace-nowrap font-mono text-xs text-teal-500">{r.itemCode}</td>
-                          <td className="min-w-[190px]">
-                            <Link href={`/inventory/stock/${r.itemId}`} className="text-sm font-medium text-foreground hover:text-teal-400">
-                              {r.itemName}
-                            </Link>
-                            {itemShade(r) && <div className="text-xs text-muted-foreground">{itemShade(r)}</div>}
-                          </td>
-                          <td className="text-xs">{r.mainCategoryName}</td>
-                          <td className="text-xs">{r.subCategoryName ?? <span className="text-muted-foreground">—</span>}</td>
-                          <td className="font-mono text-xs text-muted-foreground">{r.hsnCode ?? '—'}</td>
-                          <td className="whitespace-nowrap text-right tabular-nums">
-                            {qtyFmt(r.sentQty)} <span className="text-xs text-muted-foreground">{r.uom}</span>
-                            {r.unitRate > 0 && <div className="text-[10px] text-muted-foreground">{inr(r.sentQty * r.unitRate)}</div>}
-                          </td>
-                          <td className="whitespace-nowrap text-right text-sm tabular-nums" title={r.returnNumbers.join(', ') || undefined}>
-                            {r.settledQty ? (
-                              <>
-                                {qtyFmt(r.settledQty)} <span className="text-xs text-muted-foreground">{r.uom}</span>
-                                {r.madeInto.map((m) => (
-                                  <div key={m.itemName} className="text-[10px] text-sky-500">
-                                    as {qtyFmt(m.qty)} {m.uom} {m.itemName}
-                                    {itemShade(m) ? ` (${itemShade(m)})` : ''}
-                                  </div>
-                                ))}
-                              </>
-                            ) : (
-                              <span className="text-muted-foreground">—</span>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap text-right text-sm tabular-nums">
-                            {r.wastedQty ? (
-                              <span className="text-rose-500">
-                                {qtyFmt(r.wastedQty)}
-                                {r.settledQty > 0 && <div className="text-[10px]">{((r.wastedQty / r.settledQty) * 100).toFixed(1)}%</div>}
-                              </span>
-                            ) : (
-                              <span className="text-muted-foreground">—</span>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap text-right tabular-nums">
-                            {out ? (
-                              <>
-                                <span className="font-semibold">{qtyFmt(r.stillOutQty)}</span> <span className="text-xs text-muted-foreground">{r.uom}</span>
-                                {f.valueOut > 0 && <div className="text-[10px] text-muted-foreground">{inr(f.valueOut)}</div>}
-                              </>
-                            ) : r.status === 'CANCELLED' ? (
-                              <span className="text-muted-foreground">—</span>
-                            ) : r.status === 'PENDING_APPROVAL' ? (
-                              <span className="badge-warning">not left yet</span>
-                            ) : (
-                              <span className="badge-success">all back</span>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap text-xs">
-                            {r.expectedBackOn ? formatDate(r.expectedBackOn) : <span className="text-muted-foreground">No date</span>}
-                            {out && (
-                              <div
-                                className={`text-[10px] ${f.due === 'overdue' ? 'font-semibold text-rose-500' : f.due === 'soon' ? 'text-amber-500' : 'text-muted-foreground'}`}
-                              >
-                                {f.due === 'overdue'
-                                  ? `${f.daysLate} ${f.daysLate === 1 ? 'day' : 'days'} late`
-                                  : f.due === 'soon'
-                                    ? f.daysLate === 0
-                                      ? 'due today'
-                                      : `due in ${-f.daysLate} ${f.daysLate === -1 ? 'day' : 'days'}`
-                                    : `out ${f.daysOut} ${f.daysOut === 1 ? 'day' : 'days'}`}
-                              </div>
-                            )}
-                            {!out && r.status !== 'CANCELLED' && r.status !== 'PENDING_APPROVAL' && (
-                              <div className="text-[10px] text-muted-foreground">back in {f.daysOut} days</div>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap text-xs tabular-nums">
-                            {out ? (
-                              <span className={f.gst === 'past' ? 'font-semibold text-rose-500' : f.gst === 'near' ? 'font-semibold text-amber-500' : 'text-muted-foreground'}>
-                                {f.gstLeft < 0 ? `${-f.gstLeft} days past` : `${f.gstLeft} days left`}
-                              </span>
-                            ) : (
-                              <span className="text-muted-foreground">—</span>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap">
-                            <span className={STATUS_CLASS[r.status]}>{STATUS_LABEL[r.status]}</span>
-                            {r.onwardQty > 0 && (
-                              <div
-                                className="max-w-[180px] truncate text-[10px] text-muted-foreground"
-                                title={r.onwardTo.map((x) => `${qtyFmt(x.qty)} ${r.uom} to ${x.jobWorkerName} on ${x.challanNumber}`).join('\n')}
-                              >
-                                {qtyFmt(r.onwardQty)} {r.uom} sent on to {[...new Set(r.onwardTo.map((x) => x.jobWorkerName))].join(', ')}
-                              </div>
-                            )}
-                            {r.bills.length > 0 && (
-                              <div className="max-w-[180px] truncate text-[10px] text-muted-foreground" title="The job worker's processing bills">
-                                Billed: {r.bills.map((b) => `${b.billNumber} ${inr(b.totalAmount)}`).join(', ')}
-                              </div>
-                            )}
-                            {r.cancelReason && (
-                              <div className="max-w-[160px] truncate text-[10px] text-muted-foreground" title={r.cancelReason}>
-                                {r.cancelReason}
-                              </div>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap text-right">
-                            <div className="flex justify-end gap-1.5">
-                              {open && mayReceive && (
-                                <button
-                                  type="button"
-                                  className="btn-primary h-7 px-2.5 text-xs"
-                                  onClick={() => setReceiving({ challanId: r.challanId })}
-                                  title="Record what has come back"
-                                  aria-label={`Receive back ${r.challanNumber}`}
-                                >
-                                  <PackageCheck size={13} /> Receive back
-                                </button>
+                            </td>
+                            <td className="whitespace-nowrap text-sm" title={`${r.fromJobWorkerName ?? r.fromWarehouseName} → ${r.toWarehouseName}`}>
+                              <div className="max-w-[190px] truncate">{r.jobWorkerName}</div>
+                              <div className="max-w-[190px] truncate text-[11px] capitalize text-muted-foreground">{r.process}</div>
+                            </td>
+                            <td className="whitespace-nowrap text-xs">
+                              {r.orderNumber ? (
+                                <Link href={`/inventory/job-work/orders/${r.orderId}`} className="badge-info font-mono hover:underline" title="Open the job work order">
+                                  {r.orderNumber}
+                                </Link>
+                              ) : (
+                                <span className="text-muted-foreground">No order</span>
                               )}
-                              <ActionMenu label={`Actions for ${r.challanNumber}`} items={actions} />
-                            </div>
-                          </td>
-                        </tr>
+                              {(r.moNumber || r.soNumber) && (
+                                <div className="mt-1 max-w-[170px] truncate text-[11px] text-muted-foreground" title={`For ${[r.moNumber, r.soNumber].filter(Boolean).join(' · ')}`}>
+                                  For {[r.moNumber, r.soNumber].filter(Boolean).join(' · ')}
+                                </div>
+                              )}
+                              {r.reworkOf && (
+                                <div className="warn-text mt-1 max-w-[170px] truncate text-[11px] font-medium" title={`Rework of ${r.reworkOf.challanNumber}: pieces that came back on ${r.reworkOf.returnNumber}`}>
+                                  Rework of {r.reworkOf.challanNumber}
+                                </div>
+                              )}
+                              {r.sentOnFrom.length > 0 && (
+                                <div className="mt-1 max-w-[170px] truncate text-[11px] text-muted-foreground" title={`Sent on from ${r.sentOnFrom.join(', ')}`}>
+                                  Sent on from {r.sentOnFrom.join(', ')}
+                                </div>
+                              )}
+                            </td>
+                            <td className="min-w-[150px]">
+                              <button type="button" className="block w-full text-left hover:text-teal-400" onClick={toggle} title={lines.map((l) => `${l.itemName}${itemShade(l) ? ` (${itemShade(l)})` : ''}`).join('\n')}>
+                                <div className="max-w-[180px] truncate text-sm font-medium">{lines.map((l) => l.itemName).join(', ')}</div>
+                                <div className="text-[11px] text-muted-foreground">
+                                  {lines.length} {lines.length === 1 ? 'item' : 'items'}
+                                  {lines.length < r.lineCount && ` of ${r.lineCount}`}
+                                </div>
+                              </button>
+                            </td>
+                            <td className="text-right tabular-nums">
+                              {stack(sent)}
+                              {sentValue > 0 && <div className="text-[10px] text-muted-foreground">{inr(sentValue)}</div>}
+                            </td>
+                            <td className="text-right tabular-nums">{back.length ? stack(back) : <span className="text-muted-foreground">—</span>}</td>
+                            <td className="text-right tabular-nums">
+                              {f.out ? (
+                                <>
+                                  {stack(stillOut, true)}
+                                  {f.valueOut > 0 && <div className="text-[10px] text-muted-foreground">{inr(f.valueOut)}</div>}
+                                </>
+                              ) : r.status === 'CANCELLED' ? (
+                                <span className="text-muted-foreground">—</span>
+                              ) : r.status === 'PENDING_APPROVAL' ? (
+                                <span className="badge-warning whitespace-nowrap">Not sent yet</span>
+                              ) : (
+                                <span className="text-muted-foreground">0</span>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap text-xs">
+                              {r.expectedBackOn ? formatDate(r.expectedBackOn) : <span className="text-muted-foreground">—</span>}
+                              {f.out && (f.due === 'overdue' || f.due === 'soon') && (
+                                <div className={`text-[11px] ${f.due === 'overdue' ? 'font-semibold text-rose-500' : f.due === 'soon' ? 'warn-text font-medium' : 'text-muted-foreground'}`}>
+                                  {f.due === 'overdue'
+                                    ? `${f.daysLate} ${f.daysLate === 1 ? 'day' : 'days'} late`
+                                    : f.due === 'soon'
+                                      ? f.daysLate === 0
+                                        ? 'due today'
+                                        : `due in ${-f.daysLate} ${f.daysLate === -1 ? 'day' : 'days'}`
+                                      : null}
+                                </div>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap text-xs tabular-nums" title="Section 143: back within a year of first going out, or tax falls due">
+                              {f.out ? (
+                                <span className={f.gst === 'past' ? 'font-semibold text-rose-500' : f.gst === 'near' ? 'warn-text font-semibold' : 'text-foreground'}>
+                                  {f.gstLeft < 0 ? `${-f.gstLeft} days past` : `${f.gstLeft} days left`}
+                                </span>
+                              ) : (
+                                <span className="text-muted-foreground">—</span>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap">
+                              <span className={STATUS_CLASS[r.status]}>{STATUS_LABEL[r.status]}</span>
+                              {onward.length > 0 && (
+                                <div className="max-w-[180px] truncate text-[10px] text-muted-foreground" title={onward.map((x) => `${qtyFmt(x.qty)} to ${x.jobWorkerName} on ${x.challanNumber}`).join('\n')}>
+                                  sent on to {[...new Set(onward.map((x) => x.jobWorkerName))].join(', ')}
+                                </div>
+                              )}
+                              {r.bills.length > 0 && (
+                                <div className="max-w-[180px] truncate text-[10px] text-muted-foreground" title="The job worker's processing bills">
+                                  Billed: {r.bills.map((b) => `${b.billNumber} ${inr(b.totalAmount)}`).join(', ')}
+                                </div>
+                              )}
+                              {r.cancelReason && (
+                                <div className="max-w-[160px] truncate text-[10px] text-muted-foreground" title={r.cancelReason}>
+                                  {r.cancelReason}
+                                </div>
+                              )}
+                            </td>
+                            <td className="border-border bg-card sticky right-0 z-[4] whitespace-nowrap border-l text-right">
+                              <div className="flex justify-end gap-1.5">
+                                {open && mayReceive && (
+                                  <button
+                                    type="button"
+                                    className="btn-primary h-7 px-2.5 text-xs"
+                                    onClick={() => setReceiving({ challanId: r.challanId })}
+                                    title="Record what has come back"
+                                    aria-label={`Receive back ${r.challanNumber}`}
+                                  >
+                                    <PackageCheck size={13} /> Receive
+                                  </button>
+                                )}
+                                <ActionMenu label={`Actions for ${r.challanNumber}`} items={actions} />
+                              </div>
+                            </td>
+                          </tr>
+
+                          {expanded && (
+                            <tr>
+                              <td colSpan={13} className="bg-secondary/40 !p-0">
+                                <div className="sticky left-0 px-2 pb-2" style={{ width: '100cqw' }}>
+                                  <RowPanel
+                                    icon={Truck}
+                                    title="Items Sent"
+                                    note={`${lines.length} ${lines.length === 1 ? 'item' : 'items'} on ${r.challanNumber} · ${r.fromJobWorkerName ?? r.fromWarehouseName} → ${r.toWarehouseName}${r.sentByName ? ` · sent by ${r.sentByName}` : ''}`}
+                                  >
+                                    <table className="subtable subtable-grid w-full">
+                                      <thead className="sticky top-0 z-10">
+                                        <tr>
+                                          <th className="text-right">#</th>
+                                          <th>Item Code</th>
+                                          <th>Item Name</th>
+                                          <th>Category</th>
+                                          <th>Sub-category</th>
+                                          <th>HSN</th>
+                                          <th className="text-right" title="The item's GST rate, from the item master. No tax is charged: sending goods for job work is not a supply.">
+                                            GST (%)
+                                          </th>
+                                          <th className="text-right">Quantity Sent</th>
+                                          <th>Unit</th>
+                                          <th className="text-right">Value</th>
+                                          <th className="text-right">Quantity Received</th>
+                                          <th className="text-right">Wasted</th>
+                                          <th className="text-right">Damaged</th>
+                                          <th className="text-right">Pending with Vendor</th>
+                                          <th>Receipt No.</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {lines.map((l, k) => (
+                                          <tr key={l.id}>
+                                            <td className="text-right tabular-nums text-muted-foreground">{k + 1}</td>
+                                            <td className="teal-ink whitespace-nowrap font-mono text-xs">{l.itemCode}</td>
+                                            <td className="min-w-[180px]">
+                                              <Link href={`/inventory/stock/${l.itemId}`} className="font-medium text-foreground hover:text-teal-400">
+                                                {l.itemName}
+                                              </Link>
+                                              {itemShade(l) && <span className="text-muted-foreground"> · {itemShade(l)}</span>}
+                                              {l.reworkRound > 0 && <span className="badge-warning ml-1.5">rework round {l.reworkRound}</span>}
+                                            </td>
+                                            <td className="whitespace-nowrap">{l.mainCategoryName}</td>
+                                            <td className="whitespace-nowrap">{l.subCategoryName ?? <span className="text-muted-foreground">—</span>}</td>
+                                            <td className="whitespace-nowrap font-mono text-[11px]">{l.hsnCode ?? <span className="text-muted-foreground">—</span>}</td>
+                                            <td className="whitespace-nowrap text-right tabular-nums">{l.gstRate != null ? `${l.gstRate}%` : <span className="text-muted-foreground">—</span>}</td>
+                                            <td className="text-right font-semibold tabular-nums">{qtyFmt(l.sentQty)}</td>
+                                            <td className="text-muted-foreground">{l.uom}</td>
+                                            <td className="whitespace-nowrap text-right tabular-nums text-muted-foreground">{l.unitRate > 0 ? inr(l.sentQty * l.unitRate) : '—'}</td>
+                                            <td className="whitespace-nowrap text-right tabular-nums">
+                                              {l.settledQty ? qtyFmt(l.settledQty) : <span className="text-muted-foreground">—</span>}
+                                              {l.madeInto.map((m) => (
+                                                <div key={m.itemName} className="text-[11px] text-muted-foreground">
+                                                  as {qtyFmt(m.qty)} {m.uom} {m.itemName}
+                                                  {itemShade(m) ? ` (${itemShade(m)})` : ''}
+                                                </div>
+                                              ))}
+                                              {l.onwardQty > 0 && (
+                                                <div className="text-[10px] text-muted-foreground" title={l.onwardTo.map((x) => `${qtyFmt(x.qty)} to ${x.jobWorkerName} on ${x.challanNumber}`).join('\n')}>
+                                                  {qtyFmt(l.onwardQty)} sent on to {[...new Set(l.onwardTo.map((x) => x.jobWorkerName))].join(', ')}
+                                                </div>
+                                              )}
+                                            </td>
+                                            <td className="whitespace-nowrap text-right tabular-nums">
+                                              {l.wastedQty ? (
+                                                <span className="text-rose-500">
+                                                  {qtyFmt(l.wastedQty)}
+                                                  {l.settledQty > 0 && <span className="text-[10px]"> · {((l.wastedQty / l.settledQty) * 100).toFixed(1)}%</span>}
+                                                </span>
+                                              ) : (
+                                                <span className="text-muted-foreground">—</span>
+                                              )}
+                                            </td>
+                                            <td className="whitespace-nowrap text-right tabular-nums">
+                                              {l.damagedQty ? <span className="text-rose-500">{qtyFmt(l.damagedQty)}</span> : <span className="text-muted-foreground">—</span>}
+                                            </td>
+                                            <td className="whitespace-nowrap text-right tabular-nums">
+                                              {l.stillOutQty > 0 ? (
+                                                <>
+                                                  <span className="font-semibold">{qtyFmt(l.stillOutQty)}</span>
+                                                  {fact(l).valueOut > 0 && <div className="text-[10px] text-muted-foreground">{inr(fact(l).valueOut)}</div>}
+                                                </>
+                                              ) : l.status === 'CANCELLED' || l.status === 'PENDING_APPROVAL' ? (
+                                                <span className="text-muted-foreground">—</span>
+                                              ) : (
+                                                <span className="text-muted-foreground">0</span>
+                                              )}
+                                            </td>
+                                            <td className="whitespace-nowrap text-xs">
+                                              {(l.returns ?? []).length ? (
+                                                <div className="space-y-0.5">
+                                                  {(l.returns ?? []).map((x) =>
+                                                    x.receiveNumber ? (
+                                                      <a
+                                                        key={x.id}
+                                                        href={`/print/job-work-receive/${x.receiveNumber}`}
+                                                        target="_blank"
+                                                        rel="noreferrer"
+                                                        className="teal-ink block font-mono text-[11px] hover:underline"
+                                                        title={`In ${x.receiveNumber}: print the receive`}
+                                                      >
+                                                        {x.returnNumber}
+                                                      </a>
+                                                    ) : (
+                                                      <span key={x.id} className="block font-mono text-[11px]">
+                                                        {x.returnNumber}
+                                                      </span>
+                                                    ),
+                                                  )}
+                                                </div>
+                                              ) : (
+                                                <span className="text-muted-foreground">—</span>
+                                              )}
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </RowPanel>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
                       )
                     })}
                   </tbody>

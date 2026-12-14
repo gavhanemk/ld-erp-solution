@@ -7,7 +7,7 @@ import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middle
 import { writeAuditLog } from '../lib/audit'
 import { nextDocumentNumber } from '../lib/docNumber'
 import { getPrintHeader } from '../lib/printData'
-import { assertStockUnused, balanceOf, lockBalances, lockedBalanceOf, onHand, recordMovement, reorderStatus, transferStock, sharesOf } from '../services/stock.service'
+import { assertStockUnused, balanceOf, lockBalances, lockedBalanceOf, onHand, partsForValue, recordMovement, reorderStatus, transferStock, sharesOf } from '../services/stock.service'
 import { lockRow } from '../lib/lockRow'
 import { stepBackDocumentNumber } from '../lib/numberSeries'
 import { MOVEMENT_DOC_JOIN, movementDocs } from '../services/movementDocs.service'
@@ -6052,11 +6052,13 @@ router.get('/job-work/rolls', requirePermission(MODULE, 'view'), async (req, res
       ownerCustomerId: zod.string().optional().nullable(),
       sizeId: zod.string().optional().nullable(),
       soId: zod.string().optional().nullable(),
+      /** One roll, by its barcode or code: a scan of a roll past the oldest 500 (docs/16 §16.5 #6). */
+      code: zod.string().trim().min(1).max(100).optional(),
     })
     .parse(req.query)
   const spot = { itemId: q.itemId, warehouseId: q.warehouseId, ownership: q.ownership, ownerCustomerId: q.ownerCustomerId || null }
   const found = await prisma.stockPackage.findMany({
-    where: { ...spot, status: 'IN_STOCK', grade: { notIn: ['R', 'Q'] } },
+    where: { ...spot, status: 'IN_STOCK', grade: { notIn: ['R', 'Q'] }, ...(q.code ? { OR: [{ barcode: q.code }, { code: q.code }] } : {}) },
     orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
     take: 500,
     select: { id: true, code: true, barcode: true, qty: true, lotNo: true, createdAt: true, sourceType: true, sourceId: true },
@@ -6145,12 +6147,20 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
     include: {
       jobWorker: { select: { id: true, name: true, code: true, city: true } },
       fromJobWorker: { select: { id: true, name: true } },
+      // What it went against: its job work order (and that order's MO or sales order), the
+      // receipt a rework challan sent back, and the challans goods were sent on from.
+      order: { select: { id: true, orderNumber: true } },
+      mo: { select: { moNumber: true } },
+      so: { select: { soNumber: true } },
+      reworkOfReturn: { select: { returnNumber: true, challan: { select: { challanNumber: true } } } },
       processingBills: { where: { status: { not: 'CANCELLED' } }, select: { id: true, billNumber: true, totalAmount: true } },
       fromWarehouse: { select: { id: true, name: true } },
       toWarehouse: { select: { id: true, name: true } },
       sentBy: { select: { id: true, name: true } },
       lines: {
         include: {
+          // Sent on from another job worker's floor: the challans it came off.
+          sources: { select: { parentLine: { select: { challan: { select: { challanNumber: true } } } } } },
           // Sent on from here to another job worker, once it has left.
           sentOnward: {
             where: { line: { challan: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] as Array<'CANCELLED' | 'PENDING_APPROVAL'> } } } },
@@ -6161,6 +6171,8 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
               id: true, code: true, name: true, type: true, ...ITEM_SHADE, uom: { select: { symbol: true } },
               category: { select: { id: true, name: true, parent: { select: { id: true, name: true } } } },
               department: { select: { id: true, name: true } },
+              // Shown, never charged: sending goods for job work is not a supply (owner, 12 Dec 2026).
+              taxRate: { select: { rate: true } },
             },
           },
           returnLines: {
@@ -6202,6 +6214,15 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
         challanDate: c.challanDate,
         process: c.process,
         status: c.status,
+        // What the challan went against (the Challans list's "Against").
+        orderId: c.order?.id ?? null,
+        orderNumber: c.order?.orderNumber ?? null,
+        moNumber: c.mo?.moNumber ?? null,
+        soNumber: c.so?.soNumber ?? null,
+        purpose: c.purpose,
+        reworkOf: c.reworkOfReturn ? { challanNumber: c.reworkOfReturn.challan.challanNumber, returnNumber: c.reworkOfReturn.returnNumber } : null,
+        sentOnFrom: [...new Set(c.lines.flatMap((x) => x.sources.map((s) => s.parentLine.challan.challanNumber)))],
+        reworkRound: l.reworkRound,
         cancelReason: c.cancelReason,
         expectedBackOn: c.expectedBackOn,
         vehicleNo: c.vehicleNo,
@@ -6224,6 +6245,7 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
         itemType: it.type,
         uom: it.uom?.symbol ?? '',
         hsnCode: l.hsnCode,
+        gstRate: it.taxRate ? Number(it.taxRate.rate) : null,
         mainCategoryId: it.category.parent?.id ?? it.category.id,
         mainCategoryName: it.category.parent?.name ?? it.category.name,
         subCategoryId: it.category.parent ? it.category.id : null,
@@ -6537,9 +6559,13 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
       transactionDate: when,
       notes: `${returnNumber} against ${challan.challanNumber}`,
     })
+    // What the input used was worth as it left the unit's floor, to the paisa: its parts, when the
+    // movement out split (the last piece carrying the remainder), not just the first part's rate.
+    const usedValue = out.parts.reduce((t, p) => t + p.qty * p.unitRate, 0)
+    const usedRate = consumed > 0 ? usedValue / consumed : out.unitRate
     // Excess loss, at the rate it left the unit's floor: frozen for Phase 4's debit note.
     if (Number(line.excessLossQty) > 0) {
-      await tx.jobWorkReturnLine.update({ where: { id: line.id }, data: { excessLossValue: theirs ? 0 : round2(Number(line.excessLossQty) * out.unitRate) } })
+      await tx.jobWorkReturnLine.update({ where: { id: line.id }, data: { excessLossValue: theirs ? 0 : round2(Number(line.excessLossQty) * usedRate) } })
     }
 
     const rejected = Number(line.rejectedQty)
@@ -6555,7 +6581,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
         transactionType: 'PRODUCTION',
         direction: 'IN',
         qty: unworked,
-        unitRate: theirs ? 0 : out.unitRate,
+        parts: theirs ? [{ qty: unworked, unitRate: 0 }] : partsForValue(unworked, round2(unworked * usedRate)),
         referenceType: 'JOB_WORK_RETURN',
         referenceId: created.id,
         transactionDate: when,
@@ -6566,15 +6592,19 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
 
     // Whatever arrived comes into our store, carrying the value of the
     // material it was made from. Forty metres at ₹200 returning as three
-    // hundred panels makes each panel worth ₹26.67, and the mill's stock
-    // value does not move because cloth was cut. Damaged pieces take their
+    // hundred panels makes each panel worth ₹26.6667 (to four places), and
+    // they come in at ₹8,000.00 exactly — 299 at ₹26.67 and the last at
+    // ₹25.67 — so the mill's stock value does not move because cloth was cut. Damaged pieces take their
     // share of that value with them — it is what the job worker is charged
     // for — rather than loading it onto the good ones. Process loss within
     // the norm is absorbed into the good pieces; loss above it (excess loss,
     // for the job worker's bill) takes its own value out, as damaged pieces do;
     // unworked input went back as itself above (R25).
-    const carriedValue = round2((consumed - unworked - Number(line.excessLossQty)) * out.unitRate)
-    const each = theirs ? 0 : round2(carriedValue / (received + rejected + damaged))
+    const carriedValue = round2((consumed - unworked - Number(line.excessLossQty)) * usedRate)
+    const pieces = received + rejected + damaged
+    const each = theirs ? 0 : round4(carriedValue / pieces)
+    // Each part that comes in takes exactly its share of the value, at ledger rates to the paisa.
+    const partsOf = (q: number) => (theirs ? [{ qty: q, unitRate: 0 }] : partsForValue(q, round2((carriedValue * q) / pieces)))
     // What one piece that came back is worth, frozen on the line: the debit note
     // for a damaged one charges this, not the metre rate of the cloth (R25, D1).
     await tx.jobWorkReturnLine.update({ where: { id: line.id }, data: { valuePerUnit: theirs ? null : each } })
@@ -6586,7 +6616,6 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
       sizeId: line.itemId === o.line.itemId ? o.line.sizeId : null,
       transactionType: 'PRODUCTION' as const,
       direction: 'IN' as const,
-      unitRate: each,
       referenceType: 'JOB_WORK_RETURN',
       referenceId: created.id,
       transactionDate: when,
@@ -6596,6 +6625,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
       await recordMovement(tx, {
         ...back,
         qty: received,
+        parts: partsOf(received),
         ...(hold ? { grade: 'Q' } : {}),
         notes: `${returnNumber}: ${challan.process} at ${challan.jobWorker.name}${hold ? ' — to inspect' : ''}`,
       })
@@ -6606,6 +6636,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
       await recordMovement(tx, {
         ...back,
         qty: rejected,
+        parts: partsOf(rejected),
         grade: 'R',
         notes: `${returnNumber}: rejected on return from ${challan.jobWorker.name}`,
       })

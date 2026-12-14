@@ -49,6 +49,24 @@ const round3 = (n: number) => Math.round(n * 1000) / 1000
 /** Money to two. */
 const round2 = (n: number) => Math.round(n * 100) / 100
 
+/**
+ * A quantity coming in at exactly a value, with rates to the paisa as the
+ * ledger keeps them: one rate for all, or — when the value does not divide
+ * evenly — all but one at that rate and the last one carrying the remainder,
+ * as a movement out does. 300 panels for ₹8,000: 299 at ₹26.67 and 1 at
+ * ₹25.67, ₹8,000.00 exactly. Pass as `parts` on a movement in.
+ */
+export function partsForValue(qty: number, value: number): Array<{ qty: number; unitRate: number }> {
+  const q = round3(qty)
+  const v = round2(Math.max(0, value))
+  if (!(q > 0)) return []
+  const rate = round2(v / q)
+  const rest = round2(v - q * rate)
+  if (Math.abs(rest) < 0.005 || q <= 1) return [{ qty: q, unitRate: rate }]
+  const last = round2(rate + rest)
+  return last >= 0 ? [{ qty: round3(q - 1), unitRate: rate }, { qty: 1, unitRate: last }] : [{ qty: q, unitRate: rate }]
+}
+
 /** Which balance a movement belongs to. Our own cloth and a customer's never mix. */
 export interface StockKey {
   itemId: string
@@ -87,7 +105,11 @@ export interface Movement extends StockKey {
    * consignment, and two of the same cloth sent at different rates must not
    * blend on the way; nothing else moves stock there, so each leaving at its
    * own rate keeps what is left exactly what is still on the road. Refused for
-   * any other store.
+   * any other store — with one exception: damaged pieces leaving the inspection
+   * hold (grade Q, on a job work inspection) go at the value frozen on their
+   * receipt line for the debit note (owner, 12 Dec 2026); the inspection takes
+   * them out first and the passed pieces last, so the remainder stays with the
+   * good stock.
    */
   atRate?: number
   /**
@@ -464,7 +486,8 @@ export async function recordMovement(
       'TRANSIT_STORE',
     )
   }
-  if (m.atRate !== undefined && (m.direction !== 'OUT' || (store.kind !== 'TRANSIT' && !(m.restoring && m.referenceType === 'STOCK_REALLOCATION')))) {
+  const fromInspectionHold = m.grade === 'Q' && m.referenceType === 'JOB_WORK_INSPECTION'
+  if (m.atRate !== undefined && (m.direction !== 'OUT' || (store.kind !== 'TRANSIT' && !(m.restoring && m.referenceType === 'STOCK_REALLOCATION') && !fromInspectionHold))) {
     throw new AppError('Only goods leaving a transit store go at their own transfer’s rate.', 500, 'RATE_NOT_ALLOWED')
   }
 
@@ -623,9 +646,11 @@ export async function recordMovement(
       throw new AppError(
         m.restoring
           ? `This share carries only ₹${before.value} of this item, less than the ${qty} going back at ₹${unitRate}. Run the Stock Reconciliation report before going on.`
-          : `The transit store carries only ₹${before.value} of this item, less than the ${qty} going out at ₹${unitRate}. Run the Stock Reconciliation report before going on.`,
+          : fromInspectionHold
+            ? `What waits for inspection here carries only ₹${before.value} of this item, less than the ${qty} going out at ₹${unitRate}. Run the Stock Reconciliation report before going on.`
+            : `The transit store carries only ₹${before.value} of this item, less than the ${qty} going out at ₹${unitRate}. Run the Stock Reconciliation report before going on.`,
         409,
-        m.restoring ? 'SHARE_VALUE' : 'TRANSIT_VALUE',
+        m.restoring ? 'SHARE_VALUE' : fromInspectionHold ? 'HOLD_VALUE' : 'TRANSIT_VALUE',
       )
     }
   }

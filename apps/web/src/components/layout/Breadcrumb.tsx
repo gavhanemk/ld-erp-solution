@@ -38,7 +38,8 @@ export function trailOf(pathname: string): { crumbs: Crumb[]; back: string } | n
     for (const child of item.children ?? []) {
       for (const href of [child.href, ...(child.also ?? [])]) {
         if (under(pathname, href) && (!best || href.length > best.length)) {
-          best = { module: item, label: child.label, href, length: href.length }
+          // A short menu line under a heading ("In" under Job Work) names itself in full here.
+          best = { module: item, label: child.title ?? child.label, href, length: href.length }
         }
       }
     }

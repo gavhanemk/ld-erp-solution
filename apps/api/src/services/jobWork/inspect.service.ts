@@ -9,6 +9,7 @@ import { cutOffForMove, recordPackageMove, takeFromPackage } from '../package.se
 import { cleanEWayNo, eWayFor } from './eway'
 import { firstChallanOf, unitStoreFor } from './sendOut'
 import { kindOf, namedReasons } from './lossReasons'
+import { assertOurStore } from './ourStore'
 
 /**
  * Inspection of what came back, and rework (docs/15 Phase 3, R27–R33).
@@ -17,14 +18,23 @@ import { kindOf, namedReasons } from './lossReasons'
  * grade Q, "To inspect" (§3). An inspection takes some or all of a receipt
  * line and puts each piece in exactly one place:
  *
- *   passed    Q → A, in the same store or the one picked
- *   rejected  Q → R, with a reason (workmanship, our material, other)
- *   B-grade   Q → B (when the rework rounds are used up)
- *   damaged   Q out of stock, "damaged at the job worker", at its value
+ *   passed    Q → A, in the same store or the one picked (ours: not a job
+ *             worker's, not transit)
+ *   rejected  Q → R, with a reason from Masters → Loss Reasons and who pays,
+ *             copied from the reason when saved
+ *   B-grade   Q → B, accepted as second quality — at any inspection, and the
+ *             way out once the rework rounds are used up
+ *   damaged   Q → R in the scrap store (a store of kind Scrap), at the value
+ *             frozen on the receipt line for the debit note, with a reason
+ *             from Loss Reasons and who pays, as rejected. Disposal, or
+ *             handing them to the job worker who pays, is Phase 4's
  *   rework    stays Q until "Send back for rework", a REWORK challan to the
- *             same job worker on the same order line, no new charge (R32)
+ *             same job worker on the same order line, no new charge (R32),
+ *             up to the rework rounds allowed (a setting)
  *
- * Charges on what passes are Phase 4's.
+ * They leave the hold in that order — damaged, rejected, B-grade, then passed
+ * — so the paisa remainder of the receipt's value stays with the good stock.
+ * Charges on what passes, and billing who pays, are Phase 4's.
  */
 
 type Tx = Prisma.TransactionClient
@@ -274,6 +284,7 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
           itemId: true,
           warehouseId: true,
           receivedQty: true,
+          valuePerUnit: true,
           inspectionStatus: true,
           item: { select: { name: true, category: { select: { name: true, parent: { select: { name: true } } } } } },
           challanLine: { select: { reworkRound: true, ownership: true, ownerCustomerId: true, sizeId: true, itemId: true } },
@@ -335,11 +346,15 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
         throw new AppError(`${line.item.name}: "${c.check}" failed — say on how many pieces, and why.`, 400, 'CHECK_FAILURE_REASON')
       }
     }
-    if (l.passedWarehouseId && l.passedQty > 0) {
-      const w = await tx.warehouse.findUnique({ where: { id: l.passedWarehouseId }, select: { isActive: true, kind: true, name: true } })
-      if (!w?.isActive) throw new AppError('That store is not in use.', 400, 'BAD_WAREHOUSE')
-      if (w.kind === 'JOB_WORK') throw new AppError(`${w.name} is a job worker's store. Passed goods come into one of ours.`, 400, 'BAD_WAREHOUSE')
-    }
+    if (l.passedWarehouseId && l.passedQty > 0) await assertOurStore(tx, l.passedWarehouseId, 'Passed goods')
+  }
+
+  // Damaged pieces go to the scrap store (owner, 12 Dec 2026): there has to be one.
+  const scrap = data.lines.some((l) => l.damagedQty > 0)
+    ? await tx.warehouse.findFirst({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, orderBy: { code: 'asc' }, select: { id: true, name: true } })
+    : null
+  if (data.lines.some((l) => l.damagedQty > 0) && !scrap) {
+    throw new AppError('Create a scrap store in Masters → Warehouses first: damaged pieces go there, held as rejected, until they are disposed of.', 400, 'NO_SCRAP_STORE')
   }
 
   const when = data.inspectionDate ?? new Date()
@@ -386,20 +401,21 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
     // The share the receipt put it in on (multi-brand), both ways.
     const brandId =
       (await tx.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: r.id, itemId: line.itemId, warehouseId: line.warehouseId, grade: 'Q', inQty: { gt: 0 } }, select: { brandId: true } }))?.brandId ?? null
-    const regrade = async (q: number, to: string, words: string, into?: string | null) => {
+    // Out of the hold and in where it ended, in exactly the parts it went out in.
+    const regrade = async (q: number, to: string, words: string, into?: string | null, atRate?: number) => {
       if (q <= 0) return
-      const out = await recordMovement(tx, { ...key, brandId, transactionType: 'TRANSFER', direction: 'OUT', qty: q, grade: 'Q', referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: ${words}`, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
-      await recordMovement(tx, { ...key, brandId, warehouseId: into ?? line.warehouseId, transactionType: 'TRANSFER', direction: 'IN', qty: q, unitRate: out.unitRate, grade: to, referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: ${words}`, earlierDate: 'move-up' })
+      const out = await recordMovement(tx, { ...key, brandId, transactionType: 'TRANSFER', direction: 'OUT', qty: q, grade: 'Q', ...(atRate !== undefined ? { atRate } : {}), referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: ${words}`, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
+      await recordMovement(tx, { ...key, brandId, warehouseId: into ?? line.warehouseId, transactionType: 'TRANSFER', direction: 'IN', qty: q, parts: out.parts, grade: to, referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: ${words}`, earlierDate: 'move-up' })
       await shiftStickers(tx, { itemId: line.itemId, warehouseId: line.warehouseId, qty: q, fromGrade: 'Q', toGrade: to, toWarehouseId: into ?? null, notes: `${inspectionNumber}: ${words}`, ref, userId })
     }
-    await regrade(l.passedQty, 'A', 'passed', l.passedWarehouseId)
+    // Damaged first, at the value frozen for the debit note (our own goods; a customer's carry none of ours),
+    // to the scrap store as rejected; then rejected, B-grade, and passed last, so the paisa remainder stays
+    // with the good stock (owner, 12 Dec 2026).
+    const frozen = line.challanLine.ownership === 'OWNED' && line.valuePerUnit != null ? Number(line.valuePerUnit) : undefined
+    await regrade(l.damagedQty, 'R', `damaged at ${r.jobWorker?.name ?? 'the job worker'} (${reasons.get(l.damagedReasonId ?? '')?.name ?? 'no reason'}), to ${scrap?.name ?? 'the scrap store'}`, scrap?.id, frozen)
     await regrade(l.rejectedQty, 'R', `rejected (${reasons.get(l.rejectReasonId ?? '')?.name ?? 'no reason'})`)
     await regrade(l.bGradeQty, 'B', 'accepted as B-grade')
-    if (l.damagedQty > 0) {
-      // Beyond repair: out of stock, at its value, as damaged at the job worker (R29).
-      await recordMovement(tx, { ...key, brandId, transactionType: 'ADJUSTMENT', direction: 'OUT', qty: l.damagedQty, grade: 'Q', referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: damaged at ${r.jobWorker?.name ?? 'the job worker'} (${reasons.get(l.damagedReasonId ?? '')?.name ?? 'no reason'})`, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
-      await shiftStickers(tx, { itemId: line.itemId, warehouseId: line.warehouseId, qty: l.damagedQty, fromGrade: 'Q', toGrade: null, notes: `${inspectionNumber}: damaged`, ref, userId })
-    }
+    await regrade(l.passedQty, 'A', 'passed', l.passedWarehouseId)
   }
 
   // Fully inspected lines are done; part-inspected wait for the rest.
@@ -408,7 +424,7 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
     if (line.inspectionStatus !== 'TO_INSPECT') continue
     if ((after.inspected.get(line.id) ?? 0) >= Number(line.receivedQty) - 0.0005) await tx.jobWorkReturnLine.update({ where: { id: line.id }, data: { inspectionStatus: 'INSPECTED' } })
   }
-  return { id: made.id, inspectionNumber, returnNumber: r.returnNumber }
+  return { id: made.id, inspectionNumber, returnNumber: r.returnNumber, scrapStore: scrap?.name ?? null }
 }
 
 /**
@@ -431,16 +447,19 @@ export async function cancelInspection(tx: Tx, id: string, reason: string, userI
 
   const why = `${q.inspectionNumber} cancelled: ${reason}`
   const rows = await tx.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q.id }, orderBy: { createdAt: 'asc' } })
+  // The hold each item left: where it, and its stickers, go back to.
+  const holdOf = new Map(rows.filter((x) => Number(x.outQty) > 0 && x.grade === 'Q').map((x) => [x.itemId, x.warehouseId]))
   const ref = { referenceType: 'JOB_WORK_INSPECTION_CANCELLED', referenceId: q.id, referenceNumber: q.inspectionNumber }
   // What it put in comes out; what it took out of the hold goes back in.
   for (const x of rows.filter((x) => Number(x.inQty) > 0)) {
     await recordMovement(tx, { brandId: x.brandId, itemId: x.itemId, warehouseId: x.warehouseId, sizeId: x.sizeId, grade: x.grade, ownership: x.ownership, ownerCustomerId: x.ownerCustomerId, transactionType: 'TRANSFER', direction: 'OUT', qty: Number(x.inQty), referenceType: ref.referenceType, referenceId: q.id, notes: why, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
-    await shiftStickers(tx, { itemId: x.itemId, warehouseId: x.warehouseId, qty: Number(x.inQty), fromGrade: x.grade, toGrade: 'Q', notes: why, ref, userId })
+    const hold = holdOf.get(x.itemId)
+    await shiftStickers(tx, { itemId: x.itemId, warehouseId: x.warehouseId, qty: Number(x.inQty), fromGrade: x.grade, toGrade: 'Q', toWarehouseId: hold && hold !== x.warehouseId ? hold : null, notes: why, ref, userId })
   }
   for (const x of rows.filter((x) => Number(x.outQty) > 0)) {
     await recordMovement(tx, { brandId: x.brandId, itemId: x.itemId, warehouseId: x.warehouseId, sizeId: x.sizeId, grade: x.grade, ownership: x.ownership, ownerCustomerId: x.ownerCustomerId, transactionType: 'TRANSFER', direction: 'IN', qty: Number(x.outQty), unitRate: Number(x.unitRate ?? 0), referenceType: ref.referenceType, referenceId: q.id, notes: why, earlierDate: 'move-up' })
   }
-  // Passed into another store: its stickers come back with it. (Damaged ones' stickers stay emptied.)
+  // Passed into another store, or damaged into the scrap store: their stickers came back with them above.
   await tx.jobWorkInspection.update({ where: { id: q.id }, data: { cancelledAt: new Date(), cancelledById: userId, cancelReason: reason } })
   await tx.jobWorkReturnLine.updateMany({ where: { id: { in: q.lines.map((l) => l.returnLineId) }, inspectionStatus: 'INSPECTED' }, data: { inspectionStatus: 'TO_INSPECT' } })
   return { id: q.id, inspectionNumber: q.inspectionNumber }
