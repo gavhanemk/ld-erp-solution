@@ -1012,6 +1012,10 @@ model Company {
   /// The country code for a phone typed without one (+91), for contractors' sign-in
   /// phones (docs/16 §5.2). No default in code: setting a PIN waits for it.
   phoneCountryCode   String?
+  /// The time zone the floor's days are counted in (an IANA name, "Asia/Kolkata"):
+  /// a paper card's work date, late entries, the day list (docs/16 §22.3). No
+  /// default in code: entering a card waits for it.
+  timeZone           String?
   /// Printed above the signature line.
   signatureUrl   String?
   /// The account a customer is asked to pay into, printed on the invoice.
@@ -5945,6 +5949,11 @@ model ProcessTransfer {
   /// Set when it goes to an outside unit, under a job work order.
   vendorId       String?
   vendor         Supplier?          @relation("TransferVendor", fields: [vendorId], references: [id])
+  /// On our floor: the contractor the bundles were given to, picked when they were
+  /// sent (the step's planned contractor unless changed). Printed on the work card
+  /// (docs/16 §22.3).
+  contractorId   String?
+  contractor     Contractor?        @relation("TransferContractor", fields: [contractorId], references: [id])
   jobWorkOrderId String?
   jobWorkOrder   JobWorkOrder?      @relation(fields: [jobWorkOrderId], references: [id])
   /// The job card it moves work of.
@@ -5989,6 +5998,7 @@ model ProcessTransfer {
   @@index([moId])
   @@index([toStepId, status])
   @@index([jobCardId])
+  @@index([contractorId])
   @@map("process_transfers")
 }
 
@@ -7103,6 +7113,7 @@ model Contractor {
   wipEvents    WipEvent[]        @relation("WipEventContractor")
   washLots     WashLot[]         @relation("WashLotContractor")
   cardEntries  CardEntry[]       @relation("CardEntryContractor")
+  transfers    ProcessTransfer[] @relation("TransferContractor")
 
   @@index([operationIds], type: Gin)
   @@map("contractors")
