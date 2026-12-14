@@ -442,6 +442,17 @@ async function main() {
     check(`GRN QC dashboard: reject rate = rejected value ÷ received value (${(want * 100).toFixed(1)}%) across ${[...units].join(' + ')}`, units.size > 1 && !!kpi && near(kpi.value, want, 0.0005), { units: [...units], kpi, want })
   }
 
+  // CSV dates are India's: a receipt saved at 01:00 on 1 Dec (India) is 30 Nov on the UTC server.
+  {
+    const po = await order([{ itemId: I3, qty: 2, unitRate: 50, gstRate: 5 }])
+    const g = must(await call('POST', '/purchase/grn', { poId: po.id, challanNo: `ZZRP-CSV-${stamp}`, challanDate: today, lines: [{ poLineId: po.lines[0].id, warehouseId: store.id, receivedQty: 2 }] }), 'G csv') as { id: string; grnNumber: string }
+    await prisma.gRN.update({ where: { id: g.id }, data: { grnDate: new Date('2026-12-01T01:00:00+05:30') } })
+    const r = await fetch(`${API}/reports/goods-receipt-register/export?format=csv&q=${encodeURIComponent(g.grnNumber)}`, { headers: { authorization: `Bearer ${token}` } })
+    const csv = await r.text()
+    const line = csv.split('\r\n').find((l) => l.includes(g.grnNumber)) ?? ''
+    check('CSV export: dates are India\'s — a receipt at 01:00 on 1 Dec (India) reads 2026-12-01, not 2026-11-30', r.ok && line.startsWith('2026-12-01'), { status: r.status, line: line.slice(0, 80) })
+  }
+
   // Drafts never show: a draft (on a PO still open) is not a receipt.
   {
     const open = await order([{ itemId: I3, qty: 5, unitRate: 50, gstRate: 5 }])

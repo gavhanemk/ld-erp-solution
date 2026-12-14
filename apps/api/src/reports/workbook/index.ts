@@ -5,6 +5,7 @@ import { buildData } from './data'
 import { buildNotes } from './notes'
 import { buildPivot } from './pivot'
 import { injectOoxml } from '../ooxml/inject'
+import { istDay } from '../register'
 import type { AppliedFilter } from '../filters'
 
 /**
@@ -77,10 +78,9 @@ export async function buildWorkbook(opts: {
 export function buildCsv(def: ReportDefinition, rows: Array<Record<string, unknown>>): string {
   const cell = (v: unknown): string => {
     if (v == null) return ''
-    if (v instanceof Date) {
-      const pad = (n: number) => String(n).padStart(2, '0')
-      return `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`
-    }
+    // India's day, as the workbook prints it (audit 14 Dec 2026: read in the server's zone, UTC on the
+    // host, anything saved between midnight and 05:30 India time came out a day early).
+    if (v instanceof Date) return istDay(v)
     const s = String(v)
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
   }
