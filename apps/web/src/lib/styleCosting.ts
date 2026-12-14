@@ -102,6 +102,9 @@ export interface OrderRow {
   damagedValue: number
   rejectedValue: number
   scrappedValue: number
+  /** The material difference's parts: quantity (more or less than planned, at the BOM's rate) and rate (issued at another price). */
+  matQtyVar: number
+  matRateVar: number
 }
 
 /** The style's sales on one sales order (or invoiced without one): ordered, and invoiced less credit notes, before GST. */
@@ -373,6 +376,9 @@ export interface MasterFigures {
   bGradeValue: number
   /** Material issued beyond the MO's plan, at the rate it was issued at. */
   overPlan: number
+  /** The material difference on completed MOs, in its two parts: quantity (used more or less than planned) and rate (issued at a price other than the BOM's). */
+  matQtyVar: number
+  matRateVar: number
   ordered: number
   orderValue: number
   invoicedQty: number
@@ -441,7 +447,7 @@ export function sumFigures<T extends MasterFigures>(rows: T[]): MasterFigures {
     'planned', 'cut', 'made', 'madeB', 'damaged', 'rejected', 'scrapped', 'bGrade',
     'estimate', 'estMaterial', 'estFabric', 'estTrims', 'estPacking', 'estLabour', 'estOverhead',
     'fabric', 'trims', 'packing', 'material', 'labour', 'jobWork', 'overhead', 'actual',
-    'damagedValue', 'rejectedValue', 'scrappedValue', 'bGradeValue', 'overPlan',
+    'damagedValue', 'rejectedValue', 'scrappedValue', 'bGradeValue', 'overPlan', 'matQtyVar', 'matRateVar',
     'ordered', 'orderValue', 'invoicedQty', 'invoiced', 'costOfSold', 'margin',
   ]
   const out = Object.fromEntries(keys.map((k) => [k, 0])) as unknown as MasterFigures

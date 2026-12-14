@@ -115,7 +115,16 @@ function StyleCostingPrint() {
         jobWork: money(st.jobWork),
         overhead: money(st.overhead),
         actual: <strong>{money(st.actual)}</strong>,
-        difference: signed(st.difference),
+        difference: (
+          <>
+            {signed(st.difference)}
+            {st.difference != null && (Math.abs(st.matQtyVar) >= 0.005 || Math.abs(st.matRateVar) >= 0.005) && (
+              <SubLine>
+                qty {signed(st.matQtyVar)} · rate {signed(st.matRateVar)}
+              </SubLine>
+            )}
+          </>
+        ),
         perPiece: m2(st.perPiece),
         lost: money(st.scrappedValue + st.bGradeValue),
         invoiced: st.invoiced ? money(st.invoiced) : '—',
@@ -177,7 +186,7 @@ function StyleCostingPrint() {
             All amounts in ₹, before GST. Estimated = the BOM version each MO line is made to × pieces planned. Actual = material issued less returns at
             stock cost + labour (pieces done at each step of our floor × its rate; the BOM&rsquo;s on pieces made where the floor recorded nothing) + job work
             (bills, else charges booked on returns) + the BOM&rsquo;s overhead on pieces made. An MO still in production counts so far; Act. − Est. counts
-            completed MOs only. Scrap + B = scrapped and B-grade pieces at the BOM cost a piece. Invoiced is less credit notes; margin = invoiced − pieces
+            completed MOs only; under it, the material part from quantity (used more or less than the BOM, size by size) and from rate (issued at a price other than the BOM&rsquo;s). Scrap + B = scrapped and B-grade pieces at the BOM cost a piece. Invoiced is less credit notes; margin = invoiced − pieces
             invoiced × the actual cost a piece made of the order&rsquo;s own MOs.
           </Note>
         </div>

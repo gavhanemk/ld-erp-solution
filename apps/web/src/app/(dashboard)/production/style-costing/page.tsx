@@ -72,6 +72,9 @@ function diffCell(d: number, base: number) {
   )
 }
 
+/** An amount with its sign: +1,250.00, −80.00. */
+const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${money(Math.abs(n))}`
+
 /** A margin, coloured: red when below cost. */
 const marginCell = (m: number, invoiced: number) =>
   invoiced > 0 ? <span className={m < 0 ? 'text-destructive' : 'text-emerald-500'}>{money(m)}</span> : <span className="text-muted-foreground">—</span>
@@ -326,6 +329,11 @@ export default function StyleCostingPage() {
       <td className="text-right font-semibold tabular-nums">{money(f.actual)}</td>
       <td className="whitespace-nowrap text-right text-xs tabular-nums">
         {opts.open ? <span className="text-muted-foreground">in progress</span> : f.difference == null ? <span className="text-muted-foreground">—</span> : diffCell(f.difference, opts.base)}
+        {!opts.open && f.difference != null && (Math.abs(f.matQtyVar) >= 0.005 || Math.abs(f.matRateVar) >= 0.005) && (
+          <span className="text-muted-foreground block text-[10px]" title="The material part of the difference: used more or less than planned (quantity), or issued at a price other than the BOM's (rate)">
+            material: qty {signed(f.matQtyVar)} · rate {signed(f.matRateVar)}
+          </span>
+        )}
       </td>
       <td className="text-right tabular-nums">{made > 0 ? money(f.actual / made) : '—'}</td>
       <td className="text-right tabular-nums">{f.invoiced ? money(f.invoiced) : <span className="text-muted-foreground">—</span>}</td>
@@ -593,7 +601,8 @@ export default function StyleCostingPage() {
                     </thead>
                     <tbody>
                       {heads.map((h) => (
-                        <tr key={h.key} className={h.total ? 'bg-secondary/60 font-semibold' : h.subtotal ? 'font-semibold' : undefined}>
+                        <Fragment key={h.key}>
+                        <tr className={h.total ? 'bg-secondary/60 font-semibold' : h.subtotal ? 'font-semibold' : undefined}>
                           <td className={h.subtotal || h.total ? undefined : 'pl-6'}>{h.label}</td>
                           <td className="text-right tabular-nums">{h.est == null ? <span className="text-muted-foreground">—</span> : money(h.est)}</td>
                           <td className="text-right tabular-nums">{money(h.actual)}</td>
@@ -603,12 +612,29 @@ export default function StyleCostingPage() {
                           <td className="text-right tabular-nums">{head.actual > 0 ? `${((h.actual / head.actual) * 100).toFixed(1)}%` : '—'}</td>
                           <td className="text-right tabular-nums">{headMade > 0 ? money(h.actual / headMade) : '—'}</td>
                         </tr>
+                        {/* The material difference on completed MOs, in its two parts. */}
+                        {h.key === 'material' &&
+                          ([
+                            ['from quantity — used more or less than planned', head.matQtyVar],
+                            ['from rate — issued at a price other than the BOM’s', head.matRateVar],
+                          ] as Array<[string, number]>).map(([label, v]) => (
+                            <tr key={label} className="text-muted-foreground text-xs">
+                              <td className="pl-10">{label}</td>
+                              <td />
+                              <td />
+                              <td className="whitespace-nowrap text-right tabular-nums">
+                                {doneMos.length === 0 ? '—' : Math.abs(v) < 0.005 ? 'nil' : <span className={v > 0 ? 'text-destructive' : 'text-emerald-500'}>{signed(v)}</span>}
+                              </td>
+                              <td colSpan={2} className="text-[10px]">completed MOs</td>
+                            </tr>
+                          ))}
+                        </Fragment>
                       ))}
                     </tbody>
                   </table>
                 </div>
                 <p className="border-border text-muted-foreground border-t px-4 py-2.5 text-[11px]">
-                  Fabric, trims and packing by item category. A BOM prices an outside step as labour, so job work has no estimate of its own.
+                  Material is estimated from the BOM&rsquo;s quantities size by size, as the plan and the issue take them, at the BOM&rsquo;s rates. Fabric, trims and packing by item category. A BOM prices an outside step as labour, so job work has no estimate of its own.
                   {scopeOpen && ' MOs still in production count so far: pick Completed MOs only to compare with the estimate.'}
                   {bomLabour.length > 0 && ` Labour on ${bomLabour.join(', ')} is the BOM's on pieces made: nothing was recorded on the floor.`}
                 </p>

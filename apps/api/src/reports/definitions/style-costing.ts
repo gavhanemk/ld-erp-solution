@@ -85,6 +85,8 @@ const COST_COLUMNS: ReportColumn[] = [
   money('overhead', 'Overhead'),
   money('actual', 'Actual Cost'),
   money('difference', 'Actual − Estimated (completed)'),
+  money('matQtyVar', 'Material Diff — Quantity (completed)'),
+  money('matRateVar', 'Material Diff — Rate (completed)'),
   money('perPiece', 'Actual Cost / Pc Made', 'none'),
   money('overPlan', 'Material Beyond Plan'),
   money('scrappedValue', 'Scrapped Value'),
@@ -98,7 +100,7 @@ const COST_COLUMNS: ReportColumn[] = [
 ]
 const CAVEATS = [
   'Estimated = the BOM version each MO line is made to × pieces planned. Actual = material issued less returns at stock cost, labour (pieces done at each step of our floor × its rate; the BOM’s on pieces made where the floor recorded nothing), job work (bills, else charges booked on returns) and the BOM’s overhead on pieces made.',
-  'An MO still in production shows its cost so far; actual − estimated counts completed MOs only.',
+  'An MO still in production shows its cost so far; actual − estimated counts completed MOs only. Material is estimated from the BOM’s quantities size by size (as the plan and the issue take them) at the BOM’s rates; its difference is split into quantity (used more or less than planned, at the BOM’s rate) and rate (issued at a price other than the BOM’s).',
   'Sales are before GST; invoiced is less credit notes. Gross margin = invoiced − pieces invoiced × the actual cost a piece made of the order’s own MOs.',
   'Damaged, rejected, scrapped and B-grade pieces are valued at the BOM cost a piece.',
 ]

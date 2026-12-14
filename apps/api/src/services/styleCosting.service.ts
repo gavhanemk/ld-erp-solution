@@ -200,7 +200,7 @@ async function styleOrders(
           // The BOM's labour, process by process: the rate for an in-house step with none of its own.
           costLines: { where: { kind: 'LABOUR' }, select: { departmentId: true, amount: true } },
           // Its materials' cost a piece, to estimate fabric, trims and packing apart.
-          lines: { select: { totalCost: true, componentItem: { select: { type: true, category: { select: { name: true, parent: { select: { name: true } } } } } } } },
+          lines: { select: { componentItemId: true, unitCost: true, totalCost: true, componentItem: { select: { type: true, category: { select: { name: true, parent: { select: { name: true } } } } } } } },
         },
       },
       mo: {
@@ -313,6 +313,13 @@ async function styleOrders(
     damagedValue: number
     rejectedValue: number
     scrappedValue: number
+    /**
+     * The material difference (actual − estimated), in two parts: Quantity —
+     * more or less used than the plan, at the BOM's rate; Rate — what was
+     * issued, at a price other than the BOM's. Set where the plan was read.
+     */
+    matQtyVar: number
+    matRateVar: number
   }
   const byMo = new Map<string, Row>()
   // Per MO, the BOM's labour and overhead per piece planned: for labour and overhead on the pieces made.
@@ -365,6 +372,8 @@ async function styleOrders(
         damagedValue: 0,
         rejectedValue: 0,
         scrappedValue: 0,
+        matQtyVar: 0,
+        matRateVar: 0,
       } satisfies Row)
     if (l.color && !row.colours.includes(l.color)) row.colours.push(l.color)
     if (l.bom && !row.versions.includes(l.bom.version)) row.versions.push(l.bom.version)
@@ -447,6 +456,50 @@ async function styleOrders(
     .filter((r) => !opts.keep || opts.keep(r))
     .sort((a, b) => b.date.getTime() - a.date.getTime())
 
+  // The material estimate from the plan (15 Dec 2026, the owner: "we issue as
+  // per the BOM"): the BOM's quantities size by size, as the plan and the issue
+  // take them, at the BOM's rates — not one base-size cost a piece × pieces, so
+  // the sizes ordered never show as a difference. And the difference split in
+  // two: quantity (used more or less than the plan) and rate (issued at a
+  // price other than the BOM's).
+  const materials = opts.materials === false ? [] : await styleMaterials(styleCode, orders)
+  if (materials.length) {
+    const rateOf = new Map<string, number>()
+    for (const l of kept) for (const bl of l.bom?.lines ?? []) {
+      const key = `${l.mo.id}|${bl.componentItemId}`
+      if (!rateOf.has(key)) rateOf.set(key, Number(bl.unitCost ?? 0))
+    }
+    for (const o of orders) {
+      const mine = materials.filter((m) => m.moId === o.id)
+      if (!mine.some((m) => m.planned > 0)) continue
+      let fabric = 0
+      let trims = 0
+      let packing = 0
+      let qtyVar = 0
+      let rateVar = 0
+      for (const m of mine) {
+        const rate = rateOf.get(`${o.id}|${m.item.id}`) ?? 0
+        const est = m.planned * rate
+        const kind = materialKind({ type: m.item.type, category: { name: m.item.category, parent: null } })
+        if (kind === 'FABRIC') fabric += est
+        else if (kind === 'PACKING') packing += est
+        else trims += est
+        if (rate > 0) {
+          const issueRate = m.issued > 0.0005 ? m.value / m.issued : rate
+          qtyVar += (m.issued - m.planned) * rate
+          rateVar += m.issued * (issueRate - rate)
+        } else qtyVar += m.value // Not priced on the BOM: all of it more than planned.
+      }
+      o.estFabric = round2(fabric)
+      o.estTrims = round2(trims)
+      o.estPacking = round2(packing)
+      o.estMaterial = round2(fabric + trims + packing)
+      o.estimate = round2(o.estMaterial + o.estLabour + o.estOverhead)
+      o.matQtyVar = round2(qtyVar)
+      o.matRateVar = round2(rateVar)
+    }
+  }
+
   // The same, summed by customer (stock and samples as their own rows).
   const byCustomer = new Map<string, { key: string; customer: string; orders: number; planned: number; made: number; estimate: number }>()
   for (const o of orders) {
@@ -461,7 +514,7 @@ async function styleOrders(
   return {
     orders,
     customers: [...byCustomer.values()].sort((a, b) => b.planned - a.planned),
-    materials: opts.materials === false ? [] : await styleMaterials(styleCode, orders),
+    materials,
     sales: await styleSales(styleId, colour, opts.keepSale ? (r) => opts.keepSale!(r, orders) : opts.keep),
   }
 }
@@ -643,7 +696,7 @@ async function styleMaterials(styleCode: string, mos: Array<{ id: string; share:
   const plans: Array<Awaited<ReturnType<typeof materialPlan>>> = []
   for (let i = 0; i < ids.length; i += 5) plans.push(...(await Promise.all(ids.slice(i, i + 5).map((id) => materialPlan(prisma, id)))))
 
-  type Item = { id: string; code: string; name: string; designNo: string | null; color: string | null; uom: string | null; places: number; category: string }
+  type Item = { id: string; code: string; name: string; designNo: string | null; color: string | null; uom: string | null; places: number; category: string; type: string }
   type Mat = { moId: string; item: Item; ownership: string; planned: number; extra: number; issued: number; value: number; mine: boolean }
   const out = new Map<string, Mat>()
   for (const [i, plan] of plans.entries()) {
@@ -662,7 +715,7 @@ async function styleMaterials(styleCode: string, mos: Array<{ id: string; share:
   const items = unplanned.length
     ? await prisma.item.findMany({
         where: { id: { in: [...new Set(unplanned.map((x) => x.itemId))] } },
-        select: { id: true, code: true, name: true, ...ITEM_SHADE, decimalPlaces: true, uom: { select: { symbol: true, decimalPlaces: true } }, category: { select: { name: true, parent: { select: { name: true } } } } },
+        select: { id: true, code: true, name: true, type: true, ...ITEM_SHADE, decimalPlaces: true, uom: { select: { symbol: true, decimalPlaces: true } }, category: { select: { name: true, parent: { select: { name: true } } } } },
       })
     : []
   for (const x of issued) {
@@ -682,6 +735,7 @@ async function styleMaterials(styleCode: string, mos: Array<{ id: string; share:
           uom: it.uom?.symbol ?? null,
           places: qtyPlaces(it),
           category: [it.category?.parent?.name, it.category?.name].filter(Boolean).join(' › '),
+          type: it.type,
         },
         ownership: x.ownership,
         planned: 0,
@@ -786,7 +840,7 @@ export async function masterCosting(f: MasterFilter) {
     planned: 0, cut: 0, made: 0, madeB: 0, damaged: 0, rejected: 0, scrapped: 0, bGrade: 0,
     estimate: 0 as Money, estMaterial: 0, estFabric: 0, estTrims: 0, estPacking: 0, estLabour: 0, estOverhead: 0,
     fabric: 0, trims: 0, packing: 0, material: 0, labour: 0, jobWork: 0, overhead: 0, actual: 0,
-    damagedValue: 0, rejectedValue: 0, scrappedValue: 0, bGradeValue: 0, overPlan: 0,
+    damagedValue: 0, rejectedValue: 0, scrappedValue: 0, bGradeValue: 0, overPlan: 0, matQtyVar: 0, matRateVar: 0,
     ordered: 0, orderValue: 0, invoicedQty: 0, invoiced: 0, costOfSold: 0, margin: 0,
   })
   type Figures = ReturnType<typeof z>
@@ -824,6 +878,9 @@ export async function masterCosting(f: MasterFilter) {
         fabric: o.fabric, trims: o.trims, packing: o.packing, material: o.actualMaterial, labour: o.labour, jobWork: o.jobWorkBilled, overhead: o.overhead, actual: o.actual,
         damagedValue: o.damagedValue, rejectedValue: o.rejectedValue, scrappedValue: o.scrappedValue, bGradeValue: bGrade * pc,
         overPlan: overPlan.get(o.id) ?? 0,
+        // The material difference's parts, as the difference itself: completed MOs only.
+        matQtyVar: OPEN_MO.has(o.status) ? 0 : o.matQtyVar,
+        matRateVar: OPEN_MO.has(o.status) ? 0 : o.matRateVar,
       }
     }
 
